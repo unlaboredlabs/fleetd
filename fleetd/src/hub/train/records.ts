@@ -340,6 +340,16 @@ export class ChangeRecords {
     return this.db.conn.query("SELECT 1 FROM train_reverts WHERE repo = ?1 AND revert_pr = ?2").get(repo.toLowerCase(), prNumber) !== null;
   }
 
+  /** What the train's revert PR `prNumber` reverts: the culprit commit, and the check it turned red at `redSha`. */
+  revertIn(repo: string, prNumber: number): { culpritSha: string; check: string; redSha: string } | undefined {
+    const row = this.db.conn
+      .query<{ culprit_sha: string; check_name: string; red_sha: string }, [string, number]>(
+        "SELECT culprit_sha, check_name, red_sha FROM train_reverts WHERE repo = ?1 AND revert_pr = ?2",
+      )
+      .get(repo.toLowerCase(), prNumber);
+    return row ? { culpritSha: row.culprit_sha, check: row.check_name, redSha: row.red_sha } : undefined;
+  }
+
   /** Records that the train reverted culprit commit `sha` in PR `revertPr`, for `check` red at `redSha`. */
   putRevert(repo: string, sha: string, check: string, redSha: string, revertPr: number, atMs: number): void {
     this.db.conn

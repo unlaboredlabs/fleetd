@@ -29,6 +29,7 @@ import { coldStart } from "./cold.ts";
 import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
 import { ACP_ENV } from "../antigravity_spec.ts";
+import { geminiRelay } from "./gemini_relay.ts";
 
 export { ACP_ENV };
 
@@ -131,8 +132,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-function acpDriver(specFile: string): Driver {
-  const spec = JSON.parse(readFileSync(specFile, "utf8")) as AcpSpec;
+function acpDriver(spec: AcpSpec): Driver {
   let resume: string | undefined;
   try {
     resume = readFileSync(spec.stateFile, "utf8").trim() || undefined;
@@ -161,16 +161,23 @@ export async function startSession(program: string, given: string[], sessionId: 
   const { [ACP_ENV]: acpSpec, ...env } = process.env;
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
-  const driver = acpSpec ? acpDriver(acpSpec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
+  const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
+  const driver = spec ? acpDriver(spec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
+  // agy on a Gemini key whose endpoint names agy's model otherwise talks to it through a relay that renames it.
+  const relay = spec ? await geminiRelay(spec, env) : undefined;
   const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker },
     stdio: ["pipe", "pipe", "pipe"],
     // A group of its own, so the ladder signals the agent's whole group and never the host's.
     detached: true,
   });
+  child.once("exit", () => relay?.stop());
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve);
-    child.once("error", reject);
+    child.once("error", (error) => {
+      relay?.stop();
+      reject(error);
+    });
   });
   return new Live(child, marker, driver, onEvent).handle();
 }

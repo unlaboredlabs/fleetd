@@ -13,7 +13,7 @@ import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf, workflowRun } from "./github.ts";
-import type { Watch } from "./records.ts";
+import { QUEUED_STATES, type Watch } from "./records.ts";
 import { isRed, short } from "./rules.ts";
 import { TRAIN_BY, type Train } from "./service.ts";
 
@@ -314,6 +314,38 @@ async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: R
   if (change && writer !== undefined) await tellWriter(t, change, writerText(culprit, check, w.base, opened.url));
   await t.wakeLead(projectRef, leadLine(change?.changeId ?? short(sha), culprit, check, w, opened.url, writer));
   return "taken";
+}
+
+/** The one line a revert the train drops gets on its PR, and its Change's reason. */
+export const healedLine = (check: string, base: string, headSha: string, culpritSha: string) =>
+  `Closed by the merge train: \`${check}\` is green again on ${base} at ${short(headSha)}, so this revert of ${short(culpritSha)} ` +
+  "is no longer needed, and landing it would undo what made it green.";
+
+/**
+ * Each pass, before review and landing: a revert the train opened that is still waiting its turn (queued, in review or
+ * ready) is dropped once the check it was opened for is green again on its base's head. Main healed by itself (a later
+ * merge fixed it), and the revert would break it again. Its PR closes with one line and it leaves the train; the lead
+ * hears it as any PR that leaves. A check with no finished run on the head (still running, or skipped there) keeps
+ * the revert waiting. One taken already (rebasing, in CI, merging) goes on.
+ */
+export async function dropHealed(t: Train, repo: string): Promise<void> {
+  for (const change of t.records.inTrain(repo, QUEUED_STATES)) {
+    const reverts = t.records.revertIn(repo, change.prNumber);
+    if (!reverts) continue;
+    try {
+      const base = (await t.github.pull(repo, change.prNumber)).base.ref;
+      const [seen, run] = seenOf(await t.github.checkRuns(repo, base), reverts.check);
+      const head = run?.head_sha;
+      if (seen !== "green" || !head) continue;
+      const line = healedLine(reverts.check, base, head, reverts.culpritSha);
+      await t.github.close(repo, change.prNumber, line, true);
+      console.info(`train: revert ${change.prUrl} dropped: ${reverts.check} is green again on ${repo}@${short(head)}`);
+      await t.abandon(change, line);
+    } catch (error) {
+      const message = (error as Error).message;
+      t.warnHourly(["verify.healed", repo, String(change.prNumber)], message, `train: revert ${change.prUrl} not checked against ${reverts.check} on its base: ${message}`);
+    }
+  }
 }
 
 /** GitHub's revert of the culprit's PR, as a PR of its own. */

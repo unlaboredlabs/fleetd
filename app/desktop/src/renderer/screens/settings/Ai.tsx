@@ -437,7 +437,14 @@ function ClaudeRow() {
         </>
       }
     >
-      {row.panel?.kind === "plan" ? <PlanSignIn provider="claude" onDone={() => row.setPanel(undefined)} onToken={() => row.setPanel({ kind: "token" })} /> : null}
+      {row.panel?.kind === "plan" ? (
+        <PlanSignIn
+          provider="claude"
+          // Signed in: the plan is tested at once, as a pasted token is, so the row says it works or why not.
+          onDone={() => (row.setPanel(undefined), row.test(() => runTest("mine")))}
+          onToken={() => row.setPanel({ kind: "token" })}
+        />
+      ) : null}
       {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
       {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}

@@ -4,7 +4,10 @@
 // calls an MCP tool so), and a cancel answers that permission `cancelled`; one holding `plan-limit:` fails at a usage
 // limit on any account but the team's key (GEMINI_API_KEY=team-key); anything else thinks,
 // streams "hello" and ends. `authenticate` takes GEMINI_API_KEY, or `oauth-personal` once $AGY_SIGNIN exists;
-// `session/new` with $AGY_SIGNED_OUT refuses. `acp --login` plays Antigravity's sign-in: a Google link, then the code
+// `session/new` with $AGY_SIGNED_OUT refuses. A session option's set is answered a moment later, as agy applies it, and a
+// set or prompt that comes while one is unanswered is logged as `{"overlap": <method>}`. On a Gemini key, the prompt
+// `call-model` asks the key's endpoint ($GOOGLE_GEMINI_BASE_URL) for the session's model as agy does, and says its answer.
+// `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 
@@ -39,11 +42,26 @@ const CONFIG = [
   { id: "model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon" }, { value: "gemini-4-argon" }] },
   { id: "thought_level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }] },
 ];
+let model = CONFIG[0]!.currentValue;
+let setting = 0;
+const overlap = (method: string) => {
+  if (setting > 0 && log) appendFileSync(log, `${JSON.stringify({ overlap: method })}\n`);
+};
 let cancelled: ((how: "cancel" | "steer") => void) | undefined;
 const answers = new Map<string, (optionId: string) => void>();
 let asked = 0;
 
 async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
+  if (text === "call-model") {
+    const base = process.env.GOOGLE_GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com";
+    const answer = await fetch(`${base}/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": process.env.GEMINI_API_KEY ?? "", "content-type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+    });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${answer.status} ${await answer.text()}` } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
   if (text === "hang") {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } });
     let mine: ((how: "cancel" | "steer") => void) | undefined;
@@ -112,9 +130,16 @@ if (!process.argv.includes("--login")) process.stdin.on("data", (chunk: Buffer) 
         else refuse(m.id, -32602, "conversation not found");
         break;
       case "session/set_config_option":
-        reply(m.id, { configOptions: CONFIG });
+        overlap(m.method);
+        setting++;
+        void Bun.sleep(20).then(() => {
+          setting--;
+          if (p.configId === "model") model = p.value;
+          reply(m.id, { configOptions: CONFIG });
+        });
         break;
       case "session/prompt":
+        overlap(m.method);
         if (cancelled) {
           // A prompt mid-turn: the running one answers first, then this one carries the turn on.
           cancelled("steer");

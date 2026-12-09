@@ -53,7 +53,7 @@ const TO_XHIGH: string[] = ["low", "medium", "high", "xhigh"];
 const TO_HIGH: string[] = ["low", "medium", "high"];
 
 /** fleetd's own list as ai_picks_get answers it (shared/ai_models.ts), every company connected. */
-const AI_MODELS: JsonObject[] = [
+export const AI_MODELS: JsonObject[] = [
   { company: "claude", id: "claude-opus-5-5", name: "Opus 5.5", efforts: ALL, defaultEffort: "high" },
   { company: "claude", id: "claude-opus-5-5", fast: true, name: "Opus 5.5 Fast", efforts: ALL, defaultEffort: "high" },
   { company: "claude", id: "claude-fable-5-1", name: "Fable 5.1", efforts: ALL, defaultEffort: "high" },

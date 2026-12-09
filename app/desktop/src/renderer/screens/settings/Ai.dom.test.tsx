@@ -94,6 +94,9 @@ const answer = (tool: string, input: unknown) => {
       claude = { ...claude, me: { ...claude.me, person: SAM, mayUseHubApi: false, runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId } }, subscription: { connectedAt: AT, sealedOn: [], signedIn: true } } };
       return ok({ signedIn: true, me: claude.me });
     }
+    case "claude_account_test":
+      // Signed in, but the plan can't run agents yet: the row says why.
+      return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "Your Claude plan has reached its usage limit." } });
     case "model_signin":
       if ((input as { code?: string }).code === undefined) return ok({ loginUrl: "https://auth.openai.com/authorize?state=o1" });
       openaiPlan = "ChatGPT Pro";
@@ -229,7 +232,10 @@ it("signs a member in with Claude in place, keeps waiting after a wrong code, an
   expect(row("claude").textContent).toContain("Invalid code");
   await code("right");
   expect(calls.filter((c) => c.tool === "claude_signin").map((c) => c.input)).toEqual([{}, { code: "wrong" }, { code: "right" }]);
-  expect(shown("claude")).toBe("ClaudeYour plan");
+  // Signed in, the plan is tested at once, and the row says what the test found.
+  expect(calls.find((c) => c.tool === "claude_account_test")?.input).toEqual({ account: "mine" });
+  expect(shown("claude")).toMatch(/^ClaudeYour plan/);
+  expect(shown("claude")).toContain("Your Claude plan has reached its usage limit.");
   await pick(buttonIn(row("claude"), "Claude's menu"), "Paste a token…");
   expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
 });

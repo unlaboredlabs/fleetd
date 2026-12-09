@@ -5,7 +5,7 @@
 // and name (person_avatar_set, person_name_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
 // Browser Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
 // A project's own tools go by the desktop's names for them (PROJECT_TOOLS); Payments' calls are its own (Payments.tsx).
-import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, secondOpinionInput, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type ComputerPick, type AvatarCrop, type AgentRow, type Discovery, type HubError, type Merger, type MergeMode, type MergeShared, type ReviewLevel, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
+import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type ComputerPick, type AvatarCrop, type AgentRow, type Discovery, type HubError, type Merger, type MergeMode, type MergeShared, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
 import type { Session } from "../../session";
 import { upload, UPLOAD_TIMEOUT_MS } from "../../upload";
 import { MERGES_DAYS } from "./model";
@@ -219,25 +219,8 @@ export const readMergeFacts = async (hub: Hub, p: ProjectRef): Promise<Result<{ 
   return { ok: true, value: { upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
 };
 
-/** Its second opinion, as the hub decides it: the profile in use, the choices and the line to show. */
-export const readSecondOpinion = async (hub: Hub, p: ProjectRef): Promise<Result<Pick<ProjectSettings, "secondOpinion" | "secondOpinionChoices">>> => {
-  const r = await hub.call("project_settings_get", ref(p));
-  if (!r.ok) return r;
-  const { secondOpinion, secondOpinionChoices } = r.output.settings;
-  return { ok: true, value: { ...(secondOpinion ? { secondOpinion } : {}), ...(secondOpinionChoices ? { secondOpinionChoices } : {}) } };
-};
 
-/** How deeply its PRs are reviewed from now on: Standard, Auto or Thorough. */
-export const setReview = async (hub: Hub, p: ProjectRef, review: ReviewLevel): Promise<Result<null>> => {
-  const r = await hub.call("project_settings_set", { ...ref(p), review });
-  return r.ok ? { ok: true, value: null } : r;
-};
 
-/** The second opinion's profile from now on: a profile's name, or Automatic (SECOND_AUTO), the hub's pick. */
-export const setSecondOpinion = async (hub: Hub, p: ProjectRef, value: string): Promise<Result<null>> => {
-  const r = await hub.call("project_settings_set", { ...ref(p), ...secondOpinionInput(value) });
-  return r.ok ? { ok: true, value: null } : r;
-};
 
 /** Turns off "require branches to be up to date" on `repo`'s main, and nothing else of its rules (an admin's). */
 export const turnOffUpToDate = async (hub: Hub, p: ProjectRef, repo: string): Promise<Result<null>> => {

@@ -1,6 +1,6 @@
 // How deeply a bot's PRs are reviewed, as Settings › Bot shows it (Review.tsx) under How it merges: its three levels,
 // their words, and the second opinion's picker. Pure: the phone app takes it too (app/mobile/src/desktop.ts).
-import type { ProjectSettings, ProjectSummary, ReviewLevel } from "../../../shared/contracts";
+import type { AiModel, AiPick, ProjectSettings, ProjectSummary, ReviewLevel, SecondOpinionPick } from "../../../shared/contracts";
 
 export const REVIEW_LEVELS: readonly { readonly value: ReviewLevel; readonly label: string }[] = [
   { value: "standard", label: "Standard" },
@@ -31,7 +31,37 @@ export const REVIEW_GATE = "The extra reviewers can only add findings. A pull re
 
 /** The second opinion's explanation. */
 export const SECOND_OPINION_WORDS =
-  "The profile the second opinion runs on: any of the workspace's profiles. Automatic picks the one that finds the most real bugs; until fleetd has measured that, the strongest coding profile on a provider other than the reviewer's, else on the reviewer's own.";
+  "What the second opinion thinks with. Auto picks the strongest model of another company than the reviewer's, else the strongest of the reviewer's own.";
+
+/**
+ * The second opinion as Settings › Bot's model picker shows it: Auto (with what fleetd picked now) or the person's
+ * model at its level; the models to pick from; and the hub's line, shown under the row only when it says something a
+ * person didn't do: no model can give one, or their pick can't be used now. Absent from a hub before model picks.
+ */
+export function secondModelOf(settings: Pick<ProjectSettings, "secondOpinion" | "secondOpinionModels"> | undefined):
+  | { value: AiPick; auto: string; models: readonly AiModel[]; line: string; said: boolean; none: boolean }
+  | undefined {
+  const s = settings?.secondOpinion;
+  const models = settings?.secondOpinionModels;
+  if (s === undefined || models === undefined) return undefined;
+  const value: AiPick =
+    s.picked && s.model !== undefined ? { model: s.model, ...(s.fast === true ? { fast: true as const } : {}), reasoning: s.reasoning ?? "high" } : { auto: true };
+  return {
+    value,
+    auto: s.picked ? "" : (s.modelName ?? ""),
+    models,
+    line: s.line,
+    // fleetd's own pick, when none of the person's stands in its way, says so in the hover only.
+    said: s.model === undefined || (!s.picked && !s.line.startsWith("Picked automatically")),
+    none: s.model === undefined && models.length === 0,
+  };
+}
+
+/** project_settings_set's fields for the second opinion's model picker. */
+export const secondModelInput = (p: AiPick): { reviewSecondOpinionAuto: true } | { reviewSecondOpinionModel: SecondOpinionPick } =>
+  "model" in p ? { reviewSecondOpinionModel: { model: p.model, ...(p.fast === true ? { fast: true as const } : {}), reasoning: p.reasoning } } : { reviewSecondOpinionAuto: true };
+
+// The profile picker below is the phone's until it moves to models; the hub takes profile names for one release.
 
 /** The second opinion's picker option that follows the hub's pick; no profile can be named it. */
 export const SECOND_AUTO = "@auto";
