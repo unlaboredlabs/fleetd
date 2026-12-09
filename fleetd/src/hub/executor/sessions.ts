@@ -2,7 +2,7 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_KEY_FALLBACK, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import type {
   McpSessionConfig,
   PermissionDecision,
@@ -19,7 +19,7 @@ import { accounts } from "../claude_accounts/tools.ts";
 import { launchRules } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
-import { forLaunch, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
+import { forLaunch, keyFallback, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
@@ -157,6 +157,9 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   const refused = offClaude(model) ? undefined : runnerRefusal(hub, m, "launch");
   if (refused && (options.claudeAccount === undefined || !cached || cached.login !== "logged_out" || cached.conformanceOk !== true)) throw refused;
+  // Work on a person's own plan goes on on the workspace's key once the plan hits its limit, where the key is theirs.
+  const plan = options.modelAccount?.account ?? options.claudeAccount;
+  if (plan?.kind === "person" && nodeCan(hub, m, CAP_KEY_FALLBACK) && keyFallback(hub.db, model, plan.personId, m)) options = { ...options, keyFallback: true };
   // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses.
   if (options.role === "lead" || options.role === "assistant") {
     try {

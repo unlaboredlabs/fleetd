@@ -2,7 +2,8 @@
 // <session id> -- <program> <args…>`. It registers in <dir> (host.json), serves <dir>/sock with the host's lines
 // ({"seq","event"} out, {"ack"} / {"command"} / "stop" in), and plays a claude that answers each Send with one run:
 // RunStarted, an AssistantText "ok: <text>", RunEnded Completed. A Send whose text holds `ask:` asks permission for
-// Bash first and ends its run once answered; one with `auth:` fails as a refused login; one with `declined:` as
+// Bash first and ends its run once answered; one with `auth:` fails as a refused login, one with `plan-limit:` as a plan at its usage limit
+// while claude runs on a token without a key; one with `declined:` as
 // a turn the model declined, and so does every later one of this claude; one with `print:<NAME>` runs a
 // command that prints that variable whole and line by line (as `env | cut -d= -f1` does), one with `pieces:<NAME>` one
 // that prints only pieces of its lines (`cut -c1-40`, `cut -c11-34`, its lines joined and cut), each files it in
@@ -123,6 +124,11 @@ Bun.listen({
           }
           if (text.includes("auth:")) {
             emit({ RunEnded: { run_id, outcome: { Failed: { class: "auth", message: "Failed to authenticate. API Error: 401 OAuth token has expired.\nmore", retries: 0 } }, usage: null } });
+            continue;
+          }
+          // `plan-limit:` fails as a plan at its usage limit while claude runs on a person's plan (a token, no key).
+          if (text.includes("plan-limit:") && process.env.CLAUDE_CODE_OAUTH_TOKEN && !process.env.ANTHROPIC_API_KEY) {
+            emit({ RunEnded: { run_id, outcome: { Failed: { class: "usage_limit", message: "You've hit your limit · resets 6pm", retries: 0 } }, usage: null } });
             continue;
           }
           if (text.includes("declined:") || declined) {

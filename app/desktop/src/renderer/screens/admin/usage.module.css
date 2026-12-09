@@ -184,3 +184,24 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* The moves to the workspace's key: a line each, its bot and when at the end. */
+.fallbacks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.fallbackWhen {
+  flex: none;
+  white-space: nowrap;
+}

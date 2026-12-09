@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
-import { ClaudeAccountStore, CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
+import { CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { forLaunch, threadKey } from "../src/hub/model_accounts/index.ts";
 import { auditLog } from "../src/hub/audit/store.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
@@ -17,12 +17,11 @@ const sub = (machines: string[]): ClaudeSubscription => ({
   connectedAt: "2026-11-08T10:00:00.000Z",
 });
 const api = (machines: string[]) => ({ ...sub(machines), updatedAt: "2026-11-08T10:00:00.000Z" });
-const team = (over: Partial<Record<"hubApi" | "subscriptions" | "choices" | "members", unknown>> = {}) =>
+const team = (over: Partial<Record<"hubApi" | "subscriptions" | "members", unknown>> = {}) =>
   new Setup(
     over.hubApi as never,
     { membersUseHubApi: (over.members as boolean | undefined) ?? true },
     (over.subscriptions as Map<string, ClaudeSubscription>) ?? new Map(),
-    (over.choices as Map<string, "subscription" | "hub_api">) ?? new Map(),
     "p_aaaaaaaa",
     new Map<string, HubRole>([
       ["p_aaaaaaaa", "owner"],
@@ -41,19 +40,37 @@ test("an order runs on its starter's account and never on anyone else's subscrip
     ["p_aaaaaaaa", sub(["lab"])],
     ["p_cccccccc", sub(["lab"])],
   ]);
-  const choices = new Map<string, "subscription" | "hub_api">();
-  let setup = team({ subscriptions: subs, choices });
+  let setup = team({ subscriptions: subs });
   expect(setup.runsOn(person("p_cccccccc"), "lab")).toEqual(account("p_cccccccc"));
   expect(refused(setup.runsOn(person("p_bbbbbbbb"), "lab"))).toBe(CONNECT_REFUSAL);
   expect(setup.runsOn({ hub: true }, "lab")).toEqual(account("p_aaaaaaaa"));
-  setup = team({ subscriptions: subs, choices, hubApi: api(["lab"]) });
+  setup = team({ subscriptions: subs, hubApi: api(["lab"]) });
   expect(setup.runsOn(person("p_bbbbbbbb"), "lab")).toEqual(account("hub"));
   expect(setup.runsOn({ hub: true }, "lab")).toEqual(account("hub"));
   expect(setup.runsOn(person("p_cccccccc"), "lab")).toEqual(account("p_cccccccc"));
-  choices.set("p_cccccccc", "hub_api");
-  expect(setup.runsOn(person("p_cccccccc"), "lab")).toEqual(account("hub"));
-  choices.set("p_bbbbbbbb", "subscription");
-  expect(refused(setup.runsOn(person("p_bbbbbbbb"), "lab"))).toBe(CONNECT_REFUSAL);
+});
+
+test("a person's work runs on their own plan first, then the workspace's key; leads on the key, then the owner's plan", () => {
+  const subs = new Map([
+    ["p_aaaaaaaa", sub(["lab"])],
+    ["p_cccccccc", sub(["lab"])],
+  ]);
+  // Plan and key both there: the plan, for its owner's own work only.
+  const both = team({ subscriptions: subs, hubApi: api(["lab"]) });
+  expect(both.runsOn(person("p_cccccccc"), "lab")).toEqual(account("p_cccccccc"));
+  expect(both.runsOn(person("p_aaaaaaaa"), "lab")).toEqual(account("p_aaaaaaaa"));
+  expect(both.runsOn(person("p_bbbbbbbb"), "lab")).toEqual(account("hub"));
+  // Leads and automations: the key, else the owner's plan, as before.
+  expect(both.runsOn({ hub: true }, "lab")).toEqual(account("hub"));
+  expect(team({ subscriptions: subs }).runsOn({ hub: true }, "lab")).toEqual(account("p_aaaaaaaa"));
+  // A plan gives the key to fall back on when the plan hits its limit, only while the key is theirs and on the machine.
+  expect(both.keyFallback("p_cccccccc", "lab")).toBe(true);
+  expect(both.keyFallback("p_cccccccc", "mac")).toBe(false);
+  expect(team({ subscriptions: subs }).keyFallback("p_cccccccc", "lab")).toBe(false);
+  const membersOff = team({ subscriptions: subs, hubApi: api(["lab"]), members: false });
+  expect(membersOff.runsOn(person("p_cccccccc"), "lab")).toEqual(account("p_cccccccc"));
+  expect(membersOff.keyFallback("p_cccccccc", "lab")).toBe(false);
+  expect(membersOff.keyFallback("p_aaaaaaaa", "lab")).toBe(true);
 });
 
 test("the members switch turns the workspace's API off for members only", () => {
@@ -73,13 +90,11 @@ test("a way missing from the machine gives way to one there, or refuses the work
     ["p_cccccccc", sub(["mac"])],
     ["p_aaaaaaaa", sub(["lab"])],
   ]);
-  const choices = new Map<string, "subscription" | "hub_api">();
-  let setup = team({ hubApi: api(["lab"]), subscriptions: subs, choices });
+  let setup = team({ hubApi: api(["lab"]), subscriptions: subs });
   expect(setup.runsOn(person("p_cccccccc"), "lab")).toEqual(account("hub"));
-  choices.set("p_cccccccc", "subscription");
-  expect(refused(setup.runsOn(person("p_cccccccc"), "lab"))).toContain("isn't on lab");
   expect(setup.runsOn(person("p_cccccccc"))).toEqual(account("p_cccccccc"));
-  setup = team({ hubApi: api(["mac"]), subscriptions: subs, choices });
+  setup = team({ hubApi: api(["mac"]), subscriptions: subs });
+  expect(refused(setup.runsOn(person("p_cccccccc"), "lab"))).toContain("isn't on lab");
   expect(setup.runsOn({ hub: true }, "lab")).toEqual(account("p_aaaaaaaa"));
   subs.delete("p_aaaaaaaa");
   expect(refused(setup.runsOn({ hub: true }, "lab"))).toContain("workspace's API key isn't on lab");
@@ -249,18 +264,13 @@ test("Google: an order runs on its starter's own sign-in or the Gemini key by th
   await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   expect(runs(undefined)).toEqual({ provider: "google", account: { kind: "hub" } });
   expect(runs("W5")).toEqual({ provider: "google", account: { kind: "hub" } });
-  // Bob picks the workspace's key, and is refused it once members may not use it.
-  await call(bob, "model_choice_set", { provider: "google", choice: "hub_api" });
-  expect(runs("W3")).toEqual({ provider: "google", account: { kind: "hub" } });
-  await call(ann, "claude_settings_set", { membersUseHubApi: false });
-  expect(runs("W3")).toMatchObject({ fix: expect.stringContaining("Members may not use the workspace's API") });
-  // Claude's picks are Claude's alone.
-  expect(new ClaudeAccountStore(hub.db).choice("p_bbbbbbbb")).toBeUndefined();
-
-  await call(bob, "model_choice_set", { provider: "google" });
+  // Bob's own sign-in still comes first; without it his order runs on the key, refused once members may not use it.
+  expect(runs("W3")).toEqual({ provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } });
   await call(bob, "model_signin_remove", { provider: "google" });
   expect(link.calls.at(-1)).toEqual(["lab", { op: "model_signin_secret", provider: "google", personId: "p_bbbbbbbb" }]);
-  expect(runs("W3")).toMatchObject({ message: "Connect your Google Antigravity to start this order." });
+  expect(runs("W3")).toEqual({ provider: "google", account: { kind: "hub" } });
+  await call(ann, "claude_settings_set", { membersUseHubApi: false });
+  expect(runs("W3")).toMatchObject({ message: "Connect your Google Antigravity to start this order.", fix: expect.stringContaining("Members may not use the workspace's API") });
 });
 
 test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from Google's and Claude's", async () => {
@@ -314,7 +324,6 @@ test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in 
   hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (3, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_bbbbbbbb","name":"Bob"}}')`);
   const gpt = (m: string) => forLaunch(hub.db, "gpt-6-luna", "W3", m, () => "runs");
   const callback = "http://localhost:1455/auth/callback?code=c&state=s";
-  await call(bob, "model_choice_set", { provider: "openai", choice: "subscription" });
   await call(bob, "model_signin", { provider: "openai" });
   await call(bob, "model_signin", { provider: "openai", code: callback });
   const first = signedInOn[0]!;
@@ -337,7 +346,7 @@ test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in 
   await expect(call(bob, "model_signin", { provider: "openai", machineId: "nowhere" })).rejects.toMatchObject({ code: "invalid" });
 });
 
-test("Runs on, picked per provider, takes each provider's own credential: Claude's, Google's and OpenAI's apart", async () => {
+test("each provider runs a person's work on their own plan first, then the workspace's key: Claude's, Google's and OpenAI's apart", async () => {
   const { hub, link, call, ann } = setup();
   link.caps.add("model_accounts").add("gemini_key").add("openai_key");
   const answer = link.answer;
@@ -354,7 +363,7 @@ test("Runs on, picked per provider, takes each provider's own credential: Claude
     google: forLaunch(hub.db, "gemini-3-pro", "W5", "lab", () => "runs"),
     openai: forLaunch(hub.db, "gpt-6-luna", "W5", "lab", () => "runs"),
   });
-  // Ann's own subscription on each provider, and the workspace's Claude and Gemini keys; no OpenAI key yet.
+  // Ann's own plan on each provider, and the workspace's Claude and Gemini keys; no OpenAI key yet.
   await call(ann, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   for (const provider of ["google", "openai"]) {
     await call(ann, "model_signin", { provider, machineId: "lab" });
@@ -362,23 +371,13 @@ test("Runs on, picked per provider, takes each provider's own credential: Claude
   }
   await call(ann, "claude_hub_api_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  expect(runs()).toEqual({ claude: anns, google: { provider: "google", account: anns }, openai: { provider: "openai", account: anns } });
 
-  // The workspace's OpenAI key picked before it is saved: her OpenAI work waits for it, the other two run.
-  await call(ann, "claude_choice_set", { choice: "hub_api" });
-  await call(ann, "model_choice_set", { provider: "google", choice: "subscription" });
-  const waiting = await call(ann, "model_choice_set", { provider: "openai", choice: "hub_api" });
-  expect(waiting.me).toMatchObject({ mayUseHubApi: false, runsOn: { kind: "refused", fix: expect.stringContaining("The workspace has no API key yet") } });
-  expect(runs()).toEqual({
-    claude: hubKey,
-    google: { provider: "google", account: anns },
-    openai: { message: "Connect your OpenAI to start this order.", fix: expect.stringContaining("The workspace has no API key yet") },
-  });
+  // Each plan removed moves its own provider alone: to its key, or with nothing set up for OpenAI, to the machine's own
+  // fx as before.
+  await call(ann, "claude_subscription_remove", {});
+  await call(ann, "model_signin_remove", { provider: "openai" });
+  expect(runs()).toEqual({ claude: hubKey, google: { provider: "google", account: anns }, openai: undefined });
   await call(ann, "openai_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   expect(runs().openai).toEqual({ provider: "openai", account: hubKey });
-
-  // Each switch flipped moves its own provider alone.
-  await call(ann, "claude_choice_set", { choice: "subscription" });
-  await call(ann, "model_choice_set", { provider: "google", choice: "hub_api" });
-  await call(ann, "model_choice_set", { provider: "openai", choice: "subscription" });
-  expect(runs()).toEqual({ claude: anns, google: { provider: "google", account: hubKey }, openai: { provider: "openai", account: anns } });
 });
