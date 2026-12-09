@@ -5,14 +5,14 @@
 // and Metro inlines them (Expo's public env). Releases and their over-the-air updates set both (mobile-release.yml,
 // build-release.yml); a build without them offers only its own hub's pairing and depends on nothing fleetd runs. Parsed by hand: React Native's URL has no searchParams.
 
-/** WorkOS's own sign-in page (AuthKit, PKCE): its address is WorkOS's, not fleetd's. */
-export const WORKOS_AUTHORIZE_URL = "https://api.workos.com/user_management/authorize";
+/** fleetd's own sign-in page on the accounts service (PKCE, WorkOS's authorize query), never WorkOS's hosted one. */
+export const SIGN_IN_PATH = "/sign-in";
 
 export interface CloudConfig {
   /** The accounts service's origin: https, no path. */
   readonly accountsUrl: string;
   readonly clientId: string;
-  /** WorkOS's authorize page; a stand-in's in tests. */
+  /** The sign-in page: the accounts service's own; a stand-in's in tests. */
   readonly authorizeUrl: string;
 }
 
@@ -32,10 +32,10 @@ const origin = (raw: string, local: boolean): string | null => {
 };
 
 /** The values as built, checked: null (no Sign In) unless both are set and the address is an https origin. */
-export const cloudConfig = (accounts: string | undefined, clientId: string | undefined, local: boolean, authorizeUrl: string = WORKOS_AUTHORIZE_URL): CloudConfig | null => {
+export const cloudConfig = (accounts: string | undefined, clientId: string | undefined, local: boolean, authorizeUrl?: string): CloudConfig | null => {
   if (accounts === undefined || accounts === "" || clientId === undefined || !/^[A-Za-z0-9_-]{1,100}$/u.test(clientId)) return null;
   const accountsUrl = origin(accounts, local);
-  return accountsUrl === null ? null : { accountsUrl, clientId, authorizeUrl };
+  return accountsUrl === null ? null : { accountsUrl, clientId, authorizeUrl: authorizeUrl ?? `${accountsUrl}${SIGN_IN_PATH}` };
 };
 
 /** This bundle's values. Each is read whole by name, the only way Metro inlines it; a development build may point at a stand-in. */
