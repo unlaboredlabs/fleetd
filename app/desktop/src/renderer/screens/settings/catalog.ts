@@ -32,7 +32,7 @@ const e = (group: GroupKey, name: string, description: string): Entry => ({ grou
 const ENTRIES: Readonly<Record<string, Entry>> = {
   "lead.start": e("lead", "Lead's role, rules and playbooks", "What the lead does, what it must never do, and how it runs a bug fix, a feature or research."),
   "lead.voice": e("lead", "Voice", "How the lead talks in chat: short bubbles, exact details, and the blocks it can show."),
-  "lead.profiles": e("lead", "Task profiles", "How the lead picks a profile for a task; added to its first message with the bot's allowed profiles."),
+  "lead.models": e("lead", "Models", "What the lead knows of the models its agents may run on, and how to pick one per task."),
   "task.brief.write": e("tasks", "Writer task", "First message of a task that changes code and opens a pull request."),
   "review.reviewer": e("reviews", "Reviewer", "Reviews a pull request each round, by the bot's review rules."),
   "steer.message": e("messages", "Your message to a running agent", "Your words (or the lead's) delivered straight to a running agent."),

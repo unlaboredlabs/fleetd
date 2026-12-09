@@ -73,44 +73,33 @@
    "perProject": true
   },
   {
-   "id": "lead.profiles",
+   "id": "lead.models",
    "kind": "start",
    "group": "lead",
-   "title": "Task profiles",
-   "sentWhen": "after the lead prompt, while the project allows more than the default profile (project_set)",
+   "title": "Models",
+   "sentWhen": "after the lead prompt, at every start of a lead in a bot with repos",
    "placeholders": [
     {
-     "name": "default",
+     "name": "models",
      "required": true,
-     "description": "the default profile's name"
-    },
-    {
-     "name": "profiles",
-     "required": true,
-     "description": "each profile the project allows, a line each with its note"
+     "description": "what its agents run on: under Auto, each model the workspace has connected with what it is for and its levels; under a pin, that model"
     }
    ],
    "rules": [
     {
-     "id": "default-unless-noted",
-     "label": "another profile only when its note fits the work",
-     "needle": "Name another only when its note fits the work",
-     "enforced": "prompt"
-    },
-    {
-     "id": "reviews-default",
-     "label": "reviews always run on the default",
-     "needle": "Reviews always run on the default",
+     "id": "reviews-on-agents-pick",
+     "label": "reviews always run on the bot's Agents pick",
+     "needle": "Reviews always run on this bot's Agents pick",
      "enforced": "code"
     },
     {
-     "id": "redo-on-default",
-     "label": "a task whose review finds blockers twice is redone on the default",
-     "needle": "redone on the default",
+     "id": "instructions-win",
+     "label": "the person's instructions on which model for what win",
+     "needle": "they win over this",
      "enforced": "prompt"
     }
    ],
-   "text": "## Task profiles\nEvery agent runs on a profile: a model, an effort and a speed. This project allows the ones below. `{{default}}` is the default: leave `profile` out of `spawn_agent` for it. Name another only when its note fits the work; when in doubt, the default.\n{{profiles}}\n- Reviews always run on the default, whatever you set.\n- A task on another profile whose review finds blockers twice is redone on the default: spawn the redo without `profile`.\n",
+   "text": "## Models\nEvery agent runs on a model at a reasoning level: a higher level thinks longer, slower and more thoroughly.\n{{models}}\n- Reviews always run on this bot's Agents pick, whatever you set; a risky PR's second opinion runs on the model its Review settings name, else one fleetd picks.\n- When the person's instructions say which model for what, they win over this.\n",
    "perProject": true
   },
   {

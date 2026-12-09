@@ -4,7 +4,7 @@
 import { defineGroup } from "../kit/group.ts";
 import { Fixture, HUB } from "../kit/fixture.ts";
 import { asText, type JsonObject } from "../kit/json.ts";
-import { profilesList } from "../settings/profiles.ts";
+import { answerAiPicks, profilesList } from "../settings/profiles.ts";
 import steps from "../setup/steps.json" with { type: "json" };
 
 const AT = "2026-10-12T09:00:00.000Z";
@@ -268,8 +268,9 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
   });
   for (const role of ["owner", "admin", "member"]) f.answer("person_set", { personId: "p_cccccccc", role }, { person: { ...bob, role } });
   f.answer("person_remove", undefined, { person: { ...bob, removedAt: f.now }, revoked: 1 });
-  // Every project › Agents: the hub's task profiles.
+  // The hub's task profiles, which older screens read, and Settings › AI's Models.
   f.answer("profiles_list", {}, profilesList());
+  answerAiPicks(f);
   // Providers: Google not connected yet, devbox the one machine to sign in, its Google page waiting for the code.
   answerGoogle(f, { machines: [{ machineId: "devbox", checked: true }], keyIn: [] });
   // The hub's GitHub App, and everyone's connection through it, for People's rows: Sam's and Alice's connected,
