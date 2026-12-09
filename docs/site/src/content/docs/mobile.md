@@ -110,7 +110,7 @@ Tap your picture at the top of Chats:
 
 Admins also get **Update** (updates the workspace and every machine) and **Restart Workspace**.
 
-Everything else lives in the desktop app and the web app: connections, devices, machines, providers and profiles,
+Everything else lives in the desktop app and the web app: connections, devices, machines, AI models,
 usage, billing, memory, share links, browser address, and making or deleting a workspace. A new cloud workspace's
 first steps on the phone still offer its billing and the Anthropic, OpenAI or Google pages.
 
