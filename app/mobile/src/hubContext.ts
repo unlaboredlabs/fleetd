@@ -150,6 +150,8 @@ export type ChatInfoParams = {
   /** Its setup commands and the image its agents' computers start from, each repo's (Computer.tsx), and a failed build's log. */
   Computer: { key: Key };
   ComputerLog: { log: string };
+  /** A PR, from its card in the chat (screens/pr): its review as one verdict. `title` shows until pr_get answers. */
+  Pr: { key: Key; repo: string; number: number; title?: string | undefined };
   /** One of its agents (screens/agent): at work, or once it ended, the record the workspace kept of it. */
   Agent: { key: Key; laneId: string; taskId?: string | undefined; title: string };
 } & VaultParams;
