@@ -14,7 +14,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
-import type { ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
+import type { AiPicksGetOutput, ProfilesListOutput, ProjectSetOutput } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const PERSON = caller("operate", true, { personId: "p_ada", name: "Ada" });
@@ -77,6 +77,7 @@ const until = async (what: () => boolean) => {
 const settle = () => Bun.sleep(30);
 
 const view = (t: ReturnType<typeof hubWithTools>) => t.call<ProfilesListOutput>("profiles_list", { projectRef: PROJECT });
+const picksView = (t: ReturnType<typeof hubWithTools>) => t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
 
 test("a bot with its own lead profile starts its lead on it", async () => {
   const t = hubWithTools();
@@ -89,6 +90,11 @@ test("a bot with its own lead profile starts its lead on it", async () => {
   expect(t.launched).toEqual(["opus"]);
   expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("opus");
   expect(events(t.hub).page(0).events.find((e) => e.type === "lead.started")?.data).toMatchObject({ profile: "opus" });
+  expect(await picksView(t)).not.toHaveProperty("leadRestart");
+  // A pick changed under it (switched at idle in the apps): Settings › AI offers Restart lead.
+  picks(t.hub).set(PROJECT, "leads", { model: "claude-sonnet-5-5", reasoning: "high" });
+  expect((await picksView(t)).leadRestart).toBe(true);
+  expect((await view(t)).leadRestart).toBe(true);
 });
 
 test("a bot's own pick reaches a lead mid-turn once the turn ends: its next message runs on the new model, with the recap", async () => {
@@ -101,6 +107,8 @@ test("a bot's own pick reaches a lead mid-turn once the turn ends: its next mess
   // Never stopped: the turn under way runs on, and the apps show the switch waiting on it.
   expect([t.launched.length, t.interrupted]).toEqual([1, []]);
   expect((await view(t)).leadRestarting).toBe(true);
+  // Restarts after its turn, on the new picks as on the old list.
+  expect(await picksView(t)).toMatchObject({ leadRestarting: true });
   chat(t.hub).add(PROJECT, { author: "lead", text: "Yes: it moved to /docs/start." });
   threadIs(t.hub, "idle");
   events(t.hub).append({ at: isoMs(t.clock.now()), type: "thread.completed", machineId: PROJECT.machineId, threadId: old, summary: "" });
@@ -113,6 +121,8 @@ test("a bot's own pick reaches a lead mid-turn once the turn ends: its next mess
   expect(lead.threadId).not.toBe(old);
   expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("sonnet");
   expect((await view(t)).leadRestarting).toBeUndefined();
+  const after = await picksView(t);
+  expect([after.leadRestart, after.leadRestarting]).toEqual([undefined, undefined]);
 });
 
 test("a lead whose last turn failed switches to its new profile as an idle one does, never held on the session that fails", async () => {

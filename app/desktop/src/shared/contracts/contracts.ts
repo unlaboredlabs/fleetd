@@ -456,10 +456,14 @@ export type AgentLane = {
   branch?: string;
   effort?: Effort;
   endedAt?: Timestamp;
+  /** It runs in its model's fast mode. */
+  fast?: true;
   laneId: string;
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
+  modelName?: string;
   pr?: PrRef;
   /** What it runs on: a task's own profile; a lead the one leads start on. Absent from older hubs. */
   profile?: ProfileName;
@@ -533,10 +537,14 @@ export type AgentRow = {
   branch?: string;
   effort?: Effort;
   endedAt?: Timestamp;
+  /** It runs in its model's fast mode. */
+  fast?: true;
   laneId: string;
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
+  modelName?: string;
   pr?: PrRef;
   /** What it runs on: a task's own profile; a lead the one leads start on. Absent from older hubs. */
   profile?: ProfileName;
@@ -663,6 +671,10 @@ export type AiPicksGetOutput = {
   autoLead?: AiModelRef;
   /** With a bot: its own picks. */
   bot?: AiBotPicks;
+  /** With a bot: its lead runs on another model than its Leads pick now (the apps offer Restart lead). */
+  leadRestart?: true;
+  /** With a bot: its lead was asked to restart and waits on its turn or its machine (Restarts after its turn). */
+  leadRestarting?: true;
   /** The workspace's Leads pick. */
   leads: AiPick;
   /** What a pick may name: connected companies' models, the newest of each family. */
@@ -4120,6 +4132,7 @@ export type KnownHubEventType =
   | "automation.run"
   | "checklist.changed"
   | "skills.changed"
+  | "ai_picks.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"

@@ -170,6 +170,11 @@
         "endedAt": {
           "$ref": "defs.json#/$defs/Timestamp"
         },
+        "fast": {
+          "const": true,
+          "description": "It runs in its model's fast mode.",
+          "type": "boolean"
+        },
         "laneId": {
           "maxLength": 80,
           "minLength": 1,
@@ -182,6 +187,10 @@
         "model": {
           "maxLength": 80,
           "minLength": 1,
+          "type": "string"
+        },
+        "modelName": {
+          "description": "The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs.",
           "type": "string"
         },
         "pr": {
@@ -415,6 +424,11 @@
         "endedAt": {
           "$ref": "defs.json#/$defs/Timestamp"
         },
+        "fast": {
+          "const": true,
+          "description": "It runs in its model's fast mode.",
+          "type": "boolean"
+        },
         "laneId": {
           "maxLength": 80,
           "minLength": 1,
@@ -427,6 +441,10 @@
         "model": {
           "maxLength": 80,
           "minLength": 1,
+          "type": "string"
+        },
+        "modelName": {
+          "description": "The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs.",
           "type": "string"
         },
         "pr": {
@@ -734,6 +752,16 @@
         "bot": {
           "$ref": "#/$defs/AiBotPicks",
           "description": "With a bot: its own picks."
+        },
+        "leadRestart": {
+          "const": true,
+          "description": "With a bot: its lead runs on another model than its Leads pick now (the apps offer Restart lead).",
+          "type": "boolean"
+        },
+        "leadRestarting": {
+          "const": true,
+          "description": "With a bot: its lead was asked to restart and waits on its turn or its machine (Restarts after its turn).",
+          "type": "boolean"
         },
         "leads": {
           "$ref": "#/$defs/AiPick",
