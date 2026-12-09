@@ -213,6 +213,48 @@ test("merge pass: dedupes within ±3 lines + same claim, votes by company, requi
   expect(needsProof(oneCo)[0]!.needsProof).toEqual({ kind: "breaker", excludeCompany: "claude" });
   expect(sameFinding(f("a.ts", 10, "Refund double-counts discount"), f("a.ts", 13, "Refund double-counts discount"))).toBe(true);
   expect(sameFinding(f("a.ts", 10, "Refund double-counts discount"), f("a.ts", 14, "Refund double-counts discount"))).toBe(false);
+  // Paraphrased descriptions of the SAME bug within ±3 lines still merge.
+  expect(
+    sameFinding(
+      f("src/s.ts", 10, "Session token is leaked to the request log"),
+      f("src/s.ts", 12, "The session token is written to the log on every request, leaking the secret"),
+    ),
+  ).toBe(true);
+  // Distinct bugs within ±3 lines sharing only a subject noun phrase NEVER merge and NEVER drop the second bug!
+  const distinctToken = mergeCouncil(
+    [
+      {
+        taskId: "T20",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [f("src/s.ts", 10, "The session token is written to the log on every request, leaking the secret")],
+      },
+      {
+        taskId: "T21",
+        lane: "google",
+        company: "google",
+        model: "gemini-4-neon",
+        findings: [f("src/s.ts", 12, "The session token expiry is never checked, so an expired token still logs in")],
+      },
+    ],
+    [],
+    { connectedCompanies: 2 },
+  );
+  expect(distinctToken.length).toBe(2);
+  expect(distinctToken.every((m) => m.why === "checking" && m.companies.length === 1)).toBe(true);
+  expect(
+    sameFinding(
+      f("src/b.ts", 10, "Deleting a bot leaves its review_rounds rows behind"),
+      f("src/b.ts", 12, "Deleting a bot cancels its running reviewers without telling the lead"),
+    ),
+  ).toBe(false);
+  expect(
+    sameFinding(
+      f("src/c.ts", 10, "The cache key omits tenantId, leaking another workspace's data"),
+      f("src/c.ts", 11, "The cache key is never invalidated after settings change"),
+    ),
+  ).toBe(false);
 });
 
 test("code enforcement: models never block on CI-owned checks and round 2+ never raises new blockers on unchanged round-1 code", () => {
@@ -221,6 +263,84 @@ test("code enforcement: models never block on CI-owned checks and round 2+ never
   expect(isCiOwned({ claim: "cargo check fails: syntax error in main.rs" })).toBe(true);
   expect(isCiOwned({ claim: "existing unit tests fail on this branch" })).toBe(true);
   expect(isCiOwned({ claim: "Refund path double-counts discount on multi-currency invoices" })).toBe(false);
+  // Real runtime bugs mentioning parse error, syntax error, type mismatch, or cannot find module are NEVER CI-owned.
+  expect(
+    isCiOwned({
+      claim: "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
+    }),
+  ).toBe(false);
+  expect(
+    isCiOwned({
+      claim: "Unescaped quote in the title produces an SQL syntax error and the insert fails, losing the PR row",
+    }),
+  ).toBe(false);
+  expect(
+    isCiOwned({
+      claim: "JSON.parse throws a parse error on an empty body, so the handler returns 500 to the phone",
+    }),
+  ).toBe(false);
+  expect(isCiOwned({ claim: "A string/number type mismatch at runtime makes the lookup always miss" })).toBe(false);
+  expect(isCiOwned({ claim: "At runtime require() throws cannot find module 'sharp' and the server crashes on start" })).toBe(false);
+  expect(isCiOwned({ claim: "The query helper fails to build the SQL filter when tags is empty" })).toBe(false);
+  // A finding proven by a written failing test (`repro.test`) is never filtered as CI-owned.
+  expect(
+    isCiOwned({
+      claim: "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
+      repro: REPRO,
+    }),
+  ).toBe(false);
+  expect(isCiOwned({ claim: "TS2322: Type 'string' is not assignable to type 'number'", repro: REPRO })).toBe(false);
+  const runtimeBlocked = mergeCouncil(
+    [
+      {
+        taskId: "T1",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [
+          f(
+            "src/auth.ts",
+            40,
+            "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
+            { repro: REPRO },
+          ),
+        ],
+      },
+      {
+        taskId: "T2",
+        lane: "google",
+        company: "google",
+        model: "gemini-4-neon",
+        findings: [
+          f(
+            "src/auth.ts",
+            41,
+            "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
+          ),
+        ],
+      },
+      {
+        taskId: "T3",
+        lane: "openai",
+        company: "openai",
+        model: "gpt-6.2-sol",
+        findings: [
+          f(
+            "src/auth.ts",
+            40,
+            "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
+          ),
+        ],
+      },
+    ],
+    [],
+    { connectedCompanies: 3 },
+  );
+  expect(runtimeBlocked.length).toBe(1);
+  expect(runtimeBlocked[0]!.bucket).toBe("must");
+  expect(runtimeBlocked[0]!.why).toBe("two");
+  expect(runtimeBlocked[0]!.companies).toEqual(["claude", "google", "openai"]);
+  expect(forWriter(runtimeBlocked).length).toBe(1);
 
   // Even when 2 companies agree on a CI-owned error, it is demoted to Note (never blocks).
   const ciMerged = mergeCouncil(

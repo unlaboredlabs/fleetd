@@ -330,7 +330,7 @@ export function normalizeClaim(claim: string): string {
   return claim
     .toLowerCase()
     .replace(/:\d+(?:-\d+)?\b/g, "")
-    .replace(/[`'"’“”.,;:!?()[\]{}<>]/g, " ")
+    .replace(/[`'"’“”.,;:!?()[\]{}<>-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -345,7 +345,7 @@ function claimTokens(claim: string): Set<string> {
   return out;
 }
 
-/** Whether two findings make the same claim (deterministic normalized + stemmed token overlap). */
+/** Whether two findings make the same claim (deterministic normalized + stemmed token similarity). */
 export function sameClaim(a: Pick<ReviewFinding, "claim">, b: Pick<ReviewFinding, "claim">): boolean {
   const na = normalizeClaim(a.claim);
   const nb = normalizeClaim(b.claim);
@@ -356,13 +356,18 @@ export function sameClaim(a: Pick<ReviewFinding, "claim">, b: Pick<ReviewFinding
   if (ta.size === 0 || tb.size === 0) return na === nb;
   const shorter = ta.size <= tb.size ? na : nb;
   const longer = ta.size <= tb.size ? nb : na;
-  if (Math.min(ta.size, tb.size) >= 2 && longer.includes(shorter)) return true;
+  const minLen = Math.min(ta.size, tb.size);
+  if (minLen >= 3 && longer.includes(shorter)) return true;
   let inter = 0;
   for (const t of ta) if (tb.has(t)) inter++;
-  const minLen = Math.min(ta.size, tb.size);
   const union = ta.size + tb.size - inter;
-  if (minLen === 1) return inter === 1;
-  return (inter >= 2 && inter / minLen >= 0.33) || inter / union >= 0.35;
+  if (minLen === 1) return inter === 1 && union <= 2;
+  const jaccard = inter / union;
+  const overlap = inter / minLen;
+  // Require high Jaccard (≥0.55) so two distinct bugs sharing only a subject noun phrase (e.g. "session token")
+  // never merge and drop the second bug; allow concise-vs-verbose paraphrases only when ≥4 tokens and ≥80% of
+  // the shorter claim appear in the longer one.
+  return (inter >= 2 && jaccard >= 0.55) || (inter >= 4 && overlap >= 0.8);
 }
 
 /** Whether two findings refer to the same defect (within ±3 lines and same claim, or identical claim when pathless). */
@@ -384,20 +389,25 @@ export function findingFingerprint(f: Pick<ReviewFinding, "path" | "line" | "cla
   return `${place}#${tokens || normalizeClaim(f.claim).slice(0, 40)}`;
 }
 
-// CI-owned failures: types, lint, formatting, build/compile, and existing CI test suite runs.
-// Evaluated on the finding's `claim` (never `repro`, so a real logic bug proved by a failing test is NOT filtered).
+// CI-owned failures: static typecheckers, linters/formatters, compile/build failures, and existing CI test suite runs.
+// Deliberately avoids generic runtime phrases ("parse error", "syntax error", "type mismatch", "cannot find module")
+// so real runtime bugs are never filtered; findings proven by a written failing test (`repro.test`) are never filtered.
+const RUNTIME_SIGNAL =
+  /\b(?:at runtime|runtime (?:error|crash|exception|failure|mismatch)|throws? (?:a |an )?(?:error|exception|typeerror|syntaxerror)|returns? 5\d\d|crashes? on|sql syntax|json\.parse|yaml parse|xml parse|csv parse)\b/i;
 const CI_TYPECHECK =
-  /\b(?:typecheck|type[- ]check|type error|type mismatch|tsc(?:-rs)?|mypy|pyright|flow error|ts\d{4}|not assignable to (?:type|parameter)|does not exist on type|cannot find (?:name|module)|implicit(?:ly)? has an ['"`]?any['"`]? type|property ['"`][^'"`]+['"`] is missing in type|expected \d+ arguments?, but got \d+|mismatched types)\b/i;
+  /\b(?:typecheck(?:er|ing)?|type[- ]check(?:er|ing)?|typescript error|tsc(?:-rs)?|mypy|pyright|flow error|ts\d{4}|error\[e\d{4}\]|not assignable to (?:type|parameter)|does not exist on type|implicit(?:ly)? has an ['"`]?any['"`]? type|property ['"`][^'"`]+['"`] is missing in type|expected \d+ arguments?, but got \d+)\b/i;
 const CI_LINT =
-  /\b(?:eslint|oxlint|biome|clippy|ruff|flake8|pylint|rubocop|golangci-lint|prettier|rustfmt|gofmt|lint(?:er|ing)? (?:error|warning|fail|failure|violation|issue)|formatting (?:error|issue|mismatch|diff)|unused (?:import|variable|binding|parameter)|import order|whitespace only)\b/i;
+  /\b(?:eslint|oxlint|biome|clippy|ruff|flake8|pylint|rubocop|golangci-lint|prettier|rustfmt|gofmt|lint(?:er|ing)? (?:error|warning|fail|failure|violation|issue|check)|formatting (?:error|issue|mismatch|diff|check)|unused (?:import|variable|binding|parameter)|import order|whitespace only)\b/i;
 const CI_BUILD =
-  /\b(?:does not compile|won't compile|fails? to compile|compil(?:e|ation) (?:error|fail|failure)|fails? to build|build (?:error|fail|failure|breaks?)|syntax error|parse error|cargo check fails?|bun run (?:check|build|typecheck|lint) fails?)\b/i;
+  /\b(?:does not compile|won't compile|fails? to compile|compil(?:e|ation) (?:error|fail|failure)|fails? to build(?=$|[.,;:\s]+(?:on|in|due|because|with)\b|$)|(?:^|ci |vite |webpack |cargo |package |app |bundle )build (?:error|fails?|failure)|cargo check fails?|(?:bun|pnpm|npm|yarn) run (?:check|build|typecheck|lint) fails?)\b/i;
 const CI_TESTS =
-  /\b(?:existing (?:unit |integration )?tests? fail|test suite fails?|unit tests? fail|ci (?:check|job|build|tests?)? fails?|pnpm test fails?|cargo test fails?|vitest fails?)\b/i;
+  /\b(?:existing (?:unit |integration )?tests? fail|test suite fails?|unit tests? fail|ci (?:check|job|build|tests?)? fails?|(?:pnpm|npm|yarn|bun|cargo|pytest|vitest|jest) test fails?)\b/i;
 
 /** Whether a finding is something CI checks on its own (types, lint, tests, build), so models never block on it. */
-export function isCiOwned(finding: Pick<ReviewFinding, "claim">): boolean {
+export function isCiOwned(finding: Pick<ReviewFinding, "claim" | "repro">): boolean {
+  if (finding.repro?.test !== undefined && finding.repro.test.trim() !== "") return false;
   const claim = finding.claim;
+  if (RUNTIME_SIGNAL.test(claim)) return false;
   return CI_TYPECHECK.test(claim) || CI_LINT.test(claim) || CI_BUILD.test(claim) || CI_TESTS.test(claim);
 }
 
@@ -609,8 +619,9 @@ export function mergeCouncil(
       return { ...base, bucket: "note", counts: false, why: "non_blocking" };
     }
 
-    // 2. Models never block on what CI checks (types, lint, tests, build).
-    if (isCiOwned(c.finding)) {
+    // 2. Models never block on what CI checks (types, lint, tests, build); findings proven by a failing test
+    // (`repro.test`) are never filtered as CI-owned.
+    if (isCiOwned(base.finding)) {
       return { ...base, bucket: "note", counts: false, why: "ci_owned" };
     }
 
