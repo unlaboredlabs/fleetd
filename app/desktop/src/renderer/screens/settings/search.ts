@@ -44,7 +44,7 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.github": "Connections",
   "hub.billing": "Billing",
   "hub.signin": "Sign-in",
-  "hub.browser": "Browser address",
+  "hub.browser": "Route browser traffic",
   "hub.audit": "Audit log",
   "hub.share": "Share links",
   "hub.updates": "Updates",
@@ -189,7 +189,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.billing.warnings", label: "Spend warnings", tab: "hub.billing", keywords: ["warnings", "alert", "email", "50%", "80%", "low credits", "notify"] },
   { key: "hub.billing.limits", label: "Spend limits", tab: "hub.billing", keywords: ["limit", "spend limit", "per member", "per person", "per bot", "budget"] },
   page("hub.signin", ["sign in", "sign-in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"]),
-  page("hub.browser", ["browser address", "ip", "ip address", "home ip", "proxy", "my own proxy", "through my computer", "my computer", "browser traffic", "send traffic through", "residential", "captcha", "outgoing address", "egress"]),
+  page("hub.browser", ["browser address", "ip", "ip address", "home ip", "proxy", "my own proxy", "your own proxy", "through my computer", "my computer", "route browser traffic", "one of your computers", "browser traffic", "send traffic through", "residential", "captcha", "outgoing address", "egress"]),
   page("hub.share", ["share", "share link", "preview", "dev server", "port", "link", "phone", "tunnel", "expose"]),
   page("hub.audit", ["audit", "audit log", "log", "history", "who did", "security", "compliance", "export", "csv", "activity"]),
   { key: "audit.approved", label: "Ran without asking", tab: "hub.audit", keywords: ["checker", "log", "auto-approved", "yolo", "never ask", "history"] },
@@ -223,7 +223,7 @@ const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
 
 /**
  * What `administers` may find: everyone gets You and Projects; only an owner or admin, the Hub group too. The Vault's
- * pages only on a hub that serves it (`vault`); Sign-in and Browser address only on a fleetd cloud workspace (`signin`), and where the
+ * pages only on a hub that serves it (`vault`); Sign-in and Route browser traffic only on a fleetd cloud workspace (`signin`), and where the
  * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`),
  * where Machines has no providers a team connects with its own key. Move to the cloud only where its row shows (`move`,
  * MoveToCloud.tsx's useMoveShown).

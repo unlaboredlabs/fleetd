@@ -463,14 +463,14 @@ export class BrowserBroker {
       throw new ToolError(
         "failed",
         `The browser didn't start: the workspace's own address for browsers couldn't be read (${(e as Error).message}).`,
-        `try session_start again in a moment; if it keeps failing, say so in your result: a workspace admin can check it in ${settingsPath("Machines", "Browser address")}`,
+        `try session_start again in a moment; if it keeps failing, say so in your result: a workspace admin can check it in ${settingsPath("Machines", "Route browser traffic")}`,
       );
     }
     if (route.kind === "down") {
       throw new ToolError(
         "failed",
         `The browser didn't start: ${route.message}`,
-        `say so in your result: the workspace's browsers go out only through that address, set in ${settingsPath("Machines", "Browser address")}`,
+        `say so in your result: the workspace's browsers go out only through that address, set in ${settingsPath("Machines", "Route browser traffic")}`,
       );
     }
     return route.kind === "via";

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// Settings › Workspace › Machines › Browser address on a fleetd cloud workspace: off by default with the computers' own address,
-// Through my computer with a machine picked (an offline one says so, and the state's problem shows), My own proxy with
+// Settings › Workspace › Machines › Route browser traffic on a fleetd cloud workspace: off by default with the computers' own address,
+// Through one of your computers with a machine picked (an offline one says so, and the state's problem shows), Your own proxy with
 // a URL checked before it's sealed and sent by main (never through the workspace call itself), Off again; a workspace
 // without the tools says so; a self-hosted workspace has no such page.
 import { act, type ReactNode } from "react";
@@ -159,9 +159,25 @@ const type = async (input: HTMLInputElement, text: string) => {
 const mode = () => host.querySelector("[data-egress-mode]")?.getAttribute("data-egress-mode");
 const address = () => host.querySelector("[data-egress-address]")?.textContent;
 
+it("is one row at rest, and shows a computer's details and the address sites see only once routed through it", async () => {
+  await render();
+  expect(mode()).toBe("off");
+  expect(host.querySelectorAll("[role='combobox']").length).toBe(1);
+  expect(address()).toBeUndefined();
+  await pick("Route browser traffic", "Through one of your computers");
+  await pick("Computer to route browser traffic through", "Laptop (offline)");
+  await click(button("Save"));
+  expect(sets).toEqual([{ mode: "machine", machineId: "laptop" }]);
+  expect(host.textContent).toContain("Laptop is offline");
+  await pick("Route browser traffic", "Off");
+  expect(sets.at(-1)).toEqual({ mode: "off" });
+  expect(host.querySelectorAll("[role='combobox']").length).toBe(1);
+  expect(address()).toBeUndefined();
+});
+
 it("seals a pasted proxy URL in main, after checking it, and never sends it through the workspace call", async () => {
   await render();
-  await pick("Send browser traffic through", "My own proxy");
+  await pick("Route browser traffic", "Your own proxy");
   const input = host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']");
   if (input === null) throw new Error("no proxy field");
   await type(input, "ftp://u:hunter2@proxy.example.com:21");

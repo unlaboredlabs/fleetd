@@ -6,7 +6,7 @@
 // machines, Add machine at the title's end or in the empty list, each machine's page with Repair while it isn't well,
 // what is wrong with it, its role, its screens, its max agents and Remove; then updates, Updates.tsx: where the
 // workspace and each machine stand, Update now and Update automatically; Share links; on a fleetd cloud workspace that
-// can, Browser address; on a self-hosted one an owner can move, Move to the cloud at its foot). Usage & billing: Usage,
+// can, Route browser traffic; on a self-hosted one an owner can move, Move to the cloud at its foot). Usage & billing: Usage,
 // and on a fleetd cloud workspace with fleetd's computers Billing beside it under tabs, Delete workspace at the foot of
 // the last. Audit log. Every bot: the instructions and skills every bot gets, and the workspace-wide built-in prompts
 // from its foot. Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
@@ -230,7 +230,7 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
     );
   }
   switch (tab) {
-    // Sign-in is a part of People; Updates, Share links and Browser address of Machines; Tools & skills and Instructions
+    // Sign-in is a part of People; Updates, Share links and Route browser traffic of Machines; Tools & skills and Instructions
     // of Every bot; Hub accounts (Setup's once) of Connections, the GitHub App's page once (settings/route.ts).
     case "hub.people":
     case "hub.signin":
@@ -273,8 +273,8 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
  * the list, and with none yet the empty list holds the button instead); the fleet cap over them all; the providers the
  * workspace connects with its own keys, one list, each with what it can run (Tailscale is Connections'); what runs
  * where, a row per kind of work with the same choice; then updates, the one status of them and the Update automatically
- * switch; Share links; Browser address, where the workspace can send it elsewhere; and Move to the cloud at the foot.
- * Updates, Share links and Browser address were pages of their own once: a link to one lands on its part.
+ * switch; Share links; Route browser traffic, where the workspace can send it elsewhere; and Move to the cloud at the foot.
+ * Updates, Share links and Route browser traffic were pages of their own once: a link to one lands on its part.
  */
 function Machines() {
   const [open, setOpen] = useState<{ view: View; at: number }>();

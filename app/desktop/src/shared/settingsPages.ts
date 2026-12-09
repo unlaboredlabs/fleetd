@@ -9,7 +9,7 @@ export const YOU_PAGES = { general: "General", accounts: "Account", ai: "AI", me
  * The admins' group: Workspace, on a self-hosted workspace and a fleetd cloud one alike, one page per thing the
  * workspace connects or keeps. Setup guide is no page: its row opens the first run's guide again while steps are left.
  * What was a page of its own once is a part of one of these now (renderer/screens/settings/route.ts): Sign-in of
- * People, Share links, Updates, Browser address and Move to the cloud of Machines, Billing a tab of Usage & billing (Delete
+ * People, Share links, Updates, Route browser traffic and Move to the cloud of Machines, Billing a tab of Usage & billing (Delete
  * workspace at its foot), the vault key of Vault.
  */
 export const HUB_PAGES = {

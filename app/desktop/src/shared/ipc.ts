@@ -242,7 +242,7 @@ export const SandboxKeyRequest = z.strictObject({
 export type SandboxKeyRequest = z.infer<typeof SandboxKeyRequest>;
 
 /**
- * "My own proxy" for the workspace's browsers (Settings › Workspace › Browser address): main checks `url`, seals it to
+ * "Your own proxy" for the workspace's browsers (Settings › Workspace › Machines › Route browser traffic): main checks `url`, seals it to
  * `boxPubKey`, the hub's own key from browser_egress_get, and calls browser_egress_set. Nothing returns the URL.
  */
 export const BrowserProxyRequest = z.strictObject({
