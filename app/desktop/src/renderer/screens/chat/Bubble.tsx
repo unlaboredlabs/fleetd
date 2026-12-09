@@ -2,8 +2,10 @@
 // stack, its inner corners tight. A lead message the hub split shows one bubble per part, its blocks as
 // cards. While the lead writes, its bot stands in the reply's place saying so (WakeRow.tsx) until the text is whole. Hovering a bubble shows its time and, on the
 // lead's, Reply; right-clicking one copies it, and on the lead's replies to it too. A reply of yours
-// shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A text
-// between this bot's lead and another's is one quiet row ("To Shop", its first words) that opens to the whole text.
+// shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A
+// message from another bot's lead, an agent or an integration is an ordinary bubble on the lead's side under one quiet
+// centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
+// says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/contracts";
@@ -27,6 +29,7 @@ import {
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
+import { FromLabel } from "./FromLabel";
 import { ChatShotsContext, ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
@@ -312,18 +315,21 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
+  // Another bot's lead, an agent or an integration, writing in the chat as it is now (not a past order's lines).
+  const outside = i.author === "agent" && !r.history;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
   return (
     <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
       <div
         ref={box}
-        className={cx(s.message, r.run && s.messageHead, (r.history || i.author === "agent") && s.quietMessage, mine && s.mine)}
+        className={cx(s.message, r.run && (outside ? s.messageFrom : s.messageHead), r.history && s.quietMessage, mine && s.mine)}
         data-entry="message"
         data-author={i.author}
         data-mine={mine ? "" : undefined}
         data-glide="row"
       >
-        {r.head && !mine && i.author !== "lead" ? (
+        {r.run && outside ? <FromLabel message={i.message} /> : null}
+        {r.head && !mine && i.author !== "lead" && !outside ? (
           <div className={s.head} data-head>
             <Text size="xs" tone="quiet">
               {r.by ?? authorLabel(i)}

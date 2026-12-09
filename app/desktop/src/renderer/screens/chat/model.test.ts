@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import type { ChatMessage } from "../../src/data/chat-contract";
+import { shortClock } from "./format";
 import { authorLabel, chatRows, heldLabel, type Row } from "./model";
 
 const at = (d: number, h: number, m = 0) => new Date(Date.UTC(2026, 9, d, h, m)).toISOString();
@@ -73,11 +74,39 @@ describe("the chat's rows", () => {
     const r = rows([item("a", "lead", at(18, 9)), item("s", "lead", "", { state: "streaming" })]);
     expect(r.map((x) => (x.kind === "day" ? `day:${x.label}` : x.kind === "message" ? `message:${x.item.id}` : x.kind))).toEqual([
       "top",
-      "day:Yesterday",
+      `day:Yesterday ${shortClock(at(18, 9), "UTC")}`,
       "message:a",
+      // No time to say: the day alone.
       "day:Today",
       "message:s",
     ]);
+  });
+
+  it("say the day and time once, over a day's first message and over one after a long pause, never per message", () => {
+    const r = rows([item("a", "lead", at(18, 16)), item("b", "human", at(19, 9)), item("c", "lead", at(19, 9, 2)), item("d", "human", at(19, 11, 30)), item("e", "lead", at(19, 11, 31))]);
+    const clock = (d: number, h: number, m = 0) => shortClock(at(d, h, m), "UTC");
+    expect(r.flatMap((x) => (x.kind === "day" || x.kind === "time" ? [`${x.kind}:${x.label}`] : x.kind === "message" ? [x.item.id] : []))).toEqual([
+      `day:Yesterday ${clock(18, 16)}`,
+      "a",
+      `day:Today ${clock(19, 9)}`,
+      "b",
+      "c",
+      `time:Today ${clock(19, 11, 30)}`,
+      "d",
+      "e",
+    ]);
+  });
+
+  it("group another bot's texts, and an agent's messages, as any run: one label over the run, a new one for whoever writes next", () => {
+    const from = (by: string, to?: string) => ({ by, lead: { handle: "N1", ...(to === undefined ? {} : { to }) } }) as unknown as ChatItem["message"];
+    const items = [
+      item("a", "agent", at(19, 9), { message: from("Shop") }),
+      item("b", "agent", at(19, 9, 1), { message: from("Shop") }),
+      item("c", "lead", at(19, 9, 2)),
+      item("d", "agent", at(19, 9, 3), { message: from("Ours", "Shop") }),
+      item("e", "agent", at(19, 9, 4), { message: { by: "sandbox-watch" } as ChatItem["message"] }),
+    ];
+    expect(rows(items).flatMap((x) => (x.kind === "message" ? [`${x.item.id}:${x.run ? "run" : "-"}`] : x.kind === "fold" ? ["fold"] : []))).toEqual(["a:run", "b:-", "c:run", "d:run", "e:run"]);
   });
 
   it("link a reply to the message its replyTo names, over an older one its quote matches too", () => {
