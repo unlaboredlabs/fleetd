@@ -4,7 +4,9 @@
 # the commit to pass (build-release.yml's ci job): a build takes longer than CI, so that wait costs nothing, where
 # starting after CI put CI's 5 minutes before every build. A failed CI publishes nothing; CI re-run on that commit
 # and passing then builds it again (the workflow_run trigger, which takes only re-runs: a first pass's commit is
-# already building from its push).
+# already building from its push), but only while that commit is still main's newest. An older one's change ships with
+# the newer commit's build, and building the older one would take the one waiting place from that newer build: on
+# Dec 9 a re-run of #2589's CI built it in the place of #2591's, which then waited for the next merge.
 # A build takes longer than merges come, so a newer push never cancels a running edge build: it waits, and a still
 # newer one replaces it while it waits, so the newest builds next and the ones between are skipped. A run for a commit
 # edge already holds, or an older one, stops at its plan in seconds rather than holding the one build slot for a whole
@@ -38,12 +40,14 @@ on:
         default: false
 
 concurrency:
-  # A CI completion that builds nothing (a first pass, whose commit builds from its push, or a failure) is a run too, and
-  # in release-edge it would take the one waiting place and cancel the push build waiting there: it gets a group of its
-  # own and ends at once. Only a passing CI re-run joins release-edge, as it builds.
+  # A CI completion that builds nothing (a first pass, whose commit builds from its push, a failure, or a re-run of a
+  # commit main has moved past) is a run too, and in release-edge it would take the one waiting place and cancel the
+  # push build waiting there: it gets a group of its own and ends at once. Only a passing CI re-run of main's newest
+  # commit joins release-edge, as it builds.
   group: >-
     ${{ github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' &&
-    github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1) &&
+    github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1 &&
+    github.event.workflow_run.head_sha == github.sha) &&
     format('edge-noop-{0}', github.run_id) ||
     github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'release-edge' ||
     format('release-dry-run-{0}', github.ref) }}
@@ -52,11 +56,12 @@ concurrency:
 
 jobs:
   edge:
-    # A push to main, or CI passing on a re-run of a main push's run (its first pass's commit built from the push).
+    # A push to main, or CI passing on a re-run of a main push's run (its first pass's commit built from the push) whose
+    # commit is still main's newest (github.sha, for a workflow_run: the default branch's newest commit).
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.run_attempt > 1)
+      github.event.workflow_run.run_attempt > 1 && github.event.workflow_run.head_sha == github.sha)
     uses: ./.github/workflows/build-release.yml
     with:
       channel: edge
