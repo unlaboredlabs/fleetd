@@ -15,8 +15,8 @@ export const binDir = (home: string) => join(home, "bun-copies");
 /** The wrapper's mark, its second line: how one fleet's wrapper knows another's, so neither runs the other as bun. */
 export const MARK = "# fleetd's: an agent's bun install copies packages out of bun's shared cache, never hard-links them.";
 
-/** Bun's commands that install packages into node_modules. */
-export const INSTALLS = ["install", "i", "add", "a", "update", "remove", "rm", "link"];
+/** Bun's commands that install packages into node_modules (`ci` is `install --frozen-lockfile`). */
+export const INSTALLS = ["install", "i", "ci", "add", "a", "update", "remove", "rm", "link"];
 
 const quoted = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 

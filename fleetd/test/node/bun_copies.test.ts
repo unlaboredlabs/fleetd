@@ -86,6 +86,17 @@ test("bun add copies too", () => {
   expect(statSync(join(root, "a", "node_modules", "tiny", "index.js")).nlink).toBe(1);
 });
 
+test("bun ci (install from the lockfile) copies too", () => {
+  const { root, home, cache } = machine();
+  const env: Record<string, string> = { PATH: BASE };
+  addToPath(home, env);
+  const a = join(root, "a");
+  expect(bun(a, env.PATH!, cache, ["install"]).code).toBe(0);
+  rmSync(join(a, "node_modules"), { recursive: true });
+  expect(bun(a, env.PATH!, cache, ["ci"]).code).toBe(0);
+  expect(statSync(join(a, "node_modules", "tiny", "index.js")).nlink).toBe(1);
+});
+
 test("other commands run as they are, and two fleets' wrappers on one PATH don't run each other", () => {
   const { root, cache } = machine();
   const env: Record<string, string> = { PATH: BASE };
