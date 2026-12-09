@@ -9,6 +9,7 @@ import {
   isFolded,
   isHidden,
   labelActions,
+  labelWords,
   memorySections,
   moveChat,
   nameProblem,
@@ -148,5 +149,7 @@ describe("a bot hidden and unhidden (W1358)", () => {
     expect(drawn(sectionLines(rows, [hidden, home], ["~hidden:open"]))).toEqual(["[Bots]", "m1/api", "[Home]", "m1/garden", "[Hidden]", "m1/old"]);
     const waits = [row("m1/old", { want: "reply" })];
     expect(drawn(sectionLines(waits, [hidden], []))).toEqual(["[Hidden folded •]"]);
+    const label = sectionLines(waits, [hidden], []).find((l) => l.t === "section");
+    expect(label?.t === "section" && labelWords(label)).toBe("Hidden, folded, 1 chat, one waits on you");
   });
 });

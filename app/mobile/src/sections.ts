@@ -153,9 +153,12 @@ export const sectionLines = (rows: readonly ChatRow[], sections: readonly Sectio
   return [...lines, ...mine];
 };
 
-/** What VoiceOver says of a label: its name, folded or open, and what a folded one holds. */
+/** What VoiceOver says of a label: its name, folded or open, and what a folded one holds. Hidden's dot is only for a
+ * bot that waits on you, so it says that. */
 export const labelWords = (line: Extract<SectionLine, { t: "section" }>): string =>
-  line.folded ? [line.section.name, "folded", line.count === 1 ? "1 chat" : `${String(line.count)} chats`, ...(line.dot ? ["something new inside"] : [])].join(", ") : `${line.section.name}, open`;
+  line.folded
+    ? [line.section.name, "folded", line.count === 1 ? "1 chat" : `${String(line.count)} chats`, ...(line.dot ? [line.section.id === HIDDEN.id ? "one waits on you" : "something new inside"] : [])].join(", ")
+    : `${line.section.name}, open`;
 
 /** Where Move to Section can send a chat: each of the person's sections, none, or a new one. Hidden is none of them
  * (the hold menu's Hide and Unhide are): a hidden chat has none ticked. */
