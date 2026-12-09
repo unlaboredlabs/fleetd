@@ -45,6 +45,7 @@ import { Breakers, type Opened, type Paused, QUIET_MS, WINDOW_MS } from "./break
 import * as duplicates from "./duplicates.ts";
 import { Lock, Notify } from "./lock.ts";
 import { type BranchPrError, holdsPr, ORIGIN_TIMEOUT_SEC, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT_MS, shortRemote, taskPrUrl } from "./pr.ts";
+import { decideAnnounceOnly, isAnnounceOnly, MAX_ANNOUNCE_CONTINUES } from "./announce.ts";
 import { openCiWaits } from "./ci_wait.ts";
 import {
   hubTaskPorts,
@@ -140,11 +141,6 @@ const KEPT_ROOM = 1_800;
 const WHOLE_READ_GRACE_MS = 1_000;
 /** The thread events that may end a task, whose whole reply the follower reads before taking the lock. */
 const ENDING_EVENTS: ReadonlySet<HubEventType> = new Set(["thread.completed", "thread.failed", "thread.interrupted"]);
-/** How many consecutive announce-only (zero-tool-call) turns fleetd continues automatically before failing the task. */
-const MAX_ANNOUNCE_CONTINUES = 2;
-const ANNOUNCE_CONTINUE_MESSAGE =
-  "Your last turn ended with no tool calls, no armed wait, and no question to your lead. Do the work now in this turn with tool calls; end a turn only when done, waiting on an armed wait, or asking.";
-
 /** How long a run a task was continued in may take to show up before the ends of other runs count again. */
 const CONTINUED_RUN_WAIT_MS = 2 * 60 * 1000;
 const ALSO_WRITING_MAX = 10;
@@ -1659,21 +1655,15 @@ export class Tasks {
         // An agent there got its work done: the machine is fine again.
         this.closeBreaker(machineId, task);
         if (await this.isAnnounceOnlyTurn(task, threadRef, event)) {
-          const count = (this.announceContinues.get(task.taskId) ?? 0) + 1;
-          if (count <= MAX_ANNOUNCE_CONTINUES) {
-            this.announceContinues.set(task.taskId, count);
-            console.info(`announce-only turn continued (${task.taskId}, ${count}/${MAX_ANNOUNCE_CONTINUES})`);
-            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: ANNOUNCE_CONTINUE_MESSAGE }, true);
+          const decision = decideAnnounceOnly(this.announceContinues.get(task.taskId) ?? 0);
+          if (decision.action === "continue") {
+            this.announceContinues.set(task.taskId, decision.count);
+            console.info(`announce-only turn continued (${task.taskId}, ${decision.count}/${MAX_ANNOUNCE_CONTINUES})`);
+            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: decision.message }, true);
             return;
           }
           this.announceContinues.delete(task.taskId);
-          await this.finish(
-            stored,
-            "failed",
-            "Agent ended 3 turns in a row without making any tool calls, arming a wait, or asking its lead.",
-            endCauseOf(event) ?? "completed",
-            undefined,
-          );
+          await this.finish(stored, "failed", decision.reason, endCauseOf(event) ?? "completed", undefined);
           return;
         }
         this.announceContinues.delete(task.taskId);
@@ -1700,18 +1690,23 @@ export class Tasks {
 
   /** Whether a completed turn made zero tool calls, armed no wait, asked no question, and made no PR/branch change. */
   private async isAnnounceOnlyTurn(task: Task, threadRef: ThreadRef, event: HubEvent): Promise<boolean> {
-    if ((event.data as Record<string, unknown> | undefined)?.toolCalls !== 0) return false;
-    if (this.closedOrder(task)) return false;
-    if (this.asking.has(task.taskId) || this.asked.has(task.taskId)) return false;
-    if (openCiWaits(this.db).get(task.taskId)?.length) return false;
+    const rawToolCalls = (event.data as Record<string, unknown> | undefined)?.toolCalls;
+    const toolCalls = typeof rawToolCalls === "number" ? rawToolCalls : undefined;
     const watchingUntil = store(this.hub).threadGet(threadRef)?.thread.watchingUntil;
-    if (watchingUntil !== undefined && watchingUntil > this.nowIso()) return false;
-    if ((task.result?.prUrl ?? task.pr) !== undefined) return false;
-    if (task.kind === "write") {
+    const hasArmedWait = Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso());
+    // Review tasks always have `task.pr` set to the PR under review; only a writer's own PR or worktree changes count.
+    let hasPrOrBranchChange = task.kind === "write" && (task.result?.prUrl ?? task.pr) !== undefined;
+    if (!hasPrOrBranchChange && task.kind === "write" && toolCalls === 0) {
       const changes = await this.ports.changes(threadRef);
-      if (changes?.paths.length) return false;
+      if (changes?.paths.length) hasPrOrBranchChange = true;
     }
-    return true;
+    return isAnnounceOnly({
+      toolCalls,
+      closedOrder: this.closedOrder(task),
+      hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId),
+      hasArmedWait,
+      hasPrOrBranchChange,
+    });
   }
 
   /**
