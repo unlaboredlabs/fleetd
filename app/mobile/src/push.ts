@@ -6,7 +6,7 @@
 // notification's buttons (Approve and Deny, Review, Reply) are its category, which the hub picks inside the sealed
 // payload; what each does is `act`, over a connection of its own, since the app may have been started only for it.
 // Reading a payload and what shows for it is pushPayload.ts's, which the package exports.
-import type { HubError, HumanRequest } from "./desktop";
+import type { HubError, HumanRequest, PushNotify } from "./desktop";
 import { HubClient, READY_TIMEOUT_MS, type Transport } from "./hub/client";
 import { categoryOf, openPayload as openWith, readPayload, routeFrom, routeOf, shownOf, type PushPayload, type Route, type Shown } from "./pushPayload";
 import { openSealed, toBase64, type KeyPair } from "./seal";
@@ -43,6 +43,8 @@ export interface PushDeps {
   /** The hub's id for this phone's registration (`pd_…`), kept to remove it at Disconnect. */
   readonly saveDevice: (deviceId: string) => Promise<void>;
   readonly loadDevice: () => Promise<string | null>;
+  /** This phone's notification switches (notifySwitches.ts), sent with each registration; absent sends none. */
+  readonly notify?: () => PushNotify;
   /** The chat on screen (null: none), whose notifications don't show while the app is open (inApp). */
   readonly onScreen?: (key: Key | null) => void;
 }
@@ -52,7 +54,7 @@ export type Registered =
   | { readonly t: "no_token" }
   | { readonly t: "failed"; readonly error: HubError };
 
-/** Registers {platform, token, public key, name} with the hub; the same token again updates its device. */
+/** Registers {platform, token, public key, name, its switches} with the hub; the same token again updates its device. */
 export const registerDevice = async (client: HubClient, deps: PushDeps, token?: string): Promise<Registered> => {
   let pushToken: string | null;
   try {
@@ -62,7 +64,13 @@ export const registerDevice = async (client: HubClient, deps: PushDeps, token?: 
   }
   if (pushToken === null || pushToken === "") return { t: "no_token" };
   const { publicKey } = await deps.keys();
-  const r = await client.call("push_device_register", { platform: deps.platform, token: pushToken, publicKey: toBase64(publicKey), name: deviceName(deps.deviceName) });
+  const r = await client.call("push_device_register", {
+    platform: deps.platform,
+    token: pushToken,
+    publicKey: toBase64(publicKey),
+    name: deviceName(deps.deviceName),
+    ...(deps.notify === undefined ? {} : { notify: { ...deps.notify() } }),
+  });
   if (!r.ok) return { t: "failed", error: r.error };
   await deps.saveDevice(r.output.device.deviceId);
   return { t: "registered", deviceId: r.output.device.deviceId, relay: r.output.relay };

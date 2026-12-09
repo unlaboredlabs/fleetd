@@ -133,7 +133,8 @@ function ChatInfo() {
   const stripBars = useStripBars(t.grouped);
   return (
     <InfoStack.Navigator screenLayout={stripRoom} screenOptions={stripBars}>
-      <InfoStack.Screen name="Info" component={Info} options={{ ...pushed(t, "Info"), ...backTo(t, () => root.goBack()) }} />
+      {/* Info is a document (List.tsx plain sections): its bar and page on the page's own ground, not the grouped one. */}
+      <InfoStack.Screen name="Info" component={Info} options={{ ...pushed(t, "Info"), ...backTo(t, () => root.goBack()), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
       <InfoStack.Screen name="Rename" component={Rename} options={pushed(t, "Name")} />
       <InfoStack.Screen name="Profiles" component={Profiles} options={pushed(t, "Agent Profiles")} />
       <InfoStack.Screen name="LeadModel" component={LeadModel} options={pushed(t, "Lead Model")} />

@@ -105,6 +105,26 @@ describe("registering the phone", () => {
     session.stop();
     expect(os.listeners.size).toBe(0);
   });
+
+  it("sends this phone's switches with it, and sends them again once one changes", async () => {
+    const hub = fakeHub();
+    const os = fakeOs();
+    let switches = { needsMe: true, finished: true, machineOffline: true };
+    const session = new Session({ hub: "http://devbox:4790", key: "fld_abcdefxyz", transport: hub.transport, push: { ...os.deps, notify: () => switches } });
+    session.start();
+    hub.ready();
+    await flush();
+    hub.answer("push_device_register", device("pd_aaaaaaaa"));
+    await flush();
+    switches = { ...switches, finished: false };
+    session.registerPush();
+    await flush();
+    expect(registers(hub).map((m) => (m.input as { notify?: unknown }).notify)).toEqual([
+      { needsMe: true, finished: true, machineOffline: true },
+      { needsMe: true, finished: false, machineOffline: true },
+    ]);
+    session.stop();
+  });
 });
 
 describe("Disconnect", () => {
