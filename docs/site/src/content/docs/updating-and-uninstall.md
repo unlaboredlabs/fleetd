@@ -47,8 +47,10 @@ prints the `ln -sf` line that makes it run the updated one.
 
 ## The desktop app {#app}
 
-The app checks for updates on its own and downloads them in the background. When one is ready, Settings › General
-shows **Restart to update**. If you don't restart, it installs the next time you quit.
+The app checks for updates on its own every 2 minutes and downloads them in the background. When one is ready, it
+installs itself at the next quiet moment: no fleetd window in front and nobody at the computer for 2 minutes, or no
+window open at all. The app restarts and comes back as it was, its window in the same place and on the same screen,
+without taking the focus. Until then Settings › General shows **Restart to update**, and quitting installs it too.
 
 - **Check for Updates…** is in the fleetd menu on macOS, in Help on Linux, and in the command palette.
 - The Linux `.deb` package can't update itself: the app shows the download and the install command.

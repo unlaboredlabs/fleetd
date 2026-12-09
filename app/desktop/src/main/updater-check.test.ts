@@ -43,7 +43,7 @@ vi.mock("electron-updater", async () => {
   return { MacUpdater: FakeUpdater, AppImageUpdater: FakeUpdater, DebUpdater: FakeUpdater };
 });
 
-const { updates } = await import("./updater");
+const { CHECK_EVERY_MS, updates } = await import("./updater");
 
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -77,6 +77,39 @@ describe("updates()", () => {
     fake.last?.emit("update-downloaded", { version: "0.6.0" });
     expect(fake.last?.quitAndInstall).toHaveBeenCalledOnce();
     expect(seen.map((s) => s.app.kind)).toEqual(["checking", "checking", "available", "available", "ready"]);
+  });
+
+  it("installs a downloaded update at the first quiet moment, once, and checks every 2 minutes", async () => {
+    vi.useFakeTimers();
+    let quiet = false;
+    const restarting = vi.fn();
+    const handle = updates(null, { now: () => quiet, restarting, failed: () => false });
+    handle.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.checks).toBe(1);
+    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+    expect(fake.checks).toBe(2);
+    fake.last?.emit("update-downloaded", { version: "0.6.0" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Not quiet: it waits, and asks nothing.
+    expect(fake.last?.quitAndInstall).not.toHaveBeenCalled();
+    quiet = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(restarting).toHaveBeenCalledWith("0.6.0");
+    expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+    expect(fake.last?.quitAndInstall).toHaveBeenCalledOnce();
+    expect(handle.state().app.kind).toBe("ready");
+  });
+
+  it("leaves an update whose quiet restart failed once to a quit", async () => {
+    vi.useFakeTimers();
+    const handle = updates(null, { now: () => true, restarting: vi.fn(), failed: (v) => v === "0.6.0" });
+    handle.start();
+    await vi.advanceTimersByTimeAsync(0);
+    fake.last?.emit("update-downloaded", { version: "0.6.0" });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(fake.last?.quitAndInstall).not.toHaveBeenCalled();
   });
 
 });
