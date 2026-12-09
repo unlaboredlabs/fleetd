@@ -327,7 +327,7 @@ void app.whenReady().then(() => {
     now: async () => {
       const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
       const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-      const windows = windowsOf(main, all, BrowserWindow.getFocusedWindow() !== null);
+      const windows = windowsOf(main, sessionWindows.windows(), all, BrowserWindow.getFocusedWindow() !== null);
       const idle = powerMonitor.getSystemIdleTime();
       // The pages are asked only once the rest is quiet.
       if (!isQuiet({ ...windows, held: false }, idle)) return false;

@@ -8,6 +8,8 @@ import { FIRST_HUB } from "../../shared/hubs";
 import { createHubSet } from "./data/hubs";
 import { HubsProvider } from "./data/react";
 import "./styles.css";
+// Every page answers whether it holds what a reload would lose, from its first paint (the quiet install asks).
+import "./held";
 
 document.documentElement.dataset["platform"] = window.fleetd.platform;
 if (window.fleetd.vibrancy) document.documentElement.dataset["vibrancy"] = "";

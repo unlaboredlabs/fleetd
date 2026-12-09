@@ -1,7 +1,8 @@
 // A quiet moment: when the app may restart into a downloaded update without anyone noticing, and nothing asks first.
-// That is when no fleetd window is in front, no other window of its own is shown (a live screen), no page holds what a
-// restart would lose (a chat draft's files, a message waiting on its upload: renderer/src/held.ts, as the web page
-// asks before it switches builds), and either no window is shown at all or nobody has touched the computer for
+// That is when no fleetd window is in front, no other window of its own is shown, and no session window is open at
+// all, minimized included (a restart ends it, and the app comes back without it), no page holds what a restart would
+// lose (an open dialog, a field typed into, a chat draft's files: renderer/src/held.ts, as the web page asks before it
+// switches builds), and either no window is shown at all or nobody has touched the computer for
 // QUIET_IDLE_S. The app that comes back reopens as it was: its window at the same place and route, shown without
 // taking the focus (or minimized, or not open), by update-restart.json, written just before the restart. A draft's
 // words are kept by the page itself.
@@ -19,8 +20,8 @@ export interface Windows {
   readonly focused: boolean;
   /** The app's own windows shown (visible and not minimized). */
   readonly shown: number;
-  /** Windows besides the app's own shown (a live screen): a restart would end them under the person. A hidden one,
-   * such as the agents' Mac menu bar popover once closed, ends unseen. */
+  /** Windows besides the app's own shown, and session windows open (minimized too): a restart would end them under
+   * the person. Another hidden one, such as the agents' Mac menu bar popover once closed, ends unseen. */
   readonly others: number;
   /** A page of the app's holds what a restart would lose, or didn't answer. */
   readonly held: boolean;
@@ -32,11 +33,12 @@ export interface Win {
   isMinimized(): boolean;
 }
 
-/** `main` (the app's own windows) and every window as `Windows`, but `held`, which only the pages say. */
-export const windowsOf = (main: readonly Win[], all: readonly Win[], focused: boolean): Omit<Windows, "held"> => ({
+/** `main` (the app's own windows), `sessions` (its session windows) and every window as `Windows`, but `held`, which
+ * only the pages say. */
+export const windowsOf = (main: readonly Win[], sessions: readonly Win[], all: readonly Win[], focused: boolean): Omit<Windows, "held"> => ({
   focused,
   shown: main.filter((w) => w.isVisible() && !w.isMinimized()).length,
-  others: all.filter((w) => !main.includes(w) && w.isVisible()).length,
+  others: all.filter((w) => !main.includes(w) && (w.isVisible() || sessions.includes(w))).length,
 });
 
 /** Now is a quiet moment, by the windows and the seconds since the last input. */

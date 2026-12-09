@@ -19,7 +19,7 @@ describe("isQuiet", () => {
     expect(isQuiet({ focused: false, shown: 0, others: 1, held: false }, 3600)).toBe(false);
   });
 
-  it("is never quiet while a page holds what a restart would lose: a draft's files, a message waiting on its upload", () => {
+  it("is never quiet while a page holds what a restart would lose: a dialog, a field typed into, a draft's files", () => {
     // Minimized, nobody near for an hour: still held.
     expect(isQuiet({ focused: false, shown: 0, others: 0, held: true }, 3600)).toBe(false);
   });
@@ -28,10 +28,19 @@ describe("isQuiet", () => {
     const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
     const app = win(true, true);
     const popover = win(false);
-    expect(windowsOf([app], [app, popover], false)).toEqual({ focused: false, shown: 0, others: 0 });
+    expect(windowsOf([app], [], [app, popover], false)).toEqual({ focused: false, shown: 0, others: 0 });
     const live = win(true);
-    expect(windowsOf([app], [app, popover, live], false)).toEqual({ focused: false, shown: 0, others: 1 });
-    expect(windowsOf([win(true)], [], true)).toMatchObject({ focused: true, shown: 1 });
+    expect(windowsOf([app], [live], [app, popover, live], false)).toEqual({ focused: false, shown: 0, others: 1 });
+    expect(windowsOf([win(true)], [], [], true)).toMatchObject({ focused: true, shown: 1 });
+  });
+
+  it("counts a session window open, even minimized: the restart would end it and the app comes back without it", () => {
+    const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
+    const app = win(false);
+    // Minimized, as some platforms report it: not visible.
+    const session = win(false, true);
+    expect(windowsOf([app], [session], [app, session], false)).toEqual({ focused: false, shown: 0, others: 1 });
+    expect(isQuiet({ ...windowsOf([app], [session], [app, session], false), held: false }, 3600)).toBe(false);
   });
 });
 

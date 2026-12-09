@@ -2,7 +2,6 @@
 // applies and how many came before in its hover. Opened, its
 // why, what it replaced (or that you revoked it), and for one in force a way to change or revoke it, with a short why
 // the lead reads at its next wake.
-import { useHoldOnReload } from "../../src/held";
 import { useId, useState, type SyntheticEvent } from "react";
 import type { Decision } from "../../../shared/contracts";
 import { useDataLayer } from "../../src/data/react";
@@ -144,7 +143,6 @@ function Overturn({ decision, mode, onCancel, onDone }: OverturnProps) {
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  useHoldOnReload(value !== (mode === "change" ? decision.value : "") || why !== "");
   const problem = overturnProblem(mode, value, why, decision.value);
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();

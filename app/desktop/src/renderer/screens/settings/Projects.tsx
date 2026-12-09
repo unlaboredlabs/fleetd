@@ -6,7 +6,6 @@
 // Instructions & memory. Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
 // seals each secret to the project machine's key), project_archive and project_remove. A secret's value is write-only: typed here once,
 // sealed in main, and only its fingerprint ever comes back.
-import { useHoldOnReload } from "../../src/held";
 import { useEffect, useState } from "react";
 import { Button, copyText, Dialog, Field, Input, Radio, RadioGroup, Switch, Text, Textarea, Truncate } from "../../ui";
 import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, ToolInput } from "../../../shared/contracts";
@@ -300,7 +299,6 @@ function NameSetting({ project }: { project: Shell }) {
   const title = draft.trim();
   // Rename shows once the name differs; an empty one says why it can't be saved.
   const dirty = draft !== project.title;
-  useHoldOnReload(dirty);
   return (
     <SettingsRow
       reveal="projects.name"

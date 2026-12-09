@@ -1,39 +1,70 @@
 // @vitest-environment happy-dom
-// An editor's unsaved text holds a reload back (the web page's new build, the desktop app's quiet install) while its
-// screen is open, and lets go once it is saved, discarded or closed.
-import { act } from "react";
-import { expect, it } from "vitest";
-import { heldOnReload, holdOnReload, useHoldOnReload } from "./held";
-import { domRoot } from "../screens/dom.test-util";
+// What holds a reload back (the web page's new build, the desktop app's quiet install), with no editor of its own
+// saying so: an open dialog, or a field the person typed into that still holds text.
+import { afterEach, expect, it } from "vitest";
+import { heldOnReload, holdOnReload } from "./held";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const dom = domRoot();
-
-function Editor({ dirty }: { dirty: boolean }) {
-  useHoldOnReload(dirty);
-  return null;
-}
-
-it("holds while an open editor has unsaved text, and not once it's saved or closed", () => {
-  expect(heldOnReload()).toBe(false);
-  act(() => dom.root.render(<Editor dirty={false} />));
-  expect(heldOnReload(), "an untouched editor").toBe(false);
-  act(() => dom.root.render(<Editor dirty />));
-  expect(heldOnReload(), "typed, not saved").toBe(true);
-  act(() => dom.root.render(<Editor dirty={false} />));
-  expect(heldOnReload(), "saved or discarded").toBe(false);
-  act(() => dom.root.render(<Editor dirty />));
-  act(() => dom.root.render(<></>));
-  expect(heldOnReload(), "closed").toBe(false);
+afterEach(() => {
+  document.body.innerHTML = "";
 });
 
-it("asks a draft kept while its page is closed too", () => {
+/** Types `text` into `el` as the person would: its value, then the page's input event. */
+const type = (el: HTMLInputElement | HTMLTextAreaElement, text: string): void => {
+  el.value = text;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+const add = (html: string): Element => {
+  const host = document.createElement("div");
+  host.innerHTML = html;
+  document.body.appendChild(host);
+  return host.firstElementChild as Element;
+};
+
+it("holds while a field typed into still has text, and lets go once it's empty, submitted or gone", () => {
+  const editor = add("<textarea></textarea>") as HTMLTextAreaElement;
+  editor.value = "What the hub had";
+  expect(heldOnReload(), "filled by the page, never typed into").toBe(false);
+  type(editor, "Always answer in French.");
+  expect(heldOnReload(), "typed, not saved").toBe(true);
+  type(editor, "  ");
+  expect(heldOnReload(), "emptied").toBe(false);
+
+  type(editor, "Again.");
+  editor.remove();
+  expect(heldOnReload(), "its editor closed").toBe(false);
+
+  const form = add("<form><input name='v'></form>") as HTMLFormElement;
+  const field = form.querySelector("input") as HTMLInputElement;
+  type(field, "postgres://localhost/app");
+  expect(heldOnReload()).toBe(true);
+  form.dispatchEvent(new Event("submit", { bubbles: true }));
+  expect(heldOnReload(), "submitted").toBe(false);
+});
+
+it("holds while a dialog or sheet is open, whatever is in it", () => {
+  const dialog = add("<div role='dialog'><input type='checkbox'></div>");
+  expect(heldOnReload()).toBe(true);
+  dialog.remove();
+  expect(heldOnReload()).toBe(false);
+  add("<dialog open></dialog>");
+  expect(heldOnReload()).toBe(true);
+});
+
+it("never holds for a search box, a checkbox, or a field whose words the page keeps itself", () => {
+  type(add("<input type='search'>") as HTMLInputElement, "pnpm");
+  const box = add("<input type='checkbox'>") as HTMLInputElement;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  type(add("<textarea data-kept-on-reload></textarea>") as HTMLTextAreaElement, "A message to the lead");
+  expect(heldOnReload()).toBe(false);
+});
+
+it("asks the page's own holds too, such as a draft kept while its page is closed", () => {
   const kept = new Map<string, string>();
   holdOnReload(() => kept.size > 0);
-  expect(heldOnReload()).toBe(false);
   kept.set("hub", "Always answer in French.");
   expect(heldOnReload()).toBe(true);
   expect((globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.(), "what the desktop app's main process asks").toBe(true);
   kept.clear();
+  expect(heldOnReload()).toBe(false);
 });

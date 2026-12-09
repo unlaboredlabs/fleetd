@@ -5,7 +5,6 @@
 // commands change, and on Rebuild (project_image_rebuild); a missing, building or failed one only means a clean start plus
 // setup, as before. Each setup run shows on the agent's thread, a command at a time with the end of its output, each
 // within 10 minutes; when one fails the agent starts anyway and is told what failed.
-import { useHoldOnReload } from "../../src/held";
 import { useCallback, useState } from "react";
 import { Button, Select, Textarea } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
@@ -91,7 +90,6 @@ function ComputerRead({ settings, title, repo, reveal }: { settings: Settings; t
     );
   };
   const dirty = changed(draft, settings.setup);
-  useHoldOnReload(dirty);
   return (
     <SettingsSection
       title={title}
