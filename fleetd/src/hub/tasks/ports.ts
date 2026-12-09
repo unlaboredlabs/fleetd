@@ -40,7 +40,10 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
+import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
+import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
+import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
 import { taskSetup } from "../projects/settings.ts";
 import { store } from "../store/hub_store.ts";
@@ -165,8 +168,8 @@ export interface TaskPorts {
   /** A node command (`cmd_check`); undefined when the node could not run it. */
   runCommand(machineId: MachineId, cwd: string, argv: string[], timeoutSec: number): Promise<CmdOutput | undefined>;
   workstream(id: WorkstreamId): Workstream | undefined;
-  /** The profiles the project's tasks may run on, the hub's default first. Throws why they weren't read. */
-  allowedProfiles(r: ProjectRef): string[];
+  /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
+  spawnProfile(r: ProjectRef, ask: SpawnAsk): string;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
   wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
@@ -257,7 +260,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         // Its order's starter's Claude account: refused when they have none here. One on Antigravity runs on their
         // Google account instead, which the launch works out (executor/sessions.ts).
         const account =
-          providerOf(modelOf(hub, request.profile)) !== undefined
+          providerOf(modelOf(hub, request.projectRef, request.profile)) !== undefined
             ? undefined
             : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
@@ -397,15 +400,15 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       }
     },
     workstream: (id) => workstreamGet(hub.db.conn, id),
-    allowedProfiles: (r) => profiles(hub).allowed(r),
+    spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
     wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
-      const model = modelOf(hub, profile);
+      const model = modelOf(hub, r, profile);
       return providerOf(model) !== undefined ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
     },
     claudeRefusal: (r, order, profile) => {
-      const model = modelOf(hub, profile);
+      const model = modelOf(hub, r, profile);
       const refused = providerOf(model) !== undefined ? modelOrderRefusal(hub.db, model, order) : orderRefusal(hub.db, r, order);
       return refused ? [refused.message, refused.fix] : undefined;
     },
@@ -460,11 +463,23 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
   };
 }
 
-/** The model a task on `profile` runs (the bot's default profile's for none); undefined when the profiles can't be read. */
-function modelOf(hub: Hub, profile: string | undefined): string | undefined {
+/**
+ * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a lead's profile
+ * from before Settings › AI, when it names no model, on it while the workspace has it; else what `resolveRunsOn` says.
+ */
+/** The profile a spawn runs on (`resolveRunsOn`), made when no profile has its model and level yet. */
+export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
+  if (ask.kind === "review" && ask.reviewProfile !== undefined) return ask.reviewProfile;
+  const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
+  if (legacy !== undefined && profiles(hub).byName(legacy)) return legacy;
+  const on = resolveRunsOn(ask, runsOn(hub, r, "agents"), offered(hub));
+  return profileFor(hub.db.conn, on, isoMs(hub.clock.now()));
+}
+
+/** The model a task on `profile` runs (the bot's Agents pick's for none); undefined when the profiles can't be read. */
+function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string | undefined {
   try {
-    const ps = profiles(hub);
-    return ps.chosen(profile ?? ps.defaultProfile().name).model;
+    return profiles(hub).chosen(profile ?? pickProfile(hub, r, "agents")).model;
   } catch {
     return undefined;
   }

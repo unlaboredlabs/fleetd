@@ -108,7 +108,7 @@ export interface TrainHost {
   /** The profile its panel's second opinion runs on, and its line; absent: none. */
   secondOpinion?(projectRef: ProjectRef): { profile?: string; line: string };
   /** The workspace's default profile, which reviewers run on. */
-  defaultProfile?(): string | undefined;
+  defaultProfile?(r: ProjectRef): string | undefined;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
   /** One author=system line in the project's chat (Chat.systemLine); never throws. Absent: the chat gets none. */

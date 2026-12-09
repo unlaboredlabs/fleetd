@@ -8,6 +8,7 @@ import { chat } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { picks } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -81,8 +82,8 @@ test("a bot with its own lead profile starts its lead on it", async () => {
   const t = hubWithTools();
   const out = await t.call<ProjectSetOutput>("project_set", { ...PROJECT, leadProfile: "opus" });
   expect(out.leadProfile).toBe("opus");
-  // What the bot allows stays as it was: the call named no profiles.
-  expect(out.profiles).toEqual(profiles(t.hub).allowed(PROJECT));
+  // An older app still reads what the bot allows: every profile, as every model may run.
+  expect(out.profiles).toEqual(profiles(t.hub).list().map((p) => p.name));
   expect((await view(t)).leadProfile).toBe("opus");
   await leads(t.hub).start(PROJECT);
   expect(t.launched).toEqual(["opus"]);
@@ -137,7 +138,7 @@ test("a failed lead's next message starts its new session on the switched profil
   await leads(t.hub).start(PROJECT);
   threadIs(t.hub, "failed");
   leads(t.hub).records.leadSwitchSet(PROJECT, true);
-  profiles(t.hub).setLeadPick(PROJECT, t.sonnet.id);
+  picks(t.hub).set(PROJECT, "leads", { model: "claude-sonnet-5-5", reasoning: "high" });
   expect(leads(t.hub).freshDue(PROJECT)).toBe(true);
   await leads(t.hub).freshIfDue(PROJECT, "hello again");
   expect(t.launched.slice(1)).toEqual(["sonnet"]);

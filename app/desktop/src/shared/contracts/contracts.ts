@@ -601,6 +601,87 @@ export type AgentsListOutput = {
   truncated?: boolean;
 };
 
+/** Leads and Agents (Settings › AI): a workspace's picks, or a bot's own. */
+export type AiBotPicks = {
+  /** Absent: the bot follows the workspace's. */
+  agents?: AiPick;
+  /** Absent: the bot follows the workspace's. */
+  leads?: AiPick;
+};
+
+/** A company Settings › AI connects: Claude, Google Antigravity or OpenAI. */
+export type KnownAiCompany = "claude" | "google" | "openai";
+/** KnownAiCompany, or a value from a newer hub. */
+export type AiCompany = KnownAiCompany | (string & {});
+
+/** A model a pick may name (`ai_picks_get`): fleetd's own list, the newest of each family, of connected companies. */
+export type AiModel = {
+  company: AiCompany;
+  /** The level a pin starts at. */
+  defaultEffort: Effort;
+  /** The reasoning levels it takes, lowest first. */
+  efforts: Effort[];
+  /** Its fast mode: `id` with fast on, its own entry. */
+  fast?: true;
+  id: ModelName;
+  /** Its short name: "Opus 5.5", "Opus 5.5 Fast", "GPT-6.2 Sol". */
+  name: string;
+  /** Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model. */
+  refused?: string;
+};
+
+/** A model, fast or not. */
+export type AiModelRef = {
+  fast?: true;
+  model: ModelName;
+};
+
+/** Leads' or Agents' pick: Auto (fleetd and the lead choose), or a model pinned at a reasoning level. */
+export type AiPick =
+  | {
+      auto: true;
+    }
+  | {
+      fast?: true;
+      model: ModelName;
+      reasoning: Effort;
+    };
+
+/** Which of the two picks. */
+export type AiPickPart = "leads" | "agents";
+
+export type AiPicksGetInput = {
+  /** With projectId: also that bot's own picks. */
+  machineId?: MachineId;
+  projectId?: ProjectId;
+};
+
+export type AiPicksGetOutput = {
+  /** The workspace's Agents pick. */
+  agents: AiPick;
+  /** What the workspace's Leads on Auto run on now: the strongest connected model. */
+  autoLead?: AiModelRef;
+  /** With a bot: its own picks. */
+  bot?: AiBotPicks;
+  /** The workspace's Leads pick. */
+  leads: AiPick;
+  /** What a pick may name: connected companies' models, the newest of each family. */
+  models: AiModel[];
+  next?: string;
+  truncated?: boolean;
+};
+
+export type AiPicksSetInput = {
+  /** With projectId: the bot's own pick; absent, the workspace's. */
+  machineId?: MachineId;
+  part: AiPickPart;
+  /** null: a bot follows the workspace's again; on the workspace, Auto. */
+  pick: AiPick | null;
+  projectId?: ProjectId;
+};
+
+export type AiPicksSetOutput = AiPicksGetOutput;
+
 export type Amount = string;
 
 export type AndroidHealth = {
@@ -12208,6 +12289,8 @@ export interface ToolMap {
   agent_messages: { input: AgentMessagesInput; output: AgentMessagesOutput };
   agent_work: { input: AgentWorkInput; output: AgentWorkOutput };
   agents_list: { input: AgentsListInput; output: AgentsListOutput };
+  ai_picks_get: { input: AiPicksGetInput; output: AiPicksGetOutput };
+  ai_picks_set: { input: AiPicksSetInput; output: AiPicksSetOutput };
   antigravity_status: { input: AntigravityStatusInput; output: AntigravityStatusOutput };
   app_build_report: { input: AppBuildReportInput; output: AppBuildReportOutput };
   app_error_report: { input: AppErrorReportInput; output: AppErrorReportOutput };

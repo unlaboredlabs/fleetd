@@ -6,7 +6,6 @@ import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import type { ProfilesListOutput } from "../src/shared/contracts.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
-import { profiles } from "../src/hub/projects/profiles.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { key, kit, project } from "./work-kit.ts";
@@ -39,40 +38,21 @@ test("the old notes become the workspace's text, a line per profile, the default
   expect(conn.query<{ g: string | null }, []>("SELECT profile_guide AS g FROM project_settings").get()?.g).toBeNull();
 });
 
-test("a bot's lead gets the bot's own text when it has one, else the workspace's", async () => {
+test("apps from before Settings › AI still send Which profile for what: accepted, nothing kept, and the lead isn't told it", async () => {
   const k = kit();
   k.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0)");
   const own = key("admin", { human: true, person: { personId: "p-own", name: "Own" } });
   const r = { machineId: "devbox", projectId: "app" };
   project(k.hub, r);
-  const s = profiles(k.hub);
-  s.setAllowed(r, ["medium"]);
-  const lead = () => {
-    const allowed = s.list().filter((p) => s.allowed(r).includes(p.name));
-    return renderLeadStart(prompts(k.hub.db).current(r), r, "app", allowed, s.guideFor(r), "", "", "", undefined).system;
-  };
-
-  // Only an owner or admin writes the workspace's.
   expect(await k.refused(key("admin"), "profiles_guide_set", { guide: "x" })).toBe("forbidden");
-  await k.ok(own, "profiles_guide_set", { guide: "medium: renames and doc fixes.\nhigh: the rest.\n" });
-  expect((await k.ok(key("read"), "profiles_list", {})).guide).toBe("medium: renames and doc fixes.\nhigh: the rest.");
-  expect(lead()).toContain("- `high` (default)\n- `medium`\n\nWhich profile for what, in the person's words:\nmedium: renames and doc fixes.\nhigh: the rest.");
-
-  // The bot's own replaces it, for this bot alone.
-  const set = await k.ok(key("operate"), "project_settings_set", { ...r, profileGuide: "medium: everything in docs/." });
-  expect(set.settings.profileGuide).toBe("medium: everything in docs/.");
-  expect(lead()).toContain("Which profile for what, in the person's words:\nmedium: everything in docs/.");
-  expect(lead()).not.toContain("high: the rest.");
-  expect(s.guideFor({ machineId: "devbox", projectId: "other" })).toBe("medium: renames and doc fixes.\nhigh: the rest.");
-
-  // Blank: it follows the workspace's again.
-  const cleared = await k.ok(key("operate"), "project_settings_set", { ...r, profileGuide: "  " });
-  expect(cleared.settings.profileGuide).toBeUndefined();
-  expect(lead()).toContain("medium: renames and doc fixes.\nhigh: the rest.");
-
-  // Neither written: the lead keeps to the default.
-  await k.ok(own, "profiles_guide_set", { guide: "" });
-  expect(lead()).toContain("Which profile for what: not written down, so keep to the default unless the person names another.");
+  const set = await k.ok(own, "profiles_guide_set", { guide: "medium: renames and doc fixes." });
+  expect(set.guide).toBe("");
+  expect((await k.ok<ProfilesListOutput>(key("read"), "profiles_list", { projectRef: r })).guide).toBe("");
+  const bot = await k.ok(key("operate"), "project_settings_set", { ...r, profileGuide: "medium: everything in docs/." });
+  expect(bot.settings.profileGuide).toBeUndefined();
+  const lead = renderLeadStart(prompts(k.hub.db).current(r), r, "app", "", "", "", "", undefined).system;
+  expect(lead).not.toContain("everything in docs/");
+  expect(lead).not.toContain("## Models");
 });
 
 test("apps from before it still read a note on each profile, always empty, and the one they send is ignored", async () => {

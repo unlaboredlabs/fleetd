@@ -1,6 +1,6 @@
 ---
 title: Models and agent limits
-description: Choose which models agents run on and how many run at once.
+description: Choose which models leads and agents run on and how many agents run at once.
 ---
 
 Each bot runs as many agents at once as you allow, each on a model you choose. This page covers both.
@@ -30,58 +30,64 @@ fleetd project set devbox/storefront --max-agents 3
 fleetd project set devbox/storefront --max-agents default
 ```
 
-## Profiles {#profiles}
+## Which model they run on {#picks}
 
-A profile is a model and an effort level. Every agent runs on one. A new workspace has two:
+Every lead and agent runs on a model at a reasoning level: a higher level thinks longer, slower and more thoroughly.
+Two picks decide which, both in **Settings › AI**:
 
-| Profile | Model | For |
-|---|---|---|
-| high (default) | Opus 5.5, high effort | Most work, every review |
-| medium | Opus 5.5, medium effort | Mechanical work: renames, moves, doc fixes |
+- **Leads**: what each bot's lead runs on.
+- **Agents**: what the agents it starts run on, reviews included.
 
-The lead picks a profile for each piece of work from **Which profile for what**, one text on top of Settings ›
-Workspace › **Providers**: plain words on which profile suits which work, such as `medium: renames, doc fixes and
-cleanup.` A new workspace starts with a line for each of its two profiles. Work that fails review twice on another
-profile is redone on the default.
+Both start on **Auto**:
 
-A bot can have its own text instead, in Settings › Bots › *your bot* › Agents › **Which profile for what**. Leave it
-empty and the bot follows the workspace's. Its lead reads the text when it next starts fresh.
+- **Leads** on Auto run on the strongest model of a company you've connected: Claude first, then Google Antigravity,
+  then OpenAI.
+- **Agents** on Auto: the lead picks a model for each piece of work. fleetd tells it which models you've connected and
+  what each is for: the strongest for design and anything subtle, a faster one for a small, clear change. Reviews run
+  on the strongest.
 
-### Change profiles {#change-profiles}
+Pick a model instead of Auto to pin it. A reasoning picker appears beside it, offering only the levels that model
+takes. Only the newest model of each family is listed, and only from companies you've connected (owners and admins
+connect them on the same page). A model Claude refused for your account is marked **Refused** until you pick it again.
 
-- **Which profiles a bot may use:** Settings › Bots › *your bot* › Agents › **Allowed profiles**.
-- **Add or edit a profile:** Settings › Workspace › **Providers** (owners and admins). Each provider lists its profiles under
-  it: click one to edit it, or **+** on the provider's row to add one. Pick its model (that provider's), effort (low to
-  max) and fast mode.
-- **Which profile for what:** on top of Providers for the workspace (owners and admins); on a bot's Agents page for that
-  bot alone.
-- **The default profile:** Settings › Workspace › Bot defaults › Agents › **Default profile**. Reviews and work that names
-  no profile run on it.
+### One bot's own {#bot-models}
 
-A profile whose provider isn't connected stays listed under it, marked unusable until you connect the provider.
+A bot can override either pick: **Settings › Bots** › *your bot* › **Models**. Set back to the workspace's, it follows
+the workspace's pick again.
 
-A change applies to agents started after it. Running agents keep the model they started on.
+To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its
+[Instructions](/docs/what-agents-are-told#instructions) under a **Models** heading. Your words win over fleetd's guide.
 
-If an account can't use a model, the agent carries on with Opus 5.5 and the profile is flagged.
+### When a change applies {#pick-changes}
 
-## The lead's model {#lead-model}
-
-- **For every bot:** Settings › Workspace › Bot defaults › Agents › **Lead runs on**.
-- **For one bot:** Settings › Bots › *your bot* › Agents › **Lead model**.
-
-A bot's own pick wins over the one for every bot. The lead switches by itself at its next idle moment: at once if it's
-idle, or when its current turn ends. It keeps its chat, memory and orders.
+A new Agents pick applies to agents started after it; running ones keep the model they started on. A new Leads pick
+reaches the lead at its next idle moment: at once if it's idle, or when its current turn ends. It keeps its chat,
+memory and orders.
 
 To switch now, click **Restart lead**. It stops a turn under way, as **Stop** does. It's also how you restart a stuck
 lead on the same model.
 
+If an account can't use a model, the agent carries on with Opus 5.5 and the model is marked **Refused**.
+
+### From profiles {#from-profiles}
+
+Workspaces from before Settings › AI had profiles. Nothing you set is lost:
+
+- The lead's profile, the workspace's and each bot's own, became its **Leads** pick.
+- A default profile you changed became the **Agents** pick; the shipped one became Auto.
+- **Which profile for what** moved to Instructions, under a **Models** heading, the workspace's and each bot's own.
+- **Allowed profiles** are gone. A bot that allowed exactly one profile besides the default has that one as its own
+  **Agents** pick.
+- Each person's **Runs on** choice is gone: fleetd runs your work on your plan, then on the workspace's key.
+
 ## Gemini models {#gemini}
 
-A profile can run on Google's Gemini models through Antigravity, Google's coding agent.
+Leads and agents can run on Google's Gemini models through Antigravity, Google's coding agent.
 
-1. Open **Settings › Workspace › Providers** and find **Google**.
-2. Click **Sign in with Google** to sign in a machine, or add a **Gemini API key** for the whole workspace.
-3. Under Google, click **+** to add a profile on a Gemini model, or pick one in a bot's **Lead model**.
+1. Open **Settings › AI** and find **Google Antigravity**.
+2. Sign in with your Google plan, or add a **Gemini API key** for the whole workspace.
+3. Pick a Gemini model for **Leads** or **Agents**, or leave them on Auto: on Auto, a lead may pick Gemini for a
+   piece of work.
 
 A bot can use its own key: add `GEMINI_API_KEY` to its [Vault](/docs/vault). Agents on Gemini run on your own machines.
 

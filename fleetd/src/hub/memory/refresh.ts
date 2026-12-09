@@ -32,7 +32,7 @@ import { clip } from "../leads/text.ts";
 import { launch, type LaunchInput, type LaunchOptions } from "../executor/sessions.ts";
 import { stop } from "../executor/stop.ts";
 import { link } from "../link/index.ts";
-import { profiles } from "../projects/profiles.ts";
+import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
 import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -313,7 +313,7 @@ async function start(hub: Hub, launcher: Launcher, r: ProjectRef, title: string,
   const message = prompt(set.render("lead.memory", { project: title }), memoryNow(hub, r, run.watermark, readTo), decided, chatText);
   let profile = "legacy";
   try {
-    profile = profiles(hub).defaultProfile().name;
+    profile = pickProfile(hub, r, "agents");
   } catch {}
   const input: LaunchInput = {
     projectId: r.projectId,

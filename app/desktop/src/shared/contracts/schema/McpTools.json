@@ -580,6 +580,220 @@
       ],
       "type": "object"
     },
+    "AiBotPicks": {
+      "description": "Leads and Agents (Settings › AI): a workspace's picks, or a bot's own.",
+      "properties": {
+        "agents": {
+          "$ref": "#/$defs/AiPick",
+          "description": "Absent: the bot follows the workspace's."
+        },
+        "leads": {
+          "$ref": "#/$defs/AiPick",
+          "description": "Absent: the bot follows the workspace's."
+        }
+      },
+      "type": "object"
+    },
+    "AiCompany": {
+      "description": "A company Settings › AI connects: Claude, Google Antigravity or OpenAI.",
+      "enum": [
+        "claude",
+        "google",
+        "openai"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "AiModel": {
+      "description": "A model a pick may name (`ai_picks_get`): fleetd's own list, the newest of each family, of connected companies.",
+      "properties": {
+        "company": {
+          "$ref": "#/$defs/AiCompany"
+        },
+        "defaultEffort": {
+          "$ref": "#/$defs/Effort",
+          "description": "The level a pin starts at."
+        },
+        "efforts": {
+          "description": "The reasoning levels it takes, lowest first.",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          },
+          "maxItems": 5,
+          "type": "array"
+        },
+        "fast": {
+          "const": true,
+          "description": "Its fast mode: `id` with fast on, its own entry.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ModelName"
+        },
+        "name": {
+          "description": "Its short name: \"Opus 5.5\", \"Opus 5.5 Fast\", \"GPT-6.2 Sol\".",
+          "maxLength": 80,
+          "type": "string"
+        },
+        "refused": {
+          "description": "Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "company",
+        "defaultEffort",
+        "efforts",
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AiModelRef": {
+      "description": "A model, fast or not.",
+      "properties": {
+        "fast": {
+          "const": true,
+          "type": "boolean"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "AiPick": {
+      "description": "Leads' or Agents' pick: Auto (fleetd and the lead choose), or a model pinned at a reasoning level.",
+      "oneOf": [
+        {
+          "properties": {
+            "auto": {
+              "const": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "auto"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "fast": {
+              "const": true,
+              "type": "boolean"
+            },
+            "model": {
+              "$ref": "#/$defs/ModelName"
+            },
+            "reasoning": {
+              "$ref": "#/$defs/Effort"
+            }
+          },
+          "required": [
+            "model",
+            "reasoning"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AiPickPart": {
+      "description": "Which of the two picks.",
+      "enum": [
+        "leads",
+        "agents"
+      ],
+      "type": "string"
+    },
+    "AiPicksGetInput": {
+      "properties": {
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId",
+          "description": "With projectId: also that bot's own picks."
+        },
+        "projectId": {
+          "$ref": "defs.json#/$defs/ProjectId"
+        }
+      },
+      "type": "object"
+    },
+    "AiPicksGetOutput": {
+      "properties": {
+        "agents": {
+          "$ref": "#/$defs/AiPick",
+          "description": "The workspace's Agents pick."
+        },
+        "autoLead": {
+          "$ref": "#/$defs/AiModelRef",
+          "description": "What the workspace's Leads on Auto run on now: the strongest connected model."
+        },
+        "bot": {
+          "$ref": "#/$defs/AiBotPicks",
+          "description": "With a bot: its own picks."
+        },
+        "leads": {
+          "$ref": "#/$defs/AiPick",
+          "description": "The workspace's Leads pick."
+        },
+        "models": {
+          "description": "What a pick may name: connected companies' models, the newest of each family.",
+          "items": {
+            "$ref": "#/$defs/AiModel"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agents",
+        "leads",
+        "models"
+      ],
+      "type": "object"
+    },
+    "AiPicksSetInput": {
+      "properties": {
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId",
+          "description": "With projectId: the bot's own pick; absent, the workspace's."
+        },
+        "part": {
+          "$ref": "#/$defs/AiPickPart"
+        },
+        "pick": {
+          "description": "null: a bot follows the workspace's again; on the workspace, Auto.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AiPick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "$ref": "defs.json#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "part",
+        "pick"
+      ],
+      "type": "object"
+    },
+    "AiPicksSetOutput": {
+      "$ref": "#/$defs/AiPicksGetOutput"
+    },
     "AntigravityMachine": {
       "properties": {
         "checked": {
@@ -9462,6 +9676,18 @@
         "agents_list.output": {
           "$ref": "#/$defs/AgentsListOutput"
         },
+        "ai_picks_get.input": {
+          "$ref": "#/$defs/AiPicksGetInput"
+        },
+        "ai_picks_get.output": {
+          "$ref": "#/$defs/AiPicksGetOutput"
+        },
+        "ai_picks_set.input": {
+          "$ref": "#/$defs/AiPicksSetInput"
+        },
+        "ai_picks_set.output": {
+          "$ref": "#/$defs/AiPicksSetOutput"
+        },
         "antigravity_status.input": {
           "$ref": "#/$defs/AntigravityStatusInput"
         },
@@ -10942,6 +11168,10 @@
         "agent_work.output",
         "agents_list.input",
         "agents_list.output",
+        "ai_picks_get.input",
+        "ai_picks_get.output",
+        "ai_picks_set.input",
+        "ai_picks_set.output",
         "antigravity_status.input",
         "antigravity_status.output",
         "app_build_report.input",

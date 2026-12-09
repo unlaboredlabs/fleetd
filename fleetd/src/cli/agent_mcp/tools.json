@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start a fleetd agent (a task). title is what the human sees: a short plain outcome (\"Saved carts survive a sign-out\"), never an id, status or PR number. kind write (its own worktree and branch), read, or review (needs pr). repo: which of the bot's repos; absent, pr's, else the bot's own. profile: one your first message lists; absent, the default (reviews always use it). A full board queues it. A writer that repeats work in flight is refused; when it is different work, call again with notDuplicateOf and notDuplicateWhy. Its result comes in a later wake: end your turn.",
+   "description": "Start a fleetd agent (a task). title is what the human sees: a short plain outcome (\"Saved carts survive a sign-out\"), never an id, status or PR number. kind write (its own worktree and branch), read, or review (needs pr). repo: which of the bot's repos; absent, pr's, else the bot's own. model, reasoning: see Models in your first message. A full board queues it. A writer that repeats work in flight is refused; when it is different work, call again with notDuplicateOf and notDuplicateWhy. Its result comes in a later wake: end your turn.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -17,6 +17,9 @@
        "read",
        "review"
       ],
+      "type": "string"
+     },
+     "model": {
       "type": "string"
      },
      "notDuplicateOf": {
@@ -53,10 +56,6 @@
      "pr": {
       "type": "string"
      },
-     "profile": {
-      "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$",
-      "type": "string"
-     },
      "prompt": {
       "maxLength": 8000,
       "minLength": 1,
@@ -64,6 +63,16 @@
      },
      "qa": {
       "type": "boolean"
+     },
+     "reasoning": {
+      "enum": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ],
+      "type": "string"
      },
      "repo": {
       "pattern": "^[a-z0-9-]{1,32}$",
@@ -2683,6 +2692,9 @@
     ],
     "expected": "string or map"
    },
+   "/model": {
+    "expected": "a string"
+   },
    "/notDuplicateOf": {
     "expected": "a sequence"
    },
@@ -2702,15 +2714,21 @@
     "expected": "a string",
     "pattern": "expected an absolute http:// or https:// URL, got {got}"
    },
-   "/profile": {
-    "expected": "a string",
-    "pattern": "expected a string matching ^[a-z0-9][a-z0-9._-]{0,31}$, got {got}"
-   },
    "/prompt": {
     "expected": "a string"
    },
    "/qa": {
     "expected": "a boolean"
+   },
+   "/reasoning": {
+    "variants": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "expected": "string or map"
    },
    "/repo": {
     "expected": "a string",

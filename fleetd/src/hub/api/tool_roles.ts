@@ -97,6 +97,8 @@ export const TOOLS = {
   wake_cancel: { scope: "operate", module: "src/hub/wakes" },
   lead_start: { scope: "operate", module: "src/hub/leads" },
   project_set: { scope: "operate", module: "src/hub/leads" },
+  ai_picks_get: { scope: "read", module: "src/hub/projects" },
+  ai_picks_set: { scope: "operate", module: "src/hub/projects" },
   profiles_list: { scope: "read", module: "src/hub/projects" },
   profile_create: { scope: "admin", module: "src/hub/projects" },
   profile_update: { scope: "admin", module: "src/hub/projects" },

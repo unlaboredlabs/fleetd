@@ -256,6 +256,16 @@ const PLANS: Record<AuditedTool, Plan> = {
   sign_ins_set: (_hub, input) => workspace(`Turned the sign-in return page ${input.returnPage === false ? "off" : "on"}`, "Connections"),
   https_address_add: () => workspace("Gave the workspace an https address", "Connections"),
   claude_settings_set: () => workspace("Changed how agents use Claude", "Claude"),
+  ai_picks_set: (hub, input) => {
+    const part = input.part === "leads" ? "Leads" : "Agents";
+    const pick = input.pick as { model?: unknown } | null | undefined;
+    const model = typeof pick?.model === "string" ? pick.model : undefined;
+    if (typeof input.machineId === "string" && typeof input.projectId === "string") {
+      const to = pick === null ? "follow the workspace's" : `run on ${model ?? "Auto"}`;
+      return { kind: "bot.settings", bot: botOf(hub, refOf(input)), target: "Models", summary: `Set its ${part} to ${to}` };
+    }
+    return workspace(`Set ${part} to ${model ?? "Auto"}`, "AI");
+  },
   profile_create: (_hub, input) => workspace(`Added the profile ${str(input.name) ?? ""}`.trim(), "Profiles"),
   profile_update: () => workspace("Changed a profile", "Profiles"),
   profile_delete: () => workspace("Deleted a profile", "Profiles"),

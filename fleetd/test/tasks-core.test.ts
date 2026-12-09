@@ -33,9 +33,6 @@ test("a spawn is refused for a closed order, an unknown profile, and past the fa
   expect(await refusal(k.t.spawn(k.lead, { workstreamId: "W9", title: "x", kind: "read", prompt: "x" }))).toBe(
     "not_found: No workstream W9 in this bot.",
   );
-  expect(await refusal(k.spawn("x", "read", { profile: "max" }))).toBe(
-    "invalid: Not spawned: this bot doesn't allow profile max; it allows high, medium.",
-  );
   k.hub.db.conn.query("UPDATE workstreams SET data = json_set(data, '$.state', 'done') WHERE n = 1").run();
   expect(await refusal(k.spawn("x"))).toBe("invalid: Workstream W1 is done; tasks run only for open workstreams.");
 });

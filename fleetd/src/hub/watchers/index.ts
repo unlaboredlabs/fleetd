@@ -21,7 +21,7 @@ import { stop } from "../executor/stop.ts";
 import { launchRules } from "../integrations/policy.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { ended, nodeAccounts } from "../memory/refresh.ts";
-import { profiles } from "../projects/profiles.ts";
+import { pickProfile } from "../projects/picks.ts";
 import * as repos from "../repos/store.ts";
 import { clip } from "../leads/text.ts";
 import { events } from "../store/events.ts";
@@ -332,10 +332,10 @@ export class Watchers {
     const account = forLead(this.hub.db, (m) => nodeAccounts(this.hub, m), r);
     if (isRefusal(account)) return this.end(run, "failed", { why: account.message });
     if (account !== undefined) options.claudeAccount = account;
-    const ps = profiles(this.hub);
+    // A watch's own profile, from an app from before Settings › AI, is ignored: it runs on the bot's Agents pick.
     let profile = "legacy";
     try {
-      profile = w.profile !== undefined && ps.allowed(r).includes(w.profile) ? w.profile : ps.defaultProfile().name;
+      profile = pickProfile(this.hub, r, "agents");
     } catch {}
     const input: LaunchInput = {
       projectId: r.projectId,
