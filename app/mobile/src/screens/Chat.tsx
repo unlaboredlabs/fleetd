@@ -118,8 +118,6 @@ const BAR_TOP_BARE = 26;
  * strip, in every strip pose (measured: 10.1 pt closed, 9.7 open beside the list).
  */
 const STRIP_TITLE_DRIFT = 10;
-/** How far under the bar the thread fades in, past the solid ground the bar stands on. */
-const TOP_FADE = 24;
 
 /** Scrolled up further than this from the newest, the button down shows. */
 const AWAY = 280;
@@ -894,8 +892,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             list={listTag}
             edge="bottom"
             style={[styles.topEdge, { height: top }]}
-            // Solid as far as the bar reaches, then a short fade: a bubble under the title capsule reads as gone, not cut.
-            fallback={<LinearGradient pointerEvents="none" colors={[t.thread, t.thread, withOpacity(t.thread, 0)]} locations={[0, top / (top + TOP_FADE), 1]} style={[styles.topFade, { height: top + TOP_FADE }]} />}
+            // Soft fade matching the composer below, never a solid band: the top islands float over the thread as it scrolls.
+            fallback={<LinearGradient pointerEvents="none" colors={[withOpacity(t.thread, 0.9), withOpacity(t.thread, 0)]} style={[styles.topFade, { height: top + space.lg }]} />}
           >
             {inStrip ? null : (
               <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
