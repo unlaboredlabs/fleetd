@@ -86,6 +86,14 @@ const answer = (tool: string, input: unknown) => {
       google = rest;
       return ok({ ok: true });
     }
+    case "claude_signin": {
+      const code = (input as { code?: string }).code;
+      if (code === undefined) return ok({ loginUrl: "https://claude.ai/oauth/authorize?state=c1" });
+      // A wrong code: Claude refuses it, and the sign-in waits on for the right one.
+      if (code !== "right") return Promise.resolve({ ok: false as const, error: { code: "failed", message: "claude setup-token failed: OAuth error: Invalid code" } });
+      claude = { ...claude, me: { ...claude.me, person: SAM, mayUseHubApi: false, runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId } }, subscription: { connectedAt: AT, sealedOn: [], signedIn: true } } };
+      return ok({ signedIn: true, me: claude.me });
+    }
     case "model_signin":
       if ((input as { code?: string }).code === undefined) return ok({ loginUrl: "https://auth.openai.com/authorize?state=o1" });
       openaiPlan = "ChatGPT Pro";
@@ -201,4 +209,27 @@ it("gives a member one way in, their own plan: Sign in with ChatGPT runs the sig
   expect(shown("openai")).toBe("OpenAIYour plan");
   // Signed in, the row's control is its menu (sign out lives there).
   expect(buttonIn(row("openai"), "OpenAI's menu")).toBeDefined();
+});
+
+it("signs a member in with Claude in place, keeps waiting after a wrong code, and keeps pasting a token in the menu", async () => {
+  role = "member";
+  const calls: Call[] = [];
+  await render(calls);
+  await pick(buttonIn(row("claude"), "Connect"), "Sign in with Claude");
+  for (let i = 0; i < 3; i++) await settle();
+  expect(calls.find((c) => c.tool === "claude_signin")?.input).toEqual({});
+  const code = async (value: string) => {
+    const field = row("claude").querySelector<HTMLInputElement>("form[aria-label='Sign in'] input");
+    if (field === null) throw new Error("no code field");
+    type(field, value);
+    await click(buttonIn(row("claude"), "Connect"));
+    for (let i = 0; i < 3; i++) await settle();
+  };
+  await code("wrong");
+  expect(row("claude").textContent).toContain("Invalid code");
+  await code("right");
+  expect(calls.filter((c) => c.tool === "claude_signin").map((c) => c.input)).toEqual([{}, { code: "wrong" }, { code: "right" }]);
+  expect(shown("claude")).toBe("ClaudeYour plan");
+  await pick(buttonIn(row("claude"), "Claude's menu"), "Paste a token…");
+  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
 });

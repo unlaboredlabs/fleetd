@@ -98,7 +98,7 @@ test("a node stop resumes the task in its thread with the recover note; a second
   k.hub.shutdown.abort();
 });
 
-test("a writer whose ChatGPT sign-in was refused says which machine to sign in on again, as each machine holds its own", async () => {
+test("a writer whose ChatGPT sign-in was refused says fx's words, with no machine to sign in on, as one sign-in serves them all", async () => {
   const k = tasksKit();
   void k.t.run();
   await k.spawn("Dark mode");
@@ -107,7 +107,8 @@ test("a writer whose ChatGPT sign-in was refused says which machine to sign in o
   k.threadRow("s1", "failed", "", { lastError: { class: "auth", message: SIGNIN_TEXT } });
   k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } });
   await until(() => k.t.get("T1")?.state === "failed");
-  expect(k.t.get("T1")?.result?.tail).toContain(`[auth] ${SIGNIN_TEXT} This ran on lab-a, so pick Sign in on lab-a there.`);
+  expect(k.t.get("T1")?.result?.tail).toContain(`[auth] ${SIGNIN_TEXT}`);
+  expect(k.t.get("T1")?.result?.tail).not.toContain("Sign in on");
   k.hub.shutdown.abort();
 });
 

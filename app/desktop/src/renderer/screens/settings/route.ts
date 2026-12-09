@@ -42,7 +42,7 @@ export const EVERY_PROJECT: ReadonlyArray<HubTab> = ["hub.agents", "hub.instruct
 
 /**
  * The tabs that were pages of their own and are now a part of another: Your devices on Hubs & devices, Updates on
- * Machines, Providers (the Workspace group's once) and the task profiles on AI, Tools & skills on Every
+ * Machines, Providers (the Workspace group's once) and the task profiles (now Models) on AI, Tools & skills on Every
  * project › Agents, Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on GitHub, the Claude
  * key being Providers' now. Every link to one still works: it opens
  * the page at that part, which is marked for reveal by the tab's own name.

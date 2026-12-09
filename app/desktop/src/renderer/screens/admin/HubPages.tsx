@@ -2,10 +2,8 @@
 // shown to nobody else; the hub refuses anyone else's change too. People (roles, Invite someone and the invites open);
 // Machines (the machines, Add machine at the title's end or in the empty list, each machine's
 // page with Repair while it isn't well, what is wrong with it, its role, its screens, its max agents and Remove; then updates, Updates.tsx:
-// where the hub and each machine stand, Update now and Update automatically; and recordings); Providers (what agents
-// run on, Anthropic and Google, each with how it is connected, its setup and the task profiles that run on it:
-// settings/AgentProviders.tsx); Every project, laid out as a project's own pages are: Agents (the default profile, what
-// leads run on, and the skills), Instructions (and the hub-wide
+// where the hub and each machine stand, Update now and Update automatically; and recordings); Every project, laid out
+// as a project's own pages are: Agents (the skills), Instructions (and the hub-wide
 // built-in prompts from its foot) and Vault (the vault key, settings/Vault.tsx), each reaching every project on the hub; and
 // GitHub (github/GithubPage.tsx), the workspace's GitHub App. Setup is no page any more: its address opens the setup
 // guide (setup/reopen.ts), whose steps embed these pages' own controls. With several hubs the group manages one hub at a time, named above every
@@ -23,7 +21,6 @@ import { EveryProjectFrame, Part } from "../settings/Frames";
 import { PageHead, SettingsSection } from "../settings/parts";
 import { revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
-import { ProfilePicks } from "../settings/Profiles";
 import { Prompts } from "../settings/Prompts";
 import { isEveryProject, replaceHash, type SettingsRoute } from "../settings/route";
 import { HubSkills } from "../settings/Skills";
@@ -247,17 +244,14 @@ function Machines() {
 }
 
 /**
- * Every project › Agents: what every project's agents run on and get. The default profile and the one leads run on,
- * picked from the task profiles Providers lists under each provider (each project picks which it allows on its own
- * Agents page), then the skills, which come before a project's own (Tools & skills, a page of its own once). MCP
- * servers are Connections'.
+ * Every project › Agents: what every project's agents get: the skills, which come before a project's own (Tools &
+ * skills, a page of its own once). What they think with is Settings › AI's Models. MCP servers are Connections'.
  */
 function EveryAgents() {
   return (
     <div className={s.scroll} data-screen="settings.hub.agents">
       <div className={s.column}>
         <PageHead title="Agents" />
-        <ProfilePicks />
         <Part reveal="hub.tools" screen="settings.hub.tools">
           <HubSkills />
         </Part>

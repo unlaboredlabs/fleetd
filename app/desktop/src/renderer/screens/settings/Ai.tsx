@@ -3,7 +3,7 @@
 // how it is connected beside it (your plan, the workspace key), who runs on what in its hover, and one control: the way
 // to connect, or its menu once connected. Your own plan is a sign-in; the workspace key is an admin's, and whether
 // members' work may run on it is a check in the menu. A form opens in place under its row. Get started and the setup
-// guide show the same rows (CompanyList).
+// guide show the same rows (CompanyList). Under them Models: what leads and agents think with (Models.tsx).
 import { MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
@@ -21,7 +21,7 @@ import { AntigravityRow, useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
-import { ProfileSections } from "./AgentProviders";
+import { WorkspaceModels } from "./Models";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -35,7 +35,7 @@ export type Company = "claude" | "google" | "openai";
 
 /** Each company as the page names it: its row, its sign-in, where its keys are made. */
 const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
-  claude: { name: "Claude", signIn: "Connect your Claude plan…", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
+  claude: { name: "Claude", signIn: "Sign in with Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
   google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
   openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
 };
@@ -47,7 +47,7 @@ type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest
 type Item = { label: string; onSelect: () => void; danger?: true } | { label: string; checked: boolean; onChecked: (on: boolean) => void };
 
 /** What opens under a row: a form, or a sign-in on one machine. */
-type Panel = { kind: "plan" | "key" } | { kind: "machine"; machineId: string };
+type Panel = { kind: "plan" | "key" | "token" } | { kind: "machine"; machineId: string };
 
 /** Who runs on what in a line: "Your work runs on your subscription.", "Leads and automations run on the workspace's API key." */
 function runsOnSaid(who: string, runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
@@ -64,7 +64,6 @@ const keyLines = (key: Key, nowMs: number): string[] => [
 
 export function AiPage() {
   const live = useLive();
-  const admin = useAdministers();
   return (
     <div className={s.scroll} data-screen="settings.ai">
       <div className={s.column}>
@@ -72,7 +71,7 @@ export function AiPage() {
         <SettingsSection reveal="ai">
           <CompanyList />
         </SettingsSection>
-        {live && admin ? <ProfileSections /> : null}
+        {live ? <WorkspaceModels /> : null}
       </div>
     </div>
   );
@@ -354,12 +353,22 @@ function ClaudeRow() {
   const sub = me?.subscription;
   const key = claude.hubApi;
   const ways: Item[] = [
-    ...(me !== undefined && sub === undefined ? [{ label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(me !== undefined && sub === undefined
+      ? [
+          { label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) },
+          { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
+        ]
+      : []),
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   const more: Item[] = [
     ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your plan", onSelect: () => row.test(() => runTest("mine")) }]),
-    ...(sub === undefined ? [] : [{ label: "Replace your plan's token…", onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(sub === undefined
+      ? []
+      : [
+          { label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) },
+          { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
+        ]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(() => runTest("hub_api")) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
@@ -419,6 +428,7 @@ function ClaudeRow() {
       more={more}
       removes={removes}
       panelOpen={row.panel !== undefined}
+      onClose={row.panel?.kind === "plan" ? () => row.setPanel(undefined) : undefined}
       notices={
         <>
           {view.notices}
@@ -427,7 +437,8 @@ function ClaudeRow() {
         </>
       }
     >
-      {row.panel?.kind === "plan" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
+      {row.panel?.kind === "plan" ? <PlanSignIn provider="claude" onDone={() => row.setPanel(undefined)} onToken={() => row.setPanel({ kind: "token" })} /> : null}
+      {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
       {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>

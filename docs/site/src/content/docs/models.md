@@ -52,8 +52,8 @@ connect them on the same page). A model Claude refused for your account is marke
 
 ### One bot's own {#bot-models}
 
-A bot can override either pick: **Settings › Bots** › *your bot* › **Models**. Set back to the workspace's, it follows
-the workspace's pick again.
+A bot can override either pick: **Settings › Bots** › *your bot* › **Agents**, under **Models**. Its pickers start on
+**Workspace's**, which says what the workspace's pick is; picked again, the bot follows the workspace's once more.
 
 To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its
 [Instructions](/docs/what-agents-are-told#instructions) under a **Models** heading. Your words win over fleetd's guide.
@@ -64,7 +64,7 @@ A new Agents pick applies to agents started after it; running ones keep the mode
 reaches the lead at its next idle moment: at once if it's idle, or when its current turn ends. It keeps its chat,
 memory and orders.
 
-To switch now, click **Restart lead**. It stops a turn under way, as **Stop** does. It's also how you restart a stuck
+To switch now, click **Restart lead** beside the bot's **Lead** pick. It stops a turn under way, as **Stop** does. It's also how you restart a stuck
 lead on the same model.
 
 If an account can't use a model, the agent carries on with Opus 5.5 and the model is marked **Refused**.

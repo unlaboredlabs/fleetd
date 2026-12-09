@@ -276,7 +276,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       const provider = other ? providerFor(other[1]) : undefined;
       const theirs = other ? accountFromKey(other[2] ?? "") : undefined;
       if (provider && theirs) {
-        chat(hub).add(found.project, { author: "system", text: modelSignedOutLine(provider.words, theirs, found.end.why, found.project.machineId), source: `lead_auth:${found.end.runId ?? e.seq}` });
+        chat(hub).add(found.project, { author: "system", text: modelSignedOutLine(provider.words, theirs, found.end.why), source: `lead_auth:${found.end.runId ?? e.seq}` });
         return;
       }
       // Another provider on the machine's own sign-in: its words too.
