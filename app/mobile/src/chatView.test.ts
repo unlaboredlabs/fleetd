@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type ChatMessage } from "./desktop";
-import { answersOf, bubbles, previewOf, replyOf, replyText } from "./chatView";
+import { type ChatItem, type ChatMessage } from "./desktop";
+import { answersOf, bubbles, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -53,5 +53,58 @@ describe("a lead's block", () => {
     expect(previewOf(item)).toBe("Before · After Tests · 4,120");
     const broken = '```fleetd-block\n{"v":1,\n```';
     expect(bubbles({ text: broken, message: message(broken, [{ start: 0, end: broken.length }]) })).toEqual([{ kind: "block", text: "Couldn't show this" }]);
+  });
+});
+
+const said = (id: string, at: string, author: ChatItem["author"] = "lead", extra: Partial<ChatMessage> = {}): ChatItem => ({
+  id,
+  author,
+  kind: "message",
+  text: id,
+  at,
+  attachments: [],
+  state: "sent",
+  message: { ...message(id), messageId: id, author, createdAt: at, ...extra },
+});
+
+describe("time lines", () => {
+  const utc = { timeZone: "UTC" };
+  const shape = (items: readonly ChatItem[]) => threadRows(items, undefined, undefined, utc).map((r) => (r.t === "item" ? `${r.item.id}${r.first ? "*" : ""}` : r.t));
+
+  it("go over the first message, after an hour's quiet and at a new day, never per bubble", () => {
+    const items = [
+      said("a", "2026-12-07T10:00:00Z", "human"),
+      said("b", "2026-12-07T10:01:00Z"),
+      said("c", "2026-12-07T10:50:00Z", "human"),
+      said("d", "2026-12-07T11:50:00Z", "human"),
+      said("e", "2026-12-08T00:10:00Z"),
+    ];
+    expect(shape(items)).toEqual(["time", "a*", "b*", "c*", "time", "d*", "time", "e*"]);
+  });
+
+  it("start a group afresh under them, so a burst cut by one keeps a group's gap below it", () => {
+    const items = [said("a", "2026-12-07T23:58:00Z"), said("b", "2026-12-08T00:01:00Z")];
+    expect(shape(items)).toEqual(["time", "a*", "time", "b*"]);
+  });
+
+  it("say today, yesterday, then the day and month, with the year only when it isn't this one", () => {
+    const clock = { nowMs: Date.parse("2026-12-09T12:00:00Z"), locale: "en-US", timeZone: "UTC" };
+    expect(timeLine("2026-12-09T10:27:00Z", clock)).toBe("Today 10:27 AM");
+    expect(timeLine("2026-12-08T21:02:00Z", clock)).toBe("Yesterday 9:02 PM");
+    expect(timeLine("2026-12-07T16:15:00Z", clock)).toBe("Mon, Dec 7 4:15 PM");
+    expect(timeLine("2025-12-07T16:15:00Z", clock)).toBe("Sun, Dec 7, 2025 4:15 PM");
+  });
+});
+
+describe("senderOf", () => {
+  it("names another bot's lead, this lead's text to one, and an agent; never the chat's own lead or the person", () => {
+    const at = "2026-12-07T10:00:00Z";
+    const handle = { kind: "project_message" } as unknown as NonNullable<ChatMessage["lead"]>["handle"];
+    expect(senderOf(said("a", at, "agent", { by: "storefront", lead: { handle } }))).toEqual({ way: "from", name: "storefront" });
+    expect(senderOf(said("b", at, "agent", { by: "inventory", lead: { handle, to: "storefront" } }))).toEqual({ way: "to", name: "storefront" });
+    expect(senderOf(said("c", at, "agent", { by: "Email" }))).toEqual({ way: "from", name: "Email" });
+    expect(senderOf(said("d", at, "agent"))).toEqual({ way: "from", name: "an agent" });
+    expect(senderOf(said("e", at, "lead"))).toBeUndefined();
+    expect(senderOf(said("f", at, "human"))).toBeUndefined();
   });
 });

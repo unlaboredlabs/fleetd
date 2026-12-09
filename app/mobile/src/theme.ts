@@ -42,7 +42,7 @@ export interface Palette {
   readonly onAccentDeep: string;
   /** A link's blue, the one blue left. */
   readonly link: string;
-  /** iMessage's grey bubble. */
+  /** The lead's bubble: a soft grey a few steps under the ground, never a hard block (the desktop's --bubble). */
   readonly bubble: string;
   /** A card on a plain ground: an approval or a pull request in a chat. */
   readonly surface: string;
@@ -87,7 +87,7 @@ const light: Palette = {
   accentDeep: "#0B0D10",
   onAccentDeep: "#FFFFFF",
   link: "#1D5FD3",
-  bubble: "#EDEFF2",
+  bubble: "#F2F3F4",
   surface: "#F4F5F7",
   danger: "#FF3B30",
   dangerSoft: "rgba(255,59,48,0.1)",
@@ -123,7 +123,7 @@ const dark: Palette = {
   accentDeep: "#3E4148",
   onAccentDeep: "#FFFFFF",
   link: "#74A6FF",
-  bubble: "#222429",
+  bubble: "#1C1D21",
   surface: "#1A1B1F",
   danger: "#FF453A",
   dangerSoft: "rgba(255,69,58,0.18)",

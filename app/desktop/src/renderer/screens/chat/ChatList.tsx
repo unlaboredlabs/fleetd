@@ -25,7 +25,7 @@ import type * as Keys from "./keys";
 import { useBubbleActions } from "./actions";
 import { markOf, useShown } from "./shown";
 import { EventBody, FoldLine, SystemLine } from "./SystemLine";
-import { eventLabel, textLabel } from "./systemLines";
+import { eventLabel } from "./systemLines";
 // The vault's import card draws from Settings' vault parts: a chunk of its own, asked for at once on the desktop and
 // once the chat has shown on the web (a card is rare; its place is busy the moment it takes to come).
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
@@ -166,8 +166,6 @@ const heights = new Map<string | number, number>();
 /** The bot in the reply's place: its slot kept empty, then drawn; each while the reply streams or not. */
 const WAKE: readonly Row[] = [false, true].flatMap((writing) => [false, true].map((shown): Row => ({ kind: "wake", key: "wake", writing, shown })));
 const noop = () => {};
-/** A lead text, opened: its bubbles, with no name over them (the label says whose). */
-const LeadText = ({ row }: { row: Extract<Row, { kind: "message" }> }) => <MessageView row={{ ...row, head: false, run: false }} mineLatest={false} />;
 
 const RowView = memo(function RowView(props: {
   row: Row;
@@ -194,9 +192,11 @@ const RowView = memo(function RowView(props: {
         </div>
       );
     case "day":
+    case "time":
+      // A day's first message, or one after a long pause: its day and time, one quiet centred line ("Today 10:27 AM").
       return (
-        <div className={s.day} role="separator" data-glide="row">
-          <Text size="xs" tone="quiet">
+        <div className={s.stamp} role="separator" data-glide="row" data-stamp={r.kind}>
+          <Text size="xs" tone="quiet" tabular>
             {r.label}
           </Text>
         </div>
@@ -248,28 +248,10 @@ const RowView = memo(function RowView(props: {
     }
     case "inline":
       return <Inline item={r.item} enter={props.enter} />;
-    case "time":
-      return (
-        <div className={s.clock} role="separator" data-glide="row">
-          <Text size="xs" tone="quiet" tabular>
-            {r.label}
-          </Text>
-        </div>
-      );
-    case "message": {
-      // A text between this bot's lead and another's: its label, opening to the text.
-      const text = r.history ? undefined : textLabel(r.item.message);
-      if (text !== undefined) {
-        return (
-          <SystemLine id={r.key} label={text.label} at={shortClock(r.item.at)} entry="lead-text" wide>
-            <LeadText row={r} />
-          </SystemLine>
-        );
-      }
+    case "message":
       return <MessageView row={r} mineLatest={props.mineLatest} enter={props.enter} />;
-    }
     case "fold":
-      return <FoldLine row={r} project={project} render={(m) => (m.kind === "message" ? <LeadText row={m} /> : m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
+      return <FoldLine row={r} project={project} render={(m) => (m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
     case "wake":
       return <WakeRow project={project} writing={r.writing} shown={r.shown} />;
     case "screen":
