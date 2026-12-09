@@ -386,6 +386,15 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     // The choices by their value, as they're made again each render; `pick` changes with the filter.
   }, [navigation, root, swiped, me.initial, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t, ownBars]);
 
+  // In the strip the bar has nothing left in it: iOS folds it to no height 24 pt down, yet still paints its opaque
+  // background in the 10 pt over that, so the list scrolled under a hard band across its top row (F4620, measured
+  // on the folded Duo's simulator: _UIBarBackground at 14 to 24 pt). A clear background there; elsewhere the bar's own.
+  const inStrip = strip !== undefined;
+  useLayoutEffect(() => {
+    if (ownBars || Platform.OS !== "ios") return;
+    navigation.setOptions({ headerStyle: inStrip ? { backgroundColor: "transparent" } : {} });
+  }, [navigation, inStrip, ownBars]);
+
   const empty =
     // A planned restart's first seconds hold off can't-reach: the hub is back in a moment.
     shown === undefined && unreachable(state.hub) && !hubSays.hold ? (
