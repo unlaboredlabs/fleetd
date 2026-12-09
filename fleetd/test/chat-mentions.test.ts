@@ -15,6 +15,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { runHuman } from "../src/hub/leads/requested.ts";
 import { people } from "../src/hub/people/store.ts";
 import { answer as bridgeAnswer, found as bridgeFound } from "../src/hub/project_lead/bridge.ts";
+import { erase as eraseProject } from "../src/hub/project_lead/erase.ts";
 import { dedupeMentionInputs, mentionExcerpt, mentionNotifyPeople, mentionSummary } from "../src/hub/chat/mentions_rules.ts";
 import { sites as allowedSites } from "../src/hub/project_lead/store.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -652,4 +653,58 @@ test("multi-bot @mention delivers to every mentioned bot and mirrors streamed or
   expect(mentionExcerpt("  hello\n\tworld  ", 20)).toBe("hello world");
   expect(mentionSummary("Ada Park", "")).toBe("Ada Park mentioned you");
   expect(mentionSummary("Ada Park", "hi there")).toBe("Ada Park mentioned you: hi there");
+});
+
+test("an attachment on an @bot mention stays readable by teammates in both chats and survives erasing one bot", async () => {
+  const { hub, call, samDev, danaDev } = await rig();
+
+  const put = (await call(samDev, "attachment_put", {
+    name: "notes.txt",
+    mime: "text/plain",
+    dataB64: Buffer.from("hello").toString("base64"),
+  })) as { attachmentId: string };
+
+  const sent = (await call(samDev, "chat_send", {
+    projectRef: SHOP,
+    text: "@Ledger see notes.txt",
+    clientRequestId: "m-attach-1",
+    attachments: [put.attachmentId],
+    mentions: [{ kind: "bot", machineId: LEDGER.machineId, projectId: LEDGER.projectId }],
+  })) as { message: ChatMessage };
+
+  const originId = sent.message.attachments?.[0]?.attachmentId;
+  expect(originId).toBe(put.attachmentId);
+
+  const ledgerCopy = chat(hub).page(LEDGER, undefined, undefined, 20).messages.find((m) => m.author === "human");
+  const ledgerId = ledgerCopy?.attachments?.[0]?.attachmentId;
+  expect(ledgerId).toBeDefined();
+  expect(ledgerId).not.toBe(originId);
+
+  // Origin row stays owned by Shop; cloned row is owned by Ledger.
+  const rows = hub.db.all<{ n: number; project: string | null }>("SELECT n, project FROM attachments ORDER BY n");
+  expect(rows).toEqual([
+    { n: 1, project: "devbox/shop" },
+    { n: 2, project: "devbox/ledger" },
+  ]);
+
+  // Dana (not the uploader) reads the attachment in BOTH Shop and Ledger.
+  const inShop = (await call(danaDev, "attachment_get", { projectRef: SHOP, attachmentId: originId! })) as { dataB64: string };
+  const inLedger = (await call(danaDev, "attachment_get", { projectRef: LEDGER, attachmentId: ledgerId! })) as { dataB64: string };
+  expect(Buffer.from(inShop.dataB64, "base64").toString("utf8")).toBe("hello");
+  expect(Buffer.from(inLedger.dataB64, "base64").toString("utf8")).toBe("hello");
+
+  // Retrying chat_send with the same clientRequestId does not clone another attachment row.
+  await call(samDev, "chat_send", {
+    projectRef: SHOP,
+    text: "@Ledger see notes.txt",
+    clientRequestId: "m-attach-1",
+    attachments: [put.attachmentId],
+    mentions: [{ kind: "bot", machineId: LEDGER.machineId, projectId: LEDGER.projectId }],
+  });
+  expect(hub.db.all<{ n: number }>("SELECT n FROM attachments")).toHaveLength(2);
+
+  // Erasing Ledger drops Ledger's row while keeping the shared blob readable for Dana in Shop.
+  eraseProject(hub, LEDGER);
+  const stillInShop = (await call(danaDev, "attachment_get", { projectRef: SHOP, attachmentId: originId! })) as { dataB64: string };
+  expect(Buffer.from(stillInShop.dataB64, "base64").toString("utf8")).toBe("hello");
 });

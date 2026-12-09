@@ -372,10 +372,15 @@ async function deliverBotMention(
     if (!target || target.archivedAt !== undefined || archivedNote(hub, to) || to.machineId === HOSTED_ID) return;
     await ensure(hub, to);
     allowPasted(hub, to, origin.text, writer.by);
-    copy = chat(hub).add(to, {
+    const copiedAttachments = attachments.copyFor(
+      hub,
+      (origin.attachments ?? []).map((a) => a.attachmentId),
+      to,
+    );
+    const added = chat(hub).add(to, {
       author: "human",
       text: origin.text,
-      attachments: origin.attachments ?? [],
+      attachments: copiedAttachments,
       skills: origin.skills ?? [],
       source,
       by: writer.by,
@@ -390,7 +395,9 @@ async function deliverBotMention(
       },
       delivery: "queued",
       held: true,
-    }).message;
+    });
+    if (!added.created) attachments.dropRows(hub, copiedAttachments.map((a) => a.attachmentId));
+    copy = added.message;
   }
   if (chat(hub).isHeld(copy)) await go(hub, to, copy, now);
   state(hub, to);
