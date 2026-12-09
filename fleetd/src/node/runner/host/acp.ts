@@ -165,6 +165,11 @@ export class AcpDriver {
   #stopping = false;
   #tools = new Map<string, Tool>();
   #asks = new Map<string, Ask>();
+  /** Session options still to set, in order: agy applies a set as it comes, so one sent before the last is answered
+   * lands on the model as it was (a thinking level set before the model's switch picked another model). */
+  #settings: { configId: string; value: string }[] = [];
+  /** A session option's set is out and unanswered: no prompt goes out before it is. */
+  #setting = false;
   #text = { id: "", text: "", n: 0 };
   #thought = "";
   #thoughts = 0;
@@ -391,7 +396,8 @@ export class AcpDriver {
         return this.#ready(result, out);
       case "config":
         if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
-        return;
+        this.#nextSetting(out);
+        return this.#next(out);
       case "prompt":
         return this.#promptEnded(p.runId, result, failed, now, out);
     }
@@ -420,8 +426,7 @@ export class AcpDriver {
     const option = (id: string) => options.find((o) => o?.id === id) ?? options.find((o) => o?.category === id);
     const values = (o: Record<string, any> | undefined) => (Array.isArray(o?.options) ? o!.options.flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).map((v: any) => v?.value) : []);
     // By the option's own id: fx's thinking level is `effort`, of the category `thought_level`.
-    const set = (o: Record<string, any>, value: string) =>
-      out.replies.push(this.#request("session/set_config_option", { what: "config" }, { sessionId: this.#sessionId, configId: str(o.id) ?? str(o.category), value }));
+    const set = (o: Record<string, any>, value: string) => this.#settings.push({ configId: (str(o.id) ?? str(o.category))!, value });
     const model = option("model");
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
       if (values(model).includes(this.spec.model)) set(model, this.spec.model);
@@ -430,7 +435,15 @@ export class AcpDriver {
     const thought = option("thought_level");
     if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
     out.events.push({ Init: { version: this.#version, model: this.spec.model || str(model?.currentValue) || "", cwd: this.spec.cwd, agent_tools: null } });
+    this.#nextSetting(out);
     this.#next(out);
+  }
+
+  /** The next session option's set, once the one before it is answered. */
+  #nextSetting(out: AcpOut): void {
+    const next = this.#settings.shift();
+    this.#setting = next !== undefined;
+    if (next) out.replies.push(this.#request("session/set_config_option", { what: "config" }, { sessionId: this.#sessionId, ...next }));
   }
 
   /** The agent refused its start: each waiting send fails in its words, then its input closes so the next message
@@ -446,7 +459,7 @@ export class AcpDriver {
 
   /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
   #next(out: AcpOut): void {
-    if (this.#sessionId === undefined || this.#active !== undefined || this.#startError !== undefined) return;
+    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#startError !== undefined) return;
     const w = this.#waiting.shift();
     if (!w) return;
     this.#begin(w.runId, out);

@@ -20,6 +20,7 @@ import d12 from "./defaults/task.brief.review.md" with { type: "text" };
 import d13 from "./defaults/review.reviewer.md" with { type: "text" };
 import d14 from "./defaults/review.delta.md" with { type: "text" };
 import dReviewUnsure from "./defaults/review.unsure.md" with { type: "text" };
+import dReviewRevert from "./defaults/review.revert.md" with { type: "text" };
 import d15 from "./defaults/review.conflicts.md" with { type: "text" };
 import dReviewBreaker from "./defaults/review.breaker.md" with { type: "text" };
 import dReviewSecond from "./defaults/review.second.md" with { type: "text" };
@@ -293,6 +294,17 @@ export const ENTRIES: RegistryEntry[] = [
     default: dReviewUnsure,
     placeholders: "unsure!=the author's `Unsure:` line, without the label, on one line",
     rules: [],
+  },
+  {
+    id: "review.revert",
+    kind: "start",
+    group: "reviews_and_checks",
+    audience: "task",
+    title: "Reviewer: the train's own revert",
+    sentWhen: "after Reviewer, and after each review panel lane's own prompt, when the PR is a revert the merge train opened of a merge that turned a check red",
+    default: dReviewRevert,
+    placeholders: "culprit!=the reverted commit's short sha; check!=the check it turned red; redSha!=the short sha the check was red at",
+    rules: [{ id: "revert-bar", label: "judges the revert by applying cleanly, restoring green and breaking nothing else, not the reverted PR's brief", needle: "in place of the goal and done-when", enforced: "prompt" }],
   },
   {
     id: "review.repros",
