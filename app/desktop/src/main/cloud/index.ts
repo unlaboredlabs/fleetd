@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { cloudDomain, readAccepted, teamOrigin } from "../../shared/accounts";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
 import type { LimitOf } from "../../shared/billing";
 import type { SigninChange } from "../../shared/signin";
 import type { HubId } from "../../shared/hubs";
@@ -18,6 +18,8 @@ import { CloudAccount, SavedAccount, type CloudHub } from "./account";
 import type { CloudConfig } from "./config";
 import { openBilling, readTeamBilling, setBillingCap, setBillingLimit, setBillingWarnings } from "./billing";
 import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
+import { teamConnector } from "./connector";
+import type { ConnectorRequest } from "../../shared/connector";
 import { connectComputer } from "./connect";
 import { moveTargets, workspaceChoices } from "./destinations";
 import { githubRepos, installGithub } from "./github";
@@ -70,6 +72,7 @@ export interface Cloud {
   signin(hub: HubId): Promise<SigninOutcome>;
   signinSet(hub: HubId, change: SigninChange): Promise<SigninOutcome>;
   signinDomain(hub: HubId): Promise<SigninDomainOutcome>;
+  connector(hub: HubId, request: ConnectorRequest): Promise<ConnectorOutcome>;
 }
 
 /** Asked of a hub that didn't come with the account: the page never offers it there. */
@@ -312,6 +315,10 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     signinDomain: async (id) => {
       const t = team(id);
       return t === null ? NOT_CLOUD : openSigninDomain(fetch, t, open);
+    },
+    connector: async (id, request) => {
+      const t = team(id);
+      return t === null ? NOT_CLOUD : teamConnector(fetch, t, request);
     },
   };
 };

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
-import { ClaudeAccountStore, CONNECT_REFUSAL, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
+import { ClaudeAccountStore, CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { forLaunch, threadKey } from "../src/hub/model_accounts/index.ts";
 import { auditLog } from "../src/hub/audit/store.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
@@ -335,4 +335,50 @@ test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in 
   await call(bob, "model_signin", { provider: "openai", code: callback });
   expect(signedInOn.slice(4)).toEqual([other, other]);
   await expect(call(bob, "model_signin", { provider: "openai", machineId: "nowhere" })).rejects.toMatchObject({ code: "invalid" });
+});
+
+test("Runs on, picked per provider, takes each provider's own credential: Claude's, Google's and OpenAI's apart", async () => {
+  const { hub, link, call, ann } = setup();
+  link.caps.add("model_accounts").add("gemini_key").add("openai_key");
+  const answer = link.answer;
+  link.answer = (m, c) => {
+    if (c.op === "model_signin") return c.code === undefined ? { kind: "model_signin", loginUrl: "https://example.test/sign-in" } : { kind: "model_signin", signedIn: "Pro", fingerprint: "ab34" };
+    if (c.op === "openai_key") return { kind: "openai_key_saved", fingerprint: "cd56" };
+    return answer(m, c);
+  };
+  hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (5, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_aaaaaaaa","name":"Ann"}}')`);
+  const hubKey = { kind: "hub" } as const;
+  const anns = { kind: "person", personId: "p_aaaaaaaa" } as const;
+  const runs = () => ({
+    claude: claudeForTask(hub.db, () => "runs", { machineId: "lab", projectId: "p2" }, "W5", "lab"),
+    google: forLaunch(hub.db, "gemini-3-pro", "W5", "lab", () => "runs"),
+    openai: forLaunch(hub.db, "gpt-6-luna", "W5", "lab", () => "runs"),
+  });
+  // Ann's own subscription on each provider, and the workspace's Claude and Gemini keys; no OpenAI key yet.
+  await call(ann, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  for (const provider of ["google", "openai"]) {
+    await call(ann, "model_signin", { provider, machineId: "lab" });
+    await call(ann, "model_signin", { provider, code: "c" });
+  }
+  await call(ann, "claude_hub_api_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+
+  // The workspace's OpenAI key picked before it is saved: her OpenAI work waits for it, the other two run.
+  await call(ann, "claude_choice_set", { choice: "hub_api" });
+  await call(ann, "model_choice_set", { provider: "google", choice: "subscription" });
+  const waiting = await call(ann, "model_choice_set", { provider: "openai", choice: "hub_api" });
+  expect(waiting.me).toMatchObject({ mayUseHubApi: false, runsOn: { kind: "refused", fix: expect.stringContaining("The workspace has no API key yet") } });
+  expect(runs()).toEqual({
+    claude: hubKey,
+    google: { provider: "google", account: anns },
+    openai: { message: "Connect your OpenAI to start this order.", fix: expect.stringContaining("The workspace has no API key yet") },
+  });
+  await call(ann, "openai_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  expect(runs().openai).toEqual({ provider: "openai", account: hubKey });
+
+  // Each switch flipped moves its own provider alone.
+  await call(ann, "claude_choice_set", { choice: "subscription" });
+  await call(ann, "model_choice_set", { provider: "google", choice: "hub_api" });
+  await call(ann, "model_choice_set", { provider: "openai", choice: "subscription" });
+  expect(runs()).toEqual({ claude: anns, google: { provider: "google", account: hubKey }, openai: { provider: "openai", account: anns } });
 });

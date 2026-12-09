@@ -25,6 +25,9 @@ export function accountWords(account: ClaudeAccount, people: ReadonlyArray<Perso
 
 const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** The line for nothing to run on, the same on every provider's row. */
+export const NOT_CONNECTED = "Not connected.";
+
 /**
  * What some work runs on now, as one line: "Your subscription.", "Each machine's own Claude login.". `noMachine`: the
  * team has no machine of its own (a fleetd cloud team before its first computer), so a machine's login is nothing.
@@ -32,7 +35,7 @@ const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 export function runsOnLine(runsOn: ClaudeRunsOn, people: ReadonlyArray<PersonRef>, me?: string, noMachine = false): string {
   switch (runsOn.kind) {
     case "machine_login":
-      return noMachine ? "Not connected." : "Each machine's own Claude login.";
+      return noMachine ? NOT_CONNECTED : "Each machine's own Claude login.";
     case "account":
       return `${capital(accountWords(runsOn.account, people, me))}.`;
     case "refused":
@@ -58,6 +61,19 @@ export function shownChoice(me: Pick<PersonClaude, "choice" | "runsOn">): Claude
   if (me.runsOn.kind !== "account") return undefined;
   return me.runsOn.account.kind === "hub" ? "hub_api" : "subscription";
 }
+
+/**
+ * Whether a provider's row shows Runs on, the same rule on every provider's (Claude's, Google's, OpenAI's): the person
+ * may use the workspace's key; or none is saved yet and they will once one is (they administer the workspace, or its
+ * members may use it), so the switch is there before the key; or they picked the key before it was turned off for them,
+ * so they see why it no longer runs.
+ */
+export function offersHubApi(me: Pick<PersonClaude, "choice" | "mayUseHubApi">, keySaved: boolean, membersUseHubApi: boolean, administers: boolean): boolean {
+  return me.mayUseHubApi || me.choice === "hub_api" || (!keySaved && (membersUseHubApi || administers));
+}
+
+/** The workspace's key is picked but none is saved yet: its agents on the provider wait for one. */
+export const waitsForKey = (me: Pick<PersonClaude, "choice" | "runsOn">, keySaved: boolean): boolean => !keySaved && shownChoice(me) === "hub_api";
 
 /** A place a secret is kept or tried, as the person reads it: the hosted runner's machine is fleetd's computers. */
 const placeName = (machineId: string): string => (machineId === RUNNER_ID ? "fleetd's computers" : machineId);

@@ -199,7 +199,8 @@ function Members({ on, hubApi }: { on: boolean; hubApi: boolean }) {
     hubCall("claude_settings_set", { membersUseHubApi: next }).then(
       () => {
         setBusy(false);
-        refetch(["claude_accounts_get", "setup_list"]);
+        // The switch is every provider's: Google's and OpenAI's rows read it too.
+        refetch(["claude_accounts_get", "model_accounts_get", "setup_list"]);
       },
       (e: unknown) => {
         setBusy(false);

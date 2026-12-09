@@ -28,7 +28,7 @@ export function ConnectionsHost() {
         id: "go:connections",
         title: "Connections",
         group: "go-to",
-        keywords: ["connect", "integrations", "mcp", "mcp servers", "paper", "notion", "tailscale", "tailnet", "oauth", "apps"],
+        keywords: ["connect", "integrations", "mcp", "mcp servers", "paper", "notion", "tailscale", "tailnet", "oauth", "apps", "agent connector", "claude", "chatgpt", "grok", "webhook"],
         run: openConnections,
       },
     ],

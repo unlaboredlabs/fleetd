@@ -6,6 +6,9 @@ description: Connect Claude Code or another MCP client to the workspace, to read
 Connect Claude Code, or any MCP client, to your workspace, so it can read your bots' chats and status and write to their
 leads.
 
+On fleetd cloud, use the [Agent connector](/docs/agent-connector) instead: it signs in from the app and needs no
+workspace machine.
+
 ## Connect Claude Code {#claude-code}
 
 1. On the workspace machine, create a key and save it to a file only you can read:

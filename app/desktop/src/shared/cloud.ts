@@ -4,6 +4,7 @@ import type { AccountPreview } from "./legal";
 import type { AccountsInvite } from "./contracts";
 import type { BillingBuy, BillingState, SpendLimit } from "./billing";
 import type { SigninState } from "./signin";
+import type { ConnectorAnswer } from "./connector";
 import type { HubId } from "./hubs";
 import type { PairFailure } from "./pairing";
 import type { TeamInfo } from "./workspaces";
@@ -145,6 +146,9 @@ export type BillingWarningsOutcome = { readonly ok: true; readonly on: boolean }
 
 /** A cloud workspace's sign-in (GET ACCOUNTS_SIGNIN_PATH, and a change's answer), or why not. */
 export type SigninOutcome = { readonly ok: true; readonly signin: SigninState } | { readonly ok: false; readonly failure: PairFailure };
+
+/** The Agent connector's answer to a request (shared/connector.ts), or the workspace's refusal in its words. */
+export type ConnectorOutcome = { readonly ok: true; readonly answer: ConnectorAnswer } | { readonly ok: false; readonly failure: PairFailure };
 
 /** The page that adds and verifies an email domain opened in the browser, or the workspace's refusal in its words. */
 export type SigninDomainOutcome = { readonly ok: true } | { readonly ok: false; readonly failure: PairFailure };

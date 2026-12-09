@@ -30,6 +30,7 @@ import type { KeyedTeam } from "../main/cloud/invites";
 const invites = () => import("../main/cloud/invites");
 const billing = () => import("../main/cloud/billing");
 const signin = () => import("../main/cloud/signin");
+const connector = () => import("../main/cloud/connector");
 const github = () => import("../main/cloud/github");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
@@ -526,6 +527,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       signinDomain: (hub) => {
         const team = keyed(hub);
         return team === null ? Promise.resolve(notTeam) : signin().then((m) => m.openSigninDomain(teamFetch, team, (url) => Promise.resolve(deps.go(url))));
+      },
+      connector: (hub, request) => {
+        const team = keyed(hub);
+        return team === null ? Promise.resolve(notTeam) : connector().then((m) => m.teamConnector(teamFetch, team, request));
       },
     },
     system: { hostName: () => Promise.resolve("") },
