@@ -6,7 +6,7 @@ import { ChevronDown, Plus } from "lucide-react";
 import type { ComponentProps } from "react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
 import { ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, toast, Truncate } from "../../ui";
-import { foldedWords, roomForSection, sectionOf, SECTIONS_MAX, type SectionLine } from "./sections";
+import { foldedWords, ownSection, roomForSection, sectionOf, SECTIONS_MAX, type SectionLine } from "./sections";
 import { projectId } from "./model";
 import s from "./sidebar.module.css";
 
@@ -38,7 +38,7 @@ export function SectionLabel({ line, taking, ...rest }: LabelProps) {
           {count}
         </span>
       ) : null}
-      {folded && dot !== undefined ? <span className={s.dot} data-section-dot="" aria-hidden /> : null}
+      {folded && dot !== undefined ? <span className={s.dot} data-section-dot="" data-want={dot === "you" ? "you" : undefined} aria-hidden /> : null}
     </button>
   );
 }
@@ -48,16 +48,18 @@ export type Naming = { readonly t: "new"; readonly chat: ProjectRef; readonly ti
 
 /**
  * A row's Move to section: your sections, the chat's own ticked, then No section, then New section… (which asks for
- * its name, `onNew`). `onMove` takes the chat to a section by its id, or out of them all (null).
+ * its name, `onNew`). `onMove` takes the chat to a section by its id, or out of them all (null). Hidden isn't one of
+ * them (the menu's Hide and Unhide are): a hidden chat has none ticked.
  */
 export function MoveToSection(props: { sections: readonly ChatSection[]; chat: ProjectRef; title: string; onMove: (to: string | null) => void; onNew: (naming: Naming) => void }) {
   const { sections, chat, title } = props;
+  const own = sections.filter(ownSection);
   return (
     <ContextMenuSub label="Move to section">
-      {sections.length === 0 ? null : (
+      {own.length === 0 ? null : (
         <>
           <ContextMenuRadioGroup value={sectionOf(sections, projectId(chat))?.id ?? ""} onValueChange={(id) => props.onMove(id === "" ? null : id)}>
-            {sections.map((section) => (
+            {own.map((section) => (
               <ContextMenuRadioItem key={section.id} value={section.id}>
                 {section.name}
               </ContextMenuRadioItem>
