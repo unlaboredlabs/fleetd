@@ -7,6 +7,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type TextLayoutEvent, type TextStyle } from "react-native";
 import { fenceView, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
+import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
 import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
 import { mono, space, type, useTheme } from "../theme";
@@ -29,7 +30,7 @@ import { SkeletonBlock } from "./Skeleton";
  * `holdsBlocks` (on unless a person wrote the words): a fleetd-block fence that reaches here didn't show (`fenceView`),
  * so it never draws as its JSON; a person's own fence is code they wrote.
  */
-export function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string }) {
+export function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, mentions, onMentionPress }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const fits = fit && blocks.every((b) => b.t === "p" || b.t === "h");
   const { fontScale } = useWindowDimensions();
@@ -45,13 +46,19 @@ export function Markdown({ text, ink, onAccent = false, fit = false, streaming =
     if (blocks.every((_, k) => widths[k] !== undefined)) setFitted({ key, width: fitWidth(widths, PixelRatio.get()) });
   };
   const width = fits && fitted?.key === key ? Math.min(fitted.width, wordsMax(room)) : undefined;
+  const mentionCtx = useMemo(
+    () => (mentions === undefined || mentions.length === 0 ? undefined : { mentions, onPress: onMentionPress }),
+    [mentions, onMentionPress],
+  );
   return (
     // A new key mounts the words again, so they lay out and report their lines: a change to onTextLayout alone doesn't.
-    <View key={fits ? `fit:${fitKey(fontScale, room, "")}` : "whole"} style={[styles.blocks, width !== undefined && { width }]}>
-      {blocks.map((b, i) => (
-        <BlockView key={i} block={b} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} onLines={fits ? measure(i) : undefined} />
-      ))}
-    </View>
+    <MentionRenderContext.Provider value={mentionCtx}>
+      <View key={fits ? `fit:${fitKey(fontScale, room, "")}` : "whole"} style={[styles.blocks, width !== undefined && { width }]}>
+        {blocks.map((b, i) => (
+          <BlockView key={i} block={b} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} onLines={fits ? measure(i) : undefined} />
+        ))}
+      </View>
+    </MentionRenderContext.Provider>
   );
 }
 
@@ -305,6 +312,43 @@ const clearOf = (color: string): string => {
 /** Opens an artifact link's artifact (`artifact:<name>[@<version>]`): the chat it is in provides it; elsewhere such a link reads as its words. */
 export const ArtifactLinks = createContext<((url: string) => boolean) | undefined>(undefined);
 
+/** Structured mentions for the current bubble, so `@Name` tokens render inline as neutral mention chips. */
+const MentionRenderContext = createContext<{ readonly mentions: readonly BubbleMention[]; readonly onPress?: ((mention: BubbleMention) => void) | undefined } | undefined>(undefined);
+
+function MentionText({ text, onAccent, plain }: { text: string; onAccent: boolean; plain: boolean }) {
+  const t = useTheme();
+  const ctx = useContext(MentionRenderContext);
+  if (ctx === undefined || ctx.mentions.length === 0 || !text.includes("@")) {
+    return plain ? <>{text}</> : <Names text={text} />;
+  }
+  const runs = splitMentions(text, ctx.mentions);
+  return (
+    <>
+      {runs.map((r, i) => {
+        if (r.t === "text") return plain ? <Fragment key={i}>{r.text}</Fragment> : <Names key={i} text={r.text} />;
+        const fill = onAccent
+          ? r.mention.self === true
+            ? "rgba(255,255,255,0.28)"
+            : "rgba(255,255,255,0.18)"
+          : r.mention.self === true
+            ? t.fill
+            : t.fillQuiet;
+        const pressable = r.mention.kind === "bot" && r.mention.chatKey !== undefined && ctx.onPress !== undefined;
+        return (
+          <Text
+            key={i}
+            accessibilityRole={pressable ? "link" : undefined}
+            onPress={pressable ? () => ctx.onPress?.(r.mention) : undefined}
+            style={[styles.mentionChip, r.mention.self === true && styles.mentionSelf, { backgroundColor: fill }]}
+          >
+            {`\u2009${r.text}\u2009`}
+          </Text>
+        );
+      })}
+    </>
+  );
+}
+
 /** `small`: in a table's cell, its code a step smaller to sit in the cell's smaller type, and kept on one line. */
 function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inline[]; ink: string; onAccent: boolean; small?: boolean }) {
   const t = useTheme();
@@ -314,11 +358,11 @@ function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inli
       {nodes.map((n, i) => {
         switch (n.t) {
           case "text":
-            // fleetd's ids in the words by name (Names): an agent's or an order's title.
-            return <Names key={i} text={n.text} />;
+            // fleetd's ids in the words by name (Names): an agent's or an order's title, plus structured @ mentions.
+            return <MentionText key={i} text={n.text} onAccent={onAccent} plain={false} />;
           case "person":
-            // A person's name as written: "Check T6168" names no agent.
-            return <Fragment key={i}>{n.text}</Fragment>;
+            // A person's name as written: "Check T6168" names no agent, while structured @ mentions still render as chips.
+            return <MentionText key={i} text={n.text} onAccent={onAccent} plain />;
           case "code": {
             const kind = refOf(n.text);
             if (kind === "agent" || kind === "order") return <Name key={i} of={{ id: n.text.trim(), kind, opens: false }} />;
@@ -387,6 +431,8 @@ const styles = StyleSheet.create({
   sideways: { flexGrow: 0 },
   rule: { height: StyleSheet.hairlineWidth, marginVertical: space.xs },
   strong: { fontWeight: "600" },
+  mentionChip: { fontWeight: "600", borderRadius: 4, overflow: "hidden" },
+  mentionSelf: { fontWeight: "700" },
   em: { fontStyle: "italic" },
   del: { textDecorationLine: "line-through" },
   underline: { textDecorationLine: "underline" },
