@@ -569,7 +569,7 @@ function GoogleRow() {
                 title: "Remove the workspace's Gemini key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on their bot's own key, or else a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status"])),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list"])),
               }),
           },
         ]
@@ -676,7 +676,7 @@ function OpenaiRow() {
                 title: "Remove the workspace's OpenAI key?",
                 description: "Each machine forgets it. Agents on OpenAI run on their bot's own key, else their person's ChatGPT plan, from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status"])),
+                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list"])),
               }),
           },
         ]
