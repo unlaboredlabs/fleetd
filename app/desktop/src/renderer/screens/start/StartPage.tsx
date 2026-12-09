@@ -1,20 +1,17 @@
 // Get started (model.ts): one page, the bot and a line of what fleetd is about to do for the person, then three steps,
-// one open at a time: a repo, a model (Claude or Antigravity, side by side), Start. A step done is its title and what it ended on, one still to come its
+// one open at a time: a repo, a model (Settings › AI's company rows), Start. A step done is its title and what it ended on, one still to come its
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
-// (a computer of the person's own joining; `claude setup-token` only behind Claude's Paste a token instead). Skip for now goes to the app; the
+// (a computer of the person's own joining; `claude setup-token` only behind Claude's Paste a token…). Skip for now goes to the app; the
 // You menu keeps a quiet Finish setting up until no step is left. Opened again with every step done, it says Back to
 // the app.
 import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { ANTHROPIC_ENDPOINT, endpointToSave } from "../../../shared/claudeEndpoint";
-import { Bot, Button, copyText, cx, Field, Input, InlineCode, SecretInput, Segmented, StateGlyph, Switch, Text } from "../../ui";
+import { Bot, Button, copyText, cx, Input, StateGlyph, Switch, Text } from "../../ui";
 import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
-import { KEY_PLACEHOLDER, SETUP_TOKEN, TOKEN_PLACEHOLDER } from "../settings/claudeModel";
-import { SignInWaitBar, useSignInWait } from "../settings/SignInWait";
-import { WHY_COMPUTER } from "../../../shared/signInWait";
 import {
   botOf,
+  connectedProvider,
   currentStep,
   modelWhat,
   PROVIDER_NAMES,
@@ -25,23 +22,19 @@ import {
   stepDone,
   stepsLeft,
   stepsOf,
-  type ClaudeStep,
   type ComputerStep,
   type GithubStep,
-  type GoogleStep,
-  type OpenaiStep,
-  type KeyState,
   type ModelProvider,
   type ModelStep,
   type RepoStep,
   type RunStep,
-  type SignIn,
   type StartView,
   type StepId,
   type TeamProject,
 } from "./model";
 import s from "./start.module.css";
 import { onWeb } from "../../src/web";
+import { CompanyList } from "../settings/Ai";
 
 /** GitHub's trip under way: the web app's tab leaves for it; the desktop app waits on the browser. */
 const githubWait = () => (onWeb() ? "Opening GitHub…" : "Waiting for GitHub…");
@@ -52,30 +45,12 @@ export interface StartActions {
   readonly onConnectHere?: () => void;
   /** Hosted sandboxes that didn't get ready: their provider's key tested again, and the wait started over. */
   readonly onHostedRetry?: () => void;
-  readonly onClaudeLogin?: () => void;
-  readonly onClaudeCode?: (code: string) => void;
-  /** The person's Claude subscription, by the token `claude setup-token` prints: sealed, then tested. */
-  readonly onClaudeToken?: (token: string) => void;
-  /** The workspace's API key, sealed to every machine, with the endpoint the workspace keeps (none for Anthropic's own). */
-  readonly onClaudeKey?: (endpoint: string | undefined, key: string) => void;
-  /** Google's sign-in on the computer agents run on (Antigravity's own login), then the code its page shows. */
-  readonly onGoogleSignIn?: () => void;
-  readonly onGoogleCode?: (code: string) => void;
-  /** The workspace's Gemini API key: sealed to every machine, then tested with Google. */
-  readonly onGeminiKey?: (key: string) => void;
-  /** The person's own ChatGPT sign-in through fx.sh, then the address its page ends on. */
-  readonly onOpenaiSignIn?: () => void;
-  readonly onOpenaiCode?: (code: string) => void;
-  /** The workspace's OpenAI key, with an endpoint of its own (none for OpenAI's), sealed to every machine, then tested. */
-  readonly onOpenaiKey?: (endpoint: string | undefined, key: string) => void;
-  /** A provider picked in the model step. */
-  readonly onModel?: (provider: ModelProvider) => void;
-  /** A provider already connected, used: the step ticks with it. */
+  /** The model step's Continue: the company connected, used; the step ticks with it. */
   readonly onModelUse?: (provider: ModelProvider) => void;
-  /** The model step opened again, to pick the other provider. */
+  /** The model step opened again. */
   readonly onModelChange?: () => void;
-  /** On the cloud before paying: sign in after Start's checkout. */
-  readonly onModelLater?: () => void;
+  /** On the cloud before paying: a company's plan signed in with after Start's checkout. */
+  readonly onModelLater?: (provider: ModelProvider) => void;
   readonly onGithub?: () => void;
   /** GitHub's install page again, to choose the repositories fleetd's App reaches. */
   readonly onGithubRepos?: () => void;
@@ -325,429 +300,24 @@ function WithoutRepo({ actions }: { actions: StartActions }) {
 
 // ── 2. Model ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Each provider's card: who makes it, and what it runs in. */
-const PROVIDER_LINES: Record<ModelProvider, string> = { claude: "Anthropic · Claude Code", google: "Google · Gemini", openai: "GPT · fx.sh" };
-
 /**
- * The model the agents think with: Claude and Antigravity side by side as two equal cards, the picked one's ways in
- * under them. A provider already connected says so on its card, and Use takes it; the step ticks only once the
- * picked one reaches the agents (each way in is tested first).
+ * What the agents think with: Settings › AI's own company rows (Claude, Google Antigravity, OpenAI), each with
+ * Connect: sign in with your plan, or add the workspace's key. Once one reaches the agents, Continue goes on with it.
+ * On the cloud before paying, a plan's sign-in has nowhere to run yet: picking it goes on to Start, and it comes after
+ * the checkout.
  */
 function Model({ step, actions }: { step: ModelStep; actions: StartActions }) {
-  const providers: readonly ModelProvider[] = ["claude", "google", "openai"];
-  const own = step[step.picked];
+  const connected = connectedProvider(step);
   return (
     <>
-      <div className={cx(s.plans, s.providers)} role="radiogroup" aria-label="Model">
-        {providers.map((p) => {
-          const connected = step[p].at === "done";
-          return (
-            <button
-              key={p}
-              type="button"
-              role="radio"
-              aria-checked={step.picked === p}
-              className={cx(s.plan, step.picked === p && s.planOn)}
-              data-provider={p}
-              onClick={() => actions.onModel?.(p)}
-            >
-              <span className={s.planHead}>
-                <Text strong>{PROVIDER_NAMES[p]}</Text>
-                {connected ? <Check size={14} strokeWidth={2.5} className={s.ok} aria-label="Connected" /> : null}
-              </span>
-              <Text size="sm" tone="quiet">
-                {PROVIDER_LINES[p]}
-              </Text>
-            </button>
-          );
-        })}
-      </div>
-      {own.at === "done" ? (
-        <>
-          <Joined>{own.what}</Joined>
-          <div className={s.actions}>
-            <Button variant="primary" size="md" onClick={() => actions.onModelUse?.(step.picked)}>
-              {`Use ${PROVIDER_NAMES[step.picked]}`}
-            </Button>
-          </div>
-        </>
-      ) : step.picked === "claude" ? (
-        <Claude step={step.claude} actions={actions} />
-      ) : step.picked === "google" ? (
-        <Google step={step.google} actions={actions} />
-      ) : (
-        <Openai step={step.openai} actions={actions} />
-      )}
-    </>
-  );
-}
-
-/** Sign in after Start's checkout: the cloud's sign-ins run on fleetd's computers, bought there. */
-function Later({ actions }: { actions: StartActions }) {
-  return (
-    <div>
-      <Button variant="link" onClick={actions.onModelLater}>
-        No terminal? Sign in after you subscribe
-      </Button>
-    </div>
-  );
-}
-
-/**
- * Claude: the person's own Claude, by Sign in with Claude (on fleetd's computers once bought, tested before the step
- * ticks; before that, after Start's checkout), a pasted token as the fallback, or the workspace's API key; a computer
- * whose claude is logged out logs in from here instead. Claude only ever runs inside Claude Code.
- */
-function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) {
-  // A key saved and not working yet opens on it, with its Test's words.
-  const [way, setWay] = useState<"key" | "own">(step.at === "account" && step.key !== undefined && step.token === undefined ? "key" : "own");
-  // Paste a token instead: open while a token is being saved or was refused, or where no sign-in can run yet nor later.
-  const [pasting, setPasting] = useState(step.at === "account" && step.token !== undefined);
-  if (step.at === "wait") return <Waiting>Waiting for the workspace&apos;s computer</Waiting>;
-  if (step.at === "done") return null;
-  if (step.at === "key") return <ClaudeKey state={step.key} actions={actions} />;
-  const own = { value: "own" as const, label: step.at === "login" ? "Claude login" : "Subscription" };
-  const key = { value: "key" as const, label: "API key" };
-  return (
-    <>
-      <Segmented label="How agents reach Claude" options={[own, key]} value={way} onChange={setWay} />
-      {way === "key" ? (
-        <ClaudeKey state={step.key} actions={actions} />
-      ) : step.at === "login" ? (
-        <Login step={step} provider="claude" actions={actions} />
-      ) : pasting || (step.signIn === undefined && step.laterOk !== true) ? (
-        <>
-          <Token state={step.token} actions={actions} />
-          {step.signIn !== undefined || step.laterOk === true ? (
-            <div>
-              <Button variant="link" onClick={() => setPasting(false)}>
-                Sign in with Claude instead
-              </Button>
-            </div>
-          ) : null}
-        </>
-      ) : (
-        <>
-          {step.signIn !== undefined ? (
-            <Login step={step.signIn} provider="claude" actions={actions} />
-          ) : (
-            <div className={s.actions}>
-              <Button variant="primary" size="md" onClick={actions.onModelLater}>
-                Sign in with Claude after you subscribe
-              </Button>
-            </div>
-          )}
-          <div>
-            <Button variant="link" onClick={() => setPasting(true)}>
-              Paste a token instead
-            </Button>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-/**
- * Antigravity: Google's sign-in on the computer agents run on (Antigravity's own login, which answers a code to paste
- * here), or the workspace's Gemini API key. Antigravity only ever runs in its own CLI.
- */
-function Google({ step, actions }: { step: GoogleStep; actions: StartActions }) {
-  const [way, setWay] = useState<"signin" | "key">(step.at === "open" && (step.signIn === undefined || step.key !== undefined) ? "key" : "signin");
-  if (step.at === "wait") return <Waiting>Asking the workspace&apos;s computers about Google</Waiting>;
-  if (step.at === "done") return null;
-  const signIn = step.signIn;
-  if (signIn === undefined) {
-    return (
-      <>
-        <GeminiKey state={step.key} actions={actions} />
-        {step.laterOk === true ? <Later actions={actions} /> : null}
-      </>
-    );
-  }
-  return (
-    <>
-      <Segmented
-        label="How agents reach Google"
-        options={[
-          { value: "signin" as const, label: "Google sign-in" },
-          { value: "key" as const, label: "Gemini API key" },
-        ]}
-        value={way}
-        onChange={setWay}
-      />
-      {way === "key" ? <GeminiKey state={step.key} actions={actions} /> : <Login step={signIn} provider="google" actions={actions} />}
-    </>
-  );
-}
-
-/**
- * OpenAI: the person's own ChatGPT sign-in (fx.sh's, kept on a computer agents run on for them alone; a lead runs on the
- * workspace owner's while the workspace has no key), or the workspace's OpenAI key. OpenAI only ever runs in fx.sh.
- */
-function Openai({ step, actions }: { step: OpenaiStep; actions: StartActions }) {
-  const [way, setWay] = useState<"signin" | "key">(step.at === "open" && (step.signIn === undefined || step.key !== undefined) ? "key" : "signin");
-  if (step.at === "wait") return <Waiting>Asking the workspace&apos;s computers about OpenAI</Waiting>;
-  if (step.at === "done") return null;
-  const signIn = step.signIn;
-  if (signIn === undefined) {
-    return (
-      <>
-        <OpenaiKey state={step.key} actions={actions} />
-        {step.laterOk === true ? <Later actions={actions} /> : null}
-      </>
-    );
-  }
-  return (
-    <>
-      <Segmented
-        label="How agents reach OpenAI"
-        options={[
-          { value: "signin" as const, label: "ChatGPT sign-in" },
-          { value: "key" as const, label: "OpenAI API key" },
-        ]}
-        value={way}
-        onChange={setWay}
-      />
-      {way === "key" ? <OpenaiKey state={step.key} actions={actions} /> : <Login step={signIn} provider="openai" actions={actions} />}
-    </>
-  );
-}
-
-/** Where an OpenAI key comes from. */
-const OPENAI_KEYS = "https://platform.openai.com/api-keys";
-
-/** The workspace's OpenAI key; OpenAI's own endpoint unless another is asked for (an OpenAI-compatible one). */
-function OpenaiKey({ state, actions }: { state: KeyState | undefined; actions: StartActions }) {
-  const [endpoint, setEndpoint] = useState("");
-  const [other, setOther] = useState(false);
-  const [key, setKey] = useState("");
-  const busy = state?.busy === true;
-  return (
-    <form
-      className={s.keyForm}
-      onSubmit={(e) => {
-        e.preventDefault();
-        actions.onOpenaiKey?.(endpoint.trim() === "" ? undefined : endpoint.trim(), key);
-      }}
-    >
-      <Text as="p" tone="quiet">
-        {"Make one on "}
-        <Button variant="link" onClick={() => void window.fleetd.openExternal(OPENAI_KEYS)}>
-          platform.openai.com
-        </Button>
-        {" and paste it here."}
-      </Text>
-      {other ? (
-        <Field label="Endpoint">
-          <Input
-            mono
-            aria-label="Endpoint"
-            value={endpoint}
-            disabled={busy}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="https://api.openai.com/v1"
-            onChange={(e) => setEndpoint(e.target.value)}
-          />
-        </Field>
-      ) : null}
-      <Field label="OpenAI API key">
-        <SecretInput mono aria-label="OpenAI API key" value={key} disabled={busy} placeholder="sk-…" onChange={(e) => setKey(e.target.value)} />
-      </Field>
-      <Problem>{state?.error}</Problem>
-      <div className={s.actions}>
-        <Button type="submit" variant="primary" size="md" disabled={busy || key.trim() === ""}>
-          {state?.testing === true ? "Testing…" : busy ? "Saving…" : "Connect"}
-        </Button>
-        {other ? null : (
-          <Button variant="quiet" size="md" disabled={busy} onClick={() => setOther(true)}>
-            Another endpoint
+      <CompanyList planLater={step.laterOk === true ? actions.onModelLater : undefined} />
+      {connected === undefined ? null : (
+        <div className={s.actions}>
+          <Button variant="primary" size="md" onClick={() => actions.onModelUse?.(connected)}>
+            Continue
           </Button>
-        )}
-      </div>
-    </form>
-  );
-}
-
-/** Where a Gemini key comes from. */
-const AI_STUDIO_KEYS = "https://aistudio.google.com/apikey";
-
-/** The workspace's Gemini API key, from Google AI Studio: sealed to every machine, then tested with Google. */
-function GeminiKey({ state, actions }: { state: KeyState | undefined; actions: StartActions }) {
-  const [key, setKey] = useState("");
-  const busy = state?.busy === true;
-  return (
-    <form
-      className={s.keyForm}
-      onSubmit={(e) => {
-        e.preventDefault();
-        actions.onGeminiKey?.(key);
-      }}
-    >
-      <Text as="p" tone="quiet">
-        {"Make one in "}
-        <Button variant="link" onClick={() => void window.fleetd.openExternal(AI_STUDIO_KEYS)}>
-          Google AI Studio
-        </Button>
-        {" and paste it here."}
-      </Text>
-      <Field label="Gemini API key">
-        <SecretInput mono aria-label="Gemini API key" value={key} disabled={busy} placeholder="AIza…" onChange={(e) => setKey(e.target.value)} />
-      </Field>
-      <Problem>{state?.error}</Problem>
-      <div className={s.actions}>
-        <Button type="submit" variant="primary" size="md" disabled={busy || key.trim() === ""}>
-          {state?.testing === true ? "Testing…" : busy ? "Saving…" : "Connect"}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-/** The person's Claude subscription: one command where Claude Code is, then its token pasted here. */
-function Token({ state, actions }: { state: KeyState | undefined; actions: StartActions }) {
-  const [token, setToken] = useState("");
-  const busy = state?.busy === true;
-  return (
-    <form
-      className={s.keyForm}
-      onSubmit={(e) => {
-        e.preventDefault();
-        actions.onClaudeToken?.(token);
-      }}
-    >
-      <Text as="p" tone="quiet">
-        In a terminal with Claude Code, run <InlineCode>{SETUP_TOKEN}</InlineCode> and paste the token it prints.
-      </Text>
-      <Field label="Token">
-        <SecretInput mono aria-label="Token" value={token} disabled={busy} placeholder={TOKEN_PLACEHOLDER} onChange={(e) => setToken(e.target.value)} />
-      </Field>
-      <Problem>{state?.error}</Problem>
-      <div className={s.actions}>
-        <Button type="submit" variant="primary" size="md" disabled={busy || token.trim() === ""}>
-          {state?.testing === true ? "Testing…" : busy ? "Connecting…" : "Connect"}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-/** The workspace's API key; Anthropic's own endpoint unless another is asked for. */
-function ClaudeKey({ state, actions }: { state: KeyState | undefined; actions: StartActions }) {
-  const [endpoint, setEndpoint] = useState(ANTHROPIC_ENDPOINT);
-  const [other, setOther] = useState(false);
-  const [key, setKey] = useState("");
-  const busy = state?.busy === true;
-  return (
-    <form
-      className={s.keyForm}
-      onSubmit={(e) => {
-        e.preventDefault();
-        actions.onClaudeKey?.(endpointToSave(endpoint), key);
-      }}
-    >
-      {other ? (
-        <Field label="Endpoint">
-          <Input mono aria-label="Endpoint" value={endpoint} disabled={busy} autoComplete="off" spellCheck={false} onChange={(e) => setEndpoint(e.target.value)} />
-        </Field>
-      ) : null}
-      <Field label="API key">
-        <SecretInput mono aria-label="API key" value={key} disabled={busy} placeholder={KEY_PLACEHOLDER} onChange={(e) => setKey(e.target.value)} />
-      </Field>
-      <Problem>{state?.error}</Problem>
-      <div className={s.actions}>
-        <Button type="submit" variant="primary" size="md" disabled={busy || key.trim() === ""}>
-          {state?.testing === true ? "Testing…" : busy ? "Saving…" : "Connect"}
-        </Button>
-        {other ? null : (
-          <Button variant="quiet" size="md" disabled={busy} onClick={() => setOther(true)}>
-            Another endpoint
-          </Button>
-        )}
-      </div>
-    </form>
-  );
-}
-
-/** A provider's own sign-in on a computer, in its words: Claude's login or Google's. */
-const SIGN_IN_WORDS: Record<ModelProvider, { readonly who: string; readonly start: string; readonly page: string }> = {
-  claude: { who: "Claude", start: "Sign in with Claude", page: "Claude's sign-in page" },
-  google: { who: "Google", start: "Sign in with Google", page: "Google's sign-in page" },
-  openai: { who: "ChatGPT", start: "Sign in with ChatGPT", page: "ChatGPT's sign-in page" },
-};
-
-/** Each provider's sign-in, started and finished. */
-const signInActions = (provider: ModelProvider, actions: StartActions) =>
-  provider === "claude"
-    ? { start: actions.onClaudeLogin, finish: actions.onClaudeCode }
-    : provider === "google"
-      ? { start: actions.onGoogleSignIn, finish: actions.onGoogleCode }
-      : { start: actions.onOpenaiSignIn, finish: actions.onOpenaiCode };
-
-/** What the sign-in is for, before it starts. */
-const SIGN_IN_LINES: Record<ModelProvider, (machine: string) => string> = {
-  claude: (m) => `Log in to Claude on ${m}, so its agents can work.`,
-  google: (m) => `Sign in to Google on ${m}, so its agents can run Antigravity.`,
-  openai: () => "Sign in with your ChatGPT subscription, so agents run on it. It is kept for your work alone.",
-};
-
-/** A provider's sign-in on a computer (its own CLI's login): Sign in, its page, then the code it shows. */
-function Login({ step, provider, actions }: { step: SignIn; provider: ModelProvider; actions: StartActions }) {
-  const [code, setCode] = useState("");
-  const words = SIGN_IN_WORDS[provider];
-  const { start, finish } = signInActions(provider, actions);
-  // ChatGPT's page ends on an address on the computer that started the sign-in, which doesn't load here: that address,
-  // pasted whole, finishes it.
-  const address = provider === "openai";
-  const computer = step.computer === true;
-  const wait = useSignInWait(step.login === "starting", words.who, step.server === true ? "server" : computer ? "computer" : "machine");
-  return step.login === "start" || step.login === "starting" ? (
-    <>
-      <Text as="p" tone="quiet">
-        {computer ? `${SIGN_IN_LINES[provider](step.machine)} ${WHY_COMPUTER}` : SIGN_IN_LINES[provider](step.machine)}
-      </Text>
-      <Problem>{step.error}</Problem>
-      <div className={s.actions}>
-        <Button variant="primary" size="md" disabled={step.login === "starting"} onClick={start}>
-          {step.error === undefined ? words.start : "Try again"}
-        </Button>
-      </div>
-      {wait !== undefined ? <SignInWaitBar wait={wait} why={false} label /> : null}
-    </>
-  ) : (
-    <>
-      <Text as="p" tone="quiet">
-        {address
-          ? `${step.opened === false ? `The browser didn't open ${words.page}. Open it and sign in.` : "Sign in on the page that opened."} Your browser then ends on a page that doesn't load: copy its whole address and paste it here.`
-          : step.opened === false
-            ? `The browser didn't open ${words.page}. Open it, sign in, then paste the code it shows.`
-            : "Sign in on the page that opened, then paste the code it shows."}
-      </Text>
-      <form
-        className={s.codeRow}
-        onSubmit={(e) => {
-          e.preventDefault();
-          finish?.(code);
-        }}
-      >
-        <Input
-          mono
-          aria-label={address ? "The address your browser ends on" : `Code from ${words.who}`}
-          placeholder={address ? "http://localhost:1455/auth/callback?code=…" : "Code"}
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          autoComplete="off"
-        />
-        <Button type="submit" variant="primary" size="md" disabled={step.login === "checking"}>
-          {step.login === "checking" ? "Signing in…" : "Sign in"}
-        </Button>
-      </form>
-      <div>
-        <Button variant="link" className={s.again} onClick={start}>
-          {step.opened === false ? "Open the sign-in page" : "Open the page again"}
-        </Button>
-      </div>
+        </div>
+      )}
     </>
   );
 }

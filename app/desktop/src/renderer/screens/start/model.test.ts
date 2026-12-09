@@ -8,7 +8,6 @@ import {
   startingDefault,
 } from "./model";
 
-
 /** A profile as profiles_list answers it: Claude at high, set when the workspace began, unless said. */
 const profile = (p: Partial<Profile> & Pick<Profile, "id" | "name">): Profile => ({
   default: false,
@@ -20,12 +19,17 @@ const profile = (p: Partial<Profile> & Pick<Profile, "id" | "name">): Profile =>
 });
 
 describe("the Claude step", () => {
-  const facts = { hubKey: false, leadsRunOn: "machine_login", ready: null, hosted: true, joined: false, provider: "fleetd's computers", login: null } as const;
+  const facts = { hubKey: false, leadsPlan: null, ready: null } as const;
 
-  it("on fleetd's computers with no Claude account is open, bought or not yet, never ticked for the computers alone (G1)", () => {
-    expect(claudeStepOf(facts)).toEqual({ at: "account", provider: "fleetd's computers" });
-    expect(claudeStepOf({ ...facts, leadsRunOn: undefined })).toEqual({ at: "account", provider: "fleetd's computers" });
-    expect(claudeStepOf({ ...facts, leadsRunOn: "refused" })).toEqual({ at: "account", provider: "fleetd's computers" });
+  it("ticks only once Claude really reaches the leads: a key that works, a computer's login or a person's plan", () => {
+    // fleetd's computers alone are no Claude (G1).
+    expect(claudeStepOf(facts)).toEqual({ at: "open" });
+    expect(claudeStepOf({ ...facts, leadsPlan: "Your plan" })).toEqual({ at: "done", what: "Your plan" });
+    expect(claudeStepOf({ ...facts, ready: "devbox" })).toEqual({ at: "done", what: "Logged in on devbox" });
+    expect(claudeStepOf({ ...facts, hubKey: "works" })).toEqual({ at: "done", what: "Workspace key" });
+    // A saved key reaches leads first, so until it works the step stays open, plan or not.
+    expect(claudeStepOf({ ...facts, hubKey: "testing", leadsPlan: "Your plan" })).toEqual({ at: "open", testing: true });
+    expect(claudeStepOf({ ...facts, hubKey: { failed: "Claude refused this key." }, leadsPlan: "Your plan" })).toEqual({ at: "open" });
   });
 });
 
