@@ -100,8 +100,8 @@ export function BotModels({ projectRef }: { projectRef: ProjectRef }) {
   const locked = useBotLocked();
   const read = useToolQuery("ai_picks_get", projectRef, { enabled: live });
   const { shown, problem, set } = usePickSet(projectRef);
-  const restart = useRestart(projectRef);
   const view = read.data;
+  const restart = useRestart(projectRef, view);
   const row = (v: AiPicksGetOutput, part: AiPickPart) => {
     const own = part in shown ? (shown[part] ?? undefined) : v.bot?.[part];
     const said = problem[part] ?? (part === "leads" ? restart.problem : undefined);
@@ -148,13 +148,19 @@ export function BotModels({ projectRef }: { projectRef: ProjectRef }) {
   );
 }
 
-/** Restart lead (project_set leadRestart), and whether the bot's lead still waits on its turn to restart. */
-function useRestart(projectRef: ProjectRef) {
+/**
+ * Restart lead (project_set leadRestart), and whether the bot's lead still waits on its turn to restart: ai_picks_get
+ * says so for the bot (`leadRestarting`), read again as its lead starts (data/effects.ts). An older hub says it in
+ * profiles_list's answer instead.
+ */
+function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) {
   const live = useLive();
   const call = useHubCall();
   const layer = useDataLayer();
-  // The hub says it in profiles_list's answer for the bot, which a lead's start reads again (data/effects.ts).
-  const waiting = useToolQuery("profiles_list", { projectRef }, { enabled: live }).data?.leadRestarting === true;
+  // Neither said: an older hub, or a lead with no restart ahead; profiles_list answers right in both.
+  const older = view !== undefined && view.leadRestarting === undefined && view.leadRestart === undefined;
+  const oldWaiting = useToolQuery("profiles_list", { projectRef }, { enabled: live && older }).data?.leadRestarting === true;
+  const waiting = view?.leadRestarting === true || (older && oldWaiting);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const go = () => {
@@ -162,7 +168,7 @@ function useRestart(projectRef: ProjectRef) {
     setProblem(undefined);
     call("project_set", { ...projectRef, leadRestart: true })
       .then(
-        () => layer.queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "call" && q.queryKey[1] === "profiles_list" }),
+        () => layer.queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "call" && (q.queryKey[1] === "ai_picks_get" || q.queryKey[1] === "profiles_list") }),
         (e: unknown) => setProblem(errorText(e)),
       )
       .finally(() => setBusy(false));

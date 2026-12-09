@@ -39,6 +39,8 @@ export interface StripAgent {
   readonly role: AgentRole;
   /** The profile it runs on, as Settings names it; absent from older hubs. */
   readonly profile?: string | undefined;
+  /** Its model's short name ("Sonnet 5.5"); absent from hubs before model picks. */
+  readonly modelName?: string | undefined;
   readonly title: string;
   readonly state: AgentState;
   /** What it is doing now, as the agents view says it. */
@@ -64,6 +66,7 @@ const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefine
   laneId: l.laneId,
   role: l.role,
   profile: l.profile,
+  modelName: l.modelName,
   title: l.title,
   state: stateOf(l),
   line: describe(l, onOfflineMachine(l, machine)),
