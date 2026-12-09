@@ -30,10 +30,8 @@ import { AddMenu, DangerButton, GroupNote, NoProject, PageHead, SettingsList, Se
 import { PictureSetting } from "./Picture";
 import { BotLookSetting } from "./BotLook";
 import { MergeModeSetting } from "./MergeMode";
-import { ReviewSetting } from "./Review";
 import { WhoMergesSetting } from "./WhoMerges";
 import { mergeModeOf } from "./mergeModeModel";
-import { reviewOf } from "./reviewModel";
 import { mergesOf } from "./whoMergesModel";
 import {
   countAfter,
@@ -217,7 +215,6 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
       <SettingsSection title="Safety" intro={locked ? BOT_ADMIN_ONLY : undefined}>
         <WhoMergesSetting projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
         <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
-        <ReviewSetting projectRef={ref} level={reviewOf(summary)} settings={settings} locked={locked} />
         <ApprovalsSetting projectRef={ref} locked={locked} />
         <BotLimitSetting projectId={ref.projectId} administers={!locked} />
       </SettingsSection>

@@ -2,6 +2,7 @@
 // merges now among them, and what a row says under its title. No React here, so the tests read it directly.
 import type { PrRow } from "../../../shared/contracts";
 import type { Moving } from "../train/model";
+import { councilOf } from "./councilWords";
 import { checksShort, isOpen, reviewsShort, stateLine, type StateLine, type Tone, waitsOn } from "./words";
 
 export type Item =
@@ -95,7 +96,7 @@ export const rowMeta = (row: PrRow): RowMeta => {
     why: open ? whyOf(row) : undefined,
     state: stateLine(row),
     checks: row.checks === undefined || checksSaid || !open ? undefined : checksShort(row.checks),
-    // On the train, its state word already says it passed review.
-    review: !open || (row.queue !== undefined && review?.tone === "done") ? undefined : review,
+    // On the train, its state word already says it passed review; one verdict says more ("1 follow-up"), so it stays.
+    review: !open || (row.queue !== undefined && review?.tone === "done" && councilOf(row) === undefined) ? undefined : review,
   };
 };

@@ -199,9 +199,17 @@
   line-height: var(--leading-xs);
   font-variant-numeric: tabular-nums;
 }
-.fact + .fact::before {
+/* A dot before every fact; the line's left edge clips the one that starts each row, so a wrapped row never opens
+   with a dot. */
+.factLine {
+  margin-left: -13px;
+  clip-path: inset(0 0 0 13px);
+}
+.fact::before {
   content: "·";
-  margin: 0 6px;
+  display: inline-block;
+  width: 13px;
+  text-align: center;
   color: var(--faint);
 }
 .fact[data-failed] {
@@ -359,4 +367,10 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
+}
+.fact[data-needs-you] {
+  color: var(--warning);
+}
+.choiceProblem {
+  flex-basis: 100%;
 }

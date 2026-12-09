@@ -6,12 +6,14 @@ import { ChevronLeft, ExternalLink } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectLiveAgents } from "../../src/data/selectors";
-import type { PrCheck, PrGetOutput, PrReviewEntry, PrRow } from "../../../shared/contracts";
+import type { PrCheck, PrGetOutput, PrReviewEntry, PrRow, ProjectRef } from "../../../shared/contracts";
 import { codeRuns, machineCode } from "../chat/format";
 import { Button, InlineCode, Markdown, StatusChip, Text, Tooltip, Truncate, cx, toast, type TextTone } from "../../ui";
 import { AgentRowLink } from "../agents/AgentsPane";
 import { CheckIcon, ChecksMark } from "./Bits";
 import { DiffPane } from "./DiffPane";
+import { Council } from "./Council";
+import { councilOf, sizeWords } from "./councilWords";
 import {
   authorWords,
   checkTook,
@@ -57,6 +59,8 @@ interface PrDetailProps {
   readonly onBack: () => void;
   /** The screen already says GitHub wasn't reached. */
   readonly githubSaid: boolean;
+  /** The bot whose PRs these are: a review's follow-up opens its task in its panel. */
+  readonly project?: ProjectRef | undefined;
 }
 
 /** One PR's top line: the way back to the list, and at its end what the PR's view adds. */
@@ -71,7 +75,7 @@ export function PrTop({ onBack, children }: { onBack: () => void; children?: Rea
   );
 }
 
-export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubSaid }: PrDetailProps) {
+export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubSaid, project }: PrDetailProps) {
   const query = useToolQuery("pr_get", { repo, number });
   const fresh = useData((st) => st.fresh);
   const data = query.data;
@@ -166,7 +170,7 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
               </div>
             )
           ) : (
-            <Overview data={data} now={now} githubSaid={githubSaid} />
+            <Overview data={data} now={now} githubSaid={githubSaid} project={project} />
           )}
         </div>
       )}
@@ -174,12 +178,15 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
   );
 }
 
-function Overview({ data, now, githubSaid }: { data: PrGetOutput; now: number; githubSaid: boolean }) {
+function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: number; githubSaid: boolean; project: ProjectRef | undefined }) {
   const pr = data.pr;
   const state = stateLine(pr);
   const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
   const reviews = reviewsWord(pr);
   const author = authorWords(pr.author);
+  // The workspace's one verdict; an older workspace sends only its reviews' texts, shown as they were.
+  const council = councilOf(pr);
+  const size = council?.size === undefined ? undefined : sizeWords(council.size);
   return (
     <div className={s.measure}>
       {data.githubError !== undefined && !githubSaid ? (
@@ -214,11 +221,18 @@ function Overview({ data, now, githubSaid }: { data: PrGetOutput; now: number; g
               <ChecksMark hint={checks} size="sm" />
             )}
           </Fact>
-          <Fact label="Reviews">
-            <Text size="sm" tone={reviews?.tone === "failed" ? "danger" : reviews === undefined ? "quiet" : "default"}>
+          <Fact label={council === undefined ? "Reviews" : "Review"}>
+            <Text size="sm" tone={reviews?.tone === "failed" ? "danger" : reviews?.tone === "needs-you" ? "warning" : reviews === undefined ? "quiet" : "default"}>
               {reviews?.text ?? "None asked for."}
             </Text>
           </Fact>
+          {size !== undefined ? (
+            <Fact label="Size">
+              <Text size="sm" tone={size.over ? "warning" : "default"} tabular>
+                {size.text}
+              </Text>
+            </Fact>
+          ) : null}
           {pr.queue?.mergeRule !== undefined && pr.queue.mergeRule !== "" ? (
             <Fact label="Who merges">
               <Text size="sm">{sentence(pr.queue.mergeRule)}</Text>
@@ -267,19 +281,25 @@ function Overview({ data, now, githubSaid }: { data: PrGetOutput; now: number; g
         )}
       </Section>
 
-      <Section title="Reviews" aside={data.reviews.length > 1 ? String(data.reviews.length) : undefined}>
-        {data.reviews.length === 0 ? (
-          <Text size="sm" tone="quiet">
-            No reviews yet.
-          </Text>
-        ) : (
-          <ol className={s.reviews}>
-            {data.reviews.map((r, i) => (
-              <Review key={`${r.at}\u0000${i}`} review={r} now={now} />
-            ))}
-          </ol>
-        )}
-      </Section>
+      {council !== undefined ? (
+        <Section title="Review" aside={`Round ${String(council.round)} of ${String(council.rounds)}`}>
+          <Council council={council} repo={pr.repo} number={pr.number} project={project} />
+        </Section>
+      ) : (
+        <Section title="Reviews" aside={data.reviews.length > 1 ? String(data.reviews.length) : undefined}>
+          {data.reviews.length === 0 ? (
+            <Text size="sm" tone="quiet">
+              No reviews yet.
+            </Text>
+          ) : (
+            <ol className={s.reviews}>
+              {data.reviews.map((r, i) => (
+                <Review key={`${r.at}\u0000${i}`} review={r} now={now} />
+              ))}
+            </ol>
+          )}
+        </Section>
+      )}
 
       {data.history.length > 0 ? (
         <Section title="On its way to main">
