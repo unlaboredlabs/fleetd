@@ -9,7 +9,7 @@
 // 202612091900_ai_picks migration).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
-import { autoGuide, autoModel, known, listModels, pickWords, pinned, refOf, resolvePick, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { autoModel, known, listModels, modelsGuide, modelsText, pickWords, pinned, refOf, resolvePick, type RunsOn, shortName } from "../../shared/ai_models.ts";
 import { EFFORTS } from "../../shared/efforts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -274,25 +274,17 @@ export function leadProfileOf(hub: Hub, r: ProjectRef): Profile {
   return found;
 }
 
-/**
- * What a bot's lead is told its agents run on (`lead.models`): under Auto, each model it may name with what it is for,
- * strongest first; under a pin, that model. Pure: `on` is what Auto or the pin runs on now, `offered` the models.
- */
-export function modelsText(pick: AiPick, on: RunsOn, offered: readonly AiModel[]): string {
-  if ("model" in pick) {
-    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it.`;
-  }
-  const guide = autoGuide(offered);
-  return [
-    `This bot's agents are on Auto: you pick each one's model with \`spawn_agent\`'s \`model\` and \`reasoning\`. Leave both out for ${pickWords(on)}, the strongest connected.`,
-    "Use the strongest for design, architecture and anything subtle; a faster one only for a small, clear change with a plain spec. When in doubt, leave them out.",
-    ...(guide === "" ? [] : [`The models this workspace has connected, strongest first:\n${guide}`]),
-  ].join("\n");
+export { modelsText } from "../../shared/ai_models.ts";
+
+/** The bot's Models guide from Instructions when its Agents pick is Auto; undefined when pinned or none is set. */
+export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
+  if ("model" in picks(hub).resolved(r, "agents")) return undefined;
+  return modelsGuide(new Prompts(hub.db).current(r).instructions.map((i) => i.text));
 }
 
 /** `modelsText` for the bot `r` now. */
 export const leadModels = (hub: Hub, r: ProjectRef): string =>
-  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents"), offered(hub));
+  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents"), offered(hub), agentsGuide(hub, r) !== undefined);
 
 /** The shipped "Which profile for what", folded from the two shipped profiles' notes: it names profiles that are gone. */
 export const SHIPPED_GUIDE =

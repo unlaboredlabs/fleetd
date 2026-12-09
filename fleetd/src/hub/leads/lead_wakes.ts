@@ -108,8 +108,10 @@ export class Debouncer<T> {
     if (p) p.items = p.items.filter((i) => !drop(i));
   }
 
-  hasPending(key: string): boolean {
-    return this.pending.has(key);
+  hasPending(key: string, match?: (item: T) => boolean): boolean {
+    const p = this.pending.get(key);
+    if (!p) return false;
+    return match ? p.items.some(match) : true;
   }
 }
 
@@ -177,10 +179,10 @@ export class LeadWakes {
    */
   trigger(r: ProjectRef, trigger: Trigger): void {
     const key = keyOf(r);
-    // A newer state of the same thing (a task's turn end or result) stands in for the older one.
-    const fold = trigger.kind === "line" ? trigger.fold : undefined;
+    // A newer state of the same thing (a task's turn end or result, or an unanswered ask) stands in for the older one.
+    const fold = trigger.kind === "line" ? (trigger.fold ?? (trigger.line === "unanswered" ? "unanswered" : undefined)) : undefined;
     if (fold !== undefined) {
-      const same = (t: Trigger) => t.kind === "line" && t.fold === fold;
+      const same = (t: Trigger) => t.kind === "line" && (t.fold ?? (t.line === "unanswered" ? "unanswered" : undefined)) === fold;
       this.debouncer.drop(key, same);
       const held = this.quietHeld.get(key)?.filter((t) => !same(t));
       if (held !== undefined) this.quietHeld.set(key, held);
@@ -202,9 +204,9 @@ export class LeadWakes {
     return leadState(thread, false) === "idle";
   }
 
-  /** Whether a wake for the project's lead is already on its way. */
-  pending(r: ProjectRef): boolean {
-    return this.debouncer.hasPending(keyOf(r));
+  /** Whether a wake for the project's lead is already on its way (with a trigger matching `match`, when given). */
+  pending(r: ProjectRef, match?: (t: Trigger) => boolean): boolean {
+    return this.debouncer.hasPending(keyOf(r), match);
   }
 
   /** The quiet lines held for the project's next wake. */
@@ -310,15 +312,23 @@ export class LeadWakes {
     if (!lead) return void console.info(`lead wake of ${key} dropped: project has no lead`);
     // An archived project's lead takes no turns.
     if (store(this.hub).projectGet(r)?.archivedAt !== undefined) return;
+    const wiring = leadWiring(this.hub);
     // The lead's first message listed every intent made before it started; a wake would say it twice.
+    // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped.
+    let unansweredChecked: boolean | undefined;
     const triggers = all.filter((t) => {
-      if (t.kind !== "intent") return true;
-      const w = this.records.workstreamGet(t.workstreamId);
-      return !w || w.createdAt >= lead.startedAt;
+      if (t.kind === "intent") {
+        const w = this.records.workstreamGet(t.workstreamId);
+        return !w || w.createdAt >= lead.startedAt;
+      }
+      if (t.line === "unanswered" && wiring.hooks.unansweredOk) {
+        unansweredChecked ??= wiring.hooks.unansweredOk(r);
+        return unansweredChecked;
+      }
+      return true;
     });
     if (triggers.length === 0) return;
     const thread = { machineId: r.machineId, threadId: lead.threadId };
-    const wiring = leadWiring(this.hub);
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
     if (wiring.hooks.usageHold?.(thread) !== undefined) {
       const clear = wiring.hooks.whenClear?.(thread) ?? Promise.resolve();
