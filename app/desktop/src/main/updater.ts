@@ -139,8 +139,10 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
   let updater: MacUpdater | AppImageUpdater | DebUpdater | null = null;
   // The app's own stop on a bad build (update-guard.ts): judged from this start on, by its pages' deaths and loads.
   const guard = join(app.getPath("userData"), "update-guard.json");
-  /** The version the app goes back to, once its guard said so: the regular checks stop. */
-  let backTo: string | null = null;
+  /** The guard said the version this app runs is bad: it leaves it for any other build, and the regular checks stop. */
+  let leaving = false;
+  /** Leaving's restart began. */
+  let left = false;
   const h = holder({ kind: "idle" }, deb, (effect) => {
     if (effect === "quit-and-install") updater?.quitAndInstall();
     if (effect === "open-download") void shell.openExternal(`${url}/${DEB}`);
@@ -164,8 +166,8 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
     u.autoDownload = false;
     u.autoInstallOnAppQuit = !deb;
     u.on("update-available", ({ version }) => {
-      if (backTo === null && guardSkips(guard, version)) {
-        h.send({ type: "none" });
+      if (guardSkips(guard, version)) {
+        if (!leaving) h.send({ type: "none" });
         return;
       }
       // The deb's update check (desktop-update-check.sh) waits for this line.
@@ -183,10 +185,11 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       h.send({ type: "progress", percent });
     });
     u.on("update-downloaded", ({ version }) => {
-      if (backTo !== null) {
-        // Back to the build before, at once: this one is failing under the person.
-        if (version !== backTo) return;
-        console.info(`update: going back to ${version}`);
+      if (leaving) {
+        // Off the bad build at once, to whichever build came down: it is failing under the person.
+        if (left || guardSkips(guard, version)) return;
+        left = true;
+        console.info(`update: leaving for ${version}`);
         quiet?.restarting(version);
         u.quitAndInstall(true, true);
         return;
@@ -204,25 +207,40 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       return false;
     }));
 
-  /** The guard said this version is bad: skip it, and install `to` from its own build's feed. */
+  /**
+   * The guard said this version is bad: skip it, and take any other build the feed offers, newer or older (a download
+   * of a newer one already under way included: off the bad build is the point, not the build before). Only when the
+   * feed offers nothing but skipped builds, the build before, `to`, from its own build's feed.
+   */
   const goBack = (v: Verdict): void => {
-    if (v.kind !== "back" || backTo !== null || deb) return;
-    const feed = buildFeed(url, v.to);
+    if (v.kind !== "back" || leaving || deb) return;
     guardSkip(guard, app.getVersion());
-    if (feed === undefined) {
-      console.warn(`update: ${app.getVersion()} is failing, and ${v.to} has no feed of its own to go back by`);
-      return;
-    }
-    backTo = v.to;
-    console.warn(`update: ${app.getVersion()} is failing here; going back to ${v.to}`);
-    // After the check in flight, if any: electron-updater would hand this one that check's answer (by the feed and the
-    // downgrade rule it started with), and `run` stops at its next step now that backTo is set.
-    void checking.then(loaded).then((ok) => {
+    leaving = true;
+    console.warn(`update: ${app.getVersion()} is failing here; leaving it for another build`);
+    // After the check in flight, if any: electron-updater would hand this one that check's answer, and `run` stops at
+    // its next step now that leaving is set. That check's own find is downloaded and taken as well.
+    void checking.then(loaded).then(async (ok) => {
       if (!ok || updater === null) return;
-      updater.setFeedURL({ provider: "generic", url: feed, useMultipleRangeRequest: false });
-      updater.channel = "latest";
-      updater.allowDowngrade = true;
-      updater.checkForUpdates().catch((error: unknown) => console.warn("going back failed:", error instanceof Error ? error.message : error));
+      const u = updater;
+      /** Whether the feed offers a build to take: its download (or the one under way) then restarts into it. */
+      const offered = async (): Promise<boolean> => {
+        u.allowDowngrade = true;
+        const r = await u.checkForUpdates().catch((error: unknown) => {
+          console.warn("leaving the build failed:", error instanceof Error ? error.message : error);
+          return null;
+        });
+        return r?.isUpdateAvailable === true && !guardSkips(guard, r.updateInfo.version);
+      };
+      if (await offered()) return;
+      const feed = buildFeed(url, v.to);
+      if (feed === undefined) {
+        console.warn(`update: ${app.getVersion()} is failing, and ${v.to} has no feed of its own to go back by`);
+        return;
+      }
+      console.warn(`update: the feed offers no other build; going back to ${v.to}`);
+      u.setFeedURL({ provider: "generic", url: feed, useMultipleRangeRequest: false });
+      u.channel = "latest";
+      await offered();
     });
   };
   const started = guardStart(guard, app.getVersion(), Date.now());
@@ -242,7 +260,7 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
   /** The check in flight (never rejects): going back waits for it. */
   let checking: Promise<unknown> = Promise.resolve();
   const run = (manual: boolean): void => {
-    if (backTo !== null) return;
+    if (leaving) return;
     checkedAt = Date.now();
     h.send({ type: "check", manual });
     // The hub's newest build, read on every check: the hub can fall behind while this app is current.
@@ -267,8 +285,8 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
         // channel lets the updater step down, which only a pulled build may.
         const channel = await channelNow(stage, url, process.platform, feedExists);
         const down = pulled(await readJson(`${url}/rollout.json`), app.getVersion());
-        // Going back began meanwhile: its feed, channel and downgrade stand.
-        if (backTo !== null) return;
+        // Leaving the build began meanwhile: its feed, channel and downgrade stand.
+        if (leaving) return;
         updater.channel = channel;
         updater.allowDowngrade = down;
       }

@@ -1,9 +1,10 @@
 // The app's own stop on a bad build, now that every app takes a new build at once (no rollout stages for the desktop):
 // a version this app updated into whose page dies twice, or whose launches twice never load a page, within
-// GUARD_WINDOW_MS of its first run goes back to the version it came from, by that build's own feed (its release on
-// GitHub, `build-<n>`), and is skipped from then on: the feeds may offer it, the app never downloads it again. A
-// version it went back to is never judged again (no loop between two bad ones), nor one it was installed on (nothing to
-// go back to). Kept in update-guard.json in the app's data: counts and versions, nothing else.
+// GUARD_WINDOW_MS of its first run is left at once for any other build the feed offers, newer or older, or else for the
+// version it came from, by that build's own feed (its release on GitHub, `build-<n>`), and is skipped from then on:
+// the feeds may offer it, the app never downloads it again. A version it went back to is never judged again (no loop
+// between two bad ones), nor one it was installed on (nothing to go back to). Kept in update-guard.json in the app's
+// data: counts and versions, nothing else.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";
@@ -77,7 +78,9 @@ export function guardStart(file: string, running: string, now: number): Verdict 
   } else if (was.version !== running) {
     // Updated forward: the version before is where to go back to. Back (a pull, or this guard): never judged again.
     const forward = (compareVersions(running, was.version) ?? 0) > 0;
-    g = { version: running, ...(forward ? { previous: was.version } : {}), firstRunAt: now, bad: 0, loading: true, skipped: was.skipped };
+    // Forward from a version it left as bad: the one to go back to is still the one before that.
+    const previous = was.skipped.includes(was.version) ? was.previous : was.version;
+    g = { version: running, ...(forward && previous !== undefined ? { previous } : {}), firstRunAt: now, bad: 0, loading: true, skipped: was.skipped };
   } else {
     g = { ...was, bad: was.bad + (was.loading && judged(was, now) ? 1 : 0), loading: true };
   }

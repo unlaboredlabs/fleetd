@@ -67,6 +67,15 @@ describe("update guard", () => {
     expect(guardSkips(f, OLD)).toBe(false);
   });
 
+  it("left forward from a bad version, goes back past it", () => {
+    const f = file();
+    guardStart(f, OLD, T);
+    guardStart(f, NEW, T);
+    guardSkip(f, NEW);
+    guardStart(f, "0.9.232+20261209.ccccccc", T + 1000);
+    expect(readGuard(f)?.previous).toBe(OLD);
+  });
+
   it("goes back by the build's own release beside the edge feed, and not from a feed elsewhere", () => {
     expect(buildFeed("https://github.com/unlaboredlabs/fleetd/releases/download/edge", OLD)).toBe(
       "https://github.com/unlaboredlabs/fleetd/releases/download/build-0.9.230",

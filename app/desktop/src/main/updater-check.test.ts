@@ -29,6 +29,8 @@ const { fake } = vi.hoisted(() => ({
     /** Holds the updater's check, or the read of rollout.json, until it resolves. */
     gate: null as Promise<void> | null,
     readGate: null as Promise<void> | null,
+    /** Holds a download until it resolves, then the updater says it's downloaded. */
+    downloadGate: null as Promise<void> | null,
   },
 }));
 
@@ -60,9 +62,18 @@ vi.mock("electron-updater", async () => {
     setFeedURL(options: { url: string }) {
       this.feedUrl = options.url;
     }
+    downloading: Promise<unknown> | null = null;
+    // As electron-updater: a download asked for while one is under way is that one.
     downloadUpdate() {
-      if (this.available !== null) this.downloads.push(this.available);
-      return Promise.resolve([]);
+      if (this.downloading !== null) return this.downloading;
+      const version = this.available;
+      if (version !== null) this.downloads.push(version);
+      if (fake.downloadGate === null) return Promise.resolve([]);
+      return (this.downloading = fake.downloadGate.then(() => {
+        this.downloading = null;
+        this.emit("update-downloaded", { version });
+        return [];
+      }));
     }
     constructor(readonly options: unknown) {
       super();
@@ -111,6 +122,7 @@ describe("updates()", () => {
     fake.on.clear();
     fake.gate = null;
     fake.readGate = null;
+    fake.downloadGate = null;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -170,8 +182,9 @@ describe("updates()", () => {
   });
 
   it("goes back to the build it came from when the new one's page dies twice, at once and by that build's feed", async () => {
-    // Updated from 0.9.230 into 0.9.231 a minute ago.
+    // Updated from 0.9.230 into 0.9.231 a minute ago; the feed offers nothing else.
     fake.version = "0.9.231+20261209.e25a8d4";
+    fake.feed = fake.version;
     writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
     const restarting = vi.fn();
     const handle = updates(null, { now: () => Promise.resolve(false), restarting, failed: () => false });
@@ -215,6 +228,30 @@ describe("updates()", () => {
     expect(fake.last?.channel).toBe("latest");
     expect(fake.last?.allowDowngrade).toBe(true);
     expect(fake.last?.downloads).toEqual(["0.9.230+20261209.aaaaaaa"]);
+  });
+
+  it("leaves a failing build for a newer one the feed offers, whose download is already under way", async () => {
+    // A build that crashes on load, launched while a newer one is out: the launch check is downloading it.
+    fake.version = "0.9.231+20261209.e25a8d4";
+    fake.feed = "0.9.232+20261209.bbbbbbb";
+    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+    let downloaded = (): void => undefined;
+    fake.downloadGate = new Promise<void>((done) => (downloaded = done));
+    const restarting = vi.fn();
+    const handle = updates(null, { now: () => Promise.resolve(false), restarting, failed: () => false });
+    handle.start();
+    await flush();
+    const gone = fake.on.get("render-process-gone");
+    gone?.({}, {}, { reason: "crashed" });
+    gone?.({}, {}, { reason: "crashed" });
+    await flush();
+    downloaded();
+    await flush();
+    // Forward, at once and not quiet, and never by the build before's feed.
+    expect(fake.last?.downloads).toEqual(["0.9.232+20261209.bbbbbbb"]);
+    expect(fake.last?.feedUrl).toBeNull();
+    expect(restarting).toHaveBeenCalledWith("0.9.232+20261209.bbbbbbb");
+    expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
   });
 
   it("leaves an update whose quiet restart failed once to a quit", async () => {
