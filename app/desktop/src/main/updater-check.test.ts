@@ -285,6 +285,26 @@ describe("updates()", () => {
     expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
   });
 
+  it("doesn't count a page's death that a renderer hot update's bundle had: that bundle rolls back by itself", async () => {
+    fake.version = "0.9.231+20261209.e25a8d4";
+    fake.feed = fake.version;
+    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+    const handle = updates(null, { now: () => Promise.resolve(false), restarting: vi.fn(), failed: () => false }, (id) => id === 7);
+    handle.start();
+    await flush();
+    const gone = fake.on.get("render-process-gone");
+    gone?.({}, { id: 7 }, { reason: "crashed" });
+    gone?.({}, { id: 7 }, { reason: "crashed" });
+    gone?.({}, { id: 3 }, { reason: "crashed" });
+    await flush();
+    // One death of the build's own page: not two.
+    expect(fake.last?.feedUrl).toBeNull();
+    expect(fake.last?.downloads).toEqual([]);
+    gone?.({}, { id: 3 }, { reason: "crashed" });
+    await flush();
+    expect(fake.last?.downloads).toEqual(["0.9.230+20261209.aaaaaaa"]);
+  });
+
   it("leaves an update whose quiet restart failed once to a quit", async () => {
     vi.useFakeTimers();
     const handle = updates(null, { now: () => Promise.resolve(true), restarting: vi.fn(), failed: (v) => v === "0.6.0" });
