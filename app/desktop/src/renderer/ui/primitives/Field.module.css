@@ -226,6 +226,7 @@
   margin-top: 0;
 }
 .switch[data-state="checked"] .thumb {
+  background: var(--switch-thumb);
   transform: translateX(16px);
 }
 /* High contrast (Windows' forced colours): the fills above are dropped, so the track and thumb draw in the system's

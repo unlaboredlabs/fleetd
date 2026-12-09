@@ -80,8 +80,9 @@
   --accent-deep: #0b0d10;
   --on-accent-deep: #ffffff;
   --link: #1d5fd3;
-  /* A switch that's on keeps the blue it had before the accent went neutral, under its white thumb. */
-  --switch-on: #2360c4;
+  /* A switch that's on takes the neutral accent like every other control: black under a white thumb. */
+  --switch-on: #0b0d10;
+  --switch-thumb: #ffffff;
   --success: #1a6c3c;
   --warning: #8a5800;
   --danger: #b8322d;
@@ -179,7 +180,9 @@
   --accent-deep: #e3e5e8;
   --on-accent-deep: #0b0d10;
   --link: #74a6ff;
-  --switch-on: #2e69cc;
+  /* ...and in dark, the light ink under a dark thumb. */
+  --switch-on: #e3e5e8;
+  --switch-thumb: #0b0d10;
   --success: #5fc487;
   --warning: #e2a945;
   --danger: #f2847f;
