@@ -333,6 +333,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["brief_read", "Read the goal and limits of its work."],
       ["report", "Record a review's verdict."],
       ["wait_ci", "Wait for CI to finish, or a PR to merge, then carry on."],
+      ["monitor", "Run a background command and wake on output, exit, or timeout."],
       ["review_read", "Read the review findings on its PRs."],
       ["review_choose", "Choose split or one more round when a PR's review stops at a limit."],
       ["change_enqueue", "Put a PR on the merge train."],
@@ -549,7 +550,7 @@ const duration = (seconds: number) =>
 function limits(lead: ToolSpec[], task: ToolSpec[]): string {
   // Every tool a task is offered: its lead calls, which the hub allows by WORKER_OPS, and its browser calls, which its
   // node answers.
-  const refused = task.find((t) => !t.browser && !WORKER_OPS.includes(t.op));
+  const refused = task.find((t) => !t.browser && t.op !== "monitor" && !WORKER_OPS.includes(t.op));
   if (refused) throw new Error(`agent tools: a task is offered ${refused.name}, which the hub refuses it`);
   if (MAX_DEPTH !== 1) throw new Error("agent tools: the page says agents can't start agents; MAX_DEPTH changed");
   const spawners = SPAWN_OPS.map((op) => lead.find((t) => t.op === op)?.name);

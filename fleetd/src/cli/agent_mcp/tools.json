@@ -1888,6 +1888,35 @@
    }
   },
   {
+   "name": "monitor",
+   "op": "monitor",
+   "lead": false,
+   "worker": true,
+   "browser": false,
+   "description": "Run a shell command in the background and wake this agent when it prints a line (paced to at most once a minute), exits, or times out (up to 30 minutes). Use for long builds, background checks, or waiting on a local/remote job; then end your turn to wait. For GitHub CI or PR merges, use wait_ci instead.",
+   "inputSchema": {
+    "properties": {
+     "command": {
+      "description": "Shell command to run in the background (e.g. `cmd >\"$TMPDIR/log\" 2>&1; echo \"done exit=$?\"`).",
+      "minLength": 1,
+      "type": "string"
+     },
+     "description": {
+      "description": "Short label for what is being waited on.",
+      "type": "string"
+     },
+     "timeout_ms": {
+      "description": "Timeout in milliseconds (default 300000, max 1800000).",
+      "type": "number"
+     }
+    },
+    "required": [
+     "command"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "review_read",
    "op": "review_read",
    "lead": true,
@@ -3926,6 +3955,17 @@
    },
    "/url": {
     "expected": "a string"
+   }
+  },
+  "monitor": {
+   "/command": {
+    "expected": "a string"
+   },
+   "/description": {
+    "expected": "a string"
+   },
+   "/timeout_ms": {
+    "expected": "a number"
    }
   }
  }
