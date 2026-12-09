@@ -582,7 +582,7 @@ function accountEntry(
 export function claudeKey(setup: ClaudeSetupView): DoctorCheck {
   const api = setup.hubApi;
   if (!api) {
-    return hubEntry("claude_key", "unknown", "The workspace has no Claude API key.", manual(`Add one on ${settingsPath()} › Providers › Anthropic`));
+    return hubEntry("claude_key", "unknown", "The workspace has no Claude API key.", manual("Add one in Settings › AI"));
   }
   const what = api.endpoint ? `The workspace's Claude API key (through ${api.endpoint})` : "The workspace's Claude API key";
   return accountEntry(
@@ -591,7 +591,7 @@ export function claudeKey(setup: ClaudeSetupView): DoctorCheck {
     api.sealedOn,
     api.lastTest ?? undefined,
     setup.machines,
-    `Check the key and endpoint on ${settingsPath()} › Providers › Anthropic, then save them again`,
+    "Check the key and endpoint in Settings › AI, then save them again",
   );
 }
 
@@ -604,7 +604,7 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
       "claude_owner",
       "unknown",
       `${name}, the workspace's owner, has no Claude subscription connected.`,
-      manual(`${name} connects it in Settings › Accounts › Claude`),
+      manual(`${name} connects it in Settings › AI`),
     );
   }
   return accountEntry(
@@ -613,7 +613,7 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
     sub.sealedOn,
     sub.lastTest ?? undefined,
     setup.machines,
-    `${name} runs \`claude setup-token\` again and pastes the new token in Settings › Accounts › Claude`,
+    `${name} runs \`claude setup-token\` again and pastes the new token in Settings › AI`,
   );
 }
 

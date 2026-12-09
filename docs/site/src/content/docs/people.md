@@ -86,21 +86,20 @@ you invite.
 
 ## Claude accounts {#claude}
 
-Each person picks what their work runs on: their own Claude subscription, or the workspace's API key.
+A person's work runs on their own Claude plan first. When the plan hits its limit, it moves to the workspace's API key,
+if members may use it. Both are connected in **Settings › AI**.
 
 ### Connect your subscription {#subscription}
 
 1. On any computer signed in to Claude, run `claude setup-token`.
-2. Open **Settings › You › Accounts › Claude**.
-3. Paste the token and click **Connect and test**.
-
-Under **Runs on**, pick your subscription or the workspace's key.
+2. Open **Settings › AI** and use **Connect** on the Claude row.
+3. Paste the token and click **Connect**.
 
 ### The workspace's API key {#workspace-key}
 
-Owners and admins add it under **Settings › Workspace › Providers › Anthropic**. It can point at another API address of yours (a custom endpoint).
+Owners and admins add it in **Settings › AI**: **Add a workspace key** on the Claude row. It can point at another API address of yours (a custom endpoint).
 
-**Members may use the workspace's API key** is on by default. Turn it off to make each member connect their own subscription.
+**Members can use workspace keys** is on by default. It is in the row's **⋯** menu and covers every company's key. Turn it off to make each member connect their own plan.
 
 ### Whose account runs what {#who-pays}
 

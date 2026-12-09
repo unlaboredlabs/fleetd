@@ -55,7 +55,7 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
 
 test("a failed turn's line names the workspace's key and where it is replaced, or the failure's own words", () => {
   expect(failedLine("Credit balance is too low", true)).toBe(
-    "The lead couldn’t answer: the workspace’s Anthropic API key is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing), put in another key in Settings › Workspace › Providers › Anthropic, or pick another profile in Settings › Workspace › Bot defaults (Lead runs on), then send your message again.",
+    "The lead couldn’t answer: the workspace’s Anthropic API key is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing), put in another key in Settings › AI, or pick another profile in Settings › Workspace › Bot defaults (Lead runs on), then send your message again.",
   );
   expect(failedLine("", false)).toBe("The lead couldn’t answer: its turn failed before it replied. Send your message again; if it fails the same way, pick another profile in Settings › Workspace › Bot defaults (Lead runs on).");
 });
