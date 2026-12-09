@@ -355,6 +355,8 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
         <textarea
           ref={box}
           className={c.input}
+          // Its words come back after a reload (drafts.ts): typing here alone never holds an update back (held.ts).
+          data-kept-on-reload
           // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
           dir="auto"
           aria-label="Message the lead"

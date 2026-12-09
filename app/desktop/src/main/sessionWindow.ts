@@ -16,6 +16,11 @@ export class SessionWindows {
     this.#create = create;
   }
 
+  /** The session windows open now, shown or minimized. */
+  windows(): BrowserWindow[] {
+    return [...this.#open.values()].filter((w) => !w.isDestroyed());
+  }
+
   show(request: SessionWindowRequest): void {
     const hash = sessionHash(request);
     const held = this.#open.get(hash);

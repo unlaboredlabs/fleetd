@@ -1,0 +1,80 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { isQuiet, markRestart, windowsOf, QUIET_IDLE_S, RESTART_FRESH_MS, restartFailed, takeRestart } from "./quiet";
+
+const file = () => join(mkdtempSync(join(process.env["TMPDIR"] ?? tmpdir(), "quiet-")), "update-restart.json");
+
+describe("isQuiet", () => {
+  it("is quiet with no window shown, or one shown nobody has touched the computer near for a while", () => {
+    expect(isQuiet({ focused: false, shown: 0, others: 0, held: false }, 0)).toBe(true);
+    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S)).toBe(true);
+    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S - 1)).toBe(false);
+  });
+
+  it("is never quiet while a fleetd window has the focus or another window of its own is shown", () => {
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, 3600)).toBe(false);
+    expect(isQuiet({ focused: true, shown: 0, others: 0, held: false }, 3600)).toBe(false);
+    expect(isQuiet({ focused: false, shown: 0, others: 1, held: false }, 3600)).toBe(false);
+  });
+
+  it("is never quiet while a page holds what a restart would lose: a dialog, a field typed into, a draft's files", () => {
+    // Minimized, nobody near for an hour: still held.
+    expect(isQuiet({ focused: false, shown: 0, others: 0, held: true }, 3600)).toBe(false);
+  });
+
+  it("counts a hidden window of its own, such as the menu bar popover once closed, as nothing a restart would cut", () => {
+    const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
+    const app = win(true, true);
+    const popover = win(false);
+    expect(windowsOf([app], [], [app, popover], false)).toEqual({ focused: false, shown: 0, others: 0 });
+    const live = win(true);
+    expect(windowsOf([app], [live], [app, popover, live], false)).toEqual({ focused: false, shown: 0, others: 1 });
+    expect(windowsOf([win(true)], [], [], true)).toMatchObject({ focused: true, shown: 1 });
+  });
+
+  it("counts a session window open, even minimized: the restart would end it and the app comes back without it", () => {
+    const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
+    const app = win(false);
+    // Minimized, as some platforms report it: not visible.
+    const session = win(false, true);
+    expect(windowsOf([app], [session], [app, session], false)).toEqual({ focused: false, shown: 0, others: 1 });
+    expect(isQuiet({ ...windowsOf([app], [session], [app, session], false), held: false }, 3600)).toBe(false);
+  });
+});
+
+describe("the restart marker", () => {
+  it("brings the window back as it was once the update took, and is gone after", () => {
+    const f = file();
+    markRestart(f, { version: "0.9.240+20261209.abc1234", at: 1_000, window: "shown", hash: "#/chat/x" });
+    expect(takeRestart(f, "0.9.240+20261209.abc1234", 2_000)).toMatchObject({ window: "shown", hash: "#/chat/x" });
+    expect(takeRestart(f, "0.9.240+20261209.abc1234", 2_000)).toBeNull();
+    expect(restartFailed(f, "0.9.240+20261209.abc1234")).toBe(false);
+  });
+
+  it("remembers an update whose restart came back on the old build, so it never restarts into it quietly again", () => {
+    const f = file();
+    markRestart(f, { version: "0.9.240", at: 1_000, window: "none", hash: "" });
+    expect(takeRestart(f, "0.9.239", 2_000)).toMatchObject({ window: "none" });
+    expect(restartFailed(f, "0.9.240")).toBe(true);
+    // A newer build may.
+    expect(restartFailed(f, "0.9.241")).toBe(false);
+    // And the next start is a plain one.
+    expect(takeRestart(f, "0.9.239", 3_000)).toBeNull();
+  });
+
+  it("ignores a stale marker's window, and reads nothing from a broken one", () => {
+    const f = file();
+    markRestart(f, { version: "0.9.240", at: 1_000, window: "shown", hash: "javascript:x" });
+    expect(JSON.parse(readFileSync(f, "utf8"))).toMatchObject({ kind: "restart" });
+    expect(takeRestart(f, "0.9.240", 1_000 + RESTART_FRESH_MS)).toBeNull();
+    expect(takeRestart(join(f, "missing"), "0.9.240", 0)).toBeNull();
+  });
+
+  it("keeps only a route for the hash", () => {
+    const f = file();
+    markRestart(f, { version: "0.9.240", at: 1_000, window: "minimized", hash: "javascript:x" });
+    expect(takeRestart(f, "0.9.240", 1_000)).toEqual({ kind: "restart", version: "0.9.240", at: 1_000, window: "minimized", hash: "" });
+  });
+});

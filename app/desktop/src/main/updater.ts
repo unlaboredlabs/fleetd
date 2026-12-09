@@ -15,17 +15,18 @@ import { step, type UpdateEffect, type UpdateInput } from "./update-state";
 /**
  * A background check runs when this much wall-clock time has passed since the last one. The timer only looks at the
  * clock: a timer's own clock stops while the computer sleeps, so a long interval on it alone almost never fires on a
- * laptop that sleeps between uses.
+ * laptop that sleeps between uses. A check reads a few small static files from the release's downloads (no API, no
+ * rate limit), so a build reaches a running app within minutes of its feed.
  */
-export const CHECK_EVERY_MS = 10 * 60 * 1000;
-/** How often the timer looks. */
-const TICK_MS = 60 * 1000;
+export const CHECK_EVERY_MS = 2 * 60 * 1000;
+/** How often the timer looks: for a check that is due, and for a quiet moment to install a downloaded update in. */
+const TICK_MS = 30 * 1000;
 /** A window coming to the front checks too, unless a check ran this recently. */
 export const FOCUS_GAP_MS = 60 * 1000;
 
 /** The app's own update, for the page (IPC.updates*) and the app menu. */
 export interface Updates {
-  /** Loads electron-updater and starts the checks: now, then every 10 minutes. Call once the window is up. */
+  /** Loads electron-updater and starts the checks: now, then every 2 minutes. Call once the window is up. */
   readonly start: () => void;
   /** A window came to the front: checks unless one just ran. */
   readonly focused: () => void;
@@ -111,14 +112,25 @@ const unsupported = (): Updates => {
   };
 };
 
+/** When a downloaded update may install itself: main's windows and the computer's idle time (quiet.ts). */
+export interface QuietInstall {
+  /** Now is a quiet moment: its pages are asked too. */
+  readonly now: () => Promise<boolean>;
+  /** The app restarts into `version` now: keep what it shows, for the relaunch to reopen as it was. */
+  readonly restarting: (version: string) => void;
+  /** `version`'s quiet restart didn't take once: it waits for a quit or "Restart to update" instead. */
+  readonly failed: (version: string) => boolean;
+}
+
 /**
- * Checks the release feed at launch, every 10 minutes and when a window comes to the front. The packaged macOS app
- * and the AppImage download an update in the background; the app offers "Restart to update", and the next quit
- * installs it anyway (Squirrel.Mac requires it signed by the same team). Any other Linux install is the deb (the installer only installs the
+ * Checks the release feed at launch, every 2 minutes and when a window comes to the front. The packaged macOS app
+ * and the AppImage download an update in the background, and install it at the next quiet moment (`quiet`, quiet.ts):
+ * the app restarts into it and comes back as it was, without asking. Until then the app offers "Restart to update",
+ * and the next quit installs it anyway (Squirrel.Mac requires it signed by the same team). Any other Linux install is the deb (the installer only installs the
  * AppImage), which can't update itself because dpkg needs root: it only checks, and the page offers the download and
  * the command. Dev and test builds have nothing to update to; a fixture (`fixtureFile`) stands in for the feed.
  */
-export const updates = (fixtureFile: string | null): Updates => {
+export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updates => {
   if (fixtureFile !== null) return fixtureUpdates(fixtureFile);
   if (!RELEASE_BUILD || !app.isPackaged || (process.platform !== "darwin" && process.platform !== "linux")) return unsupported();
   const url = feedUrl(process.env["FLEETD_BASE_URL"]);
@@ -205,11 +217,30 @@ export const updates = (fixtureFile: string | null): Updates => {
     });
   };
 
+  /** A downloaded update installs itself at a quiet moment, once per run: a restart that fails leaves it to a quit. */
+  let quietTried = false;
+  let asking = false;
+  const installQuietly = async (): Promise<void> => {
+    const ready = h.get();
+    if (quietTried || asking || ready.kind !== "ready" || updater === null || quiet === undefined) return;
+    if (quiet.failed(ready.version)) return;
+    asking = true;
+    const now = await quiet.now().finally(() => (asking = false));
+    // Still the same update after the pages answered.
+    if (!now || h.get() !== ready) return;
+    quietTried = true;
+    console.info(`update: installing ${ready.version} at a quiet moment`);
+    quiet.restarting(ready.version);
+    // Silent, and the app opens again after (the AppImage only relaunches when asked; Squirrel.Mac always does).
+    updater.quitAndInstall(true, true);
+  };
+
   return {
     start: () => {
       run(false);
       setInterval(() => {
         if (Date.now() - checkedAt >= CHECK_EVERY_MS) run(false);
+        void installQuietly().catch(() => undefined);
       }, TICK_MS).unref();
     },
     focused: () => {
