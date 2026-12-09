@@ -165,6 +165,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("agents", ["limit", "at once", "parallel"]),
   { key: "agents.project", label: "Max agents", tab: "agents", keywords: ["limit", "at once", "parallel", "concurrency"] },
   { key: "agents.profiles", label: "Allowed profiles", tab: "agents", keywords: ["task profiles", "profile", "allowed", "model", "effort"] },
+  { key: "agents.profile-guide", label: "Which profile for what", tab: "agents", keywords: ["which profile", "profile", "use for", "routing", "lead", "pick a profile", "override"] },
   { key: "agents.skills", label: "Skills", tab: "agents", keywords: ["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude"] },
   page("instructions", ["custom instructions", "rules", "my text", "project"]),
   { key: "memory-held", label: "Memory changes waiting for an admin", tab: "instructions", keywords: ["waiting", "held", "keep", "approve", "admin", "OK"] },
@@ -180,6 +181,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.providers", ["providers", "models", "model", "anthropic", "claude", "google", "gemini", "antigravity", "sign in", "api key", "key", "subscription", "connect"]),
   { key: "hub.providers.google", label: "Google", tab: "hub.providers", keywords: ["google", "gemini", "antigravity", "sign in with google", "gemini key", "gemini api key", "GEMINI_API_KEY", "models"] },
   { key: "hub.providers.openai", label: "OpenAI", tab: "hub.providers", keywords: ["openai", "gpt", "chatgpt", "fx", "openai key", "openai api key", "OPENAI_API_KEY", "models"] },
+  { key: "hub.profile-guide", label: "Which profile for what", tab: "hub.providers", keywords: ["which profile", "profile", "use for", "routing", "lead", "pick a profile", "note"] },
   // The task profiles, each under its provider: Every project › Agents' once, whose links land here (route.ts).
   { key: "hub.profiles", label: "Profiles", tab: "hub.providers", keywords: ["task profiles", "profile", "add profile", "new profile", "model", "effort", "reasoning", "fast mode"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),

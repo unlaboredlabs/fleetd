@@ -32,7 +32,6 @@ const MODELS: ProfileModel[] = [
 const profile = (id: number, name: string, extra: Partial<Profile> = {}): Profile => ({
   id,
   name,
-  note: "",
   model: "claude-opus-5-5",
   effort: "high",
   fast: false,
@@ -59,8 +58,8 @@ let calls: { tool: string; input: Record<string, unknown> }[];
 beforeEach(() => {
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
   profiles = [
-    profile(1, "high", { default: true, note: "The default." }),
-    profile(2, "medium", { effort: "medium", note: "Only for mechanical work." }),
+    profile(1, "high", { default: true }),
+    profile(2, "medium", { effort: "medium" }),
     profile(3, "wide", { model: "claude-sonnet-5-5", effort: "xhigh" }),
   ];
   allowed = ["high", "medium"];

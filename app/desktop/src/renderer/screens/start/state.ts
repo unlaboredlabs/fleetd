@@ -33,7 +33,6 @@ import {
   defaultProvider,
   profilePlan,
   runsOnOf,
-  STARTING_NOTE,
   dollars,
   googleStepOf,
   modelDone,
@@ -543,8 +542,8 @@ export function useStart(
         await call(
           "profile_create",
           plan.forBot
-            ? { name: plan.name, note: `${PROVIDER_NAMES[provider]}, connected in Get started.`, model: plan.model, effort: "high" }
-            : { name: plan.name, note: STARTING_NOTE, model: plan.model, effort: "high", default: true, lead: true },
+            ? { name: plan.name, model: plan.model, effort: "high" }
+            : { name: plan.name, model: plan.model, effort: "high", default: true, lead: true },
         );
         return plan.forBot ? plan.name : undefined;
     }

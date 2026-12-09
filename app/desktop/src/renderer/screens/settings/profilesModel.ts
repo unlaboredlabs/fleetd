@@ -5,13 +5,11 @@ import { byProvider, modelShort, providerOf, type AgentProviderId } from "../../
 
 /** The name `spawn_agent` takes: as the hub checks it. */
 const NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
-export const NOTE_MAX = 300;
 
 export const EFFORT_WORD: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 
 export interface ProfileDraft {
   readonly name: string;
-  readonly note: string;
   readonly model: string;
   readonly effort: Effort;
   readonly fast: boolean;
@@ -20,13 +18,12 @@ export interface ProfileDraft {
 /** A new profile starts on the first of its provider's models, at high, not fast. */
 export const newDraft = (models: ReadonlyArray<ProfileModel>): ProfileDraft => ({
   name: "",
-  note: "",
   model: models[0]?.id ?? "claude-opus-5-5",
   effort: "high",
   fast: false,
 });
 
-export const draftOf = (p: Profile): ProfileDraft => ({ name: p.name, note: p.note, model: p.model, effort: p.effort, fast: p.fast });
+export const draftOf = (p: Profile): ProfileDraft => ({ name: p.name, model: p.model, effort: p.effort, fast: p.fast });
 
 /** Whether Claude Code offers fast mode on `model`. */
 export const hasFast = (models: ReadonlyArray<ProfileModel>, model: string): boolean => models.some((m) => m.id === model && m.fast);
@@ -54,12 +51,10 @@ export const runsLine = (models: ReadonlyArray<ProfileModel>, p: Pick<Profile, "
 
 /** What is wrong with the draft before the hub says it, and in which field, or nothing. `taken` are the other
  * profiles' names. */
-export function problem(draft: ProfileDraft, taken: ReadonlyArray<string>): { field: "name" | "note"; text: string } | undefined {
+export function problem(draft: ProfileDraft, taken: ReadonlyArray<string>): { field: "name"; text: string } | undefined {
   if (draft.name === "") return { field: "name", text: "Give it a name." };
   if (!NAME.test(draft.name)) return { field: "name", text: "Lowercase letters, digits, - _ and ., up to 32." };
   if (taken.includes(draft.name)) return { field: "name", text: `A profile is already named ${draft.name}.` };
-  if (draft.note.includes("\n")) return { field: "note", text: "Keep it to one line." };
-  if (draft.note.length > NOTE_MAX) return { field: "note", text: `Keep it to ${NOTE_MAX} characters.` };
   return undefined;
 }
 
@@ -68,7 +63,7 @@ const settled = (models: ReadonlyArray<ProfileModel>, d: ProfileDraft): ProfileD
 
 export function createInput(models: ReadonlyArray<ProfileModel>, draft: ProfileDraft): ProfileCreateInput {
   const d = settled(models, draft);
-  return { name: d.name, note: d.note.trim(), model: d.model, effort: d.effort, fast: d.fast };
+  return { name: d.name, model: d.model, effort: d.effort, fast: d.fast };
 }
 
 /** Only what changed, so the hub keeps a refusal while the model stays; none when nothing did. */
@@ -77,7 +72,6 @@ export function updateInput(models: ReadonlyArray<ProfileModel>, saved: Profile,
   const input: ProfileUpdateInput = {
     id: saved.id,
     ...(d.name !== saved.name ? { name: d.name } : {}),
-    ...(d.note.trim() !== saved.note ? { note: d.note.trim() } : {}),
     ...(d.model !== saved.model ? { model: d.model } : {}),
     ...(d.effort !== saved.effort ? { effort: d.effort } : {}),
     ...(d.fast !== saved.fast ? { fast: d.fast } : {}),
