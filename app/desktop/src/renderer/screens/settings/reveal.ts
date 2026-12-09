@@ -18,6 +18,12 @@ export function revealNext(key: string | null) {
 }
 
 /**
+ * The item open on the page (ListDetail.tsx), while one shows: its close goes back to the list. The page asked for
+ * itself (its row in the sidebar, its own search result) calls it, as the address doesn't change.
+ */
+export const openItem: { close?: (() => void) | undefined } = {};
+
+/**
  * The option waiting for its page, for a page that must open something first to show it (Providers opens the
  * row that holds it). Reading it leaves it for the element marked with it.
  */

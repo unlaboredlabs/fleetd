@@ -5,11 +5,12 @@
 // the window's head (PageHead's `back`): a back arrow, its title, and what acts on the whole item at the title's end.
 // Settings' lists of things open their items this way (the vault's items, the workspace's connections, a bot's memory
 // topics, an automation's runs); a short list of plain settings rows stays as it is. A search result or a link that
-// lands on the page closes its item first: what it reveals waits for the page to show (reveal.ts, RevealHeld).
+// lands on the page closes its item first: what it reveals waits for the page to show (reveal.ts, RevealHeld); so does
+// the page's own row in the sidebar, or the page as a search result (reveal.ts, openItem).
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { HeadSlot, PageFrame, PageHead } from "./parts";
-import { RevealHeld, useWanted } from "./reveal";
+import { openItem, RevealHeld, useWanted } from "./reveal";
 import s from "./settings.module.css";
 
 /** The item a list opened: its page's title, what acts on it at the title's end, and the page. */
@@ -47,7 +48,6 @@ export function DetailHost({ children }: { children: ReactNode }) {
   const scrolled = useRef(new Map<HTMLElement, number>());
   const opener = useRef<HTMLElement | null>(null);
   const shown = useRef(false);
-  const close = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const el = page.current;
     if (el === null) return;
@@ -58,7 +58,7 @@ export function DetailHost({ children }: { children: ReactNode }) {
     return () => el.removeEventListener("scroll", onScroll, { capture: true });
   }, []);
   const show = useCallback((on: boolean, closer?: () => void) => {
-    close.current = on ? (closer ?? null) : null;
+    openItem.close = on ? closer : undefined;
     if (on && !shown.current) {
       // The row that opened it, before the page hides and the browser lets its focus go.
       const active = document.activeElement;
@@ -76,7 +76,7 @@ export function DetailHost({ children }: { children: ReactNode }) {
   // A search result or a link wants something revealed while an item shows: back to the page first, where it waits.
   const want = useWanted();
   useEffect(() => {
-    if (want !== null && shown.current) close.current?.();
+    if (want !== null) openItem.close?.();
   }, [want]);
   const host = useMemo(() => ({ slot, head, show }), [slot, head, show]);
   return (

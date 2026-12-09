@@ -13,6 +13,7 @@ import type { VaultCopyRequest, VaultRevealRequest, VaultSaveRequest } from "../
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { openOption, OPTIONS } from "./search";
 import { SettingsSheet } from "./SettingsSheet";
 import { click, domRoot, settle } from "../dom.test-util";
 
@@ -224,6 +225,27 @@ it("opens an item as its own page in the list's place, and Back finds the list a
   expect(search.closest("[hidden]")).toBeNull();
   expect(search.value).toBe("Ama");
   expect(document.activeElement?.closest("[data-vault-row]")?.getAttribute("aria-label")).toBe("Amazon");
+});
+
+it("goes back to the list when the open page is asked for again: its row in the sidebar, or the page in search", async () => {
+  await render("#/settings/vault");
+  const sidebar = document.querySelector<HTMLElement>("nav[aria-label='Settings']");
+  if (sidebar === null) throw new Error("no sidebar");
+  await openRow("Amazon");
+  expect(panel()).not.toBeNull();
+  await click(button("Vault", sidebar));
+  expect(panel()).toBeNull();
+  expect(window.location.hash).toBe("#/settings/vault");
+  const page = OPTIONS.find((o) => o.key === "vault");
+  if (page === undefined) throw new Error("no Vault in search");
+  await openRow("Amazon");
+  expect(panel()).not.toBeNull();
+  await act(async () => {
+    openOption(page);
+    await Promise.resolve();
+  });
+  for (let i = 0; i < 3; i++) await settle();
+  expect(panel()).toBeNull();
 });
 
 const openPlus = async () => {

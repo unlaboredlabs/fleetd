@@ -59,6 +59,7 @@ import {
   useSettingsRoute,
   type Tab,
 } from "./route";
+import { openItem } from "./reveal";
 import { openOption, optionsFor, searchSettings, whereOf } from "./search";
 import { SettingsScreen } from "./SettingsScreen";
 import { vaultServed } from "./vaultModel";
@@ -288,7 +289,11 @@ function Item({ entry }: { entry: Entry }) {
       type="button"
       className={n.item}
       aria-current={entry.current ? "page" : undefined}
-      onClick={entry.go}
+      onClick={() => {
+        // The page you're on: its address stays, so an item open on it closes here, back to its list.
+        if (entry.current) openItem.close?.();
+        entry.go();
+      }}
     >
       <span className={n.itemIcon} aria-hidden>
         {entry.icon}

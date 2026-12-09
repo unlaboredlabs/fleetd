@@ -1,7 +1,7 @@
 // Settings › You › General: Appearance (and on the Mac the see-through sidebar) and time in the app, then
-// Notifications (Notifications.tsx). The one status of updates (updates/model.ts) shows only while there is one to
-// take or one going on; updating the workspace and its machines is its owners' and admins' (Machines › Updates), and
-// the menu under your name offers it too. Last, one quiet line: this app's and the workspace's versions, for support,
+// Notifications (Notifications.tsx). The one status of updates (updates/model.ts) shows only while it asks something
+// or this app checks, and stays once it showed; updating the workspace and its machines is its owners' and admins'
+// (Machines › Updates), and the menu under your name offers it too. Last, one quiet line: this app's and the workspace's versions, for support,
 // and fleetd's privacy policy, terms and support, each opened in the browser (shared/legal.ts).
 import { useEffect, useState } from "react";
 import { LEGAL_PAGES } from "../../../shared/legal";
@@ -10,6 +10,7 @@ import { useData, useHasData } from "../../src/data/react";
 import { canSeeThrough, Segmented, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
 import { useServes } from "../admin/role";
 import { useUpdateStatus } from "../updates/hooks";
+import { useAppUpdate } from "../updates/state";
 import { UpdateStatus } from "../updates/UpdateStatus";
 import { Notifications } from "./Notifications";
 import { PageHead, SettingsRow, SettingsSection, SwitchRow } from "./parts";
@@ -43,14 +44,19 @@ export function General() {
 }
 
 /**
- * The one status of updates, in the same words as Machines › Updates, only while it asks something of someone or one
- * is going on: up to date says nothing. On the web on fleetd cloud, none: the team updates itself.
+ * The one status of updates, in the same words as Machines › Updates, while it asks something of someone (an update to
+ * take, one going on, one that failed, a check that failed and its Try again) or this app checks: up to date says
+ * nothing at rest. Once it showed, it stays until the page closes, so Check for Updates (the menu, the palette) lands on
+ * its answer, Up to date too. On the web on fleetd cloud, none: the team updates itself.
  */
 function Update() {
   const status = useUpdateStatus();
+  const checking = useAppUpdate()?.app.kind === "checking";
   const updates = useServes("hub_update");
-  if (onWeb() && !updates) return null;
-  if (status.kind === "none" || status.kind === "current") return null;
+  const now = checking || status.action !== undefined || (status.kind !== "none" && status.kind !== "current");
+  const [shown, setShown] = useState(false);
+  if (now && !shown) setShown(true);
+  if ((onWeb() && !updates) || !(now || shown)) return null;
   return (
     <SettingsSection title="Update">
       <UpdateStatus status={status} />

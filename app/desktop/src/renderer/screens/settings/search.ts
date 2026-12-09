@@ -4,7 +4,7 @@
 import { HUB_PAGES, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
 import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
-import { revealNext } from "./reveal";
+import { openItem, revealNext } from "./reveal";
 import { isHubTab, pageOf, tabHref, type Tab } from "./route";
 import { ASK_TITLE } from "./approvalsModel";
 
@@ -278,6 +278,8 @@ export function openOption(o: SettingsOption) {
     window.location.hash = tabHref(o.tab);
     return;
   }
+  // The page itself, while an item is open on it: back to its list (a part of it closes the item as it reveals).
+  if (o.key === o.tab) openItem.close?.();
   revealNext(o.key !== o.tab ? o.key : null);
   window.location.hash = tabHref(o.tab);
 }
