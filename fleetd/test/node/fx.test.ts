@@ -5,7 +5,8 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fx from "../../src/node/runner/fx.ts";
-import { fenced, type AcpSpec } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, fenced, type AcpSpec } from "../../src/node/runner/host/acp.ts";
+import { classify } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
 
@@ -120,6 +121,35 @@ test("a turn streams and ends with its reply; the system prompt goes in session/
   ]);
   expect(readFileSync(join(run.dir, "fx-session"), "utf8")).toBe("fx-1");
   await run.end();
+});
+
+test("the model is fx's `model` option, not its `provider` or `fast` of the same category: no false warning, the effort set", () => {
+  // fx 0.0.18's session/new answer when started `--model gpt-6-luna` (fx_spec's args), its options in fx's order.
+  const fxAnswer = (model: string) => ({
+    sessionId: "fx-1",
+    configOptions: [
+      { id: "provider", name: "Provider", category: "model", type: "select", currentValue: "codex", options: [{ value: "gateway", name: "Vercel AI Gateway" }, { value: "codex", name: "Codex subscription" }, { value: "grok", name: "Grok subscription" }] },
+      { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"].map((v) => ({ value: v, name: v })) },
+      { id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: "ask", options: [{ value: "auto", name: "Auto" }, { value: "ask", name: "Ask" }, { value: "full-access", name: "Full access" }] },
+      { id: "effort", name: "Reasoning Effort", category: "thought_level", type: "select", currentValue: "auto", options: ["auto", "low", "medium", "high", "xhigh", "max", "ultra"].map((v) => ({ value: v, name: v === "auto" ? "default" : v })) },
+      { id: "fast", name: "Fast Mode", category: "model", type: "select", currentValue: "false", options: [{ value: "false", name: "off" }, { value: "true", name: "on" }] },
+    ],
+  });
+  const now = { at: "2026-12-09T00:00:00Z", ms: 0 };
+  const open = (current: string) => {
+    const warned: string[] = [];
+    const spec = fx.spec({ cwd: "/w", addDirs: [], mcpConfig: JSON.stringify({ mcpServers: {} }), model: "openai/gpt-6-luna", effort: "high", approval: false, deny: [], allow: [], ask: [], stateFile: "/w/fx-session" });
+    const driver = new AcpDriver(spec, undefined, classify, () => {}, (m) => warned.push(m));
+    const init = driver.start().replies[0] as { id: number };
+    const created = driver.line(JSON.stringify({ jsonrpc: "2.0", id: init.id, result: { agentInfo: { name: "fx", version: "0.0.18" } } }), now)!.replies[0] as { id: number };
+    const out = driver.line(JSON.stringify({ jsonrpc: "2.0", id: created.id, result: fxAnswer(current) }), now)!;
+    const set = (out.replies as { method?: string; params: { configId: string; value: string } }[]).filter((r) => r.method === "session/set_config_option").map((r) => [r.params.configId, r.params.value]);
+    return { warned, set };
+  };
+  // On the model its argv named: nothing to set but the effort, and nothing to warn of.
+  expect(open("gpt-6-luna")).toEqual({ warned: [], set: [["effort", "high"]] });
+  // On another (a session fx kept on its own default): the model set by its own option.
+  expect(open("gpt-6.2-sol")).toEqual({ warned: [], set: [["model", "gpt-6-luna"], ["effort", "high"]] });
 });
 
 test("a send with mode boundary waits for the turn to end and runs as its own, as fx refuses a prompt mid-turn", async () => {

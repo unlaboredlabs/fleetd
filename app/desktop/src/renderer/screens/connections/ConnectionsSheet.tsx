@@ -12,7 +12,7 @@ import { useState, type ReactNode } from "react";
 import type { McpServer, McpServerSetOutput, ProjectRef, TailnetState } from "../../../shared/contracts";
 import type { McpServerRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
-import { useData, useDataLayer, useToolQueries, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useHub, useToolQueries, useToolQuery } from "../../src/data/react";
 import { Button, cx, Dialog, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuSub, MenuTrigger, Switch, Toggle, Tooltip } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
@@ -20,6 +20,7 @@ import { accountLabel, accountsOf, accountState, NAMED, nameFor, namedInput, tur
 import { useProjects } from "../settings/parts";
 import { useTailnet, type Tailnet } from "../settings/Tailscale";
 import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/tailscaleModel";
+import { ConnectorGroup, ConnectorView, connectorShown, useConnector } from "./AgentConnector";
 import { CustomForm } from "./CustomForm";
 import { hostOfHttps, useSignIns } from "./SignInAddress";
 import { Mark, Monogram, TailscaleMark } from "./marks";
@@ -51,7 +52,7 @@ import c from "./connections.module.css";
 const noInput = {};
 const open = (url: string): void => void window.fleetd.openExternal(url);
 
-type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer };
+type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; server: McpServer } | { kind: "connector" };
 type Dialogs =
   | { kind: "signin"; server: McpServer; named?: Named | undefined; label?: string }
   | { kind: "another"; entry: Named }
@@ -117,6 +118,7 @@ function useTests() {
 
 export function ConnectionsSheet({ onClose }: { onClose: () => void }) {
   const live = useLive();
+  const hub = useHub();
   const admin = useSettledAdministers();
   const read = useToolQuery("mcp_servers_get", noInput, { enabled: live });
   const bots = useBots();
@@ -126,16 +128,19 @@ export function ConnectionsSheet({ onClose }: { onClose: () => void }) {
   const [view, setView] = useState<View>({ kind: "list" });
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   const tests = useTests();
+  const connector = useConnector(live);
   const team = read.data?.global ?? [];
   const strip = connectedOf(team, own, tailnet.state);
   const custom = customOf(team, own);
   const taken = [...team, ...own].map((s) => s.name);
-  const form = view.kind !== "list";
+  const form = view.kind === "add" || view.kind === "edit";
+  // The Agent connector opened in the sheet's place, while the workspace answers it (a cloud workspace's only).
+  const opened = view.kind === "connector" ? (connector.data ?? null) : null;
   return (
     <D.Root open onOpenChange={(o) => !o && dialog === null && onClose()}>
       <D.Portal>
         <D.Overlay className={c.scrim} />
-        <D.Content className={c.sheet} {...(form ? { "data-screen": "connections.form" } : read.data === undefined ? {} : { "data-screen": "connections" })} aria-describedby={undefined}
+        <D.Content className={c.sheet} {...(form ? { "data-screen": "connections.form" } : opened !== null ? { "data-screen": "connections.connector" } : read.data === undefined ? {} : { "data-screen": "connections" })} aria-describedby={undefined}
           // The sheet itself takes focus as it opens, not its × (a ring on it at rest): Tab goes on from there.
           onOpenAutoFocus={(e) => {
             e.preventDefault();
@@ -143,13 +148,13 @@ export function ConnectionsSheet({ onClose }: { onClose: () => void }) {
           }}
         >
           <header className={c.head}>
-            {form ? (
+            {form || opened !== null ? (
               <Button variant="quiet" iconOnly aria-label="Back to Connections" className={c.back} onClick={() => setView({ kind: "list" })}>
                 <ArrowLeft aria-hidden />
               </Button>
             ) : null}
-            <D.Title className={c.title}>{view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : "Connections"}</D.Title>
-            {form ? null : <Strip items={strip} />}
+            <D.Title className={c.title}>{view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : "Connections"}</D.Title>
+            {form || opened !== null ? null : <Strip items={strip} />}
             <D.Close asChild>
               <Button variant="quiet" iconOnly aria-label="Close" className={c.close}>
                 <X aria-hidden />
@@ -166,6 +171,8 @@ export function ConnectionsSheet({ onClose }: { onClose: () => void }) {
               admin={admin}
               onDone={() => setView({ kind: "list" })}
             />
+          ) : opened !== null ? (
+            <ConnectorView list={opened} />
           ) : (
             <div className={c.body}>
               <ul className={c.group} aria-label="Connections">
@@ -211,6 +218,7 @@ export function ConnectionsSheet({ onClose }: { onClose: () => void }) {
                   ))
                 )}
               </ul>
+              {connectorShown(hub) ? <ConnectorGroup read={connector} bots={bots} onOpen={() => setView({ kind: "connector" })} /> : null}
               {admin && signIns.state !== undefined ? (
                 <>
                   <div className={c.label}>

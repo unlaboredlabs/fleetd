@@ -109,6 +109,8 @@ export const IPC = {
   cloudSigninSet: "cloud:signin-set",
   /** invoke(hub) → SigninDomainOutcome. Opens the page that adds and verifies an email domain, as the team answers it. */
   cloudSigninDomain: "cloud:signin-domain",
+  /** invoke(hub, ConnectorRequest) → ConnectorOutcome. The Agent connector's connections on a cloud team (shared/connector.ts). */
+  cloudConnector: "cloud:connector",
   /** invoke() → string. This computer's host name, to tell whether it is one of the hub's machines. */
   systemHostName: "system:host-name",
   /**

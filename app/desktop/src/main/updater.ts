@@ -24,6 +24,10 @@ export const CHECK_EVERY_MS = 2 * 60 * 1000;
 const TICK_MS = 30 * 1000;
 /** A window coming to the front checks too, unless a check ran this recently. */
 export const FOCUS_GAP_MS = 60 * 1000;
+/** Leaving a failing build that a try couldn't get off (no download, a feed unreachable): the wait before the next try,
+ * doubling up to LEAVE_RETRY_MAX_MS, for as long as the app runs on it. */
+export const LEAVE_RETRY_MS = 30 * 1000;
+export const LEAVE_RETRY_MAX_MS = 15 * 60 * 1000;
 
 /** The app's own update, for the page (IPC.updates*) and the app menu. */
 export interface Updates {
@@ -130,8 +134,10 @@ export interface QuietInstall {
  * and the next quit installs it anyway (Squirrel.Mac requires it signed by the same team). Any other Linux install is the deb (the installer only installs the
  * AppImage), which can't update itself because dpkg needs root: it only checks, and the page offers the download and
  * the command. Dev and test builds have nothing to update to; a fixture (`fixtureFile`) stands in for the feed.
+ * `hotPage` says whether a page runs a renderer hot update (renderer-hot-app.ts): its death is that bundle's, which
+ * rolls back to the built-in page, not this build's, so the guard doesn't count it.
  */
-export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updates => {
+export const updates = (fixtureFile: string | null, quiet?: QuietInstall, hotPage: (webContentsId: number) => boolean = () => false): Updates => {
   if (fixtureFile !== null) return fixtureUpdates(fixtureFile);
   if (!RELEASE_BUILD || !app.isPackaged || (process.platform !== "darwin" && process.platform !== "linux")) return unsupported();
   const url = feedUrl(process.env["FLEETD_BASE_URL"]);
@@ -173,7 +179,8 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       // The deb's update check (desktop-update-check.sh) waits for this line.
       if (deb) console.info(`update notice: fleetd ${version} is available as ${DEB}`);
       h.send({ type: "available", version });
-      if (!deb) u.downloadUpdate().catch(() => undefined); // "error" says why
+      // While leaving a failing build, leaveOnce downloads, to know whether it came down.
+      if (!deb && !leaving) u.downloadUpdate().catch(() => undefined); // "error" says why
     });
     u.on("update-not-available", () => h.send({ type: "none" }));
     // electron-updater reports every chunk; the page's percent changes at most once a second.
@@ -222,26 +229,48 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
     void checking.then(loaded).then(async (ok) => {
       if (!ok || updater === null) return;
       const u = updater;
-      /** Whether the feed offers a build to take: its download (or the one under way) then restarts into it. */
-      const offered = async (): Promise<boolean> => {
-        u.allowDowngrade = true;
-        const r = await u.checkForUpdates().catch((error: unknown) => {
-          console.warn("leaving the build failed:", error instanceof Error ? error.message : error);
-          return null;
-        });
-        return r?.isUpdateAvailable === true && !guardSkips(guard, r.updateInfo.version);
-      };
-      if (await offered()) return;
-      const feed = buildFeed(url, v.to);
-      if (feed === undefined) {
-        console.warn(`update: ${app.getVersion()} is failing, and ${v.to} has no feed of its own to go back by`);
-        return;
+      // The regular checks are off while leaving: this tries until a build came down, waiting longer each time.
+      for (let wait = LEAVE_RETRY_MS; !(await leaveOnce(u, v.to)); wait = Math.min(wait * 2, LEAVE_RETRY_MAX_MS)) {
+        // A restart that began and failed (Squirrel.Mac's own error) may begin again.
+        left = false;
+        console.warn(`update: couldn't leave ${app.getVersion()} yet; trying again in ${wait / 1000} s`);
+        await new Promise((done) => setTimeout(done, wait));
       }
-      console.warn(`update: the feed offers no other build; going back to ${v.to}`);
-      u.setFeedURL({ provider: "generic", url: feed, useMultipleRangeRequest: false });
-      u.channel = "latest";
-      await offered();
     });
+  };
+  /**
+   * One try at leaving the failing build: whatever the regular feed offers that isn't skipped, else the build before
+   * (`to`) by its own build's feed. Whether a build came down: the app then restarts into it (update-downloaded).
+   */
+  const leaveOnce = async (u: MacUpdater | AppImageUpdater | DebUpdater, to: string): Promise<boolean> => {
+    const take = async (feed: string): Promise<boolean> => {
+      u.setFeedURL({ provider: "generic", url: feed, useMultipleRangeRequest: false });
+      // Setting a channel allows a downgrade as well; it is set again here all the same.
+      u.channel = "latest";
+      u.allowDowngrade = true;
+      const r = await u.checkForUpdates().catch((error: unknown) => {
+        console.warn("leaving the build: the check failed:", error instanceof Error ? error.message : error);
+        return null;
+      });
+      if (r?.isUpdateAvailable !== true || guardSkips(guard, r.updateInfo.version)) return false;
+      // This check's download, or the one already under way (electron-updater hands back the same one). On the Mac it
+      // settles only if it fails, Squirrel.Mac's install included: done, the app has restarted.
+      return u.downloadUpdate().then(
+        () => true,
+        (error: unknown) => {
+          console.warn("leaving the build: the download failed:", error instanceof Error ? error.message : error);
+          return false;
+        },
+      );
+    };
+    if (await take(url)) return true;
+    const feed = buildFeed(url, to);
+    if (feed === undefined) {
+      console.warn(`update: ${app.getVersion()} is failing, and ${to} has no feed of its own to go back by`);
+      return false;
+    }
+    console.warn(`update: the feed offers no other build; going back to ${to}`);
+    return take(feed);
   };
   const started = guardStart(guard, app.getVersion(), Date.now());
   let pageLoaded = false;
@@ -252,8 +281,8 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       guardLoaded(guard);
     });
   });
-  app.on("render-process-gone", (_event, _page, details) => {
-    if (details.reason !== "clean-exit") goBack(guardDied(guard, Date.now()));
+  app.on("render-process-gone", (_event, page, details) => {
+    if (details.reason !== "clean-exit" && !hotPage(page.id)) goBack(guardDied(guard, Date.now()));
   });
 
   let checkedAt = 0;

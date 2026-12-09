@@ -419,3 +419,33 @@
   font-size: var(--text-xs);
   line-height: var(--leading-sm);
 }
+
+/* The Agent connector, in the sheet's place (AgentConnector.tsx): each app's steps, one line each, its name first. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  display: flex;
+  gap: var(--space-3);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.stepApp {
+  flex: none;
+  width: 64px;
+  font-weight: var(--weight-medium);
+}
+.stepText {
+  min-width: 0;
+  color: var(--quiet);
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

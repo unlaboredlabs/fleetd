@@ -95,6 +95,19 @@ export const OrderFocus = z.string().min(1).max(64);
 export type OrderFocus = z.infer<typeof OrderFocus>;
 
 export const HubId = z.string().regex(HUB_ID);
+
+/** An Agent connector request (shared/connector.ts), checked as it crosses into main. */
+const ConnectorId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
+const ConnectorBots = z.array(z.object({ machineId: z.string().min(1).max(200), projectId: z.string().min(1).max(200) }).strict()).max(1000).nullable();
+const ConnectorAccess = z.union([z.literal("send"), z.literal("read")]);
+const ConnectorRequestSchema = z.union([
+  z.object({ op: z.literal("list") }).strict(),
+  z.object({ op: z.literal("make"), name: z.string().min(1).max(100), access: ConnectorAccess, bots: ConnectorBots }).strict(),
+  z.object({ op: z.literal("change"), id: ConnectorId, access: ConnectorAccess.optional(), bots: ConnectorBots.optional() }).strict(),
+  z.object({ op: z.literal("disconnect"), id: ConnectorId }).strict(),
+  z.object({ op: z.literal("webhook"), id: ConnectorId, url: z.string().min(1).max(2000).nullable() }).strict(),
+  z.object({ op: z.literal("test"), id: ConnectorId }).strict(),
+]);
 const HubColor = z.enum(HUB_COLORS);
 const HubLabel = z.string().min(1).max(LABEL_MAX * 4);
 /** Where a pairing goes (shared/hubs.ts PairTarget): a hub already listed, or a new one under a label. */
@@ -475,6 +488,7 @@ export const REQUESTS = {
   [IPC.cloudSignin]: z.tuple([HubId]),
   [IPC.cloudSigninSet]: z.tuple([HubId, z.object({ require: z.literal("google").nullable().optional(), domainJoin: z.boolean().optional() }).strict()]),
   [IPC.cloudSigninDomain]: z.tuple([HubId]),
+  [IPC.cloudConnector]: z.tuple([HubId, ConnectorRequestSchema]),
   [IPC.secretSubmit]: z.tuple([HubId, SecretRequest]),
   [IPC.projectEnvSubmit]: z.tuple([HubId, ProjectEnvRequest]),
   [IPC.mcpServerSubmit]: z.tuple([HubId, McpServerRequest]),

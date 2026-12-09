@@ -55,6 +55,7 @@ import { type Surface } from "./player";
 import { useReplay, useSurfaceSize } from "./replay";
 import { useWebmStream } from "./webm";
 import { showWindow, useInItsWindow } from "./windows";
+import { holdOnReload } from "../../src/held";
 import { screenMark } from "./timing";
 import { DeviceRail } from "./DeviceRail";
 import { DeviceStage, useDevice, type Place, type StageView } from "./DeviceStage";
@@ -80,6 +81,10 @@ function useAfter(on: boolean, ms: number): boolean {
 }
 
 const clock = clockFormat();
+
+/** Screens taken over in this window: a reload or the app's quiet restart would cut the person off mid-way (held.ts). */
+const taking = new Set<string>();
+holdOnReload(() => taking.size > 0);
 
 /** One session; `windowed` in a window of its own (SessionWindow), which pops nothing out and links nowhere. */
 export function SessionView({ project, id, windowed = false, onBack }: { project: ProjectKey; id: string; windowed?: boolean; onBack?: (() => void) | null }) {
@@ -228,6 +233,11 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
   useEffect(() => {
     if (takes) page.current?.focus();
   }, [takes]);
+  useEffect(() => {
+    if (!takes) return;
+    taking.add(x.id);
+    return () => void taking.delete(x.id);
+  }, [takes, x.id]);
   const control = (to: "human" | "agent") => {
     setAsking(to);
     void setControl(layer, x.id, to).then(() => setAsking(null));

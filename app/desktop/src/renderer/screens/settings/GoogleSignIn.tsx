@@ -332,7 +332,7 @@ export function GeminiKeyRow({ status }: { status: AntigravityStatusOutput | und
         if (failed !== null) return setProblem(failed);
         setValue("");
         setEditing(false);
-        refetch(["antigravity_status"]);
+        refetch(["antigravity_status", "model_accounts_get"]);
       });
   };
   const open = editing;
@@ -388,7 +388,7 @@ export function GeminiKeyRow({ status }: { status: AntigravityStatusOutput | und
           title="Remove the workspace's Gemini key?"
           description="Every machine deletes it. From their next start, agents on Google use their bot's own key, or else the machine's Google sign-in."
           action="Remove"
-          onRemove={() => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status"]))}
+          onRemove={() => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get"]))}
           onClose={() => setRemoving(false)}
         />
       ) : null}

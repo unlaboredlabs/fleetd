@@ -416,7 +416,8 @@ export class AcpDriver {
   /** The session is up: its model and thinking level, then the first waiting send. */
   #ready(result: Record<string, any> | undefined, out: AcpOut): void {
     const options: Record<string, any>[] = Array.isArray(result?.configOptions) ? result!.configOptions : [];
-    const option = (id: string) => options.find((o) => o?.id === id || o?.category === id);
+    // By its id first: fx files its `provider` and `fast` under the category `model` too, `provider` before `model`.
+    const option = (id: string) => options.find((o) => o?.id === id) ?? options.find((o) => o?.category === id);
     const values = (o: Record<string, any> | undefined) => (Array.isArray(o?.options) ? o!.options.flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).map((v: any) => v?.value) : []);
     // By the option's own id: fx's thinking level is `effort`, of the category `thought_level`.
     const set = (o: Record<string, any>, value: string) =>

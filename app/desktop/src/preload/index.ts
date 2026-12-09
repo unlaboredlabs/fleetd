@@ -4,7 +4,7 @@ import { IPC } from "../shared/channels";
 import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SecretOutcome } from "../shared/hub";
 import type { VaultRevealOutcome } from "../shared/ipc";
 import type { HubEntry, HubId } from "../shared/hubs";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
@@ -198,6 +198,7 @@ const api: FleetdApi = {
     signin: (hub) => ipcRenderer.invoke(IPC.cloudSignin, hub) as Promise<SigninOutcome>,
     signinSet: (hub, change) => ipcRenderer.invoke(IPC.cloudSigninSet, hub, change) as Promise<SigninOutcome>,
     signinDomain: (hub) => ipcRenderer.invoke(IPC.cloudSigninDomain, hub) as Promise<SigninDomainOutcome>,
+    connector: (hub, request) => ipcRenderer.invoke(IPC.cloudConnector, hub, request) as Promise<ConnectorOutcome>,
     githubRepos: (hub) => ipcRenderer.invoke(IPC.cloudGithubRepos, hub) as Promise<GithubReposOutcome>,
     startLater: (hub) => ipcRenderer.invoke(IPC.cloudStartLater, hub) as Promise<void>,
     // GitHub's trip in one tab is the web app's: the desktop connects through 127.0.0.1 (github.connect), then installs.
