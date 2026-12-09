@@ -17952,6 +17952,10 @@
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
+        "notify": {
+          "$ref": "#/$defs/PushNotify",
+          "description": "Its notification switches as kept, every one given (a hub from before them leaves this out)."
+        },
         "platform": {
           "$ref": "#/$defs/PushPlatform"
         }
@@ -17975,6 +17979,10 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "notify": {
+          "$ref": "#/$defs/PushNotify",
+          "description": "Its notification switches; absent keeps the ones it had."
         },
         "platform": {
           "$ref": "#/$defs/PushPlatform"
@@ -18078,6 +18086,21 @@
         "devices",
         "relay"
       ],
+      "type": "object"
+    },
+    "PushNotify": {
+      "description": "A phone's own notification switches, each on when absent: needsMe (a question, an approval, anything else waiting on you), finished (a bot finished what you asked: an order landed or stopped), machineOffline (a machine went offline or hit a limit).",
+      "properties": {
+        "finished": {
+          "type": "boolean"
+        },
+        "machineOffline": {
+          "type": "boolean"
+        },
+        "needsMe": {
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "PushPlatform": {
