@@ -1,48 +1,43 @@
-// A bar drawn over a list's edge, with iOS 26's scroll edge effect under it (modules/context-menu's FleetdEdgeEffect):
-// the list blurs away beneath the bar as under the system's own bars. `fallback`, the painted fade, stays under it:
-// UIKit's soft effect alone is faint over an upside-down list, and it is all older iOS and Android get.
+// A floating bar over a list's edge, with a native progressive blur (modules/context-menu's FleetdEdgeEffect)
+// behind it on iOS: messages scrolling beneath the bar blur and soften progressively toward the screen edge,
+// keeping the status bar and floating glass capsules crisp with no solid band. `Native` is a leaf view (no
+// React children) layered behind `fallback` and `children` in a plain View so Fabric child mount/unmount indices
+// stay exact across screen dismissal and iPhone Duo strip-pose changes. `fallback`, the eased tint fade, layers
+// over the blur to preserve status-bar contrast and serves Android / Reduce Transparency.
 import { requireNativeView } from "expo";
 import type { ComponentType, ReactNode } from "react";
-import { View, type StyleProp, type ViewStyle } from "react-native";
-import { liquidGlass } from "./Glass";
+import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { EDGE_TAIL } from "./edgeFade";
 
 interface NativeProps {
-  readonly scrollViewTag: number | null;
-  readonly edge: "top" | "bottom";
-  readonly pointerEvents?: "box-none";
+  readonly side: "top" | "bottom";
+  readonly tail: number;
+  readonly pointerEvents?: "none";
   readonly style?: StyleProp<ViewStyle>;
-  readonly children?: ReactNode;
 }
 
-const Native: ComponentType<NativeProps> | null = liquidGlass ? requireNativeView<NativeProps>("FleetdEdgeEffect") : null;
+const Native: ComponentType<NativeProps> | null = Platform.OS === "ios" ? requireNativeView<NativeProps>("FleetdEdgeEffect") : null;
 
 export function EdgeEffect({
-  list,
-  edge,
+  side,
+  tail = EDGE_TAIL,
   style,
   fallback,
   children,
 }: {
-  /** The list's native tag (findNodeHandle), once it is mounted. */
-  list: number | null;
-  /** The list's edge the bar covers, as the list sees it: an inverted list's top is on screen at the bottom. */
-  edge: "top" | "bottom";
+  /** Which edge of the screen the bar hugs ("top" for the header islands, "bottom" for the composer). */
+  side: "top" | "bottom";
+  /** Extra points the progressive blur feathers past the bar into the thread. */
+  tail?: number;
   style?: StyleProp<ViewStyle>;
   fallback?: ReactNode;
   children?: ReactNode;
 }) {
-  if (Native === null) {
-    return (
-      <View style={style} pointerEvents="box-none">
-        {fallback}
-        {children}
-      </View>
-    );
-  }
   return (
-    <Native scrollViewTag={list} edge={edge} style={style} pointerEvents="box-none">
+    <View style={style} pointerEvents="box-none">
+      {Native === null ? null : <Native side={side} tail={tail} style={StyleSheet.absoluteFill} pointerEvents="none" />}
       {fallback}
       {children}
-    </Native>
+    </View>
   );
 }
