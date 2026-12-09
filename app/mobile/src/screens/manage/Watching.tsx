@@ -1,8 +1,8 @@
 // Watching, pushed from a bot's screen, as the desktop's Automations tab's Watching group: its watchers, each a look at
 // one thing about its software on a schedule that says one line in the chat only when something is off. A row is what
-// it watches, how often, its profile and its last day's cost, with its on switch; Add Watcher and a row open Watcher,
-// which picks what to watch (a preset the bot can have, or one sentence), how often and the profile, looks now, and
-// deletes it.
+// it watches, how often and its last day's cost, with its on switch; Add Watcher and a row open Watcher, which picks
+// what to watch (a preset the bot can have, or one sentence) and how often, looks now, and deletes it. A watcher runs
+// on its bot's Agents pick: another model for one is asked for in the chat.
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { RefreshControl, ScrollView, Switch } from "react-native";
@@ -38,7 +38,7 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
   const live = state.hub.phase === "live";
   // A member sees the watchers; only an admin adds, changes, pauses or deletes one.
   const locked = useBotLocked();
-  const read = useRead(() => Promise.all([session.call("automation_list", { projectRef: ref }), session.call("profiles_list", { projectRef: ref })]), [session, key]);
+  const read = useRead(() => session.call("automation_list", { projectRef: ref }), [session, key]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<HubError | null>(null);
   // Read again on each return: a watcher added, changed or deleted on Watcher shows once you are back.
@@ -50,9 +50,8 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
       else reload();
     }, [reload]),
   );
-  const [list, profiles] = read.value ?? [];
+  const list = read.value;
   const watchers = list?.ok === true ? list.output.automations.filter(isWatcher) : undefined;
-  const defaultProfile = profiles?.ok === true ? profiles.output.profiles.find((p) => p.default)?.name : undefined;
   const kinds = list?.ok === true ? offered(list.output.watchable, watchers ?? []) : [];
 
   const toggle = async (a: Automation, on: boolean) => {
@@ -82,7 +81,7 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
               <ListRow
                 key={a.automationId}
                 title={a.name}
-                detail={watchLine(a, defaultProfile)}
+                detail={watchLine(a)}
                 accessory={
                   <Switch
                     value={!a.paused}
@@ -107,24 +106,21 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
   );
 }
 
-/** A new watcher, or one to change: what it watches (new only), how often, the profile; then Look Now and Delete. */
+/** A new watcher, or one to change: what it watches (new only) and how often; then Look Now and Delete. */
 export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
   const t = useTheme();
   const { session } = useHub();
   const key = route.params.key;
   const ref = refOf(key);
   const id = route.params.automationId;
-  const read = useRead(() => Promise.all([session.call("automation_list", { projectRef: ref }), session.call("profiles_list", { projectRef: ref })]), [session, key]);
-  const [list, profiles] = read.value ?? [];
+  const read = useRead(() => session.call("automation_list", { projectRef: ref }), [session, key]);
+  const list = read.value;
   const all = list?.ok === true ? list.output.automations.filter(isWatcher) : [];
   const w = id === undefined ? undefined : all.find((a) => a.automationId === id);
   const kinds = id === undefined && list?.ok === true ? offered(list.output.watchable, all) : [];
-  const allowed = profiles?.ok === true ? (profiles.output.allowed ?? []) : [];
-  const defaultProfile = profiles?.ok === true ? profiles.output.profiles.find((p) => p.default)?.name : undefined;
 
   const [kindPick, setKind] = useState<KnownWatchKind | undefined>(undefined);
   const [everyPick, setEvery] = useState<KnownWatchEvery | undefined>(undefined);
-  const [profilePick, setProfile] = useState<string | null | undefined>(undefined);
   const [sentence, setSentence] = useState("");
   const [busy, setBusy] = useState<"save" | "look" | "delete" | null>(null);
   const [error, setError] = useState<HubError | null>(null);
@@ -132,16 +128,17 @@ export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
 
   const kind = (w?.watch?.kind as KnownWatchKind | undefined) ?? kindPick ?? kinds[0];
   const every = everyPick ?? (w?.watch?.every as KnownWatchEvery | undefined) ?? (kind === "other" ? "hour" : "15m");
-  const profile = profilePick === undefined ? w?.watch?.profile : (profilePick ?? undefined);
   const problem = w === undefined && kind !== undefined ? sentenceProblem(kind, sentence) : undefined;
-  const changed = w === undefined || every !== w.watch?.every || profile !== w.watch?.profile;
+  const changed = w === undefined || every !== w.watch?.every;
   const ready = kind !== undefined && problem === undefined && changed;
 
   const save = async () => {
     if (!ready || busy !== null || kind === undefined) return;
     setBusy("save");
     setError(null);
-    const watch: AutomationWatch = { kind, every, ...(profile === undefined ? {} : { profile }) };
+    // An older hub still runs a watcher on its profile: one it had keeps it.
+    const kept = w?.watch?.profile;
+    const watch: AutomationWatch = { kind, every, ...(kept === undefined ? {} : { profile: kept }) };
     const r =
       w === undefined
         ? await session.call("automation_create", watcherInput(watch, sentence, ref, zone(), `phone-watch-${String(Date.now())}`))
@@ -188,7 +185,7 @@ export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
       ...sheetOptions(t, undefined, { label: w === undefined ? "Watch" : "Save", enabled: ready, busy: busy === "save", onPress: () => void save() }),
     });
     // `save` reads what these are.
-  }, [navigation, t, ready, busy, kind, every, profile, sentence, w?.name]);
+  }, [navigation, t, ready, busy, kind, every, sentence, w?.name]);
 
   if (list === undefined) return <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" />;
   return (
@@ -219,14 +216,6 @@ export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
         {EVERY_OPTIONS.map((o) => (
           <CheckRow key={o.value} title={o.label} checked={every === o.value} disabled={busy !== null} onPress={() => setEvery(o.value)} />
         ))}
-      </ListSection>
-      <ListSection header="Profile">
-        <CheckRow title={defaultProfile === undefined ? "Default" : `${defaultProfile} (default)`} checked={profile === undefined} disabled={busy !== null} onPress={() => setProfile(null)} />
-        {allowed
-          .filter((p) => p !== defaultProfile)
-          .map((p) => (
-            <CheckRow key={p} title={p} checked={profile === p} disabled={busy !== null} onPress={() => setProfile(p)} />
-          ))}
       </ListSection>
       {w === undefined ? null : (
         <ListSection {...(said === undefined ? {} : { footer: said })}>
