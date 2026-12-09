@@ -20,13 +20,16 @@ export const usePaneWidth = (): number => {
   return (useContext(PaneWidth) ?? width) - (strip === undefined ? 0 : strip.left + strip.right);
 };
 
+/** The Settings screens the chats list's first run opens: Billing and the providers' pages. */
+export type SettingsAt = "Billing" | "Claude" | "OpenAI" | "Google";
+
 /** The list beside the chat: what the list opens goes into the chat's pane, the open chat's row marked. */
 export interface Beside {
   /** Shows the chat `key` in the chat's pane, in place of whatever was there; `messageId` a search hit in it. */
   readonly open: (key: Key, messageId?: string) => void;
   readonly settings: () => void;
-  /** One of Settings' screens over it: the first run's Billing and Anthropic. */
-  readonly settingsAt: (screen: "Billing" | "Claude") => void;
+  /** One of Settings' screens over it: the first run's Billing and providers. */
+  readonly settingsAt: (screen: SettingsAt) => void;
   readonly newChat: () => void;
   /** The chat open in the other pane, whose row the list marks. */
   readonly openKey: Key | undefined;

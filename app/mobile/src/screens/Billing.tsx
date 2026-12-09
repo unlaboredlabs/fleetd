@@ -1,4 +1,4 @@
-// Settings › Billing on a fleetd cloud team, for its owners and admins (billing.ts), as the desktop's Hub › Billing
+// Billing on a fleetd cloud team, from the chats list's first run, for its owners and admins (billing.ts), as the desktop's Hub › Billing
 // has it: one line at the top when something needs the team (a declined card, no credits, the cap reached) with the
 // one row that fixes it; the plan and when it renews or ends, how long recordings are kept, Choose a Plan or Change
 // Plan; the credits left and the soonest that lapse within 30 days, Add Credits; Manage Payment; the computer time used this period by size; and the
@@ -48,8 +48,7 @@ import { useHub } from "../hubContext";
 import { space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
-import { pick } from "./Machines";
-import { Problem } from "./manage/parts";
+import { pick, Problem } from "./manage/parts";
 
 export function Billing() {
   const t = useTheme();

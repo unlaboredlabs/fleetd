@@ -2,7 +2,7 @@
 // and the shared words in each state as Hermes runs them (no Array.prototype.toSorted).
 import { describe, expect, it } from "vitest";
 import { BILLING_SAMPLES } from "../../desktop/src/shared/billing.samples";
-import { billingShown, readBilling, sells, setTeamCap, shownTopLine, topLine } from "./billing";
+import { readBilling, sells, setTeamCap, shownTopLine, topLine } from "./billing";
 
 const HUB = { hub: "https://acme.fleetd.dev/", key: "fk_phone_key", hubName: "acme" };
 
@@ -20,17 +20,6 @@ const standIn = (answer: (s: Sent) => { status: number; body: unknown }) => {
 };
 
 describe("Billing on the phone", () => {
-  it("shows only for an admin of a hub that came with the account, once fleetd's computers are on for it", () => {
-    const on = readBilling(BILLING_SAMPLES.plan);
-    const off = readBilling(BILLING_SAMPLES.off);
-    expect(billingShown({ cloud: true }, true, on)).toBe(true);
-    expect(billingShown({ cloud: true }, false, on)).toBe(false);
-    expect(billingShown({}, true, on)).toBe(false);
-    // Not on yet, or not read yet: no row for a screen that would only say there is nothing to buy.
-    expect(billingShown({ cloud: true }, true, off)).toBe(false);
-    expect(billingShown({ cloud: true }, true, null)).toBe(false);
-  });
-
   it("sets and clears the cap", async () => {
     const { fetch } = standIn((s) => ({ status: 200, body: s.body }));
     expect(await setTeamCap(HUB, 2500, fetch)).toEqual({ ok: true, value: 2500 });

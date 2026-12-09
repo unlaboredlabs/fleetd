@@ -7,14 +7,15 @@
 //     they are on for the team (Billing's own top line says what's wrong; on iOS, which sells nothing (D733), in
 //     Billing's plain words, with no call to buy). A phone sign-up only ever saw "Choose a Plan" here, and read it as
 //     having to pay;
-//   - Claude: the workspace's Anthropic API key, or someone's Claude subscription;
+//   - a provider, Anthropic, OpenAI or Google offered side by side: the workspace's key for one, or a sign-in to it;
 //   - a bot, which + starts.
 // Only an owner or admin sees it, who can do each step; a member, or a self-hosted hub, sees No Chats Yet.
-import type { ClaudeAccountsGetOutput, Machine } from "../../desktop/src/shared/contracts";
+import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, Machine, ModelAccountsGetOutput, OpenaiStatusOutput } from "../../desktop/src/shared/contracts";
+import { googleConnected } from "./desktop";
 import { billingOn, shownTopLine, type BillingState } from "./billing";
 import type { KeptHub } from "./cloud/account";
 
-export type FirstRunId = "where" | "claude" | "bot";
+export type FirstRunId = "where" | "provider" | "bot";
 
 export interface FirstRunStep {
   readonly id: FirstRunId;
@@ -39,9 +40,32 @@ export const firstRunShown = (
   s.projects !== undefined &&
   Object.keys(s.projects).length === 0;
 
+/** The providers the first run offers, as equals, in the desktop's order. */
+export type ProviderId = "anthropic" | "openai" | "google";
+
+/** Which providers the team's agents have a way into. */
+export type ProvidersConnected = Readonly<Record<ProviderId, boolean>>;
+
+/** What the hub said of each provider; undefined where it couldn't be read. */
+export interface ProviderReads {
+  readonly claude?: ClaudeAccountsGetOutput | undefined;
+  readonly openai?: OpenaiStatusOutput | undefined;
+  /** The person's own OpenAI sign-in. */
+  readonly openaiMine?: ModelAccountsGetOutput | undefined;
+  readonly google?: AntigravityStatusOutput | undefined;
+}
+
 /** Whether the team's agents have a way into Claude: its API key, or a teammate's subscription. */
 export const claudeConnected = (accounts: ClaudeAccountsGetOutput | undefined): boolean =>
   accounts !== undefined && (accounts.hubApi !== undefined || (accounts.people ?? []).some((p) => p.subscription !== undefined) || accounts.me?.subscription !== undefined);
+
+/** Each provider: Anthropic by its key or a subscription, OpenAI by the workspace's key or the person's sign-in, Google
+ * by a key or a machine's sign-in. */
+export const providersConnected = (r: ProviderReads): ProvidersConnected => ({
+  anthropic: claudeConnected(r.claude),
+  openai: r.openai?.teamKey !== undefined || r.openaiMine?.me?.subscription !== undefined,
+  google: googleConnected(r.google) === "yes",
+});
 
 /** A computer of the team's own that joined and is on: neither the runner of fleetd's computers nor the agents' Mac. */
 export const ownMachine = <M extends Pick<Machine, "status" | "runner" | "agentsMac">>(machines: ReadonlyArray<M>): M | undefined =>
@@ -69,7 +93,7 @@ export const computersChoice = (billing: BillingState | null | undefined, sellin
  */
 export const firstRunSteps = (
   billing: BillingState | null | undefined,
-  accounts: ClaudeAccountsGetOutput | undefined,
+  providers: ProvidersConnected,
   selling = true,
   machines: ReadonlyArray<Pick<Machine, "status" | "runner" | "agentsMac">> = [],
 ): FirstRunStep[] => {
@@ -82,8 +106,8 @@ export const firstRunSteps = (
     detail: where ? undefined : billingOn(billing) ? "Your own machine, free, or fleetd's computers." : "Your own machine: a Mac or Linux computer, free.",
     done: where,
   });
-  const claude = claudeConnected(accounts);
-  steps.push({ id: "claude", title: claude ? "Claude Connected" : "Connect Claude", detail: claude ? undefined : "The workspace's Anthropic API key, or a Claude subscription, for its agents.", done: claude });
+  const provider = providers.anthropic || providers.openai || providers.google;
+  steps.push({ id: "provider", title: provider ? "Provider Connected" : "Connect a Provider", detail: provider ? undefined : "Anthropic, OpenAI or Google, for its agents.", done: provider });
   steps.push({ id: "bot", title: "Start a Bot", detail: "Make one, and its chat shows up here.", done: false });
   return steps;
 };

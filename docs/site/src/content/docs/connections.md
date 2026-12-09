@@ -5,7 +5,7 @@ description: Connect Paper, Notion, Tailscale or any MCP server, so your bots' a
 
 Connections gives your bots' agents other services to use: Paper, Notion, your Tailscale network (tailnet), or any MCP server.
 
-Open it from the plain icon at the foot of the sidebar. On the phone: **Settings › Connections**.
+Open it from the plain icon at the foot of the sidebar.
 
 A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit it,
 pick bots under **Bots** in its row's menu.

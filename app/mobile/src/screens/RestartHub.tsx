@@ -1,16 +1,17 @@
-// Settings' Restart Hub row, for admins (hubRestart.ts), above the hub's update: it asks first, saying what a restart
+// Settings' Restart Workspace row, for admins (hubRestart.ts), in the Workspace section above the hub's update: it asks first, saying what a restart
 // does, then says Restarting… until the hub is back, how many leads start again on the current lead profile, or why it
 // didn't restart.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { ActionSheetIOS, Alert, Platform } from "react-native";
 import { serves } from "../desktop";
 import { useHub } from "../hubContext";
-import { afterAnswer, afterLink, restartRow, RESTART_FOOTER, RESTART_NOTE, RESTART_TITLE, RESTART_WAIT_MS, type RestartStep } from "../hubRestart";
+import { afterAnswer, afterLink, restartRow, RESTART_NOTE, RESTART_TITLE, RESTART_WAIT_MS, type RestartStep } from "../hubRestart";
 import { useAnnounce } from "../ui/announce";
 import { haptics } from "../ui/haptics";
-import { ListRow, ListSection } from "../ui/List";
+import { ListRow } from "../ui/List";
 
-export function RestartHub() {
+/** The row, or null where it doesn't show: a hook, so the row sits in its section without a stray separator. */
+export function useRestartRow(): ReactElement | null {
   const { state, session } = useHub();
   const [asked, setStep] = useState<RestartStep>({ at: "idle" });
   // A render when a hub that took the restart has stayed up too long.
@@ -46,9 +47,5 @@ export function RestartHub() {
       ]);
     }
   };
-  return (
-    <ListSection footer={RESTART_FOOTER}>
-      <ListRow title="Restart Workspace" detail={row.detail} value={row.value} {...(row.canAsk ? { onPress: confirm, chevron: false } : {})} />
-    </ListSection>
-  );
+  return <ListRow key="restart" title="Restart Workspace" detail={row.detail} value={row.value} {...(row.canAsk ? { onPress: confirm, chevron: false } : {})} />;
 }

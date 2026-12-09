@@ -46,7 +46,7 @@ The lead reads each profile's note and picks one per piece of work. Work that fa
 - **Which profiles a bot may use:** Settings › Bots › *your bot* › Agents › **Allowed profiles**.
 - **Add or edit a profile:** Settings › Workspace › **Providers** (owners and admins). Each provider lists its profiles under
   it: click one to edit it, or **+** on the provider's row to add one. Pick its model (that provider's), effort (low to
-  max), fast mode and note. On the phone: Settings › Providers › **Add Profile**.
+  max), fast mode and note.
 - **The default profile:** Settings › Workspace › Bot defaults › Agents › **Default profile**. Reviews and work that names
   no profile run on it.
 

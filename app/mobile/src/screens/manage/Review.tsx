@@ -1,7 +1,6 @@
 // Review, pushed from a bot's screen, as the desktop's Settings › Bot › Review: Standard, Auto or Thorough, one checked,
 // what it means and its rough cost under them. While Auto or Thorough, Second opinion: Automatic (the hub's pick) or any
-// profile, whatever its provider, profiles alone, under it the hub's own line; with none, an admin's Add Profile… right
-// there. Reads the bot's summary (`review`) and project_settings_get
+// profile, whatever its provider, profiles alone, under it the hub's own line (profiles are added on the desktop). Reads the bot's summary (`review`) and project_settings_get
 // (`secondOpinion`, `secondOpinionChoices`); writes project_settings_set.
 import { useState } from "react";
 import { RefreshControl, ScrollView } from "react-native";
@@ -21,11 +20,11 @@ import { useHub, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
-import { ListRow, ListSection } from "../../ui/List";
+import { ListSection } from "../../ui/List";
 import { readSecondOpinion, setReview, setSecondOpinion } from "./api";
 import { CheckRow, errorWords, Note, Problem, useBotLocked, useRead } from "./parts";
 
-export function Review({ navigation, route }: ChatInfoProps<"Review">) {
+export function Review({ route }: ChatInfoProps<"Review">) {
   const t = useTheme();
   const { state, session } = useHub();
   const key = route.params.key;
@@ -39,7 +38,6 @@ export function Review({ navigation, route }: ChatInfoProps<"Review">) {
   const [error, setError] = useState<HubError | null>(null);
   const live = state.hub.phase === "live";
   const locked = useBotLocked();
-  const admin = state.admin === true;
   const shown = picked !== null && picked.over === saved ? picked.to : saved;
   const second = view === undefined ? undefined : pickedSecond !== null && pickedSecond.over === view.picked ? pickedSecond.to : view.picked;
 
@@ -87,16 +85,7 @@ export function Review({ navigation, route }: ChatInfoProps<"Review">) {
       {locked ? <Note>{BOT_ADMIN_ONLY}</Note> : null}
       {shown === "standard" || view === undefined ? null : (
         <ListSection header="Second opinion" footer={view.line}>
-          {view.none ? (
-            admin && !locked ? (
-              <ListRow
-                icon="plus"
-                title="Add Profile…"
-                chevron={false}
-                {...(live ? { onPress: () => navigation.navigate("Settings", { screen: "Providers" }) } : {})}
-              />
-            ) : null
-          ) : (
+          {view.none ? null : (
             [{ value: SECOND_AUTO, label: autoLabel(view.auto) }, ...view.choices.map((c) => ({ value: c, label: c }))].map((o) => (
               <CheckRow key={o.value} title={o.label} checked={second === o.value} disabled={!live || locked} onPress={() => void pickSecond(o.value)} />
             ))

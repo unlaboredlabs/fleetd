@@ -1,36 +1,53 @@
 // A new fleetd cloud team's first run, in the chats list's place while it has no bots (firstRun.ts): where agents
-// run, Claude, then a bot, each a row that ticks once the team has it. Where agents run is open right under its row
+// run, a provider, then a bot, each a row that ticks once the team has it. Where agents run is open right under its row
 // while it isn't done: the team's own computer, free (the join line to run there, Copy and Share, ticking live when it
 // connects), or fleetd's computers (Billing) with Tailscale's Connect, so their agents reach private services on a
-// tailnet (a computer of the team's own dials out to the workspace and needs no Tailscale here). Claude and
-// a bot open where they're done (Providers › Anthropic, +). Read again on coming back to the list and to the app, so a
+// tailnet (a computer of the team's own dials out to the workspace and needs no Tailscale here). A provider is open
+// right under its row the same way while none is connected: Anthropic, OpenAI and Google side by side, each opening its
+// page; a bot opens +. These pages are the phone's only way to them: Settings leaves them to the desktop. Read again on coming back to the list and to the app, so a
 // step done in Settings or on the web shows ticked.
 import { useFocusEffect } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Platform, Share, StyleSheet, Text, View } from "react-native";
-import type { ClaudeAccountsGetOutput, MachineJoinOutput, TailnetState } from "../../../desktop/src/shared/contracts";
+import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, MachineJoinOutput, ModelAccountsGetOutput, OpenaiStatusOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { readTeamBilling, sells } from "../billing";
 import { tailnetWaits } from "../desktop";
-import { computersChoice, firstRunSteps, nextStep, type ComputersChoice, type FirstRunId } from "../firstRun";
+import { computersChoice, firstRunSteps, nextStep, providersConnected, type ComputersChoice, type ProviderId } from "../firstRun";
 import { useHub } from "../hubContext";
 import { mono, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
+import type { SettingsAt } from "../ui/pane";
 import { ListRow, ListSection } from "../ui/List";
-import { TailscaleRow } from "./Connections";
+import { TailscaleRow } from "./Tailscale";
 import { errorWords, useRead } from "./manage/parts";
 
-/** `open`: Billing for fleetd's computers, Claude's settings, a new bot. */
-export function FirstRun({ open }: { open: (step: FirstRunId) => void }) {
+/** Where a step's row opens: Billing for fleetd's computers, a provider's page, a new bot. */
+export type FirstRunOpen = SettingsAt | "bot";
+
+/** The providers as the first run offers them, each with the page it opens. */
+const PROVIDERS: ReadonlyArray<{ readonly id: ProviderId; readonly name: string; readonly page: FirstRunOpen }> = [
+  { id: "anthropic", name: "Anthropic", page: "Claude" },
+  { id: "openai", name: "OpenAI", page: "OpenAI" },
+  { id: "google", name: "Google", page: "Google" },
+];
+
+export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
   const t = useTheme();
   const { session, paired, state } = useHub();
   const billing = useRead(() => readTeamBilling(paired), [paired]);
   const claude = useRead(() => session.call("claude_accounts_get", {}), [session]);
+  const openai = useRead(() => session.call("openai_status", {}), [session]);
+  const openaiMine = useRead(() => session.call("model_accounts_get", { provider: "openai" }), [session]);
+  const google = useRead(() => session.call("antigravity_status", {}), [session]);
   const reload = useCallback(() => {
     billing.reload();
     claude.reload();
-  }, [billing.reload, claude.reload]);
+    openai.reload();
+    openaiMine.reload();
+    google.reload();
+  }, [billing.reload, claude.reload, openai.reload, openaiMine.reload, google.reload]);
   // Back from Settings: read again (the first focus is the mount's read).
   const shown = useRef(false);
   useFocusEffect(
@@ -46,10 +63,19 @@ export function FirstRun({ open }: { open: (step: FirstRunId) => void }) {
     return () => sub.remove();
   }, [reload]);
 
-  // Both read before any row shows, so none moves in late. Billing that can't be read is a team with nothing to buy.
-  if (billing.value === undefined || claude.value === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
+  // All read before any row shows, so none moves in late. Billing that can't be read is a team with nothing to buy; a
+  // provider that can't be read is one not connected.
+  if (billing.value === undefined || claude.value === undefined || openai.value === undefined || openaiMine.value === undefined || google.value === undefined) {
+    return <ActivityIndicator style={styles.loading} color={t.secondary} />;
+  }
   const team = billing.value.ok ? billing.value.value : null;
-  const steps = firstRunSteps(team, claude.value.ok ? (claude.value.output as ClaudeAccountsGetOutput) : undefined, sells(Platform.OS), state.machines);
+  const connected = providersConnected({
+    claude: claude.value.ok ? (claude.value.output as ClaudeAccountsGetOutput) : undefined,
+    openai: openai.value.ok ? (openai.value.output as OpenaiStatusOutput) : undefined,
+    openaiMine: openaiMine.value.ok ? (openaiMine.value.output as ModelAccountsGetOutput) : undefined,
+    google: google.value.ok ? (google.value.output as AntigravityStatusOutput) : undefined,
+  });
+  const steps = firstRunSteps(team, connected, sells(Platform.OS), state.machines);
   const next = nextStep(steps);
 
   return (
@@ -75,20 +101,39 @@ export function FirstRun({ open }: { open: (step: FirstRunId) => void }) {
               </View>
             }
             tint="transparent"
-            // Where agents run opens right under the steps; done, nothing is left to do there.
-            {...(s.done || s.id === "where"
+            // Where agents run and the providers open right under the steps; done, nothing is left to do there.
+            {...(s.done || s.id !== "bot"
               ? {}
               : {
                   onPress: () => {
                     haptics.tap();
-                    open(s.id);
+                    open("bot");
                   },
                 })}
           />
         ))}
       </ListSection>
-      {next === "where" ? <Where computers={computersChoice(team, sells(Platform.OS))} onBilling={() => open("where")} /> : null}
+      {next === "where" ? <Where computers={computersChoice(team, sells(Platform.OS))} onBilling={() => open("Billing")} /> : null}
+      {next === "provider" ? <Providers open={open} /> : null}
     </View>
+  );
+}
+
+/** The providers, side by side, while none is connected: each opens its own page. */
+function Providers({ open }: { open: (to: FirstRunOpen) => void }) {
+  return (
+    <ListSection header="Providers">
+      {PROVIDERS.map((p) => (
+        <ListRow
+          key={p.id}
+          title={p.name}
+          onPress={() => {
+            haptics.tap();
+            open(p.page);
+          }}
+        />
+      ))}
+    </ListSection>
   );
 }
 

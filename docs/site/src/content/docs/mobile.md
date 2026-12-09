@@ -105,18 +105,19 @@ See [Phone notifications](/docs/phone-notifications).
 
 Tap your picture at the top of Chats:
 
-- Your photo and name.
-- **Connections**, **Devices**, **Vault**, **Memory** (with **Import Memory**) and **Notifications**.
+- Your photo and name, and on fleetd cloud your workspaces and your account (**Sign Out**, **Delete Account**).
+- The workspace's status and version, the **Vault**, **Notifications** and **About**.
 
-Admins also get **Usage** (the desktop's [Usage page](/docs/desktop-app#usage), read-only), **Machines**, **Providers**
-(the workspace's Anthropic key, Google sign-in per machine, and each provider's profiles), **Update** (updates the
-workspace and every machine), **Restart Workspace**, and on a cloud workspace **Billing** and **Browser Address**
-([the address sites see](/docs/browser-sessions#address)).
+Admins also get **Update** (updates the workspace and every machine) and **Restart Workspace**.
+
+Everything else lives in the desktop app and the web app: connections, devices, machines, providers and profiles,
+usage, billing, memory, share links, browser address, and making or deleting a workspace. A new cloud workspace's
+first steps on the phone still offer its billing and the Anthropic, OpenAI or Google pages.
 
 ### Devices {#devices}
 
-**Settings › Devices** lists every device signed in as you. Tap one you don't know to sign it out: its key stops
-working at once.
+A **New sign-in** notification opens the devices signed in as you. Tap one you don't know to sign it out: its key
+stops working at once. The same list is in the desktop app.
 
 ## Build it yourself {#build}
 

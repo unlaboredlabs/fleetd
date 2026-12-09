@@ -1,7 +1,7 @@
 // Google's sign-in on one machine, as the desktop's (settings/GoogleSignIn.tsx): Sign In with Google asks the machine
 // (machine_antigravity_login), which says the plan it is signed in on, or starts Antigravity's own sign-in (installing
 // it first where there is none) and answers the Google page, which opens; the person pastes the code it shows, and only
-// that code passes through the hub, once. Used on Providers › Google, for each machine, and on Lead Model while its
+// that code passes through the hub, once. Used on Google's page (the first run's), for each machine, and on Lead Model while its
 // lead runs on Google and Google isn't connected.
 import { useEffect, useState } from "react";
 import { Linking, StyleSheet, TextInput, View } from "react-native";

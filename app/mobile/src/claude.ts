@@ -1,4 +1,4 @@
-// Settings › Claude on the phone (admins only), as the desktop's Settings › Hub › Providers › Anthropic has it: the hub's API
+// Anthropic on the phone (admins, from the chats list's first run), as the desktop's Settings › Hub › Providers › Anthropic has it: the hub's API
 // key, sealed here to each machine's box key before it leaves the phone (as the desktop seals it on its own device),
 // and its endpoint, Anthropic's own prefilled; one on the tailnet says so while Tailscale isn't connected, with Connect.
 // In words the screen shows; pure, so it is tested on its own (the random one-time key comes from the screen).
@@ -7,9 +7,6 @@ import { fromBase64, toBase64, utf8Encode } from "./bytes";
 import { keyPairOf, seal } from "./seal";
 
 export { ANTHROPIC_ENDPOINT, endpointShown, endpointToSave, tailnetLine } from "../../desktop/src/shared/claudeEndpoint";
-
-/** The Settings row shows for an admin. */
-export const claudeShown = (admin: boolean | undefined): boolean => admin === true;
 
 /** Every machine a Claude secret is sealed to: each whose node has a box key, never the agents' Mac. */
 export const boxesOf = (machines: ReadonlyArray<Pick<Machine, "machineId" | "boxPubKey" | "agentsMac">>): { machineId: string; boxPubKey: string }[] =>
@@ -38,7 +35,7 @@ export const keyWords = (api: ClaudeHubApi | undefined): { value: string; footer
   return { value: api.lastTest?.ok === false ? "Failed" : "Set", footer: api.endpoint === undefined ? sealed : `${sealed} Sent through ${api.endpoint}.` };
 };
 
-/** The team's Gemini key's value and footer on Providers › Google, as keyWords: where it is sealed, through what. */
+/** The team's Gemini key's value and footer on Google's page, as keyWords: where it is sealed, through what. */
 export const geminiKeyWords = (key: GeminiKey | undefined): { value: string; footer?: string } => {
   if (key === undefined) return { value: "Not Set" };
   const on = key.sealedOn.map((s) => (s.machineId === "hosted" ? "fleetd's computers" : s.machineId));

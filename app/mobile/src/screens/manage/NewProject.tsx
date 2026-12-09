@@ -26,7 +26,7 @@ type Props = NativeStackScreenProps<RootParams, "NewProject">;
 /** How many of what the hub found show under the add field. */
 const SUGGESTIONS_SHOWN = 8;
 
-export function NewProject({ navigation, route }: Props) {
+export function NewProject({ navigation }: Props) {
   const t = useTheme();
   const { state, session, paired } = useHub();
   const names = useCallback((id: string) => machineName(state.machines, id, paired.cloud === true), [state.machines, paired.cloud]);
@@ -106,8 +106,7 @@ export function NewProject({ navigation, route }: Props) {
   // The bar's ✓ is set once per phase, so it calls Create as it is now: with the field's text, the repos and the name typed since.
   const createNow = useRef(create);
   createNow.current = create;
-  // Made from Import Memory: back there, where the paste waits. Else its chat.
-  const openChat = (key: string) => (route.params?.back === true ? navigation.goBack() : closeThenOpen(navigation, key));
+  const openChat = (key: string) => closeThenOpen(navigation, key);
   const phase = s.phase;
   // Made with nothing to add, or all of it added at once: its chat opens.
   const done = phase.kind === "made" && s.jobs.every((j) => j.state.t === "added") ? keyOf(phase.bot.project) : undefined;
