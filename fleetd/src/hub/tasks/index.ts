@@ -1663,7 +1663,7 @@ export class Tasks {
             return;
           }
           this.announceContinues.delete(task.taskId);
-          await this.finish(stored, "failed", decision.reason, endCauseOf(event) ?? "completed", undefined);
+          await this.finish(stored, "done", decision.note, endCauseOf(event) ?? "completed", undefined);
           return;
         }
         this.announceContinues.delete(task.taskId);
@@ -1701,6 +1701,7 @@ export class Tasks {
       if (changes?.paths.length) hasPrOrBranchChange = true;
     }
     return isAnnounceOnly({
+      kind: task.kind,
       toolCalls,
       closedOrder: this.closedOrder(task) !== undefined,
       hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId),

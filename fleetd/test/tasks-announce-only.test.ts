@@ -1,10 +1,10 @@
-// Announce-only turns (zero tool calls, no armed wait, no question, no PR/branch change) are continued automatically
-// up to 2 times, and a 3rd in a row fails the task with a clear reason.
+// Announce-only turns on writers (zero tool calls, no armed wait, no question, no PR/branch change) are continued
+// automatically up to 2 times, and a 3rd in a row ends done with a note in its result.
 import { expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 
-test("announce-only turns are continued twice automatically, and a third fails the task with a clear reason", async () => {
+test("announce-only turns on a writer are continued twice automatically, and a third ends done with a note", async () => {
   const k = tasksKit();
   void k.t.run();
   await k.spawn("Fix setup-token");
@@ -16,6 +16,7 @@ test("announce-only turns are continued twice automatically, and a third fails t
   expect(k.t.get("T1")?.state).toBe("running");
   expect(k.t.get("T1")?.attempt).toBe(2);
   expect(k.ports.sends[0]?.message).toContain("no tool calls");
+  expect(k.ports.sends[0]?.message).toContain("If nothing is left to do and you were only answering, reply with your final answer and end.");
 
   // 2nd announce-only turn -> continued automatically.
   const r2 = sendRunId({ machineId: "lab-a", threadId: "s1" }, k.ports.sends[0]!.id);
@@ -26,15 +27,15 @@ test("announce-only turns are continued twice automatically, and a third fails t
   expect(k.t.get("T1")?.state).toBe("running");
   expect(k.t.get("T1")?.attempt).toBe(3);
 
-  // 3rd announce-only turn -> fails the task with a clear reason.
+  // 3rd announce-only turn -> ends done with a note (never failed).
   const r3 = sendRunId({ machineId: "lab-a", threadId: "s1" }, k.ports.sends[1]!.id);
   k.thread("thread.started", "s1", { runId: r3 });
   k.threadRow("s1", "completed", "I will do it now.");
   k.thread("thread.completed", "s1", { runId: r3, endCause: "completed", toolCalls: 0 });
-  await until(() => k.t.get("T1")?.state === "failed");
-  const failed = k.t.get("T1")!;
-  expect(failed.result?.status).toBe("failed");
-  expect(failed.result?.tail).toContain("3 turns in a row without making any tool calls");
+  await until(() => k.t.get("T1")?.state === "done");
+  const done = k.t.get("T1")!;
+  expect(done.result?.status).toBe("done");
+  expect(done.result?.tail).toContain("ended twice without doing anything after continues");
   expect(k.ports.sends.length).toBe(2);
   k.hub.shutdown.abort();
 });
@@ -107,6 +108,18 @@ test("a zero-tool-call turn with an ask_lead question, armed monitor, or branch 
     await k.spawn("Claude turn");
     k.threadRow("s1", "completed", "All done.");
     k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
+    await until(() => k.t.get("T1")?.state === "done");
+    expect(k.ports.sends.length).toBe(0);
+    k.hub.shutdown.abort();
+  }
+
+  // 5. Read task is unaffected even with toolCalls: 0
+  {
+    const k = tasksKit();
+    void k.t.run();
+    await k.t.spawn(k.lead, { workstreamId: "W1", title: "Read question", kind: "read", prompt: "check" });
+    k.threadRow("s1", "completed", "Acknowledged.");
+    k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed", toolCalls: 0 });
     await until(() => k.t.get("T1")?.state === "done");
     expect(k.ports.sends.length).toBe(0);
     k.hub.shutdown.abort();
