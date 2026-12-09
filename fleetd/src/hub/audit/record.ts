@@ -12,6 +12,7 @@ import type { Caller, CallObserver } from "../api/registry.ts";
 import type { ToolName } from "../api/tool_roles.ts";
 import { approvals } from "../approvals/index.ts";
 import { pairCodes } from "../pair/codes.ts";
+import { ownerOf } from "../prs/index.ts";
 import { people } from "../people/store.ts";
 import { store } from "../store/hub_store.ts";
 import { cardLabelOf } from "../vault/aliases.ts";
@@ -59,9 +60,6 @@ const BOT_SETTINGS: Record<string, string> = {
   setup: "worktree setup",
   mergeRules: "merge rules",
   upToDateOff: "up-to-date rule",
-  reviewSecondOpinion: "second opinion",
-  reviewSecondOpinionModel: "second opinion",
-  reviewSecondOpinionAuto: "second opinion",
   profileGuide: "Which profile for what",
 };
 
@@ -70,7 +68,6 @@ function botSettings(hub: Hub, input: Input): Planned | undefined {
   const parts: string[] = [];
   if (typeof input.merges === "string") parts.push(`who merges to ${MERGERS[input.merges] ?? input.merges}`);
   if (typeof input.mergeMode === "string") parts.push(`how it merges to ${MERGE_MODES[input.mergeMode] ?? input.mergeMode}`);
-  if (typeof input.review === "string") parts.push(`review to ${input.review}`);
   if (typeof input.leadProfile === "string") parts.push(`the lead's profile to ${input.leadProfile}`);
   if (Array.isArray(input.profiles)) parts.push("its profiles");
   const named = [...new Set(Object.keys(BOT_SETTINGS).filter((k) => input[k] !== undefined).map((k) => BOT_SETTINGS[k]!))];
@@ -123,6 +120,19 @@ const PLANS: Record<AuditedTool, Plan> = {
     target: "Memory",
     summary: input.keep === true ? "Kept a memory line held for an admin" : "Didn't keep a memory line held for an admin",
   }),
+  review_choose: (hub, input) => {
+    const repo = str(input.repo);
+    const num = typeof input.number === "number" ? input.number : undefined;
+    const choice = str(input.choice);
+    const label = choice === "split" ? "Split off the extra" : choice === "round" ? "One more round" : choice === "merge" ? "Merge as is" : (choice ?? "?");
+    const pr = repo !== undefined && num !== undefined ? `${repo}#${num}` : "a PR";
+    return {
+      kind: "bot.settings",
+      bot: repo !== undefined ? botOf(hub, ownerOf(hub, repo)) : undefined,
+      target: pr,
+      summary: `Chose "${label}" on ${pr}`,
+    };
+  },
   invite_create: (hub, input) => {
     const name = str(input.name) ?? personName(hub, input.personId) ?? "someone";
     // A new person comes in as a member unless a role is named; another device of someone here keeps theirs.

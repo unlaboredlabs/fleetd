@@ -117,34 +117,44 @@ A repo with no CI at all merges on review alone.
 
 ## Review {#review}
 
-Every PR gets a fresh reviewer. It blocks only on a real problem: a bug someone can hit today, a security hole, or a
-miss against what was asked. Smaller notes don't block.
+Every PR gets a fresh review before it merges. Models block only on a real problem someone can hit today, a security
+hole, or a miss against the brief's goal, and never on what CI already checks (types, lint, tests, build).
 
 The verdict is posted on the PR as one comment, updated on each new review. It never counts as a GitHub approval.
 
 A new push gets a new review. If it only changed by catching up with the base branch, the approval carries over.
 
-### The Review setting {#review-level}
+### The review council {#review-level}
 
-Each bot's settings pick how deeply its PRs are reviewed:
+Low-risk PRs get one fresh reviewer on the workspace's strongest connected model. Risky PRs get a **review council**:
+one strongest model from each connected company (Claude, Google Antigravity, OpenAI), reviewing independently. Each
+member sees the diff, the brief's goal and the PR's `Unsure:` line, never the rest of the PR description or each
+other's findings. When only one company is connected, a failing-test run joins the reviewer.
 
-- **Standard**: one reviewer on every PR.
-- **Auto** (the default for new bots): risky PRs also get a panel. Risky means one that touches auth, billing,
-  migrations, infra, CI or secrets and changes over 50 lines, changes over 400 lines, names a doubt in its `Unsure:`
-  line, was written on another model than the bot's Agents pick, or touches files reverted in the last 30 days.
-- **Thorough**: the panel on every PR.
+Risky means a PR that touches auth, billing or money, data deletion, migrations, infra, CI or secrets (at any size),
+changes over 400 lines, names a doubt in its `Unsure:` line, or touches files reverted in the last 30 days. There is no
+per-bot review level setting; steer which paths get the council in a bot's
+[instructions](/docs/what-agents-are-told#instructions) (for example, "Every model reviews anything that touches tax"
+or "No council on docs").
 
-The panel runs side by side with the reviewer: a **breaker**, which tries to make the change fail and proves each bug
-with a failing test, and a **second opinion** on the model the bot's Review settings pick, any model the workspace
-offers, at the reasoning level picked beside it. Auto, the default, picks the strongest model of another company
-than the reviewer's (the reviewer runs on the bot's Agents pick), else the strongest of its own. When a picked model
-can't be used (its company was disconnected), fleetd picks for it and says so under the pick.
-The reviewer keeps its full say. The others only add blocking findings, and one of theirs blocks only when it is
-reproduced, found by two of them, or upheld by a short check of that one finding. The agent that wrote the PR gets
-one message with every finding.
+A deterministic merge pass groups matching findings and sorts them into three buckets:
 
-After three blocked rounds on one PR, the lead steps in with the agent that wrote it. The PR stays blocked until a
-review is clean.
+- **Must fix**: found by two or more companies, or proven by a failing test or a check by another company's model. Only
+  must-fix findings go back to the writer.
+- **Follow-up**: real bugs outside the brief's goal, or single-company findings that weren't proven. Sent to the bot's
+  lead as tasks while the PR keeps moving.
+- **Notes**: small comments and suggestions. Stay folded on the PR and never go to the writer or into later rounds.
+
+Hard limits stop review loops:
+
+- **3 rounds max**: rounds 2–3 check only what changed and whether earlier must-fixes are fixed, and never raise new
+  blockers on code unchanged since round 1.
+- **Same finding twice**: the same must-fix back after two fixes stops at once.
+- **Size budget**: fix rounds may add at most `max(120 lines, 50% of the first reviewed diff)`.
+
+When a limit hits, the PR pauses in **Needs you** with three choices: **Split off the extra**, **One more round**, or
+**Merge as is**. Only a person may choose **Merge as is**. On the same finding back twice, the lead is asked at once
+and may pick Split off the extra or One more round; a person can override.
 
 ### People's reviews on GitHub {#people}
 

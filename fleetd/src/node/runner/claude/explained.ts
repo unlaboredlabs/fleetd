@@ -187,7 +187,7 @@ export const NESTING_VARS_WHY: Why<string> = [
 ];
 
 export const HELPER_MODEL_WHY =
-  "claude's background calls (like session titles) run on it, not on Haiku. The Leads and Agents picks don't change it.";
+  "claude's background calls (like session titles) run on the same Claude model as the session, not on Haiku, so they follow the Leads and Agents picks.";
 
 /** Set in every session's environment or settings overlay, besides the subagent switches and auto memory. */
 export const SESSION_ENV_WHY: Why<readonly [string, string]> = [

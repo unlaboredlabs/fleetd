@@ -12,9 +12,11 @@ config.watchFolders = [
   path.join(desktop, "renderer/screens/automations"),
   path.join(desktop, "renderer/screens/connections"),
   path.join(desktop, "renderer/screens/projects"),
+  path.join(desktop, "renderer/screens/prs"),
   path.join(desktop, "renderer/screens/sessions"),
   path.join(desktop, "renderer/screens/settings"),
   path.join(desktop, "renderer/screens/updates"),
+  path.join(desktop, "renderer/ui/primitives"),
 ];
 config.resolver.nodeModulesPaths = [path.resolve(__dirname, "node_modules")];
 

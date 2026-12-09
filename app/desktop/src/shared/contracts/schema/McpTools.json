@@ -10825,6 +10825,12 @@
         "requests_list.output": {
           "$ref": "#/$defs/RequestsListOutput"
         },
+        "review_choose.input": {
+          "$ref": "#/$defs/ReviewChooseInput"
+        },
+        "review_choose.output": {
+          "$ref": "#/$defs/ReviewChooseOutput"
+        },
         "sandbox_connect.input": {
           "$ref": "#/$defs/SandboxConnectInput"
         },
@@ -11609,6 +11615,8 @@
         "push_relay_set.output",
         "requests_list.input",
         "requests_list.output",
+        "review_choose.input",
+        "review_choose.output",
         "sandbox_connect.input",
         "sandbox_connect.output",
         "sandbox_disconnect.input",
@@ -15059,12 +15067,273 @@
       ],
       "type": "object"
     },
+    "PrCouncil": {
+      "description": "One unified review verdict for a PR, replacing the clipped review text walls.",
+      "properties": {
+        "ask": {
+          "$ref": "#/$defs/PrCouncilAsk"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/PrCouncilFinding"
+          },
+          "type": "array"
+        },
+        "lanes": {
+          "items": {
+            "$ref": "#/$defs/PrCouncilLane"
+          },
+          "type": "array"
+        },
+        "line": {
+          "description": "The one line a person reads.",
+          "type": "string"
+        },
+        "round": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rounds": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "short": {
+          "description": "Short verdict for a chat card or PR list row.",
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/PrCouncilSize"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PrCouncilVerdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "line",
+        "short",
+        "round",
+        "rounds",
+        "lanes",
+        "findings"
+      ],
+      "type": "object"
+    },
+    "PrCouncilAsk": {
+      "description": "Why the review stopped at a limit, and the choices available.",
+      "properties": {
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/PrCouncilChoice"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "$ref": "#/$defs/PrCouncilLimit"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit",
+        "why",
+        "choices"
+      ],
+      "type": "object"
+    },
+    "PrCouncilBucket": {
+      "enum": [
+        "must",
+        "followup",
+        "note"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilChoice": {
+      "description": "One choice button offered when a review stopped at a limit.",
+      "properties": {
+        "id": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "label": {
+          "type": "string"
+        },
+        "personOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PrCouncilFinding": {
+      "description": "One finding after the deterministic merge pass.",
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "bucket": {
+          "$ref": "#/$defs/PrCouncilBucket"
+        },
+        "by": {
+          "type": "string"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "endLine": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "line": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "proof": {
+          "$ref": "#/$defs/PrCouncilProof"
+        },
+        "state": {
+          "$ref": "#/$defs/PrCouncilFindingState"
+        },
+        "taskId": {
+          "$ref": "defs.json#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "bucket",
+        "claim",
+        "by"
+      ],
+      "type": "object"
+    },
+    "PrCouncilFindingState": {
+      "enum": [
+        "open",
+        "fixed"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilLane": {
+      "description": "One company's reviewer in the council (or the single reviewer on low-risk PRs).",
+      "properties": {
+        "company": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PrCouncilLaneVerdict"
+        }
+      },
+      "required": [
+        "company",
+        "model",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "PrCouncilLaneVerdict": {
+      "enum": [
+        "approved",
+        "blocked",
+        "reviewing"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilLimit": {
+      "enum": [
+        "rounds",
+        "repeat",
+        "size"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilProof": {
+      "description": "How a single-company finding was proven: a failing test or another company's model check.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "test",
+            "check"
+          ],
+          "type": "string"
+        },
+        "test": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PrCouncilSize": {
+      "description": "Lines changed at first review, now, and the max allowed after fix rounds.",
+      "properties": {
+        "budget": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first",
+        "now",
+        "budget"
+      ],
+      "type": "object"
+    },
+    "PrCouncilVerdict": {
+      "enum": [
+        "approved",
+        "fixing",
+        "needs-you",
+        "reviewing"
+      ],
+      "type": "string",
+      "x-open": true
+    },
     "PrHeldFor": {
-      "description": "Who a ready PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges\nand risk rules), its `hold` label to come off, or a person's approval its base requires.",
+      "description": "Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
       "enum": [
         "person",
         "hold",
-        "approval"
+        "approval",
+        "review"
       ],
       "type": "string",
       "x-open": true
@@ -15331,6 +15600,10 @@
         "checks": {
           "$ref": "#/$defs/ChecksSummary",
           "description": "Absent when GitHub wasn't reached."
+        },
+        "council": {
+          "$ref": "#/$defs/PrCouncil",
+          "description": "One unified council verdict for the PR; absent before fleetd reviews it."
         },
         "createdAt": {
           "$ref": "defs.json#/$defs/Timestamp"
@@ -18454,6 +18727,48 @@
         }
       ],
       "x-open": true
+    },
+    "ReviewChooseInput": {
+      "properties": {
+        "choice": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "choice"
+      ],
+      "type": "object"
+    },
+    "ReviewChooseOutput": {
+      "properties": {
+        "choice": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "council": {
+          "$ref": "#/$defs/PrCouncil"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "choice",
+        "council"
+      ],
+      "type": "object"
     },
     "ReviewSummary": {
       "properties": {

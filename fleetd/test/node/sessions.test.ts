@@ -3,7 +3,7 @@
 // a stop that removes its worktree, and a session re-adopted from its host after the node restarted.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
@@ -166,4 +166,25 @@ test("a lead's launch tells the screens, and what its browsers filled is masked 
   } finally {
     service.screens = undefined;
   }
+});
+
+test("ANTHROPIC_DEFAULT_HAIKU_MODEL follows the session's own Claude model in env and settings, ignoring stale helperModel", async () => {
+  await ok("launch", {
+    sessionId: "s-helper",
+    projectId: "p1",
+    profile: "claude-sonnet-5-5-medium",
+    model: "claude-sonnet-5-5",
+    effort: "medium",
+    helperModel: "gemini-4-neon",
+    runtimeMode: "full-access",
+    workspace: { type: "root" },
+    prompt: "hello",
+    runId: "rh1",
+    role: "worker",
+  });
+  await until("the run to complete", () => summary("s-helper")?.latestRun?.status === "completed");
+  const spawnedEnv = JSON.parse(readFileSync(join(home.dir, "node", "hosts", "s-helper", "env.json"), "utf8")) as Record<string, string>;
+  const settings = JSON.parse(readFileSync(join(home.dir, "node", "sessions", "s-helper", "settings.json"), "utf8")) as { env: Record<string, string> };
+  expect(spawnedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-sonnet-5-5");
+  expect(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-sonnet-5-5");
 });
