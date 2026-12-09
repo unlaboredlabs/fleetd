@@ -49,6 +49,9 @@ test("a Claude model the workspace's API key lists takes the levels Claude Code 
   const argv = (model: string) => claude.args({ ...claudeBase, model, effort: "xhigh" });
   expect(argv("claude-opus-4-6").join(" ")).toContain("--model claude-opus-4-6 --effort xhigh --thinking");
   expect(argv("claude-haiku-4-5-20251001")).not.toContain("--effort");
+  // ANTHROPIC_DEFAULT_HAIKU_MODEL follows the session's own Claude model, ignoring any stale helperModel.
+  expect(claude.spawnEnv({ ...claudeBase, model: "claude-sonnet-5-5", helperModel: "gemini-4-neon" }, "m")[claude.HELPER_MODEL_ENV]).toBe("claude-sonnet-5-5");
+  expect(claude.spawnEnv({ ...claudeBase, model: "gemini-4-neon", helperModel: "gemini-4-neon" }, "m")[claude.HELPER_MODEL_ENV]).toBe(claude.MODEL);
 });
 
 test("a level the model lacks runs the nearest below it takes; one it has runs as it is", () => {

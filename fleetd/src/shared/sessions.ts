@@ -169,6 +169,7 @@ export type SessionLaunch = {
   model?: string;
   effort?: Effort;
   fast?: boolean;
+  /** Older nodes read this for ANTHROPIC_DEFAULT_HAIKU_MODEL; newer nodes follow `model` directly. */
   helperModel?: string;
   runtimeMode: RuntimeMode;
   workspace: SessionWorkspace;
