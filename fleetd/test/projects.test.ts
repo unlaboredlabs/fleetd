@@ -35,7 +35,7 @@ test("only an owner or admin changes profiles; create, rename, default, lead (no
   expect(await k.refused(own, "profile_delete", { id: made.profile.id })).toBe("invalid");
   k.hub.db.conn.run("UPDATE tasks SET state = 'done'");
   const s = profiles(k.hub);
-  expect(s.chosen("fast-lane")).toEqual({ profile: "fast-lane", model: "claude-haiku-5-5", effort: "low", fast: false, helperModel: s.defaultProfile().model });
+  expect(s.chosen("fast-lane")).toEqual({ profile: "fast-lane", model: "claude-haiku-5-5", effort: "low", fast: false });
   expect(s.chosen("gone").profile).toBe("high");
   const deleted = await k.ok(own, "profile_delete", { id: made.profile.id });
   expect(deleted.next).toBe("fast-lane is gone; a pick on its model makes another when one is needed.");

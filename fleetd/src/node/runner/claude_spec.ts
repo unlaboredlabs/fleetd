@@ -2,6 +2,7 @@
 // from each role, the argv and the environment it starts with. Box side (docs/CONTRIBUTING.md "The package"): what reads
 // this machine (the installed claude, its config dir, the probe) is ./claude.ts, so a service with no node launches a
 // box's claude exactly as the node does.
+import { companyOf } from "../../shared/ai_models.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import { effortsOf } from "../../shared/efforts.ts";
 import {
@@ -80,6 +81,9 @@ export const PROMPT_CACHE_TTL_VARS = ["CLAUDE_CODE_PROMPT_CACHE_TTL", "CLAUDE_CO
 export const defaultCacheTtl = (role: SessionRole) => PROMPT_CACHE_TTL_WHY.find(([[r]]) => r === role)?.[0][1] ?? "1h";
 const NESTING_VARS = items(NESTING_VARS_WHY);
 export const HELPER_MODEL_ENV = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
+/** The Claude model Claude Code uses for background calls: the session's own Claude model, else MODEL. */
+export const helperModelOf = (model: string | undefined): string =>
+  model && companyOf(model) === "claude" ? model : MODEL;
 export const SESSION_ENV = pairs(SESSION_ENV_WHY);
 export const FLEETD_ENV_SOURCE = "FLEETD_ENV_SOURCE";
 export const SESSION_MARKER = "FLEETD_RUNNER_SESSION";
@@ -93,7 +97,8 @@ export type SessionSpec = {
   addDirs: string[];
   model: string;
   effort: Effort;
-  helperModel: string;
+  /** Ignored: kept optional while callers from before ANTHROPIC_DEFAULT_HAIKU_MODEL followed `model` still pass it. */
+  helperModel?: string;
   runtimeMode: RuntimeMode;
   allowedTools: string[];
   allowedOnly: boolean;
@@ -158,7 +163,7 @@ export function spawnEnv(spec: SessionSpec, marker: string): Env {
   const env: Env = {};
   for (const [k, v] of Object.entries(spec.env)) if (!set.has(k)) env[k] = v;
   for (const [k, v] of SUBAGENTS_OFF_ENV) env[k] = v;
-  env[HELPER_MODEL_ENV] = spec.helperModel;
+  env[HELPER_MODEL_ENV] = helperModelOf(spec.model);
   for (const [k, v] of SESSION_ENV) env[k] = v;
   env[SESSION_MARKER] = marker;
   return env;

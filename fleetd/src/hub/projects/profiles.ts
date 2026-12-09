@@ -252,16 +252,13 @@ export class ProfileStore {
 
   /** What a new agent of `name` is launched with; a name no profile has any more runs on the default. */
   chosen(name: string): Chosen {
-    const fallback = this.defaultProfile();
-    const profile = this.byName(name) ?? fallback;
+    const profile = this.byName(name) ?? this.defaultProfile();
     const model = usableModel(profile);
-    const helper = usableModel(fallback);
     return {
       profile: profile.name,
       ...(model !== undefined ? { model } : {}),
       effort: profile.effort,
       fast: profile.fast && hasFast(profile.model),
-      ...(helper !== undefined ? { helperModel: helper } : {}),
     };
   }
 }
