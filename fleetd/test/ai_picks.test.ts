@@ -1,0 +1,257 @@
+// Settings › AI's Leads and Agents picks: how a pick resolves (a bot's own > the workspace's > Auto, Auto the
+// strongest connected model Claude hasn't refused), what spawn_agent's model and reasoning run on, the tools the apps
+// call, the lead's Models text, and the migration from profiles that loses nothing a person set.
+import { Database } from "bun:sqlite";
+import { afterEach, expect, test } from "bun:test";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
+import { Registry } from "../src/hub/api/registry.ts";
+import { moveGuides, modelsText, picks, SHIPPED_GUIDE, withModels } from "../src/hub/projects/picks.ts";
+import { profiles } from "../src/hub/projects/profiles.ts";
+import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
+import { entryOr, prompts } from "../src/hub/prompts/store.ts";
+import { registerAll } from "../src/hub/serve/areas.ts";
+import { migrate } from "../src/hub/store/migrations.ts";
+import { spawnProfile } from "../src/hub/tasks/ports.ts";
+import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
+import { autoModel, listModels, resolvePick, runsOnPick, shortName } from "../src/shared/ai_models.ts";
+import type { AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
+import { effortsOf } from "../src/shared/efforts.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const done of cleanups.splice(0).reverse()) done();
+});
+
+const OWNER = caller("admin", true, { personId: "p-own", name: "Own" });
+const MEMBER = caller("operate", true, { personId: "p-mem", name: "Mem" });
+
+function hub() {
+  const t = testHub();
+  cleanups.push(t.done);
+  t.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0), ('p-mem', 'Mem', 'member', 0)");
+  const tools = new Registry();
+  registerAll(tools);
+  const call = async <T>(tool: string, input: unknown, who = OWNER): Promise<T> => {
+    const out = await tools.call(t.hub, who, tool, input);
+    if ("output" in out) return out.output as T;
+    throw out.error.kind === "tool" ? out.error.error : new Error(`${out.error.kind}: ${"message" in out.error ? out.error.message : tool}`);
+  };
+  return { ...t, call };
+}
+
+test("a bot's own pick wins over the workspace's, which wins over Auto", () => {
+  const sonnet = { model: "claude-sonnet-5-5", reasoning: "medium" as const };
+  const opus = { model: "claude-opus-5-5", reasoning: "max" as const };
+  expect(resolvePick(sonnet, opus)).toEqual(sonnet);
+  expect(resolvePick(undefined, opus)).toEqual(opus);
+  expect(resolvePick(undefined, undefined)).toEqual({ auto: true });
+  // A level the model doesn't take runs at the nearest below it.
+  expect(runsOnPick({ model: "claude-haiku-5-5", reasoning: "max" }, ["claude"])).toEqual({
+    model: "claude-haiku-5-5",
+    fast: false,
+    effort: effortsOf("claude-haiku-5-5").at(-1)!,
+  });
+});
+
+test("Auto runs the strongest model of the first connected company that Claude hasn't refused, never a fast mode", () => {
+  expect(autoModel(["claude", "google"])).toMatchObject({ model: "claude-opus-5-5", fast: false });
+  expect(autoModel(["openai", "google"])).toMatchObject({ model: "gemini-4-neon" });
+  expect(autoModel(["openai"])).toMatchObject({ model: "gpt-6.2-sol" });
+  expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]))).toMatchObject({ model: "claude-fable-5-1" });
+  expect(autoModel([])).toEqual({ model: "claude-opus-5-5", fast: false, effort: "high" });
+});
+
+test("the model list is the connected companies' newest models, each with its own levels, short name and refusal", () => {
+  const models = listModels(["claude"], new Map([["claude-haiku-5-5", "not on this plan"]]));
+  expect(models.map((m) => m.name)).toEqual(["Opus 5.5", "Opus 5.5 Fast", "Fable 5.1", "Sonnet 5.5", "Haiku 5.5"]);
+  for (const m of models) expect(m.efforts).toEqual(effortsOf(m.id));
+  expect(models.find((m) => m.id === "claude-haiku-5-5")?.refused).toBe("not on this plan");
+  expect(models.find((m) => m.fast)?.id).toBe("claude-opus-5-5");
+  expect([shortName("claude-opus-5-5", true), shortName("openai/gpt-7"), shortName("claude-opus-5")]).toEqual(["Opus 5.5 Fast", "gpt-7", "Opus 5"]);
+});
+
+test("spawn_agent's model and reasoning: the pick when absent or for a review, else what the lead named, if offered", () => {
+  const agents = { model: "claude-opus-5-5", fast: false, effort: "high" as const };
+  const offered = listModels(["claude", "openai"], new Map([["claude-haiku-5-5", "not on this plan"]]));
+  const write = { kind: "write" as const };
+  expect(resolveRunsOn(write, agents, offered)).toBe(agents);
+  expect(resolveRunsOn({ kind: "review", model: "claude-sonnet-5-5", reasoning: "low" }, agents, offered)).toBe(agents);
+  expect(resolveRunsOn({ ...write, reasoning: "max" }, agents, offered)).toEqual({ ...agents, effort: "max" });
+  expect(resolveRunsOn({ ...write, model: "claude-sonnet-5-5" }, agents, offered)).toEqual({ model: "claude-sonnet-5-5", fast: false, effort: "high" });
+  expect(resolveRunsOn({ ...write, model: "claude-sonnet-5-5", reasoning: "low" }, agents, offered).effort).toBe("low");
+  expect(resolveRunsOn({ ...write, model: "openai/gpt-7" }, agents, offered).model).toBe("openai/gpt-7");
+  expect(() => resolveRunsOn({ ...write, model: "claude-opus-9" }, agents, offered)).toThrow(/^claude-opus-9 is not a model fleetd knows; it offers `claude-opus-5-5`, /);
+  expect(() => resolveRunsOn({ ...write, model: "gemini-4-neon" }, agents, offered)).toThrow(/^Gemini 4 Neon is not among the models this workspace offers/);
+  expect(() => resolveRunsOn({ ...write, model: "antigravity/gemini-5" }, agents, offered)).toThrow(/not a model fleetd knows|not among/);
+  expect(() => resolveRunsOn({ ...write, model: "claude-haiku-5-5" }, agents, offered)).toThrow("Claude refused Haiku 5.5: not on this plan");
+});
+
+test("a spawn runs on a profile of its model and level: an existing one, else one made for it; an old lead's profile still runs", () => {
+  const t = hub();
+  // With nothing connected but the machines' own Claude login, Auto is Opus 5.5 at high: the shipped default profile.
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("high");
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", reasoning: "medium" })).toBe("medium");
+  const made = spawnProfile(t.hub, PROJECT, { kind: "write", model: "claude-sonnet-5-5", reasoning: "low" });
+  expect(made).toBe("claude-sonnet-5-5-low");
+  expect(profiles(t.hub).chosen(made)).toMatchObject({ model: "claude-sonnet-5-5", effort: "low", fast: false });
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model: "claude-sonnet-5-5", reasoning: "low" })).toBe(made);
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", profile: "medium" })).toBe("medium");
+  // A bot pinned to Sonnet runs its reviews there too, whatever the lead named.
+  picks(t.hub).set(PROJECT, "agents", { model: "claude-sonnet-5-5", reasoning: "low" });
+  expect(spawnProfile(t.hub, PROJECT, { kind: "review", model: "claude-opus-5-5" })).toBe(made);
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", model: "gpt-6.2-sol" })).toThrow(/not among the models this workspace offers/);
+});
+
+test("ai_picks_set: the workspace's by an owner or admin, a bot's own over it, null back to following it", async () => {
+  const t = hub();
+  const bot = { machineId: PROJECT.machineId, projectId: PROJECT.projectId };
+  const fresh = await t.call<AiPicksGetOutput>("ai_picks_get", bot);
+  expect(fresh).toMatchObject({ leads: { auto: true }, agents: { auto: true }, bot: {}, autoLead: { model: "claude-opus-5-5" } });
+  expect(fresh.models.map((m) => m.company)).toContain("claude");
+
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "medium" } }, MEMBER)).rejects.toThrow(
+    /Only the workspace's owners and admins/,
+  );
+  const ws = await t.call<AiPicksSetOutput>("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "max" } });
+  // Sonnet's highest level, as the model takes no higher.
+  expect(ws.agents).toEqual({ model: "claude-sonnet-5-5", reasoning: effortsOf("claude-sonnet-5-5").at(-1)! });
+  expect(ws.next).toMatch(/^New agents run on Sonnet 5\.5, \w+ reasoning in every bot without its own pick/);
+  expect(picks(t.hub).resolved(PROJECT, "agents")).toEqual(ws.agents);
+
+  const own = await t.call<AiPicksSetOutput>("ai_picks_set", { ...bot, part: "agents", pick: { model: "claude-haiku-5-5", reasoning: "low" } });
+  expect(own.bot).toEqual({ agents: { model: "claude-haiku-5-5", reasoning: "low" } });
+  expect(picks(t.hub).resolved(PROJECT, "agents")).toEqual({ model: "claude-haiku-5-5", reasoning: "low" });
+  // Another bot follows the workspace's.
+  expect(picks(t.hub).resolved({ machineId: "lab-a", projectId: "other" }, "agents")).toEqual(ws.agents);
+
+  const back = await t.call<AiPicksSetOutput>("ai_picks_set", { ...bot, part: "agents", pick: null });
+  expect(back.bot).toEqual({});
+  expect(picks(t.hub).resolved(PROJECT, "agents")).toEqual(ws.agents);
+  await t.call("ai_picks_set", { part: "agents", pick: { auto: true } });
+  expect(picks(t.hub).resolved(PROJECT, "agents")).toEqual({ auto: true });
+
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-9", reasoning: "high" } })).rejects.toThrow(/not a model fleetd offers/);
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-haiku-5-5", fast: true, reasoning: "high" } })).rejects.toThrow(
+    /Haiku 5\.5 has no fast mode/,
+  );
+  await expect(t.call("ai_picks_get", { machineId: "lab-a", projectId: "nope" })).rejects.toThrow();
+});
+
+test("the lead's Models text: under Auto each connected model and what it is for, under a pin only that model", () => {
+  const offered = listModels(["claude"]);
+  const auto = modelsText({ auto: true }, autoModel(["claude"]), offered);
+  expect(auto).toContain("This bot's agents are on Auto");
+  expect(auto).toContain("- `claude-opus-5-5` (Opus 5.5): the strongest: design, architecture");
+  expect(auto).toContain("- `claude-sonnet-5-5` (Sonnet 5.5): fast: small, clear changes");
+  expect(auto).not.toContain("Opus 5.5 Fast");
+  expect(auto).not.toContain("gemini");
+  const pin = modelsText({ model: "claude-sonnet-5-5", reasoning: "medium" }, { model: "claude-sonnet-5-5", fast: false, effort: "medium" }, offered);
+  expect(pin).toStartWith("A person pinned this bot's agents to Sonnet 5.5, medium reasoning");
+  expect(pin).not.toContain("claude-opus-5-5");
+});
+
+test("Which profile for what moves to Instructions under Models, once, after what was there; the shipped one doesn't", () => {
+  expect(withModels(undefined, "a\n")).toBe("## Models\na\n");
+  expect(withModels("Be terse.\n\n", "a")).toBe("Be terse.\n\n## Models\na\n");
+
+  const t = hub();
+  const conn = t.hub.db.conn;
+  const e = entryOr(INSTRUCTIONS);
+  prompts(t.hub.db).save(e, "global", undefined, "Be terse.\n");
+  conn.run("DELETE FROM profile_guide");
+  conn.run("INSERT INTO profile_guide (id, guide) VALUES (1, 'sonnet: renames and doc fixes.')");
+  conn.run("INSERT INTO project_settings (machine_id, project_id, profile_guide) VALUES (?, ?, 'opus for anything in billing/.')", [
+    PROJECT.machineId,
+    PROJECT.projectId,
+  ]);
+  expect(moveGuides(t.hub)).toBe(2);
+  expect(moveGuides(t.hub)).toBe(0);
+  const p = prompts(t.hub.db);
+  expect(p.overrideOf(e)?.text).toBe("Be terse.\n\n## Models\nsonnet: renames and doc fixes.\n");
+  expect(p.overrideOf(e, PROJECT)?.text).toBe("## Models\nopus for anything in billing/.\n");
+  expect(p.current(PROJECT).instructions.map((i) => i.scope)).toEqual(["global", "project"]);
+  expect(conn.query("SELECT 1 FROM profile_guide").get()).toBeNull();
+
+  const shipped = hub();
+  shipped.hub.db.conn.run("UPDATE profile_guide SET guide = ? WHERE id = 1", [SHIPPED_GUIDE]);
+  expect(moveGuides(shipped.hub)).toBe(0);
+  expect(prompts(shipped.hub.db).overrideOf(e)).toBeUndefined();
+  expect(shipped.hub.db.conn.query("SELECT 1 FROM profile_guide").get()).toBeNull();
+});
+
+const AT = MIGRATIONS.findIndex((m) => m.name.endsWith("_ai_picks"));
+
+/** A hub's database just before the picks, its two shipped profiles seeded. */
+function beforePicks(): Database {
+  const conn = new Database(":memory:", { strict: true });
+  migrate(conn, MIGRATIONS.slice(0, AT));
+  return conn;
+}
+
+const rows = (conn: Database) =>
+  conn
+    .query<{ machine_id: string; project_id: string; part: string; model: string; fast: number; effort: string }, []>(
+      "SELECT machine_id, project_id, part, model, fast, effort FROM ai_picks ORDER BY machine_id, project_id, part",
+    )
+    .all()
+    .map((r) => `${r.machine_id || "workspace"}/${r.project_id || "-"} ${r.part}: ${r.model}${r.fast ? " fast" : ""} ${r.effort}`);
+
+test("the migration: a fresh hub is Auto everywhere, and its shipped guide is the one not moved", () => {
+  expect(AT).toBeGreaterThan(0);
+  const conn = beforePicks();
+  expect(conn.query<{ guide: string }, []>("SELECT guide FROM profile_guide WHERE id = 1").get()?.guide).toBe(SHIPPED_GUIDE);
+  migrate(conn, MIGRATIONS);
+  expect(rows(conn)).toEqual([]);
+});
+
+test("the migration keeps what a person set: lead profiles as Leads pins, a changed default as Agents, a bot's one allowed profile", () => {
+  const conn = beforePicks();
+  const at = "2026-12-01T00:00:00Z";
+  conn.run(
+    `INSERT INTO profiles (name, model, effort, fast, set_at) VALUES
+       ('deep', 'claude-opus-5-5', 'max', 0, ?1), ('quick', 'claude-haiku-5-5', 'low', 0, ?1),
+       ('sonnet', 'claude-sonnet-5-5', 'high', 0, ?1), ('rush', 'claude-opus-5-5', 'high', 1, ?1)`,
+    [at],
+  );
+  const id = (name: string) => conn.query<{ id: number }, [string]>("SELECT id FROM profiles WHERE name = ?").get(name)!.id;
+  conn.run("UPDATE profiles SET is_default = (name = 'deep')");
+  conn.run("UPDATE profiles SET is_lead = (name = 'rush')");
+  conn.run(
+    `INSERT INTO project_settings (machine_id, project_id, lead_profile) VALUES
+       ('devbox', 'shop', ?1), ('devbox', 'blog', ?2), ('devbox', 'docs', NULL), ('devbox', 'wiki', NULL)`,
+    [id("sonnet"), id("rush")],
+  );
+  conn.run("DELETE FROM project_profiles");
+  conn.run(
+    `INSERT INTO project_profiles (machine_id, project_id, profile_id) VALUES
+       ('devbox', 'docs', ?1), ('devbox', 'docs', ?2),
+       ('devbox', 'wiki', ?1), ('devbox', 'wiki', ?2), ('devbox', 'wiki', ?3),
+       ('devbox', 'shop', ?1)`,
+    [id("deep"), id("quick"), id("sonnet")],
+  );
+  conn.run("INSERT INTO claude_choices (person_id, choice) VALUES ('p-1', 'hub')");
+  conn.run("INSERT INTO model_choices (provider, person_id, choice) VALUES ('google', 'p-1', 'hub')");
+  migrate(conn, MIGRATIONS);
+
+  expect(rows(conn)).toEqual([
+    "workspace/- agents: claude-opus-5-5 max",
+    "workspace/- leads: claude-opus-5-5 fast high",
+    // docs allowed one profile besides the default; wiki two, so it follows the workspace's.
+    "devbox/docs agents: claude-haiku-5-5 low",
+    // shop's own lead profile; blog's was the workspace's, so it follows it.
+    "devbox/shop leads: claude-sonnet-5-5 high",
+  ]);
+  const tables = conn.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  expect(tables).not.toContain("project_profiles");
+  expect(conn.query("SELECT 1 FROM claude_choices UNION ALL SELECT 1 FROM model_choices").all()).toEqual([]);
+  expect(conn.query("SELECT 1 FROM project_settings WHERE lead_profile IS NOT NULL").all()).toEqual([]);
+  expect(conn.query("SELECT 1 FROM profiles WHERE is_lead = 1").all()).toEqual([]);
+});
+
+test("the migration: a changed default with no lead mark pins Leads too, as leads ran on it", () => {
+  const conn = beforePicks();
+  conn.run("UPDATE profiles SET is_default = (name = 'medium')");
+  migrate(conn, MIGRATIONS);
+  expect(rows(conn)).toEqual(["workspace/- agents: claude-opus-5-5 medium", "workspace/- leads: claude-opus-5-5 medium"]);
+});

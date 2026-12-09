@@ -10,6 +10,7 @@
 export const CARRIED = [
   "agent_message_to",
   "agent_messages",
+  "ai_picks",
   "approval_checks",
   "artifact_versions",
   "attachments",
@@ -85,7 +86,6 @@ export const CARRIED = [
   "project_env",
   "project_erases",
   "project_icons",
-  "project_profiles",
   "project_settings",
   "project_setup_changes",
   "project_setup_clones",
@@ -159,6 +159,7 @@ export const CARRIED = [
  */
 export const RETIRED: Record<string, string> = {
   vault_shares: "the bots a person's vault item was shared with: the one-team-vault migration makes those items the team's",
+  project_profiles: "the profiles each bot allowed: the ai_picks migration pins a bot that allowed exactly one",
 };
 
 /**

@@ -53,7 +53,7 @@ export const MACHINE_TABLES = [
   "project_icons",
   "project_setup_changes",
   "project_setup_clones",
-  "project_profiles",
+  "ai_picks",
   "work_projects",
   "metric_project_repos",
   "threads",

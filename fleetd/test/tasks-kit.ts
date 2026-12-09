@@ -8,6 +8,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { type CmdOutput, type LaunchRequest, PortError, type TaskPorts, type ThreadChanges, type WakeKind } from "../src/hub/tasks/ports.ts";
 import type { BranchPrError } from "../src/hub/tasks/pr.ts";
+import type { SpawnAsk } from "../src/hub/tasks/resolve.ts";
 import type { HubEvent, ProjectRef, ThreadRef, Workstream } from "../src/shared/contracts.ts";
 import type { WorktreeBase } from "../src/shared/sessions.ts";
 import { kit, project, workstream } from "./work-kit.ts";
@@ -115,8 +116,8 @@ export class FakePorts implements TaskPorts {
   };
   workstreamOf: (id: string) => Workstream | undefined = () => undefined;
   workstream = (id: string) => this.workstreamOf(id);
-  profiles = ["high", "medium"];
-  allowedProfiles = () => this.profiles;
+  spawnProfile = (_r: ProjectRef, ask: SpawnAsk) =>
+    ask.kind === "review" ? (ask.reviewProfile ?? "high") : ask.model !== undefined ? `${ask.model}-${ask.reasoning ?? "high"}` : (ask.profile ?? (ask.reasoning ?? "high"));
   wake = (r: ProjectRef, kind: WakeKind, text: string, fold?: string) => {
     this.wakes.push({ r, kind, text, ...(fold !== undefined ? { fold } : {}) });
   };

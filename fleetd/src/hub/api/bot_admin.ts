@@ -17,7 +17,7 @@ import type { Caller } from "./registry.ts";
 export const BOT_ADMIN_ONLY = "Only admins can change this.";
 
 /** The settings the rule guards. */
-export type BotSetting = "approvals" | "merges" | "max_agents" | "card" | "automations" | "remove";
+export type BotSetting = "approvals" | "merges" | "max_agents" | "card" | "automations" | "models" | "remove";
 
 const WHAT: Record<Exclude<BotSetting, "remove">, string> = {
   approvals: "a bot's approvals",
@@ -25,6 +25,7 @@ const WHAT: Record<Exclude<BotSetting, "remove">, string> = {
   max_agents: "a bot's max agents",
   card: "the card a bot pays with",
   automations: "a bot's automations",
+  models: "which models a bot's lead and agents run on",
 };
 
 const FIX = `Ask one of them to do it, or to make you an admin in ${settingsPath("People")}.`;

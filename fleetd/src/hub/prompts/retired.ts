@@ -59,6 +59,7 @@ export const RETIRED: Retired[] = [
   { id: "retro", title: "Retro / triage", why: "fleetd no longer runs a retro; edit the lead prompt yourself" },
   { id: "judge", title: "Judge", why: "fleetd no longer checks a claim of done; the lead closes work and says why" },
   { id: "judge.research", title: "Research judge", why: "fleetd no longer checks a claim of done; the lead closes work and says why" },
+  { id: "lead.profiles", title: "Task profiles", why: "profiles went: agents run on the bot's Agents pick, or the model the lead names", target: "lead.models" },
   { id: "review.verifier", title: "Verifier", why: "each PR gets one fresh reviewer, and a risky one a breaker and a second opinion beside it (the bot's Review setting)", target: "review.breaker" },
 ];
 

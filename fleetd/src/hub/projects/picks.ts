@@ -1,0 +1,320 @@
+// Settings › AI's two picks (W1371): Leads and Agents, the workspace's and each bot's own (`ai_picks`, one row per
+// scope and part; the workspace is ('', '')), and the tools the apps read and set them with: `ai_picks_get`,
+// `ai_picks_set`. A pick is Auto or a model at a reasoning level; a bot's own wins over the workspace's, and Auto runs
+// the strongest model of a connected company (shared/ai_models.ts). Each pick runs on a profile row of its model,
+// level and fast mode, made the first time one is needed, so launches, refusals and time spans go on keying by a
+// profile name that no screen shows.
+//
+// Which profile for what moved to Instructions under "Models" (`moveGuides`, once at the hub's start after the
+// 202612091900_ai_picks migration).
+import type { Database } from "bun:sqlite";
+import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
+import { autoGuide, autoModel, known, listModels, pickWords, pinned, refOf, resolvePick, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { EFFORTS } from "../../shared/efforts.ts";
+import { ToolError } from "../../shared/errors.ts";
+import { requireBotAdmin } from "../api/bot_admin.ts";
+import { requireRole } from "../api/grants.ts";
+import type { Hub } from "../api/hub.ts";
+import { unknownProject } from "../api/refusals.ts";
+import type { Caller, Registry } from "../api/registry.ts";
+import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { executors } from "../executor/index.ts";
+import { leads } from "../leads/index.ts";
+import { ModelAccountStore } from "../model_accounts/index.ts";
+import { PROVIDERS } from "../model_accounts/providers.ts";
+import { INSTRUCTIONS } from "../prompts/entry.ts";
+import { entryOr, Prompts } from "../prompts/store.ts";
+import { store } from "../store/hub_store.ts";
+import { isoMs } from "../store/time.ts";
+import { administrator, profiles } from "./profiles.ts";
+
+/** Where a person changes the picks. */
+export const AI_PAGE = "Settings › AI";
+
+const WORKSPACE = { machineId: "", projectId: "" };
+
+type Row = { model: string | null; fast: number; effort: string };
+
+const rowPick = (r: Row): AiPick => {
+  if (r.model === null) return { auto: true };
+  const effort = (EFFORTS as string[]).includes(r.effort) ? (r.effort as Effort) : "high";
+  return { model: r.model, ...(r.fast === 1 ? { fast: true as const } : {}), reasoning: effort };
+};
+
+/** The `ai_picks` rows. */
+export class PickStore {
+  constructor(private readonly db: Database) {}
+
+  /** The scope's own pick of `part`; undefined: none (the workspace's Auto, a bot following the workspace's). */
+  get(r: ProjectRef | undefined, part: AiPickPart): AiPick | undefined {
+    const s = r ?? WORKSPACE;
+    const row = this.db
+      .query<Row, [string, string, string]>("SELECT model, fast, effort FROM ai_picks WHERE machine_id = ? AND project_id = ? AND part = ?")
+      .get(s.machineId, s.projectId, part);
+    return row ? rowPick(row) : undefined;
+  }
+
+  /** Sets the scope's own pick; undefined drops it. The workspace's Auto is no row. */
+  set(r: ProjectRef | undefined, part: AiPickPart, pick: AiPick | undefined): void {
+    const s = r ?? WORKSPACE;
+    if (pick === undefined || (r === undefined && !("model" in pick))) {
+      this.db.query("DELETE FROM ai_picks WHERE machine_id = ? AND project_id = ? AND part = ?").run(s.machineId, s.projectId, part);
+      return;
+    }
+    const [model, fast, effort] = "model" in pick ? [pick.model, pick.fast === true ? 1 : 0, pick.reasoning] : [null, 0, "high"];
+    this.db
+      .query(
+        `INSERT INTO ai_picks (machine_id, project_id, part, model, fast, effort) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (machine_id, project_id, part) DO UPDATE SET model = excluded.model, fast = excluded.fast, effort = excluded.effort`,
+      )
+      .run(s.machineId, s.projectId, part, model, fast, effort);
+  }
+
+  /** The pick in force for `r` (none: the workspace's): the bot's own, else the workspace's, else Auto. */
+  resolved(r: ProjectRef | undefined, part: AiPickPart): AiPick {
+    return resolvePick(r === undefined ? undefined : this.get(r, part), this.get(undefined, part));
+  }
+
+  /** A bot's rows go with it. */
+  forget(r: ProjectRef): void {
+    this.db.query("DELETE FROM ai_picks WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
+  }
+}
+
+export const picks = (hub: Hub) => new PickStore(hub.db.conn);
+
+/**
+ * The companies the workspace has connected. Google Antigravity and OpenAI: a workspace key or someone's own sign-in.
+ * Claude: a workspace key or someone's plan, else a machine whose Claude login runs; it counts as connected until every
+ * machine that said has said it is logged out, as a machine's own login is how most workspaces run it.
+ */
+export function connectedCompanies(hub: Hub): AiCompany[] {
+  const claude = new ClaudeAccountStore(hub.db);
+  const out: AiCompany[] = [];
+  if (claudeConnected(hub, claude)) out.push("claude");
+  for (const p of PROVIDERS) {
+    if (p.hubKey(claude) !== undefined || new ModelAccountStore(hub.db, p).subscriptions().size > 0) out.push(p.name);
+  }
+  return out;
+}
+
+function claudeConnected(hub: Hub, claude: ClaudeAccountStore): boolean {
+  if (claude.hubApi() !== undefined || claude.subscriptions().size > 0) return true;
+  const machines = hub.db.conn.query<{ machine_id: string }, []>("SELECT machine_id FROM machines").all();
+  const said = machines.map((m) => executors(hub).cachedRunner(m.machine_id)?.login).filter((l) => l !== undefined);
+  return said.length === 0 || said.some((l) => l !== "logged_out");
+}
+
+/** Each model Claude refused, with its words, from the profiles a pick ran on. */
+export function refusedModels(db: Database): Map<string, string> {
+  const rows = db.query<{ model: string; refused: string }, []>("SELECT model, refused FROM profiles WHERE refused IS NOT NULL ORDER BY id").all();
+  return new Map(rows.map((r) => [r.model, r.refused]));
+}
+
+/** What `part` runs on for `r` (none: the workspace's) now. */
+export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart): RunsOn {
+  const pick = picks(hub).resolved(r, part);
+  return "model" in pick ? pinned(pick) : autoModel(connectedCompanies(hub), refusedModels(hub.db.conn));
+}
+
+/** A profile's name for a pick: its model (a runner's prefix made a dash), fast, and level, as spawn_agent once took. */
+export const profileName = (on: RunsOn): string =>
+  `${on.model.replace(/[^a-z0-9._-]/gu, "-")}${on.fast ? "-fast" : ""}-${on.effort}`.replace(/^[^a-z0-9]+/u, "").slice(0, 32);
+
+/**
+ * The profile `on` runs on: the oldest one of its model, level and fast mode, else one made for it, named
+ * `profileName`. A pick on a model Claude refused clears nothing: a person's new pick does (`ai_picks_set`).
+ */
+export function profileFor(db: Database, on: RunsOn, at: string): string {
+  const found = db
+    .query<{ name: string }, [string, string, number]>("SELECT name FROM profiles WHERE model = ? AND effort = ? AND fast = ? ORDER BY id LIMIT 1")
+    .get(on.model, on.effort, on.fast ? 1 : 0);
+  if (found) return found.name;
+  let name = profileName(on);
+  for (let n = 2; db.query("SELECT 1 FROM profiles WHERE name = ?").get(name); n++) name = `${profileName(on).slice(0, 29)}-${n}`;
+  db.query("INSERT INTO profiles (name, model, effort, fast, is_default, set_at, is_lead) VALUES (?, ?, ?, ?, 0, ?, 0)").run(
+    name,
+    on.model,
+    on.effort,
+    on.fast ? 1 : 0,
+    at,
+  );
+  return name;
+}
+
+const now = (hub: Hub) => isoMs(hub.clock.now());
+
+/** The profile `part` runs on for `r` (none: the workspace's) now. */
+export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPart): string => profileFor(hub.db.conn, runsOn(hub, r, part), now(hub));
+
+/** The models the workspace offers now, for the pickers. */
+export const offered = (hub: Hub): AiModel[] => listModels(connectedCompanies(hub), refusedModels(hub.db.conn));
+
+/** What `ai_picks_get` answers for the workspace, and for `r` when given. */
+export function view(hub: Hub, r: ProjectRef | undefined): AiPicksGetOutput {
+  const s = picks(hub);
+  const companies = connectedCompanies(hub);
+  const refused = refusedModels(hub.db.conn);
+  const leads = s.get(undefined, "leads") ?? { auto: true };
+  const bot = r && { ...(s.get(r, "leads") ? { leads: s.get(r, "leads")! } : {}), ...(s.get(r, "agents") ? { agents: s.get(r, "agents")! } : {}) };
+  return {
+    leads,
+    agents: s.get(undefined, "agents") ?? { auto: true },
+    ...(bot ? { bot } : {}),
+    autoLead: refOf(autoModel(companies, refused)),
+    models: listModels(companies, refused),
+  };
+}
+
+const unknownModel = (model: string, fast: boolean) =>
+  new ToolError("invalid", `${fast ? `${shortName(model)} has no fast mode` : `${model} is not a model fleetd offers`}.`, "Pick one of ai_picks_get's models.");
+
+/** A pick as given, checked: a model fleetd offers, at a level it takes (the nearest below otherwise). */
+export function checkedPick(pick: AiPick): AiPick {
+  if (!("model" in pick)) return { auto: true };
+  const fast = pick.fast === true;
+  if (!known(pick.model, fast)) throw unknownModel(pick.model, fast);
+  const on = pinned(pick);
+  return { model: on.model, ...(fast ? { fast: true as const } : {}), reasoning: on.effort };
+}
+
+/** Only owners and admins change the workspace's picks. */
+function requireWorkspaceAdmin(hub: Hub, caller: Caller): void {
+  if (administrator(hub, caller)) return;
+  throw new ToolError(
+    "forbidden",
+    "Only the workspace's owners and admins change which models leads and agents run on.",
+    `Ask an owner or admin; they change it on ${AI_PAGE}, or a bot's own on its Models.`,
+  );
+}
+
+/** A pick in words, for a chat line or a `next`. */
+function said(hub: Hub, r: ProjectRef | undefined, part: AiPickPart): string {
+  const pick = picks(hub).resolved(r, part);
+  const on = runsOn(hub, r, part);
+  if ("model" in pick) return pickWords(on);
+  return part === "leads" ? `Auto (${shortName(on.model, on.fast)} now)` : "Auto (the lead picks per task)";
+}
+
+export function register(tools: Registry): void {
+  tools.add("ai_picks_get", (hub, caller, input) => {
+    const r = input.machineId !== undefined && input.projectId !== undefined ? { machineId: input.machineId, projectId: input.projectId } : undefined;
+    requireRole(caller, "read", r?.machineId);
+    if (r && !store(hub).projectGet(r)) throw unknownProject(r);
+    return view(hub, r);
+  });
+
+  tools.add("ai_picks_set", async (hub, caller, input) => {
+    const r = input.machineId !== undefined && input.projectId !== undefined ? { machineId: input.machineId, projectId: input.projectId } : undefined;
+    requireRole(caller, "operate", r?.machineId);
+    const project = r && store(hub).projectGet(r);
+    if (r && !project) throw unknownProject(r);
+    if (r) requireBotAdmin(hub, caller, r, "models");
+    else requireWorkspaceAdmin(hub, caller);
+    const part = input.part;
+    const pick = input.pick === null ? undefined : checkedPick(input.pick);
+    picks(hub).set(r, part, pick);
+    // A person's new pin on a model Claude refused tries it again.
+    if (pick !== undefined && "model" in pick) hub.db.conn.query("UPDATE profiles SET refused = NULL WHERE model = ?").run(pick.model);
+    const words = said(hub, r, part);
+    if (part === "leads") await leadsFollow(hub, r);
+    const next =
+      part === "leads"
+        ? `${r ? "Its lead runs" : "Leads run"} on ${words}; a running lead switches at its next idle moment, keeping its chat.`
+        : `New agents run on ${words}${r ? "" : " in every bot without its own pick"}; running ones keep theirs.`;
+    return { ...view(hub, r), next };
+  });
+}
+
+/** After a Leads pick changed: each lead it reaches switches at its next idle moment, keeping its chat. */
+async function leadsFollow(hub: Hub, r: ProjectRef | undefined): Promise<void> {
+  try {
+    if (r) await leads(hub).switchAtIdle(r);
+    else await leads(hub).switchChangedAtIdle();
+  } catch (error) {
+    console.warn("lead model switch: leads not switched:", error);
+  }
+}
+
+/** The profile a bot's lead runs on now: its Leads pick's. */
+export function leadProfileOf(hub: Hub, r: ProjectRef): Profile {
+  const name = pickProfile(hub, r, "leads");
+  const found = profiles(hub).byName(name);
+  if (!found) throw new ToolError("failed", "The lead's model was not read.", "Retry.");
+  return found;
+}
+
+/**
+ * What a bot's lead is told its agents run on (`lead.models`): under Auto, each model it may name with what it is for,
+ * strongest first; under a pin, that model. Pure: `on` is what Auto or the pin runs on now, `offered` the models.
+ */
+export function modelsText(pick: AiPick, on: RunsOn, offered: readonly AiModel[]): string {
+  if ("model" in pick) {
+    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it.`;
+  }
+  const guide = autoGuide(offered);
+  return [
+    `This bot's agents are on Auto: you pick each one's model with \`spawn_agent\`'s \`model\` and \`reasoning\`. Leave both out for ${pickWords(on)}, the strongest connected.`,
+    "Use the strongest for design, architecture and anything subtle; a faster one only for a small, clear change with a plain spec. When in doubt, leave them out.",
+    ...(guide === "" ? [] : [`The models this workspace has connected, strongest first:\n${guide}`]),
+  ].join("\n");
+}
+
+/** `modelsText` for the bot `r` now. */
+export const leadModels = (hub: Hub, r: ProjectRef): string =>
+  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents"), offered(hub));
+
+/** The shipped "Which profile for what", folded from the two shipped profiles' notes: it names profiles that are gone. */
+export const SHIPPED_GUIDE =
+  "high: The default: design, architecture and anything subtle. When in doubt, this one.\n" +
+  "medium: Only for mechanical work: dead-code deletions, renames, test removals, doc fixes, moving files, plain wiring, " +
+  "screenshot recaptures, cleanup. Never for design, architecture or anything subtle (concurrency, the runner, auth and " +
+  "secrets, approvals, the merge train, status math).";
+
+/** Instructions with a guide appended under "Models": `existing` kept as it was, the guide after it. */
+export function withModels(existing: string | undefined, guide: string): string {
+  const kept = existing?.trimEnd() ?? "";
+  return kept === "" ? `## Models\n${guide.trim()}\n` : `${kept}\n\n## Models\n${guide.trim()}\n`;
+}
+
+/**
+ * Moves each "Which profile for what" left by the migration into Instructions under "Models" (the workspace's into the
+ * workspace's, a bot's into its own, which a bot's lead reads after the workspace's), clearing each once moved, so it
+ * moves once. The shipped text isn't moved: its profiles are gone, and Auto's guide says the same. A hub without prompt
+ * files (in memory) only clears them; any other failure leaves that one for the next start. Returns how many moved.
+ */
+export function moveGuides(hub: Hub): number {
+  const conn = hub.db.conn;
+  const ws = conn.query<{ guide: string }, []>("SELECT guide FROM profile_guide WHERE id = 1").get()?.guide ?? "";
+  const bots = conn
+    .query<{ machine_id: string; project_id: string; profile_guide: string }, []>(
+      "SELECT machine_id, project_id, profile_guide FROM project_settings WHERE profile_guide IS NOT NULL AND trim(profile_guide) != ''",
+    )
+    .all();
+  const moves: [ProjectRef | undefined, string][] = [
+    ...(ws.trim() !== "" && ws.trim() !== SHIPPED_GUIDE ? [[undefined, ws] as [undefined, string]] : []),
+    ...bots.map((b): [ProjectRef, string] => [{ machineId: b.machine_id, projectId: b.project_id }, b.profile_guide]),
+  ];
+  const clear = (r: ProjectRef | undefined) =>
+    r === undefined
+      ? conn.run("DELETE FROM profile_guide")
+      : conn.query("UPDATE project_settings SET profile_guide = NULL WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
+  const prompts = new Prompts(hub.db);
+  const e = entryOr(INSTRUCTIONS);
+  let moved = 0;
+  for (const [r, guide] of moves) {
+    try {
+      prompts.save(e, r === undefined ? "global" : "project", r, withModels(prompts.overrideOf(e, r)?.text, guide));
+      moved += 1;
+    } catch (error) {
+      if (hub.db.path) {
+        console.warn("models: a Which profile for what was not moved to Instructions; tried again at the next start:", error);
+        continue;
+      }
+    }
+    clear(r);
+  }
+  // The shipped text, or none: nothing to move.
+  if (!moves.some(([r]) => r === undefined)) clear(undefined);
+  return moved;
+}

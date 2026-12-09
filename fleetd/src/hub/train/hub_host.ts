@@ -9,6 +9,7 @@ import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, reviewLevelOf, reviewSecondOf, riskRulesOf } from "../project_lead/store.ts";
+import { pickProfile } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
 import { secondOpinion } from "../reviews/second.ts";
 import { time as timeArea } from "../time/index.ts";
@@ -261,9 +262,10 @@ export class HubHost implements TrainHost {
     return secondOpinion(profiles(this.hub).list(), reviewSecondOf(this.hub.db.conn, r));
   }
 
-  defaultProfile(): string | undefined {
+  /** The profile the bot's Agents pick runs on: a writer on another is riskier. */
+  defaultProfile(r: ProjectRef): string | undefined {
     try {
-      return profiles(this.hub).defaultProfile().name;
+      return pickProfile(this.hub, r, "agents");
     } catch {
       return undefined;
     }

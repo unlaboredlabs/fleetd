@@ -312,7 +312,7 @@ export class Panel {
       ...(changedLines !== undefined ? { changedLines } : {}),
       ...(unsure !== undefined ? { unsure } : {}),
       ...(author?.profile !== undefined ? { writerProfile: author.profile } : {}),
-      ...(this.g.host.defaultProfile?.() !== undefined ? { defaultProfile: this.g.host.defaultProfile!()! } : {}),
+      ...(this.g.host.defaultProfile?.(change.projectRef) !== undefined ? { defaultProfile: this.g.host.defaultProfile!(change.projectRef)! } : {}),
       revertedFiles: await this.revertedFiles(change.repo),
     });
   }

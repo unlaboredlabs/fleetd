@@ -1,11 +1,9 @@
-// The hub's task profiles (Settings › Hub › Providers, under each provider's row; the default and the lead's on
-// Every project › Agents):
-// `profiles_list`, `profile_create`, `profile_update`, `profile_delete`, and the `profiles` rows they keep, one per
-// profile, exactly one of them the default. Each project allows the default and the profiles in its `project_profiles`
-// rows. Leads start on the profile marked `is_lead`, the default when none is: the mark is never on the default. A bot
-// may pick its own lead's profile (`project_settings.lead_profile`, W825), any of the hub's; none picked, the hub's.
-// Which profile to use for what is one text, the workspace's (`profiles_guide_set`, the `profile_guide` row), or a
-// bot's own in its place (`project_settings.profile_guide`, `project_settings_set` profileGuide); its lead reads it.
+// The profiles agents and leads run on, now kept only for fleetd's own use: each a model, a reasoning level and fast
+// mode, one per Leads or Agents pick (projects/picks.ts makes the one a pick needs). No screen shows them; launches,
+// refusals and time spans key by their names. `profiles_list`, `profile_create`, `profile_update`, `profile_delete` and
+// `profiles_guide_set` stay one release for apps from before Settings › AI: marking one the lead's or the default
+// pins the workspace's Leads or Agents to its model, and Which profile for what is gone (its text moved to
+// Instructions under "Models").
 import type { Database } from "bun:sqlite";
 import type { Effort, Profile, ProfileModel, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -18,12 +16,12 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { link } from "../link/server.ts";
 import { leads } from "../leads/index.ts";
-import { guideFor } from "../leads/prompt.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
+import { AI_PAGE, leadProfileOf, picks } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
+import { shortName } from "../../shared/ai_models.ts";
 
 export type { Chosen } from "./chosen.ts";
 
@@ -65,16 +63,9 @@ export const OPENAI_MODELS: [string, string][] = [
 ];
 const openaiModels = (): ProfileModel[] => OPENAI_MODELS.map(([id, name]) => ({ id, displayName: name, fast: false }) as ProfileModel);
 
-/**
- * How a chat line names what a lead runs on: a profile a person named, by its name; one of fleetd's own, named after
- * its effort (`high`, `medium`), by its model and effort ("Opus 5.5, medium effort"), as a name like "medium" says little.
- */
-export const runsOnLabel = (c: { profile: string; model?: string | undefined; effort?: string | undefined; fast?: boolean | undefined }): string => {
-  if (!(EFFORTS as string[]).includes(c.profile)) return c.profile;
-  const known = [...BUILTIN_MODELS, ...ANTIGRAVITY_MODELS, ...OPENAI_MODELS].find(([id]) => id === c.model)?.[1];
-  const model = known?.replace(/^Claude /u, "").replace(/ \((Antigravity|OpenAI)\)$/u, "") ?? c.model ?? "its default model";
-  return `${model}${c.effort === undefined ? "" : `, ${c.effort} effort`}${c.fast === true ? ", fast mode" : ""}`;
-};
+/** How a chat line names what a lead runs on: its model's short name and level ("Opus 5.5, high reasoning"), never a profile's name. */
+export const runsOnLabel = (c: { model?: string | undefined; effort?: string | undefined; fast?: boolean | undefined }): string =>
+  c.model === undefined ? "its default model" : `${shortName(c.model, c.fast === true)}${c.effort === undefined ? "" : `, ${c.effort} reasoning`}`;
 
 /** The models Claude Code offers fast mode on. */
 export const FAST_MODELS = ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"];
@@ -163,57 +154,6 @@ export class ProfileStore {
     return this.one("is_lead = 1") ?? this.defaultProfile();
   }
 
-  /** The profile the project picked for its lead (`project_set` leadProfile); undefined: none, or one deleted since. */
-  leadPick(r: ProjectRef): Profile | undefined {
-    return this.one("id = (SELECT lead_profile FROM project_settings WHERE machine_id = ? AND project_id = ?)", r.machineId, r.projectId);
-  }
-
-  /** Picks `id` for the project's lead; undefined drops its pick, so its lead starts on the hub's again. */
-  setLeadPick(r: ProjectRef, id: number | undefined): void {
-    this.db
-      .query(
-        `INSERT INTO project_settings (machine_id, project_id, lead_profile) VALUES (?1, ?2, ?3)
-           ON CONFLICT (machine_id, project_id) DO UPDATE SET lead_profile = excluded.lead_profile`,
-      )
-      .run(r.machineId, r.projectId, id ?? null);
-  }
-
-  /** The profile the project's lead starts on: its own pick, else the hub's lead profile. */
-  leadProfileFor(r: ProjectRef): Profile {
-    return this.leadPick(r) ?? this.leadProfile();
-  }
-
-  /** The profiles a project allows, by name: the default first, then the ones it picked, by name. */
-  allowed(r: ProjectRef): string[] {
-    return this.db
-      .query<{ name: string }, [string, string]>(
-        `SELECT p.name FROM profiles p WHERE p.is_default = 1 OR EXISTS (
-                   SELECT 1 FROM project_profiles a
-                   WHERE a.machine_id = ? AND a.project_id = ? AND a.profile_id = p.id)
-                 ORDER BY p.is_default DESC, p.name`,
-      )
-      .all(r.machineId, r.projectId)
-      .map((row) => row.name);
-  }
-
-  /** Replaces what the project allows besides the default. A name no profile has is refused, naming it. */
-  setAllowed(r: ProjectRef, names: string[]): void {
-    const ids: number[] = [];
-    for (const name of names) {
-      const profile = this.byName(name);
-      if (!profile) throw refused(`no profile is named ${name}`);
-      if (!profile.default) ids.push(profile.id);
-    }
-    this.db.transaction(() => {
-      this.db.query("DELETE FROM project_profiles WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
-      for (const id of ids) {
-        this.db
-          .query("INSERT OR IGNORE INTO project_profiles (machine_id, project_id, profile_id) VALUES (?, ?, ?)")
-          .run(r.machineId, r.projectId, id);
-      }
-    })();
-  }
-
   /** Adds a profile; `edit` has every field but `fast`. A name taken is refused. */
   create(edit: ProfileEdit, at: string): Profile {
     const { name, model, effort } = edit;
@@ -284,50 +224,12 @@ export class ProfileStore {
     return updated;
   }
 
-  /** Removes a profile and every project's choice of it, for its agents and its lead. The caller refuses the default and one in use. */
+  /** Removes a profile. The caller refuses the default and one in use. */
   delete(id: number): void {
     this.db.transaction(() => {
-      this.db.query("DELETE FROM project_profiles WHERE profile_id = ?").run(id);
       this.db.query("UPDATE project_settings SET lead_profile = NULL WHERE lead_profile = ?").run(id);
       this.db.query("DELETE FROM profiles WHERE id = ? AND is_default = 0").run(id);
     })();
-  }
-
-  /** The workspace's "Which profile for what" text; "" when none. */
-  guide(): string {
-    return this.db.query<{ guide: string }, []>("SELECT guide FROM profile_guide WHERE id = 1").get()?.guide ?? "";
-  }
-
-  setGuide(text: string): void {
-    this.db
-      .query("INSERT INTO profile_guide (id, guide) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET guide = excluded.guide")
-      .run(text);
-  }
-
-  /** The bot's own text; undefined: it follows the workspace's. */
-  botGuide(r: ProjectRef): string | undefined {
-    const row = this.db
-      .query<{ profile_guide: string | null }, [string, string]>(
-        "SELECT profile_guide FROM project_settings WHERE machine_id = ? AND project_id = ?",
-      )
-      .get(r.machineId, r.projectId);
-    return row?.profile_guide ?? undefined;
-  }
-
-  /** Sets the bot's own text; undefined or blank drops it, so it follows the workspace's. */
-  setBotGuide(r: ProjectRef, text: string | undefined): void {
-    const kept = text === undefined || text.trim() === "" ? null : text;
-    this.db
-      .query(
-        `INSERT INTO project_settings (machine_id, project_id, profile_guide) VALUES (?1, ?2, ?3)
-           ON CONFLICT (machine_id, project_id) DO UPDATE SET profile_guide = excluded.profile_guide`,
-      )
-      .run(r.machineId, r.projectId, kept);
-  }
-
-  /** The text the bot's lead gets: its own, else the workspace's. */
-  guideFor(r: ProjectRef): string {
-    return guideFor(this.botGuide(r), this.guide());
   }
 
   /** The tasks not yet ended that run on `name`, as ids. */
@@ -471,14 +373,20 @@ function requireAdministrator(hub: Hub, caller: Caller): void {
   if (administrator(hub, caller)) return;
   throw new ToolError(
     "forbidden",
-    "Only the workspace's owners and admins change task profiles.",
-    `Ask an owner or admin; they change them on ${settingsPath()} › Providers in the app.`,
+    "Only the workspace's owners and admins change which models leads and agents run on.",
+    `Ask an owner or admin; they change it on ${AI_PAGE}.`,
   );
 }
 
 /** What a change of the lead's profile says: where leads start now, and when. */
-const leadLine = (lead: Profile) =>
-  ` Leads run on ${lead.name} (${lead.model} at ${lead.effort}${lead.fast ? ", fast" : ""}): each running lead switches at its next idle moment, keeping its chat.`;
+const leadLine = (lead: Profile) => ` Leads run on ${runsOnLabel(lead)}: each running lead switches at its next idle moment, keeping its chat.`;
+
+/** An app from before Settings › AI marked `p` the lead's or the default: the workspace's Leads or Agents pick becomes its model. */
+function pinFrom(hub: Hub, p: Profile, lead: boolean | undefined, isDefault: boolean | undefined): void {
+  const pick = { model: p.model, ...(p.fast ? { fast: true as const } : {}), reasoning: p.effort };
+  if (lead === true) picks(hub).set(undefined, "leads", pick);
+  if (isDefault === true) picks(hub).set(undefined, "agents", pick);
+}
 
 /** After a change that may move the hub's lead profile: the leads on it switch at their next idle moment, in the background. */
 const leadsFollow = (hub: Hub) =>
@@ -509,15 +417,15 @@ export function register(tools: Registry): void {
     if (r && !store(hub).projectGet(r)) throw unknownProject(r);
     const s = profiles(hub);
     const [offered, modelsFrom] = await models(hub);
-    const pick = r && s.leadPick(r);
     // Asked to restart (leadRestart) but mid-turn: it starts again once the turn ends, so the button waits with it.
     // leadRestart: its lead runs on another profile than its pick (the apps offer Restart lead either way).
     const restart = r && (leads(hub).records.leadSwitchDue(r) ? "due" : leads(hub).profileChanged(r) ? "now" : undefined);
     return {
       profiles: s.list().slice(0, PROFILES_MAX),
-      guide: s.guide(),
-      ...(r ? { allowed: s.allowed(r) } : {}),
-      ...(pick ? { leadProfile: pick.name } : {}),
+      // Kept one release for apps from before Settings › AI: no text, and every profile allowed.
+      guide: "",
+      ...(r ? { allowed: s.list().map((p) => p.name) } : {}),
+      ...(r && picks(hub).get(r, "leads") ? { leadProfile: leadProfileOf(hub, r).name } : {}),
       ...(restart === "now" ? { leadRestart: true } : {}),
       ...(restart === "due" ? { leadRestarting: true } : {}),
       // Each with the levels it really takes, so the Reasoning picker offers no level its runner ignores.
@@ -542,15 +450,15 @@ export function register(tools: Registry): void {
         effort: input.effort,
         fast,
         default: input.default ?? false,
-        ...(input.lead !== undefined ? { lead: input.lead } : {}),
       },
       now(hub),
     );
+    pinFrom(hub, profile, input.lead, input.default);
     const lead = input.lead === true ? leadLine(profile) : "";
     leadsFollow(hub);
     return {
       profile,
-      next: `Bots allow ${profile.name} once they pick it on their Agents page (project_set); new agents on it run ${profile.model} at ${profile.effort}.${lead}`,
+      next: `New agents on ${profile.name} run ${runsOnLabel(profile)}.${lead}`,
     };
   });
 
@@ -574,11 +482,11 @@ export function register(tools: Registry): void {
         ...(input.effort !== undefined ? { effort: input.effort } : {}),
         fast,
         default: input.default === true,
-        ...(input.lead !== undefined ? { lead: input.lead } : {}),
       },
       now(hub),
     );
-    const lead = input.lead !== undefined ? leadLine(s.leadProfile()) : "";
+    pinFrom(hub, profile, input.lead, input.default);
+    const lead = input.lead === true ? leadLine(profile) : "";
     const runs = profile.model !== old.model || profile.effort !== old.effort || profile.fast !== old.fast;
     // An edit of the profile leads run on (its model, effort or fast mode) reaches them as a new pick does.
     leadsFollow(hub);
@@ -590,17 +498,13 @@ export function register(tools: Registry): void {
     };
   });
 
-  tools.add("profiles_guide_set", (hub, caller, input) => {
+  // Which profile for what went (its text moved to Instructions under "Models"): an app from before Settings › AI
+  // still sends it, and nothing is kept.
+  tools.add("profiles_guide_set", (hub, caller) => {
     requireAdministrator(hub, caller);
-    const s = profiles(hub);
-    const guide = input.guide.trim() === "" ? "" : input.guide.trimEnd();
-    s.setGuide(guide);
     return {
-      guide,
-      next:
-        guide === ""
-          ? "Leads get no text on which profile to use for what, except in a bot with its own; each lead reads it at its next fresh start."
-          : "Each lead reads it at its next fresh start, except in a bot with its own text (its settings' Which profile for what).",
+      guide: "",
+      next: `Which profile for what is gone: say which model fits what in the workspace's Instructions, under "Models", or pick models on ${AI_PAGE}.`,
     };
   });
 
@@ -621,11 +525,6 @@ export function register(tools: Registry): void {
       throw new ToolError("invalid", `${profile.name} is in use by ${running.join(", ")}.`, "Delete it once those tasks have ended, or stop them first.");
     }
     s.delete(input.id);
-    // The lead's mark goes with its row: leads fall back to the default.
-    const lead = profile.lead
-      ? ` Leads ran on it, so they switch to the default, ${s.defaultProfile().name}, at their next idle moment.`
-      : "";
-    leadsFollow(hub);
-    return { ok: true, next: `${profile.name} is gone, and no bot allows it any more.${lead}` };
+    return { ok: true, next: `${profile.name} is gone; a pick on its model makes another when one is needed.` };
   });
 }
