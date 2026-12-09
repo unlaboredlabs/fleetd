@@ -11,13 +11,14 @@ breaks a rule changes this page in the same PR and says why.
 - **Spacing and type come first.** A list's rows (the sidebar's, the panel's) are separated by space, never a line
   between them; groups by a quiet label with room above it. The title is the row's one line in full voice. Everything
   under it is smaller and `--quiet`. Rows that have ended (merged, closed, done) step back to `--quiet`. A line between
-  every row of a list reads as clutter; Settings' groups are the one place rows have one (below).
-- **Settings are soft groups** (`screens/settings/parts.tsx`; every Settings page, and the Vault's, is built from these
+  every row of a list reads as clutter; Settings' sections are the one place rows have one (below).
+- **Settings are a document** (`screens/settings/parts.tsx`; every Settings page, and the Vault's, is built from these
   and has no row, line or card style of its own):
-  - a section is its label, 14 px semibold in the text colour, over **one group**: a `--group` fill inside one
-    `--group-edge` hairline, with `--radius-group` corners (`SettingsSection`); its rows read as a table's, one
-    `--hairline` between two, inset from the group's edges, never across the page (`groups.module.css`). A flow
-    inside a page (Add machine, an invite, Pair a phone) is built of the same groups, never loose rows;
+  - a section is its quiet label (13 px, medium, `--quiet`) over **its rows, ruled by `--hairline`s** that run the
+    column's full width, one over the first row and one between two (`SettingsSection`, `groups.module.css`). No
+    fill, no edge, no rounded box: a card around a section reads as a stock component kit. A row that opens a page
+    lights on hover a little past the column's edges, with small corners. A flow inside a page (Add machine, an
+    invite, Pair a phone) is built of the same sections, never loose rows;
   - a row is a title in regular weight and **one control at its right end** (`SettingsRow`); a row that holds a list
     or a form puts it under its title, full width;
   - **at rest a row is its title and its control; what explains it is its `hint`.** The hint shows under the title, in
@@ -85,7 +86,8 @@ breaks a rule changes this page in the same PR and says why.
 - **No coloured left edge** on a card, row or callout. A quote or indent rule is a neutral `--hairline`.
   `leftEdges.test.ts` fails on a coloured `border-left`, `border-inline-start` or left-stripe `box-shadow`.
 - **Colour is for meaning only:** danger for failure, warning for waiting on you, success for done and at work. A
-  state is said in words, coloured and weighted, before it is said with a mark.
+  state is said in words, coloured and weighted, before it is said with a mark. The accent is neutral (near-black in
+  light, the light ink in dark), a switch that's on included (`--switch-on`, `--switch-thumb`); only links are blue.
 
 ## Marks
 
