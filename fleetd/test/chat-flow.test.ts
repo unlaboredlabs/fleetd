@@ -100,7 +100,7 @@ test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and
   done();
 }, 30_000);
 
-test("a lead on a person's ChatGPT sign-in that was refused says which machine to sign in on again, as each machine holds its own", async () => {
+test("a lead on a person's ChatGPT sign-in that was refused says to sign in again, once for every machine", async () => {
   const { hub, clock, call, done } = withFlow();
   await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
   accounts(hub).setThreadAccountKey(PROJECT.machineId, "lead-1", "openai:p_aaaaaaaa");
@@ -116,8 +116,7 @@ test("a lead on a person's ChatGPT sign-in that was refused says which machine t
   const lines = async () =>
     (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
   for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
-  const m = PROJECT.machineId;
-  expect(await lines()).toEqual([`${SIGNIN_TEXT} This ran on ${m}, so pick Sign in on ${m} there. The lead carries on by itself once that's done.`]);
+  expect(await lines()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
   done();
 }, 30_000);
 

@@ -2,7 +2,7 @@
 // The setup screens on the hub's own answers (fixtures/setup/steps.json, written from hub/setup's catalog): only an
 // admin sees them, Test goes to the hub and the step updates in place, each step opens where its result is
 // saved, the empty home is the welcome while a required step is left, the first run walks every step left to its end,
-// and the Claude and GitHub steps hold the very controls of their own pages in Settings (Providers › Anthropic, GitHub)
+// and the Claude and GitHub steps hold the very controls of their own pages in Settings (AI's Claude row, GitHub)
 // over the step's guide, with no second form.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";

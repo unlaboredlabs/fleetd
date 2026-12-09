@@ -17,7 +17,7 @@ import type { NodeFrame } from "../wire.ts";
 import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
-import { applySignin, modelSignin, resealSignin } from "./model_signin.ts";
+import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
 import { claudeSignin } from "./claude_signin.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
 import { resealBotSecrets } from "./bot_reseal.ts";
@@ -73,6 +73,7 @@ export const OPS = [
   "claude_signin",
   "model_signin_secret",
   "model_signin_reseal",
+  "model_signin_renew",
   "bot_secrets_reseal",
   "claude_account_test",
   "onepassword_token",
@@ -155,8 +156,9 @@ function projectToken(home: string, projectId: string): string | undefined {
 }
 
 /** A workspace key tried before it is saved (`claude_account_test` with `trial`): its endpoint lists one model for it,
- * which costs nothing and runs no model. `refused` when the endpoint refused the key itself; any other failure (no
- * answer, a gateway with no model list) says nothing of the key. The key is kept nowhere. */
+ * then one message of one token tells a key with no credit (`tryAccountApi`). `refused` when the endpoint refused the
+ * key itself; any other failure (no answer, a gateway with no model list, no credit) says nothing against saving it.
+ * The key is kept nowhere. */
 async function trialKey(sealed: string, endpoint: string | undefined, boxKey: NodeBoxKey | undefined): Promise<SessionOutput> {
   let key: string;
   try {
@@ -267,6 +269,14 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "model_signin_reseal": {
       const sealed = asInvalid(() => resealSignin(home, call.provider, call.personId, call.to));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "model_signin_renew": {
+      try {
+        return { kind: "model_signin_renewed", ...(await renewSignin(home, ctx.runnerEnv(), call.provider, call.personId, call.renew === true)) };
+      } catch (error) {
+        if (error instanceof CallRefusal) throw error;
+        throw invalid((error as Error).message);
+      }
     }
     case "bot_secrets_reseal": {
       // Only the workspace asks, over this node's signed link: a session call arrives no other way, and the agents'

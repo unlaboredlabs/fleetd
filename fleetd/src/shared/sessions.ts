@@ -261,6 +261,9 @@ export type SessionCall =
   | { op: "model_signin_secret"; provider: string; personId: PersonId; set?: { sealed: SealedSecret } }
   /** That sign-in sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). Answers `secret_resealed`. */
   | { op: "model_signin_reseal"; provider: string; personId: PersonId; to: BoxPublicKey }
+  /** The person's ChatGPT sign-in held here, its fingerprint and when its access ends; with `renew`, renewed first, as
+   * only the workspace renews it (hub/model_accounts/renew.ts). Answers `model_signin_renewed`. */
+  | { op: "model_signin_renew"; provider: string; personId: PersonId; renew?: true }
   /** A bot's variables and typed MCP keys this node holds, sealed to `to`, a hosted box's key, for its agent there
    * (actions/bot_reseal.ts): all named or none. */
   | ({ op: "bot_secrets_reseal" } & BotSecretsReseal)
@@ -487,6 +490,7 @@ export type SessionOutput =
   | { kind: "model_signin"; loginUrl?: string; signedIn?: string; fingerprint?: SecretFingerprint }
   | { kind: "claude_signin"; loginUrl?: string; fingerprint?: SecretFingerprint }
   | { kind: "model_signin_saved"; fingerprint?: SecretFingerprint; signedIn?: string }
+  | { kind: "model_signin_renewed"; fingerprint?: SecretFingerprint; expiresAtMs?: number; renewed?: true }
   | { kind: "openai_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }

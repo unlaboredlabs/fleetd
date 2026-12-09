@@ -8,7 +8,7 @@ import { defineGroup, SHARED } from "../kit/group.ts";
 import { Fixture } from "../kit/fixture.ts";
 import { asText, clone, isObject, type JsonObject, type JsonValue } from "../kit/json.ts";
 import { PROJECTS, PromptHub, type RegistryEntry } from "./promptHub.ts";
-import { profilesList } from "./profiles.ts";
+import { answerAiPicks, profilesList } from "./profiles.ts";
 import { skills } from "./skills.ts";
 
 const registry = (
@@ -48,6 +48,7 @@ function projectSettings(f: Fixture, defaultOnly: ReadonlySet<string> = new Set(
     }
   }
   f.answer("profiles_list", {}, profilesList());
+  answerAiPicks(f);
 }
 
 /**

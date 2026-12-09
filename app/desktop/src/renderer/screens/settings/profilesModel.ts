@@ -1,5 +1,6 @@
-// The task profiles under each provider (Settings › Hub › Providers) and a project's allowed ones, kept free of
-// React: a profile's draft, what it checks before the hub does, and the calls it makes.
+// The task profiles under each provider and a project's allowed ones, kept free of React: a profile's draft, what it
+// checks before the hub does, and the calls it makes. Desktop and web show Models instead (modelsModel.ts); this stays
+// for the phone's Agent Profiles screens (app/mobile/src/desktop.ts) until the phone drops them for the same picks.
 import type { Effort, Profile, ProfileCreateInput, ProfileModel, ProfileUpdateInput } from "../../../shared/contracts";
 import { byProvider, modelShort, providerOf, type AgentProviderId } from "../../../shared/agentProviders";
 import { effortsOf, nearestBelow } from "../../../shared/efforts";

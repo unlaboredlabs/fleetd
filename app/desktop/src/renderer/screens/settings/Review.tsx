@@ -1,20 +1,17 @@
 // A bot's Review (its Projects page, Safety, below How it merges): Standard, one reviewer on each PR; Auto, a new bot's
 // default, where the train gives risky PRs a breaker and a second opinion beside it; or Thorough, both on every PR. The
 // picked level's line, its rough cost in it, under the title. While Auto or Thorough, Second opinion below it: the
-// profile that reviewer runs on, Automatic (the hub's pick) or any profile, whatever its provider, profiles alone,
-// then Add profile…; with none, the hub's one line and, for an admin, the one action that gives it one. The hub decides
+// profile that reviewer runs on, Automatic (the hub's pick) or any profile, whatever its provider; with none, the hub's
+// one line and, for an admin, Connect, to Settings › AI. The hub decides
 // both lines' facts, so the train and every app agree. Reads the project's summary (`review`) and
 // project_settings_get (`secondOpinion`, `secondOpinionChoices`); writes project_settings_set.
 import { useState } from "react";
 import type { ProjectSettings, ReviewLevel } from "../../../shared/contracts";
-import { useCloudTeam } from "../../src/data/react";
 import { navigate } from "../shell/navigation";
 import { useAdministers } from "../admin/role";
 import { Button, Segmented, Select } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HintLines, SettingsRow } from "./parts";
-import { settingsPath } from "../../../shared/settingsPages";
-import { ADD_PROFILE } from "./profilesModel";
 import { autoLabel, REVIEW_GATE, REVIEW_LEVELS, REVIEW_LINE, REVIEW_WORDS, SECOND_OPINION_WORDS, SECOND_AUTO, secondOpinionInput, secondOpinionOf } from "./reviewModel";
 
 type Ref = { machineId: string; projectId: string };
@@ -27,7 +24,7 @@ const HINT = [
   REVIEW_GATE,
 ] as const;
 
-const openProviders = () => navigate({ id: "settings", tab: "ai" });
+const openAi = () => navigate({ id: "settings", tab: "ai" });
 
 /** `settings` undefined: project_settings_get hasn't answered yet. */
 export function ReviewSetting({ projectRef, level, settings, locked = false }: { projectRef: Ref; level: ReviewLevel; settings: ProjectSettings | undefined; locked?: boolean }) {
@@ -70,7 +67,6 @@ export function ReviewSetting({ projectRef, level, settings, locked = false }: {
 function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; settings: ProjectSettings | undefined; locked: boolean }) {
   const live = useLive();
   const admin = useAdministers();
-  const cloud = useCloudTeam();
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [picked, setPicked] = useState<{ to: string; over: string } | null>(null);
@@ -79,7 +75,6 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
   if (view === undefined) return null;
   const shown = picked !== null && picked.over === view.picked ? picked.to : view.picked;
   const pick = (to: string) => {
-    if (to === ADD_PROFILE) return openProviders();
     if (to === shown) return;
     const mine = { to, over: view.picked };
     setPicked(mine);
@@ -92,10 +87,10 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
       },
     );
   };
-  // None to run on: a profile to add under a provider.
+  // None to run on: a company to connect in Settings › AI.
   const action = !view.none || !admin || locked ? undefined : (
-    <Button size="sm" disabled={!live} onClick={openProviders}>
-      Add profile
+    <Button size="sm" disabled={!live} onClick={openAi}>
+      Connect
     </Button>
   );
   return (
@@ -116,12 +111,6 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
             options={[
               { value: SECOND_AUTO, label: autoLabel(view.auto), textValue: autoLabel(view.auto) },
               ...view.choices.map((name) => ({ value: name, label: name, textValue: name })),
-              {
-                value: ADD_PROFILE,
-                label: "Add profile…",
-                textValue: "Add profile…",
-                ...(admin ? {} : { disabled: true, title: `An owner or admin adds profiles under each provider in ${settingsPath(cloud, "Providers")}.` }),
-              },
             ]}
             onValueChange={pick}
           />

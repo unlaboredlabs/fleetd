@@ -200,12 +200,12 @@ describe("renderer hot updates", () => {
 });
 
 describe("a quiet moment", () => {
-  it("is at once for a window nobody sees, and for one on screen only while fleetd is in the background and nobody types", () => {
-    expect(quietNow({ visible: false, minimized: false }, true, 0)).toBe(true);
-    expect(quietNow({ visible: true, minimized: true }, true, 0)).toBe(true);
-    expect(quietNow({ visible: true, minimized: false }, true, 600)).toBe(false);
-    expect(quietNow({ visible: true, minimized: false }, false, 30)).toBe(false);
-    expect(quietNow({ visible: true, minimized: false }, false, 120)).toBe(true);
+  it("is at once for a window nobody sees, and for one on screen after 2 minutes without input, fleetd in front too", () => {
+    expect(quietNow({ visible: false, minimized: false }, 0)).toBe(true);
+    expect(quietNow({ visible: true, minimized: true }, 0)).toBe(true);
+    expect(quietNow({ visible: true, minimized: false }, 30)).toBe(false);
+    expect(quietNow({ visible: true, minimized: false }, 119)).toBe(false);
+    expect(quietNow({ visible: true, minimized: false }, 120)).toBe(true);
   });
 });
 

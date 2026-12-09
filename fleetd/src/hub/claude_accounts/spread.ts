@@ -6,12 +6,14 @@
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_MODEL_ACCOUNTS, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
+import { renewSignins } from "../model_accounts/renew.ts";
+import { sweep } from "../sweep/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
 import { CAP_ONEPASSWORD, putToken, token } from "../onepassword/index.ts";
 import { store } from "../store/hub_store.ts";
@@ -88,17 +90,17 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       },
     });
   }
-  // Each person's own sign-in to a provider beside Claude (model_accounts), kept in a folder of theirs on each node.
+  // Each person's own sign-in to a provider beside Claude (model_accounts), kept in a folder of theirs on each node. A
+  // ChatGPT one only to a node that leaves its renewal to the workspace (../model_accounts/renew.ts).
   for (const provider of PROVIDERS) {
-    if (!provider.spreads) continue;
     const models = new ModelAccountStore(hub.db, provider);
     for (const [personId, sub] of models.subscriptions()) {
       const call = { provider: provider.name, personId };
       out.push({
         what: `a ${provider.title} sign-in`,
         on: sub.sealedOn,
-        takes: CAP_MODEL_ACCOUNTS,
-        seals: CAP_MODEL_ACCOUNTS,
+        takes: provider.spreadsWith,
+        seals: provider.spreadsWith,
         reseal: (to) => ({ op: "model_signin_reseal", ...call, to }),
         put: (sealed) => ({ op: "model_signin_secret", ...call, set: { sealed } }),
         record: (m, fp) => {
@@ -196,8 +198,10 @@ export function spread(hub: Hub): Promise<void> {
   return next;
 }
 
-/** Spreads the secrets whenever a machine's link is live: it may be one that joined since they were saved. */
+/** Spreads the secrets whenever a machine's link is live: it may be one that joined since they were saved. Renews each
+ * ChatGPT sign-in when it is due, at each sweep. */
 export function start(hub: Hub): void {
+  sweep(hub).register({ name: "chatgpt-renewals", run: () => renewSignins(hub) });
   link(hub).onLinked(({ machineId }) => {
     void executors(hub)
       .awaitLive(machineId, hub.shutdown.signal)

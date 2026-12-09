@@ -6434,8 +6434,8 @@ export type ModelProvider = KnownModelProvider | (string & {});
 export type ModelSigninInput = {
   /** The code the sign-in page showed; absent starts a sign-in. */
   code?: string;
-  /** The machine to start the sign-in on (a ChatGPT sign-in is made on each machine for itself); absent: one already
-   * holding the person's sign-in, else the first agent machine online. */
+  /** The machine to start the sign-in on; absent: one already holding the person's sign-in, else the first agent
+   * machine online. Either way the workspace then brings it to the other machines. */
   machineId?: MachineId;
   provider: ModelProvider;
 };
@@ -8587,6 +8587,8 @@ export type PushDevice = {
   /** The last notification the relay took for it. */
   lastSentAt?: Timestamp;
   name: string;
+  /** Its notification switches as kept, every one given (a hub from before them leaves this out). */
+  notify?: PushNotify;
   platform: PushPlatform;
 };
 
@@ -8594,6 +8596,8 @@ export type PushDeviceId = string;
 
 export type PushDeviceRegisterInput = {
   name: string;
+  /** Its notification switches; absent keeps the ones it had. */
+  notify?: PushNotify;
   platform: PushPlatform;
   /** The device's X25519 public key: 32 bytes, standard base64. */
   publicKey: string;
@@ -8629,6 +8633,17 @@ export type PushDevicesListOutput = {
   next?: string;
   relay: boolean;
   truncated?: boolean;
+};
+
+/**
+ * A phone's own notification switches, each on when absent: needsMe (a question, an approval, anything else waiting on
+ * you), finished (a bot finished what you asked: an order landed or stopped), machineOffline (a machine went offline or
+ * hit a limit).
+ */
+export type PushNotify = {
+  finished?: boolean;
+  machineOffline?: boolean;
+  needsMe?: boolean;
 };
 
 export type PushPlatform = "ios" | "android";

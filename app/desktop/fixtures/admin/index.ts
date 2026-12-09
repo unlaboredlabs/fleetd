@@ -4,7 +4,7 @@
 import { defineGroup } from "../kit/group.ts";
 import { Fixture, HUB } from "../kit/fixture.ts";
 import { asText, type JsonObject } from "../kit/json.ts";
-import { profilesList } from "../settings/profiles.ts";
+import { answerAiPicks, profilesList } from "../settings/profiles.ts";
 import steps from "../setup/steps.json" with { type: "json" };
 
 const AT = "2026-10-12T09:00:00.000Z";
@@ -232,6 +232,11 @@ function hub(from: Fixture, name: string, note: string, me: JsonObject, admin: b
 export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, membersUseHubApi = true): Fixture {
   f.answer("hub_info", undefined, hubInfo(me, admin));
   f.answer("claude_accounts_get", undefined, claudeAccounts(me, admin, membersUseHubApi));
+  // Sign in with Claude started on devbox: the page to open, then the code it shows.
+  f.answer("claude_signin", undefined, {
+    loginUrl: "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&response_type=code&scope=user%3Ainference&state=f3a1",
+    next: "Open loginUrl and sign in with your Claude account; then call claude_signin again with the code the page shows.",
+  });
   f.answer("model_accounts_get", { provider: "openai" }, openaiAccounts(me, membersUseHubApi));
   f.answer("model_accounts_get", undefined, googleAccounts(me, membersUseHubApi));
   // The workspace's OpenAI key, sealed on devbox and buildbox, tested this morning.
@@ -268,8 +273,9 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
   });
   for (const role of ["owner", "admin", "member"]) f.answer("person_set", { personId: "p_cccccccc", role }, { person: { ...bob, role } });
   f.answer("person_remove", undefined, { person: { ...bob, removedAt: f.now }, revoked: 1 });
-  // Every project › Agents: the hub's task profiles.
+  // The hub's task profiles, which older screens read, and Settings › AI's Models.
   f.answer("profiles_list", {}, profilesList());
+  answerAiPicks(f);
   // Providers: Google not connected yet, devbox the one machine to sign in, its Google page waiting for the code.
   answerGoogle(f, { machines: [{ machineId: "devbox", checked: true }], keyIn: [] });
   // The hub's GitHub App, and everyone's connection through it, for People's rows: Sam's and Alice's connected,

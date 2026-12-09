@@ -86,7 +86,8 @@ let checked: string | undefined;
 
 /** The fx a session runs: the one found, else a fresh install. Throws, in a person's words, when neither works. */
 export async function ensure(get?: Fetch): Promise<string> {
-  if (checked !== undefined && existsSync(checked)) return checked;
+  // A stand-in named since the last check wins over the one found then.
+  if (checked !== undefined && existsSync(checked) && (process.env.FLEETD_FX_BIN ?? checked) === checked) return checked;
   for (const candidate of process.env.FLEETD_FX_BIN ? [fxBinary()] : new Set([fxBinary(), localBinary()])) {
     const printed = await version(candidate);
     if (printed !== undefined && versionOk(printed)) return (checked = candidate);

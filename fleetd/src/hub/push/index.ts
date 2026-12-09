@@ -1,7 +1,8 @@
 // Phone notifications, end-to-end encrypted (D218), as crates/fleetd/src/hub/push/mod.rs sends them. Each person
 // registers their phones (`push_devices`: a push token and an X25519 public key). `run` follows the event log and,
 // for what needs a person (an event with `attention`, a lead's final chat message, an order that landed or stopped),
-// seals a payload to each of that person's devices and posts it to the hub's push relay. The relay sees a token and
+// seals a payload to each of that person's devices whose switch for it is on (a phone's own `notify`: needsMe, finished,
+// machineOffline) and posts it to the hub's push relay. The relay sees a token and
 // ciphertext, never the content. A token the relay reports dead is dropped, unless one notification would drop more
 // than half of a person's phones that way. Each failure is logged once an hour at most.
 import type { Database } from "bun:sqlite";
@@ -13,6 +14,7 @@ import type {
   PersonRef,
   ProjectRef,
   PushDevice,
+  PushNotify,
   PushPlatform,
 } from "../../shared/contracts.ts";
 import { openSealed, seal as sealBox } from "../../shared/sealed_box.ts";
@@ -33,16 +35,20 @@ import {
   DEFAULT_RELAY,
   isLine,
   type Notice,
+  keptNotify,
   type NoticeShape,
   noticeOf,
   noticeShape,
   type Outcome,
   outcomeOf,
   payloadJson,
+  type PushSwitch,
+  readNotify,
   type RelayPush,
   relayRequest,
   type RelaySetting,
   sendable,
+  takes,
 } from "./payload.ts";
 
 export {
@@ -59,6 +65,7 @@ export {
   type PushCategory,
   type PushKind,
   type PushPayload,
+  type PushSwitch,
   type RelayPush,
   type RelaySetting,
   sendable,
@@ -78,9 +85,9 @@ const B64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 /** A device's id: "pd_" and 8 base32 characters. */
 const newId = () => `pd_${base32(crypto.getRandomValues(new Uint8Array(5)))}`;
 
-const COLUMNS = "device_id, platform, name, created_ms, last_sent_ms";
+const COLUMNS = "device_id, platform, name, created_ms, last_sent_ms, notify";
 
-type DeviceRow = { device_id: string; platform: string; name: string; created_ms: number; last_sent_ms: number | null };
+type DeviceRow = { device_id: string; platform: string; name: string; created_ms: number; last_sent_ms: number | null; notify: string | null };
 
 function readDevice(row: DeviceRow): PushDevice {
   return {
@@ -88,6 +95,7 @@ function readDevice(row: DeviceRow): PushDevice {
     deviceId: row.device_id,
     ...(row.last_sent_ms === null ? {} : { lastSentAt: isoMs(row.last_sent_ms) }),
     name: isLine(row.name) ? row.name : "Phone",
+    notify: readNotify(row.notify),
     platform: row.platform === "android" ? "android" : "ios",
   };
 }
@@ -99,16 +107,20 @@ export type NewDevice = {
   token: string;
   publicKey: Uint8Array;
   name: string;
+  /** Its notification switches; absent keeps the ones it had (every one on for a new device). */
+  notify?: PushNotify | undefined;
 };
 
 /** Saves a device, or updates the one with that token (moving it to `person`). */
 export function register(c: Database, d: NewDevice, atMs: number): PushDevice {
+  const had = c.query<{ notify: string | null }, [string]>("SELECT notify FROM push_devices WHERE token = ?").get(d.token);
+  const notify = keptNotify(readNotify(had?.notify ?? null), d.notify);
   c.query(
-    `INSERT INTO push_devices (device_id, person_id, key_id, platform, token, public_key, name, created_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO push_devices (device_id, person_id, key_id, platform, token, public_key, name, created_ms, notify)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (token) DO UPDATE SET person_id = excluded.person_id, key_id = excluded.key_id,
-       platform = excluded.platform, public_key = excluded.public_key, name = excluded.name`,
-  ).run(newId(), d.person, d.keyId, d.platform, d.token, B64(d.publicKey), d.name, atMs);
+       platform = excluded.platform, public_key = excluded.public_key, name = excluded.name, notify = excluded.notify`,
+  ).run(newId(), d.person, d.keyId, d.platform, d.token, B64(d.publicKey), d.name, atMs, notify);
   return readDevice(c.query<DeviceRow, [string]>(`SELECT ${COLUMNS} FROM push_devices WHERE token = ?`).get(d.token) as DeviceRow);
 }
 
@@ -156,17 +168,21 @@ export function setRelay(c: Database, r: RelaySetting | undefined): void {
 /** A device a notification goes to. */
 export type Target = { deviceId: string; platform: PushPlatform; token: string; publicKey: Uint8Array };
 
-/** `person`'s devices that may still get notifications: their key not revoked, the person still on the hub. */
-function targets(c: Database, person: PersonId): Target[] {
+/**
+ * `person`'s devices that may still get notifications: their key not revoked, the person still on the hub, and the
+ * switch `turnsOff` on for that device.
+ */
+function targets(c: Database, person: PersonId, turnsOff: PushSwitch): Target[] {
   const rows = c
-    .query<{ device_id: string; platform: string; token: string; public_key: string }, [string]>(
-      `SELECT d.device_id, d.platform, d.token, d.public_key FROM push_devices d
+    .query<{ device_id: string; platform: string; token: string; public_key: string; notify: string | null }, [string]>(
+      `SELECT d.device_id, d.platform, d.token, d.public_key, d.notify FROM push_devices d
        JOIN people p ON p.person_id = d.person_id AND p.removed_ms IS NULL
        JOIN agent_keys k ON k.key_id = d.key_id AND k.revoked_ms IS NULL
        WHERE d.person_id = ? ORDER BY d.created_ms, d.rowid`,
     )
     .all(person);
   return rows.flatMap((r) => {
+    if (!takes(readNotify(r.notify), turnsOff)) return [];
     const key = Buffer.from(r.public_key, "base64");
     if (key.length !== 32) return [];
     return [{ deviceId: r.device_id, platform: r.platform === "android" ? "android" : "ios", token: r.token, publicKey: new Uint8Array(key) }];
@@ -397,7 +413,7 @@ export async function step(
       }
       const plainJson = payloadJson({ ...n.payload, ...(count === undefined ? {} : { badge: count }) });
       const posted: [string, Outcome][] = [];
-      for (const target of targets(hub.db.conn, person)) {
+      for (const target of targets(hub.db.conn, person, n.turnsOff)) {
         const push: RelayPush = {
           platform: target.platform,
           token: target.token,

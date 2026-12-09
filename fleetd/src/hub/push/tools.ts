@@ -67,7 +67,7 @@ export function register(tools: Registry): void {
       const mine = list(c, me);
       const known = c.query("SELECT 1 FROM push_devices WHERE token = ? AND person_id = ?").get(token, me) !== null;
       if (!known && mine.length >= PUSH_DEVICES_MAX) return undefined;
-      const device = registerDevice(c, { person: me, keyId: caller.keyId, platform: input.platform, token, publicKey, name: input.name }, now);
+      const device = registerDevice(c, { person: me, keyId: caller.keyId, platform: input.platform, token, publicKey, name: input.name, notify: input.notify }, now);
       return { device, relay: relay(c, DEFAULT_RELAY) !== undefined };
     });
     if (!out) {
