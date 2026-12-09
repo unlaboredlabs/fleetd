@@ -8,7 +8,9 @@
 #
 #   gh workflow run rollout.yml -R unlaboredlabs/fleetd -f action=halt -f build=0.9.4
 #
-# (action=pull sends everyone on the build back to the build before it; action=resume undoes either.) An urgent fix,
+# (action=pull sends everyone on the build back to the build before it; action=app-pull does that for its desktop app
+# alone, which a workspace counting the apps' error reports starts by itself, fleetd/src/hub/app_errors/pull.ts;
+# action=resume undoes any of them.) An urgent fix,
 # a security one, goes to everyone at once, without the first ring, the cloud or the stages: action=urgent (hubs on
 # Update speed Steady still wait their 2 days). A phone update the same way, by its iOS update id: action=phone-halt,
 # phone-pull, phone-resume or phone-urgent with build=<update id>. With dry_run, a flag reads the rollout as it is,
@@ -28,9 +30,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "tick, or for one build: pass, halt, pull, resume or urgent (everyone now); for one phone update: phone-halt, phone-pull, phone-resume or phone-urgent"
+        description: "tick, or for one build: pass, halt, pull, app-pull (its desktop app alone), resume or urgent (everyone now); for one phone update: phone-halt, phone-pull, phone-resume or phone-urgent"
         type: choice
-        options: [tick, pass, halt, pull, resume, urgent, phone-halt, phone-pull, phone-resume, phone-urgent]
+        options: [tick, pass, halt, pull, app-pull, resume, urgent, phone-halt, phone-pull, phone-resume, phone-urgent]
         default: tick
       build:
         description: The build's number, as 0.9.4, or the phone update's id (not for tick)
