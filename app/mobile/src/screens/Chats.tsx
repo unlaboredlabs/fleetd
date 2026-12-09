@@ -328,10 +328,11 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   }, [archivedLine]);
   useAnnounce(archivedLine?.text);
   const archiveItem = (row: ChatRow): MenuItem => ({ label: archiveWords(row.project.title, row.archived).label, icon: "archive", onPress: () => archive(row) });
-  const holdActions = (row: ChatRow): readonly MenuItem[] => [...rowActions(row, pin), sectionMenus.moveItem(row), archiveItem(row)];
+  const hideItem = (row: ChatRow) => sectionMenus.hideItem(row, row.pinned ? () => pin(row) : undefined);
+  const holdActions = (row: ChatRow): readonly MenuItem[] => [...rowActions(row, pin), sectionMenus.moveItem(row), hideItem(row), archiveItem(row)];
   // What a row does, as the list is now: one object for good, so a row draws again only when its own chat changed.
   const rowActs = useRef<RowActs>({ open: () => undefined, pin, more: () => [] });
-  rowActs.current = { open: (key) => open(key), pin, more: (row) => [sectionMenus.moveItem(row), archiveItem(row)] };
+  rowActs.current = { open: (key) => open(key), pin, more: (row) => [sectionMenus.moveItem(row), hideItem(row), archiveItem(row)] };
   // A change to the sections the hub refused is taken back: a quiet line over the list says why, for a while.
   const [refused, setRefused] = useState<string>();
   useEffect(
@@ -871,7 +872,7 @@ const sameSwipingChat = (a: { row: ChatRow; open: boolean; acts: object }, b: ty
 
 /**
  * A chat row that swipes, as in Messages: right for read (blue, a full swipe's) and pin (orange), left for mute
- * (indigo, a full swipe's too). `more`: what its hold menu offers after those (Move to Section…, Archive).
+ * (indigo, a full swipe's too). `more`: what its hold menu offers after those (Move to Section…, Hide or Unhide, Archive).
  */
 /**
  * `open`: its chat is open in the pane beside the list, which marks it as Messages on an iPad does. It draws again only

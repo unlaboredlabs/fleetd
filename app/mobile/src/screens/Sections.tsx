@@ -2,7 +2,8 @@
 // own menu (Rename…, Move Up, Move Down, Remove Section), and Move to Section… in a chat's hold menu, which asks where
 // in iOS's action sheet: each section with a ✓ on the chat's own, No Section, and New Section…, named in iOS's own
 // prompt. Android has neither, so it asks in the app's drawn menu and a small prompt of its own. A change shows at once
-// and goes to the hub (Session.changeSections); a name the hub would refuse never leaves the prompt.
+// and goes to the hub (Session.changeSections); a name the hub would refuse never leaves the prompt. A chat's hold menu
+// hides it (into Hidden, folded until opened) or unhides it (W1358).
 import { useRef, useState } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, Modal, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import type { ChatRow } from "../lists";
@@ -10,12 +11,16 @@ import { dispatchPrefs } from "../prefsStore";
 import type { HubOrigin } from "../prefs";
 import {
   addSection,
+  foldOf,
+  hideChat,
+  isHidden,
   labelActions,
   labelWords,
   moveChat,
   moveSection,
   nameProblem,
   newSectionId,
+  ownSection,
   removeSection,
   renameSection,
   roomForSection,
@@ -113,8 +118,8 @@ export function useSectionMenus(session: Session, sections: readonly Section[], 
   };
 
   const move = (row: ChatRow) => {
-    // No sections yet: the only place to move it is a new one.
-    if (latest.current.length === 0) return newSection(row);
+    // No sections of the person's yet: the only place to move it is a new one.
+    if (!latest.current.some(ownSection)) return newSection(row);
     if (Platform.OS !== "ios") return setPicking(row);
     const choices = sectionChoices(latest.current, row.key);
     ActionSheetIOS.showActionSheetWithOptions({ title: `Move ${row.project.title} to`, options: [...choices.map((c) => (c.ticked ? `✓ ${c.label}` : c.label)), "Cancel"], cancelButtonIndex: choices.length }, (i) => {
@@ -124,6 +129,19 @@ export function useSectionMenus(session: Session, sections: readonly Section[], 
   };
 
   const moveItem = (row: ChatRow): MenuItem => ({ label: "Move to Section…", icon: "folder", presents: true, onPress: () => move(row) });
+
+  /** A chat's Hide, or Unhide once hidden. `unpin`: a pinned chat is unpinned as it is hidden, out of sight. */
+  const hideItem = (row: ChatRow, unpin?: () => void): MenuItem =>
+    isHidden(sections, row.key)
+      ? { label: "Unhide", icon: "eye", onPress: () => change((now) => moveChat(now, row.key, null)) }
+      : {
+          label: "Hide",
+          icon: "hidden",
+          onPress: () => {
+            unpin?.();
+            change((now) => hideChat(now, row.key));
+          },
+        };
 
   const act = (section: Section, action: LabelAction, shown: readonly string[]) => {
     if (action === "rename") return askName({ title: "Rename Section", value: section.name, button: "Rename", except: section.id, onName: (name) => change((now) => renameSection(now, section.id, name)) });
@@ -151,7 +169,7 @@ export function useSectionMenus(session: Session, sections: readonly Section[], 
     </>
   );
 
-  return { moveItem, labelItems, asking };
+  return { moveItem, hideItem, labelItems, asking };
 }
 
 /** ui/Menu.tsx's width: the drawn menu stands in the middle of the screen. */
@@ -228,7 +246,8 @@ export function SectionLabel({ line, items, hub }: { line: Extract<SectionLine, 
       onPress={() => {
         haptics.select();
         // Kept by hub, as the desktop keeps them (prefs.ts foldKey): each hub has its own Bots.
-        dispatchPrefs({ t: "fold", hub, id: line.section.id, on: !line.folded });
+        // Hidden is folded until opened: what is kept for it is that it was (sections.ts foldOf).
+        dispatchPrefs({ t: "fold", hub, ...foldOf(line.section.id, !line.folded) });
       }}
       accessibilityRole="header"
       accessibilityLabel={labelWords(line)}
