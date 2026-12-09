@@ -117,6 +117,7 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
             models={view.models}
             auto={view.auto}
             value={shown}
+            autoAgain={view.stale && picked === null}
             disabled={!live || locked}
             onChange={(p) => pick(p ?? { auto: true })}
           />
