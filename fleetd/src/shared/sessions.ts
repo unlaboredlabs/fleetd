@@ -195,6 +195,10 @@ export type SessionLaunch = {
    * is (hub/model_accounts); absent: the node's own way (the bot's key, the team's key, the machine's sign-in). Only
    * nodes listing CAP_MODEL_ACCOUNTS get it. */
   modelAccount?: ModelAccount;
+  /** The session runs on a person's own plan (`claudeAccount` or `modelAccount` a person's) and the workspace's key is
+   * theirs to use on this machine: a turn that hits the plan's usage limit goes on on the key, in the same session.
+   * Only nodes listing CAP_KEY_FALLBACK get it. */
+  keyFallback?: true;
   onepassword?: PersonId;
   isolated?: boolean;
   /** Where the hub's slot board placed it: "local", or the hosted provider whose box it runs in (node/place). */
@@ -211,6 +215,9 @@ export type SessionLaunch = {
 /** A launch's account on a provider beside Claude (`google`: Antigravity): `hub` the workspace's key for it (Google: the
  * team's Gemini key), `person` that person's own sign-in, kept on the node by `model_signin`. */
 export type ModelAccount = { provider: string; account: ClaudeAccount };
+
+/** SessionSummary.keyFallback. */
+export type KeyFallback = { provider: string; personId: PersonId; at: Timestamp };
 
 /** A person's or policy's answer to a tool permission prompt. */
 export type PermissionDecision = { behavior: "allow"; updatedInput?: unknown } | { behavior: "deny"; message: string };
@@ -623,6 +630,10 @@ export type SessionSummary = {
   model: string;
   effort: Effort;
   modelRefused?: string;
+  /** The session moved from a person's own plan to the workspace's key when the plan hit its usage limit
+   * (SessionLaunch.keyFallback): the provider (`claude`, `google`, `openai`), whose plan it was, and when. It runs on
+   * the key from then on. */
+  keyFallback?: KeyFallback;
   runtimeMode: RuntimeMode;
   latestRun?: RunInfo;
   activeRunId?: string;

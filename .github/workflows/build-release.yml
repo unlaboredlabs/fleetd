@@ -23,6 +23,12 @@ on:
         description: the commit to build; empty, the one that started the run. Edge passes main's commit whose CI passed
         type: string
         default: ""
+      wait-for-ci:
+        description: >-
+          build beside CI and publish only once CI's run on the commit's push passed (the ci job). Edge's builds from a
+          push to main; false for one that CI already passed on
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -112,12 +118,12 @@ jobs:
             fi
             echo "app last built from: ${prev:-none}"
           fi
-          # A CI pass for a commit edge already holds, or an older one (a second pass of a commit, a re-run), builds
-          # nothing: it would hold edge's one build slot for its whole build (the Mac app's runner can take a quarter
-          # of an hour) while newer commits wait, and its publish would skip it anyway. It ends here in seconds. A run
-          # started by hand (Rebuild the app among them) always builds.
+          # A push or a CI pass for a commit edge already holds, or an older one (a CI re-run), builds nothing: it would
+          # hold edge's one build slot for its whole build (the Mac app's runner can take a quarter of an hour) while
+          # newer commits wait, and its publish would skip it anyway. It ends here in seconds. A run started by hand
+          # (Rebuild the app among them) always builds.
           skip=false
-          if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ] && [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$FORCE_APP" != true ]; then
+          if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$FORCE_APP" != true ]; then
             held="$(jq -r '.commit // empty' <<< "$edge")"
             if [ -n "$held" ] && git cat-file -e "$held^{commit}" 2>/dev/null && git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
               echo "edge already holds $held, which has $RELEASE_SHA: nothing to build"
@@ -151,6 +157,30 @@ jobs:
             (.commit | test("^[0-9a-f]{40}$")) and (.date | test("^[0-9-]{10}T[0-9:]{8}Z$")) and (.subject | type == "string") and
             (.areas | length > 0 and all(.[]; . == "app" or . == "hub" or . == "other")))' "$RUNNER_TEMP/changes.json"
           jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' "$RUNNER_TEMP/changes.json"
+
+  ci:
+    # Edge builds from the push on, beside CI, and publishes only once CI passed on the commit (wait-ci.sh): the build
+    # no longer waits the 5 minutes CI takes before it starts, and nothing goes out from a commit whose CI failed.
+    # Without wait-for-ci (a tag, a dispatch, a CI pass edge.yml builds again) it is skipped, and the publishing jobs go
+    # on without it.
+    needs: plan
+    if: inputs.wait-for-ci && inputs.publish && needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+          sparse-checkout: .github/release/wait-ci.sh
+          sparse-checkout-cone-mode: false
+      - name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/wait-ci.sh
 
   cli:
     # The CLI (fleetd/, `bun build --compile`), as fleetd-bun-<os>-<arch>: linux x64 and arm64, macOS arm64 and x64,
@@ -646,8 +676,10 @@ jobs:
     # renderer.json, so a reader never sees a manifest whose archive isn't up yet. An older build's (a re-run) never
     # replaces a newer one. Without the key there is nothing to do: a fork has no renderer hot updates, as it has no
     # phone updates, and its apps take full updates only.
-    needs: [plan, desktop-renderer]
-    if: always() && needs.desktop-renderer.result == 'success'
+    needs: [plan, ci, desktop-renderer]
+    if: >-
+      always() && needs.desktop-renderer.result == 'success' &&
+      (needs.ci.result == 'success' || needs.ci.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -712,7 +744,7 @@ jobs:
           done
 
   publish:
-    needs: [plan, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
+    needs: [plan, ci, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
     # Skipped builds (no CLI yet, app unchanged) must not skip publishing; failed or cancelled ones must.
     if: >-
       always() && inputs.publish && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' &&

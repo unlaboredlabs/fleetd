@@ -1,5 +1,6 @@
-// Edge builds only from green main commits: edge.yml starts on CI finishing with success on a push to main and builds
-// that run's own commit, never main's newest; and every CI job runs in full on main, so no job passes there without
+// Edge publishes only green main commits: edge.yml starts at a push to main, beside CI, and its publishing jobs wait for
+// CI's run on that commit to pass (wait-ci.sh); a CI re-run that passes builds its own commit, never main's newest; and
+// every CI job runs in full on main, so no job passes there without
 // running (a scoped job's "nothing changed" would read as green and let a merge another PR broke ship). All but the iOS
 // build, main's only, scoped there to what the push changed: half an hour on a Mac each merge would hold every edge
 // build, and it compiles nothing else.
@@ -11,13 +12,32 @@ const WORKFLOWS = join(import.meta.dir, "../../.github/workflows");
 const text = (name: string) => readFileSync(join(WORKFLOWS, name), "utf8");
 const yaml = (name: string) => Bun.YAML.parse(text(name)) as Record<string, any>;
 
-test("edge builds a main commit only once CI passed on it, and builds that commit", () => {
+test("edge publishes a main commit only once CI passed on it, and builds that commit", () => {
   const edge = yaml("edge.yml");
-  expect(edge.on.push).toBeUndefined();
+  // A push builds beside CI and waits for it before anything goes out.
+  expect(edge.on.push).toEqual({ branches: ["main"] });
+  expect(edge.jobs.edge.with["wait-for-ci"]).toBe("${{ github.event_name == 'push' }}");
+  const release = yaml("build-release.yml");
+  expect(release.jobs.ci.if).toContain("inputs.wait-for-ci");
+  expect(release.jobs.ci.steps.at(-1).run).toBe(".github/release/wait-ci.sh");
+  // Nothing publishes past a CI that failed or hasn't ended.
+  expect(release.jobs.publish.needs).toContain("ci");
+  expect(release.jobs.publish.if).toContain("!contains(needs.*.result, 'failure')");
+  expect(release.jobs["desktop-renderer-publish"].needs).toContain("ci");
+  expect(release.jobs["desktop-renderer-publish"].if).toContain("(needs.ci.result == 'success' || needs.ci.result == 'skipped')");
+  // A CI re-run that passes builds that run's commit; a first pass's is already building from its push.
   expect(edge.on.workflow_run).toEqual({ workflows: [yaml("ci.yml").name], types: ["completed"], branches: ["main"] });
   const job = edge.jobs.edge;
   expect(job.if).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(job.if).toContain("github.event.workflow_run.event == 'push'");
+  expect(job.if).toContain("github.event.workflow_run.run_attempt > 1");
+  // A CI completion that builds nothing never takes the one waiting place in release-edge, where it would cancel the
+  // push build waiting there: its own group, by the same test as the job's.
+  const group = String(edge.concurrency.group).replace(/\s+/g, " ");
+  expect(group).toContain(
+    "github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1) && format('edge-noop-{0}', github.run_id)",
+  );
+  expect(group.indexOf("edge-noop-")).toBeLessThan(group.indexOf("'release-edge'"));
   expect(job.with.sha).toBe("${{ github.event.workflow_run.head_sha || '' }}");
   // Every job of the build checks out, and publishes, that commit.
   const build = text("build-release.yml");
@@ -82,6 +102,9 @@ test("a run for a commit edge already holds, or an older one, builds and publish
   // A newer commit than edge's builds, as does the first build of all.
   expect(plan("two", "one")).toMatchObject({ skip: "false", "has-cli": "true" });
   expect(plan("two", undefined)).toMatchObject({ skip: "false", "has-cli": "true", "build-app": "true" });
+  // A push of a commit edge already holds (main pushed back) is no different.
+  expect(plan("one", "two", "push")).toMatchObject({ skip: "true", "has-cli": "false", "build-app": "false" });
+  expect(plan("two", "one", "push")).toMatchObject({ skip: "false", "has-cli": "true" });
   // A run by hand always builds: Rebuild the app on the commit edge holds, or a dispatch from main.
   expect(plan("two", "two", "workflow_dispatch", "true")).toMatchObject({ skip: "false", "has-cli": "true", "build-app": "true" });
   expect(plan("two", "two", "workflow_dispatch")).toMatchObject({ skip: "false", "has-cli": "true" });
@@ -133,4 +156,45 @@ test("a publish never puts a build into another commit's build-<number> release"
     expect(own.log).not.toContain("is already");
     expect(own.calls).toContainEqual(expect.stringMatching(/^release upload build-0\.9\.12 /));
   }
+});
+
+/** wait-ci.sh against a stand-in gh that answers each look with the next of `answers` (the last one again once they
+ * run out; "" is a look that finds no run, "fail" one that errors): its status, output and how many looks it took. */
+function waitCi(answers: string[], start = "3"): { status: number; log: string; looks: number } {
+  const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-wait-ci-${Math.random().toString(36).slice(2)}`;
+  Bun.spawnSync(["mkdir", "-p", `${dir}/bin`]);
+  answers.forEach((a, i) => Bun.write(join(dir, `answer${i}`), a));
+  // gh: counts its calls, answers the call's own line (or the last), as `gh api -q` prints it.
+  Bun.write(
+    join(dir, "bin/gh"),
+    `#!/bin/sh\nn=$(cat "${dir}/n" 2>/dev/null || echo 0)\necho $((n + 1)) > "${dir}/n"\n` +
+      `i=$n; [ "$i" -ge ${answers.length} ] && i=${answers.length - 1}\na=$(cat "${dir}/answer$i")\n` +
+      `[ "$a" = fail ] && exit 1\n[ -n "$a" ] && echo "$a"\nexit 0\n`,
+  );
+  Bun.spawnSync(["chmod", "+x", join(dir, "bin/gh")]);
+  const ran = Bun.spawnSync(["bash", join(import.meta.dir, "../../.github/release/wait-ci.sh")], {
+    cwd: dir,
+    env: { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, RELEASE_SHA: "abc", GITHUB_REPOSITORY: "o/r", GH_TOKEN: "x", WAIT_CI_POLL: "0", WAIT_CI_START: start },
+  });
+  const looks = Number(readFileSync(join(dir, "n"), "utf8").trim());
+  Bun.spawnSync(["rm", "-rf", dir]);
+  return { status: ran.exitCode, log: `${ran.stdout.toString()}${ran.stderr.toString()}`, looks };
+}
+
+test("edge's publish waits for CI's run on its commit and goes on only once it passed", () => {
+  const url = "https://github.com/o/r/actions/runs/1";
+  // Not there yet, queued, running, a look that failed, then passed.
+  const passed = waitCi(["", `queued  ${url}`, `in_progress  ${url}`, "fail", `completed success ${url}`]);
+  expect(passed).toMatchObject({ status: 0, looks: 5 });
+  expect(passed.log).toContain(`CI passed on abc: ${url}`);
+  // A failed or cancelled CI ends the wait at once, and the build publishes nothing.
+  for (const conclusion of ["failure", "cancelled"]) {
+    const failed = waitCi([`in_progress  ${url}`, `completed ${conclusion} ${url}`]);
+    expect(failed).toMatchObject({ status: 1, looks: 2 });
+    expect(failed.log).toContain(`CI ended ${conclusion} on abc`);
+  }
+  // No CI run for the push at all: it gives up rather than wait for good (WAIT_CI_START, 0 here so no test waits).
+  expect(waitCi([""], "0")).toMatchObject({ status: 1 });
+  // A look that finds nothing once the run was seen (GitHub's API answering empty for a moment) is not "no CI".
+  expect(waitCi([`in_progress  ${url}`, "", "", `completed success ${url}`], "0")).toMatchObject({ status: 0, looks: 4 });
 });

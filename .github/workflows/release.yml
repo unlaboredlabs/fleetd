@@ -26,4 +26,6 @@ jobs:
       channel: stable
     permissions:
       contents: write
+      # build-release.yml's ci job asks for it, skipped here: a tag's build doesn't wait on CI.
+      actions: read
     secrets: inherit

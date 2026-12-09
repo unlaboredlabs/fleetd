@@ -1,9 +1,9 @@
 // Which account an agent on a model provider beside Claude runs on (Google's, for Antigravity), by the same rules as
-// Claude's (D200): each person picks their own sign-in or the workspace's key for the provider, an order's agents run on
-// its starter's pick, and leads and work nobody started run on the workspace's key, else the owner's sign-in. The hub
-// keeps each person's sign-in as where it is held and its plan (`model_accounts`), never the sign-in, and each pick
-// (`model_choices`). The workspace's key for a provider and the switch that lets members use it are kept as before
-// (providers.ts says where), so the rules themselves are Claude's `Setup`.
+// Claude's (D200): a person's work runs on their own sign-in when they made one, else on the workspace's key for the
+// provider when members may use it; an order's agents are its starter's work; leads and work nobody started run on the
+// workspace's key, else the owner's sign-in. The hub keeps each person's sign-in as where it is held and its plan
+// (`model_accounts`), never the sign-in. The workspace's key for a provider and the switch that lets members use it are
+// kept as before (providers.ts says where), so the rules themselves are Claude's `Setup`.
 //
 // At a launch on the provider's models the hub works out whose work it is (an order's starter, else the workspace's),
 // sends the account in the launch (`modelAccount`) and records it per thread under the provider's name.
@@ -91,13 +91,6 @@ export class ModelAccountStore {
       .run(this.provider.name, person, choice);
   }
 
-  private choices(): Map<string, ClaudeChoice> {
-    const out = new Map<string, ClaudeChoice>();
-    const rows = this.db.conn.query<{ person_id: string; choice: string }, [string]>("SELECT person_id, choice FROM model_choices WHERE provider = ?").all(this.provider.name);
-    for (const r of rows) if (r.choice === "subscription" || r.choice === "hub_api") out.set(r.person_id, r.choice);
-    return out;
-  }
-
   /** Everything `Setup.runsOn` reads for this provider, as it is now: its workspace key and Claude's switch. */
   setup(): Setup {
     const claude = new ClaudeAccountStore(this.db);
@@ -106,7 +99,6 @@ export class ModelAccountStore {
       this.provider.hubKey(claude),
       claude.settings(),
       this.subscriptions(),
-      this.choices(),
       people.find((p) => p.role === "owner")?.personId,
       new Map(people.map((p) => [p.personId, p.role])),
       this.provider.words,
@@ -132,6 +124,20 @@ export function forLaunch(db: HubDb, model: string | undefined, order: string | 
       message: `The workspace could not read its ${provider.title} accounts: ${e instanceof Error ? e.message : String(e)}.`,
       fix: "Try again; if it keeps failing, run fleetd doctor on the workspace's machine.",
     };
+  }
+}
+
+/**
+ * Whether a session on `model` on `person`'s own plan on `machine` goes on on the workspace's key for that provider when
+ * the plan hits its usage limit (SessionLaunch.keyFallback): the key is theirs to use and held there.
+ */
+export function keyFallback(db: HubDb, model: string | undefined, person: string, machine: string): boolean {
+  try {
+    const provider = providerOf(model);
+    const setup = provider === undefined ? new ClaudeAccountStore(db).setup() : new ModelAccountStore(db, provider).setup();
+    return setup.keyFallback(person, machine);
+  } catch {
+    return false;
   }
 }
 

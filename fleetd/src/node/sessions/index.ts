@@ -50,6 +50,7 @@ import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
 import { signinDirFor } from "../actions/model_signin.ts";
+import { keyFallbackPrompt } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
@@ -225,6 +226,14 @@ export const AUTH_CHECK_MS: [number, number] = [60_000, 180_000];
 
 /** What a node retry sends, with `--resume`, so claude picks the turn back up. */
 export const RETRY_MESSAGE = "Continue where you left off.";
+
+/** The provider a session's model runs on, as SessionSummary.keyFallback names it. */
+const providerOfModel = (model: string): "claude" | "google" | "openai" =>
+  antigravity.agyModel(model) !== undefined ? "google" : fx.fxModel(model) !== undefined ? "openai" : "claude";
+
+/** The variable that holds a bot's own key, in its Vault, for Antigravity and fx: it wins over the account the hub
+ * chose. Claude's are fleetd's own (envNameReserved), never a bot's. */
+const OWN_KEY = { google: antigravity.KEY_ENV, openai: fx.KEY_ENV } as const;
 /** About an hour of retries (retryDelayMs): a Claude outage longer than that ends the run, which says why. */
 export const MAX_RUN_RETRIES = 30;
 /** How long a lead's hosted start waits before its one more try, when its box came up but it couldn't start there
@@ -1344,6 +1353,7 @@ export class SessionService {
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
+        ...(launch.keyFallback ? { keyFallback: true } : {}),
         ...(launch.onepassword ? { onepassword: launch.onepassword } : {}),
         ...(hostedOf(launch.place) ? { hosted: hostedOf(launch.place) } : {}),
         ...(launch.size ? { size: { cpu: launch.size.cpu, memGb: launch.size.memGb } } : {}),
@@ -2246,6 +2256,7 @@ export class SessionService {
         if (this.#resendRefused(id, live, runId)) return;
       }
       if (this.#fallBack(id, live, runId, failure, unread)) return;
+      if (this.#keyFallBack(id, live, runId, failure, unread)) return;
       if (retryable(failure.class)) {
         const attempt = (this.#retries.get(runId) ?? 0) + 1;
         this.#retries.set(runId, attempt);
@@ -2764,6 +2775,50 @@ export class SessionService {
     return true;
   }
 
+  /**
+   * A turn on a person's own plan hit the plan's usage limit, and the workspace's key for that provider is theirs to use
+   * and held here (SessionLaunch.keyFallback): the session goes on on the key from now on, in a new process, and its
+   * summary says so (`keyFallback`), which the hub records for Usage. Claude resumes the same conversation on the key.
+   * Antigravity and fx keep their conversations with the sign-in, so there the turn goes again in a new conversation,
+   * with the agent's brief first. Never where a bot's own Antigravity or OpenAI key in its Vault runs the session: no
+   * plan ran it.
+   */
+  #keyFallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
+    const row = this.store.session(id);
+    if (!row || failure.class !== "usage_limit" || row.local.keyFallback !== true) return false;
+    const provider = providerOfModel(row.summary.model);
+    const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+    if (plan?.kind !== "person") return false;
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const bot = [...projectVars(this.home, row.summary.projectId), ...order];
+    if (provider !== "claude" && bot.some(([n, v]) => n === OWN_KEY[provider] && v !== "")) return false;
+    let held = false;
+    try {
+      held = (provider === "claude" ? accountSecrets(this.home, { kind: "hub" }) : provider === "google" ? geminiVars(this.home) : openaiVars(this.home)).length > 0;
+    } catch {}
+    if (!held) return false;
+    // Once: the launch's leave to fall back goes with it, so the key's own limit fails the turn as any limit does.
+    if (!this.#retries.has(runId)) this.#retries.set(runId, 0);
+    live.closing = true;
+    console.warn(`${nowIso()} WARN a plan hit its usage limit; the session goes on on the workspace's key {"sessionId":"${id}","provider":"${provider}"}`);
+    this.update(id, (c) => {
+      if (provider === "claude") c.row.local.claudeAccount = { kind: "hub" };
+      else c.row.local.modelAccount = { provider, account: { kind: "hub" } };
+      delete c.row.local.keyFallback;
+      c.row.summary.keyFallback = { provider, personId: plan.personId, at: c.at };
+    });
+    live.link.send(shutdown(10_000));
+    if (provider === "claude") {
+      this.#resend(id, runId, 0, unread);
+      return true;
+    }
+    // The conversation stays with the sign-in: a new one starts on the key, told what it is doing.
+    const dir = join(this.home, "sessions", id);
+    for (const f of ["agy-session", "fx-session"]) rmSync(join(dir, f), { force: true });
+    this.#resend(id, runId, 0, unread, keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
+    return true;
+  }
+
   /** The run stays active while the node waits, with a `node_retry` item saying why it is slow. */
   #scheduleRetry(id: string, runId: string, attempt: number, delayMs: number, failure: NonNullable<RunInfo["failure"]>, unread: boolean): void {
     this.update(id, (c) =>
@@ -2783,14 +2838,14 @@ export class SessionService {
 
   /** After `delayMs`, unless the run ended meanwhile, the session gets the run's message again (`unread`) or
    * RETRY_MESSAGE, under a fresh uuid that maps back to the run. */
-  #resend(id: string, runId: string, delayMs: number, unread: boolean): void {
+  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) {
         if (unread) this.#steers.failed(runId, "the run ended before claude took it in");
         return;
       }
-      const text = unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE;
+      const text = instead ?? (unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         const uuid = crypto.randomUUID();

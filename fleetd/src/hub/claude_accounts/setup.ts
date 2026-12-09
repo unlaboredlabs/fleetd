@@ -2,7 +2,6 @@
 // moment, whose work a launch is, and what it runs on or why it can't run.
 import type {
   ClaudeAccount,
-  ClaudeChoice,
   ClaudeHubApi,
   ClaudeRunsOn,
   ClaudeSeal,
@@ -85,13 +84,13 @@ export const OPENAI_WORDS: SetupWords = {
  * provider's under its name (`google:hub`, `google:p_abcdefgh`), so a limit on one pauses only that account. */
 export const modelAccountKey = (provider: string, a: ClaudeAccount) => (provider === "claude" ? accountKey(a) : `${provider}:${accountKey(a)}`);
 
-/** The hub's Claude setup at one moment: what a launch's account is decided from. */
+/** The hub's Claude setup at one moment: what a launch's account is decided from. A person's work runs on their own
+ * plan when they connected one, else on the workspace's key when it is theirs to use; nobody picks between them. */
 export class Setup {
   constructor(
     readonly hubApi: ClaudeHubApi | undefined,
     readonly settings: ClaudeSettings,
     readonly subscriptions: Map<string, ClaudeSubscription>,
-    readonly choices: Map<string, ClaudeChoice>,
     /** The first owner still on the hub. */
     readonly owner: string | undefined,
     readonly roles: Map<string, HubRole>,
@@ -112,10 +111,17 @@ export class Setup {
     return this.hubApi !== undefined && (this.settings.membersUseHubApi || (role !== undefined && administers(role)));
   }
 
+  /** A person's work on their own plan on `machine` may go on on the workspace's key there once the plan hits its usage
+   * limit: the key is theirs to use and held on the machine. */
+  keyFallback(person: string, machine: string): boolean {
+    return this.mayUseHubApi(person) && (this.hubHeld()?.includes(machine) ?? false);
+  }
+
   /**
    * What `whose` work runs on, on `machine` (undefined: on any machine holding it): the first of its ways that is set
-   * up, theirs to use and held on the machine. One set up but on no such machine refuses the work there rather than
-   * run it on the machine's own login.
+   * up, theirs to use and held on the machine. A person's ways are their own plan, then the workspace's key; the hub's
+   * (a lead's, an automation's) are the key, then the owner's plan. One set up but on no such machine refuses the work
+   * there rather than run it on the machine's own login.
    */
   runsOn(whose: Whose, machine?: string): ClaudeRunsOn {
     if (!this.configured()) return { kind: "machine_login" };
@@ -133,8 +139,7 @@ export class Setup {
         ...hub,
         ...(this.hubApi !== undefined && !this.mayUseHubApi(person) ? { barred: "members may not use the workspace's API on this workspace" } : {}),
       };
-      const choice = this.choices.get(person);
-      ways = choice === "subscription" ? [own] : choice === "hub_api" ? [theHub] : [own, theHub];
+      ways = [own, theHub];
     }
     const usable = ways.filter((w): w is Way & { held: string[] } => w.barred === undefined && w.held !== undefined);
     const onMachine = usable.find((w) => (machine === undefined ? w.held.length > 0 : w.held.includes(machine)));
@@ -158,11 +163,6 @@ export class Setup {
   /** What someone with no way to run does, in their own settings. */
   private connectFix(person: string): string {
     const subscribe = this.words.subscribe;
-    const choice = this.choices.get(person);
-    if (choice === "hub_api" && this.hubApi === undefined) {
-      return `The workspace has no API key yet: ${subscribe}, or ask an admin to add one on the Workspace pages of the app's Settings.`;
-    }
-    if (choice === "hub_api") return `Members may not use the workspace's API on this workspace: ${subscribe}, or ask an admin.`;
     if (this.hubApi !== undefined && !this.mayUseHubApi(person)) return `Members may not use the workspace's API on this workspace: ${subscribe}.`;
     return `Open ${this.words.place} and ${subscribe}.`;
   }
@@ -170,11 +170,9 @@ export class Setup {
   /** A person's setup as the tools show it. */
   person(person: Person): PersonClaude {
     const id = person.personId;
-    const choice = this.choices.get(id);
     const subscription = this.subscriptions.get(id);
     return {
       person: refOf(person),
-      ...(choice !== undefined ? { choice } : {}),
       ...(subscription !== undefined ? { subscription } : {}),
       mayUseHubApi: this.mayUseHubApi(id),
       runsOn: this.runsOn({ person: id }),

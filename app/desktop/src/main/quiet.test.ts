@@ -13,10 +13,18 @@ describe("isQuiet", () => {
     expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S - 1)).toBe(false);
   });
 
-  it("is never quiet while a fleetd window has the focus or another window of its own is shown", () => {
-    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, 3600)).toBe(false);
-    expect(isQuiet({ focused: true, shown: 0, others: 0, held: false }, 3600)).toBe(false);
+  it("is quiet with fleetd in front once nobody has touched the keyboard or mouse for a while, never sooner", () => {
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, QUIET_IDLE_S)).toBe(true);
+    // Typing or dragging is input: the idle clock starts again.
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, QUIET_IDLE_S - 1)).toBe(false);
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, 0)).toBe(false);
+    // In front with a draft's files or an open dialog: held, however long nobody is near.
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: true }, 3600)).toBe(false);
+  });
+
+  it("is never quiet while another window of its own is shown", () => {
     expect(isQuiet({ focused: false, shown: 0, others: 1, held: false }, 3600)).toBe(false);
+    expect(isQuiet({ focused: true, shown: 1, others: 1, held: false }, 3600)).toBe(false);
   });
 
   it("is never quiet while a page holds what a restart would lose: a dialog, a field typed into, a draft's files", () => {
@@ -64,6 +72,12 @@ describe("the restart marker", () => {
     markRestart(f, { version: "0.9.240+20261209.abc1234", at: 1_000, window: "shown", hash: "#/chat/x" });
     expect(takeRestart(f, "0.9.240+20261209.abc1234", 2_000)).toMatchObject({ window: "shown", hash: "#/chat/x" });
     expect(takeRestart(f, "0.9.240+20261209.abc1234", 2_000)).toBeNull();
+    // In front when it restarted: in front again.
+    markRestart(f, { version: "0.9.240", at: 1_000, window: "shown", focused: true, hash: "#/chat/x" });
+    expect(takeRestart(f, "0.9.240", 2_000)).toMatchObject({ window: "shown", focused: true });
+    // Only a shown window comes back in front.
+    markRestart(f, { version: "0.9.240", at: 1_000, window: "minimized", focused: true, hash: "" });
+    expect(takeRestart(f, "0.9.240", 2_000)?.focused).toBeUndefined();
     expect(restartFailed(f, "0.9.240+20261209.abc1234")).toBe(false);
   });
 

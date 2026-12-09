@@ -6,10 +6,12 @@
 // database so both give the same figures. Nothing here needs bun:sqlite at run time.
 import type {
   HubRole,
+  KeyFallbackData,
   Person,
   WorkspaceUsageBot,
   WorkspaceUsageCounts,
   WorkspaceUsageDay,
+  WorkspaceUsageKeyFallback,
   WorkspaceUsageMember,
   WorkspaceUsageOutput,
 } from "../../shared/contracts.ts";
@@ -138,12 +140,20 @@ export type Rows = {
   botMs: { key: string; ms: number }[];
   personMs: { who: string; ms: number }[];
   now: { queued: number; running: number; waiting: number }[];
+  /** usage.key_fallback events of the last KEY_FALLBACK_DAYS whatever the period (the event log keeps 30 days),
+   * newest first, at most KEY_FALLBACKS: when, the bot (machine and project), and the event's KeyFallbackData as JSON.
+   * Absent from an older reader: none shown. */
+  keyFallbacks?: { at: number; m: string | null; p: string | null; data: string }[];
 };
+
+/** The most moves to the workspace's key Usage lists, and over how many days. */
+export const KEY_FALLBACKS = 50;
+export const KEY_FALLBACK_DAYS = 30;
 
 export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
   const frame = period(i);
   const { since, prevSince, until } = frame;
-  const [facts, perDay, merges, fleetMs, botMs, personMs, now] = await Promise.all([
+  const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks] = await Promise.all([
     q<Rows["facts"][number]>(
       `SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, f.at_ms >= ?1 AS cur, COUNT(*) AS n
        FROM usage_facts f
@@ -184,8 +194,13 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
          (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS waiting`,
       [],
     ),
+    q<NonNullable<Rows["keyFallbacks"]>[number]>(
+      `SELECT created_ms AS at, machine_id AS m, json_extract(data, '$.projectId') AS p, json_extract(data, '$.data') AS data FROM events
+       WHERE type = 'usage.key_fallback' AND created_ms >= ?1 AND created_ms <= ?2 ORDER BY seq DESC LIMIT ${KEY_FALLBACKS}`,
+      [until - KEY_FALLBACK_DAYS * DAY_MS, until],
+    ),
   ]);
-  return assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now }, i, frame);
+  return assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks }, i, frame);
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */
@@ -279,9 +294,11 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame): WorkspaceUsageOut
     .filter((b) => any(b.counts))
     .sort((a, b) => b.counts.agentMs - a.counts.agentMs || b.counts.orders - a.counts.orders || a.name.localeCompare(b.name));
 
+  const fallbacks = keyFallbackLines(rows.keyFallbacks ?? [], i.people);
   return {
     bots: usage,
     days,
+    ...(fallbacks.length > 0 ? { keyFallbacks: fallbacks } : {}),
     members,
     now: now[0] ?? { queued: 0, running: 0, waiting: 0 },
     previous: whole.done("previous"),
@@ -290,4 +307,28 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame): WorkspaceUsageOut
     unattributed,
     until: isoMs(until),
   };
+}
+
+/** The moves to the workspace's key as Usage lists them, each with its person (a removed one's id as their name). */
+function keyFallbackLines(rows: NonNullable<Rows["keyFallbacks"]>, people: Person[]): WorkspaceUsageKeyFallback[] {
+  return rows.flatMap((r) => {
+    let data: Partial<KeyFallbackData>;
+    try {
+      data = (JSON.parse(r.data) as typeof data | null) ?? {};
+    } catch {
+      return [];
+    }
+    if (typeof data.personId !== "string" || typeof data.provider !== "string" || typeof data.text !== "string") return [];
+    const personId = data.personId;
+    const person = people.find((p) => p.personId === personId);
+    return [
+      {
+        at: isoMs(r.at),
+        person: { personId, name: person?.name ?? personId },
+        ...(r.m !== null && r.p !== null ? { projectRef: { machineId: r.m, projectId: r.p } } : {}),
+        provider: data.provider,
+        text: data.text,
+      },
+    ];
+  });
 }
