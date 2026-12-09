@@ -315,7 +315,7 @@ export const ArtifactLinks = createContext<((url: string) => boolean) | undefine
 /** Structured mentions for the current bubble, so `@Name` tokens render inline as neutral mention chips. */
 const MentionRenderContext = createContext<{ readonly mentions: readonly BubbleMention[]; readonly onPress?: ((mention: BubbleMention) => void) | undefined } | undefined>(undefined);
 
-function MentionText({ text, onAccent, plain }: { text: string; onAccent: boolean; plain: boolean }) {
+function MentionText({ text, ink, onAccent, plain, small = false }: { text: string; ink: string; onAccent: boolean; plain: boolean; small?: boolean }) {
   const t = useTheme();
   const ctx = useContext(MentionRenderContext);
   if (ctx === undefined || ctx.mentions.length === 0 || !text.includes("@")) {
@@ -326,23 +326,55 @@ function MentionText({ text, onAccent, plain }: { text: string; onAccent: boolea
     <>
       {runs.map((r, i) => {
         if (r.t === "text") return plain ? <Fragment key={i}>{r.text}</Fragment> : <Names key={i} text={r.text} />;
+        const self = r.mention.self === true;
+        // Rounded inline chip matching the desktop's neutral pill: subtle translucent white on the dark sent bubble,
+        // calm hairline neutral tint on incoming bubbles, a step stronger when mentioning you.
         const fill = onAccent
-          ? r.mention.self === true
-            ? "rgba(255,255,255,0.28)"
-            : "rgba(255,255,255,0.18)"
-          : r.mention.self === true
-            ? t.fill
-            : t.fillQuiet;
+          ? self
+            ? "rgba(255,255,255,0.22)"
+            : "rgba(255,255,255,0.14)"
+          : t.dark
+            ? self
+              ? "rgba(255,255,255,0.16)"
+              : "rgba(255,255,255,0.10)"
+            : self
+              ? "rgba(15,23,32,0.10)"
+              : "rgba(15,23,32,0.06)";
+        const border = onAccent
+          ? self
+            ? "rgba(255,255,255,0.34)"
+            : "rgba(255,255,255,0.22)"
+          : t.dark
+            ? self
+              ? "rgba(255,255,255,0.28)"
+              : "rgba(255,255,255,0.18)"
+            : self
+              ? "rgba(15,23,32,0.22)"
+              : "rgba(15,23,32,0.14)";
         const pressable = r.mention.kind === "bot" && r.mention.chatKey !== undefined && ctx.onPress !== undefined;
-        return (
-          <Text
-            key={i}
-            accessibilityRole={pressable ? "link" : undefined}
-            onPress={pressable ? () => ctx.onPress?.(r.mention) : undefined}
-            style={[styles.mentionChip, r.mention.self === true && styles.mentionSelf, { backgroundColor: fill }]}
-          >
-            {`\u2009${r.text}\u2009`}
+        const label = (
+          <Text style={[small ? styles.mentionLabelSmall : styles.mentionLabel, self && styles.mentionSelf, { color: ink }]} numberOfLines={1}>
+            {r.text}
           </Text>
+        );
+        const chipStyle = [small ? styles.mentionChipSmall : styles.mentionChip, { backgroundColor: fill, borderColor: border }];
+        if (pressable) {
+          return (
+            <Pressable
+              key={i}
+              accessibilityRole="link"
+              accessibilityLabel={`Open ${r.mention.label}`}
+              onPress={() => ctx.onPress?.(r.mention)}
+              style={({ pressed }) => [...chipStyle, pressed && styles.codePressed]}
+            >
+              {label}
+            </Pressable>
+          );
+        }
+        return (
+          <View key={i} style={chipStyle}>
+            {label}
+          </View>
         );
       })}
     </>
@@ -359,10 +391,10 @@ function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inli
         switch (n.t) {
           case "text":
             // fleetd's ids in the words by name (Names): an agent's or an order's title, plus structured @ mentions.
-            return <MentionText key={i} text={n.text} onAccent={onAccent} plain={false} />;
+            return <MentionText key={i} text={n.text} ink={ink} onAccent={onAccent} plain={false} small={small} />;
           case "person":
             // A person's name as written: "Check T6168" names no agent, while structured @ mentions still render as chips.
-            return <MentionText key={i} text={n.text} onAccent={onAccent} plain />;
+            return <MentionText key={i} text={n.text} ink={ink} onAccent={onAccent} plain small={small} />;
           case "code": {
             const kind = refOf(n.text);
             if (kind === "agent" || kind === "order") return <Name key={i} of={{ id: n.text.trim(), kind, opens: false }} />;
@@ -431,7 +463,24 @@ const styles = StyleSheet.create({
   sideways: { flexGrow: 0 },
   rule: { height: StyleSheet.hairlineWidth, marginVertical: space.xs },
   strong: { fontWeight: "600" },
-  mentionChip: { fontWeight: "600", borderRadius: 4, overflow: "hidden" },
+  mentionChip: {
+    borderRadius: 6,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    transform: [{ translateY: 3.5 }],
+  },
+  mentionChipSmall: {
+    borderRadius: 5,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 4,
+    paddingVertical: 0.5,
+    transform: [{ translateY: 2.5 }],
+  },
+  mentionLabel: { fontSize: 16, lineHeight: 20, fontWeight: "600" },
+  mentionLabelSmall: { fontSize: 12, lineHeight: 16, fontWeight: "600" },
   mentionSelf: { fontWeight: "700" },
   em: { fontStyle: "italic" },
   del: { textDecorationLine: "line-through" },
