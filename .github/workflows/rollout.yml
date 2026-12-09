@@ -17,7 +17,10 @@
 # says what each write would be and which feeds and stages would move, and changes nothing: a drill before launch
 # day, `-f action=halt -f build=<the newest build> -f dry_run=true`. A flag has no
 # concurrency group: a queued run would cancel a waiting one and drop its halt; each write reads rollout.json back
-# instead. Only the ticker has one, which never cancels the ticker running.
+# instead. Only the ticker has one, which never cancels the ticker running. A start that waits behind it gives its
+# waiting place to the next one (GitHub keeps one waiting run per group), so while main keeps merging, Actions lists
+# run after run as cancelled: those are waiting starts, never the ticker, which ticks with main's newest code anyway
+# (fleetd/test/rollout_workflow.test.ts).
 name: Rollout
 
 on:
