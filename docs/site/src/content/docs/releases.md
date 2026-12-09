@@ -26,8 +26,13 @@ rolled out.
 2. **Everyone, in stages.** Then it reaches 10% of workspaces, 50% an hour later, and every workspace after 3 hours.
 
 Each workspace is in a fixed stage, worked out from a random id it creates for itself and keeps. Workspaces never report which
-build they run, and nothing is sent from your workspace. The desktop app follows the same stages with its own id. The phone
-app's updates go through stages of their own (see [Over-the-air updates](/docs/mobile#updates)).
+build they run, and nothing is sent from your workspace. The phone app's updates go through stages of their own (see
+[Over-the-air updates](/docs/mobile#updates)).
+
+The desktop app takes each build as soon as the throwaway workspace passed it, every app at once, without waiting for
+the cloud or the stages. It guards itself instead: if a new version's window crashes twice in its first 10 minutes, or
+it twice fails to open one, the app goes back to the version before and never takes that one again (see
+[Updating & uninstall](/docs/updating-and-uninstall#app)).
 
 A machine still on a fleetd from before these versions can only take the newest build. While your workspace runs an older
 one, Settings › Workspace › Machines › Updates says that machine is waiting. It updates once the workspace runs the newest build,
