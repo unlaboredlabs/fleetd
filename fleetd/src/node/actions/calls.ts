@@ -18,6 +18,7 @@ import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, resealSignin } from "./model_signin.ts";
+import { claudeSignin } from "./claude_signin.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
 import { resealBotSecrets } from "./bot_reseal.ts";
 import { probe } from "./mcp_probe.ts";
@@ -69,6 +70,7 @@ export const OPS = [
   "openai_key_test",
   "onepassword_token_reseal",
   "model_signin",
+  "claude_signin",
   "model_signin_secret",
   "model_signin_reseal",
   "bot_secrets_reseal",
@@ -153,8 +155,9 @@ function projectToken(home: string, projectId: string): string | undefined {
 }
 
 /** A workspace key tried before it is saved (`claude_account_test` with `trial`): its endpoint lists one model for it,
- * which costs nothing and runs no model. `refused` when the endpoint refused the key itself; any other failure (no
- * answer, a gateway with no model list) says nothing of the key. The key is kept nowhere. */
+ * then one message of one token tells a key with no credit (`tryAccountApi`). `refused` when the endpoint refused the
+ * key itself; any other failure (no answer, a gateway with no model list, no credit) says nothing against saving it.
+ * The key is kept nowhere. */
 async function trialKey(sealed: string, endpoint: string | undefined, boxKey: NodeBoxKey | undefined): Promise<SessionOutput> {
   let key: string;
   try {
@@ -246,6 +249,17 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         if (error instanceof CallRefusal) throw error;
         throw invalid((error as Error).message);
       }
+    }
+    case "claude_signin": {
+      let out: { loginUrl?: string; fingerprint?: string };
+      try {
+        out = await claudeSignin(home, ctx.runnerEnv(), ctx.claudeBin, call.personId, call.code?.trim() || undefined);
+      } catch (error) {
+        if (error instanceof CallRefusal) throw error;
+        throw invalid((error as Error).message);
+      }
+      if (out.fingerprint !== undefined) await ctx.accountChanged?.().catch(() => {});
+      return { kind: "claude_signin", ...out };
     }
     case "model_signin_secret": {
       const fingerprint = asInvalid(() => applySignin(home, call.provider, call.personId, call.set?.sealed, ctx.boxKey));

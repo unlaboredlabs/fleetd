@@ -32,6 +32,7 @@ export const AUDITED_TOOLS = [
   "github_app_create",
   "github_app_remove",
   "claude_subscription_set",
+  "claude_signin",
   "claude_subscription_remove",
   "model_signin",
   "model_signin_remove",

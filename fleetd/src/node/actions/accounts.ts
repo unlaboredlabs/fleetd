@@ -88,7 +88,17 @@ export function applySecret(file: string, what: string, set: ClaudeSecretSet | u
     if (!held) throw new Error(`this machine holds no ${what}: seal it again`);
     value = held.value;
   } else value = opened(set.sealed, what, boxKey);
-  const saved: AccountFile = { value, ...(set.endpoint !== undefined ? { endpoint: set.endpoint } : {}) };
+  return writeSecret(file, what, { value, ...(set.endpoint !== undefined ? { endpoint: set.endpoint } : {}) });
+}
+
+/** A person's subscription made on this machine (Sign in with Claude, ./claude_signin.ts), kept as a sealed one is.
+ * Its fingerprint. */
+export const saveSubscription = (home: string, personId: string, token: string): string => {
+  const account: ClaudeAccount = { kind: "person", personId };
+  return writeSecret(path(home, account), shown(account), { value: token });
+};
+
+function writeSecret(file: string, what: string, saved: AccountFile): string {
   try {
     mkdirPrivate(dirname(file));
   } catch (error) {
@@ -102,7 +112,7 @@ export function applySecret(file: string, what: string, set: ClaudeSecretSet | u
   } finally {
     bytes.fill(0);
   }
-  return fingerprintOf(value);
+  return fingerprintOf(saved.value);
 }
 
 /** A secret sealed to this machine's box key, opened: one line of at most 4 KiB, or an error naming `what`. */
@@ -291,8 +301,9 @@ export async function tryAccount(binary: string, env: Env, accountVars: Vars): P
 }
 
 /** An account's Test where no Claude Code runs (the hub's runner, whose agents' Claude Code is in their boxes): the
- * account's endpoint lists its models for the key or token, which costs nothing and runs no model. `env` holds the
- * account's variables; what fails says the endpoint's answer, never the value. */
+ * account's endpoint lists its models for the key or token, then a key (not a subscription's token) sends one message
+ * of one token on Haiku (`tryMessage`), which a key with no credit left is refused. `env` holds the account's
+ * variables; what fails says the endpoint's answer, never the value. */
 export async function tryAccountApi(env: Env, fetcher: Fetcher = fetch): Promise<void> {
   const base = (env[BASE_URL_ENV] ?? "https://api.anthropic.com").replace(/\/+$/, "");
   const headers: Record<string, string> = { "anthropic-version": "2023-06-01" };
@@ -310,7 +321,39 @@ export async function tryAccountApi(env: Env, fetcher: Fetcher = fetch): Promise
   }
   const body = (await response.text()).slice(0, 300);
   if (!response.ok) throw new EndpointRefused(`${base} refused it (HTTP ${response.status}): ${body}`, response.status);
+  // A subscription's token has no credit of its own, and a message on it spends its plan's usage: the list says enough.
+  if (headers["anthropic-beta"] === undefined) await tryMessage(base, headers, fetcher);
 }
+
+/** The model of a Test's one message: Anthropic's cheapest. */
+export const TRY_MESSAGE_MODEL = "claude-haiku-4-5";
+
+/**
+ * One message of one token out on the key, after its model list answered: the list answers for a key whose account
+ * has no credit left, a message is refused (Anthropic's 400 "Your credit balance is too low"). On 2026-12-09 the QA
+ * workspaces' key passed its Test ("Worked") while every lead turn on it failed in a second on that refusal. Only that
+ * refusal fails the Test: any other answer (a gateway without the model, or no messages route) says nothing new of a
+ * key its endpoint already listed models for.
+ */
+async function tryMessage(base: string, headers: Record<string, string>, fetcher: Fetcher): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetcher(`${base}/v1/messages`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ model: TRY_MESSAGE_MODEL, max_tokens: 1, messages: [{ role: "user", content: "OK" }] }),
+      signal: AbortSignal.timeout(TRY_TIMEOUT_MS),
+    });
+  } catch {
+    return;
+  }
+  if (response.ok) return;
+  const body = (await response.text()).slice(0, 300);
+  if (CREDIT_REFUSED.test(body)) throw new EndpointRefused(`${base} refused a message on it (HTTP ${response.status}): ${body}`, response.status);
+}
+
+/** Anthropic's words for a key whose account has no prepaid credit left. */
+const CREDIT_REFUSED = /credit balance is too low/i;
 
 /** tryAccountApi's endpoint answered, with an error: `status` says whether it refused the key itself (401, 403). */
 export class EndpointRefused extends Error {
@@ -405,8 +448,9 @@ export function openaiVars(home: string): Vars {
 
 /**
  * Whether OpenAI (or the endpoint saved with the key) takes the workspace's OpenAI key this node holds: one model list,
- * which costs nothing and runs no model. Throws in the endpoint's words, the key never in them: EndpointRefused when it
- * answered with an error (401 for a key it doesn't know, 403).
+ * then one embedding of one word, which a key with no credit left is refused (`tryQuota`). Throws in the endpoint's
+ * words, the key never in them: EndpointRefused when it answered with an error (401 for a key it doesn't know, 403;
+ * 429 with OPENAI_NO_CREDIT for no credit). Gemini's stays a model list: Google says no credit as it says a rate limit.
  */
 export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Promise<void> {
   const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
@@ -419,11 +463,39 @@ export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Prom
   } catch (error) {
     throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
   }
-  if (response.ok) return;
+  if (response.ok) return tryQuota(base, file.value, fetcher);
   const body = await response.text();
   let said: string | undefined;
   try {
     said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message as string | undefined;
   } catch {}
   throw new EndpointRefused(mask(`OpenAI refused the key (HTTP ${response.status}): ${typeof said === "string" ? said : body.slice(0, 300)}`), response.status);
+}
+
+/** The model of an OpenAI key's Test's one call: an embedding of one word, OpenAI's cheapest billed call. */
+export const TRY_EMBEDDING_MODEL = "text-embedding-3-small";
+
+/** What an OpenAI key's Test says of a key whose account has no credit left. */
+export const OPENAI_NO_CREDIT = "This key is out of credit: OpenAI said “You exceeded your current quota”. Add credits in the OpenAI Platform (Billing), then test it again.";
+
+/**
+ * One embedding of one word on the key, after its model list answered: the list answers for a key whose account has
+ * no credit left, a billed call is refused (429 `insufficient_quota`). Only that refusal fails the Test: any other
+ * answer (an endpoint without embeddings) says nothing new of a key it already listed models for.
+ */
+async function tryQuota(base: string, key: string, fetcher: Fetcher): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetcher(`${base}/embeddings`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: TRY_EMBEDDING_MODEL, input: "OK" }),
+      signal: AbortSignal.timeout(GEMINI_TRY_MS),
+    });
+  } catch {
+    return;
+  }
+  if (response.ok) return;
+  const body = await response.text();
+  if (/insufficient_quota|exceeded your current quota/i.test(body)) throw new EndpointRefused(OPENAI_NO_CREDIT, response.status);
 }

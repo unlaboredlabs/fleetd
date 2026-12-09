@@ -101,8 +101,9 @@ export class Logins {
   }
 
   /** Types `code` into the waiting login, then Enter a moment later, and answers its last words once it ended well.
-   * Its words never repeat the code. A code it refuses throws at once, the login still waiting for another. */
-  async finish(rawCode: string): Promise<string> {
+   * Its words never repeat the code. A code it refuses throws at once, the login still waiting for another. `seen`
+   * gets all it printed once it ended well (`claude setup-token`'s token is in it), before the login is forgotten. */
+  async finish(rawCode: string, seen?: (output: string) => void): Promise<string> {
     const code = rawCode.trim();
     const w = this.#waiting;
     if (!w || Date.now() - w.started >= ABANDONED_MS) {
@@ -126,12 +127,15 @@ export class Logins {
         await Bun.sleep(100);
         const exit = w.proc.exitCode;
         const words = said();
+        if (exit === 0) seen?.(w.output.text);
         this.end();
         if (exit === 0) return words;
         throw new Error(`${w.name} failed: ${words}`);
       }
       const since = w.output.text.slice(from);
-      if (REFUSED.test(since)) throw new Error(`${w.name} failed: ${lastWords(since.replaceAll(code, ""))}`);
+      // The line that refused it, not the prompt claude asks again with.
+      const refused = since.replaceAll(code, "").split(/\r?\n/).findLast((l) => REFUSED.test(l));
+      if (refused !== undefined) throw new Error(`${w.name} failed: ${lastWords(refused)}`);
       if (Date.now() >= until) {
         const words = said();
         this.end();

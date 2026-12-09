@@ -52,6 +52,7 @@ import { backTo, infoOptions, manageScreens, newChatOptions, pushed, sheet } fro
 import { Devices } from "./src/screens/Devices";
 import { About, Licence } from "./src/screens/Licences";
 import { Billing } from "./src/screens/Billing";
+import { AgentConnector, ConnectorConnection } from "./src/screens/AgentConnector";
 import { Claude } from "./src/screens/Claude";
 import { Google } from "./src/screens/Google";
 import { OpenAI } from "./src/screens/OpenAI";
@@ -839,6 +840,8 @@ function SettingsScreens() {
       <SettingsStack.Screen name="Settings" component={Settings} options={backTo(t, () => root.goBack())} />
       <SettingsStack.Screen name="Devices" component={Devices} options={{ ...pushed(t, "Devices"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Billing" component={Billing} options={large("Billing")} />
+      <SettingsStack.Screen name="AgentConnector" component={AgentConnector} options={large("Agent connector")} />
+      <SettingsStack.Screen name="ConnectorConnection" component={ConnectorConnection} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
       <SettingsStack.Screen name="Claude" component={Claude} options={{ ...pushed(t, "Anthropic"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Google" component={Google} options={{ ...pushed(t, "Google"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="OpenAI" component={OpenAI} options={{ ...pushed(t, "OpenAI"), headerLargeTitleEnabled: false }} />

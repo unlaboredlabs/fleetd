@@ -3044,11 +3044,34 @@ export type ClaudeSettingsSetOutput = {
   truncated?: boolean;
 };
 
+/** Sign in with Claude: the caller's own subscription made on an agent machine, which runs `claude setup-token` and
+ * keeps the token it prints. Without code it starts; with code it finishes on the machine where it started. */
+export type ClaudeSigninInput = {
+  /** The code Claude's sign-in page showed; absent starts a sign-in. */
+  code?: string;
+  /** The machine to sign in on; absent: one already holding the caller's subscription, else the first agent machine
+   * online. */
+  machineId?: MachineId;
+};
+
+export type ClaudeSigninOutput = {
+  /** The page to sign in at on the person's own device, then call again with the code it shows. */
+  loginUrl?: string;
+  me?: PersonClaude;
+  missingOn?: MachineId[];
+  next?: string;
+  /** Signed in: the subscription is connected. */
+  signedIn?: true;
+  truncated?: boolean;
+};
+
 /** A person's connected subscription: never the token, only where it is. */
 export type ClaudeSubscription = {
   connectedAt: Timestamp;
   lastTest?: ClaudeTest;
   sealedOn: ClaudeSealedOn[];
+  /** Made by Sign in with Claude (claude_signin); absent: a token the person pasted (claude_subscription_set). */
+  signedIn?: true;
 };
 
 export type ClaudeSubscriptionRemoveInput = { [key: string]: unknown };
@@ -12339,6 +12362,7 @@ export interface ToolMap {
   claude_hub_api_remove: { input: ClaudeHubApiRemoveInput; output: ClaudeHubApiRemoveOutput };
   claude_hub_api_set: { input: ClaudeHubApiSetInput; output: ClaudeHubApiSetOutput };
   claude_settings_set: { input: ClaudeSettingsSetInput; output: ClaudeSettingsSetOutput };
+  claude_signin: { input: ClaudeSigninInput; output: ClaudeSigninOutput };
   claude_subscription_remove: { input: ClaudeSubscriptionRemoveInput; output: ClaudeSubscriptionRemoveOutput };
   claude_subscription_set: { input: ClaudeSubscriptionSetInput; output: ClaudeSubscriptionSetOutput };
   decisions_list: { input: DecisionsListInput; output: DecisionsListOutput };
