@@ -7,19 +7,33 @@
 // kept on this computer too, only so a launch shows them before the hub answers: a change is never made to those, but
 // to the hub's own list, read first (changeSections), since the list sent replaces the hub's. Which sections are
 // folded is this computer's alone (sidebarState.ts). The list's lines and each change to the sections are pure, so
-// they are unit-tested.
-import { useEffect, useState } from "react";
+// they are unit-tested. A hidden bot (W1358) is in Hidden, a section of yours like the others (so it goes with them to
+// each of your devices) that is drawn last, under its own label, folded until you open it; it has no rename, no move
+// and no remove, and goes with its last bot like any other. A bot's menu hides it or unhides it.
+import { useEffect, useMemo, useState } from "react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { ahead, keptPerHub } from "./ahead";
 import { projectId } from "./model";
-import { BOTS_SECTION } from "./sidebarLayout";
+import { BOTS_SECTION, HIDDEN_SECTION } from "./sidebarLayout";
 
 /** The label over the chats in none of your sections, once one of yours shows: Bots, first, folding as yours do, but
  * none of yours (no rename, no move, no remove), and kept by no hub. The phone's list calls it the same (mobile
  * sections.ts BOTS). */
 export const BOTS: ChatSection = { id: BOTS_SECTION, name: "Bots", chats: [] };
+
+/** Where your hidden bots are (W1358): one of your sections, kept on the hub with the others, drawn last. */
+export const HIDDEN: ChatSection = { id: HIDDEN_SECTION, name: "Hidden", chats: [] };
+
+/** Whether a section is one you made and name, not Hidden or Bots. */
+export const ownSection = (section: ChatSection): boolean => section.id !== HIDDEN_SECTION && section.id !== BOTS_SECTION;
+
+/** Your sections with Hidden last, where it is drawn, whatever another device sent. */
+export const hiddenLast = (sections: readonly ChatSection[]): readonly ChatSection[] => {
+  const at = sections.findIndex((s) => s.id === HIDDEN_SECTION);
+  return at === -1 || at === sections.length - 1 ? sections : [...sections.filter((s) => s.id !== HIDDEN_SECTION), sections[at] as ChatSection];
+};
 
 /** The hub's limits (chat_sections_set), checked here first so what it would refuse is said before it is sent. */
 export const SECTION_NAME_MAX = 40;
@@ -47,6 +61,13 @@ export const moveChat = (sections: readonly ChatSection[], chat: ProjectRef, to:
 /** A new section, last, with `chat` as its first. */
 export const addSection = (sections: readonly ChatSection[], id: string, name: string, chat: ProjectRef): readonly ChatSection[] =>
   kept([...without(sections, projectId(chat)), { id, name: name.trim(), chats: [chat] }]);
+
+/** `chat` into Hidden, which is made with its first. */
+export const hideChat = (sections: readonly ChatSection[], chat: ProjectRef): readonly ChatSection[] =>
+  sections.some((s) => s.id === HIDDEN_SECTION) ? moveChat(sections, chat, HIDDEN_SECTION) : addSection(sections, HIDDEN.id, HIDDEN.name, chat);
+
+/** Whether `chat` is hidden. */
+export const isHidden = (sections: readonly ChatSection[], chat: ProjectRef): boolean => sectionOf(sections, projectId(chat))?.id === HIDDEN_SECTION;
 
 /** Whether one more section fits once `chat` has left its own: the hub keeps up to SECTIONS_MAX. */
 export const roomForSection = (sections: readonly ChatSection[], chat: ProjectRef): boolean => kept(without(sections, projectId(chat))).length < SECTIONS_MAX;
@@ -93,7 +114,7 @@ export const sectionNameProblem = (sections: readonly ChatSection[], name: strin
   const length = Array.from(trimmed).length;
   if (length === 0) return "A section needs a name";
   if (length > SECTION_NAME_MAX) return `Keep it to ${String(SECTION_NAME_MAX)} characters: this one has ${String(length)}`;
-  if (sections.some((s) => s.id !== except && s.name === trimmed)) return `You already have a section named “${trimmed}”`;
+  if (sections.some((s) => s.id !== except && s.id !== HIDDEN_SECTION && s.name === trimmed)) return `You already have a section named “${trimmed}”`;
   return undefined;
 };
 
@@ -115,8 +136,9 @@ export type SectionLine<R> =
 /**
  * The list under the pins, from its rows in their order (`rows`: the chats on show that aren't pinned): the chats in no
  * section on top, then each section in your order under its label. A section with no chat on show (all pinned or
- * archived) has no label; a folded one (`folded`) is its label alone. Once a label shows, the chats in none have theirs
- * too, Bots (BOTS); with none, the list is the chats alone.
+ * archived) has no label; a folded one (`folded`) is its label alone. Once a label of yours shows, the chats in none
+ * have theirs too, Bots (BOTS); with none, the list is the chats alone. Hidden comes last, and its dot is only for a
+ * bot that waits on you: a new message in a hidden bot stays quiet.
  */
 export const sectionLines = <R extends Marked>(rows: ReadonlyArray<R>, sections: readonly ChatSection[], folded: (id: string) => boolean): ReadonlyArray<SectionLine<R>> => {
   const known = new Set(sections.map((s) => s.id));
@@ -124,14 +146,14 @@ export const sectionLines = <R extends Marked>(rows: ReadonlyArray<R>, sections:
   const group = (section: ChatSection, inside: ReadonlyArray<R>) => {
     if (inside.length === 0) return;
     const isFolded = folded(section.id);
-    const dot = inside.some((r) => r.want !== undefined) ? "you" : inside.some((r) => r.unread) ? "new" : undefined;
+    const dot = inside.some((r) => r.want !== undefined) ? "you" : section.id !== HIDDEN_SECTION && inside.some((r) => r.unread) ? "new" : undefined;
     lines.push({ t: "section", section, folded: isFolded, count: inside.length, dot });
     if (!isFolded) for (const row of inside) lines.push({ t: "chat", row });
   };
-  for (const section of sections) group(section, rows.filter((r) => r.section === section.id));
+  for (const section of hiddenLast(sections)) group(section, rows.filter((r) => r.section === section.id));
   const mine = lines.splice(0);
   const none = rows.filter((r) => r.section === undefined || !known.has(r.section));
-  if (mine.length === 0) return none.map((row) => ({ t: "chat", row }));
+  if (!mine.some((l) => l.t === "section" && ownSection(l.section))) return [...none.map((row): SectionLine<R> => ({ t: "chat", row })), ...mine];
   group(BOTS, none);
   return [...lines, ...mine];
 };
@@ -174,7 +196,8 @@ export const useSections = (): readonly ChatSection[] | undefined => {
   useEffect(() => {
     if (read !== undefined) before.keep(hub, read);
   }, [hub, read]);
-  return want ?? read ?? last;
+  const sections = want ?? read ?? last;
+  return useMemo(() => (sections === undefined ? undefined : hiddenLast(sections)), [sections]);
 };
 
 /**

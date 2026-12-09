@@ -6,7 +6,6 @@ import {
   claudeStepOf,
   profilePlan,
   startingDefault,
-  STARTING_NOTE,
 } from "./model";
 
 
@@ -16,7 +15,6 @@ const profile = (p: Partial<Profile> & Pick<Profile, "id" | "name">): Profile =>
   effort: "high",
   fast: false,
   model: "claude-opus-5-5",
-  note: "",
   updatedAt: "2026-11-18T00:00:00.000Z",
   ...p,
 });
@@ -34,7 +32,7 @@ describe("the Claude step", () => {
 describe("the model step", () => {
   it("puts the workspace on the model picked only while its default is the one it started with; else only the new bot", () => {
     const models = [{ id: "claude-opus-5-5" }, { id: "gemini-4-neon" }];
-    const starting = [profile({ id: 1, name: "high", default: true, note: STARTING_NOTE }), profile({ id: 2, name: "medium" })];
+    const starting = [profile({ id: 1, name: "high", default: true }), profile({ id: 2, name: "medium" })];
     expect(startingDefault(starting)).toBe(true);
     // Already on it: nothing to do.
     expect(profilePlan(starting, models, "claude")).toEqual({ kind: "none" });
@@ -43,8 +41,8 @@ describe("the model step", () => {
     const withGemini = [...starting, profile({ id: 4, name: "gemini", model: "gemini-4-argon" })];
     expect(profilePlan(withGemini, models, "google")).toEqual({ kind: "use", id: 4 });
     // Set by a person (another default, `high` edited since, or a lead profile marked): only the bot's lead.
-    const another = [profile({ id: 1, name: "high", note: STARTING_NOTE }), profile({ id: 2, name: "medium" }), profile({ id: 3, name: "opus", default: true })];
-    const edited = [profile({ id: 1, name: "high", default: true, note: STARTING_NOTE, updatedAt: "2026-11-20T00:00:00Z" }), profile({ id: 2, name: "medium" })];
+    const another = [profile({ id: 1, name: "high" }), profile({ id: 2, name: "medium" }), profile({ id: 3, name: "opus", default: true })];
+    const edited = [profile({ id: 1, name: "high", default: true, updatedAt: "2026-11-20T00:00:00Z" }), profile({ id: 2, name: "medium" })];
     const marked = [...starting, profile({ id: 5, name: "sonnet", lead: true })];
     for (const set of [another, edited, marked]) {
       expect(startingDefault(set)).toBe(false);

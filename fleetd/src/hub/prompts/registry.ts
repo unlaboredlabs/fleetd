@@ -123,9 +123,9 @@ export const ENTRIES: RegistryEntry[] = [
     title: "Task profiles",
     sentWhen: "after the lead prompt, while the bot allows more than the default profile (its Allowed profiles)",
     default: d4,
-    placeholders: "default!=the default profile's name; profiles!=each profile the bot allows, a line each with its note",
+    placeholders: "default!=the default profile's name; profiles!=each profile the bot allows, a line each, then the bot's Which profile for what (its own, else the workspace's)",
     rules: [
-      { id: "default-unless-noted", label: "another profile only when its note fits the work", needle: "Name another only when its note fits the work", enforced: "prompt" },
+      { id: "default-unless-noted", label: "another profile only when Which profile for what says it fits the work", needle: "below says it fits the work", enforced: "prompt" },
       { id: "reviews-default", label: "reviews always run on the default", needle: "Reviews always run on the default", enforced: "code" },
       { id: "redo-on-default", label: "a task whose review finds blockers twice is redone on the default", needle: "redone on the default", enforced: "prompt" },
     ],

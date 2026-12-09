@@ -7159,8 +7159,11 @@ export type Profile = {
   lead?: boolean;
   model: ModelName;
   name: ProfileName;
-  /** What it is for, in one line; the lead reads it to pick one. */
-  note: string;
+  /**
+   * @deprecated Always "": profiles have no note of their own since Which profile for what
+   * (`ProfilesListOutput.guide`). Sent only for apps from before it, which read it.
+   */
+  note?: string;
   /**
    * Set by the hub: claude refused `model`, so its agents run on the runner's own model until a person sets the
    * model again. What claude said, and where.
@@ -7178,7 +7181,8 @@ export type ProfileCreateInput = {
   lead?: boolean;
   model: ModelName;
   name: ProfileName;
-  note: string;
+  /** @deprecated Ignored: profiles have no note of their own since Which profile for what. Apps from before it send it. */
+  note?: string;
 };
 
 export type ProfileCreateOutput = {
@@ -7236,12 +7240,24 @@ export type ProfileUpdateInput = {
   model?: ModelName;
   /** A rename: the tasks not yet ended move to the new name; ended ones keep the old in their history. */
   name?: ProfileName;
+  /** @deprecated Ignored: profiles have no note of their own since Which profile for what. Apps from before it send it. */
   note?: string;
 };
 
 export type ProfileUpdateOutput = {
   next?: string;
   profile: Profile;
+  truncated?: boolean;
+};
+
+export type ProfilesGuideSetInput = {
+  /** The workspace's "Which profile for what", whole; "" clears it. */
+  guide: string;
+};
+
+export type ProfilesGuideSetOutput = {
+  guide: string;
+  next?: string;
   truncated?: boolean;
 };
 
@@ -7255,6 +7271,11 @@ export type ProfilesListOutput = {
   allowed?: ProfileName[];
   /** Every level Claude Code's `--effort` takes; a model without one runs the nearest below. */
   efforts: Effort[];
+  /**
+   * The workspace's "Which profile for what": the person's words on which profile to use for what, which each bot's lead
+   * reads unless the bot has its own (`ProjectSettings.profileGuide`); "" when none. Absent from older hubs.
+   */
+  guide?: string;
   /** With projectRef: its lead's own profile (`project_set` leadProfile); absent: the hub's lead profile. */
   leadProfile?: ProfileName;
   /** With projectRef: its lead runs on another profile, or an edited one, than it would start on now. */
@@ -7960,6 +7981,11 @@ export type ProjectSettings = {
   /** Its risk rules, used while people merge its PRs; the defaults until a person edits them. Absent from older
    * hubs. */
   mergeRules?: RiskRules;
+  /**
+   * Its own "Which profile for what", which its lead reads instead of the workspace's (`ProfilesListOutput.guide`);
+   * absent: it follows the workspace's.
+   */
+  profileGuide?: string;
   projectId: ProjectId;
   /** The bases of its repos that require branches up to date, read while it merges, then verifies; absent: none. */
   upToDate?: UpToDateRule[];
@@ -7996,6 +8022,11 @@ export type ProjectSettingsGetInput = {
 
 export type ProjectSettingsGetOutput = {
   next?: string;
+  /**
+   * The caller may read these settings but not change them (`project_settings_set` would refuse it), so the apps show
+   * them with their controls off. Absent: it may, and from older hubs.
+   */
+  readOnly?: boolean;
   settings: ProjectSettings;
   truncated?: boolean;
 };
@@ -8022,6 +8053,8 @@ export type ProjectSettingsSetInput = {
   /** Who merges its PRs from now on: people (the train never merges one) or fleetd's merge train. A person's
    * key only. */
   merges?: Merger;
+  /** Its own "Which profile for what" from its lead's next fresh start; "" drops it, so it follows the workspace's. */
+  profileGuide?: string;
   projectId: ProjectId;
   /**
    * The repo whose own setup to set, no commands turning it off; absent, or the project's own directory: the
@@ -12284,6 +12317,7 @@ export interface ToolMap {
   profile_create: { input: ProfileCreateInput; output: ProfileCreateOutput };
   profile_delete: { input: ProfileDeleteInput; output: ProfileDeleteOutput };
   profile_update: { input: ProfileUpdateInput; output: ProfileUpdateOutput };
+  profiles_guide_set: { input: ProfilesGuideSetInput; output: ProfilesGuideSetOutput };
   profiles_list: { input: ProfilesListInput; output: ProfilesListOutput };
   project_add: { input: ProjectAddInput; output: ProjectAddOutput };
   project_approvals: { input: ProjectApprovalsInput; output: ProjectApprovalsOutput };

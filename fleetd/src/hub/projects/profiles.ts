@@ -4,6 +4,8 @@
 // profile, exactly one of them the default. Each project allows the default and the profiles in its `project_profiles`
 // rows. Leads start on the profile marked `is_lead`, the default when none is: the mark is never on the default. A bot
 // may pick its own lead's profile (`project_settings.lead_profile`, W825), any of the hub's; none picked, the hub's.
+// Which profile to use for what is one text, the workspace's (`profiles_guide_set`, the `profile_guide` row), or a
+// bot's own in its place (`project_settings.profile_guide`, `project_settings_set` profileGuide); its lead reads it.
 import type { Database } from "bun:sqlite";
 import type { Effort, Profile, ProfileModel, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -16,6 +18,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { link } from "../link/server.ts";
 import { leads } from "../leads/index.ts";
+import { guideFor } from "../leads/prompt.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
@@ -83,7 +86,6 @@ export const usableModel = (p: Profile) => (p.refused === undefined ? p.model : 
 /** A new profile, or what an update changes. */
 export type ProfileEdit = {
   name?: string;
-  note?: string;
   model?: string;
   effort?: Effort;
   fast?: boolean;
@@ -95,12 +97,11 @@ export type ProfileEdit = {
 /** A change the profiles refuse, in a person's words. */
 const refused = (why: string) => new ToolError("invalid", `${why}.`, "Pick another and try again.");
 
-const COLUMNS = "id, name, note, model, effort, fast, is_default, refused, set_at, is_lead";
+const COLUMNS = "id, name, model, effort, fast, is_default, refused, set_at, is_lead";
 
 type Row = {
   id: number;
   name: string;
-  note: string;
   model: string;
   effort: string;
   fast: number;
@@ -115,12 +116,13 @@ function rowOf(r: Row): Profile {
   const p: Profile = {
     id: r.id,
     name: r.name,
-    note: r.note,
     model: r.model,
     effort,
     fast: Boolean(r.fast),
     default: Boolean(r.is_default),
     lead: Boolean(r.is_lead),
+    // Always "": an app from before Which profile for what reads it, and a missing one broke it.
+    note: "",
     updatedAt: r.set_at,
   } as Profile;
   if (r.refused !== null) p.refused = r.refused;
@@ -223,10 +225,10 @@ export class ProfileStore {
       return Number(
         this.db
           .query(
-            `INSERT INTO profiles (name, note, model, effort, fast, is_default, set_at, is_lead)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO profiles (name, model, effort, fast, is_default, set_at, is_lead)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(name, edit.note ?? "", model, effort, edit.fast ? 1 : 0, edit.default ? 1 : 0, at, edit.lead === true && !edit.default ? 1 : 0)
+          .run(name, model, effort, edit.fast ? 1 : 0, edit.default ? 1 : 0, at, edit.lead === true && !edit.default ? 1 : 0)
           .lastInsertRowid,
       );
     })();
@@ -253,12 +255,11 @@ export class ProfileStore {
       const lead = (edit.lead ?? old.lead) && !isDefault;
       this.db
         .query(
-          `UPDATE profiles SET name = ?, note = ?, model = ?, effort = ?, fast = ?, is_default = ?, refused = ?,
+          `UPDATE profiles SET name = ?, model = ?, effort = ?, fast = ?, is_default = ?, refused = ?,
                    set_at = ?, is_lead = ? WHERE id = ?`,
         )
         .run(
           edit.name ?? old.name,
-          edit.note ?? old.note,
           model,
           edit.effort ?? old.effort,
           (edit.fast ?? old.fast) ? 1 : 0,
@@ -290,6 +291,43 @@ export class ProfileStore {
       this.db.query("UPDATE project_settings SET lead_profile = NULL WHERE lead_profile = ?").run(id);
       this.db.query("DELETE FROM profiles WHERE id = ? AND is_default = 0").run(id);
     })();
+  }
+
+  /** The workspace's "Which profile for what" text; "" when none. */
+  guide(): string {
+    return this.db.query<{ guide: string }, []>("SELECT guide FROM profile_guide WHERE id = 1").get()?.guide ?? "";
+  }
+
+  setGuide(text: string): void {
+    this.db
+      .query("INSERT INTO profile_guide (id, guide) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET guide = excluded.guide")
+      .run(text);
+  }
+
+  /** The bot's own text; undefined: it follows the workspace's. */
+  botGuide(r: ProjectRef): string | undefined {
+    const row = this.db
+      .query<{ profile_guide: string | null }, [string, string]>(
+        "SELECT profile_guide FROM project_settings WHERE machine_id = ? AND project_id = ?",
+      )
+      .get(r.machineId, r.projectId);
+    return row?.profile_guide ?? undefined;
+  }
+
+  /** Sets the bot's own text; undefined or blank drops it, so it follows the workspace's. */
+  setBotGuide(r: ProjectRef, text: string | undefined): void {
+    const kept = text === undefined || text.trim() === "" ? null : text;
+    this.db
+      .query(
+        `INSERT INTO project_settings (machine_id, project_id, profile_guide) VALUES (?1, ?2, ?3)
+           ON CONFLICT (machine_id, project_id) DO UPDATE SET profile_guide = excluded.profile_guide`,
+      )
+      .run(r.machineId, r.projectId, kept);
+  }
+
+  /** The text the bot's lead gets: its own, else the workspace's. */
+  guideFor(r: ProjectRef): string {
+    return guideFor(this.botGuide(r), this.guide());
   }
 
   /** The tasks not yet ended that run on `name`, as ids. */
@@ -477,6 +515,7 @@ export function register(tools: Registry): void {
     const restart = r && (leads(hub).records.leadSwitchDue(r) ? "due" : leads(hub).profileChanged(r) ? "now" : undefined);
     return {
       profiles: s.list().slice(0, PROFILES_MAX),
+      guide: s.guide(),
       ...(r ? { allowed: s.allowed(r) } : {}),
       ...(pick ? { leadProfile: pick.name } : {}),
       ...(restart === "now" ? { leadRestart: true } : {}),
@@ -498,7 +537,6 @@ export function register(tools: Registry): void {
     const profile = s.create(
       {
         name: input.name,
-        note: input.note ?? "",
         model: input.model,
         effort: input.effort,
         fast,
@@ -531,7 +569,6 @@ export function register(tools: Registry): void {
       input.id,
       {
         ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.note !== undefined ? { note: input.note } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.effort !== undefined ? { effort: input.effort } : {}),
         fast,
@@ -549,6 +586,20 @@ export function register(tools: Registry): void {
     return {
       profile,
       next: `New agents on ${profile.name} run ${profile.model} at ${profile.effort}${profile.fast ? ", fast" : ""} from their next start; running agents keep theirs${runs && input.lead === undefined ? ", and leads on it switch at their next idle moment" : ""}.${renamed}${lead}`,
+    };
+  });
+
+  tools.add("profiles_guide_set", (hub, caller, input) => {
+    requireAdministrator(hub, caller);
+    const s = profiles(hub);
+    const guide = input.guide.trim() === "" ? "" : input.guide.trimEnd();
+    s.setGuide(guide);
+    return {
+      guide,
+      next:
+        guide === ""
+          ? "Leads get no text on which profile to use for what, except in a bot with its own; each lead reads it at its next fresh start."
+          : "Each lead reads it at its next fresh start, except in a bot with its own text (its settings' Which profile for what).",
     };
   });
 

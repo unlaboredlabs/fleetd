@@ -61,6 +61,7 @@ const BOT_SETTINGS: Record<string, string> = {
   upToDateOff: "up-to-date rule",
   reviewSecondOpinion: "second opinion",
   reviewSecondOpinionAuto: "second opinion",
+  profileGuide: "Which profile for what",
 };
 
 function botSettings(hub: Hub, input: Input): Planned | undefined {
@@ -258,6 +259,7 @@ const PLANS: Record<AuditedTool, Plan> = {
   profile_create: (_hub, input) => workspace(`Added the profile ${str(input.name) ?? ""}`.trim(), "Profiles"),
   profile_update: () => workspace("Changed a profile", "Profiles"),
   profile_delete: () => workspace("Deleted a profile", "Profiles"),
+  profiles_guide_set: () => workspace("Changed Which profile for what", "Profiles"),
   browser_retention_set: (_hub, input) => workspace(`Set screen recordings to stay ${String(input.retentionDays ?? "?")} days`, "Recordings"),
   machine_roles_set: () => workspace("Changed what each machine runs", "Machines"),
   phone_set: () => workspace("Used a Mac's iPhone", "Machines"),

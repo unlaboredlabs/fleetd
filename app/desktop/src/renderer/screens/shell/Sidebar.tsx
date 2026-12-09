@@ -29,7 +29,9 @@
 // Which are folded is this device's (sidebarLayout.ts useFolded). Its menu (right-click, or its ⋯ under the pointer)
 // renames the section, moves it up or down, or removes it (its chats go back on top); dragged by its label, it lifts
 // with its chats, the other sections slide aside to open its gap, and let go, it takes that place. A pinned chat shows
-// among the pins only, and keeps its section.
+// among the pins only, and keeps its section. A row's menu hides its bot (W1358): it goes to Hidden, a section of yours
+// drawn last and folded until you open it, whose dot is only for a bot that waits on you; Unhide, Move to section, or
+// a drag out of it brings it back. Dragging a chat onto Hidden's label hides it too. Hidden has no menu of its own.
 import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
@@ -55,10 +57,10 @@ import { useOfflineAsOf } from "./offline";
 import { changePins, inOrder, pinnedAt, PINS_MAX, unpinned } from "./pins";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
 import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
-import { addSection, BOTS, changeSections, moveChat, moveSection, moveSectionOnto, newSectionId, removeSection, renameSection, sectionLines, useSections } from "./sections";
+import { addSection, changeSections, hideChat, isHidden, moveChat, moveSection, moveSectionOnto, newSectionId, ownSection, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
 import { holdRows, useHeldRows } from "./sidebarState";
-import { foldKey, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
+import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
 import { HubLines, useHubUpdate } from "./HubStatus";
 import { onWeb } from "../../src/web";
 import { useCloud } from "../onboarding/cloud";
@@ -677,6 +679,19 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
           {p.pinned ? "Unpin" : "Pin to top"}
         </ContextMenuItem>
         <MoveToSection sections={sections} chat={routeOf(p)} title={title} onMove={(to) => change((now) => moveChat(now, routeOf(p), to))} onNew={setNaming} />
+        {isHidden(sections, routeOf(p)) ? (
+          <ContextMenuItem onSelect={() => change((now) => moveChat(now, routeOf(p), null))}>Unhide</ContextMenuItem>
+        ) : (
+          <ContextMenuItem
+            onSelect={() => {
+              // Out of sight: a pin would keep it on top.
+              if (p.pinned) pin(layer, rows, (keys) => unpinned(keys, p.key));
+              change((now) => hideChat(now, routeOf(p)));
+            }}
+          >
+            Hide
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onSelect={() => setRenaming({ machineId, projectId, title })}>Rename…</ContextMenuItem>
         {/* Its connections, sign-ins, approvals and the rest are in its settings. */}
         <ContextMenuItem onSelect={() => go({ id: "settings", tab: "projects", for: `${machineId}/${projectId}`, ...at })}>Open settings</ContextMenuItem>
@@ -756,11 +771,11 @@ function ProjectGroup(props: {
         held,
       ),
       sections,
-      (id) => folded.has(foldKey(hub.id, id)),
+      (id) => isFolded(folded, hub.id, id),
     );
   }, [rows, sections, sort, folded, hub.id, held]);
-  // Your sections on show, in order: what a label's Move up and Move down pass (Bots is none of them).
-  const labelled = lines.flatMap((l) => (l.t === "section" && l.section !== BOTS ? [l.section.id] : []));
+  // Your sections on show, in order: what a label's Move up and Move down pass (Bots and Hidden are none of them).
+  const labelled = lines.flatMap((l) => (l.t === "section" && ownSection(l.section) ? [l.section.id] : []));
   const rowsByKey = useMemo(() => new Map((rows ?? []).map((p) => [p.key, p])), [rows]);
   // The chats at the list's top, pins first, read ahead once the first chat has shown: a click on one opens on its
   // messages, in its first frame.
@@ -794,16 +809,17 @@ function ProjectGroup(props: {
   // others sliding aside as it passes, and let go, takes the place it opened (its menu's Move up and Move down do it a
   // place at a time).
   const list = useRef<HTMLDivElement>(null);
-  const blocks = useMemo(
-    () =>
-      lines.reduce<string[][]>((out, l) => {
-        if (l.t === "section") {
-          if (l.section !== BOTS) out.push([labelKey(l.section.id)]);
-        } else if (l.row.section !== undefined) out.at(-1)?.push(l.row.key);
-        return out;
-      }, []),
-    [lines],
-  );
+  const blocks = useMemo(() => {
+    const out: string[][] = [];
+    // The block the next chats are in: none under Bots or Hidden, which never lift.
+    let block: string[] | undefined;
+    for (const l of lines) {
+      if (l.t === "chat") block?.push(l.row.key);
+      else if (ownSection(l.section)) out.push((block = [labelKey(l.section.id)]));
+      else block = undefined;
+    }
+    return out;
+  }, [lines]);
   const reorder = useReorder({
     keys: useMemo(() => lines.map((l) => (l.t === "chat" ? l.row.key : labelKey(l.section.id))), [lines]),
     name,
@@ -898,11 +914,13 @@ function ProjectGroup(props: {
           <div ref={list} className={s.rows} {...reorder.list}>
             {lines.map((line) => {
               if (line.t === "section") {
-                // A label glides and closes up as the rows do; one of yours lifts with its chats, Bots never.
-                const own = line.section !== BOTS;
+                // A label glides and closes up as the rows do; one of yours lifts with its chats, Bots and Hidden never.
+                // A chat let go on Hidden's is hidden.
+                const own = ownSection(line.section);
                 const { ref, style, ...lift } = reorder.row(labelKey(line.section.id));
+                const slot = own ? { ...lift, "data-section": line.section.id } : line.section.id === HIDDEN_SECTION ? { "data-section": HIDDEN_SECTION } : { "data-section-bots": "" };
                 return (
-                  <div key={labelKey(line.section.id)} ref={ref} style={style} className={s.sectionSlot} data-reorder-row="" {...(own ? { ...lift, "data-section": line.section.id } : { "data-section-bots": "" })}>
+                  <div key={labelKey(line.section.id)} ref={ref} style={style} className={s.sectionSlot} data-reorder-row="" {...slot}>
                     {own ? (
                       <>
                         <ContextMenu menu={labelMenu(line.section)}>
@@ -917,7 +935,7 @@ function ProjectGroup(props: {
                         </span>
                       </>
                     ) : (
-                      <SectionLabel line={line} taking={false} onClick={() => toggleFold(hub.id, line.section.id)} />
+                      <SectionLabel line={line} taking={reorder.onto === line.section.id} onClick={() => toggleFold(hub.id, line.section.id)} />
                     )}
                   </div>
                 );

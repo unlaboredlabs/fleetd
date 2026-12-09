@@ -101,6 +101,7 @@ export const TOOLS = {
   profile_create: { scope: "admin", module: "src/hub/projects" },
   profile_update: { scope: "admin", module: "src/hub/projects" },
   profile_delete: { scope: "admin", module: "src/hub/projects" },
+  profiles_guide_set: { scope: "admin", module: "src/hub/projects" },
   workstream_list: { scope: "read", module: "src/hub/leads" },
   requests_list: { scope: "read", module: "src/hub/approvals" },
   decisions_search: { scope: "read", module: "src/hub/ledger" },

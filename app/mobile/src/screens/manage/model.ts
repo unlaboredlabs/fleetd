@@ -139,16 +139,19 @@ export const checklist = (items: readonly TodoItem[]): Checklist => {
 
 export interface ProfileLine {
   readonly name: string;
-  readonly note: string;
   readonly checked: boolean;
   /** The hub's default: always allowed, so it can't be unchecked. */
   readonly fixed: boolean;
 }
 
-/** Each of the hub's profiles, checked for each its agents may run on. */
+/**
+ * Each of the hub's profiles, checked for each its agents may run on. Nothing of a profile's own words: which profile
+ * is for what is one text for them all (Which profile for what, on a computer's Settings › Providers), and a profile
+ * from an older hub may still carry its old note, which isn't shown.
+ */
 export const profileLines = (view: ProfilesListOutput): ProfileLine[] => {
   const allowedNames = view.allowed ?? [];
-  return view.profiles.map((p) => ({ name: p.name, note: p.default ? `Always allowed.${p.note === "" ? "" : ` ${p.note}`}` : p.note, checked: p.default || allowedNames.includes(p.name), fixed: p.default }));
+  return view.profiles.map((p) => ({ name: p.name, checked: p.default || allowedNames.includes(p.name), fixed: p.default }));
 };
 
 /** The value on its Agent Profiles row: the allowed ones by name, or how many. */

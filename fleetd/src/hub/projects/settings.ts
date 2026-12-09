@@ -292,6 +292,7 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
   const setup = s.setupIn(r, repo?.repoId) ?? setupOf(undefined);
   const upToDate = upToDateRules(hub, r);
   const workspaceProfiles = profiles(hub).list();
+  const profileGuide = profiles(hub).botGuide(r);
   const shared = mergeShared(hub, r);
   return {
     machineId: r.machineId,
@@ -303,6 +304,7 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
     mergeRules: riskRulesOf(hub.db.conn, r),
     ...(upToDate.length > 0 ? { upToDate } : {}),
     ...(shared ? { mergeShared: shared } : {}),
+    ...(profileGuide !== undefined ? { profileGuide } : {}),
     secondOpinion: secondOpinion(workspaceProfiles, reviewSecondOf(hub.db.conn, r)),
     secondOpinionChoices: choices(workspaceProfiles).map((p) => p.name),
     setup,
@@ -559,6 +561,17 @@ export function setSecondOpinion(hub: Hub, caller: Caller, project: ProjectSumma
   announce(hub, r, `${project.title}: ${said}, by ${whoOf(caller)}`, { reviewSecondOpinion: profile ?? null, ...(caller.person ? { by: caller.person } : {}) });
 }
 
+/** The bot's own Which profile for what; blank: it follows the workspace's again. */
+export function setGuide(hub: Hub, caller: Caller, project: ProjectSummary, text: string): void {
+  const r = { machineId: project.machineId, projectId: project.projectId };
+  const s = profiles(hub);
+  const own = text.trim() === "" ? undefined : text.trimEnd();
+  if (s.botGuide(r) === own) return;
+  s.setBotGuide(r, own);
+  const said = own === undefined ? "follows the workspace's again" : "is its own now";
+  announce(hub, r, `${project.title}'s Which profile for what ${said}, by ${whoOf(caller)}`, { profileGuide: own ?? null });
+}
+
 /** What a change of the review level means, as a call's `next`. */
 export const reviewNext = (level: ReviewLevel) =>
   level === "standard"
@@ -579,7 +592,9 @@ export function register(tools: Registry): void {
     const r = { machineId: input.machineId, projectId: input.projectId };
     if (!store(hub).projectGet(r)) throw unknownProject(r);
     const repo = repoNamed(hub, r, input.repo);
-    return { settings: await settingsOf(hub, r, repo) };
+    const settings = await settingsOf(hub, r, repo);
+    // A key that reads the bot but can't change it (a read-only key) sees its settings with their controls off.
+    return allows(caller, "operate", input.machineId) ? { settings } : { settings, readOnly: true };
   });
 
   tools.add("project_settings_set", async (hub, caller, input) => {
@@ -620,6 +635,7 @@ export function register(tools: Registry): void {
     if (input.reviewSecondOpinionAuto === true) setSecondOpinion(hub, caller, project, undefined);
     else if (input.reviewSecondOpinion !== undefined) setSecondOpinion(hub, caller, project, input.reviewSecondOpinion);
     if (input.setup !== undefined) projectSettings(hub).setSetupIn(r, repo?.repoId, input.setup);
+    if (input.profileGuide !== undefined) setGuide(hub, caller, project, input.profileGuide);
     // A self-hosted hub's bots run on their machine: there is no computer to pick (an app made for fleetd's cloud may
     // still send one).
     if (input.computer !== undefined)
@@ -635,6 +651,8 @@ export function register(tools: Registry): void {
       next = mergeModeNext(input.mergeMode);
     } else if (input.review !== undefined && input.setup === undefined && input.title === undefined) {
       next = reviewNext(input.review);
+    } else if (input.profileGuide !== undefined && input.setup === undefined && input.title === undefined) {
+      next = "Its lead reads it at its next fresh start.";
     } else if (input.mergeRules !== undefined && input.setup === undefined && input.title === undefined) {
       next = "The merge train reads these rules before its next merge of the bot's PRs.";
     } else if (input.setup !== undefined && !isEmptySetup(input.setup) && !link(hub).can(m, CAP_WORKTREE_SETUP)) {

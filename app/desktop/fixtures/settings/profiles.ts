@@ -6,9 +6,9 @@ const PROFILE_AT = "2026-10-19T10:00:00.000Z";
 
 /** The hub's profiles: high (the default), medium as migrated, and a fast one on Opus. */
 export const PROFILES: JsonObject[] = [
-  { id: 1, name: "high", note: "The default: design, architecture and anything subtle. When in doubt, this one.", model: "claude-opus-5-5", effort: "high", fast: false, default: true, updatedAt: PROFILE_AT },
-  { id: 2, name: "medium", note: "Only for mechanical work: dead-code deletions, renames, doc fixes, plain wiring, cleanup.", model: "claude-opus-5-5", effort: "medium", fast: false, default: false, updatedAt: PROFILE_AT },
-  { id: 3, name: "quick", note: "Small, clear fixes where speed matters.", model: "claude-opus-5-5", effort: "low", fast: true, default: false, updatedAt: PROFILE_AT },
+  { id: 1, name: "high", model: "claude-opus-5-5", effort: "high", fast: false, default: true, updatedAt: PROFILE_AT },
+  { id: 2, name: "medium", model: "claude-opus-5-5", effort: "medium", fast: false, default: false, updatedAt: PROFILE_AT },
+  { id: 3, name: "quick", model: "claude-opus-5-5", effort: "low", fast: true, default: false, updatedAt: PROFILE_AT },
 ];
 
 /** fleetd's own model list, as a hub without an API key answers: Claude's, then Google Antigravity's and OpenAI's. */
@@ -30,8 +30,16 @@ const MODELS: JsonObject[] = [
   ["gpt-6-luna", "GPT-6 Luna (OpenAI)", false],
 ].map(([id, displayName, fast]) => ({ id, displayName, fast }) as JsonObject);
 
+/** The workspace's Which profile for what, as a hub folds the old notes into it. */
+export const GUIDE = [
+  "high: The default: design, architecture and anything subtle. When in doubt, this one.",
+  "medium: Only for mechanical work: dead-code deletions, renames, doc fixes, plain wiring, cleanup.",
+  "quick: Small, clear fixes where speed matters.",
+].join("\n");
+
 export const profilesList = (allowed?: string[]): JsonObject => ({
   profiles: PROFILES,
+  guide: GUIDE,
   models: MODELS,
   modelsFrom: "builtin",
   efforts: ["low", "medium", "high", "xhigh", "max"],

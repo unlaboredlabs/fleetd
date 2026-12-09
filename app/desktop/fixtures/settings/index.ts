@@ -31,7 +31,7 @@ const projectSummary = (p: (typeof PROJECTS)[number]): JsonObject => ({
 
 /**
  * Each project's allowed profiles as project_get and profiles_list read them (high and medium, or high alone for those
- * named in `defaultOnly`), and project_set's answer for each choice of medium and quick.
+ * named in `defaultOnly`), project_set's answer for each choice of medium and quick, and its project_settings_get.
  */
 function projectSettings(f: Fixture, defaultOnly: ReadonlySet<string> = new Set()) {
   const projects = isObject(f.snapshot) && Array.isArray(f.snapshot["projects"]) ? f.snapshot["projects"].filter(isObject) : [];
@@ -40,6 +40,9 @@ function projectSettings(f: Fixture, defaultOnly: ReadonlySet<string> = new Set(
     const allowed = defaultOnly.has(ref.projectId) ? ["high"] : ["high", "medium"];
     f.answer("project_get", ref, { asOf: f.now, project: clone(p), stale: false, threads: [], profiles: allowed });
     f.answer("profiles_list", { projectRef: ref }, profilesList(allowed));
+    // Its settings as the hub has them: nothing set up, no variables, and no Which profile for what of its own.
+    const settings = { ...ref, title: asText(p["title"]), workspaceRoot: asText(p["workspaceRoot"]), setup: { commands: [], inputs: [] }, env: [] };
+    f.answer("project_settings_get", ref, { settings });
     for (const picked of [[], ["medium"], ["quick"], ["medium", "quick"]]) {
       f.answer("project_set", { ...ref, profiles: picked }, { profiles: ["high", ...picked] });
     }
