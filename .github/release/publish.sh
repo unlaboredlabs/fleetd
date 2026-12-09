@@ -58,12 +58,13 @@ shopt -s nullglob
 # fleetd-<os>-<arch> and its .lzma (`xz --format=lzma`, which the Rust build's `fleetd update` takes when SHA256SUMS
 # lists it): a machine still on the Rust build (a hub, `fleetd update`, a node of an older hub) updates to this release
 # by the asset it knows and comes back on the Bun build, at the same path, reporting this version. The Bun build reads
-# the plain fleetd-bun-* names; Bun has no LZMA decoder.
+# the plain fleetd-bun-* names; Bun has no LZMA decoder. Level 1: 4 s a binary rather than -9e's 50, for a file 15%
+# bigger that only those old machines download.
 packing=()
 for target in linux-x64 darwin-arm64 darwin-x64; do
   if [ -f "fleetd-bun-$target" ]; then
     cp "fleetd-bun-$target" "fleetd-$target"
-    xz --format=lzma -9e -c "fleetd-$target" > "fleetd-$target.lzma" &
+    xz --format=lzma -1 -c "fleetd-$target" > "fleetd-$target.lzma" &
     packing+=("$!")
   fi
 done

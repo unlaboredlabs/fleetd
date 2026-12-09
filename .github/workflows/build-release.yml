@@ -370,10 +370,13 @@ jobs:
             echo "not notarized yet: Gatekeeper rejecting a downloaded copy is expected"
           fi
       - name: Disk image
+        id: dmg
         # What Download for Mac on fleetd.sh hands a person (.github/release/macos-dmg.sh), made only from an app whose
         # ticket is stapled, then signed, notarized and stapled itself: it opens offline with no warning. When Apple
         # outlasts its wait, this build ships no image and the release keeps the one it has (publish.sh keeps what a
-        # build didn't make); dragged to Applications, that older app updates itself.
+        # build didn't make); dragged to Applications, that older app updates itself. Made and signed here, while the
+        # keychain is on; Apple's notarization (about 1.5 min of waiting) runs on beside the zip and launch checks
+        # below, with its own copy of the notary key, and "Disk image notarized" waits for it before the upload.
         if: steps.notarize.outputs.stapled == 'true'
         env:
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
@@ -387,16 +390,17 @@ jobs:
           # A disk image is signed as data: no hardened runtime, no entitlements.
           .github/release/codesign/codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$dmg"
           .github/release/macos-dmg.sh check "$dmg"
-          rc=0
-          .github/release/macos-sign.sh notarize "$dmg" || rc=$?
-          if [ "$rc" = 3 ]; then
-            echo "::warning::the disk image's notarization outlasted its wait: this build ships no disk image"
-            rm -f "$dmg"
-            exit 0
-          fi
-          [ "$rc" = 0 ] || exit "$rc"
-          .github/release/macos-sign.sh staple "$dmg"
-          .github/release/macos-dmg.sh check "$dmg" notarized
+          # Its own RUNNER_TEMP: the keychain's cleanup below doesn't delete this notary key, nor this one the other's.
+          notary="$RUNNER_TEMP/dmg-notary"
+          mkdir -p "$notary"
+          (
+            rc=0
+            RUNNER_TEMP="$notary" .github/release/macos-sign.sh notarize "$dmg" || rc=$?
+            if [ "$rc" = 0 ]; then
+              { RUNNER_TEMP="$notary" .github/release/macos-sign.sh staple "$dmg" && .github/release/macos-dmg.sh check "$dmg" notarized; } || rc=$?
+            fi
+            echo "$rc" > "$notary/rc.tmp" && mv "$notary/rc.tmp" "$notary/rc"
+          ) > "$notary/log" 2>&1 &
       - name: Remove the signing keychain
         if: always()
         run: .github/release/macos-sign.sh cleanup
@@ -429,23 +433,24 @@ jobs:
           mkdir -p "$RUNNER_TEMP/launch"
           ditto dist/fleetd.app "$RUNNER_TEMP/launch/fleetd.app"
           .github/release/desktop-update-check.sh dist/fleetd-desktop-macos-universal.zip "$RUNNER_TEMP/launch/fleetd.app/Contents/MacOS/fleetd"
-      - name: Packaged smoke (on the unpublished test build)
-        # Ad-hoc signed and this runner's architecture only: it never carries our Team ID, stays in
-        # app/desktop/dist-test and is never uploaded. See the desktop-linux job.
-        working-directory: app/desktop
+      - name: Disk image notarized
+        # Waits for the notarization the Disk image step started (macos-sign.sh's NOTARY_WAIT bounds it).
+        if: steps.dmg.outcome == 'success'
+        timeout-minutes: 30
         run: |
-          pnpm fixtures
-          pnpm build:test
-          CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --mac --dir --arm64 --publish never -c.directories.output=dist-test \
-            -c.mac.identity=- -c.mac.hardenedRuntime=false -c.extraMetadata.version="$FLEETD_VERSION"
-          node scripts/packaged-smoke.ts dist-test/mac-arm64/fleetd.app/Contents/MacOS/fleetd
-      - if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: packaged-smoke-macos
-          path: app/desktop/smoke-results/
-          if-no-files-found: ignore
-          retention-days: 14
+          notary="$RUNNER_TEMP/dmg-notary"
+          while [ ! -f "$notary/rc" ]; do sleep 2; done
+          cat "$notary/log"
+          rc="$(cat "$notary/rc")"
+          if [ "$rc" = 3 ]; then
+            echo "::warning::the disk image's notarization outlasted its wait: this build ships no disk image"
+            rm -f dist/fleetd-desktop-macos-universal.dmg
+            exit 0
+          fi
+          exit "$rc"
+      - name: Remove the disk image's notary key
+        if: always()
+        run: RUNNER_TEMP="$RUNNER_TEMP/dmg-notary" .github/release/macos-sign.sh cleanup
       - name: Stage
         run: |
           rm -rf dist/fleetd.app
@@ -455,6 +460,51 @@ jobs:
           name: desktop-macos
           path: dist/
           if-no-files-found: error
+
+  desktop-macos-smoke:
+    # The packed mac app launches and its screens and recorder load from the asar, on an unpublished test build:
+    # ad-hoc signed and this runner's architecture only, it never carries our Team ID and is never uploaded. Its own
+    # job beside desktop-macos (as mac.yml runs it), so the signed build doesn't wait for it; publish needs both.
+    needs: plan
+    if: needs.plan.outputs.build-app == 'true' && (inputs.publish || github.event_name == 'workflow_dispatch')
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      FLEETD_VERSION: ${{ needs.plan.outputs.version }}
+    defaults:
+      run:
+        working-directory: app/desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/desktop/pnpm-lock.yaml
+      - uses: ./.github/actions/electron-cache
+        with:
+          packs: mac-arm64
+      - run: pnpm install --frozen-lockfile
+      - name: Packaged smoke (on the unpublished test build)
+        run: |
+          pnpm fixtures
+          pnpm build:test
+          CSC_IDENTITY_AUTO_DISCOVERY=false "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec electron-builder --mac --dir --arm64 --publish never -c.directories.output=dist-test \
+            -c.mac.identity=- -c.mac.hardenedRuntime=false -c.extraMetadata.version="$FLEETD_VERSION"
+          node scripts/packaged-smoke.ts dist-test/mac-arm64/fleetd.app/Contents/MacOS/fleetd
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: packaged-smoke-macos
+          path: app/desktop/smoke-results/
+          if-no-files-found: ignore
+          retention-days: 14
 
   desktop-linux:
     needs: plan
@@ -546,7 +596,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [plan, cli, cli-macos, desktop-macos, desktop-linux]
+    needs: [plan, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
     # Skipped builds (no CLI yet, app unchanged) must not skip publishing; failed or cancelled ones must.
     if: >-
       always() && inputs.publish && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' &&

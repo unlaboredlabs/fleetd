@@ -149,7 +149,7 @@ jobs:
           retention-days: 14
 
   desktop-macos:
-    # The edge build's macOS packaged smoke (build-release.yml, desktop-macos) on an ad-hoc signed arm64 test build:
+    # The edge build's macOS packaged smoke (build-release.yml, desktop-macos-smoke) on an ad-hoc signed arm64 test build:
     # the packed mac app launches and its screens and recorder load from the asar.
     name: desktop-macos
     if: ${{ (inputs.only || 'all') == 'all' }}
