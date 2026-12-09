@@ -1,4 +1,4 @@
-// The agents' small parts, shared by the list and one agent's head: the state dot, the profile it runs on and where
+// The agents' small parts, shared by the list and one agent's head: the state dot, the model it thinks with and where
 // the work is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
@@ -33,18 +33,21 @@ export function StateDot({ status, thinking = false, still = false, seed }: { st
 const noInput = {};
 
 /**
- * The profile an agent runs on, as Settings names it: its own, which the hub sends (the workspace's default for a task
- * that recorded none), else, from a hub too old to send it, the workspace's default; undefined until that is read.
+ * What an agent thinks with, in a word or two: its model's short name, which the hub sends ("Sonnet 5.5", "Opus 5.5
+ * Fast"); from a hub before model picks, the profile it runs on as Settings named it, else the workspace's default;
+ * undefined until that is read.
  */
-export function useProfileName(profile: ProfileName | undefined): string | undefined {
-  const fallback = useToolQuery("profiles_list", noInput, { enabled: profile === undefined }).data?.profiles.find((p) => p.default)?.name;
-  const name = profile ?? fallback;
+export function useModelWord(row: { modelName?: string | undefined; profile?: ProfileName | undefined }): string | undefined {
+  const older = row.modelName === undefined && row.profile === undefined;
+  const fallback = useToolQuery("profiles_list", noInput, { enabled: older }).data?.profiles.find((p) => p.default)?.name;
+  if (row.modelName !== undefined) return row.modelName;
+  const name = row.profile ?? fallback;
   return name === undefined ? undefined : profileWord(name);
 }
 
-/** The profile it runs on, in its role's tint on a faint wash of it; its role in the hover. */
-export function ProfilePill({ role, profile }: { role: AgentRole; profile: ProfileName | undefined }) {
-  const name = useProfileName(profile);
+/** What it thinks with (useModelWord), in its role's tint on a faint wash of it; its role in the hover. */
+export function ProfilePill({ role, profile, modelName }: { role: AgentRole; profile: ProfileName | undefined; modelName?: string | undefined }) {
+  const name = useModelWord({ modelName, profile });
   if (name === undefined) return null;
   return (
     <span className={s.pill} style={{ color: roleTint(role) }} title={ROLE_WORD[role]}>

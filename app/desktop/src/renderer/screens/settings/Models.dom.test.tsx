@@ -38,7 +38,12 @@ const dom = domRoot({
   },
 });
 
-const view = (withBot: boolean): AiPicksGetOutput => ({ ...workspace, ...(withBot ? { bot } : {}), autoLead: { model: "claude-opus-5-5" }, models: MODELS });
+const view = (withBot: boolean): AiPicksGetOutput => ({
+  ...workspace,
+  ...(withBot ? { bot, ...(restarting ? { leadRestarting: true as const } : { leadRestart: true as const }) } : {}),
+  autoLead: { model: "claude-opus-5-5" },
+  models: MODELS,
+});
 
 const answer = (tool: string, input: unknown) => {
   const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
@@ -57,7 +62,8 @@ const answer = (tool: string, input: unknown) => {
       return ok({ ...view(i.projectId !== undefined), next: "ok" });
     }
     case "profiles_list":
-      return ok({ profiles: [], models: [], ...(restarting ? { leadRestarting: true } : {}) });
+      // An older hub said the restart here; this one says it on ai_picks_get.
+      return ok({ profiles: [], models: [] });
     case "project_set":
       restarting = (input as { leadRestart?: boolean }).leadRestart === true;
       return ok({});
