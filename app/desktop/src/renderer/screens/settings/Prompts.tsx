@@ -212,14 +212,14 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     if (where === "hub") navigate({ id: "settings", tab: "hub.instructions" });
     else window.location.hash = formatRoute({ tab: "instructions", for: forKey });
   };
-  const toList = <Back to="Built-in prompts" onClick={() => request({ scope, id: null })} />;
+  const toList = { to: "Built-in prompts", onClick: () => request({ scope, id: null }) };
   const here = scopeName(scope, projects);
 
   if (!live || (where === "project" && scope.kind === "hub")) {
     return (
       <div className={s.scroll} data-screen={screen}>
         <div className={s.column}>
-          <PageHead title="Built-in prompts" lead={<Back to="Instructions" onClick={toInstructions} />} />
+          <PageHead title="Built-in prompts" back={{ to: "Instructions", onClick: toInstructions }} />
           {live ? (
             <SettingsSection bare>
               <NoProject />
@@ -251,7 +251,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     <div className={s.scroll} data-screen={screen}>
       {selected === null ? (
         <div className={s.column}>
-          <PageHead title="Built-in prompts" lead={<Back to="Instructions" onClick={toInstructions} />} />
+          <PageHead title="Built-in prompts" back={{ to: "Instructions", onClick: toInstructions }} />
           {list.data === undefined ? (
             <SettingsSection>
               {list.isError ? (
@@ -281,7 +281,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         </div>
       ) : gone ? (
         <div className={cx(s.column, s.wide)}>
-          <PageHead title={name} lead={toList}>
+          <PageHead title={name} back={toList}>
             {orphanAdvice(gone)}
           </PageHead>
           <Retired
@@ -295,7 +295,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         </div>
       ) : !d || !onScreen ? (
         <div className={cx(s.column, s.wide)}>
-          <PageHead title={name} lead={toList} />
+          <PageHead title={name} back={toList} />
           <SettingsSection>
             {detail.isLoadingError && list.data !== undefined ? <GroupNote tone="danger">{errorText(detail.error)}</GroupNote> : <GroupNote>Loading…</GroupNote>}
           </SettingsSection>
@@ -303,7 +303,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
       ) : where === "project" && editScope(d, scope) === "global" ? (
         // A prompt with one text for the whole hub can't be edited for a project: its page shows it, read only.
         <div className={cx(s.column, s.wide)}>
-          <PageHead title={name} lead={toList}>
+          <PageHead title={name} back={toList}>
             One text for every bot: the workspace&apos;s owners and admins change it in {settingsPath(cloud, "Every bot")}.
           </PageHead>
           <SettingsSection bare>
@@ -314,7 +314,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         </div>
       ) : (
         <div className={cx(s.column, s.wide)}>
-          <PageHead title={name} lead={toList}>
+          <PageHead title={name} back={toList}>
             {effectLine(d, scope, scope.kind === "project" ? here : null)}
           </PageHead>
           <Editor
@@ -379,15 +379,6 @@ function withoutStale(raw: PromptDetail, seen: PromptDetail | null): PromptDetai
   return rest;
 }
 const shown = new WeakMap<PromptDetail, PromptDetail>();
-
-/** The way back, in the window's top row before the page's name. */
-function Back({ to, onClick }: { to: string; onClick: () => void }) {
-  return (
-    <Button variant="ghost" size="sm" onClick={onClick}>
-      {`‹ ${to}`}
-    </Button>
-  );
-}
 
 /**
  * The page's one list: what is edited here first (an edit whose built-in text changed since says so, and so does one

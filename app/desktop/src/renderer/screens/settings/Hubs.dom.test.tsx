@@ -10,8 +10,10 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { HubsSettings } from "./Hubs";
+import { DetailHost } from "./ListDetail";
+import { revealNext } from "./reveal";
 import { resetServes } from "../admin/role";
-import { menuItems, openRowMenu } from "./rowMenu.testing";
+import { chooseFromRow, menuItems, openRowMenu } from "./rowMenu.testing";
 import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -61,7 +63,9 @@ const render = async (admin: boolean, leftOut?: string[]) => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          <HubsSettings />
+          <DetailHost>
+            <HubsSettings />
+          </DetailHost>
         </DataProvider>
       </UiProvider>,
     );
@@ -90,6 +94,36 @@ const offered = () => {
   });
   return items;
 };
+
+it("opens the workspace's name and color as its own page in the list's place, and Back finds the list again", async () => {
+  await render(false);
+  const name = trigger().getAttribute("aria-label")?.replace(/: more$/u, "") ?? "";
+  await chooseFromRow(name, "Name and color…");
+  const page = must(document.querySelector<HTMLElement>("[data-screen='settings.hubs.name']"), "name page");
+  expect(page.querySelector("input")).not.toBeNull();
+  expect(page.querySelector("[role='radiogroup'][aria-label='Color']")).not.toBeNull();
+  expect(row().closest("[hidden]")).not.toBeNull();
+  act(() => {
+    must(document.querySelector<HTMLButtonElement>("button[aria-label='Back to Workspaces & devices']"), "back").click();
+  });
+  expect(document.querySelector("[data-screen='settings.hubs.name']")).toBeNull();
+  expect(row().closest("[hidden]")).toBeNull();
+});
+
+it("closes an open item when a search result or a link lands on the page, and reveals it on the list", async () => {
+  await render(false);
+  const name = trigger().getAttribute("aria-label")?.replace(/: more$/u, "") ?? "";
+  await chooseFromRow(name, "Name and color…");
+  expect(document.querySelector("[data-screen='settings.hubs.name']")).not.toBeNull();
+  act(() => revealNext("hubs.add"));
+  await settle();
+  expect(document.querySelector("[data-screen='settings.hubs.name']")).toBeNull();
+  expect(row().closest("[hidden]")).toBeNull();
+  const focused = document.activeElement;
+  expect(focused === null || focused === document.body).toBe(false);
+  expect(focused?.closest("[hidden]")).toBeNull();
+  expect(focused?.closest("[data-part='hubs.add']")).not.toBeNull();
+});
 
 it("shows Restart hub to an admin of the hub, and nothing of it to a member", async () => {
   await render(false);

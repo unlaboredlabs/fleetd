@@ -28,6 +28,7 @@ import {
 } from "./memoryModel";
 import { RefreshedChanges } from "../chat/Remembered";
 import { useBotLocked } from "./botAdmin";
+import { ListDetail } from "./ListDetail";
 import { DangerButton, GroupNote, scopeName, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import m from "./Memory.module.css";
 import s from "./settings.module.css";
@@ -47,7 +48,8 @@ type Target = Omit<MemorySetInput, "text">;
 export function Memory({ project }: { project: Scope | null }) {
   const live = useLive();
   const [query, setQuery] = useState("");
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  // The topic open as its own page in this one's place (ListDetail.tsx), keeping the search for the way back.
+  const [opened, setOpened] = useState<string | null>(null);
   const ref = project ? projectRefOf(project) : undefined;
   const read = useToolQuery("memory_get", ref ? { projectRef: ref } : {}, { enabled: live });
   const hubCall = useHubCall();
@@ -94,6 +96,7 @@ export function Memory({ project }: { project: Scope | null }) {
   const core = files.find((f) => f.topic === undefined);
   const topics = files.filter((f) => f.topic !== undefined);
   const cap = { files, cap: d?.projectCap ?? 0 };
+  const openedFile = topics.find((f) => f.topic === opened);
   return (
     <>
       <SettingsSection
@@ -124,7 +127,6 @@ export function Memory({ project }: { project: Scope | null }) {
             {topics.map((f) => {
               const topic = f.topic as string;
               const found = searching ? matches(f) : 0;
-              const open = opened.has(topic) || found > 0;
               const count = memoryLines(f).filter((l) => l.kind === "entry").length;
               return (
                 <SettingsListRow
@@ -132,17 +134,19 @@ export function Memory({ project }: { project: Scope | null }) {
                   name={topic}
                   label={topic}
                   meta={searching ? plural(found, "match", "matches") : plural(count, "line")}
-                  expanded={open}
-                  open={{ onClick: () => setOpened(toggled(opened, topic)) }}
+                  open={{ onClick: () => setOpened(topic) }}
                   data={{ "data-memory-topic": topic }}
-                >
-                  {open ? group(f, projectTarget(ref, f), cap, true) : null}
-                </SettingsListRow>
+                />
               );
             })}
           </SettingsList>
         </SettingsSection>
       ) : null}
+      <ListDetail
+        back="Instructions & memory"
+        onBack={() => setOpened(null)}
+        detail={ref && openedFile ? { title: opened ?? "", screen: "settings.memory.topic", children: group(openedFile, projectTarget(ref, openedFile), cap, true) } : null}
+      />
     </>
   );
 }
@@ -173,8 +177,10 @@ export function YourMemory() {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [query, setQuery] = useState("");
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  // The topic open as its own page in this one's place (ListDetail.tsx).
+  const [opened, setOpened] = useState<string | null>(null);
   const topics = read.data?.userFiles ?? [];
+  const openedFile = topics.find((f) => f.topic === opened);
   const tidy = read.data?.tidied;
   const tidyRun = read.data?.tidyRun;
   const searching = query.trim() !== "";
@@ -219,44 +225,49 @@ export function YourMemory() {
           <SettingsList label="Topics">
             {topics.map((f) => {
               const topic = f.topic as string;
-              const open = opened.has(topic) || (searching && memoryLines(f).some((l) => l.kind === "entry" && lineMatches(l, query)));
+              const found = searching ? memoryLines(f).filter((l) => l.kind === "entry" && lineMatches(l, query)).length : 0;
               return (
                 <SettingsListRow
                   key={topic}
                   name={topic}
                   label={topic}
-                  expanded={open}
-                  open={{ onClick: () => setOpened(toggled(opened, topic)) }}
+                  {...(searching ? { meta: plural(found, "match", "matches") } : {})}
+                  open={{ onClick: () => setOpened(topic) }}
                   data={{ "data-memory-topic": topic }}
-                >
-                  {open ? (
-                    <MemoryGroup
-                      bare
-                      label={topic}
-                      help=""
-                      name={`${topic}.md`}
-                      file={f}
-                      query={query}
-                      onSave={(text) => hubCall("memory_set", { scope: "user", topic, text }).then(() => refetch(["memory_get"]))}
-                      reread={() => hubCall("memory_get", {}).then((now) => now.userFiles?.find((u) => u.topic === topic)?.text ?? "")}
-                      deletable
-                    />
-                  ) : null}
-                </SettingsListRow>
+                />
               );
             })}
           </SettingsList>
         </SettingsSection>
       ) : null}
+      <ListDetail
+        back="Memory"
+        onBack={() => setOpened(null)}
+        detail={
+          openedFile === undefined || opened === null
+            ? null
+            : {
+                title: opened,
+                screen: "settings.your-memory.topic",
+                children: (
+                  <MemoryGroup
+                    bare
+                    label={opened}
+                    help=""
+                    name={`${opened}.md`}
+                    file={openedFile}
+                    query={query}
+                    onSave={(text) => hubCall("memory_set", { scope: "user", topic: opened, text }).then(() => refetch(["memory_get"]))}
+                    reread={() => hubCall("memory_get", {}).then((now) => now.userFiles?.find((u) => u.topic === opened)?.text ?? "")}
+                    deletable
+                  />
+                ),
+              }
+        }
+      />
     </>
   );
 }
-
-const toggled = (set: ReadonlySet<string>, key: string): ReadonlySet<string> => {
-  const next = new Set(set);
-  if (!next.delete(key)) next.add(key);
-  return next;
-};
 
 function FileError({ read }: { read: { isLoadingError: boolean; error: unknown; refetch: () => unknown } }) {
   return (

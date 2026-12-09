@@ -19,6 +19,7 @@ import { MyLimitLine } from "../admin/Limits";
 import { ColorPick } from "../shell/ColorPick";
 import { errorText, useHubCall } from "./hub";
 import { restartLine, useHubRestart } from "./hubRestart";
+import { ListDetail } from "./ListDetail";
 import { AddButton, GroupNote, Notice, RowMenu, SettingsRow, SettingsSection } from "./parts";
 import { onWeb } from "../../src/web";
 import { revealNext } from "./reveal";
@@ -216,7 +217,7 @@ function HubSetting({ only }: { only: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  // Its name and colour open in the row from its menu: at rest the hub is one row.
+  // Its name and colour open from its menu as a page of their own in the list's place: at rest the hub is one row.
   const [editing, setEditing] = useState(false);
   const hub = state.phase === "unpaired" ? null : state.hub;
   // A restart this row asked for says how it goes; a failed one keeps the connection's line beside its own.
@@ -278,16 +279,23 @@ function HubSetting({ only }: { only: boolean }) {
       ) : null}
       {/* Said only where there's something to fix: a key kept in the OS store needs no line. */}
       {store === null || store.kind === "os" ? null : <Prose size="xs" tone="quiet" text={keyStoreLine(store)} />}
-      {hub === null || !editing ? null : (
-        <div className={s.connectForm}>
-          <NameAndColor key={`${self.label}:${self.color ?? ""}`} />
-          <div className={s.inline}>
-            <Button size="sm" onClick={() => setEditing(false)}>
-              Done
-            </Button>
-          </div>
-        </div>
-      )}
+      <ListDetail
+        back="Workspaces & devices"
+        onBack={() => setEditing(false)}
+        detail={
+          hub === null || !editing
+            ? null
+            : {
+                title: "Name and color",
+                screen: "settings.hubs.name",
+                children: (
+                  <div className={s.detailForm}>
+                    <NameAndColor key={`${self.label}:${self.color ?? ""}`} />
+                  </div>
+                ),
+              }
+        }
+      />
       <ForgetHubDialog open={confirm} onOpenChange={setConfirm} only={only} />
       <RestartHubDialog open={confirmRestart} onOpenChange={setConfirmRestart} onRestart={restart} only={only} />
       <LeaveHubDialog open={leaving} onOpenChange={setLeaving} />

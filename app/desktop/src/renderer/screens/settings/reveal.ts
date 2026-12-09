@@ -1,7 +1,7 @@
 // The reveal behind Settings search and links into Settings: a one-shot "focus this option" that the page showing it
 // takes up when it renders. Small, so a link from elsewhere in the app (the New screen picker's fix) needn't load
 // search's catalog.
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 
 // The option to reveal once its page shows it.
 let wanted: string | null = null;
@@ -23,6 +23,12 @@ export function revealNext(key: string | null) {
  */
 export const useWanted = (): string | null => useSyncExternalStore(subscribe, () => wanted);
 
+/**
+ * True over a page that is hidden for now (a list's while its item shows, ListDetail.tsx): its options wait, and are
+ * revealed once it shows again.
+ */
+export const RevealHeld = createContext(false);
+
 const FOCUSABLE = 'input, textarea, button:not([disabled]), [role="slider"]';
 // What a person does that takes the page over from a reveal still holding its place.
 const TAKEN = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
@@ -37,9 +43,10 @@ const TAKEN = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
 export function useReveal<T extends HTMLElement>(key: string, whole = false) {
   const ref = useRef<T>(null);
   const want = useSyncExternalStore(subscribe, () => wanted);
+  const waiting = useContext(RevealHeld);
   useEffect(() => {
     const el = ref.current;
-    if (want !== key || el === null) return undefined;
+    if (waiting || want !== key || el === null) return undefined;
     wanted = null;
     const show = () => el.scrollIntoView({ block: whole ? "start" : "nearest" });
     show();
@@ -53,6 +60,6 @@ export function useReveal<T extends HTMLElement>(key: string, whole = false) {
     };
     for (const type of TAKEN) window.addEventListener(type, release, { capture: true, passive: true });
     return release;
-  }, [want, key, whole]);
+  }, [want, key, whole, waiting]);
   return ref;
 }

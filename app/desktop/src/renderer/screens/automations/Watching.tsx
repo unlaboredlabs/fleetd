@@ -6,6 +6,7 @@ import { useState } from "react";
 import type { Automation, AutomationWatch, KnownWatchEvery, KnownWatchKind, ProjectRef, WatchKind } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Text, Toggle } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
+import { ListDetail } from "../settings/ListDetail";
 import { AddButton, GroupNote, RowMenu, SettingsRow, SettingsSection } from "../settings/parts";
 import { BOT_ADMIN_ONLY, useBotLocked } from "../settings/botAdmin";
 import settings from "../settings/settings.module.css";
@@ -21,36 +22,45 @@ export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]
   const kinds = offered(props.watchable, props.watchers);
   // A member sees the watchers and looks now; only an admin makes, changes or stops one.
   const locked = useBotLocked();
+  // A new or changed watcher is its own page in the list's place (ListDetail.tsx).
+  const edited = editing === null || editing === "new" ? undefined : props.watchers.find((w) => w.automationId === editing);
+  const editor =
+    editing === null || (editing !== "new" && edited === undefined)
+      ? null
+      : {
+          title: edited === undefined ? "New watcher" : `Edit ${edited.name}`,
+          screen: "settings.automations.watcher",
+          children:
+            edited === undefined ? (
+              <Editor key="new" projectRef={props.projectRef} kinds={kinds} onClose={() => setEditing(null)} />
+            ) : (
+              <Editor key={edited.automationId} projectRef={props.projectRef} watcher={edited} kinds={[edited.watch?.kind as KnownWatchKind]} onClose={() => setEditing(null)} />
+            ),
+        };
   return (
     <SettingsSection
       title="Watching"
       hint={watchersAbout(props.watchable)}
       intro={locked ? BOT_ADMIN_ONLY : undefined}
-      aside={editing === "new" || locked ? undefined : <AddButton label="New watcher" disabled={kinds.length === 0} onClick={() => setEditing("new")} />}
+      aside={locked ? undefined : <AddButton label="New watcher" disabled={kinds.length === 0} onClick={() => setEditing("new")} />}
       data={{ "data-group": "watching" }}
     >
-      {editing === "new" ? (
-        <Editor projectRef={props.projectRef} kinds={kinds} onClose={() => setEditing(null)} />
-      ) : null}
-      {props.watchers.length === 0 && editing !== "new" ? <GroupNote>Nothing watched yet.</GroupNote> : null}
+      {props.watchers.length === 0 ? <GroupNote>Nothing watched yet.</GroupNote> : null}
       {props.watchers.length === 0 ? null : (
         <ul className={s.list} aria-label="Watchers">
           {props.watchers.map((w) => (
             <li key={w.automationId}>
-              {editing === w.automationId ? (
-                <Editor projectRef={props.projectRef} watcher={w} kinds={[w.watch?.kind as KnownWatchKind]} onClose={() => setEditing(null)} />
-              ) : (
-                <Row watcher={w} locked={locked} onEdit={() => setEditing(w.automationId)} />
-              )}
+              <Row watcher={w} locked={locked} onEdit={() => setEditing(w.automationId)} />
             </li>
           ))}
         </ul>
       )}
+      <ListDetail back="Automations" onBack={() => setEditing(null)} detail={editor} />
     </SettingsSection>
   );
 }
 
-/** One watcher: its name, its line, its switch and menu; its runs under it when opened. */
+/** One watcher: its name, its line, its switch and menu; its runs as a page of their own when opened. */
 function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }) {
   const a = props.watcher;
   const hubCall = useHubCall();
@@ -116,7 +126,7 @@ function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }
                   }),
               },
               ...(props.locked ? [] : [{ label: "Edit", onSelect: props.onEdit }]),
-              { label: history ? "Hide runs" : "Runs", onSelect: () => setHistory(!history) },
+              { label: "Runs", onSelect: () => setHistory(true) },
               ...(props.locked ? [] : [{ label: "Delete", onSelect: () => setDeleting(true), danger: true }]),
             ]}
           />
@@ -130,7 +140,11 @@ function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }
           </Text>
         </div>
       ) : null}
-      {history ? <Runs automationId={a.automationId} projectRef={a.projectRef} /> : null}
+      <ListDetail
+        back="Automations"
+        onBack={() => setHistory(false)}
+        detail={history ? { title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> } : null}
+      />
       <Dialog
         open={deleting}
         onOpenChange={(open) => !open && setDeleting(false)}
@@ -196,7 +210,8 @@ function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: Kn
   };
 
   return (
-    <SettingsRow title={w ? `Edit ${w.name}` : "New watcher"}>
+    // The page it opens on names it (New watcher, Edit …).
+    <SettingsRow title="What it watches">
       {/* A pick of one (Something else alone, as on a bot with no repo) isn't a choice: no switch. */}
       {w || props.kinds.length < 2 ? null : (
         <Segmented<KnownWatchKind> label="Watch" options={props.kinds.map((k) => ({ value: k, label: kindLabel(k) }))} value={kind} onChange={setKind} />

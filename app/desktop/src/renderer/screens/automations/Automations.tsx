@@ -11,6 +11,7 @@ import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyTe
 import { useToolQuery } from "../../src/data/react";
 import { parseScope, projectRefOf, type Scope } from "../settings/editor";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
+import { ListDetail } from "../settings/ListDetail";
 import { AddMenu, GroupNote, PageHead, RowMenu, scopeName, SettingsRow, SettingsSection, useProjects } from "../settings/parts";
 import { BOT_ADMIN_ONLY, useBotLocked } from "../settings/botAdmin";
 import { replaceRoute, type SettingsRoute } from "../settings/route";
@@ -76,6 +77,16 @@ export function Automations({ route }: { route: SettingsRoute }) {
   const automations = all.filter((a) => a.watch === undefined);
   const daily = all.find(isCheckIn);
   const name = project ? scopeName(project, projects) : null;
+  // A new or changed automation is its own page in this one's place (ListDetail.tsx).
+  const edited = editing === null || editing === "new" ? undefined : automations.find((a) => a.automationId === editing);
+  const editor =
+    ref === undefined || editing === null || (editing !== "new" && edited === undefined)
+      ? null
+      : {
+          title: edited === undefined ? "New automation" : `Edit ${edited.name}`,
+          screen: "settings.automations.editor",
+          children: <Editor key={editing} projectRef={ref} {...(edited === undefined ? {} : { automation: edited })} onClose={() => setEditing(null)} onUrl={(u) => setUrl(u)} />,
+        };
   return (
     <div className={settings.scroll} data-screen="settings.automations">
       <div className={settings.column}>
@@ -86,7 +97,7 @@ export function Automations({ route }: { route: SettingsRoute }) {
           title={ref && list.data ? "Automations" : undefined}
           intro={locked && ref ? BOT_ADMIN_ONLY : undefined}
           aside={
-            (ref && editing === "new") || locked ? undefined : (
+            locked ? undefined : (
               <AddMenu
                 label="New automation"
                 disabled={!ref}
@@ -106,27 +117,21 @@ export function Automations({ route }: { route: SettingsRoute }) {
               control={<Button onClick={() => void list.refetch()}>Try again</Button>}
             />
           ) : null}
-          {ref && editing === "new" ? <Editor projectRef={ref} onClose={() => setEditing(null)} onUrl={(u) => setUrl(u)} /> : null}
           {daily ? <CheckInRow checkIn={daily} locked={locked} /> : null}
           {checkIn.problem === null ? null : <GroupNote tone="danger">{checkIn.problem}</GroupNote>}
-          {list.data && automations.length === 0 && !daily && editing !== "new" ? <GroupNote>{name ? `${name} has no automations yet.` : "Pick a bot."}</GroupNote> : null}
+          {list.data && automations.length === 0 && !daily ? <GroupNote>{name ? `${name} has no automations yet.` : "Pick a bot."}</GroupNote> : null}
           {list.data === undefined && !list.isLoadingError && ref ? <GroupNote>Loading automations…</GroupNote> : null}
           {automations.length === 0 ? null : (
             <ul className={s.list} aria-label="Automations">
-              {automations.map((a) =>
-                ref && editing === a.automationId ? (
-                  <li key={a.automationId}>
-                    <Editor projectRef={ref} automation={a} onClose={() => setEditing(null)} onUrl={(u) => setUrl(u)} />
-                  </li>
-                ) : (
-                  <li key={a.automationId}>
-                    <Card automation={a} locked={locked} onEdit={() => setEditing(a.automationId)} onUrl={(u) => setUrl(u)} />
-                  </li>
-                ),
-              )}
+              {automations.map((a) => (
+                <li key={a.automationId}>
+                  <Card automation={a} locked={locked} onEdit={() => setEditing(a.automationId)} onUrl={(u) => setUrl(u)} />
+                </li>
+              ))}
             </ul>
           )}
         </SettingsSection>
+        <ListDetail back="Automations" onBack={() => setEditing(null)} detail={editor} />
       </div>
     </div>
   );
@@ -234,8 +239,8 @@ function Card(props: { automation: Automation; locked: boolean; onEdit: () => vo
         >
           Run now
         </Button>
-        <Button variant="ghost" aria-expanded={history} onClick={() => setHistory(!history)}>
-          {history ? "Hide runs" : "Runs"}
+        <Button variant="ghost" onClick={() => setHistory(true)}>
+          Runs
         </Button>
         {props.locked ? null : (
           <RowMenu
@@ -276,7 +281,12 @@ function Card(props: { automation: Automation; locked: boolean; onEdit: () => vo
           </Text>
         ) : null}
       </div>
-      {history ? <Runs automationId={a.automationId} projectRef={a.projectRef} /> : null}
+      {/* Its runs are a page of their own in the list's place (ListDetail.tsx). */}
+      <ListDetail
+        back="Automations"
+        onBack={() => setHistory(false)}
+        detail={history ? { title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> } : null}
+      />
       <Dialog
         open={deleting}
         onOpenChange={(open) => !open && setDeleting(false)}
@@ -355,7 +365,8 @@ function Editor(props: { projectRef: ProjectRef; automation?: Automation; onClos
 
   return (
     <SettingsRow
-      title={a ? `Edit ${a.name}` : "New automation"}
+      // The page it opens on names it (New automation, Edit …).
+      title="What it does and when"
       hint="Something the lead does on a schedule or from a webhook. Reviews and approvals still apply. A run missed while the workspace is down runs once when it is back."
     >
       <Field label="Name" error={shown.name}>

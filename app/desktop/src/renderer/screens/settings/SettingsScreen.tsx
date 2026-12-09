@@ -17,6 +17,7 @@ import { GithubSettings } from "./Github";
 import { HubsSettings } from "./Hubs";
 import { CloudAccountSettings } from "./CloudAccount";
 import { ImportMemory } from "./ImportMemory";
+import { DetailHost } from "./ListDetail";
 import { Instructions } from "./Instructions";
 import { YourMemory } from "./Memory";
 import { OnePasswordSettings } from "./OnePassword";
@@ -74,16 +75,18 @@ export function SettingsScreen() {
       )}
     </>
   );
+  // Every page's lists open their items in the page's place (ListDetail.tsx): one host per page, fresh on each.
+  const hosted = <DetailHost key={`${tab}/${project ?? ""}`}>{page}</DetailHost>;
   return (
     <div className={s.frame}>
       {list ? (
         <ProjectList />
       ) : tab !== "prompts" && isProjectTab(tab) && project !== null ? (
         <ProjectFrame project={project} tab={tab}>
-          {page}
+          {hosted}
         </ProjectFrame>
       ) : (
-        page
+        hosted
       )}
     </div>
   );

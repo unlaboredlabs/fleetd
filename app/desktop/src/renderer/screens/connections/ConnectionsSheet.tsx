@@ -17,6 +17,7 @@ import { Button, cx, Dialog, Field, Input, Menu, MenuCheckboxItem, MenuContent, 
 import { useSettledAdministers } from "../admin/role";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { accountLabel, accountsOf, accountState, NAMED, nameFor, namedInput, turnOnInput, type Named } from "../settings/namedServers";
+import { ListDetail } from "../settings/ListDetail";
 import { useProjects } from "../settings/parts";
 import { useTailnet, type Tailnet } from "../settings/Tailscale";
 import { canConnect, lineOf, MACHINES_URL, waiting, wordOf } from "../settings/tailscaleModel";
@@ -140,83 +141,85 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
   const form = view.kind === "add" || view.kind === "edit";
   // The Agent connector opened in the sheet's place, while the workspace answers it (a cloud workspace's only).
   const opened = view.kind === "connector" ? (connector.data ?? null) : null;
-  const body = (
-    <>
-      {form ? (
-        <CustomForm
-          key={view.kind === "edit" ? view.server.name : "add"}
-          editing={view.kind === "edit" ? view.server : null}
-          taken={taken}
-          bots={bots}
-          tailnet={tailnet}
-          admin={admin}
-          onDone={() => setView({ kind: "list" })}
-        />
-      ) : opened !== null ? (
-        <ConnectorView list={opened} />
-      ) : (
-        <div className={c.body}>
-          {inline ? (
-            <div className={c.label}>
-              <h3 className={c.labelText}>Apps</h3>
-            </div>
-          ) : null}
-          <ul className={c.group} aria-label="Connections">
-            {NAMED.map((entry) => {
-              const accounts = accountsOf(entry, team);
-              if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
-              // The first account keeps the entry's own key: the row that ran Connect stays the same row.
-              return accounts.map((server, i) => (
-                <NamedRow key={i === 0 ? entry.id : `${entry.id}:${server.name}`} entry={entry} server={server} team={team} bots={bots} tests={tests} onDialog={setDialog} />
-              ));
-            })}
-            {tailnet.state === undefined ? null : <TailscaleRow state={tailnet.state} tailnet={tailnet} admin={admin} onDisconnect={(state) => setDialog({ kind: "tailscale-off", state })} />}
-          </ul>
-          <div className={c.label}>
-            <h3 className={c.labelText}>Custom MCP</h3>
-            {custom.length === 0 ? null : (
-              <Button variant="ghost" iconOnly aria-label="Add a custom MCP" title="Add a custom MCP" className={c.add} onClick={() => setView({ kind: "add" })}>
-                <Plus aria-hidden />
-              </Button>
-            )}
-          </div>
-          <ul className={c.group} aria-label="Custom MCP">
-            {custom.length === 0 ? (
-              <li className={c.row}>
-                <button type="button" className={c.addRow} onClick={() => setView({ kind: "add" })}>
-                  <span className={cx(c.tile, c.tileAdd)} aria-hidden>
-                    <Plus />
-                  </span>
-                  <span className={c.name}>Add a custom MCP</span>
-                </button>
-              </li>
-            ) : (
-              custom.map((server) => (
-                <CustomRow
-                  key={`${server.scope.kind === "global" ? "" : server.scope.projectId}:${server.name}`}
-                  server={server}
-                  bots={bots}
-                  tests={tests}
-                  tailnet={tailnet.state}
-                  onEdit={() => setView({ kind: "edit", server })}
-                  onDialog={setDialog}
-                />
-              ))
-            )}
-          </ul>
-          {connectorShown(hub) ? <ConnectorGroup read={connector} bots={bots} onOpen={() => setView({ kind: "connector" })} /> : null}
-          {admin && signIns.state !== undefined ? (
-            <>
-              <div className={c.label}>
-                <h3 className={c.labelText}>Signing in</h3>
-              </div>
-              <ul className={c.group} aria-label="Signing in">
-                <SignInRow signIns={signIns} />
-              </ul>
-            </>
-          ) : null}
+  const detail = form ? (
+    <CustomForm
+      key={view.kind === "edit" ? view.server.name : "add"}
+      editing={view.kind === "edit" ? view.server : null}
+      taken={taken}
+      bots={bots}
+      tailnet={tailnet}
+      admin={admin}
+      onDone={() => setView({ kind: "list" })}
+    />
+  ) : opened !== null ? (
+    <ConnectorView list={opened} />
+  ) : null;
+  const title = view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : "Connections";
+  const list = (
+    <div className={c.body}>
+      {inline ? (
+        <div className={c.label}>
+          <h3 className={c.labelText}>Apps</h3>
         </div>
-      )}
+      ) : null}
+      <ul className={c.group} aria-label="Connections">
+        {NAMED.map((entry) => {
+          const accounts = accountsOf(entry, team);
+          if (accounts.length === 0) return <NamedRow key={entry.id} entry={entry} team={team} bots={bots} tests={tests} onDialog={setDialog} />;
+          // The first account keeps the entry's own key: the row that ran Connect stays the same row.
+          return accounts.map((server, i) => (
+            <NamedRow key={i === 0 ? entry.id : `${entry.id}:${server.name}`} entry={entry} server={server} team={team} bots={bots} tests={tests} onDialog={setDialog} />
+          ));
+        })}
+        {tailnet.state === undefined ? null : <TailscaleRow state={tailnet.state} tailnet={tailnet} admin={admin} onDisconnect={(state) => setDialog({ kind: "tailscale-off", state })} />}
+      </ul>
+      <div className={c.label}>
+        <h3 className={c.labelText}>Custom MCP</h3>
+        {custom.length === 0 ? null : (
+          <Button variant="ghost" iconOnly aria-label="Add a custom MCP" title="Add a custom MCP" className={c.add} onClick={() => setView({ kind: "add" })}>
+            <Plus aria-hidden />
+          </Button>
+        )}
+      </div>
+      <ul className={c.group} aria-label="Custom MCP">
+        {custom.length === 0 ? (
+          <li className={c.row}>
+            <button type="button" className={c.addRow} onClick={() => setView({ kind: "add" })}>
+              <span className={cx(c.tile, c.tileAdd)} aria-hidden>
+                <Plus />
+              </span>
+              <span className={c.name}>Add a custom MCP</span>
+            </button>
+          </li>
+        ) : (
+          custom.map((server) => (
+            <CustomRow
+              key={`${server.scope.kind === "global" ? "" : server.scope.projectId}:${server.name}`}
+              server={server}
+              bots={bots}
+              tests={tests}
+              tailnet={tailnet.state}
+              onEdit={() => setView({ kind: "edit", server })}
+              onDialog={setDialog}
+            />
+          ))
+        )}
+      </ul>
+      {connectorShown(hub) ? <ConnectorGroup read={connector} bots={bots} onOpen={() => setView({ kind: "connector" })} /> : null}
+      {admin && signIns.state !== undefined ? (
+        <>
+          <div className={c.label}>
+            <h3 className={c.labelText}>Signing in</h3>
+          </div>
+          <ul className={c.group} aria-label="Signing in">
+            <SignInRow signIns={signIns} />
+          </ul>
+        </>
+      ) : null}
+    </div>
+  );
+  const dialogs = (
+    <>
       {dialog?.kind === "signin" ? (
         <SignInDialog server={dialog.server} named={dialog.named} label={dialog.label} onClose={() => setDialog(null)} onSignedIn={() => void tests.run(dialog.server)} />
       ) : null}
@@ -227,15 +230,17 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
       {dialog?.kind === "tailscale-off" ? <TailscaleOff state={dialog.state} tailnet={tailnet} onClose={() => setDialog(null)} /> : null}
     </>
   );
+  // On the page, a form or the Agent connector is its own page in the list's place (ListDetail.tsx), with the way back.
   if (inline)
     return (
-      <div className={c.inline} data-screen={form ? "settings.hub.connections.form" : opened !== null ? "settings.hub.connections.connector" : "settings.hub.connections"}>
-        {form || opened !== null ? (
-          <Button variant="ghost" icon={<ArrowLeft aria-hidden />} className={c.inlineBack} onClick={() => setView({ kind: "list" })}>
-            {view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : "Agent connector"}
-          </Button>
-        ) : null}
-        {body}
+      <div className={c.inline} data-screen="settings.hub.connections">
+        {list}
+        <ListDetail
+          back="Connections"
+          onBack={() => setView({ kind: "list" })}
+          detail={detail === null ? null : { title, screen: form ? "settings.hub.connections.form" : "settings.hub.connections.connector", children: <div className={c.inline}>{detail}</div> }}
+        />
+        {dialogs}
       </div>
     );
   return (
@@ -255,7 +260,7 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
                 <ArrowLeft aria-hidden />
               </Button>
             ) : null}
-            <D.Title className={c.title}>{view.kind === "add" ? "Custom MCP" : view.kind === "edit" ? view.server.name : opened !== null ? "Agent connector" : "Connections"}</D.Title>
+            <D.Title className={c.title}>{title}</D.Title>
             {form || opened !== null ? null : <Strip items={strip} />}
             <D.Close asChild>
               <Button variant="quiet" iconOnly aria-label="Close" className={c.close}>
@@ -263,7 +268,8 @@ export function ConnectionsSheet({ onClose, inline = false }: { onClose: () => v
               </Button>
             </D.Close>
           </header>
-          {body}
+          {detail ?? list}
+          {dialogs}
         </D.Content>
       </D.Portal>
     </D.Root>
