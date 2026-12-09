@@ -1,18 +1,20 @@
 // A bot's Review (its Projects page, Safety, below How it merges): Standard, one reviewer on each PR; Auto, a new bot's
 // default, where the train gives risky PRs a breaker and a second opinion beside it; or Thorough, both on every PR. The
 // picked level's line, its rough cost in it, under the title. While Auto or Thorough, Second opinion below it: the
-// profile that reviewer runs on, Automatic (the hub's pick) or any profile, whatever its provider; with none, the hub's
-// one line and, for an admin, Connect, to Settings › AI. The hub decides
-// both lines' facts, so the train and every app agree. Reads the project's summary (`review`) and
-// project_settings_get (`secondOpinion`, `secondOpinionChoices`); writes project_settings_set.
+// model that reviewer thinks with, in the same picker as Models: Auto (fleetd's pick, another company's strongest) or a
+// model of any connected company at a reasoning level; with none, the hub's one line and, for an admin, Connect, to
+// Settings › AI. The hub decides both lines' facts, so the train and every app agree. Reads the project's summary
+// (`review`) and project_settings_get (`secondOpinion`, `secondOpinionModels`); writes project_settings_set.
 import { useState } from "react";
-import type { ProjectSettings, ReviewLevel } from "../../../shared/contracts";
+import type { AiPick, ProjectSettings, ReviewLevel } from "../../../shared/contracts";
 import { navigate } from "../shell/navigation";
 import { useAdministers } from "../admin/role";
-import { Button, Segmented, Select } from "../../ui";
+import { Button, Segmented } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HintLines, SettingsRow } from "./parts";
-import { autoLabel, REVIEW_GATE, REVIEW_LEVELS, REVIEW_LINE, REVIEW_WORDS, SECOND_OPINION_WORDS, SECOND_AUTO, secondOpinionInput, secondOpinionOf } from "./reviewModel";
+import { ModelPick } from "./Models";
+import { pickKey } from "./modelsModel";
+import { REVIEW_GATE, REVIEW_LEVELS, REVIEW_LINE, REVIEW_WORDS, SECOND_OPINION_WORDS, secondModelInput, secondModelOf } from "./reviewModel";
 
 type Ref = { machineId: string; projectId: string };
 
@@ -63,23 +65,27 @@ export function ReviewSetting({ projectRef, level, settings, locked = false }: {
   );
 }
 
-/** The second opinion's profile; an older hub that doesn't say has no row. */
+/** A pick with its level, to tell the hub's answer moved on from the one a pick was made over. */
+const keyOf = (p: AiPick): string => ("model" in p ? `${pickKey(p)}:${p.reasoning}` : pickKey(p));
+
+/** The second opinion's model; a hub before model picks doesn't say, and has no row. */
 function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; settings: ProjectSettings | undefined; locked: boolean }) {
   const live = useLive();
   const admin = useAdministers();
   const hubCall = useHubCall();
   const refetch = useRefetch();
-  const [picked, setPicked] = useState<{ to: string; over: string } | null>(null);
+  const [picked, setPicked] = useState<{ to: AiPick; over: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const view = secondOpinionOf(settings);
+  const view = secondModelOf(settings);
   if (view === undefined) return null;
-  const shown = picked !== null && picked.over === view.picked ? picked.to : view.picked;
-  const pick = (to: string) => {
-    if (to === shown) return;
-    const mine = { to, over: view.picked };
+  // A pick shows at once, until the hub's own word on it comes back.
+  const now = keyOf(view.value);
+  const shown = picked !== null && picked.over === now ? picked.to : view.value;
+  const pick = (to: AiPick) => {
+    const mine = { to, over: now };
     setPicked(mine);
     setProblem(null);
-    hubCall("project_settings_set", { ...projectRef, ...secondOpinionInput(to) }).then(
+    hubCall("project_settings_set", { ...projectRef, ...secondModelInput(to) }).then(
       () => refetch(["project_settings_get"]),
       (e: unknown) => {
         setPicked((p) => (p === mine ? null : p));
@@ -88,31 +94,31 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
     );
   };
   // None to run on: a company to connect in Settings › AI.
-  const action = !view.none || !admin || locked ? undefined : (
+  const action = !admin || locked ? undefined : (
     <Button size="sm" disabled={!live} onClick={openAi}>
       Connect
     </Button>
   );
+  const line = problem === null ? (view.said ? view.line : undefined) : `Not changed: ${problem}`;
   return (
     <SettingsRow
       title="Second opinion"
-      hint={SECOND_OPINION_WORDS}
-      line={problem ?? view.line}
+      hint={view.said ? SECOND_OPINION_WORDS : `${SECOND_OPINION_WORDS} ${view.line}`}
+      line={line}
       lineTone={problem === null ? undefined : "danger"}
-      data={{ "data-second-opinion": shown }}
+      data={{ "data-second-opinion": "model" in shown ? shown.model : "auto" }}
       control={
         view.none ? (
           action
         ) : (
-          <Select
-            aria-label="Second opinion"
+          <ModelPick
+            label="Second opinion"
+            reasoningLabel="Second opinion's reasoning"
+            models={view.models}
+            auto={view.auto}
             value={shown}
             disabled={!live || locked}
-            options={[
-              { value: SECOND_AUTO, label: autoLabel(view.auto), textValue: autoLabel(view.auto) },
-              ...view.choices.map((name) => ({ value: name, label: name, textValue: name })),
-            ]}
-            onValueChange={pick}
+            onChange={(p) => pick(p ?? { auto: true })}
           />
         )
       }
