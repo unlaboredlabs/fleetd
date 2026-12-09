@@ -162,7 +162,9 @@ export async function startSession(program: string, given: string[], sessionId: 
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
-  const driver = spec ? acpDriver(sessionId, spec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
+  const driver = spec
+    ? acpDriver(sessionId, spec)
+    : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   // agy on a Gemini key whose endpoint names agy's model otherwise talks to it through a relay that renames it.
   const relay = spec ? await geminiRelay(spec, env) : undefined;
   const child = spawn(program, args, {

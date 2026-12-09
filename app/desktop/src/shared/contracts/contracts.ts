@@ -10172,7 +10172,7 @@ export type SpanExtra = {
   check?: string;
   /** `gap`: how many spans were lost. */
   count?: number;
-  /** `run`: the run's reported API cost in USD, when the runner reports one. */
+  /** `run`: this run's reported API cost in USD (per-run delta, never a cumulative session total), when known. */
   costUsd?: number;
   decidedBy?: DecidedBy;
   durationApiMs?: number;

@@ -154,6 +154,17 @@ function spanTool(call: Record<string, any>, servers: string[], title: string): 
   }
 }
 
+/** Reads a USD amount from an ACP `cost` object (`{ amount, currency }`); ignores non-USD currencies. */
+function usdAmount(cost: unknown): number | undefined {
+  const c = rec(cost);
+  if (!c) return undefined;
+  const amount = c.amount;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return undefined;
+  const currency = str(c.currency);
+  if (currency !== undefined && currency.toUpperCase() !== "USD") return undefined;
+  return amount;
+}
+
 /** A tool call's output as text: its `rawOutput.output`, else its text content. */
 function outputOf(update: Record<string, any>): string | undefined {
   const raw = rec(update.rawOutput);
@@ -212,7 +223,12 @@ export class AcpDriver {
   readonly #servers: string[];
   readonly #spans: SpanBuilder;
   #model: string | undefined;
-  #costUsd: number | undefined;
+  /** Cumulative session USD cost seen on `usage_update` during the active turn. */
+  #sessionCostUsd: number | undefined;
+  /** Latest cumulative session USD cost already accounted for by prior turns in this ACP session. */
+  #lastSessionCostUsd: number | undefined;
+  /** True when `session/resume` succeeded (its first cumulative cost includes earlier turns). */
+  #resumed = false;
 
   constructor(
     readonly spec: AcpSpec,
@@ -417,6 +433,7 @@ export class AcpDriver {
           return;
         }
         this.#sessionId = this.resumeId;
+        this.#resumed = true;
         return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
@@ -511,7 +528,7 @@ export class AcpDriver {
     this.#reply = "";
     this.#limit = undefined;
     this.#limited = undefined;
-    this.#costUsd = undefined;
+    this.#sessionCostUsd = undefined;
     this.#spans.runStarted(runId, now.ms);
     out.events.push({ RunStarted: { run_id: runId } });
   }
@@ -539,7 +556,7 @@ export class AcpDriver {
     }
     this.#flush(now, out);
     const u = rec(result?.usage);
-    const reportedCost = [u?.costUsd, u?.totalCostUsd, rec(result?.cost)?.amount, this.#costUsd].find((c): c is number => typeof c === "number" && Number.isFinite(c) && c >= 0);
+    const reportedCost = this.#runCostUsd(u, result);
     const usage: RunUsage | undefined = u && {
       ...emptyUsage(),
       inputTokens: Number(u.inputTokens) || 0,
@@ -569,6 +586,30 @@ export class AcpDriver {
     } else this.#next(now, out);
   }
 
+  /**
+   * This run's USD cost (per-run delta, never cumulative): uses an explicit per-prompt `usage.costUsd` when present,
+   * else subtracts the previous cumulative USD session total (`usage.totalCostUsd`, `result.cost`, or `usage_update`).
+   * On the first turn of a resumed ACP session without per-prompt `usage.costUsd`, records the baseline and omits
+   * `costUsd` so prior turns are never counted again.
+   */
+  #runCostUsd(u: Record<string, any> | undefined, result: Record<string, any> | undefined): number | undefined {
+    const total = [u?.totalCostUsd, usdAmount(result?.cost), this.#sessionCostUsd].find(
+      (c): c is number => typeof c === "number" && Number.isFinite(c) && c >= 0,
+    );
+    if (typeof u?.costUsd === "number" && Number.isFinite(u.costUsd) && u.costUsd >= 0) {
+      if (total !== undefined) this.#lastSessionCostUsd = Math.max(this.#lastSessionCostUsd ?? 0, total);
+      return u.costUsd;
+    }
+    if (total === undefined) return undefined;
+    if (this.#resumed && this.#lastSessionCostUsd === undefined) {
+      this.#lastSessionCostUsd = total;
+      return undefined;
+    }
+    const prev = this.#lastSessionCostUsd ?? 0;
+    this.#lastSessionCostUsd = Math.max(prev, total);
+    return Math.max(0, total - prev);
+  }
+
   #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
     for (const [id, tool] of [...this.#tools]) {
       if (tool.runId !== runId) continue;
@@ -585,7 +626,7 @@ export class AcpDriver {
     if (this.#active === runId) {
       this.#active = undefined;
       this.#cancelled = false;
-      this.#costUsd = undefined;
+      this.#sessionCostUsd = undefined;
     }
     if (this.#woken === runId) this.#woken = undefined;
     out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null } });
@@ -676,8 +717,8 @@ export class AcpDriver {
         this.#recovery(u, now, out);
         return;
       case "usage_update": {
-        const amount = rec(u.cost)?.amount;
-        if (typeof amount === "number" && Number.isFinite(amount) && amount >= 0) this.#costUsd = amount;
+        const amount = usdAmount(u.cost);
+        if (amount !== undefined) this.#sessionCostUsd = amount;
         // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it.
         if (this.#woken !== undefined && this.#woken === runId && (this.#text.text || this.#reply)) {
           this.#flush(now, out);

@@ -83,6 +83,8 @@ export type ResultLine = {
   startup_failure_reason?: string;
   usage?: Usage;
   total_cost_usd?: number;
+  /** Per-turn USD cost summed from `model_usage_since_last_result`, when present. */
+  run_cost_usd?: number;
   user_message_uuid?: string;
   duration_ms?: number;
   duration_api_ms?: number;
@@ -161,6 +163,22 @@ const U32 = 4_294_967_295;
 function some<T extends Record<string, unknown>>(o: T): T {
   for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
   return o;
+}
+
+/** Sums `costUSD` / `cost_usd` across a per-model usage map (`model_usage_since_last_result`), if present. */
+function sumCostUsd(v: unknown): number | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  let total = 0;
+  let any = false;
+  for (const entry of Object.values(v as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const c = (entry as Record<string, unknown>).costUSD ?? (entry as Record<string, unknown>).cost_usd;
+    if (typeof c === "number" && Number.isFinite(c) && c >= 0) {
+      total += c;
+      any = true;
+    }
+  }
+  return any ? total : undefined;
 }
 
 function block(v: unknown): Block {
@@ -267,6 +285,7 @@ function decodeValue(v: unknown): Line {
         startup_failure_reason: opt(m.startup_failure_reason, str),
         usage,
         total_cost_usd: opt(m.total_cost_usd, num),
+        run_cost_usd: sumCostUsd(m.model_usage_since_last_result ?? m.modelUsageSinceLastResult),
         user_message_uuid: opt(m.user_message_uuid, str),
         duration_ms: opt(m.duration_ms, uint),
         duration_api_ms: opt(m.duration_api_ms, uint),

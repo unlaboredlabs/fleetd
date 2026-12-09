@@ -138,6 +138,8 @@ export class StreamMapper {
   /** A run whose message claude starts after its cold compaction: its `started` continues the run. */
   #afterCold: string | undefined;
   #model: string | undefined;
+  /** Latest cumulative `result.total_cost_usd` seen in this claude process, to compute per-run deltas. */
+  #lastTotalCostUsd: number | undefined;
 
   constructor(
     readonly sessionId: string,
@@ -146,6 +148,8 @@ export class StreamMapper {
     /** Undefined: a send never compacts first (the cache's life is unknown). */
     readonly coldCompact?: ColdCompact,
     lastCall?: ModelCall,
+    /** True when this claude process started with `--resume` (its first `total_cost_usd` includes earlier turns). */
+    readonly resumed = false,
   ) {
     this.#spans = new SpanBuilder(sessionId);
     this.#lastCall = lastCall;
@@ -740,12 +744,13 @@ export class StreamMapper {
     const runId = (named !== undefined && !joined.includes(named) ? named : undefined) ?? this.#activeRun ?? named ?? this.#openRuns[0];
     if (runId === undefined) return;
     remove(joined, runId);
+    const costUsd = this.#runCostUsd(result);
     const usage: RunUsage | undefined = result.usage && {
       inputTokens: result.usage.input_tokens,
       outputTokens: result.usage.output_tokens,
       cacheReadInputTokens: result.usage.cache_read_input_tokens,
       cacheCreationInputTokens: result.usage.cache_creation_input_tokens,
-      ...(result.total_cost_usd !== undefined ? { costUsd: result.total_cost_usd } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
     };
     const aborted = !!result.terminal_reason?.startsWith("aborted");
     const cut = aborted || (this.#interrupt !== undefined && result.subtype === "error_during_execution");
@@ -780,6 +785,28 @@ export class StreamMapper {
     }
     this.#endRun(runId, outcome, usage, [result.duration_ms, result.duration_api_ms], now, events);
     for (const run of joined) this.#endRun(run, outcome, undefined, [undefined, undefined], now, events);
+  }
+
+  /**
+   * This run's USD cost (never a cumulative session total): prefers Claude's per-turn `model_usage_since_last_result`
+   * when present, else subtracts the previous cumulative `total_cost_usd`. On the very first result of a `--resume`
+   * process without per-turn breakdown, records the cumulative baseline and omits `costUsd` so earlier turns are never
+   * counted twice.
+   */
+  #runCostUsd(result: ResultLine): number | undefined {
+    const total = typeof result.total_cost_usd === "number" && Number.isFinite(result.total_cost_usd) && result.total_cost_usd >= 0 ? result.total_cost_usd : undefined;
+    if (result.run_cost_usd !== undefined && Number.isFinite(result.run_cost_usd) && result.run_cost_usd >= 0) {
+      if (total !== undefined) this.#lastTotalCostUsd = Math.max(this.#lastTotalCostUsd ?? 0, total);
+      return result.run_cost_usd;
+    }
+    if (total === undefined) return undefined;
+    if (this.resumed && this.#lastTotalCostUsd === undefined) {
+      this.#lastTotalCostUsd = total;
+      return undefined;
+    }
+    const prev = this.#lastTotalCostUsd ?? 0;
+    this.#lastTotalCostUsd = Math.max(prev, total);
+    return Math.max(0, total - prev);
   }
 
   #endRun(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, durations: [number | undefined, number | undefined], now: Now, events: RunnerEvent[]): void {

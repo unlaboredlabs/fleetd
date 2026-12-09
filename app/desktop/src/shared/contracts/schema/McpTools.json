@@ -20864,7 +20864,7 @@
           "type": "integer"
         },
         "costUsd": {
-          "description": "`run`: the run's reported API cost in USD, when the runner reports one.",
+          "description": "`run`: this run's reported API cost in USD (per-run delta, never a cumulative session total), when known.",
           "minimum": 0,
           "type": "number"
         },
