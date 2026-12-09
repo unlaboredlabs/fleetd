@@ -5,7 +5,6 @@ import {
   problems,
   updateInput,
 } from "./model";
-import { watchLine } from "./watchModel";
 
 const project = { machineId: "devbox", projectId: "storefront" };
 const nightly: Automation = {
@@ -57,12 +56,5 @@ describe("a one-time automation (a reminder)", () => {
       schedule: { at: "2026-11-04T09:30", tz: "Europe/Berlin" },
     });
     expect(problems({ ...d, at: "tomorrow" }).cron).toBe("Give a date and time.");
-  });
-});
-
-describe("a watcher's row", () => {
-  it("says how often and its last day's cost, never a profile an older app saved on it", () => {
-    const sentry: Automation = { ...nightly, watch: { kind: "other", every: "hour", profile: "medium" }, lastDay: { runs: 24, spoke: 0, costUsd: 0.86 } };
-    expect(watchLine(sentry)).toBe("Hourly · $0.86 in 24 h");
   });
 });

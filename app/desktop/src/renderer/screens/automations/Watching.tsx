@@ -1,11 +1,12 @@
 // The Automations tab's Watching group: the bot's watchers, each a look at one thing (about its software, where it has a
-// repo) on a schedule that says one line in the chat only when something is off. A row is what it watches, then how often
-// and its last day's cost, with its on switch; + adds one (a preset the bot can have, or one sentence). Its menu looks
-// now, edits how often, shows its runs, and deletes it. Watchers think with the bot's Agents pick (Settings › AI).
+// repo) on a schedule that says one line in the chat only when something is off. A row is what it watches, then how often, its profile and
+// its last day's cost, with its on switch; + adds one (a preset the bot can have, or one sentence). Its menu looks now,
+// edits how often and the profile, shows its runs, and deletes it.
 import { useState } from "react";
-import type { Automation, AutomationWatch, KnownWatchEvery, KnownWatchKind, ProjectRef, WatchKind } from "../../../shared/contracts";
-import { Button, Dialog, Field, Input, Segmented, Text, Toggle } from "../../ui";
-import { errorText, useHubCall, useRefetch } from "../settings/hub";
+import type { Automation, AutomationWatch, KnownWatchEvery, KnownWatchKind, ProfileName, ProjectRef, WatchKind } from "../../../shared/contracts";
+import { Button, Dialog, Field, Input, Segmented, Select, Text, Toggle } from "../../ui";
+import { useToolQuery } from "../../src/data/react";
+import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { AddButton, GroupNote, RowMenu, SettingsRow, SettingsSection } from "../settings/parts";
 import { BOT_ADMIN_ONLY, useBotLocked } from "../settings/botAdmin";
 import settings from "../settings/settings.module.css";
@@ -15,9 +16,15 @@ import s from "./automations.module.css";
 import { EVERY_OPTIONS, kindLabel, offered, SENTENCE_MAX, sentenceProblem, watchersAbout, watcherInput, watchLine } from "./watchModel";
 
 const READS = ["automation_list", "automation_runs"] as const;
+/** The Select's value for "the bot's default profile". */
+const DEFAULT = "__default__";
 
 export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]; watchable: WatchKind[] | undefined }) {
+  const live = useLive();
+  const profiles = useToolQuery("profiles_list", { projectRef: props.projectRef }, { enabled: live });
   const [editing, setEditing] = useState<string | null>(null);
+  const allowed = profiles.data?.allowed ?? [];
+  const defaultProfile = profiles.data?.profiles.find((p) => p.default)?.name;
   const kinds = offered(props.watchable, props.watchers);
   // A member sees the watchers and looks now; only an admin makes, changes or stops one.
   const locked = useBotLocked();
@@ -30,7 +37,7 @@ export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]
       data={{ "data-group": "watching" }}
     >
       {editing === "new" ? (
-        <Editor projectRef={props.projectRef} kinds={kinds} onClose={() => setEditing(null)} />
+        <Editor projectRef={props.projectRef} kinds={kinds} allowed={allowed} defaultProfile={defaultProfile} onClose={() => setEditing(null)} />
       ) : null}
       {props.watchers.length === 0 && editing !== "new" ? <GroupNote>Nothing watched yet.</GroupNote> : null}
       {props.watchers.length === 0 ? null : (
@@ -38,9 +45,16 @@ export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]
           {props.watchers.map((w) => (
             <li key={w.automationId}>
               {editing === w.automationId ? (
-                <Editor projectRef={props.projectRef} watcher={w} kinds={[w.watch?.kind as KnownWatchKind]} onClose={() => setEditing(null)} />
+                <Editor
+                  projectRef={props.projectRef}
+                  watcher={w}
+                  kinds={[w.watch?.kind as KnownWatchKind]}
+                  allowed={allowed}
+                  defaultProfile={defaultProfile}
+                  onClose={() => setEditing(null)}
+                />
               ) : (
-                <Row watcher={w} locked={locked} onEdit={() => setEditing(w.automationId)} />
+                <Row watcher={w} defaultProfile={defaultProfile} locked={locked} onEdit={() => setEditing(w.automationId)} />
               )}
             </li>
           ))}
@@ -51,7 +65,7 @@ export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]
 }
 
 /** One watcher: its name, its line, its switch and menu; its runs under it when opened. */
-function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }) {
+function Row(props: { watcher: Automation; defaultProfile: string | undefined; locked: boolean; onEdit: () => void }) {
   const a = props.watcher;
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -89,7 +103,7 @@ function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }
       }
       label={a.name}
       data={{ "data-watcher": a.automationId }}
-      line={watchLine(a)}
+      line={watchLine(a, props.defaultProfile)}
       control={
         <div className={settings.actions}>
           <Toggle
@@ -158,12 +172,20 @@ function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }
   );
 }
 
-/** A new watcher (what to watch, how often) or one being edited (how often). */
-function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: KnownWatchKind[]; onClose: () => void }) {
+/** A new watcher (what to watch, how often, the profile) or one being edited (how often and the profile). */
+function Editor(props: {
+  projectRef: ProjectRef;
+  watcher?: Automation;
+  kinds: KnownWatchKind[];
+  allowed: ProfileName[];
+  defaultProfile: string | undefined;
+  onClose: () => void;
+}) {
   const w = props.watcher;
   const [kind, setKind] = useState<KnownWatchKind>(((w?.watch?.kind as KnownWatchKind | undefined) ?? props.kinds[0]) ?? "other");
   const [sentence, setSentence] = useState("");
   const [every, setEvery] = useState<KnownWatchEvery>((w?.watch?.every as KnownWatchEvery | undefined) ?? (kind === "other" ? "hour" : "15m"));
+  const [profile, setProfile] = useState<string>(w?.watch?.profile ?? DEFAULT);
   const [requestId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -171,8 +193,7 @@ function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: Kn
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const problem = w ? undefined : sentenceProblem(kind, sentence);
-  // An older app's own profile on it is dropped: the hub runs every watcher on the bot's Agents pick.
-  const watch: AutomationWatch = { kind, every };
+  const watch: AutomationWatch = { kind, every, ...(profile === DEFAULT ? {} : { profile }) };
 
   const save = () => {
     setTried(true);
@@ -195,6 +216,10 @@ function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: Kn
     );
   };
 
+  const profileOptions = [
+    { value: DEFAULT, label: props.defaultProfile ? `${props.defaultProfile} (default)` : "Default" },
+    ...props.allowed.filter((p) => p !== props.defaultProfile).map((p) => ({ value: p, label: p })),
+  ];
   return (
     <SettingsRow title={w ? `Edit ${w.name}` : "New watcher"}>
       {/* A pick of one (Something else alone, as on a bot with no repo) isn't a choice: no switch. */}
@@ -213,6 +238,9 @@ function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: Kn
         </Field>
       ) : null}
       <Segmented<KnownWatchEvery> label="How often" options={EVERY_OPTIONS} value={every} onChange={setEvery} />
+      <Field label="Profile">
+        <Select<string> aria-label="Profile" value={profile} onValueChange={setProfile} options={profileOptions} />
+      </Field>
       <div className={settings.actions}>
         <Button variant="primary" disabled={busy} onClick={save}>
           {busy ? "Saving…" : w ? "Save" : "Watch"}
