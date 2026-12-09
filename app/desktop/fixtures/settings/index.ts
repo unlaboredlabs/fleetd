@@ -8,7 +8,7 @@ import { defineGroup, SHARED } from "../kit/group.ts";
 import { Fixture } from "../kit/fixture.ts";
 import { asText, clone, isObject, type JsonObject, type JsonValue } from "../kit/json.ts";
 import { PROJECTS, PromptHub, type RegistryEntry } from "./promptHub.ts";
-import { answerAiPicks, profilesList } from "./profiles.ts";
+import { AI_MODELS, answerAiPicks, profilesList } from "./profiles.ts";
 import { skills } from "./skills.ts";
 
 const registry = (
@@ -41,7 +41,16 @@ function projectSettings(f: Fixture, defaultOnly: ReadonlySet<string> = new Set(
     f.answer("project_get", ref, { asOf: f.now, project: clone(p), stale: false, threads: [], profiles: allowed });
     f.answer("profiles_list", { projectRef: ref }, profilesList(allowed));
     // Its settings as the hub has them: nothing set up, no variables, and no Which profile for what of its own.
-    const settings = { ...ref, title: asText(p["title"]), workspaceRoot: asText(p["workspaceRoot"]), setup: { commands: [], inputs: [] }, env: [] };
+    // Its second opinion: fleetd's pick, another company's strongest, as the reviewer runs on Claude.
+    const secondOpinion = {
+      model: "gpt-6.2-sol",
+      reasoning: "high",
+      modelName: "GPT-6.2 Sol",
+      picked: false,
+      line: "Picked automatically: GPT-6.2 Sol, the strongest on OpenAI, as the reviewer runs on Claude.",
+    };
+    const secondOpinionModels = [...AI_MODELS.filter((m) => m["company"] === "openai"), ...AI_MODELS.filter((m) => m["company"] === "google"), ...AI_MODELS.filter((m) => m["company"] === "claude" && m["fast"] !== true)];
+    const settings = { ...ref, title: asText(p["title"]), workspaceRoot: asText(p["workspaceRoot"]), setup: { commands: [], inputs: [] }, env: [], secondOpinion, secondOpinionModels };
     f.answer("project_settings_get", ref, { settings });
     for (const picked of [[], ["medium"], ["quick"], ["medium", "quick"]]) {
       f.answer("project_set", { ...ref, profiles: picked }, { profiles: ["high", ...picked] });
