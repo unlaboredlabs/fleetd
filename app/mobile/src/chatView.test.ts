@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, isBotRelay, previewOf, relayPreview, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
+import { answersOf, bubbles, isBotRelay, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -121,8 +121,7 @@ describe("bot relays", () => {
     expect(isBotRelay(said("e", at, "human"))).toBe(false);
   });
 
-  it("strips markdown into a clean folded preview and marks consecutive relays as afterRelay", () => {
-    expect(relayPreview("Hand-off: **restock**\n\n- check `GET /stock`")).toBe("Hand-off: restock check GET /stock");
+  it("marks consecutive relays as afterRelay", () => {
     const rows = threadRows([
       said("a", "2026-12-07T10:00:00Z", "agent", { by: "inventory", lead: { handle, to: "storefront" } }),
       said("b", "2026-12-07T10:01:00Z", "agent", { by: "storefront", lead: { handle } }),

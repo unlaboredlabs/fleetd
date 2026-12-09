@@ -336,7 +336,7 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
           data-author={i.author}
           data-glide="row"
         >
-          <BotRelay row={r} project={projectRef} enter={quote} previewText={fullText} copyText={fullText}>
+          <BotRelay row={r} project={projectRef} enter={quote} copyText={fullText}>
             {bubbles.map((b) => (
               <div key={b.key} className={s.relayPart}>
                 {b.kind === "block" ? (

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-// Texts between bots' leads render as compact bot-to-bot relay rows (both sent and received, folded to a quiet preview
-// until clicked), clearly apart from ordinary lead bubbles; an agent or integration message still shows its FromLabel
-// over an ordinary bubble.
+// Texts between bots' leads render as just the centred quiet "Message to/from" label until clicked to expand in place,
+// clearly apart from ordinary lead bubbles; an agent or integration message still shows its FromLabel over an ordinary
+// bubble.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -117,10 +117,10 @@ it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps 
     "relay:to Message to Shop [false]",
     "from Message fromsandbox-watch: The sandbox is back to normal.",
   ]);
-  // Clicking a relay row expands it in place and keeps its preview folded until opened.
+  // Collapsed shows only the label (no preview text); clicking expands it in place and clicking again collapses.
   const firstRelay = host.querySelector<HTMLElement>('[data-bot-relay="from"]');
   const toggle = firstRelay?.querySelector<HTMLButtonElement>("button[aria-expanded]");
-  expect(firstRelay?.textContent).toContain("Heads up: the webhook changed shape.");
+  expect(firstRelay?.textContent).not.toContain("Heads up: the webhook changed shape.");
   expect(toggle).not.toBeNull();
   act(() => {
     toggle?.click();
@@ -131,4 +131,5 @@ it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps 
     toggle?.click();
   });
   expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+  expect(firstRelay?.textContent).not.toContain("Heads up: the webhook changed shape.");
 });

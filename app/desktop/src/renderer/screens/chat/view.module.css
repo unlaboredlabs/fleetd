@@ -185,12 +185,12 @@
 .messageHead {
   padding-top: var(--turn-gap);
 }
-/* A text between two bots' leads (BotRelay.tsx): symmetric turn gap after speech, clean breath between consecutive relays. */
+/* A text between two bots' leads (BotRelay.tsx): symmetric turn gap after speech, tight rhythm between consecutive labels. */
 .messageRelayHead {
   padding-top: var(--turn-gap);
 }
 .messageRelay {
-  padding-top: var(--space-3);
+  padding-top: var(--space-1);
 }
 /*
  * A message from an agent or an integration (FromLabel.tsx): one quiet centred line, "Message from [avatar] Name",
@@ -714,9 +714,9 @@ span.changeUndo {
   font-weight: 500;
 }
 /*
- * A text between two bots' leads (BotRelay.tsx): the centred quiet label ("Message to / Message from [avatar] Name")
- * paired with a muted two-line preview underneath as one borderless unit. Pressed, it opens in place to a soft quiet
- * block (matching SystemLine's .sysBody), never a speech bubble or bordered card.
+ * A text between two bots' leads (BotRelay.tsx): just the centred quiet label ("Message to / Message from [avatar]
+ * Name"). Pressed, it opens in place to a soft quiet block (matching SystemLine's .sysBody), never a speech bubble or
+ * bordered card.
  */
 .relayLine {
   display: flex;
@@ -742,17 +742,15 @@ span.changeUndo {
 .relayToggle {
   all: unset;
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  max-width: min(100%, 480px);
+  justify-content: center;
+  max-width: 100%;
   min-width: 0;
-  padding: 6px var(--space-3);
-  border-radius: var(--radius-md);
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
-  text-align: center;
   transition:
     background-color var(--dur-quick) var(--ease-snap),
     color var(--dur-quick) var(--ease-snap);
@@ -763,10 +761,6 @@ span.changeUndo {
 .relayToggle:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
-}
-.relayToggleOpen {
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
 }
 .relayLabel {
   display: inline-flex;
@@ -784,16 +778,6 @@ span.changeUndo {
 .relayToggle:hover .relayLabel,
 .relayOpen .relayLabel {
   color: var(--text);
-}
-.relayPreview {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  max-width: 100%;
-  font-size: var(--text-xs);
-  line-height: var(--leading-sm);
-  color: color-mix(in srgb, var(--quiet) 84%, var(--bg));
 }
 .relayBody {
   --prose-size: var(--text-md);

@@ -1,7 +1,7 @@
-// A text between two bots' leads (project_message), shown the same quiet way whether sent or received: the centred
-// quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop") paired tightly with a muted two-line
-// preview beneath it as one borderless unit, clearly apart from speech bubbles addressed to you. Pressing expands it
-// in place to the full formatted message in a quiet block.
+// A text between two bots' leads (project_message), shown the same quiet way whether sent or received: just the
+// centred quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop"), clearly apart from speech bubbles
+// addressed to you. Pressing expands it in place to the full formatted message in a soft quiet block; pressing again
+// folds it back to the label.
 import { Pin, PinOff } from "lucide-react";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectSummary } from "../../../shared/contracts";
@@ -25,14 +25,6 @@ const opened = new Set<string>();
 /** Whether a chat row is a lead-to-lead text (`project_message`) rather than an agent or integration message. */
 export const isBotRelay = (item: Pick<ChatItem, "author" | "message">, history = false): boolean =>
   !history && item.author === "agent" && item.message?.lead !== undefined;
-
-/** Plain one-paragraph preview for the folded unit: markdown marks and bullet prefixes out, blank lines collapsed. */
-export const relayPreview = (text: string): string =>
-  plainText(text)
-    .split("\n")
-    .map((line) => line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/u, "").trim())
-    .filter((line) => line !== "")
-    .join(" ");
 
 /** The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions. */
 export function BotRelayLabel({
@@ -74,14 +66,12 @@ function useRelayOpen(id: string, jumpSeq: number | undefined): [boolean, () => 
 export function BotRelay({
   row,
   enter,
-  previewText,
   copyText,
   children,
 }: {
   row: Extract<Row, { kind: "message" }>;
   project: ProjectRef;
   enter: { className?: string | undefined; style?: React.CSSProperties | undefined };
-  previewText: string;
   copyText: string;
   /** Full formatted message content shown when expanded. */
   children: ReactNode;
@@ -96,7 +86,6 @@ export function BotRelay({
   const shown = useShown(cardRef, mark);
   const [open, toggle] = useRelayOpen(item.id, mark?.n);
 
-  const preview = relayPreview(previewText);
   const words = copyText.trim() !== "";
   const pins = actions?.pins;
   const pinnable = pins !== undefined && item.message !== undefined && item.state === "sent";
@@ -142,13 +131,12 @@ export function BotRelay({
         >
           <button
             type="button"
-            className={cx(s.relayToggle, open && s.relayToggleOpen)}
+            className={s.relayToggle}
             aria-expanded={open}
             aria-label={heading}
             onClick={toggle}
           >
             <BotRelayLabel to={to} name={name} bot={bot} />
-            {!open && preview !== "" ? <span className={s.relayPreview}>{preview}</span> : null}
           </button>
           {open ? <div className={s.relayBody}>{children}</div> : null}
         </div>

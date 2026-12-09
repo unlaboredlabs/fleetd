@@ -119,14 +119,11 @@ export const quoteOf = (text: string): string => {
 };
 
 /**
- * Whether a message is a text between two bots' leads (`project_message`): rendered under its quiet centred
- * "Message to / Message from" label with a folded two-line preview, rather than as a speech bubble.
+ * Whether a message is a text between two bots' leads (`project_message`): rendered as just its quiet centred
+ * "Message to / Message from" label until tapped to expand in place, rather than as a speech bubble.
  */
 export const isBotRelay = (item: Pick<ChatItem, "author" | "message">): boolean =>
   item.author === "agent" && item.message?.lead !== undefined;
-
-/** One-paragraph plain preview for the folded bot-to-bot unit. */
-export const relayPreview = (text: string): string => previewText(text, { blocks: true });
 
 /**
  * Who else wrote in the chat: another bot's lead texting this one, this bot's lead texting another's (its copy, "to"),

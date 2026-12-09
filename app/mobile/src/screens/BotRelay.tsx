@@ -1,16 +1,15 @@
-// A text between two bots' leads (project_message), shown the same quiet way whether sent or received: the centred
-// quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop") paired tightly with a muted two-line
-// preview beneath it as one borderless unit, clearly apart from speech bubbles addressed to you. Tapping expands it
-// in place to the full formatted message in a quiet block.
+// A text between two bots' leads (project_message), shown the same quiet way whether sent or received: just the
+// centred quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop"), clearly apart from speech bubbles
+// addressed to you. Tapping expands it in place to the full formatted message in a soft quiet block; tapping again
+// collapses it back to the label.
 import * as Clipboard from "expo-clipboard";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { bubble as metrics } from "../bubble";
-import { bubbleTime, fullTime, relayPreview, senderOf } from "../chatView";
+import { fullTime, senderOf } from "../chatView";
 import { botNamed, type ChatItem } from "../desktop";
 import { useHub } from "../hubContext";
-import { spokenText } from "../spoken";
 import { space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { haptics } from "../ui/haptics";
@@ -64,7 +63,7 @@ export function BotRelayRow({
   media,
 }: {
   item: ChatItem;
-  /** True when the message right before this one was also a bot-to-bot relay, so consecutive relays stack cleanly. */
+  /** True when the message right before this one was also a bot-to-bot relay, so consecutive labels stack cleanly. */
   afterRelay: boolean;
   /** Pin or Unpin menu actions. */
   more?: readonly MenuItem[] | undefined;
@@ -89,11 +88,8 @@ export function BotRelayRow({
     setOpen(!open);
   };
 
-  const preview = relayPreview(item.text);
-  const time = bubbleTime(item.at, now);
   const when = fullTime(item.at, now);
   const heading = `${sender.way === "to" ? "Message to" : "Message from"} ${sender.name}`;
-  const previewInk = t.dark ? t.quiet : t.secondary;
 
   const menu: MenuItem[] = [
     ...(item.text.trim() === ""
@@ -112,80 +108,68 @@ export function BotRelayRow({
     ...(more ?? []),
   ];
 
-  const content = (
-    <View style={styles.unit}>
+  return (
+    <View style={[styles.unit, afterRelay ? styles.afterRelay : styles.rowGap]}>
       {open ? (
-        <Pressable
+        <>
+          <Pressable
+            onPress={toggle}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={heading}
+            accessibilityHint="Hides the message"
+            accessibilityState={{ expanded: true }}
+            style={({ pressed }) => [styles.labelButton, pressed && { opacity: PRESSED_OPACITY }]}
+          >
+            <BotRelayLabel way={sender.way} name={sender.name} bot={bot} />
+          </Pressable>
+          <View style={styles.bodyWrap}>
+            <HoldMenu items={menu} title={when} radius={RELAY_RADIUS} color={t.bg} align="left">
+              <Animated.View
+                entering={FadeIn.duration(reduce ? 0 : dur.quick).easing(ease.snap)}
+                style={[styles.body, { backgroundColor: t.fillQuiet }]}
+              >
+                {item.text.trim() === "" ? null : <Markdown text={item.text} ink={t.label} ground={t.bg} />}
+                <LinkedReports text={item.text} onOpen={onOpenArtifact} />
+                {media}
+              </Animated.View>
+            </HoldMenu>
+          </View>
+        </>
+      ) : (
+        <HoldMenu
+          items={menu}
+          title={when}
+          radius={RELAY_RADIUS}
+          color={t.bg}
+          align="left"
           onPress={toggle}
-          hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel={heading}
-          accessibilityHint="Folds the message"
-          accessibilityState={{ expanded: true }}
-          style={({ pressed }) => [styles.labelButton, pressed && { opacity: PRESSED_OPACITY }]}
+          accessibilityHint="Shows the message"
+          accessibilityState={{ expanded: false }}
         >
-          <BotRelayLabel way={sender.way} name={sender.name} bot={bot} />
-        </Pressable>
-      ) : (
-        <View style={styles.folded}>
-          <BotRelayLabel way={sender.way} name={sender.name} bot={bot} />
-          {preview === "" ? null : (
-            <Text style={[type.footnote, styles.preview, { color: previewInk }]} numberOfLines={2}>
-              {preview}
-            </Text>
-          )}
-        </View>
+          <View style={styles.labelButton}>
+            <BotRelayLabel way={sender.way} name={sender.name} bot={bot} />
+          </View>
+        </HoldMenu>
       )}
-      {open ? (
-        <Animated.View
-          entering={FadeIn.duration(reduce ? 0 : dur.quick).easing(ease.snap)}
-          style={[styles.body, { backgroundColor: t.fillQuiet }]}
-        >
-          {item.text.trim() === "" ? null : <Markdown text={item.text} ink={t.label} ground={t.bg} />}
-          <LinkedReports text={item.text} onOpen={onOpenArtifact} />
-          {media}
-        </Animated.View>
-      ) : null}
-    </View>
-  );
-
-  return (
-    <View style={afterRelay ? styles.afterRelay : styles.rowGap}>
-      <HoldMenu
-        items={menu}
-        title={when}
-        radius={RELAY_RADIUS}
-        color={t.bg}
-        align="left"
-        onPress={open ? undefined : toggle}
-        accessibilityRole={open ? undefined : "button"}
-        accessibilityLabel={`${heading}, ${spokenText(item.text)}, ${time}`}
-        accessibilityHint={open ? undefined : "Shows the whole message"}
-        accessibilityState={open ? undefined : { expanded: false }}
-      >
-        {content}
-      </HoldMenu>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   rowGap: { marginTop: metrics.burstGap },
-  afterRelay: { marginTop: space.md },
+  afterRelay: { marginTop: space.xs },
   unit: {
     alignItems: "center",
     paddingHorizontal: space.sm,
   },
-  folded: {
-    alignItems: "center",
-    gap: 5,
-    paddingVertical: 4,
-    paddingHorizontal: space.sm,
-    maxWidth: "100%",
-  },
   labelButton: {
-    paddingVertical: 4,
-    paddingHorizontal: space.sm,
+    minHeight: 32,
+    justifyContent: "center",
+    paddingVertical: 6,
+    paddingHorizontal: space.md,
   },
   label: {
     flexDirection: "row",
@@ -197,13 +181,11 @@ const styles = StyleSheet.create({
   name: {
     flexShrink: 1,
   },
-  preview: {
-    textAlign: "center",
-    lineHeight: 18,
+  bodyWrap: {
+    alignSelf: "stretch",
+    marginTop: 4,
   },
   body: {
-    alignSelf: "stretch",
-    marginTop: 6,
     borderRadius: RELAY_RADIUS,
     borderCurve: "continuous",
     paddingHorizontal: 14,
