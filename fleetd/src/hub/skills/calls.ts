@@ -59,7 +59,7 @@ async function install(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
   return {
     installed: names,
     commit,
-    next: `Installed ${list}, pinned to this commit; the human updates it in ${botSettingsPath(titleOf(hub, r), "Agents")}. Sessions started from now get it (yours from its next start): name it in a brief and the agent uses it.`,
+    next: `Installed ${list}, pinned to this commit; the human updates it in ${botSettingsPath(titleOf(hub, r), "Instructions & memory", "Skills")}. Sessions started from now get it (yours from its next start): name it in a brief and the agent uses it.`,
   };
 }
 

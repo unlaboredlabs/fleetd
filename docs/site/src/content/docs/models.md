@@ -8,8 +8,8 @@ Each bot runs as many agents at once as you allow, each on a model you choose. T
 ## How many agents at once {#max-agents}
 
 1. Open **Settings › Bots** and pick the bot.
-2. Open **Agents**.
-3. Drag **Max agents**. It applies when you let go, with Undo.
+2. Under **AI**, find **Agents at once**.
+3. Drag the slider. It applies when you let go, with Undo.
 
 **Use the default** goes back to the machine's limit. The lead never counts toward it.
 
@@ -52,7 +52,7 @@ connect them on the same page). A model Claude refused for your account is marke
 
 ### One bot's own {#bot-models}
 
-A bot can override either pick: **Settings › Bots** › *your bot* › **Agents**, under **Models**. Its pickers start on
+A bot can override either pick: **Settings › Bots** › *your bot* › Bot, under **AI**. Its pickers start on
 **Workspace's**, which says what the workspace's pick is; picked again, the bot follows the workspace's once more.
 
 To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its

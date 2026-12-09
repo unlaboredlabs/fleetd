@@ -30,7 +30,7 @@ export type PanelView =
   /** The real iPhone's tab, or one of its lends' screens (live, or its replay). */
   | { readonly tab: "phone"; readonly session: string | null }
   /**
-   * One of a project's skills by name, with its history (no tab: Settings › Agents › Skills lists them). `null`, the
+   * One of a project's skills by name, with its history (no tab: Settings › a bot's Instructions & memory lists them). `null`, the
    * list, is the panel's Agents; a link to it opens the settings (`projectSkills`).
    */
   | { readonly tab: "skills"; readonly skill: string | null }
@@ -391,8 +391,8 @@ export const toHash = (screen: Screen): string => {
 /** A project's chat with the panel on `panel`. */
 export const panelRoute = (project: ProjectKey, panel: PanelView): Screen => ({ id: "project", project, message: null, panel });
 
-/** A project's skills: Settings › Agents for the project, whose Skills list has every one (settings/Skills.tsx). */
-export const projectSkills = (project: ProjectKey): Screen & { readonly id: "settings" } => ({ id: "settings", tab: "agents", for: `${project.machineId}/${project.projectId}` });
+/** A bot's skills: its Instructions & memory in Settings, whose Skills list has every one (settings/Skills.tsx). */
+export const projectSkills = (project: ProjectKey): Screen & { readonly id: "settings" } => ({ id: "settings", tab: "instructions", for: `${project.machineId}/${project.projectId}` });
 
 /** The same screen on hub `at`; none says the hub of the screen before. */
 export const onHub = (screen: Screen, at: HubId | undefined): Screen => {

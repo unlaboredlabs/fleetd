@@ -1,12 +1,15 @@
-// Settings › Projects › Project (#/settings/projects?for=<machine>/<project>, the project picked in the sidebar): its
-// picture (Picture.tsx), its bot's shape and color (BotLook.tsx), its name, its repos with their computer (RepoSetting.tsx, SetupSetting.tsx),
-// its agents' environment variables (on a hub with a vault, a line linking to its Vault tab), who merges its PRs (WhoMerges.tsx), how (MergeMode.tsx) and how deeply they're reviewed (Review.tsx), approvals (Approvals.tsx), what it uses of
-// Connections (connections/BotConnections.tsx), on fleetd's computers its spend limit (an admin's, admin/Limits.tsx), its browser's sign-ins and a way to its skills
-// (Signins.tsx), its card and purchases (Payments.tsx), and archiving it and deleting it. Its memory refresh is on its
-// Instructions & memory. Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
+// Settings › Bots › a bot's Bot tab (#/settings/projects?for=<machine>/<project>), in the order a person sets one up:
+// its name, with its avatar opening its picture (Picture.tsx) and look (BotLook.tsx); its code, repos with their
+// computer (RepoSetting.tsx, SetupSetting.tsx), and its agents' environment variables (on a workspace with a vault, a
+// line to them in its vault); its AI, the models it runs (Models.tsx) and how many agents at once (Agents.tsx, its
+// Agents tab once); its rules, who merges its PRs (WhoMerges.tsx) and, while fleetd does, how (MergeMode.tsx), Ask me
+// before it acts (Approvals.tsx), its card and purchases (Payments.tsx) and on fleetd's computers its spend limit (an
+// admin's, admin/Limits.tsx); what it can use of Connections (connections/BotConnections.tsx) and its browser's sign-ins
+// (Signins.tsx); and at its foot, Archive and Delete. Its skills and memory refresh are on its Instructions & memory;
+// how thoroughly its PRs are reviewed is a line of its instructions. Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
 // seals each secret to the project machine's key), project_archive and project_remove. A secret's value is write-only: typed here once,
 // sealed in main, and only its fingerprint ever comes back.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, copyText, Dialog, Field, Input, Radio, RadioGroup, Switch, Text, Textarea, Truncate } from "../../ui";
 import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, ToolInput } from "../../../shared/contracts";
 import { refreshRuns, refreshSchedule } from "../automations/model";
@@ -25,11 +28,16 @@ import { ApprovalsSetting } from "./Approvals";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
 import { BotLimitSetting } from "../admin/Limits";
 import { PaymentsSetting } from "./Payments";
-import { SigninsSetting, SkillsSetting } from "./Signins";
-import { AddMenu, DangerButton, GroupNote, NoProject, PageHead, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "./parts";
+import { SigninsSetting } from "./Signins";
+import { AddMenu, GroupNote, NoProject, PageHead, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "./parts";
 import { PictureSetting } from "./Picture";
 import { BotLookSetting } from "./BotLook";
 import { MergeModeSetting } from "./MergeMode";
+import { BotModels } from "./Models";
+import { AgentsAtOnce } from "./Agents";
+import { Part } from "./Frames";
+import { useReveal } from "./reveal";
+import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { WhoMergesSetting } from "./WhoMerges";
 import { mergeModeOf } from "./mergeModeModel";
 import { mergesOf } from "./whoMergesModel";
@@ -164,6 +172,7 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
   // A folder rather than a git repo: the hub knows no repo of its own.
   const plain = !(summary?.repos ?? []).some((r) => isOwn(r, ref));
   const [deleting, setDeleting] = useState<RemoveTarget | null>(null);
+  const [looking, setLooking] = useState(false);
   const [checking, setChecking] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
   const gone = useData((d) => d.fresh && d.machines[project.machineId] === undefined);
@@ -189,13 +198,26 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
       deleting: { unsaved: unsavedWorktrees(fresh).map((w) => ({ path: w.path, branch: w.branch })), plain },
     });
   };
+  const shell = summary ?? { ...ref, title: project.title };
   return (
     <>
-      {/* The page's first section: the tab above names it. */}
+      {/* The page's first section: the tab above names it. Its avatar opens its picture and look. */}
       <SettingsSection>
-        <PictureSetting project={summary ?? { ...ref, title: project.title }} />
-        <BotLookSetting project={summary ?? { ...ref, title: project.title }} />
-        <NameSetting project={project} />
+        <NameSetting
+          project={project}
+          look={
+            <button type="button" className={s.lookButton} aria-label="Change its picture and look" aria-expanded={looking} onClick={() => setLooking(!looking)}>
+              <ProjectAvatar project={shell} size={28} />
+            </button>
+          }
+        >
+          {looking ? (
+            <div className={s.lookPanel}>
+              <PictureSetting project={shell} />
+              <BotLookSetting project={shell} />
+            </div>
+          ) : null}
+        </NameSetting>
       </SettingsSection>
       <RepoSection project={project} settings={settings}>
         {vault ? (
@@ -212,39 +234,41 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
         )}
         {summary?.issueOrders !== undefined ? <IssueOrdersSetting projectRef={ref} on={summary.issueOrders} /> : null}
       </RepoSection>
-      <SettingsSection title="Safety" intro={locked ? BOT_ADMIN_ONLY : undefined}>
+      {/* Its Agents tab once: a link to it lands here (route.ts). */}
+      <Part reveal="agents" screen="settings.agents">
+        <BotModels projectRef={ref} title="AI">
+          <AgentsAtOnce projectRef={ref} />
+        </BotModels>
+      </Part>
+      <SettingsSection title="Rules" intro={locked ? BOT_ADMIN_ONLY : undefined}>
         <WhoMergesSetting projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
-        <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
+        {/* How it merges is fleetd's choice to make only while fleetd merges. */}
+        {mergesOf(summary) === "fleetd" ? (
+          <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
+        ) : null}
         <ApprovalsSetting projectRef={ref} locked={locked} />
+        <PaymentsSetting projectRef={ref} locked={locked} />
         <BotLimitSetting projectId={ref.projectId} administers={!locked} />
       </SettingsSection>
-      <SettingsSection title="What its lead can use">
+      <SettingsSection title="It can use">
         <BotConnections projectRef={ref} />
         <SigninsSetting projectRef={ref} kept={settings?.signinsKept} />
-        <SkillsSetting projectRef={ref} />
-        <PaymentsSetting projectRef={ref} locked={locked} />
       </SettingsSection>
-      <SettingsSection title="Archive or delete">
-        <ArchiveSetting projectRef={ref} title={project.title} archivedAt={summary?.archivedAt} />
-        <SettingsRow
-          reveal="projects.delete"
-          title="Delete bot"
-          hint={
-            gone
-              ? `${project.machineId} was removed from this workspace, so no machine here has its files: deleting only removes it from fleetd.`
-              : `Stops it and erases everything fleetd keeps for it, its working copies too. ${plain ? "Its folder stays unless you tick it when you delete." : "Its checkout stays unless you tick it when you delete; its branches and pull requests stay either way."}`
-          }
-          line={locked ? BOT_ADMIN_ONLY : unknown !== null ? `Before you can delete it, its machine has to list its working copies: ${unknown}` : null}
-          control={
-            locked ? undefined : (
-              <DangerButton disabled={reading || unknown !== null || checking} onClick={() => void open()}>
+      {/* The foot: Archive, and Delete for an admin, which says why while it can't open yet. */}
+      <SettingsSection part="foot" bare>
+        <div className={s.foot}>
+          <ArchiveSetting projectRef={ref} title={project.title} archivedAt={summary?.archivedAt} />
+          {locked ? null : (
+            <Revealed reveal="projects.delete">
+              <button type="button" className={s.footDanger} disabled={reading || unknown !== null || checking} onClick={() => void open()}>
                 {checking ? "Checking its working copies…" : "Delete bot…"}
-              </DangerButton>
-            )
-          }
-        >
-          <Problem text={blocked} />
-        </SettingsRow>
+              </button>
+            </Revealed>
+          )}
+          {gone ? <span>{`${project.machineId} was removed from this workspace: deleting only removes the bot from fleetd.`}</span> : null}
+          {!locked && unknown !== null ? <span>{`Delete opens once its machine lists its working copies: ${unknown}`}</span> : null}
+        </div>
+        <Problem text={blocked} />
       </SettingsSection>
       <RemoveProjectDialog project={deleting} onClose={() => setDeleting(null)} onRemoved={onDeleted} />
     </>
@@ -290,7 +314,7 @@ function Problem({ text }: { text: string | null }) {
   );
 }
 
-function NameSetting({ project }: { project: Shell }) {
+function NameSetting({ project, look, children }: { project: Shell; look: ReactNode; children: ReactNode }) {
   const [draft, setDraft] = useState(project.title);
   const { busy, echo, save } = useSave();
   const title = draft.trim();
@@ -315,6 +339,7 @@ function NameSetting({ project }: { project: Shell }) {
       }
       control={
         <>
+          {look}
           <Input aria-label="Bot name" className={s.nameField} value={draft} maxLength={200} onChange={(e) => setDraft(e.target.value)} />
           {dirty ? (
             <Button
@@ -327,7 +352,9 @@ function NameSetting({ project }: { project: Shell }) {
           ) : null}
         </>
       }
-    />
+    >
+      {children}
+    </SettingsRow>
   );
 }
 
@@ -361,6 +388,12 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
   );
 }
 
+/** A foot item a search or a link lands on. */
+function Revealed({ reveal, children }: { reveal: string; children: ReactNode }) {
+  const ref = useReveal<HTMLSpanElement>(reveal);
+  return <span ref={ref}>{children}</span>;
+}
+
 /** Archive: out of the sidebar with its lead stopped and everything kept; Bring back puts it back as it was. */
 function ArchiveSetting({ projectRef, title, archivedAt }: { projectRef: Ref; title: string; archivedAt: string | undefined }) {
   const layer = useDataLayer();
@@ -374,17 +407,17 @@ function ArchiveSetting({ projectRef, title, archivedAt }: { projectRef: Ref; ti
     setBusy(false);
   };
   return (
-    <SettingsRow
-      reveal="projects.archive"
-      title="Archive"
-      hint="Takes it out of the sidebar and stops its lead. Its chat, memory, folder and settings stay, and it comes back as it was."
-      line={archived ? `Archived ${when(archivedAt, now)}.` : null}
-      control={
-        <Button variant={archived ? "primary" : "secondary"} disabled={busy} onClick={() => void act()}>
-          {busy ? (archived ? "Bringing it back…" : "Archiving…") : archived ? "Bring back" : "Archive"}
-        </Button>
-      }
-    />
+    <Revealed reveal="projects.archive">
+      {archived ? <span>{`Archived ${when(archivedAt, now)}. `}</span> : null}
+      <button
+        type="button"
+        disabled={busy}
+        title={archived ? undefined : "Takes it out of the sidebar and stops its lead. Its chat, memory, folder and settings stay, and it comes back as it was."}
+        onClick={() => void act()}
+      >
+        {busy ? (archived ? "Bringing it back…" : "Archiving…") : archived ? "Bring back" : "Archive bot"}
+      </button>
+    </Revealed>
   );
 }
 

@@ -1,5 +1,5 @@
-// Max agents in the app: a project's slider in Settings → Projects › Agents (the panel's Agents tab links to it, "4
-// working · max 20"), with the rest of what its agents get, and each machine's cap, which is hub-wide and lives on the
+// Max agents in the app: a bot's Agents at once slider in Settings › Bots › Bot, AI (the panel's Agents tab links to it, "4
+// working · max 20"), and each machine's cap, which is hub-wide and lives on the
 // machine's page in Settings › Hub › Machines (MachineCap). The whole fleet's cap, the sliders' top, is an admin's on
 // Workspace › Machines (FleetCap.tsx); unset, it is every machine's added up. Reads the hub's slot state from the data layer's store; a slider applies when you let go (a cap_set call
 // through the layer), with Undo, and the hub's next slot state confirms it.
@@ -31,11 +31,7 @@ import {
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
 import { errorText, useHubCall, useLive } from "./hub";
 import { useFocusProjectSlider } from "./focusProject";
-import { parseScope, projectRefOf } from "./editor";
-import { BotModels } from "./Models";
-import { GroupNote, NoProject, PageHead, SettingsRow, SettingsSection } from "./parts";
-import { replaceRoute, type SettingsRoute } from "./route";
-import { ProjectSkills } from "./Skills";
+import { GroupNote, HintLines, SettingsRow } from "./parts";
 import { useAdministers } from "../admin/role";
 import { toHash } from "../shell/routes";
 import { RUNNER_ID } from "../../../shared/providers";
@@ -212,7 +208,10 @@ function ResultLine(props: { id: string; state: SliderState; idle: string | null
 
 const NO_INPUT = {};
 
-/** One project's Max agents: the slider, which applies when you let go, and what the change does. */
+/**
+ * One bot's Agents at once: the slider, which applies when you let go, and what the change does. Where its number comes
+ * from is in its hover; only what needs a look (a machine or the top holding it, a change just made) shows under it.
+ */
 export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; title?: string }) {
   const live = useLive();
   const locked = useBotLocked();
@@ -237,10 +236,11 @@ export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; t
 
   return (
     <SettingsRow
-      title={props.title ?? "Max agents"}
+      reveal="agents.project"
+      title={props.title ?? "Agents at once"}
       titleId={`${id}-label`}
-      hint="The most agents this bot runs at once. At 1, the lead works through its tasks in order."
-      line={`${sourceLine(props.slots, a, props.projectRef.machineId, hold)}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`}
+      hint={<HintLines lines={["The most agents this bot runs at once. At 1, the lead works through its tasks in order.", sourceLine(props.slots, a, props.projectRef.machineId, hold)]} />}
+      line={locked ? BOT_ADMIN_ONLY : null}
       control={
         <>
           {a.own && !locked ? (
@@ -381,40 +381,13 @@ function MachinePanel({ machine: m, top }: { machine: MachineAgents; top: number
 }
 
 /**
- * Settings → Projects › Agents: one project's max agents, its Models (what its lead and agents think with) and its
- * skills (its MCP servers are on its Project page).
+ * A bot's Agents at once, in its Bot page's AI section under its models (what was its Agents page, whose links land
+ * here). The palette's "Max agents for this bot" focuses its slider.
  */
-export function AgentsSettings({ route }: { route: SettingsRoute }) {
+export function AgentsAtOnce({ projectRef }: { projectRef: ProjectRef }) {
   const slots = useSlots();
   const live = useLive();
-  const scope = route.for ? parseScope(route.for) : null;
-  const ref = scope ? projectRefOf(scope) : undefined;
-  useFocusProjectSlider(live && slots !== undefined && ref !== undefined);
-  useEffect(() => {
-    replaceRoute({ tab: "agents", for: route.for });
-  }, [route.for]);
-  return (
-    <div className={s.scroll} data-screen="settings.agents">
-      <div className={s.column}>
-        <PageHead title="Agents" />
-        {!live ? (
-          <SettingsSection>
-            <GroupNote>Connect to a workspace to see and change this.</GroupNote>
-          </SettingsSection>
-        ) : ref === undefined || scope === null ? (
-          <NoProject />
-        ) : (
-          <>
-            <SettingsSection reveal="agents.project">
-              {slots ? <AgentsPanel projectRef={ref} slots={slots} /> : <GroupNote>Loading…</GroupNote>}
-            </SettingsSection>
-            <BotModels projectRef={ref} />
-            <SettingsSection>
-              <ProjectSkills scope={scope} />
-            </SettingsSection>
-          </>
-        )}
-      </div>
-    </div>
-  );
+  useFocusProjectSlider(live && slots !== undefined);
+  if (!live) return null;
+  return slots ? <AgentsPanel projectRef={projectRef} slots={slots} /> : <GroupNote>Loading…</GroupNote>;
 }

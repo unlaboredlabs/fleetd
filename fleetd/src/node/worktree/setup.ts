@@ -1,7 +1,7 @@
 // A project's setup commands: run in order in a new worktree before its
 // agent starts, each with `sh -c`, the project's (and order's) variables and a 10 minute limit, until one fails. The
 // agent starts either way and hears what failed. A worktree set up before is not set up again while its commands and the contents of the files setup names as
-// its inputs are unchanged: the digest is kept in the worktree's own git directory, which goes when the worktree does.
+// its inputs (else the repo's tracked lockfiles) are unchanged: the digest is kept in the worktree's own git directory, which goes when the worktree does.
 // Nor where the agent's box starts from its bot's computer image (../place/image.ts), which ran the same commands with the
 // same inputs, unless they wrote into the checkout, which an image doesn't hold.
 import { createHash } from "node:crypto";
@@ -10,6 +10,7 @@ import { isAbsolute, join } from "node:path";
 import type { Place } from "../place/index.ts";
 import type { Env } from "../util.ts";
 import type { WorktreeSetup } from "../../shared/contracts.ts";
+import { inputsOf, trackedIn } from "./lockfiles.ts";
 import { timeoutOf, type FromImage, type Outcome, type Plan, type Ran } from "./setup_words.ts";
 
 const MARKER = "fleetd-setup";
@@ -34,9 +35,10 @@ function gitDir(cwd: string): string | undefined {
   }
 }
 
-/** The digest of the commands and of each input file's contents; undefined when setup names no inputs (it always runs). */
+/** The digest of the commands and of each input file's contents: setup's own inputs, else the repo's tracked lockfiles
+ * (lockfiles.ts); undefined when there are neither (it always runs). */
 export function digest(setup: WorktreeSetup, cwd: string): string | undefined {
-  const inputs = setup.inputs ?? [];
+  const inputs = inputsOf(setup, trackedIn(cwd));
   if (!inputs.length) return undefined;
   const hash = createHash("sha256");
   for (const command of setup.commands ?? []) hash.update("command\0").update(command).update("\0");

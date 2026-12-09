@@ -13,6 +13,7 @@ import { readConfig } from "../config.ts";
 import type { WorktreeSetup } from "../../shared/contracts.ts";
 import type { Plan } from "./setup.ts";
 import { git } from "./index.ts";
+import { INSTALLS } from "./lockfiles.ts";
 
 export const KEEP = 2;
 /** A warm target older than this is pruned: its dependencies are likely stale by then. */
@@ -24,13 +25,6 @@ export const SETUP_LIMIT_SEC = 300;
 const SETUP_COMMANDS_MAX = 20;
 export const WARM_NOTE =
   "This worktree's `target/` is a warm build an earlier reader of this checkout left: dependencies are built, and only what changed rebuilds.";
-/** Lockfiles a reader's setup installs from, each with its install command. */
-const INSTALLS: [string, string][] = [
-  ["pnpm-lock.yaml", "pnpm install --frozen-lockfile --prefer-offline"],
-  ["package-lock.json", "npm ci --prefer-offline --no-audit --no-fund"],
-  ["yarn.lock", "yarn install --frozen-lockfile --prefer-offline"],
-  ["bun.lock", "bun install --frozen-lockfile"],
-];
 
 /** How many warm targets each pool keeps here: node.json's `warmBuilds`, else KEEP. 0 keeps none. */
 export function keep(home: string): number {

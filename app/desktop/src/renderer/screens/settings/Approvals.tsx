@@ -1,17 +1,18 @@
-// A project's approvals (its Projects page; W239): how its lead's risky actions (sends, shares, a site it opens on its
-// own for the first time, a final confirm on a site) are approved, the picked mode's one line under the choice, and the
-// log of what ran without asking, each row linking to its line in the project's chat: the newest few, repeats folded,
-// and Show all for the rest in a bounded list that reads older pages as it scrolls (W601). The checker runs on the
-// hub's default model (W467). Reads project_approvals; writes project_approvals_set.
+// A bot's Ask me before it acts (its Bot page, Rules; W239): whether its lead asks you before its risky actions (sends,
+// shares, a site it opens on its own for the first time, a final confirm on a site): When unsure, Always or Never, each
+// one's meaning in its hover. What ran without asking (RanWithoutAsking) is on Workspace › Audit log, a bot at a time,
+// each row linking to its line in the bot's chat: the newest few, repeats folded, and Show all for the rest in a bounded
+// list that reads older pages as it scrolls (W601). The checker runs on the workspace's default model (W467). Reads
+// project_approvals; writes project_approvals_set.
 import { useState, type UIEvent } from "react";
-import type { ApprovalMode, ProjectApprovals, ProjectApprovalsOutput } from "../../../shared/contracts";
-import { Button, Radio, RadioGroup, Text } from "../../ui";
+import type { ApprovalMode, ProjectApprovalsOutput } from "../../../shared/contracts";
+import { Button, Segmented, Text } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { shortClock } from "../chat/format";
 import { prose } from "../inline/prose";
 import { navigate } from "../shell/navigation";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
-import { FLOORS, logWhy, modeLine, MODES } from "./approvalsModel";
+import { ASK_TITLE, FLOORS, logWhy, MODES } from "./approvalsModel";
 import { addPage, FIRST_PAGE, fold, hasMore, PAGE, SHOWN, showAllWord, timesWord, type LogRow, type Pages } from "./approvedLog";
 import { PROJECT_TOOLS } from "../projects/model";
 import { HintLines, SettingsList, SettingsListRow, SettingsRow } from "./parts";
@@ -19,50 +20,21 @@ import s from "./settings.module.css";
 
 type Ref = { machineId: string; projectId: string };
 
+const OPTIONS = MODES.map((m) => ({ value: m.mode, label: m.label }));
+
 export function ApprovalsSetting({ projectRef, locked = false }: { projectRef: Ref; locked?: boolean }) {
   const live = useLive();
   const read = useToolQuery(PROJECT_TOOLS.approvals, { ...projectRef, limit: FIRST_PAGE }, { enabled: live });
-  const data = read.data;
-  return (
-    <>
-      <SettingsRow
-        reveal="projects.approvals"
-        title="Approvals"
-        hint={<HintLines lines={["When the lead asks you before it sends, shares or confirms.", ...MODES.map((m) => [m.label, m.description] as const), FLOORS]} />}
-      >
-        {data === undefined && read.isError ? (
-          // Plain words: the lookup's own error names the tool and the project, which mean nothing to the person.
-          <div className={s.inline}>
-            <Text size="sm" tone="danger">
-              The approval settings couldn&apos;t be loaded.
-            </Text>
-            <Button disabled={!live || read.isFetching} onClick={() => void read.refetch()}>
-              Try again
-            </Button>
-          </div>
-        ) : data === undefined ? (
-          <Text size="sm" tone="quiet">
-            Loading…
-          </Text>
-        ) : (
-          <ModeEditor key={data.approvals.mode} projectRef={projectRef} saved={data.approvals} locked={locked} />
-        )}
-      </SettingsRow>
-      {data === undefined ? null : <ApprovedLog projectRef={projectRef} first={data} />}
-    </>
-  );
-}
-
-function ModeEditor({ projectRef, saved, locked }: { projectRef: Ref; saved: ProjectApprovals; locked: boolean }) {
-  const live = useLive();
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const save = (mode: ApprovalMode) => {
+  const mode = read.data?.approvals.mode;
+  const save = (next: ApprovalMode) => {
+    if (next === mode) return;
     setBusy(true);
     setProblem(null);
-    hubCall(PROJECT_TOOLS.approvalsSet, { ...projectRef, mode }).then(
+    hubCall(PROJECT_TOOLS.approvalsSet, { ...projectRef, mode: next }).then(
       () => {
         setBusy(false);
         refetch([PROJECT_TOOLS.approvals]);
@@ -73,37 +45,55 @@ function ModeEditor({ projectRef, saved, locked }: { projectRef: Ref; saved: Pro
       },
     );
   };
+  // Plain words: the lookup's own error names the tool and the bot, which mean nothing to the person.
+  const failed = mode === undefined && read.isError;
   return (
-    <div className={s.stack}>
-      <RadioGroup className={s.modes} value={saved.mode} disabled={!live || busy || locked} onValueChange={(v) => save(v as ApprovalMode)} aria-label="Approval mode">
-        {MODES.map((m) => (
-          <Radio key={m.mode} value={m.mode} label={m.label} />
-        ))}
-      </RadioGroup>
-      <Text size="sm" tone="quiet" data-picked-line="">
-        {modeLine(saved.mode)}
-      </Text>
-      {problem === null ? null : (
-        <div role="alert">
-          <Text size="sm" tone="danger">
-            {problem}
-          </Text>
-        </div>
-      )}
-    </div>
+    <SettingsRow
+      reveal="projects.approvals"
+      title={ASK_TITLE}
+      hint={<HintLines lines={["Before its lead sends, shares or confirms something.", ...MODES.map((m) => [m.label, m.description] as const), FLOORS]} />}
+      line={failed ? "Couldn't load this setting." : problem === null ? null : <span role="alert">{problem}</span>}
+      lineTone="danger"
+      control={
+        failed ? (
+          <Button disabled={!live || read.isFetching} onClick={() => void read.refetch()}>
+            Try again
+          </Button>
+        ) : (
+          // Until the workspace answers, nothing is pressed and nothing can be.
+          <Segmented<ApprovalMode | "">
+            label={ASK_TITLE}
+            options={OPTIONS}
+            value={mode ?? ""}
+            disabled={!live || busy || locked || mode === undefined}
+            onChange={(v) => v !== "" && save(v)}
+          />
+        )
+      }
+    />
   );
 }
 
-function ApprovedLog({ projectRef, first }: { projectRef: Ref; first: ProjectApprovalsOutput }) {
+/**
+ * What ran without asking in one bot, on Workspace › Audit log: the newest few, Show all for the rest. Nothing while the
+ * workspace hasn't answered.
+ */
+export function RanWithoutAsking({ projectRef, title }: { projectRef: Ref; title: string }) {
+  const live = useLive();
+  const read = useToolQuery(PROJECT_TOOLS.approvals, { ...projectRef, limit: FIRST_PAGE }, { enabled: live });
+  if (read.data === undefined) return read.isError ? <Text tone="danger">{errorText(read.error)}</Text> : null;
+  return <ApprovedLog projectRef={projectRef} first={read.data} title={title} />;
+}
+
+function ApprovedLog({ projectRef, first, title }: { projectRef: Ref; first: ProjectApprovalsOutput; title: string }) {
   // What Show all holds: the first page as it was when opened, then each older page read after it.
   const [all, setAll] = useState<Pages | null>(null);
   const rows = fold(first.log);
   const more = hasMore(rows, first.older);
   return (
     <SettingsRow
-      reveal="projects.approved"
-      title="Ran without asking"
-      hint="Actions the checker let through, or that ran in YOLO mode, newest first, with the reason. Show in chat takes you to each one in the chat."
+      title={title}
+      hint="Actions the checker let through, or that ran because the bot never asks, newest first, with the reason. Show in chat takes you to each one in the chat."
       line={first.log.length === 0 ? "Nothing yet." : null}
       control={
         more ? (
