@@ -1,7 +1,7 @@
 // The Agent connector's reading: a list never carries a key or a secret, even when the workspace sends one, so neither
 // lands in a cache; a key and a secret come back only from the answer that made them.
 import { describe, expect, it } from "vitest";
-import { connectorCall, readConnectorAnswer, toggledBots } from "./connector";
+import { connectorCall, mayUntick, readConnectorAnswer, toggledBots } from "./connector";
 
 const AT = "2026-10-19T10:00:00.000Z";
 const conn = { id: "con_aaaaaaaa", name: "Hermes", via: "key", access: "send", bots: null, createdAt: AT, lastUsedAt: null, webhook: { url: "https://hooks.example.com/fleetd" } };
@@ -34,4 +34,14 @@ it("comes back to every bot (new ones too) once each is ticked again", () => {
   const b = { machineId: "m", projectId: "b" };
   expect(toggledBots({ bots: null }, a, [a, b])).toEqual([b]);
   expect(toggledBots({ bots: [b] }, a, [a, b])).toBeNull();
+});
+
+// The workspace refuses a connection with no bots: the last one ticked stays ticked.
+it("never unticks the last bot a connection reaches", () => {
+  const a = { machineId: "m", projectId: "a" };
+  const b = { machineId: "m", projectId: "b" };
+  expect(mayUntick({ bots: [a] }, a, [a, b])).toBe(false);
+  expect(mayUntick({ bots: null }, a, [a])).toBe(false);
+  expect(mayUntick({ bots: [a, b] }, a, [a, b])).toBe(true);
+  expect(mayUntick({ bots: null }, a, [a, b])).toBe(true);
 });

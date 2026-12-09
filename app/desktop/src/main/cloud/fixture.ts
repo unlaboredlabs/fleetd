@@ -359,6 +359,10 @@ export class FixtureCloud implements Cloud {
       case "change": {
         const c = of(request.id);
         if (c === undefined) return Promise.resolve(missing);
+        // As the workspace: a connection reaches at least one bot.
+        if (request.bots !== undefined && request.bots !== null && request.bots.length === 0) {
+          return Promise.resolve(failed({ code: "invalid", message: "Pick at least one bot.", fix: "To stop it reaching any bot, disconnect it." }));
+        }
         const next = { ...c, ...(request.access === undefined ? {} : { access: request.access }), ...(request.bots === undefined ? {} : { bots: request.bots }) };
         put(next);
         return ok({ op: "change", connection: next });

@@ -18,6 +18,7 @@ import {
   CONNECTOR_NAME,
   CONNECTOR_STEPS,
   hasBot,
+  mayUntick,
   toggledBots,
   usedWord,
   webhookTrouble,
@@ -174,7 +175,8 @@ function ConnectionRow(props: { connection: Connection; bots: ReadonlyArray<Bot>
             </MenuTrigger>
             <MenuContent align="end" className={c.menu}>
               <MenuSub label="Bots" hint={`${botsWord(conn, titleOf)} · ${accessWord(conn.access)}`}>
-                <MenuCheckboxItem checked={conn.bots === null} onSelect={(e) => e.preventDefault()} onCheckedChange={() => change({ op: "change", id: conn.id, bots: conn.bots === null ? [] : null })}>
+                {/* Ticked, it stays: a connection reaches at least one bot, so it narrows by unticking bots below. */}
+                <MenuCheckboxItem checked={conn.bots === null} disabled={conn.bots === null} onSelect={(e) => e.preventDefault()} onCheckedChange={() => change({ op: "change", id: conn.id, bots: null })}>
                   Every bot
                 </MenuCheckboxItem>
                 <MenuSeparator />
@@ -182,6 +184,7 @@ function ConnectionRow(props: { connection: Connection; bots: ReadonlyArray<Bot>
                   <MenuCheckboxItem
                     key={`${b.machineId}/${b.projectId}`}
                     checked={hasBot(conn, b)}
+                    disabled={hasBot(conn, b) && !mayUntick(conn, b, bots)}
                     onSelect={(e) => e.preventDefault()}
                     onCheckedChange={() => change({ op: "change", id: conn.id, bots: toggledBots(conn, b, bots) })}
                   >

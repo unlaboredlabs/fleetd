@@ -189,6 +189,15 @@ export const toggledBots = (c: Pick<Connection, "bots">, b: ConnectorBot, all: r
   return all.length > 0 && all.every((x) => next.some((y) => same(x, y))) ? null : next.map((x) => ({ machineId: x.machineId, projectId: x.projectId }));
 };
 
+/**
+ * Whether `b` may be unticked: not when it is the last bot ticked. The workspace refuses a connection with no bots
+ * ("Pick at least one bot"); Disconnect is how one stops reaching any.
+ */
+export const mayUntick = (c: Pick<Connection, "bots">, b: ConnectorBot, all: readonly ConnectorBot[]): boolean => {
+  const next = toggledBots(c, b, all);
+  return next === null || next.length > 0;
+};
+
 /** What the row says of its webhook when something is wrong: stopped, or its last delivery failed. Else null. */
 export const webhookTrouble = (c: Pick<Connection, "webhook">): { readonly text: string; readonly tone: "warning" | "danger" } | null =>
   c.webhook?.stopped !== undefined ? { text: c.webhook.stopped, tone: "warning" } : c.webhook?.lastError !== undefined ? { text: `Webhook: ${c.webhook.lastError}`, tone: "danger" } : null;
