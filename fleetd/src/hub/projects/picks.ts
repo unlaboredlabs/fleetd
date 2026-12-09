@@ -9,7 +9,7 @@
 // 202612091900_ai_picks migration).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
-import { autoGuide, autoModel, known, listModels, pickWords, pinned, refOf, resolvePick, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { autoModel, known, listModels, modelsGuide, modelsText, pickWords, pinned, refOf, resolvePick, type RunsOn, shortName } from "../../shared/ai_models.ts";
 import { EFFORTS } from "../../shared/efforts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -25,6 +25,7 @@ import { PROVIDERS } from "../model_accounts/providers.ts";
 import { INSTRUCTIONS } from "../prompts/entry.ts";
 import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
+import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { administrator, profiles } from "./profiles.ts";
 
@@ -43,7 +44,11 @@ const rowPick = (r: Row): AiPick => {
 
 /** The `ai_picks` rows. */
 export class PickStore {
-  constructor(private readonly db: Database) {}
+  /** `changed`: told of each pick set or dropped, so every device reads them again. */
+  constructor(
+    private readonly db: Database,
+    private readonly changed?: (r: ProjectRef | undefined, part: AiPickPart) => void,
+  ) {}
 
   /** The scope's own pick of `part`; undefined: none (the workspace's Auto, a bot following the workspace's). */
   get(r: ProjectRef | undefined, part: AiPickPart): AiPick | undefined {
@@ -59,6 +64,7 @@ export class PickStore {
     const s = r ?? WORKSPACE;
     if (pick === undefined || (r === undefined && !("model" in pick))) {
       this.db.query("DELETE FROM ai_picks WHERE machine_id = ? AND project_id = ? AND part = ?").run(s.machineId, s.projectId, part);
+      this.changed?.(r, part);
       return;
     }
     const [model, fast, effort] = "model" in pick ? [pick.model, pick.fast === true ? 1 : 0, pick.reasoning] : [null, 0, "high"];
@@ -68,6 +74,7 @@ export class PickStore {
            ON CONFLICT (machine_id, project_id, part) DO UPDATE SET model = excluded.model, fast = excluded.fast, effort = excluded.effort`,
       )
       .run(s.machineId, s.projectId, part, model, fast, effort);
+    this.changed?.(r, part);
   }
 
   /** The pick in force for `r` (none: the workspace's): the bot's own, else the workspace's, else Auto. */
@@ -81,7 +88,16 @@ export class PickStore {
   }
 }
 
-export const picks = (hub: Hub) => new PickStore(hub.db.conn);
+export const picks = (hub: Hub) =>
+  new PickStore(hub.db.conn, (r, part) =>
+    events(hub).append({
+      at: now(hub),
+      type: "ai_picks.changed",
+      ...(r ? { machineId: r.machineId, projectId: r.projectId } : {}),
+      summary: `${r ? "A bot's" : "The workspace's"} ${part === "leads" ? "Leads" : "Agents"} pick changed`,
+      data: { ...(r ? { projectRef: r } : {}), part },
+    }),
+  );
 
 /**
  * The companies the workspace has connected. Google Antigravity and OpenAI: a workspace key or someone's own sign-in.
@@ -167,7 +183,17 @@ export function view(hub: Hub, r: ProjectRef | undefined): AiPicksGetOutput {
     ...(bot ? { bot } : {}),
     autoLead: refOf(autoModel(companies, refused)),
     models: listModels(companies, refused),
+    ...(r ? restartOf(hub, r) : {}),
   };
+}
+
+/**
+ * A bot's lead against its Leads pick: asked to restart and waiting on its turn or its machine (Restarts after its
+ * turn), else running on another model than the pick's now (the apps offer Restart lead).
+ */
+function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart" | "leadRestarting"> {
+  if (leads(hub).records.leadSwitchDue(r)) return { leadRestarting: true };
+  return leads(hub).profileChanged(r) ? { leadRestart: true } : {};
 }
 
 const unknownModel = (model: string, fast: boolean) =>
@@ -248,25 +274,17 @@ export function leadProfileOf(hub: Hub, r: ProjectRef): Profile {
   return found;
 }
 
-/**
- * What a bot's lead is told its agents run on (`lead.models`): under Auto, each model it may name with what it is for,
- * strongest first; under a pin, that model. Pure: `on` is what Auto or the pin runs on now, `offered` the models.
- */
-export function modelsText(pick: AiPick, on: RunsOn, offered: readonly AiModel[]): string {
-  if ("model" in pick) {
-    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it.`;
-  }
-  const guide = autoGuide(offered);
-  return [
-    `This bot's agents are on Auto: you pick each one's model with \`spawn_agent\`'s \`model\` and \`reasoning\`. Leave both out for ${pickWords(on)}, the strongest connected.`,
-    "Use the strongest for design, architecture and anything subtle; a faster one only for a small, clear change with a plain spec. When in doubt, leave them out.",
-    ...(guide === "" ? [] : [`The models this workspace has connected, strongest first:\n${guide}`]),
-  ].join("\n");
+export { modelsText } from "../../shared/ai_models.ts";
+
+/** The bot's Models guide from Instructions when its Agents pick is Auto; undefined when pinned or none is set. */
+export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
+  if ("model" in picks(hub).resolved(r, "agents")) return undefined;
+  return modelsGuide(new Prompts(hub.db).current(r).instructions.map((i) => i.text));
 }
 
 /** `modelsText` for the bot `r` now. */
 export const leadModels = (hub: Hub, r: ProjectRef): string =>
-  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents"), offered(hub));
+  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents"), offered(hub), agentsGuide(hub, r) !== undefined);
 
 /** The shipped "Which profile for what", folded from the two shipped profiles' notes: it names profiles that are gone. */
 export const SHIPPED_GUIDE =

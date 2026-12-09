@@ -2,7 +2,7 @@
 // made it, when it was archived, its bot's color and shape, who merges its PRs, by which risk rules and how (its merge
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
-import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type ReviewLevel, type RiskRules, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
+import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
 
@@ -121,20 +121,24 @@ export function setReviewLevel(db: Database, r: ProjectRef, level: ReviewLevel):
   ).run(r.machineId, r.projectId, level === "auto" ? null : level);
 }
 
-/** The profile a person picked for the project's second opinion; undefined: fleetd picks it. */
-export function reviewSecondOf(db: Database, r: ProjectRef): string | undefined {
+/** The model a person picked for the project's second opinion; undefined: fleetd picks it. */
+export function reviewSecondOf(db: Database, r: ProjectRef): SecondOpinionPick | undefined {
   const row = db
-    .query<{ v: string | null }, [string, string]>("SELECT review_second AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
+    .query<{ model: string | null; fast: number; effort: string | null }, [string, string]>(
+      "SELECT review_second_model AS model, review_second_fast AS fast, review_second_effort AS effort FROM project_settings WHERE machine_id = ? AND project_id = ?",
+    )
     .get(r.machineId, r.projectId);
-  return row?.v ?? undefined;
+  if (!row?.model) return undefined;
+  return { model: row.model, ...(row.fast ? { fast: true as const } : {}), reasoning: (row.effort ?? "high") as Effort };
 }
 
-/** Sets the profile of the project's second opinion; undefined drops the pick, so fleetd picks it again. */
-export function setReviewSecond(db: Database, r: ProjectRef, profile: string | undefined): void {
+/** Sets the model of the project's second opinion; undefined drops the pick, so fleetd picks it again. */
+export function setReviewSecond(db: Database, r: ProjectRef, pick: SecondOpinionPick | undefined): void {
   db.query(
-    `INSERT INTO project_settings (machine_id, project_id, review_second) VALUES (?1, ?2, ?3)
-         ON CONFLICT (machine_id, project_id) DO UPDATE SET review_second = excluded.review_second`,
-  ).run(r.machineId, r.projectId, profile ?? null);
+    `INSERT INTO project_settings (machine_id, project_id, review_second_model, review_second_fast, review_second_effort) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET review_second_model = excluded.review_second_model,
+           review_second_fast = excluded.review_second_fast, review_second_effort = excluded.review_second_effort`,
+  ).run(r.machineId, r.projectId, pick?.model ?? null, pick?.fast ? 1 : 0, pick?.reasoning ?? null);
 }
 
 /** Sets who merges the project's PRs; people, the default, is kept as none. */

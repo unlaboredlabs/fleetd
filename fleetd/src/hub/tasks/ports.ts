@@ -40,7 +40,7 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
+import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
@@ -472,7 +472,7 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   if (ask.kind === "review" && ask.reviewProfile !== undefined) return ask.reviewProfile;
   const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
   if (legacy !== undefined && profiles(hub).byName(legacy)) return legacy;
-  const on = resolveRunsOn(ask, runsOn(hub, r, "agents"), offered(hub));
+  const on = resolveRunsOn(ask, runsOn(hub, r, "agents"), offered(hub), agentsGuide(hub, r));
   return profileFor(hub.db.conn, on, isoMs(hub.clock.now()));
 }
 

@@ -60,6 +60,7 @@ const BOT_SETTINGS: Record<string, string> = {
   mergeRules: "merge rules",
   upToDateOff: "up-to-date rule",
   reviewSecondOpinion: "second opinion",
+  reviewSecondOpinionModel: "second opinion",
   reviewSecondOpinionAuto: "second opinion",
   profileGuide: "Which profile for what",
 };

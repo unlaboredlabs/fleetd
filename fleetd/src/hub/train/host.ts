@@ -105,9 +105,9 @@ export interface TrainHost {
   mergeMode?(projectRef: ProjectRef): MergeMode;
   /** How deeply its PRs are reviewed (D839); absent: standard. */
   reviewLevel?(projectRef: ProjectRef): ReviewLevel;
-  /** The profile its panel's second opinion runs on, and its line; absent: none. */
+  /** The profile its panel's second opinion runs on (its model's), and its line; absent: none. */
   secondOpinion?(projectRef: ProjectRef): { profile?: string; line: string };
-  /** The workspace's default profile, which reviewers run on. */
+  /** The profile the bot's Agents pick runs on, which reviewers run on. */
   defaultProfile?(r: ProjectRef): string | undefined;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
