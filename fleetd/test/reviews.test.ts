@@ -113,3 +113,20 @@ test("a rebase that moved the approved lines alone carries the approval; one tha
   expect(compare(approved, patch(12, "+mine\n"), "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +1,2 @@\n+x\n+y\n").kind).toBe("unchanged");
   expect(compare(approved, patch(10, "+changed\n"), "").kind).toBe("changed");
 });
+
+test("a revert the train opened is reviewed by its own bar, not the reverted PR's brief; any other PR by its brief", async () => {
+  const { k } = lab();
+  k.pr(7, "fleetd/T7-a", { "a.md": "a\n" });
+  k.pr(8, "revert-6-fleetd/T6-b", { "b.md": "b\n" });
+  // PR 8 is the train's revert of the merge that turned `mobile` red.
+  k.train.records.putRevert("acme/storefront", "f57965bb5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "mobile", "ea3e927dbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 8, 0);
+  await k.enqueue(7);
+  await k.enqueue(8);
+  const [own, revert] = k.host.spawns.map((s) => s.prompt);
+  expect(own).toContain("against the goal and done-when");
+  expect(own).not.toContain("revert");
+  expect(revert).toContain("the merge train's own revert of f57965bb5: `mobile` went red on the base at ea3e927db");
+  expect(revert).toContain("in place of the goal and done-when: it applies cleanly on the base, it undoes f57965bb5 so `mobile` passes again, and it breaks nothing else");
+  expect(revert).toContain("The order's brief you were given is the reverted PR's, not this PR's");
+  expect(revert).toContain("a miss against that brief is never blocking");
+});

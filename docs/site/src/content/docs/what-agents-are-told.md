@@ -173,6 +173,7 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 | `review.reviewer` | once per PR patch, fresh, blocking findings only |
 | `review.delta` | after Reviewer, when an earlier round reviewed another head of the PR |
 | `review.unsure` | after Reviewer, when the PR's description has an \`Unsure:\` line that names a doubt |
+| `review.revert` | after Reviewer, and after each review panel lane's own prompt, when the PR is a revert the merge train opened of a merge that turned a check red |
 | `review.repros` | after Reviewer, when a review panel's earlier round proved a blocking bug with a failing test or command |
 | `review.breaker` | beside Reviewer, on a PR its bot's Review setting gives the panel: Thorough, or a risky PR on Auto |
 | `review.second` | after Reviewer, to a review panel's second opinion, which runs on the bot's second-opinion profile |

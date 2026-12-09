@@ -59,7 +59,7 @@ import { type FreshLike, freshGithub, freshTrain, GITHUB_STALE_MS, isoMs, parseM
 import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
 import { behind } from "./up_to_date.ts";
-import { repoVerifying, verifying } from "./verify.ts";
+import { dropHealed, repoVerifying, verifying } from "./verify.ts";
 import { fixing, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { openBlocking } from "../reviews/read.ts";
@@ -2281,6 +2281,8 @@ export class Train {
     // Before refresh: a member of a batch that landed is merged, never read as a waiting PR that conflicts.
     await batch.reconcileBatches(this, repo);
     await this.refresh(repo);
+    // A revert of the train's own whose check is green again on main is dropped before it is reviewed or lands.
+    await dropHealed(this, repo);
     await this.unreadPass(repo);
     await this.readyPass(repo, train.projectRef);
     await this.mainCiPass(repo, train.projectRef);

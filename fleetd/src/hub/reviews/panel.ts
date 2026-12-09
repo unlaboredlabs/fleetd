@@ -36,7 +36,7 @@ import {
   REVERT_DAYS,
   riskOf,
 } from "./panel_rules.ts";
-import { oneLine, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
+import { oneLine, revertBar, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
 import type { LimitStop } from "./endings.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
@@ -351,15 +351,16 @@ export class Panel {
     const pull = await this.pull(change);
     const body = pull?.body;
     const vars = { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha };
+    const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
     let prompt: string;
     if (lane === "breaker") {
-      const parts = [set.render("review.breaker", vars)];
+      const parts = [set.render("review.breaker", vars), ...revertBar(set, revert)];
       const unsure = unsureLine(body);
       if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
       if (reviewedSha !== undefined && reviewedSha !== change.headSha) parts.push(set.render("review.delta", { reviewedSha, headSha: change.headSha }));
       prompt = parts.join("\n\n");
     } else {
-      prompt = `${reviewPrompt(set, change, reviewedSha, body)}\n\n${set.render("review.second", {})}`;
+      prompt = `${reviewPrompt(set, change, reviewedSha, body, revert)}\n\n${set.render("review.second", {})}`;
     }
     const title = lane === "breaker" ? breakingTitle(pull?.title, change.prNumber) : secondTitle(pull?.title, change.prNumber);
     return this.start1(change, patchId, lane, title, prompt, lane === "second" ? secondProfile : undefined);
@@ -460,13 +461,15 @@ export class Panel {
       return;
     }
     const set = this.g.train.prompts.current(change.projectRef);
-    const prompt = set.render("review.check", {
+    const checked = set.render("review.check", {
       prUrl: change.prUrl,
       repo: change.repo,
       prNumber: change.prNumber,
       headSha: change.headSha,
       finding: findingText(m.finding, undefined),
     });
+    // A train revert's finding is checked against its own bar too, never the reverted PR's brief.
+    const prompt = [checked, ...revertBar(set, this.g.train.records.revertIn(change.repo, change.prNumber))].join("\n\n");
     const at = where(m.finding);
     const title = oneLine(`Checking a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
     const before = this.tasks(change.changeId, patchId, "check").map((t) => t.taskId);
