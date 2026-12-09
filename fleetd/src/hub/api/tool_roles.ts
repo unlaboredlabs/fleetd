@@ -220,6 +220,7 @@ export const TOOLS = {
   chat_send: { scope: "operate", module: "src/hub/chat" },
   chat_history: { scope: "read", module: "src/hub/chat" },
   chat_find: { scope: "read", module: "src/hub/chat" },
+  chat_mentions: { scope: "read", module: "src/hub/chat" },
   chat_message_pins: { scope: "read", module: "src/hub/chat" },
   chat_message_pin: { scope: "operate", module: "src/hub/chat" },
   chat_nudge_clear: { scope: "operate", module: "src/hub/chat" },

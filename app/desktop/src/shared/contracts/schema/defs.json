@@ -1304,6 +1304,90 @@
         }
       ]
     },
+    "ChatMention": {
+      "description": "A bot or teammate `@mentioned` in a person's chat message, with the name it had when sent.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "bot",
+              "type": "string"
+            },
+            "machineId": {
+              "$ref": "#/$defs/MachineId"
+            },
+            "projectId": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "title": {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[^\\r\\n]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "machineId",
+            "projectId",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 80,
+              "minLength": 1,
+              "pattern": "^[^\\r\\n]*$",
+              "type": "string"
+            },
+            "personId": {
+              "$ref": "#/$defs/PersonId"
+            }
+          },
+          "required": [
+            "kind",
+            "personId",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChatMentionOrigin": {
+      "description": "The other bot's chat a cross-bot `@mention` message or its reply came from: on the mentioned bot's copy of the\nperson's message (naming the chat where the person mentioned it), and on the origin chat's copy of the mentioned\nlead's reply (naming the bot whose lead answered).",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId",
+          "description": "The source message's id in that other chat, so clicking opens it there."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "title": {
+          "description": "That other bot's title when sent.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId",
+        "title",
+        "messageId"
+      ],
+      "type": "object"
+    },
     "ChatMessage": {
       "properties": {
         "answers": {
@@ -1376,6 +1460,19 @@
         "memoryRefreshed": {
           "$ref": "#/$defs/MemoryRefreshed",
           "description": "A system line \"Memory refreshed: +a ~b −c\": what the nightly memory refresh changed, each change undone on its\nown or all together with `memory_undo`."
+        },
+        "mentionFrom": {
+          "$ref": "#/$defs/ChatMentionOrigin",
+          "description": "A cross-bot `@mention` copy or its mirrored reply: the other bot's chat and message it came from."
+        },
+        "mentions": {
+          "description": "A human message: the bots and teammates the person `@mentioned` as structured data.",
+          "items": {
+            "$ref": "#/$defs/ChatMention"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
         },
         "messageId": {
           "$ref": "#/$defs/ChatMessageId"
@@ -2770,6 +2867,11 @@
         {
           "const": "chat.message_pins",
           "description": "A person pinned or unpinned a message of a bot's chat; `data` is `chat::ChatMessagePinsEventData`.\nEveryone who reads the bot sees it; chat_message_pins reads the pins.",
+          "type": "string"
+        },
+        {
+          "const": "chat.mention",
+          "description": "A person `@mentioned` one or more teammates in a bot's chat; `data` is `chat::ChatMentionEventData`. Carries\n`attention: \"loud\"` and the mentioned people in `data.people` so their apps and phones notify them with a link\nto the message.",
           "type": "string"
         },
         {

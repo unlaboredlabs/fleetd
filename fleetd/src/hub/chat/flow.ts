@@ -59,6 +59,7 @@ import { unshown as unshownBlocks } from "./parts.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
+import { announceMention, resolveMentions } from "./mentions.ts";
 import { stillUnanswered, unanswered } from "./unanswered.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -275,7 +276,8 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
   const r = input.projectRef;
   requireRole(caller, "operate", r.machineId);
   if (input.text === "" && !(input.attachments?.length ?? 0)) throw new ToolError("invalid", "text is empty: write something, or attach a file");
-  if (!store(hub).projectGet(r)) throw new ToolError("not_found", `No bot ${r.projectId} on ${r.machineId}.`, "Pick a bot from fleetd_status.");
+  const project = store(hub).projectGet(r);
+  if (!project) throw new ToolError("not_found", `No bot ${r.projectId} on ${r.machineId}.`, "Pick a bot from fleetd_status.");
   const archived = archivedNote(hub, r);
   if (archived) throw new ToolError("invalid", archived.message, archived.fix);
   if (r.machineId === HOSTED_ID) {
@@ -291,10 +293,14 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
   if (now && writer.author !== "human") {
     throw refusedWith("Only a person can stop the lead's step.", "Send it without now: the lead reads it at its next step.");
   }
+  if ((input.mentions?.length ?? 0) > 0 && writer.author !== "human") {
+    throw refusedWith("Only a person can mention bots or teammates in chat.", "A bot's lead texts another bot's lead with project_message instead.");
+  }
   const ids = input.attachments ?? [];
   const request = `${caller.keyId}:${input.clientRequestId}`;
   let message = chat(hub).byRequest(r, request);
   if (!message) {
+    const resolved = resolveMentions(hub, caller, r, writer.author, writer.person?.personId, input.mentions);
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
       throw new ToolError("invalid", `This key wrote ${AGENT_PER_MINUTE} chat messages in the last minute.`, "Wait a minute, and put what you have in one message.");
     }
@@ -317,21 +323,77 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
       ...(writer.person ? { person: writer.person } : {}),
       ...(writer.client ? { client: writer.client } : {}),
       ...(replyTo ? { replyTo } : {}),
+      ...(resolved.mentions ? { mentions: resolved.mentions } : {}),
       delivery: "queued",
       held: true,
     });
     // The project's from now on, so the unused-upload cleanup keeps them and the chat can show them.
-    if (added.created) attachments.claim(hub, ids, r);
+    if (added.created) {
+      attachments.claim(hub, ids, r);
+      if (resolved.notifyPeople.length > 0) announceMention(hub, r, added.message, writer.person, writer.by, resolved.notifyPeople);
+    }
     message = added.message;
   }
   let leadWaiting: string | undefined;
   if (chat(hub).isHeld(message)) ({ message, waiting: leadWaiting } = waits(hub, r, await go(hub, r, message, now)));
   state(hub, r);
+  // Deliver `@bot` mentions to each mentioned bot's lead as the person's own word, idempotently by origin message id.
+  if (writer.author === "human" && message.mentions) {
+    for (const m of message.mentions) {
+      if (m.kind !== "bot") continue;
+      await deliverBotMention(hub, r, project.title, message, { machineId: m.machineId, projectId: m.projectId }, writer, now);
+    }
+  }
   return {
     message,
     ...(leadWaiting === undefined ? {} : { leadWaiting }),
     next: "The lead's reply arrives as chat.message events; read the chat with chat_history.",
   };
+}
+
+/**
+ * Delivers a person's `@bot` mention from `from`'s chat to `to`'s chat and lead as the person's own word
+ * (`author: "human"` with `mentionFrom`), idempotent per origin message.
+ */
+async function deliverBotMention(
+  hub: Hub,
+  from: ProjectRef,
+  fromTitle: string,
+  origin: ChatMessage,
+  to: ProjectRef,
+  writer: Writer,
+  now: boolean,
+): Promise<void> {
+  if (same(from, to)) return;
+  const source = `mention:${from.machineId}/${from.projectId}:${origin.messageId}`;
+  let copy = chat(hub).bySource(to, source);
+  if (!copy) {
+    const target = store(hub).projectGet(to);
+    if (!target || target.archivedAt !== undefined || archivedNote(hub, to) || to.machineId === HOSTED_ID) return;
+    await ensure(hub, to);
+    allowPasted(hub, to, origin.text, writer.by);
+    copy = chat(hub).add(to, {
+      author: "human",
+      text: origin.text,
+      attachments: origin.attachments ?? [],
+      skills: origin.skills ?? [],
+      source,
+      by: writer.by,
+      ...(writer.person ? { person: writer.person } : {}),
+      ...(writer.client ? { client: writer.client } : {}),
+      ...(origin.mentions && origin.mentions.length > 0 ? { mentions: origin.mentions } : {}),
+      mentionFrom: {
+        machineId: from.machineId,
+        projectId: from.projectId,
+        title: fromTitle,
+        messageId: origin.messageId,
+      },
+      delivery: "queued",
+      held: true,
+    }).message;
+  }
+  if (chat(hub).isHeld(copy)) await go(hub, to, copy, now);
+  state(hub, to);
 }
 
 /**

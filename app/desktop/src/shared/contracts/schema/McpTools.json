@@ -3640,6 +3640,137 @@
       ],
       "type": "object"
     },
+    "ChatMentionInput": {
+      "description": "One target a person `@mentioned` in `chat_send`: another bot of this workspace, or a teammate who can see this bot.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "bot",
+              "type": "string"
+            },
+            "machineId": {
+              "$ref": "defs.json#/$defs/MachineId"
+            },
+            "projectId": {
+              "$ref": "defs.json#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "kind",
+            "machineId",
+            "projectId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            },
+            "personId": {
+              "$ref": "defs.json#/$defs/PersonId"
+            }
+          },
+          "required": [
+            "kind",
+            "personId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChatMentionableBot": {
+      "description": "A bot a person may `@mention` in a bot's chat.",
+      "properties": {
+        "avatar": {
+          "description": "Its picture's id, for `project_avatar_get`, when set.",
+          "type": "string"
+        },
+        "avatarColor": {
+          "$ref": "defs.json#/$defs/BotColor"
+        },
+        "avatarShape": {
+          "$ref": "defs.json#/$defs/BotShape"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "defs.json#/$defs/ProjectId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ChatMentionablePerson": {
+      "description": "A teammate a person may `@mention` in a bot's chat: active on the workspace and able to see this bot.",
+      "properties": {
+        "avatar": {
+          "description": "Their picture's id, for `person_avatar_get`, when set.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ChatMentionsInput": {
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef"
+      ],
+      "type": "object"
+    },
+    "ChatMentionsOutput": {
+      "properties": {
+        "bots": {
+          "description": "Other non-archived bots in this workspace the caller may write to, sorted by title.",
+          "items": {
+            "$ref": "#/$defs/ChatMentionableBot"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "people": {
+          "description": "Active people on this workspace who can see this bot, sorted by name.",
+          "items": {
+            "$ref": "#/$defs/ChatMentionablePerson"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bots",
+        "people"
+      ],
+      "type": "object"
+    },
     "ChatMessagePinsInput": {
       "properties": {
         "projectRef": {
@@ -3883,6 +4014,14 @@
         "clientRequestId": {
           "minLength": 1,
           "type": "string"
+        },
+        "mentions": {
+          "description": "A human key only: bots and teammates `@mentioned` alongside the text. `@bot` delivers to that bot's lead as the\nperson's own word and mirrors its reply back here; `@person` notifies teammates who can see this bot. Refused for\nagent keys, sessions, and people without access to this bot.",
+          "items": {
+            "$ref": "#/$defs/ChatMentionInput"
+          },
+          "maxItems": 20,
+          "type": "array"
         },
         "now": {
           "description": "A human key only: while the lead works, stop its running step and deliver at once (steer_send's `now`). An\nidle lead takes it as any message.",
@@ -9949,6 +10088,12 @@
         "chat_history.output": {
           "$ref": "#/$defs/ChatHistoryOutput"
         },
+        "chat_mentions.input": {
+          "$ref": "#/$defs/ChatMentionsInput"
+        },
+        "chat_mentions.output": {
+          "$ref": "#/$defs/ChatMentionsOutput"
+        },
         "chat_message_pin.input": {
           "$ref": "#/$defs/ChatMessagePinInput"
         },
@@ -11319,6 +11464,8 @@
         "chat_find.output",
         "chat_history.input",
         "chat_history.output",
+        "chat_mentions.input",
+        "chat_mentions.output",
         "chat_message_pin.input",
         "chat_message_pin.output",
         "chat_message_pins.input",
