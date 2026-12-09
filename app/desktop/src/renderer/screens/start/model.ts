@@ -187,19 +187,15 @@ export const runsOnOf = (profiles: readonly Profile[] | undefined): ModelProvide
   return first === undefined ? undefined : providerOfModel(first.model);
 };
 
-/** The note of the default a workspace starts with (the workspace's migration and the cloud's seed). */
-export const STARTING_NOTE = "The default: design, architecture and anything subtle. When in doubt, this one.";
-
 /**
- * Whether the default is still the one the workspace started with, which no person set: `high`, with its own note,
- * set within a second of `medium` (both made together, and only people edit profiles), and no lead profile marked.
+ * Whether the default is still the one the workspace started with, which no person set: `high`, set within a second of `medium` (both made together, and only people edit profiles), and no lead profile marked.
  * Anything else, a person set: Start then changes only its own bot.
  */
 export const startingDefault = (profiles: readonly Profile[]): boolean => {
   const first = profiles.find((p) => p.default);
   const medium = profiles.find((p) => p.name === "medium");
   if (first === undefined || medium === undefined) return false;
-  if (first.name !== "high" || first.note !== STARTING_NOTE || profiles.some((p) => p.lead === true)) return false;
+  if (first.name !== "high" || profiles.some((p) => p.lead === true)) return false;
   const apart = Math.abs(Date.parse(first.updatedAt) - Date.parse(medium.updatedAt));
   return Number.isFinite(apart) && apart < 1000;
 };

@@ -657,6 +657,7 @@ export class Leads {
       r,
       project.title,
       allowed,
+      store_.guideFor(r),
       digest,
       Memory.of(this.hub).injected(r, true, youForLead(this.hub.db)),
       leadPeople(this.hub.db),

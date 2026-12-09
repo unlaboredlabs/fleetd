@@ -75,6 +75,7 @@ export const CARRIED = [
   "order_env",
   "people",
   "person_avatars",
+  "profile_guide",
   "profiles",
   "project_approvals",
   "project_ask_orders",

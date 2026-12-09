@@ -1,5 +1,5 @@
 // Task profiles (W146): Settings › Hub › Providers lists the hub's profiles under the provider each runs on, each with
-// its model, effort, fast mode and note, and creates, edits, renames and deletes them (profile_create, profile_update,
+// its model, effort and fast mode, and creates, edits, renames and deletes them (profile_create, profile_update,
 // profile_delete: an owner's or admin's). Every project › Agents picks the default and the one leads start on (Default
 // profile and Lead runs on: profile_update's `default` and `lead`). Each project's Agents page picks which it allows
 // (AllowedProfiles, project_set) and its lead's own (Lead model).
@@ -22,7 +22,6 @@ import {
   byProviderOf,
   leadOf,
   newDraft,
-  NOTE_MAX,
   problem,
   providerModels,
   runsLine,
@@ -221,7 +220,6 @@ function ProfileRow({ profile: p, lead, models, unusable, onEdit }: { profile: P
       data={{ "data-profile": p.name, ...(unusable === undefined ? {} : { "data-unusable": "" }) }}
       meta={[p.default ? "default" : null, lead ? "lead" : null].filter((w) => w !== null).join(" · ") || undefined}
       state={unusable === undefined ? undefined : { word: unusable, tone: "warning" }}
-      hint={p.note === "" ? undefined : p.note}
       open={{ onClick: onEdit }}
       controls={
         <Text size="sm" tone="quiet">
@@ -274,9 +272,6 @@ function ProfileForm({ view, provider, saved, onDone }: { view: ProfilesListOutp
     <SettingsRow title={label}>
       <Field label="Name" description="The word the lead names it by: lowercase, no spaces." error={draft.name !== "" && wrong?.field === "name" ? wrong.text : undefined}>
         <Input value={draft.name} onChange={(e) => set({ name: e.target.value })} />
-      </Field>
-      <Field label="Use for" description="One line: the work the lead should run on it." error={wrong?.field === "note" ? wrong.text : undefined}>
-        <Input value={draft.note} maxLength={NOTE_MAX} onChange={(e) => set({ note: e.target.value })} />
       </Field>
       <div className={s.inline}>
         <Field label="Model">
@@ -400,7 +395,7 @@ export function AllowedProfiles({ projectRef }: { projectRef: ProjectRef }) {
             </span>
           }
           label={p.name}
-          hint={p.default ? `Always allowed: the workspace's default.${p.note === "" ? "" : ` ${p.note}`}` : p.note === "" ? undefined : p.note}
+          hint={p.default ? "Always allowed: the workspace's default." : undefined}
           control={
             p.default ? (
               <Text size="sm" tone="quiet">

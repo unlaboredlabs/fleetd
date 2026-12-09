@@ -34,7 +34,6 @@ const SPEC = {
     model: "str",
     effort: "str",
     fast: "str",
-    note: "str",
     rename: "str",
     default: "bool",
     lead: "bool",
@@ -431,10 +430,10 @@ export function profilesLines(view: any): string[] {
     if (allowed) marks.push(allowed.includes(name) ? "allowed" : "not allowed");
     const m = marks.length === 0 ? "" : ` (${marks.join(", ")})`;
     lines.push(`${padEnd(name, 10)} ${s(p, "/model")} at ${s(p, "/effort")}${m}`);
-    const note = s(p, "/note");
-    if (note !== "") lines.push(`           ${note}`);
     if (typeof p.refused === "string") lines.push(`           ! ${p.refused}`);
   }
+  const guide = typeof view?.guide === "string" ? view.guide.trim() : "";
+  if (guide !== "") lines.push("", "Which profile for what:", ...guide.split("\n").map((l: string) => `  ${l}`));
   return lines;
 }
 
@@ -461,7 +460,7 @@ export function profileInput(
 ): Record<string, unknown> {
   const input: Record<string, unknown> = id === undefined ? { name } : { id };
   for (const [flag, value] of flags) {
-    if (flag === "model" || flag === "note") input[flag] = value;
+    if (flag === "model") input[flag] = value;
     else if (flag === "rename") input.name = value;
     else if (flag === "effort") {
       if (!["low", "medium", "high", "xhigh", "max"].includes(value)) {
@@ -479,7 +478,6 @@ export function profileInput(
     if (input.model === undefined || input.effort === undefined) {
       throw new ArgError(`a new profile ${name} needs --model and --effort`);
     }
-    if (input.note === undefined) input.note = "";
   }
   return input;
 }
@@ -495,7 +493,7 @@ async function profile(client: McpClient, out: Out, v: Parsed) {
     if (id === undefined) throw new Stop(2, `no profile is named ${name}`);
     body = await call(client, "profile_delete", { id });
   } else {
-    const flags = (["model", "effort", "fast", "note", "rename"] as const)
+    const flags = (["model", "effort", "fast", "rename"] as const)
       .map((f) => [f, v.str(f)] as [string, string | undefined])
       .filter((f): f is [string, string] => f[1] !== undefined);
     let input;
