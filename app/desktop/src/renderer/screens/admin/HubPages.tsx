@@ -1,13 +1,17 @@
-// Settings' Hub group (#/settings/hub/<page>, D211): the hub's owners' and admins' pages, in the Settings window and
-// shown to nobody else; the hub refuses anyone else's change too. People (roles, Invite someone and the invites open);
-// Machines (the machines, Add machine at the title's end or in the empty list, each machine's
-// page with Repair while it isn't well, what is wrong with it, its role, its screens, its max agents and Remove; then updates, Updates.tsx:
-// where the hub and each machine stand, Update now and Update automatically; and recordings); Every project, laid out
-// as a project's own pages are: Agents (the skills), Instructions (and the hub-wide
-// built-in prompts from its foot) and Vault (the vault key, settings/Vault.tsx), each reaching every project on the hub; and
-// GitHub (github/GithubPage.tsx), the workspace's GitHub App. Setup is no page any more: its address opens the setup
-// guide (setup/reopen.ts), whose steps embed these pages' own controls. With several hubs the group manages one hub at a time, named above every
-// page, and switches between the hubs this person administers: nothing here acts on a hub the page doesn't name.
+// Settings' Workspace group (#/settings/hub/<page>, D211): the workspace's owners' and admins' pages, in the Settings
+// window and shown to nobody else; the workspace refuses anyone else's change too. One page per thing it connects or
+// keeps. People (roles, Invite someone and the invites open, then on a fleetd cloud workspace who may join and how they
+// sign in, Signin.tsx). Connections: the workspace's GitHub App (github/AdminGithub.tsx), then the apps and servers its
+// agents use (connections/ConnectionsSheet.tsx, the sheet the app's sidebar opens, in the page's column). Machines (the
+// machines, Add machine at the title's end or in the empty list, each machine's page with Repair while it isn't well,
+// what is wrong with it, its role, its screens, its max agents and Remove; then updates, Updates.tsx: where the
+// workspace and each machine stand, Update now and Update automatically; Share links; on a fleetd cloud workspace that
+// can, Browser address; on a self-hosted one an owner can move, Move to the cloud at its foot). Usage & billing: Usage,
+// and on a fleetd cloud workspace with fleetd's computers Billing beside it under tabs, Delete workspace at the foot of
+// the last. Audit log. Every bot: the instructions and skills every bot gets, and the workspace-wide built-in prompts
+// from its foot. Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
+// own controls. With several workspaces the group manages one at a time, named above every page, and switches between
+// the ones this person administers: nothing here acts on a workspace the page doesn't name.
 import { useEffect, useState, type ReactNode } from "react";
 import { Text, Truncate } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
@@ -17,30 +21,32 @@ import { AddMachine, type View } from "../addMachine";
 import { ProvidersGroup, WhatRunsWhere } from "../settings/Places";
 import { FleetCap } from "../settings/FleetCap";
 import { BuiltInPrompts, HubInstructions } from "../settings/Instructions";
-import { EveryProjectFrame, Part } from "../settings/Frames";
+import { Part, UsageFrame } from "../settings/Frames";
 import { PageHead, SettingsSection } from "../settings/parts";
 import { revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
+import { HUB_PAGES } from "../../../shared/settingsPages";
 import { Prompts } from "../settings/Prompts";
-import { isEveryProject, replaceHash, type SettingsRoute } from "../settings/route";
+import { replaceHash, type SettingsRoute } from "../settings/route";
 import { HubSkills } from "../settings/Skills";
-import { HubVault } from "../settings/Vault";
 import { navigate } from "../shell/navigation";
 import { parseHash, toHash, type HubTab } from "../shell/routes";
+import { ConnectionsSheet } from "../connections/ConnectionsSheet";
 import { AuditLog } from "./AuditLog";
 import { ShareLinks } from "./ShareLinks";
 import { Billing } from "./Billing";
 import { useBillingShown } from "./billingQuery";
+import { DeleteWorkspace } from "./DeleteTeam";
 import { AddMachineButton, MachineList, useTeamMachines } from "./MachineList";
 import { MachinePage } from "./MachinePage";
-import { ProvidedComputers } from "./Provided";
+import { MoveToCloud } from "./MoveToCloud";
 import { People } from "./People";
 import { Usage } from "./Usage";
-import { GithubPage } from "../github/GithubPage";
+import { AdminGithub } from "../github/AdminGithub";
 import { guideScreen } from "../setup/reopen";
 import { setupGithubReturn } from "../start/kept";
 import { ListenRow } from "./Listen";
-import { SigninPage } from "./Signin";
+import { Signin } from "./Signin";
 import { BrowserAddress } from "./BrowserAddress";
 import { Updates } from "./Updates";
 import { useAdministers, useHubRole, type HubRoleView } from "./role";
@@ -80,7 +86,7 @@ export function HubPage({ tab, route }: { tab: HubTab; route: SettingsRoute }) {
   return (
     <>
       <Managing tab={tab} />
-      {view.administers && tab !== "hub.prompts" && isEveryProject(tab) ? <EveryProjectFrame tab={tab}>{page(tab, route, view)}</EveryProjectFrame> : page(tab, route, view)}
+      {page(tab, route, view)}
     </>
   );
 }
@@ -164,50 +170,51 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
     );
   }
   switch (tab) {
+    // Sign-in is a part of People; Updates, Share links and Browser address of Machines; Tools & skills and Instructions
+    // of Every bot; Hub accounts (Setup's once) of Connections, the GitHub App's page once (settings/route.ts).
     case "hub.people":
-      return <People me={me} />;
+    case "hub.signin":
+      return (
+        <People me={me}>
+          <Signin />
+        </People>
+      );
     case "hub.usage":
-      return <Usage />;
     case "hub.billing":
-      return <Billing />;
+      return <UsageAndBilling tab={tab} />;
     case "hub.audit":
       return <AuditLog />;
-    case "hub.signin":
-      return <SigninPage />;
-    case "hub.browser":
-      return <BrowserAddress />;
-    case "hub.share":
-      return <ShareLinks />;
     case "hub.machines":
       return route.machine === undefined ? <Machines /> : route.machine === RUNNER_ID ? <ToProviders /> : <MachinePage machineId={route.machine} />;
-    // Updates is a part of Machines, and Tools & skills of Every project › Agents (settings/route.ts).
     case "hub.updates":
+    case "hub.share":
+    case "hub.browser":
       return <Machines />;
     case "hub.agents":
     case "hub.tools":
-      return <EveryAgents />;
     case "hub.instructions":
-      return <EveryInstructions />;
+      return <EveryBot />;
     case "hub.prompts":
       return <Prompts where="hub" route={{ tab: "hub.prompts", prompt: route.prompt, for: null }} />;
-    case "hub.vault":
-      return <HubVault />;
-    // Hub accounts was Setup's, then a part of it; its GitHub App is GitHub's now (settings/route.ts).
     case "hub.github":
     case "hub.accounts":
-      return <GithubPage />;
+      return <Connections />;
     case "hub.setup":
       return <ToGuide />;
+    // The vault key is Vault's (settings/route.ts): Settings opens that page for it, never this one.
+    case "hub.vault":
+      return null;
   }
 }
 
 /**
- * One page, in the order a person comes to it (D550): the hub's machines and how each is (a row each, its state a dot,
- * opening its own page with everything about it; Add machine at the title's end adds one, its steps opening above the
- * list, and with none yet the empty list holds the button instead); the fleet cap over them all, for an admin; the providers
- * the team connects with its own keys, one list, each with what it can run (Tailscale is Connections'); what runs where, a row per kind of work
- * with the same choice; on a fleetd cloud team, fleetd's computers (Provided.tsx); then updates, the one status of them and the Update automatically switch (a page of its own
- * once: a link to it lands here).
+ * One page, in the order a person comes to it (D550): the workspace's machines and how each is (a row each, its state a
+ * dot, opening its own page with everything about it; Add machine at the title's end adds one, its steps opening above
+ * the list, and with none yet the empty list holds the button instead); the fleet cap over them all; the providers the
+ * workspace connects with its own keys, one list, each with what it can run (Tailscale is Connections'); what runs
+ * where, a row per kind of work with the same choice; then updates, the one status of them and the Update automatically
+ * switch; Share links; Browser address, where the workspace can send it elsewhere; and Move to the cloud at the foot.
+ * Updates, Share links and Browser address were pages of their own once: a link to one lands on its part.
  */
 function Machines() {
   const [open, setOpen] = useState<{ view: View; at: number }>();
@@ -220,7 +227,7 @@ function Machines() {
     <div className={s.scroll} data-screen="settings.hub.machines">
       <div className={s.column}>
         <PageHead
-          title="Machines"
+          title={HUB_PAGES.machines}
           aside={
             none ? undefined : (
               <span ref={addRef}>
@@ -236,39 +243,65 @@ function Machines() {
         <ListenRow />
         <ProvidersGroup />
         <WhatRunsWhere />
-        <ProvidedComputers />
         <Updates />
+        <Part reveal="hub.share" screen="settings.hub.share">
+          <ShareLinks />
+        </Part>
+        <BrowserAddress />
+        <MoveToCloud />
       </div>
     </div>
   );
 }
 
 /**
- * Every project › Agents: what every project's agents get: the skills, which come before a project's own (Tools &
- * skills, a page of its own once). What they think with is Settings › AI's Models. MCP servers are Connections'.
+ * Usage & billing: Usage, and on a fleetd cloud workspace that has it Billing beside it under tabs (Frames.tsx), each at
+ * its own address (#/settings/hub/usage, #/settings/hub/billing). Delete workspace, an owner's, is at the foot of the
+ * last: Billing's, else Usage's.
  */
-function EveryAgents() {
+function UsageAndBilling({ tab }: { tab: "hub.usage" | "hub.billing" }) {
+  const billing = useBillingShown();
+  const on = billing && tab === "hub.billing" ? "hub.billing" : "hub.usage";
   return (
-    <div className={s.scroll} data-screen="settings.hub.agents">
+    <UsageFrame tab={on} billing={billing}>
+      {on === "hub.billing" ? <Billing foot={<DeleteWorkspace />} /> : <Usage foot={billing ? null : <DeleteWorkspace />} />}
+    </UsageFrame>
+  );
+}
+
+/**
+ * Connections: everything the workspace connects, one page: its GitHub App, then the apps and servers its agents use
+ * (the sheet the app's sidebar opens, here in the page's column).
+ */
+function Connections() {
+  return (
+    <div className={s.scroll} data-screen="settings.hub.github">
       <div className={s.column}>
-        <PageHead title="Agents" />
-        <Part reveal="hub.tools" screen="settings.hub.tools">
-          <HubSkills />
-        </Part>
+        <PageHead title={HUB_PAGES.connections} />
+        <AdminGithub title="GitHub" />
+        <ConnectionsSheet inline onClose={() => undefined} />
       </div>
     </div>
   );
 }
 
-/** Every project › Instructions: the instructions every project's agents get. */
-function EveryInstructions() {
+/**
+ * Every bot: what every bot gets before its own: the instructions, then the skills, and the workspace-wide built-in
+ * prompts at the foot. Bot defaults' Agents and Instructions tabs once: a link to one lands on its part.
+ */
+function EveryBot() {
   return (
-    <div className={s.scroll} data-screen="settings.hub.instructions">
+    <div className={s.scroll} data-screen="settings.hub.agents">
       <div className={s.column}>
-        <PageHead title="Instructions" />
-        <SettingsSection title="Instructions" reveal="hub.instructions">
-          <HubInstructions />
-        </SettingsSection>
+        <PageHead title={HUB_PAGES.everyBot} />
+        <Part reveal="hub.instructions" screen="settings.hub.instructions">
+          <SettingsSection title="Instructions" hint="What every agent of every bot is told, the lead too, before a bot's own." bare>
+            <HubInstructions />
+          </SettingsSection>
+        </Part>
+        <Part reveal="hub.tools" screen="settings.hub.tools">
+          <HubSkills />
+        </Part>
         <BuiltInPrompts project={null} />
       </div>
     </div>

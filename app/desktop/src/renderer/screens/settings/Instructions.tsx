@@ -14,7 +14,7 @@ import { holdOnReload } from "../../src/held";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HeldMemory, Memory } from "./Memory";
 import { MemoryRefreshSetting } from "./Projects";
-import { GroupNote, NoProject, PageHead, scopeName, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
+import { GroupNote, NoProject, PageHead, scopeName, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { formatRoute, replaceRoute, type SettingsRoute } from "./route";
 import { hashFor } from "../shell/navigation";
 import s from "./settings.module.css";
@@ -142,15 +142,15 @@ function LoadProblem({ t }: { t: TextState }) {
   );
 }
 
-/** Settings › Hub › Every project: the instructions every project's agents get, before a project's own. */
+/** Settings › Workspace › Every bot: the instructions every bot's agents get, the lead's too, before a bot's own. */
 export function HubInstructions() {
   const t = useText(null, "global");
   if (!t.live) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
   return (
-    <SettingsRow title="Every bot" hint="Added to every agent's first message on this workspace, the lead's too, before a bot's own.">
+    <>
       <LoadProblem t={t} />
       <Editor t={t} label="Instructions for every bot" placeholder="e.g. Keep pull requests under 400 changed lines." whose="for every bot" />
-    </SettingsRow>
+    </>
   );
 }
 

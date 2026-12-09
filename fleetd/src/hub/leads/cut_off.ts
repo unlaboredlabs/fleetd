@@ -124,7 +124,7 @@ export function failedTurn(event: HubEvent, leads: StoredLead[]): { project: Pro
  * Anthropic key, which an admin replaces in Settings.
  */
 export function failedLine(message: string, workspaceKey: boolean): string {
-  const retry = `pick another profile in ${settingsPath("Bot defaults")} (Lead runs on)`;
+  const retry = "pick another model in Settings › AI › Models";
   if (CREDIT_REFUSED.test(message)) {
     const key = workspaceKey ? "the workspace’s Anthropic API key" : "the Anthropic API key it runs on";
     const swap = workspaceKey ? `, put in another key in Settings › AI, or ${retry}` : ` or ${retry}`;

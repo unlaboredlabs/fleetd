@@ -10,7 +10,7 @@ makes its own, and its keys stay with you.
 
 ## Create the App {#create}
 
-An owner or admin does this once, in **Settings › Workspace › GitHub**.
+An owner or admin does this once, in **Settings › Workspace › Connections**.
 
 1. Pick where the App lives: your account, or an organization you administer.
 2. Check its name. It defaults to "fleetd on" and the workspace's name. If GitHub says it's taken, pick another on
@@ -73,7 +73,7 @@ The App has no webhooks. The workspace checks GitHub about once a minute.
 
 ## Remove it {#remove}
 
-Press **Remove** in **Settings › Workspace › GitHub**, or run `fleetd github-app remove`. The workspace forgets the App
+Press **Remove** in **Settings › Workspace › Connections**, or run `fleetd github-app remove`. The workspace forgets the App
 and everyone's connection to it, and goes back to the machine's `gh` login.
 
 GitHub keeps the App itself. Delete it in the App's settings on GitHub.

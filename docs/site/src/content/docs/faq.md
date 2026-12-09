@@ -20,7 +20,7 @@ subscription, and Anthropic bills that key or subscription. fleetd adds nothing 
 
 ### How do I cancel? {#cancel}
 
-**Settings › Workspace › Billing › Manage billing**, then cancel on Stripe's page. The plan stops renewing and runs to
+**Settings › Workspace › Usage & billing › Billing › Manage billing**, then cancel on Stripe's page. The plan stops renewing and runs to
 the end of the month you paid for. Credits you bought stay until they expire.
 
 ### Can I get a refund? {#refund}
@@ -30,7 +30,7 @@ used, and we refund the rest. See the [Refund Policy](https://fleetd.sh/refunds)
 
 ### Where are my invoices? {#invoices}
 
-In **Settings › Workspace › Billing › Manage billing**, on Stripe's page. Only owners and admins see Billing.
+In **Settings › Workspace › Usage & billing › Billing › Manage billing**, on Stripe's page. Only owners and admins see Billing.
 
 ## Claude keys {#keys}
 
@@ -50,7 +50,7 @@ Claude's page shows. Your subscription runs only the work you start, never a tea
 
 ### How do I connect GitHub? {#connect-github}
 
-- **fleetd cloud:** an owner or admin opens **Settings › Workspace › GitHub**, connects their own GitHub, then
+- **fleetd cloud:** an owner or admin opens **Settings › Workspace › Connections**, connects their own GitHub, then
   presses **Install it on repositories** and picks the repositories fleetd works on.
 - **A workspace you run yourself:** create the workspace's own GitHub App in the same place. See [GitHub](/docs/github).
 

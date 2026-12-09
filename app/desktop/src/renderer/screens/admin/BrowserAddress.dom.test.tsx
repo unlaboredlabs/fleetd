@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Settings › Workspace › Browser address on a fleetd cloud workspace: off by default with the computers' own address,
+// Settings › Workspace › Machines › Browser address on a fleetd cloud workspace: off by default with the computers' own address,
 // Through my computer with a machine picked (an offline one says so, and the state's problem shows), My own proxy with
 // a URL checked before it's sealed and sent by main (never through the workspace call itself), Off again; a workspace
 // without the tools says so; a self-hosted workspace has no such page.

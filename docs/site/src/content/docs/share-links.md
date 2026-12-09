@@ -28,12 +28,12 @@ A link lasts 2 hours unless the agent asks for less or more, up to 24. **Renew**
 
 ## Settings {#settings}
 
-**Settings › Workspace › Share links** is for owners and admins:
+**Settings › Workspace › Machines › Share links** is for owners and admins:
 
-- **Share links**: turns the feature off for the workspace or back on. While it's off, links don't open and agents can't make new ones.
+- **Allow share links**: turns the feature off for the workspace or back on. While it's off, links don't open and agents can't make new ones.
 - **Preview address**: on a self-hosted workspace, where links live (see below).
-- **Open links**: each link with Open, Renew and Stop.
-- **Share a port**: shares a dev server already running on one of the workspace's machines.
+- **Open links**: how many are open; it unfolds each link with Open, Renew and Stop.
+- **Share a port**, under the open links: shares a dev server already running on one of the workspace's machines.
 
 Making, opening, renewing and stopping a link, and turning the feature on or off, are all recorded in the [audit log](/docs/audit-log), under **Share links**.
 
@@ -56,7 +56,7 @@ Caddy covers 2 and 3 in one file. Its wildcard certificate needs a DNS challenge
 }
 ```
 
-Then set **Settings › Workspace › Share links › Preview address** to `https://preview.example.com`.
+Then set **Settings › Workspace › Machines › Share links › Preview address** to `https://preview.example.com`.
 
 Tailscale Serve doesn't give wildcard names, so it can't serve share links on its own. Keep using it for the workspace's own address, and put Caddy (or another proxy) in front for the previews.
 

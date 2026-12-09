@@ -120,7 +120,7 @@ import, as a card in its chat.
 ## The vault key {#key}
 
 The vault's key is kept outside the workspace's database, so a copy of the database alone opens nothing. Owners and admins
-manage it in Settings › Workspace › Bot defaults › Vault.
+manage it under Vault key, at the foot of Settings › Vault.
 
 :::caution
 Save the recovery code. On the workspace, `fleetd vault recovery-code` prints it, and `fleetd vault restore-key` takes it

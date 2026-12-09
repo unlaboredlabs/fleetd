@@ -1,5 +1,5 @@
 // Move to the cloud (decision hosted.move-hub-to-cloud): a self-hosted hub, whole, into an empty fleetd cloud team.
-// The last row of Settings' Workspace group opens a short sheet listing the person's cloud workspaces this app is already
+// The foot of Settings › Workspace › Machines opens a short sheet listing the person's cloud workspaces this app is already
 // signed in to, read with the keys it holds (no second sign-in): the empty ones to pick, the others saying why not,
 // and a new one made for the move. Only with none, or with this app's keys there no longer taken, does it ask to sign
 // in, saying which. Then Move: main hands the hub the team's address and this device's key there (the page never sees
@@ -8,16 +8,16 @@
 // one way forward whenever the sheet opens (the hub keeps it until the next Move or Undo); nothing changed.
 // A moved hub shows a banner (MovedBanner) over every screen, with Undo.
 import { useQuery } from "@tanstack/react-query";
-import { CloudUpload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { closeMove, openMove, useMoveOpen } from "./moveOpen";
 import type { HubMove, HubMoveMachine } from "../../../shared/contracts";
 import type { MoveTakes, MoveTarget } from "../../../shared/cloud";
-import { HUB_PAGES } from "../../../shared/settingsPages";
+import { MOVE_TO_CLOUD } from "../../../shared/settingsPages";
 import { useDataLayer, useHub, useHubs } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { refreshCloud, useCloud } from "../onboarding/cloud";
 import { errorText, useHubCall } from "../settings/hub";
+import { SettingsRow, SettingsSection } from "../settings/parts";
 import { switchHub } from "../shell/hubSwipe";
 import { useAdministers } from "./role";
 import { WorkspaceRow, workspaceFacts } from "../shell/WorkspaceRow";
@@ -48,25 +48,30 @@ export function useMoveShown(administers = true): HubMove | undefined {
 }
 
 /**
- * The last row of Settings' Workspace group, where a cloud team's Delete workspace is, while the move is offered
- * (useMoveShown). It opens the sheet, as Settings search's Move to the cloud does (moveOpen.ts), which stays while it's
- * open, even when the row's read blinks (a reconnect resets it): it says how the move ends.
+ * The foot of Settings › Workspace › Machines while the move is offered (useMoveShown): one row whose Move… opens the
+ * sheet, as Settings search's Move to the cloud does (moveOpen.ts). The sheet stays while it's open, even when the
+ * row's read blinks (a reconnect resets it): it says how the move ends.
  */
-export function MoveItem({ className, iconClassName, labelClassName }: { className: string | undefined; iconClassName: string | undefined; labelClassName: string | undefined }) {
+export function MoveToCloud() {
   const open = useMoveOpen();
   const move = useMoveShown();
-  // Settings closed, or the index gone for a search's results, takes the sheet with it.
+  // Machines closed, or Settings, takes the sheet with it.
   useEffect(() => closeMove, []);
   if (move === undefined && !open) return null;
   return (
     <>
       {move !== undefined ? (
-        <button type="button" className={className} data-move={move.phase} onClick={openMove}>
-          <span className={iconClassName} aria-hidden>
-            <CloudUpload />
-          </span>
-          <span className={labelClassName}>{HUB_PAGES.move}</span>
-        </button>
+        <SettingsSection data={{ "data-move": move.phase }}>
+          <SettingsRow
+            title={MOVE_TO_CLOUD}
+            hint="Moves this workspace, whole, into an empty fleetd cloud workspace: its bots, their memory and history, and its people. Its machines join the cloud workspace by themselves."
+            control={
+              <Button variant="secondary" onClick={openMove}>
+                {move.phase === "idle" ? "Move…" : "Open"}
+              </Button>
+            }
+          />
+        </SettingsSection>
       ) : null}
       {open ? <MoveSheet onClose={closeMove} /> : null}
     </>

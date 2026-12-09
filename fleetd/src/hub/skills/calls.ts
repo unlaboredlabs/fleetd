@@ -43,7 +43,7 @@ async function install(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
     throw new ToolError(
       "forbidden",
       "A lead installs skills for its own bot only: global ones take an admin.",
-      `Install it with scope project, or ask the human to install it for every bot in ${settingsPath("Bot defaults", "Agents")}.`,
+      `Install it with scope project, or ask the human to install it for every bot in ${settingsPath("Every bot")}.`,
     );
   }
   const r = caller.projectRef;

@@ -1,17 +1,17 @@
-// Delete team: the last row of Settings' Team group, red, for a fleetd cloud team's owner only. One confirm, the
+// Delete workspace: the foot of Settings › Workspace › Usage & billing, for a fleetd cloud team's owner only. One confirm, the
 // team's name typed again, which the team checks (fleetd cloud's POST ACCOUNTS_TEAM_DELETE_PATH), never this app: the
 // label here may be this computer's own, or the team renamed since. It refuses a wrong name (saying the right one),
 // anyone but an owner, a plan that still renews and agents running, in its own words, shown as written. Before that, it
 // names what goes beyond the bots, from Billing: credits left, and invoices to download first. Once deleted, main
 // forgets the team (the web app goes back to its start).
 
-import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button, Dialog, Field, Input, Text, toast } from "../../ui";
 import { deleteWorkspaceLines } from "../../../shared/legal";
 import { useHub } from "../../src/data/react";
 import { useBilling } from "./billingQuery";
 import { useHubRole } from "./role";
+import { DangerButton, SettingsRow, SettingsSection } from "../settings/parts";
 import s from "../settings/settings.module.css";
 
 /** Something typed to send: the team itself says whether it is its name. */
@@ -97,18 +97,21 @@ export function DeleteTeamDialog({ open, onClose }: { open: boolean; onClose: ()
   );
 }
 
-/** The Team group's last row: red, opening the confirm. */
-export function DeleteTeamItem({ className, iconClassName, labelClassName }: { className: string; iconClassName: string | undefined; labelClassName: string | undefined }) {
+/**
+ * The foot of Usage & billing (its Billing tab, where the money it settles is): one danger row, opening the confirm. On
+ * a workspace this person may delete (useDeletesTeam) alone.
+ */
+export function DeleteWorkspace() {
   const [open, setOpen] = useState(false);
+  if (!useDeletesTeam()) return null;
   return (
-    <>
-      <button type="button" className={className} onClick={() => setOpen(true)}>
-        <span className={iconClassName} aria-hidden>
-          <Trash2 />
-        </span>
-        <span className={labelClassName}>Delete workspace</span>
-      </button>
+    <SettingsSection data={{ "data-delete-workspace": "" }}>
+      <SettingsRow
+        title="Delete workspace"
+        hint="Deletes the workspace, its bots and everything they keep, for everyone in it. It can't be undone."
+        control={<DangerButton onClick={() => setOpen(true)}>Delete…</DangerButton>}
+      />
       <DeleteTeamDialog open={open} onClose={() => setOpen(false)} />
-    </>
+    </SettingsSection>
   );
 }

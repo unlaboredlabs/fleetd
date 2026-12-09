@@ -66,7 +66,7 @@ fleetd people remove <personId>            # remove
 
 ## Sign-in on fleetd cloud {#sign-in}
 
-On a fleetd cloud workspace, owners and admins open **Settings › Workspace › Sign-in**:
+On a fleetd cloud workspace, owners and admins open **Settings › Workspace › People › Sign-in**:
 
 - **Sign-in method**: any method (Google, GitHub or an emailed code), or **Google only**. With Google only, admins
   and members signing in another way are refused for this workspace.

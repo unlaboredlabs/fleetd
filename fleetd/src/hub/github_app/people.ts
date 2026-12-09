@@ -124,7 +124,7 @@ export async function connect(
   redirect: string,
 ): Promise<GithubAccount> {
   const { app, secret } =
-    client(apps) ?? fail(`This workspace has no GitHub App yet: an admin creates it in ${settingsPath()} › GitHub`);
+    client(apps) ?? fail(`This workspace has no GitHub App yet: an admin creates it in ${settingsPath("Connections")}`);
   const pair = await tokenCall(apps, {
     client_id: app.clientId,
     client_secret: secret,
