@@ -232,6 +232,11 @@ function hub(from: Fixture, name: string, note: string, me: JsonObject, admin: b
 export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, membersUseHubApi = true): Fixture {
   f.answer("hub_info", undefined, hubInfo(me, admin));
   f.answer("claude_accounts_get", undefined, claudeAccounts(me, admin, membersUseHubApi));
+  // Sign in with Claude started on devbox: the page to open, then the code it shows.
+  f.answer("claude_signin", undefined, {
+    loginUrl: "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&response_type=code&scope=user%3Ainference&state=f3a1",
+    next: "Open loginUrl and sign in with your Claude account; then call claude_signin again with the code the page shows.",
+  });
   f.answer("model_accounts_get", { provider: "openai" }, openaiAccounts(me, membersUseHubApi));
   f.answer("model_accounts_get", undefined, googleAccounts(me, membersUseHubApi));
   // The workspace's OpenAI key, sealed on devbox and buildbox, tested this morning.
