@@ -105,12 +105,11 @@ export const rendererHot = (log: AppLog): HotApp | null => {
   /** Reloads each window whose page isn't the new one, when it can without disturbing anyone (quietNow). */
   const settle = () => {
     const windows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-    const anyFocused = windows.some((w) => w.isFocused());
     const idle = powerMonitor.getSystemIdleTime();
     let waiting = false;
     for (const win of windows) {
       if (!hot.stale(win.webContents.id)) continue;
-      if (quietNow({ visible: win.isVisible(), minimized: win.isMinimized() }, anyFocused, idle)) void reloadUnlessHeld(win.webContents);
+      if (quietNow({ visible: win.isVisible(), minimized: win.isMinimized() }, idle)) void reloadUnlessHeld(win.webContents);
       waiting = true;
     }
     if (waiting && settling === undefined) settling = setInterval(settle, SETTLE_EVERY_MS).unref();
