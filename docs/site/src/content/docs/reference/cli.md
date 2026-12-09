@@ -392,7 +392,7 @@ fleetd project set <machine>/<bot> --merge-mode test|verify [--key-file <human k
 
 ### fleetd project profiles {#project-profiles}
 
-The workspace's task profiles: model, effort, fast mode and note, and which ones the bot allows.
+The workspace's task profiles: model, effort and fast mode, which ones the bot allows, and the workspace's Which profile for what.
 
 ```text
 fleetd project profiles [<machine>/<bot>] [--workspace <url>]
@@ -404,7 +404,7 @@ Create or change a task profile (owner or admin), or delete one.
 
 ```text
 fleetd project profile <name> [--model <model>] [--effort low|medium|high|xhigh|max]
-    [--fast on|off] [--note <text>] [--rename <new>] [--default] [--lead]
+    [--fast on|off] [--rename <new>] [--default] [--lead]
     [--delete] [--key-file <human key>] [--workspace <url>]
 ```
 

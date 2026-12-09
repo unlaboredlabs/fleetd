@@ -10290,6 +10290,12 @@
         "profile_update.output": {
           "$ref": "#/$defs/ProfileUpdateOutput"
         },
+        "profiles_guide_set.input": {
+          "$ref": "#/$defs/ProfilesGuideSetInput"
+        },
+        "profiles_guide_set.output": {
+          "$ref": "#/$defs/ProfilesGuideSetOutput"
+        },
         "profiles_list.input": {
           "$ref": "#/$defs/ProfilesListInput"
         },
@@ -11210,6 +11216,8 @@
         "profile_delete.output",
         "profile_update.input",
         "profile_update.output",
+        "profiles_guide_set.input",
+        "profiles_guide_set.output",
         "profiles_list.input",
         "profiles_list.output",
         "project_add.input",
@@ -15097,12 +15105,6 @@
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
         },
-        "note": {
-          "description": "What it is for, in one line; the lead reads it to pick one.",
-          "maxLength": 300,
-          "pattern": "^[^\\r\\n]*$",
-          "type": "string"
-        },
         "refused": {
           "description": "Set by the hub: claude refused `model`, so its agents run on the runner's own model until a person sets the\nmodel again. What claude said, and where.",
           "type": "string"
@@ -15114,7 +15116,6 @@
       "required": [
         "id",
         "name",
-        "note",
         "model",
         "effort",
         "fast",
@@ -15144,16 +15145,10 @@
         },
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
-        },
-        "note": {
-          "maxLength": 300,
-          "pattern": "^[^\\r\\n]*$",
-          "type": "string"
         }
       },
       "required": [
         "name",
-        "note",
         "model",
         "effort"
       ],
@@ -15290,11 +15285,6 @@
         "name": {
           "$ref": "defs.json#/$defs/ProfileName",
           "description": "A rename: the tasks not yet ended move to the new name; ended ones keep the old in their history."
-        },
-        "note": {
-          "maxLength": 300,
-          "pattern": "^[^\\r\\n]*$",
-          "type": "string"
         }
       },
       "required": [
@@ -15316,6 +15306,37 @@
       },
       "required": [
         "profile"
+      ],
+      "type": "object"
+    },
+    "ProfilesGuideSetInput": {
+      "properties": {
+        "guide": {
+          "description": "The workspace's \"Which profile for what\", whole; \"\" clears it.",
+          "maxLength": 4000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "guide"
+      ],
+      "type": "object"
+    },
+    "ProfilesGuideSetOutput": {
+      "properties": {
+        "guide": {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "guide"
       ],
       "type": "object"
     },
@@ -15347,6 +15368,11 @@
           "maxItems": 8,
           "minItems": 1,
           "type": "array"
+        },
+        "guide": {
+          "description": "The workspace's \"Which profile for what\": the person's words on which profile to use for what, which each bot's lead\nreads unless the bot has its own (`ProjectSettings.profileGuide`); \"\" when none. Absent from older hubs.",
+          "maxLength": 4000,
+          "type": "string"
         },
         "leadProfile": {
           "$ref": "defs.json#/$defs/ProfileName",
@@ -16623,6 +16649,11 @@
           "$ref": "#/$defs/MergeShared",
           "description": "Other bots share one of its GitHub repos, so its merge mode; absent: none does, and from older hubs."
         },
+        "profileGuide": {
+          "description": "Its own \"Which profile for what\", which its lead reads instead of the workspace's (`ProfilesListOutput.guide`);\nabsent: it follows the workspace's.",
+          "maxLength": 4000,
+          "type": "string"
+        },
         "projectId": {
           "$ref": "defs.json#/$defs/ProjectId"
         },
@@ -16753,6 +16784,11 @@
         "merges": {
           "$ref": "defs.json#/$defs/Merger",
           "description": "Who merges its PRs from now on: people (the train never merges one) or fleetd's merge train. A person's\nkey only."
+        },
+        "profileGuide": {
+          "description": "Its own \"Which profile for what\" from its lead's next fresh start; \"\" drops it, so it follows the workspace's.",
+          "maxLength": 4000,
+          "type": "string"
         },
         "projectId": {
           "$ref": "defs.json#/$defs/ProjectId"

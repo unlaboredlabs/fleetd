@@ -158,10 +158,10 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
              changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at
              a time, and when main breaks the train finds the PR that broke it and reverts it)
   project profiles [<machine>/<bot>] [--workspace <url>]
-             the workspace's task profiles: model, effort, fast mode and note, and which ones the
-             bot allows
+             the workspace's task profiles: model, effort and fast mode, which ones the bot
+             allows, and the workspace's Which profile for what
   project profile <name> [--model <model>] [--effort low|medium|high|xhigh|max]
-         [--fast on|off] [--note <text>] [--rename <new>] [--default] [--lead]
+         [--fast on|off] [--rename <new>] [--default] [--lead]
          [--delete] [--key-file <human key>] [--workspace <url>]
              create or change a task profile (owner or admin), or delete one. A new one needs
              --model and --effort. --default makes it the profile every review, helper call and

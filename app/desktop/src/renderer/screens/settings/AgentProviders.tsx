@@ -1,4 +1,5 @@
-// Settings › Hub › Providers (#/settings/hub/providers): what agents run on, one row per provider (shared/
+// Settings › Hub › Providers (#/settings/hub/providers): on top, the workspace's Which profile for what (ProfileGuide.tsx),
+// then what agents run on, one row per provider (shared/
 // agentProviders.ts), each with how it is connected beside its name, its one action and Add profile at its end, and
 // under it the task profiles that run on it (Profiles.tsx), each opening its editor in its place, or No profiles yet;
 // one whose provider isn't connected says it can't be used until it is. The models a provider offers
@@ -18,6 +19,7 @@ import { AntigravityRow, GeminiKeyRow, useGoogle, useMachineName } from "./Googl
 import { errorText, useLive } from "./hub";
 import { OpenaiKeyRow, openaiWords, useOpenai } from "./OpenAiKey";
 import { AddButton, GroupNote, PageHead, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects, type Mark } from "./parts";
+import { WorkspaceGuide } from "./ProfileGuide";
 import { ProviderProfiles, type Editing } from "./Profiles";
 import { useWanted } from "./reveal";
 import s from "./settings.module.css";
@@ -174,6 +176,7 @@ export function ProvidersPage({ me }: { me: Person | undefined }) {
     <div className={s.scroll} data-screen="settings.hub.providers">
       <div className={s.column}>
         <PageHead title="Providers" />
+        {live ? <WorkspaceGuide /> : null}
         {profiles.error ? <GroupNote tone="danger">{`Couldn't read the profiles: ${errorText(profiles.error)}`}</GroupNote> : null}
         {AGENT_PROVIDERS.map((p, ix) => provider(p, ix === 0))}
         {echo === undefined ? null : (
