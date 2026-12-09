@@ -1,4 +1,4 @@
-// Settings → General → Notifications: which kinds alert you, and a test. The shell reads these when it posts
+// Settings → General → Notifications: which moments alert you, and a test. The shell reads these when it posts
 // (shell/effects.ts); nothing here talks to the fleet. A sound and the Dock badge are the system's own per-app switches.
 import { useState } from "react";
 import { Button } from "../../ui";
@@ -9,12 +9,14 @@ import { onWeb } from "../../src/web";
 
 const mac = window.fleetd.platform === "darwin";
 
-const KINDS: ReadonlyArray<{ kind: NotifyKind; label: string }> = [
-  { kind: "reply", label: "The lead asks you something" },
-  { kind: "approval", label: "A command or secret waits for you" },
-  { kind: "done", label: "The lead finishes what you asked" },
-  { kind: "machine", label: "A machine goes offline or hits a limit" },
-  { kind: "other", label: "Anything else that needs you" },
+/**
+ * Three switches, each a moment rather than each source of one. The kinds under a switch stay stored one by one
+ * (notificationPrefs.ts): a switch shows on while any of its kinds is, and sets them all.
+ */
+const MOMENTS: ReadonlyArray<{ kinds: ReadonlyArray<NotifyKind>; label: string }> = [
+  { kinds: ["reply", "approval", "other"], label: "Something needs me" },
+  { kinds: ["done"], label: "A bot finishes what I asked" },
+  { kinds: ["machine"], label: "A machine goes offline or hits a limit" },
 ];
 
 type Test = "idle" | "sent" | "unsupported";
@@ -33,36 +35,44 @@ export function Notifications() {
     setTest(shown ? "sent" : "unsupported");
   };
   return (
-    <SettingsSection title="Notify me when" reveal="notifications" hint="Never for the chat in front of you.">
-      {KINDS.map(({ kind, label }) => (
-        <SwitchRow key={kind} title={label} checked={prefs.kinds[kind]} onCheckedChange={(on) => set({ kinds: { ...prefs.kinds, [kind]: on } })} />
+    <SettingsSection
+      title="Notify me when"
+      reveal="notifications"
+      hint="Never for the chat in front of you."
+      aside={
+        <Button variant="ghost" size="sm" onClick={() => void sendTest()}>
+          Send a test
+        </Button>
+      }
+    >
+      {MOMENTS.map(({ kinds, label }) => (
+        <SwitchRow
+          key={label}
+          title={label}
+          checked={kinds.some((k) => prefs.kinds[k])}
+          onCheckedChange={(on) => set({ kinds: { ...prefs.kinds, ...Object.fromEntries(kinds.map((k) => [k, on])) } })}
+        />
       ))}
-      <SettingsRow
-        reveal="notifications.test"
-        title="Test notification"
-        hint="Shows one now, whatever is set above."
-        line={
-          // A live region from the start, so the line is read out when it appears.
-          <span role="status">
-            {test === "sent"
-              ? onWeb()
-                ? "Sent. Nothing showed? Allow notifications for this site in your browser."
-                : mac
-                ? "Sent. Nothing showed? Allow fleetd in System Settings, Notifications."
-                : "Sent. Nothing showed? Check your desktop's notification settings."
-              : test === "unsupported"
+      {/* Said once a test went out: whether it showed, and where to allow it if not. A live region from the start, so
+          the line is read out as it appears. */}
+      <div role="status">
+        {test === "idle" ? null : (
+          <SettingsRow
+            title="Test notification"
+            line={
+              test === "sent"
                 ? onWeb()
+                  ? "Sent. Nothing showed? Allow notifications for this site in your browser."
+                  : mac
+                    ? "Sent. Nothing showed? Allow fleetd in System Settings, Notifications."
+                    : "Sent. Nothing showed? Check your desktop's notification settings."
+                : onWeb()
                   ? "This browser doesn’t show notifications, or they’re blocked for this site."
                   : "This system doesn’t show notifications."
-                : null}
-          </span>
-        }
-        control={
-          <Button variant="secondary" onClick={() => void sendTest()}>
-            Send
-          </Button>
-        }
-      />
+            }
+          />
+        )}
+      </div>
     </SettingsSection>
   );
 }

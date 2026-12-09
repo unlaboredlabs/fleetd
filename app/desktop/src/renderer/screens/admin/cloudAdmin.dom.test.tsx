@@ -4,7 +4,7 @@
 // verified, and the page that adds a domain asked for on each press; none of it on a self-hosted workspace. Billing:
 // a spend warning is a warning line with Raise cap, the warnings switch, and the limits set listed; a cloud from before
 // them shows neither. People: each person's spend this month, and Spend limit… sets theirs. A bot's settings: its
-// limit for an admin, nothing for a member. Workspaces & devices: a member's own limit, and no line without one.
+// limit for an admin, nothing for a member. Account: a member's own limit, and no line without one.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";

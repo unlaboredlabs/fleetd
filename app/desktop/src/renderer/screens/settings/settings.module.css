@@ -681,6 +681,15 @@
 .foot .footDanger:not(:disabled) {
   color: var(--danger);
 }
+/* General's foot: the versions, then fleetd's own pages together. */
+.footLinks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.foot:focus {
+  outline: none;
+}
 /* A bot's avatar beside its name, which opens its picture and look under the row. */
 .lookButton {
   display: inline-flex;

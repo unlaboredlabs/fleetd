@@ -101,7 +101,7 @@ export function Picker({ ask, now }: { ask: Pick<Asked, "email" | "list" | "pick
             ))}
           </View>
           <Text style={[type.footnote, styles.help, { color: t.secondary }]}>
-            {"Two look alike? Rename one on the desktop or the web, in Settings › Workspaces & devices."}
+            {"Two look alike? Rename one on the desktop or the web, in Settings › Account."}
           </Text>
         </View>
       </ScrollView>

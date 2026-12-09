@@ -295,7 +295,7 @@ export const ClaudeAccountRequest = z.discriminatedUnion("account", [
 export type ClaudeAccountRequest = z.infer<typeof ClaudeAccountRequest>;
 
 /**
- * A person's 1Password service account token (Settings › Accounts › 1Password): main seals it to every machine in
+ * A person's 1Password service account token (Settings › Account › 1Password): main seals it to every machine in
  * `boxes` and calls onepassword_set. The hub gets the boxes, never the value.
  */
 export const OnePasswordRequest = z.strictObject({ token: z.string().min(1).max(SECRET_MAX_BYTES), boxes: Boxes });

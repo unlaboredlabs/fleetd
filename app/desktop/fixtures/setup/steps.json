@@ -192,7 +192,7 @@
         },
         {
           "links": [],
-          "note": "Then each person connects their own GitHub in Settings › Accounts › GitHub, so the PRs of their orders open as them.",
+          "note": "Then each person connects their own GitHub in Settings › Account › GitHub, so the PRs of their orders open as them.",
           "title": "Install it on the repositories fleetd works on",
           "values": []
         }
@@ -219,7 +219,7 @@
     },
     {
       "fields": [],
-      "fieldsNote": "Each person pastes their own token (it starts with ops_) in Settings › Accounts › 1Password; the app encrypts it on their device for every machine. Test there lists the vaults it reads.",
+      "fieldsNote": "Each person pastes their own token (it starts with ops_) in Settings › Account › 1Password; the app encrypts it on their device for every machine. Test there lists the vaults it reads.",
       "group": "accounts",
       "id": "onepassword",
       "need": {
@@ -798,7 +798,7 @@
         "failing": false,
         "fix": {
           "kind": "manual",
-          "label": "Sam makes a service account for only fleetd's vault (https://start.1password.com/developer-tools/active), pastes its token in Settings › Accounts › 1Password and revokes the old one"
+          "label": "Sam makes a service account for only fleetd's vault (https://start.1password.com/developer-tools/active), pastes its token in Settings › Account › 1Password and revokes the old one"
         },
         "said": "Sam's 1Password token reads 2 vaults (Agents, Shared logins): an agent on a machine holding it could read every item in each. Keep it to one vault with only what fleetd needs.",
         "status": "look"
@@ -835,7 +835,7 @@
         "failing": false,
         "fix": {
           "kind": "manual",
-          "label": "Sam makes a service account for only fleetd's vault (https://start.1password.com/developer-tools/active), pastes its token in Settings › Accounts › 1Password and revokes the old one"
+          "label": "Sam makes a service account for only fleetd's vault (https://start.1password.com/developer-tools/active), pastes its token in Settings › Account › 1Password and revokes the old one"
         },
         "said": "Sam's 1Password token reads 2 vaults (Agents, Shared logins): an agent on a machine holding it could read every item in each. Keep it to one vault with only what fleetd needs.",
         "status": "look"

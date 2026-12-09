@@ -274,7 +274,7 @@ export async function logoutCommand(argv: string[]): Promise<number> {
     answer = await post(`${s.workspace}/logout`, undefined, s.key);
   } catch (error) {
     eprintln(
-      `fleetd logout: cannot reach ${s.workspace}: ${errorText(error)}\n  fix: run fleetd logout again once it answers, or sign this computer out in the app (Settings › Workspaces & devices); the sign-in is kept until then`,
+      `fleetd logout: cannot reach ${s.workspace}: ${errorText(error)}\n  fix: run fleetd logout again once it answers, or sign this computer out in the app (Settings › Account); the sign-in is kept until then`,
     );
     return 4;
   }

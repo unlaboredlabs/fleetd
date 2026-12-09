@@ -217,7 +217,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         ),
         part(
           "Install it on the repositories fleetd works on",
-          "Then each person connects their own GitHub in Settings › Accounts › GitHub, so the PRs of their orders open as them.",
+          "Then each person connects their own GitHub in Settings › Account › GitHub, so the PRs of their orders open as them.",
           [],
           [],
         ),
@@ -259,7 +259,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           ),
         ],
         fieldsNote:
-          "Each person pastes their own token (it starts with ops_) in Settings › Accounts › 1Password; the app encrypts " +
+          "Each person pastes their own token (it starts with ops_) in Settings › Account › 1Password; the app encrypts " +
           "it on their device for every machine. Test there lists the vaults it reads.",
         place: "onepassword",
         test:

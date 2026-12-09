@@ -131,9 +131,9 @@ copy) and this machine's own fleetd files.
 
 To remove the app from a Mac that runs no workspace or agents:
 
-1. In the app, sign out of fleetd cloud, or remove each paired workspace in **Settings › Workspaces & devices**.
+1. In the app, sign out of fleetd cloud, or remove each paired workspace in **Settings › Account**.
    Otherwise its key stays in the keychain. Removing a paired workspace forgets its key on this Mac only: to cut the
-   Mac off, remove it under **Your devices** in **Settings › Workspaces & devices** on another device.
+   Mac off, remove it under **Your devices** in **Settings › Account** on another device.
 2. Quit fleetd and drag it from **Applications** to the Trash.
 
 These stay behind; delete them too if you want nothing left:

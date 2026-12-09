@@ -242,7 +242,7 @@ const RANK: Record<DoctorStatus, number> = { ok: 0, unknown: 1, warn: 2, fail: 3
  * each token's last Test; the worst token decides, and every token as bad is named.
  */
 export function onepasswordVault(tokens: [string, OnePasswordTest?][]): DoctorCheck | undefined {
-  const page = "Settings › Accounts › 1Password";
+  const page = "Settings › Account › 1Password";
   const oneVault = (name: string) =>
     manual(
       `${name} makes a service account for only fleetd's vault (${ONEPASSWORD_ACCOUNTS}), pastes its token in ${page} and revokes the old one`,

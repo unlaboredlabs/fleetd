@@ -280,7 +280,7 @@ function HubSetting({ only }: { only: boolean }) {
       {/* Said only where there's something to fix: a key kept in the OS store needs no line. */}
       {store === null || store.kind === "os" ? null : <Prose size="xs" tone="quiet" text={keyStoreLine(store)} />}
       <ListDetail
-        back="Workspaces & devices"
+        back="Account"
         onBack={() => setEditing(false)}
         detail={
           hub === null || !editing

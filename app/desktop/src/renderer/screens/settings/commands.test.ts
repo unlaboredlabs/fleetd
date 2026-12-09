@@ -30,5 +30,5 @@ afterEach(() => {
 it("offers a member no Hub page", () => {
   off = registerSettingsCommands(layer(false));
   for (const id of ["go:hub.machines", "go:hub.agents", "go:hub.profiles", "go:hub.tools", "go:hub.instructions", "go:hub.github", "go:hub.setup"]) expect(commandFor(id), id).toBeUndefined();
-  expect(lands("go:settings.devices")).toEqual(["devices", "hubs"]);
+  expect(lands("go:settings.devices")).toEqual(["devices", "accounts"]);
 });

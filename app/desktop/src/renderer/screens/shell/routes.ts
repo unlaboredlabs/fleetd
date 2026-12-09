@@ -92,7 +92,7 @@ export const backView = (view: PanelView): PanelView | null => (hasItem(view) ? 
  * Instructions & memory, Automations and Vault), all of the one project picked under Projects (`for`); and the Workspace group,
  * for the workspace's owners and admins only: People, Connections, Machines, Usage & billing, Audit log, Every bot. A
  * Workspace page's tab is `hub.<page>`, its path `#/settings/hub/<page>`. Some tabs are parts of another's page now, and still open there
- * (settings/route.ts's PART_OF): `devices` on Workspaces & devices, `hub.updates`, `hub.share` and `hub.browser` on Machines,
+ * (settings/route.ts's PART_OF): `devices` and `hubs` on Account, `hub.updates`, `hub.share` and `hub.browser` on Machines,
  * `hub.signin` on People, `hub.providers` (Providers once) and `hub.profiles` (the task profiles) on AI, `hub.tools` and
  * `hub.instructions` on Every bot (`hub.agents`), `hub.vault` on Vault, `hub.accounts` (Hub accounts once) on Connections
  * (`hub.github`). `hub.billing` is Usage & billing's second tab. `hub.setup` is no page: a link to it opens the setup

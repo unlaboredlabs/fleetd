@@ -36,7 +36,7 @@ Add repositories later with **Install on more repositories**. The workspace sees
 
 ## Connect your own account {#connect}
 
-1. Open **Settings › Accounts › GitHub**.
+1. Open **Settings › Account › GitHub**.
 2. Press **Connect GitHub** and allow the App on GitHub's page.
 
 Your PRs now open as you. The workspace keeps your token encrypted and renews it. If GitHub stops taking it, the same row shows
