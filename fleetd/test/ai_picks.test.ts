@@ -9,7 +9,10 @@ import { leadModels, moveGuides, modelsText, picks, SHIPPED_GUIDE, withModels } 
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
 import { entryOr, prompts } from "../src/hub/prompts/store.ts";
+import { modelShown } from "../src/hub/orders/cards.ts";
+import { RUNS_ON_GONE } from "../src/hub/claude_accounts/people.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
@@ -137,6 +140,44 @@ test("ai_picks_set: the workspace's by an owner or admin, a bot's own over it, n
     /Haiku 5\.5 has no fast mode/,
   );
   await expect(t.call("ai_picks_get", { machineId: "lab-a", projectId: "nope" })).rejects.toThrow();
+});
+
+test("every pick set or dropped tells every device, a bot's with its bot", async () => {
+  const t = hub();
+  const changed = () =>
+    events(t.hub)
+      .page(0)
+      .events.filter((e) => e.type === "ai_picks.changed")
+      .map((e) => [e.projectId ?? "", (e.data as { part: string }).part]);
+  await t.call("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "high" } });
+  await t.call("ai_picks_set", { ...PROJECT, part: "leads", pick: { model: "claude-haiku-5-5", reasoning: "low" } });
+  await t.call("ai_picks_set", { ...PROJECT, part: "leads", pick: null });
+  // An older app's Lead runs on pins Leads, and says so too.
+  await t.call("profile_create", { name: "lead-x", model: "claude-sonnet-5-5", effort: "medium", lead: true });
+  expect(changed()).toEqual([
+    ["", "agents"],
+    [PROJECT.projectId, "leads"],
+    [PROJECT.projectId, "leads"],
+    ["", "leads"],
+  ]);
+});
+
+test("an agent row shows its model's short name: the one it reports, else its profile's, with fast mode", () => {
+  const runs: Record<string, { model: string; fast: boolean }> = {
+    quick: { model: "claude-opus-5-5", fast: true },
+    sol: { model: "openai/gpt-6.2-sol", fast: false },
+  };
+  const look = { thread: () => undefined, live: () => undefined, leadProfile: () => undefined, profileRuns: (n: string) => runs[n] };
+  expect(modelShown("claude-sonnet-5-5", undefined, look)).toEqual({ modelName: "Sonnet 5.5" });
+  // Not started yet: its profile's model.
+  expect(modelShown(undefined, "quick", look)).toEqual({ modelName: "Opus 5.5 Fast", fast: true });
+  expect(modelShown("claude-opus-5-5", "quick", look)).toEqual({ modelName: "Opus 5.5 Fast", fast: true });
+  // Reporting another model than its profile's: that one, not fast.
+  expect(modelShown("claude-fable-5-1", "quick", look)).toEqual({ modelName: "Fable 5.1" });
+  expect(modelShown("gpt-6.2-sol", "sol", look)).toEqual({ modelName: "GPT-6.2 Sol" });
+  expect(modelShown(undefined, undefined, look)).toEqual({});
+  // An older hub's lookups know no profile's model.
+  expect(modelShown(undefined, "quick", { ...look, profileRuns: undefined })).toEqual({});
 });
 
 test("an app from before Settings › AI shows the profiles leads and agents run on, and its edits move what runs", async () => {
@@ -348,4 +389,16 @@ test("when a bot has a Models guide and >1 selectable model, omitting model on w
   // Pinning the bot's Agents pick lets leads omit model again.
   picks(t.hub).set(PROJECT, "agents", { model: "claude-sonnet-5-5", reasoning: "medium" });
   expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("claude-sonnet-5-5-medium");
+});
+
+test("an older app's Runs on choice changes nothing and says what replaced it", async () => {
+  const t = hub();
+  for (const [tool, input] of [
+    ["claude_choice_set", { choice: "hub_api" }],
+    ["model_choice_set", { provider: "google", choice: "subscription" }],
+    ["model_choice_set", { provider: "openai" }],
+  ] as const) {
+    expect((await t.call<{ next?: string }>(tool, input, MEMBER)).next).toBe(RUNS_ON_GONE);
+  }
+  expect(t.hub.db.conn.query("SELECT 1 FROM claude_choices UNION ALL SELECT 1 FROM model_choices").all()).toEqual([]);
 });

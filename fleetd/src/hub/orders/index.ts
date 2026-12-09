@@ -61,6 +61,7 @@ const PROJECT_CHANGES = 200;
 type ActivityLive = { live(r: ThreadRef): ReturnType<Lookups["live"]> };
 
 export function lookups(hub: Hub): Lookups {
+  let runs: Map<string, { model: string; fast: boolean }> | undefined;
   const defaultProfile = () => {
     try {
       return profiles(hub).defaultProfile().name;
@@ -83,6 +84,11 @@ export function lookups(hub: Hub): Lookups {
     },
     leadProfile: (r) => leadProfile(hub, r) ?? defaultProfile(),
     defaultProfile,
+    // Every profile once per read, not one statement per agent.
+    profileRuns: (name) => {
+      runs ??= new Map(profiles(hub).list().map((p) => [p.name, { model: p.model, fast: p.fast }]));
+      return runs.get(name);
+    },
   };
 }
 

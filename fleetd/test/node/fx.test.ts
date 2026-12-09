@@ -142,8 +142,15 @@ test("the model is fx's `model` option, not its `provider` or `fast` of the same
     const driver = new AcpDriver(spec, undefined, classify, () => {}, (m) => warned.push(m));
     const init = driver.start().replies[0] as { id: number };
     const created = driver.line(JSON.stringify({ jsonrpc: "2.0", id: init.id, result: { agentInfo: { name: "fx", version: "0.0.18" } } }), now)!.replies[0] as { id: number };
-    const out = driver.line(JSON.stringify({ jsonrpc: "2.0", id: created.id, result: fxAnswer(current) }), now)!;
-    const set = (out.replies as { method?: string; params: { configId: string; value: string } }[]).filter((r) => r.method === "session/set_config_option").map((r) => [r.params.configId, r.params.value]);
+    // Each set goes out once fx answered the one before.
+    type Reply = { id: number; method?: string; params: { configId: string; value: string } };
+    const set: string[][] = [];
+    let out = driver.line(JSON.stringify({ jsonrpc: "2.0", id: created.id, result: fxAnswer(current) }), now)!;
+    for (let sent = (out.replies as Reply[]).filter((r) => r.method === "session/set_config_option"); sent.length > 0; sent = (out.replies as Reply[]).filter((r) => r.method === "session/set_config_option")) {
+      expect(sent.length).toBe(1);
+      set.push([sent[0]!.params.configId, sent[0]!.params.value]);
+      out = driver.line(JSON.stringify({ jsonrpc: "2.0", id: sent[0]!.id, result: {} }), now)!;
+    }
     return { warned, set };
   };
   // On the model its argv named: nothing to set but the effort, and nothing to warn of.

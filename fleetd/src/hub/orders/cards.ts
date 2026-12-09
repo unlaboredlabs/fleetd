@@ -19,6 +19,7 @@ import type {
   UsageParked,
   Workstream,
 } from "../../shared/contracts.ts";
+import { shortName } from "../../shared/ai_models.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { leadLaneStatus, phase, role, settled, taskLaneStatus } from "./phase.ts";
 
@@ -42,12 +43,27 @@ export type Lookups = {
   defaultProfile?(): string | undefined;
   /** The hosted provider a task's slot runs in (hub/slots), when not its machine's own. */
   hosted?(taskId: string): string | undefined;
+  /** The model a profile runs, and whether in its fast mode. */
+  profileRuns?(name: string): { model: string; fast: boolean } | undefined;
 };
 
 export const text = (s: string, max: number) => jsPrefix(s, max);
 export const model = (s: string | undefined) => (s === undefined || s === "" ? undefined : jsPrefix(s, 80));
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const effortOf = (s: string | undefined) => (s !== undefined && EFFORTS.includes(s) ? (s as Effort) : undefined);
+
+/**
+ * A lane's model as the apps show it: its short name and fast mode, from the model its thread reports, else the one its
+ * profile runs (an agent not yet started). Fast when the profile is that model's fast mode.
+ */
+export function modelShown(reported: string | undefined, profile: string | undefined, look: Lookups): { modelName?: string; fast?: true } {
+  const runs = profile !== undefined ? look.profileRuns?.(profile) : undefined;
+  const model = reported ?? runs?.model;
+  if (model === undefined) return {};
+  const bare = (m: string) => m.replace(/^(antigravity|openai)\//u, "");
+  const fast = runs?.fast === true && bare(runs.model) === bare(model);
+  return { modelName: jsPrefix(shortName(model, fast), 80), ...(fast ? { fast: true as const } : {}) };
+}
 
 /**
  * A card's title: the frozen brief's goal once there is one, else the order's first line, without a leading
@@ -167,6 +183,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
   const m = model(thread?.model);
   const e = effortOf(thread?.effort);
   const profile = task.profile ?? look.defaultProfile?.();
+  const shown = modelShown(m, profile, look);
   return {
     laneId: task.taskId,
     role: laneRole,
@@ -174,6 +191,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
     ...(task.threadRef ? { threadRef: task.threadRef } : {}),
     title: text(laneTitle(task, laneRole, pr?.number, prUrl), 200),
     ...(m !== undefined ? { model: m } : {}),
+    ...shown,
     ...(e !== undefined ? { effort: e } : {}),
     ...(profile !== undefined ? { profile } : {}),
     status,
@@ -200,6 +218,7 @@ export function leadLane(lead: Lead, projectTitle: string, look: Lookups): Agent
   const m = model(thread?.model);
   const e = effortOf(thread?.effort);
   const profile = look.leadProfile(lead.projectRef);
+  const shown = modelShown(m, profile, look);
   return {
     ...(parts ? { live: liveLane(id, status, parts) } : {}),
     laneId: id,
@@ -207,6 +226,7 @@ export function leadLane(lead: Lead, projectTitle: string, look: Lookups): Agent
     threadRef: r,
     title: text(`${projectTitle} lead`, 200),
     ...(m !== undefined ? { model: m } : {}),
+    ...shown,
     ...(e !== undefined ? { effort: e } : {}),
     ...(profile !== undefined ? { profile } : {}),
     status,

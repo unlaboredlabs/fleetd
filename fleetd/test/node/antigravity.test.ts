@@ -8,6 +8,7 @@ import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
 import { type AcpSpec } from "../../src/node/runner/host/acp.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
+import { servedModel } from "../../src/node/runner/host/gemini_relay.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
 
 const FAKE = join(import.meta.dir, "fake-agy.ts");
@@ -104,6 +105,79 @@ test("a turn streams and ends with its reply; MCP servers, the system prompt, mo
   expect(sent.some((m) => m.method === "authenticate")).toBe(false);
   expect(readFileSync(join(run.dir, "agy-session"), "utf8")).toBe("agy-1");
   await run.end();
+});
+
+test("the model is set, then its thinking level, then the first prompt goes out, each once agy answered the one before", async () => {
+  // agy applies each set as it comes: a thinking level sent before the model's switch was answered picked another
+  // model (Gemini 3.1 Pro (High) for Gemini 4 Neon at high).
+  const run = await Run.fresh({ model: "gemini-4-argon", effort: "low" });
+  expect((await run.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  const sent = run.requests();
+  expect(sent.filter((m) => "overlap" in m)).toEqual([]);
+  expect(sent.filter((m) => m.method === "session/set_config_option" || m.method === "session/prompt").map((m) => m.params.configId ?? m.method)).toEqual([
+    "model",
+    "thought_level",
+    "session/prompt",
+  ]);
+  await run.end();
+});
+
+/** A Gemini endpoint of a workspace's own, as a proxy in front of Antigravity sign-ins is: it serves each of a model's
+ * levels as a model of its own, `served`, and refuses any other. */
+function endpoint(served: string[]) {
+  const calls: { path: string; key: string | null }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      calls.push({ path: url.pathname, key: request.headers.get("x-goog-api-key") });
+      if (url.pathname === "/v1beta/models") return Response.json({ models: served.map((id) => ({ name: `models/${id}` })) });
+      const model = /^\/v1beta\/models\/([^:]+):/.exec(url.pathname)?.[1] ?? "";
+      if (!served.includes(model)) return Response.json({ error: { message: `unknown provider for model ${model}`, code: "model_not_found" } }, { status: 400 });
+      return Response.json({ candidates: [{ content: { parts: [{ text: `ran on ${model}` }] } }] });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, calls, stop: () => server.stop(true) };
+}
+
+test("on a Gemini key whose endpoint serves each level of agy's model as its own, agy's calls reach the level picked", async () => {
+  const at = endpoint(["gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-3-flash"]);
+  try {
+    const run = await Run.fresh({ model: "gemini-4-neon", effort: "high", authMethod: "gemini-api-key" }, { GEMINI_API_KEY: "team-key", GOOGLE_GEMINI_BASE_URL: at.url });
+    const ended = await run.turn("r1", "call-model");
+    expect(ended.outcome).toEqual({ Completed: { text: expect.stringMatching(/^200 .*ran on gemini-4-neon-high/) } });
+    const called = at.calls.filter((c) => c.path !== "/v1beta/models");
+    expect(called).toEqual([{ path: "/v1beta/models/gemini-4-neon-high:generateContent", key: "team-key" }]);
+    await run.end();
+  } finally {
+    at.stop();
+  }
+});
+
+test("an endpoint that serves agy's own model id, or doesn't list its models, gets agy's calls as they are", async () => {
+  const plain = endpoint(["gemini-4-neon", "gemini-4-neon-high"]);
+  try {
+    const run = await Run.fresh({ model: "gemini-4-neon", effort: "high", authMethod: "gemini-api-key" }, { GEMINI_API_KEY: "team-key", GOOGLE_GEMINI_BASE_URL: plain.url });
+    expect((await run.turn("r1", "call-model")).outcome).toEqual({ Completed: { text: expect.stringMatching(/^200 .*ran on gemini-4-neon"/) } });
+    await run.end();
+  } finally {
+    plain.stop();
+  }
+  // Nothing answers there: agy starts on the endpoint as it was saved and says what it got.
+  const run = await Run.fresh({ model: "gemini-4-neon", effort: "high", authMethod: "gemini-api-key" }, { GEMINI_API_KEY: "team-key", GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:9" });
+  const ended = await run.turn("r1", "call-model");
+  expect(JSON.stringify(ended.outcome)).toContain("127.0.0.1:9");
+  await run.end();
+});
+
+test("a served model for agy's at a level: the level, else the nearest below it, else above; none when agy's own is served", () => {
+  const served = new Set(["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]);
+  expect(servedModel("gemini-4-neon", "high", served)).toBe("gemini-4-neon-high");
+  expect(servedModel("gemini-4-neon", "max", served)).toBe("gemini-4-neon-xhigh");
+  expect(servedModel("gemini-4-neon", "minimal", served)).toBe("gemini-4-neon-low");
+  expect(servedModel("gemini-4-argon", "high", served)).toBeUndefined();
+  expect(servedModel("gemini-4-neon", "high", new Set([...served, "gemini-4-neon"]))).toBeUndefined();
 });
 
 test("a fenced command is denied unasked, any other runs, and in approval mode the hub answers", async () => {

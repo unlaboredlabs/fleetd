@@ -182,3 +182,30 @@ test("a lint job red on both runs beside a test job that flaked once is a real f
   expect(logged.some((l) => l.includes("lint on") && l.includes("flaky"))).toBe(false);
 });
 
+
+test("a revert still in review when main went green again by itself is dropped: its PR closed with one line, main kept", async () => {
+  // `ci` fails on a tree with both files, until a later push to main makes it pass with them.
+  const k = kit((sha) => has(k, sha, "a.txt") && has(k, sha, "b.txt") && !has(k, sha, "fix.txt"));
+  // The train's revert waits in review meanwhile, as a reviewer takes its time.
+  let held = true;
+  const review = k.gate.review.bind(k.gate);
+  k.gate.review = async (change) => (held && k.train.records.isRevert(REPO, change.prNumber) ? { kind: "pending" } : review(change));
+  k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
+  k.pr(2, "fleetd/T2-b", { "b.txt": "b\n" });
+  await k.enqueue(1);
+  await k.enqueue(2);
+  for (let i = 0; i < 30 && k.gh.reverted.length === 0; i++) await drain(k, 1);
+  expect(k.gh.reverted).toHaveLength(1);
+  const [n, revert] = [...k.gh.pulls].find(([, p]) => p.branch.startsWith("revert-"))!;
+  expect(revert.state).toBe("open");
+  // A later merge made `ci` green again on main's head: the revert would break it again.
+  k.commitMain({ "fix.txt": "fix\n" });
+  held = false;
+  await drain(k, 6);
+  expect(revert.merged).toBe(false);
+  expect(revert.state).toBe("closed");
+  expect(revert.comments.filter((c) => c.includes("`ci` is green again on main"))).toHaveLength(1);
+  expect(k.change(n).state).toBe("abandoned");
+  const main = gitOut(k.origin, ["rev-parse", "main"])!;
+  expect(has(k, main, "a.txt") && has(k, main, "b.txt") && has(k, main, "fix.txt")).toBe(true);
+});
