@@ -229,6 +229,11 @@
   background: var(--switch-thumb);
   transform: translateX(16px);
 }
+/* Off, the track drops to a hairline: its thumb stays white so an on switch still reads on (the dark accent's thumb
+   would vanish into it). */
+.switch:disabled .thumb {
+  background: #fff;
+}
 /* High contrast (Windows' forced colours): the fills above are dropped, so the track and thumb draw in the system's
    own colours, on in Highlight. */
 @media (forced-colors: active) {
