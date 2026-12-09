@@ -3,6 +3,7 @@
 // files whose PRs merge themselves all the same, and those that always wait for a person, one rule a line. The hub
 // enforces both in its train. Reads the project's summary (`merges`) and project_settings_get (`mergeRules`); writes
 // project_settings_set.
+import { useHoldOnReload } from "../../src/held";
 import { useState } from "react";
 import type { Merger, RiskRules } from "../../../shared/contracts";
 import { Button, Segmented, Text, Textarea } from "../../ui";
@@ -76,6 +77,7 @@ function RulesEditor({ projectRef, rules }: { projectRef: Ref; rules: RiskRules 
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const dirty = itself !== rulesText(rules.itself) || person !== rulesText(rules.person);
+  useHoldOnReload(dirty);
   const save = () => {
     setBusy(true);
     setProblem(null);

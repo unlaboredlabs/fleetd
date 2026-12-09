@@ -3,6 +3,7 @@
 // still apply. A person makes, edits, pauses, runs and deletes them here and reads their runs, each linked to its
 // order. A webhook URL holds its secret, so the hub returns it only when it is made or rotated: shown once, here.
 // The nightly memory refresh isn't one of them: it is on the project's Instructions & memory, beside the memory it tidies.
+import { useHoldOnReload } from "../../src/held";
 import { useEffect, useState } from "react";
 import type { Automation, ProjectRef } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
@@ -297,6 +298,9 @@ function Editor(props: { projectRef: ProjectRef; automation?: Automation; onClos
   const a = props.automation;
   const [draft, setDraft] = useState<Draft>(() => (a ? draftOf(a, localZone()) : emptyDraft(localZone())));
   const [requestId] = useState(() => crypto.randomUUID());
+  // Every change makes a new draft: one that isn't the first holds a quiet restart back.
+  const [first] = useState(draft);
+  useHoldOnReload(draft !== first);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tried, setTried] = useState(false);

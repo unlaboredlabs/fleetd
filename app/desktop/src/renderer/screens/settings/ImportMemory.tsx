@@ -3,6 +3,7 @@
 // back, and Add to Memory sends it (memory_import with text). The hub reads it in a model turn on your own Claude, in
 // one of the hub's projects (a hub with none offers New project), and writes the entries to your memory itself; this
 // says how many went in, and names any that didn't fit.
+import { useHoldOnReload } from "../../src/held";
 import { useState } from "react";
 import type { MemoryImportOutput } from "../../../shared/contracts";
 import { Button, copyText, Text, Textarea } from "../../ui";
@@ -60,6 +61,7 @@ export function ImportMemory() {
   const [error, setError] = useState<{ text: string; noProject: boolean } | null>(null);
   // Shut at rest: one row with Import…, which opens the two steps in place.
   const [open, setOpen] = useState(false);
+  useHoldOnReload(text.trim() !== "" && done === null);
 
   // A hub from before Import memory has no such call: the section isn't there.
   if (!live || (read.error instanceof CallError && lacksTool(read.error.error))) return null;

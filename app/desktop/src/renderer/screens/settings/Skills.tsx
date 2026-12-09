@@ -4,6 +4,7 @@
 // (HubSkills) has the hub-wide ones, for owners and admins alone. Each views every one, edits, creates and deletes the ones the hub keeps
 // (skill_set, skill_delete, a human key's writes), installs from a skills.sh source pinned to a commit (skill_install)
 // and updates it (skill_update). Repo skills change in the repo.
+import { useHoldOnReload } from "../../src/held";
 import { useState, type ReactNode } from "react";
 import type { ProjectRef, SkillScope, SkillSummary } from "../../../shared/contracts";
 import { Button, Dialog, Field, IdChip, Input, Text, Textarea } from "../../ui";
@@ -179,6 +180,7 @@ function SkillEditor({ skill, scope, onGone }: { skill: SkillSummary; scope: Sco
   const [confirm, setConfirm] = useState(false);
   if (draft.from !== saved && draft.text === draft.from) setDraft({ from: saved, text: saved });
   const dirty = draft.text !== draft.from;
+  useHoldOnReload(dirty);
   const at = writeTarget(skill, ref);
   const canEdit = at !== null;
   const files = skill.files ?? [];

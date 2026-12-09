@@ -6,6 +6,7 @@
 // menu), and undoes a delete from its toast. A bot's change that loosens what asks or merges, from someone who isn't an
 // admin, waits on top until an admin keeps it or not. "Edit as text" is the whole file in a textarea. Every change is the file's new text through
 // memory_set, a human key's write.
+import { useHoldOnReload } from "../../src/held";
 import { ChevronDown, ChevronRight, MessageSquareText, Pencil, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import type { MemoryFile, MemoryHeld, MemoryNote, MemorySetInput, ProjectRef } from "../../../shared/contracts";
@@ -469,6 +470,7 @@ function EntryCard(props: {
   const { line } = props;
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  useHoldOnReload(draft !== null && draft.trim() !== props.line.text);
   const [busy, setBusy] = useState<"saving" | "deleting" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -759,6 +761,7 @@ function FileEditor(props: {
   // The hub's newer text replaces an untouched draft; an edit in progress stays.
   if (draft.from !== saved && draft.text === draft.from) setDraft({ from: saved, text: saved });
   const dirty = draft.text !== draft.from;
+  useHoldOnReload(dirty);
   const cap = capState(draft.text, file?.cap ?? 0);
   const total = props.project && file ? projectCapState(props.project.files, { name: fileName(file), text: draft.text }, props.project.cap) : null;
   const over = file?.scope !== "user" && (cap.over || (total?.over ?? false));

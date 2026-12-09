@@ -2,6 +2,7 @@
 // 1Password (ImportDialog: search, tick, Import). What the person types goes to main, which seals it to the hub's own
 // key (main/vault.ts); an edit never shows the stored values, and a sealed field left empty stays as it is. An import
 // is read on a machine holding the person's 1Password token and sealed to the hub there, so no value crosses this app.
+import { useHoldOnReload } from "../../src/held";
 import { useEffect, useRef, useState } from "react";
 import type { VaultImportCandidate, VaultItemSummary, VaultKind } from "../../../shared/contracts";
 import type { VaultSaveRequest } from "../../../shared/ipc";
@@ -72,6 +73,9 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
   const refetch = useRefetch();
   const editing = item !== undefined;
   const [draft, setDraft] = useState<Draft>(() => (item === undefined ? emptyDraft(kind) : draftOf(item)));
+  // Every change makes a new draft: one that isn't the first holds a quiet restart back.
+  const [first] = useState(draft);
+  useHoldOnReload(draft !== first);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // The problem is said at the form's end, which a long form (a login's) scrolls below the dialog's foot: shown, it
@@ -232,6 +236,7 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
   const { hub } = useDataLayer();
   const refetch = useRefetch();
   const [text, setText] = useState("");
+  useHoldOnReload(text.trim() !== "");
   const [kinds, setKinds] = useState<Readonly<Record<string, EnvKind>>>({});
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

@@ -1,6 +1,7 @@
 // Steering one agent mid-run from the app: the box under its live work, with its receipts. Sent with the app's paired
 // key, as chat is: the hub takes it as the person's (steer_send refuses an agent key). Receipts are the order's steers
 // in order_get, the read the live strip shares, which every steer.* event naming the order reads again (effects.ts).
+import { useHoldOnReload } from "../../src/held";
 import { ArrowUp } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AttachmentId, Steer, SteerMode, SteerTarget } from "../../../shared/contracts";
@@ -110,6 +111,7 @@ export function SteerBox({ workstreamId, taskId }: { workstreamId: string; taskI
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  useHoldOnReload(text.trim() !== "");
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (focusNext !== taskId) return;

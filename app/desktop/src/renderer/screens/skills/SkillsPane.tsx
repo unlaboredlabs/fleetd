@@ -4,6 +4,7 @@
 // each a diff against the one before, and Restore, which adds a new version), and turning it off or deleting it.
 // A lead saves its skills with no approval; this is where the person audits and changes them. Reads skills_list and
 // skill_get; writes skill_set, skill_revert, skill_off and skill_delete. Every write's skills.changed reads both again.
+import { useHoldOnReload } from "../../src/held";
 import { useLayoutEffect, useState } from "react";
 import type { ProjectRef, SkillSummary, SkillVersion } from "../../../shared/contracts";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -190,6 +191,7 @@ function Editor({ project, skill, text, onDone }: { project: ProjectKey; skill: 
   const [why, setWhy] = useState("");
   const { hubCall, busy, echo, run } = useWrite();
   const dirty = draft !== text;
+  useHoldOnReload(dirty || why !== "");
   const save = () =>
     run(
       () =>

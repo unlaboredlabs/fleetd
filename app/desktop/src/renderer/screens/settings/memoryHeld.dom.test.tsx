@@ -10,6 +10,7 @@ import { DataProvider } from "../../src/data/react";
 import { live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { HeldMemory, Memory } from "./Memory";
+import { heldOnReload } from "../../src/held";
 import { revealNext } from "./reveal";
 import { domRoot } from "../dom.test-util";
 
@@ -109,4 +110,23 @@ it("lands from the chat's Review on the list itself, never on Keep all, so a str
   });
   await settle();
   expect(hub.calls.some((c) => c.tool === "memory_hold_answer")).toBe(false);
+});
+
+it("holds a quiet restart back while an entry's edit is unsaved, and lets go when it's dropped", async () => {
+  await mount("admin", { held: [] });
+  const edit = dom.host.querySelector<HTMLButtonElement>("button[aria-label='Edit “Use pnpm.”']");
+  if (edit === null) throw new Error("no Edit on the entry");
+  act(() => edit.click());
+  const field = dom.host.querySelector<HTMLTextAreaElement>("textarea");
+  if (field === null) throw new Error("no entry editor");
+  expect(heldOnReload(), "opened, nothing changed").toBe(false);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, "Use pnpm, never npm.");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(heldOnReload(), "typed, not saved").toBe(true);
+  act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(heldOnReload(), "dropped").toBe(false);
 });

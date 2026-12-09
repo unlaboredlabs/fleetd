@@ -10,6 +10,7 @@ import { editCount } from "./catalog";
 import { INSTRUCTIONS, type ProjectRef, type PromptScope } from "./contracts";
 import { parseScope, projectRefOf, scopeKey, shownDraft, type Draft, type Scope } from "./editor";
 import { useToolQuery } from "../../src/data/react";
+import { holdOnReload } from "../../src/held";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HeldMemory, Memory } from "./Memory";
 import { MemoryRefreshSetting } from "./Projects";
@@ -22,6 +23,8 @@ type Echo = { ok: boolean; text: string };
 
 /** Unsaved instructions by "hub" or "<machine>/<project>", kept while their page is closed. */
 const drafts = new Map<string, Draft>();
+// Only changed drafts are kept (setOwn), so any kept one holds a quiet restart back.
+holdOnReload(() => drafts.size > 0);
 
 const fill = (d: Draft | null, saved: string): Draft => (d === null || d.text === d.from ? { from: saved, text: saved } : { from: saved, text: d.text });
 

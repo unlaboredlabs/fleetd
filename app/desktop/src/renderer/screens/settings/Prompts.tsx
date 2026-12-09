@@ -8,6 +8,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Button, cx, Dialog, Dot, Text, Textarea, Tooltip } from "../../ui";
 import { settingsPath } from "../../../shared/settingsPages";
 import { useCloudTeam, useToolQuery } from "../../src/data/react";
+import { holdOnReload } from "../../src/held";
 import { describe, listed, type CatalogRow } from "./catalog";
 import { type PromptDetail, type PromptSummary, type PromptWarning, type RetiredPromptOverride } from "./contracts";
 import { DiffBlock } from "./DiffBlock";
@@ -50,6 +51,7 @@ type Kept = { filled: Filled; text: string };
 
 /** Each place's unsaved draft, kept while the page is closed or another one is open, so leaving does not lose it. */
 const kept: Record<PromptsWhere, Kept | null> = { project: null, hub: null };
+holdOnReload(() => Object.values(kept).some((k) => k !== null && isDirty(k.filled, k.text)));
 
 /** Where the page is, in the address bar: a project's built-in prompts, or the hub-wide ones. */
 function placeRoute(where: PromptsWhere, prompt: string | null, project: string | null) {
