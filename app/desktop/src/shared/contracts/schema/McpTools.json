@@ -15220,6 +15220,15 @@
         "displayName": {
           "type": "string"
         },
+        "efforts": {
+          "description": "The reasoning levels it takes, lowest first; absent from older hubs (`efforts` in the app's shared/efforts.ts).",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
         "fast": {
           "description": "Claude Code offers fast mode on it.",
           "type": "boolean"
@@ -15376,7 +15385,7 @@
           "type": "array"
         },
         "efforts": {
-          "description": "Every level Claude Code's `--effort` takes; a model without one runs the nearest below.",
+          "description": "Every level Claude Code's `--effort` takes; a model without one runs the nearest below (each model's own:\n`ProfileModel.efforts`).",
           "items": {
             "$ref": "#/$defs/Effort"
           },

@@ -18,6 +18,8 @@ import {
   deleteWords,
   draftOf,
   EFFORT_WORD,
+  effortChoices,
+  effortOnModel,
   hasFast,
   byProviderOf,
   leadOf,
@@ -278,7 +280,12 @@ function ProfileForm({ view, provider, saved, onDone }: { view: ProfilesListOutp
           <Select aria-label="Model" value={draft.model} options={models.map((m) => ({ value: m.id, label: modelShort(m), textValue: m.displayName ?? m.id }))} onValueChange={(model) => set({ model })} />
         </Field>
         <Field label="Reasoning">
-          <Select<Effort> aria-label="Reasoning" value={draft.effort} options={view.efforts.map((e) => ({ value: e, label: EFFORT_WORD[e] }))} onValueChange={(effort) => set({ effort })} />
+          <Select<Effort>
+            aria-label="Reasoning"
+            value={effortOnModel(view.models, draft.model, draft.effort)}
+            options={effortChoices(view.models, draft.model).map((e) => ({ value: e, label: EFFORT_WORD[e] }))}
+            onValueChange={(effort) => set({ effort })}
+          />
         </Field>
       </div>
       {/* Where Anthropic's models come from, under the two fields so neither stands lower than the other. */}

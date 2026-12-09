@@ -222,3 +222,17 @@ it("runs leads on the profile picked, back on the default when it is deleted", a
   expect(leadPicker().textContent).toContain("high");
   expect(rows()[0]).toMatch(/^highdefault · lead/u);
 });
+
+it("offers each model only the reasoning levels it takes, and shows a level it lacks as the one it runs at", async () => {
+  // Saved before the picker knew: Gemini 4 Neon has no Max, so it runs at Extra high.
+  profiles = [...profiles, profile(4, "gem", { model: "gemini-4-neon", effort: "max" })];
+  await render("editor");
+  expect(rows().find((r) => r.startsWith("gem"))).toContain("extra high effort");
+  await click(edit("gem"));
+  expect(leadPicker("Reasoning").textContent).toContain("Extra high");
+  expect((await openPicker("Reasoning")).map((o) => o.textContent.trim())).toEqual(["Low", "Medium", "High", "Extra high"]);
+  await click(button("Cancel"));
+  // A Claude model takes all five.
+  await click(edit("wide"));
+  expect((await openPicker("Reasoning")).map((o) => o.textContent.trim())).toEqual(["Low", "Medium", "High", "Extra high", "Max"]);
+});

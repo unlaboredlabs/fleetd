@@ -2,6 +2,7 @@
 // React: a profile's draft, what it checks before the hub does, and the calls it makes.
 import type { Effort, Profile, ProfileCreateInput, ProfileModel, ProfileUpdateInput } from "../../../shared/contracts";
 import { byProvider, modelShort, providerOf, type AgentProviderId } from "../../../shared/agentProviders";
+import { effortsOf, nearestBelow } from "../../../shared/efforts";
 
 /** The name `spawn_agent` takes: as the hub checks it. */
 const NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
@@ -28,6 +29,13 @@ export const draftOf = (p: Profile): ProfileDraft => ({ name: p.name, model: p.m
 /** Whether Claude Code offers fast mode on `model`. */
 export const hasFast = (models: ReadonlyArray<ProfileModel>, model: string): boolean => models.some((m) => m.id === model && m.fast);
 
+/** The reasoning levels `model` takes, lowest first: the hub's list for it, else (an older hub) the app's own. */
+export const effortChoices = (models: ReadonlyArray<ProfileModel>, model: string): ReadonlyArray<Effort> =>
+  models.find((m) => m.id === model)?.efforts ?? effortsOf(model);
+
+/** The level `effort` runs at on `model`: itself, else the nearest below the model takes. */
+export const effortOnModel = (models: ReadonlyArray<ProfileModel>, model: string, effort: Effort): Effort => nearestBelow(effortChoices(models, model), effort);
+
 /** The models to pick from: the list, and the one a profile already runs on when the list lacks it. */
 export const modelChoices = (models: ReadonlyArray<ProfileModel>, current: string | undefined): ReadonlyArray<ProfileModel> =>
   current === undefined || models.some((m) => m.id === current) ? models : [...models, { id: current, fast: false }];
@@ -47,7 +55,7 @@ export const modelWord = (models: ReadonlyArray<ProfileModel>, model: string): s
 
 /** One line under a profile's name: its model, effort and fast mode. */
 export const runsLine = (models: ReadonlyArray<ProfileModel>, p: Pick<Profile, "model" | "effort" | "fast">): string =>
-  `${modelWord(models, p.model)} · ${EFFORT_WORD[p.effort].toLowerCase()} effort${p.fast ? " · fast" : ""}`;
+  `${modelWord(models, p.model)} · ${EFFORT_WORD[effortOnModel(models, p.model, p.effort)].toLowerCase()} effort${p.fast ? " · fast" : ""}`;
 
 /** What is wrong with the draft before the hub says it, and in which field, or nothing. `taken` are the other
  * profiles' names. */
@@ -58,8 +66,12 @@ export function problem(draft: ProfileDraft, taken: ReadonlyArray<string>): { fi
   return undefined;
 }
 
-/** A draft as it is saved: fast mode only where the model has it. */
-const settled = (models: ReadonlyArray<ProfileModel>, d: ProfileDraft): ProfileDraft => ({ ...d, fast: d.fast && hasFast(models, d.model) });
+/** A draft as it is saved: a reasoning level the model takes, and fast mode only where the model has it. */
+const settled = (models: ReadonlyArray<ProfileModel>, d: ProfileDraft): ProfileDraft => ({
+  ...d,
+  effort: effortOnModel(models, d.model, d.effort),
+  fast: d.fast && hasFast(models, d.model),
+});
 
 export function createInput(models: ReadonlyArray<ProfileModel>, draft: ProfileDraft): ProfileCreateInput {
   const d = settled(models, draft);
