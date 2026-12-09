@@ -245,7 +245,7 @@ function TryAgain({ chatKey, wake, now }: { chatKey: Key; wake: Extract<Wake, { 
   );
 }
 
-/** Restart Lead, beside a start that never came: the bot's Restart Lead (its Lead Model screen's), and what it came to. */
+/** Restart Lead, beside a start that never came, and what it came to. */
 function RestartLead({ chatKey }: { chatKey: Key }) {
   const t = useTheme();
   const { session } = useHub();

@@ -1,11 +1,11 @@
 // The hub calls behind a bot's screens, each as the desktop makes it: New Bot (project_discover, then the desktop's
 // create flow: project_add for the bot, project_repo_add for each of its repos), its screen's reads (agents_list, orders_board,
-// checklist_get, pr_list, profiles_list, skills_list, agent_messages' count), Rename (project_settings_set's title),
+// checklist_get, pr_list, skills_list, agent_messages' count), Rename (project_settings_set's title),
 // Who merges and its risk rules (project_settings_get, project_settings_set), Archive, its bot's shape and color (avatarShape, avatarColor) or picture (attachment_put, then project_avatar_set), the person's own picture
-// and name (person_avatar_set, person_name_set), Agent Profiles (project_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
+// and name (person_avatar_set, person_name_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
 // Browser Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
 // A project's own tools go by the desktop's names for them (PROJECT_TOOLS); Payments' calls are its own (Payments.tsx).
-import { allowedAfter, APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, secondOpinionInput, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type ComputerPick, type AvatarCrop, type AgentRow, type Discovery, type HubError, type Merger, type MergeMode, type MergeShared, type ReviewLevel, type OrderCard, type PrRow, type ProfilesListOutput, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
+import { APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, secondOpinionInput, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type ComputerPick, type AvatarCrop, type AgentRow, type Discovery, type HubError, type Merger, type MergeMode, type MergeShared, type ReviewLevel, type OrderCard, type PrRow, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
 import type { Session } from "../../session";
 import { upload, UPLOAD_TIMEOUT_MS } from "../../upload";
 import { MERGES_DAYS } from "./model";
@@ -103,7 +103,6 @@ export interface Info {
   readonly orders?: readonly OrderCard[];
   readonly checklist?: readonly TodoItem[];
   readonly prs?: readonly PrRow[];
-  readonly profiles?: ProfilesListOutput;
   /** Its skills, for its Skills row's count. */
   readonly skills?: readonly SkillSummary[];
   /** How many DMs its agents sent each other, for its row's count. */
@@ -137,27 +136,13 @@ export const readInfo = async (hub: Hub, p: ProjectRef, nowMs: number, has: { re
     land(hub.call("checklist_get", { projectRef }), (r) => (r.ok ? { checklist: r.output.items } : failed(r))),
     land(hub.call("orders_board", { projectRef }), (r) => (r.ok ? { orders: r.output.orders } : failed(r))),
     land(hub.call("pr_list", { projectRef, closedSince: since }), (r) => (r.ok ? { prs: r.output.prs } : failed(r))),
-    land(hub.call("profiles_list", { projectRef }), (r) => (r.ok ? { profiles: r.output } : failed(r))),
     ...(has.skills ? [land(hub.call("skills_list", { projectRef }), (r) => (r.ok ? { skills: r.output.skills } : failed(r)))] : []),
     ...(has.dms ? [land(hub.call("agent_messages", { projectRef, limit: 1 }), (r) => (r.ok ? { dms: r.output.total } : failed(r)))] : []),
   ]);
   return all;
 };
 
-/** Checks or unchecks one profile for its agents; the hub's default stays allowed. Answers the allowed ones now. */
-export const setProfile = async (hub: Hub, p: ProjectRef, view: ProfilesListOutput, name: string, on: boolean): Promise<Result<string[]>> => {
-  const defaultName = view.profiles.find((x) => x.default)?.name;
-  const r = await hub.call("project_set", { ...ref(p), profiles: allowedAfter(view.allowed ?? [], defaultName, name, on) });
-  return r.ok ? { ok: true, value: r.output.profiles } : r;
-};
-
-/** Picks the profile its lead runs on, switching at its next idle moment; undefined: the hub's lead profile again. */
-export const setLeadProfile = async (hub: Hub, p: ProjectRef, name: string | undefined): Promise<Result<null>> => {
-  const r = await hub.call("project_set", { ...ref(p), ...(name === undefined ? { leadDefault: true } : { leadProfile: name }) });
-  return r.ok ? { ok: true, value: null } : r;
-};
-
-/** Starts its lead again on its lead profile now, or once its turn ends. */
+/** Starts its lead again now, or once its turn ends. */
 export const restartLead = async (hub: Hub, p: ProjectRef): Promise<Result<null>> => {
   const r = await hub.call("project_set", { ...ref(p), leadRestart: true });
   return r.ok ? { ok: true, value: null } : r;
