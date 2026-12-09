@@ -3119,8 +3119,8 @@ export class SessionService {
     this.#loginCheck = setTimeout(() => void this.#checkLogin(), first ? firstMs : everyMs);
   }
 
-  /** The login a refused run ran on, tried on the endpoint's free model list (no model runs): the refusal clears when it
-   * answers. One it refuses, one that doesn't answer, or a login the node can't read (a Mac keychain) is tried again
+  /** The login a refused run ran on, tried as its Test tries it (`tryAccountApi`: the model list, and a key's one-token
+   * message): the refusal clears when it answers. One it refuses, one that doesn't answer, or a login the node can't read (a Mac keychain) is tried again
    * later; a changed login clears it at the next probe meanwhile. */
   async #checkLogin(): Promise<void> {
     this.#loginCheck = undefined;

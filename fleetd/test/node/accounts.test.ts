@@ -5,7 +5,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { geminiVars, held, tried } from "../../src/node/actions/accounts.ts";
+import { applyOpenaiKey, geminiVars, held, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
+import { KEY_NO_CREDIT, plainRefusal } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
@@ -212,5 +213,70 @@ test("a workspace key is tried before it is saved: a refusal says so, and the ke
     expect(silent.refused).toBeUndefined();
   } finally {
     api.stop(true);
+  }
+});
+
+test("a key whose account has no credit fails its Test, though its endpoint lists models for it", async () => {
+  // On 2026-12-09 the QA workspaces' key passed its Test while every lead turn on it failed on Anthropic's refusal.
+  const credit = '{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}';
+  const sent: { key: string | null; body: unknown }[] = [];
+  const api = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const key = req.headers.get("x-api-key");
+      if (new URL(req.url).pathname === "/v1/models") return Response.json({ data: [{ id: "claude-haiku-4-5" }] });
+      sent.push({ key, body: await req.json() });
+      if (key === "sk-broke") return new Response(credit, { status: 400 });
+      // A gateway without the model says nothing new of a key it listed models for.
+      if (key === "sk-gateway") return new Response('{"type":"error","error":{"type":"not_found_error","message":"model: claude-haiku-4-5"}}', { status: 404 });
+      return Response.json({ type: "message", content: [{ type: "text", text: "OK" }] });
+    },
+  });
+  try {
+    const endpoint = `http://127.0.0.1:${api.port}`;
+    const broke = await ok("claude_account_test", { account: { kind: "hub" }, trial: { sealed: sealed("sk-broke"), endpoint } });
+    expect(broke).toMatchObject({ kind: "claude_account_tested", ok: false });
+    // No refusal of the key itself: it is saved, and its Test says why nothing runs on it.
+    expect(broke.refused).toBeUndefined();
+    expect(broke.error).toContain("credit balance is too low");
+    expect(broke.error).not.toContain("sk-broke");
+    expect(plainRefusal(broke.error)).toBe(KEY_NO_CREDIT);
+    expect(await ok("claude_account_test", { account: { kind: "hub" }, trial: { sealed: sealed("sk-good"), endpoint } })).toEqual({ kind: "claude_account_tested", ok: true });
+    expect(await ok("claude_account_test", { account: { kind: "hub" }, trial: { sealed: sealed("sk-gateway"), endpoint } })).toEqual({ kind: "claude_account_tested", ok: true });
+    // One message of one token on Haiku, each.
+    expect(sent.map((s) => s.key)).toEqual(["sk-broke", "sk-good", "sk-gateway"]);
+    expect(sent[0]!.body).toMatchObject({ model: "claude-haiku-4-5", max_tokens: 1 });
+  } finally {
+    api.stop(true);
+  }
+});
+
+test("claude's own words for a key with no credit read plainly", () => {
+  expect(plainRefusal("Credit balance is too low")).toBe(KEY_NO_CREDIT);
+  expect(plainRefusal("Invalid API key · Fix external API key")).not.toBe(KEY_NO_CREDIT);
+});
+
+test("an OpenAI key whose account has no credit fails its Test, though OpenAI lists models for it", async () => {
+  const quota = '{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}';
+  let calls = 0;
+  const api = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      if (new URL(req.url).pathname === "/models") return Response.json({ data: [{ id: "gpt-5" }] });
+      calls++;
+      return req.headers.get("authorization") === "Bearer sk-oa-broke" ? new Response(quota, { status: 429 }) : Response.json({ data: [{ embedding: [0] }] });
+    },
+  });
+  const dir = tempHome();
+  try {
+    const endpoint = `http://127.0.0.1:${api.port}`;
+    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-broke"), endpoint }, boxKey);
+    await expect(tryOpenaiKey(dir.dir)).rejects.toThrow(OPENAI_NO_CREDIT);
+    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-good"), endpoint }, boxKey);
+    await tryOpenaiKey(dir.dir);
+    expect(calls).toBe(2);
+  } finally {
+    api.stop(true);
+    dir.done();
   }
 });
