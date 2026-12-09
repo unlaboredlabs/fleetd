@@ -177,6 +177,9 @@ function outputOf(update: Record<string, any>): string | undefined {
   return parts.length ? parts.join("\n") : undefined;
 }
 
+/** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
+export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+
 export class AcpDriver {
   #nextId = 0;
   #pending = new Map<number, Pending>();
@@ -198,6 +201,7 @@ export class AcpDriver {
   #cancelled = false;
   #stopping = false;
   #tools = new Map<string, Tool>();
+  #toolCalls = new Map<string, number>();
   #asks = new Map<string, Ask>();
   /** Session options still to set, in order: agy applies a set as it comes, so one sent before the last is answered
    * lands on the model as it was (a thinking level set before the model's switch picked another model). */
@@ -458,12 +462,10 @@ export class AcpDriver {
 
   #newSession(): unknown {
     // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
-    const prompt = this.spec.systemPrompt;
-    const meta = !prompt
-      ? {}
-      : this.#fx
-        ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
-        : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
+    const prompt = this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    const meta = this.#fx
+      ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
+      : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
     return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...meta });
   }
 
@@ -529,6 +531,7 @@ export class AcpDriver {
     this.#limit = undefined;
     this.#limited = undefined;
     this.#sessionCostUsd = undefined;
+    this.#toolCalls.set(runId, 0);
     this.#spans.runStarted(runId, now.ms);
     out.events.push({ RunStarted: { run_id: runId } });
   }
@@ -629,7 +632,9 @@ export class AcpDriver {
       this.#sessionCostUsd = undefined;
     }
     if (this.#woken === runId) this.#woken = undefined;
-    out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null } });
+    const toolCalls = this.#toolCalls.get(runId) ?? 0;
+    this.#toolCalls.delete(runId);
+    out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, tool_calls: toolCalls } });
   }
 
   #failure(e: FailureEvidence): RunFailure {
@@ -691,6 +696,7 @@ export class AcpDriver {
           const [k, title] = toolKind(u, this.#servers);
           tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
           this.#tools.set(id, tool);
+          this.#toolCalls.set(runId, (this.#toolCalls.get(runId) ?? 0) + 1);
           const [spanName, spanIn] = spanTool(u, this.#servers, title);
           this.#spans.toolUse(id, spanName, spanIn, now.ms);
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
