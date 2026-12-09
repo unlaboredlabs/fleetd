@@ -12,8 +12,6 @@ import { Bot, Button, copyText, cx, Field, Input, InlineCode, SecretInput, Segme
 import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
 import { KEY_PLACEHOLDER, SETUP_TOKEN, TOKEN_PLACEHOLDER } from "../settings/claudeModel";
 import { SignInWaitBar, useSignInWait } from "../settings/SignInWait";
-import { PlanSignIn } from "../settings/aiSignIn";
-import { RUNNER_ID } from "../../../shared/providers";
 import { WHY_COMPUTER } from "../../../shared/signInWait";
 import {
   botOf,
@@ -396,8 +394,8 @@ function Later({ actions }: { actions: StartActions }) {
 }
 
 /**
- * Claude: the person's own Claude, by Sign in with Claude (Settings › AI's own control, on fleetd's computers once
- * bought; before that, after Start's checkout), a pasted token as the fallback, or the workspace's API key; a computer
+ * Claude: the person's own Claude, by Sign in with Claude (on fleetd's computers once bought, tested before the step
+ * ticks; before that, after Start's checkout), a pasted token as the fallback, or the workspace's API key; a computer
  * whose claude is logged out logs in from here instead. Claude only ever runs inside Claude Code.
  */
 function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) {
@@ -405,7 +403,6 @@ function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) 
   const [way, setWay] = useState<"key" | "own">(step.at === "account" && step.key !== undefined && step.token === undefined ? "key" : "own");
   // Paste a token instead: open while a token is being saved or was refused, or where no sign-in can run yet nor later.
   const [pasting, setPasting] = useState(step.at === "account" && step.token !== undefined);
-  const [signing, setSigning] = useState(false);
   if (step.at === "wait") return <Waiting>Waiting for the workspace&apos;s computer</Waiting>;
   if (step.at === "done") return null;
   if (step.at === "key") return <ClaudeKey state={step.key} actions={actions} />;
@@ -421,7 +418,7 @@ function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) 
       ) : pasting || (step.signIn === undefined && step.laterOk !== true) ? (
         <>
           <Token state={step.token} actions={actions} />
-          {step.signIn === true || step.laterOk === true ? (
+          {step.signIn !== undefined || step.laterOk === true ? (
             <div>
               <Button variant="link" onClick={() => setPasting(false)}>
                 Sign in with Claude instead
@@ -431,12 +428,12 @@ function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) 
         </>
       ) : (
         <>
-          {signing && step.signIn === true ? (
-            <PlanSignIn provider="claude" machineId={RUNNER_ID} onDone={() => setSigning(false)} />
+          {step.signIn !== undefined ? (
+            <Login step={step.signIn} provider="claude" actions={actions} />
           ) : (
             <div className={s.actions}>
-              <Button variant="primary" size="md" onClick={step.signIn === true ? () => setSigning(true) : actions.onModelLater}>
-                {step.signIn === true ? "Sign in with Claude" : "Sign in with Claude after you subscribe"}
+              <Button variant="primary" size="md" onClick={actions.onModelLater}>
+                Sign in with Claude after you subscribe
               </Button>
             </div>
           )}
@@ -675,7 +672,7 @@ function ClaudeKey({ state, actions }: { state: KeyState | undefined; actions: S
 
 /** A provider's own sign-in on a computer, in its words: Claude's login or Google's. */
 const SIGN_IN_WORDS: Record<ModelProvider, { readonly who: string; readonly start: string; readonly page: string }> = {
-  claude: { who: "Claude", start: "Log in to Claude", page: "Claude's sign-in page" },
+  claude: { who: "Claude", start: "Sign in with Claude", page: "Claude's sign-in page" },
   google: { who: "Google", start: "Sign in with Google", page: "Google's sign-in page" },
   openai: { who: "ChatGPT", start: "Sign in with ChatGPT", page: "ChatGPT's sign-in page" },
 };

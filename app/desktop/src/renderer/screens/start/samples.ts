@@ -61,7 +61,7 @@ export const SAMPLES = {
   "model-claude-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { error: "Claude refused this token: it expired or was revoked. Run claude setup-token again." } } }, run: buy },
   "model-claude-key-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, key: { error: "Claude refused this key: it isn't a valid API key. Copy the key again from the Claude Console." } } }, run: buy },
   // ...Sign in with Claude on fleetd's computers, once bought.
-  "model-claude-signin": { ...owner, repo: picked, model: { ...model, claude: { at: "account", provider: FLEETD_COMPUTERS, signIn: true } }, run: { at: "fleetd", what: "Solo plan" } },
+  "model-claude-signin": { ...owner, repo: picked, model: { ...model, claude: { at: "account", provider: FLEETD_COMPUTERS, signIn: { machine: FLEETD_COMPUTERS, login: "start" } } }, run: { at: "fleetd", what: "Solo plan" } },
   // ...or a computer of their own whose claude is logged out.
   "model-claude-login": { ...owner, repo: picked, model: { ...model, claude: { at: "login", machine: "devbox", login: "start" } }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
   "model-claude-code": { ...owner, repo: picked, model: { ...model, claude: { at: "login", machine: "devbox", login: "code" } }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },

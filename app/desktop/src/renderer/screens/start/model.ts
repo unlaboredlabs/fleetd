@@ -106,16 +106,16 @@ export type ClaudeStep =
   /** A computer whose claude isn't logged in: Log in, then the code from the sign-in page; or the API key. */
   | ({ readonly at: "login"; readonly key?: KeyState } & SignIn)
   /**
-   * fleetd's computers (or hosted sandboxes) with no Claude reaching them: the person's own Claude, by Sign in with
-   * Claude (`signIn`: it can run now, on fleetd's computers once bought) or a pasted token as the fallback (`token`, its
-   * save), or the workspace's API key (`key`). `laterOk`: not bought yet, so the sign-in can come after Start's checkout.
+   * fleetd's computers (or hosted sandboxes) with no Claude reaching them: the person's subscription token (`token`,
+   * its save) or the workspace's API key (`key`), pasted here. `signIn`: Claude's own sign-in on fleetd's computers,
+   * once they are bought, instead of the token. `laterOk`: not bought yet, so that sign-in can come after Start's checkout.
    */
   | {
       readonly at: "account";
       readonly provider: string;
       readonly key?: KeyState;
       readonly token?: KeyState;
-      readonly signIn?: true;
+      readonly signIn?: SignIn;
       readonly laterOk?: true;
     }
   /** A computer logged in to Claude, and the hub's API key, which reaches it first, being tested or refused. */
@@ -384,8 +384,8 @@ export interface ClaudeFacts {
   readonly key?: KeyState;
   /** The person's subscription token being saved or tested. */
   readonly token?: KeyState;
-  /** Sign in with Claude can run now: on fleetd's computers, once they are bought. */
-  readonly signIn?: true;
+  /** Claude's own sign-in on fleetd's computers, once they are bought. */
+  readonly signIn?: SignIn;
   /** Not bought yet: that sign-in can come after Start's checkout. */
   readonly laterOk?: boolean;
 }
@@ -470,7 +470,7 @@ const modelBusy = (m: ModelStep): boolean => {
     return g.at === "open" && (g.key?.busy === true || signing(g.signIn));
   }
   if (c.at === "login") return c.login === "checking" || c.key?.busy === true;
-  return (c.at === "account" || c.at === "key") && (c.key?.busy === true || (c.at === "account" && c.token?.busy === true));
+  return (c.at === "account" || c.at === "key") && (c.key?.busy === true || (c.at === "account" && (c.token?.busy === true || signing(c.signIn))));
 };
 
 /** The bot over the page: waiting with you, thinking while something is checked, at work while the bot is made. */
