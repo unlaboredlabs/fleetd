@@ -39,7 +39,7 @@ export function Profiles({ route }: ChatInfoProps<"Profiles">) {
       style={{ backgroundColor: t.grouped }}
       refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
     >
-      <ListSection footer="Its lead may run agents on the checked profiles, and reads each one's note to choose between them. The workspace's default is always allowed; running agents keep theirs.">
+      <ListSection footer="Its lead may run agents on the checked profiles, and picks between them by Which profile for what, set on a computer. The workspace's default is always allowed; running agents keep theirs.">
         {view === undefined ? (
           <ListRow title={read.value?.ok === false ? "Couldn't read the profiles" : "Reading…"} />
         ) : (
@@ -50,7 +50,7 @@ export function Profiles({ route }: ChatInfoProps<"Profiles">) {
               <CheckRow
                 key={p.name}
                 title={p.name}
-                detail={p.note === "" ? runs : `${runs}. ${p.note}`}
+                detail={p.fixed ? (runs === "" ? "Always allowed." : `${runs}. Always allowed.`) : runs}
                 checked={p.checked}
                 disabled={p.fixed || busy !== null}
                 onPress={() => void toggle(p.name, !p.checked)}

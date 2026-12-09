@@ -15105,6 +15105,11 @@
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
         },
+        "note": {
+          "deprecated": true,
+          "description": "@deprecated Always \"\": profiles have no note of their own since Which profile for what\n(`ProfilesListOutput.guide`). Sent only for apps from before it, which read it.",
+          "type": "string"
+        },
         "refused": {
           "description": "Set by the hub: claude refused `model`, so its agents run on the runner's own model until a person sets the\nmodel again. What claude said, and where.",
           "type": "string"
@@ -15145,6 +15150,11 @@
         },
         "name": {
           "$ref": "defs.json#/$defs/ProfileName"
+        },
+        "note": {
+          "deprecated": true,
+          "description": "@deprecated Ignored: profiles have no note of their own since Which profile for what. Apps from before it send it.",
+          "type": "string"
         }
       },
       "required": [
@@ -15285,6 +15295,11 @@
         "name": {
           "$ref": "defs.json#/$defs/ProfileName",
           "description": "A rename: the tasks not yet ended move to the new name; ended ones keep the old in their history."
+        },
+        "note": {
+          "deprecated": true,
+          "description": "@deprecated Ignored: profiles have no note of their own since Which profile for what. Apps from before it send it.",
+          "type": "string"
         }
       },
       "required": [
@@ -16735,6 +16750,10 @@
       "properties": {
         "next": {
           "type": "string"
+        },
+        "readOnly": {
+          "description": "The caller may read these settings but not change them (`project_settings_set` would refuse it), so the apps show\nthem with their controls off. Absent: it may, and from older hubs.",
+          "type": "boolean"
         },
         "settings": {
           "$ref": "#/$defs/ProjectSettings"

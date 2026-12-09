@@ -31,7 +31,7 @@ import { Boundary } from "../../src/Boundary";
 import { preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
 import { useHeldRows, useSidebar } from "./sidebarState";
-import { BOTS_SECTION, showHub, shownRows, unfold, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
+import { BOTS_SECTION, showHub, shownRows, unfold, unfoldsFor, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
 import { useSidebarWidth } from "./sidebarWidth";
 import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
@@ -298,19 +298,23 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
     }
   }, [openKey, sheet, route.at, listed]);
   // A chat opened in a folded section (a notification, ⌘K, a hub's last chat) unfolds it, so it shows where it lives:
-  // once each time it is opened, so its section folded while it is open stays folded.
+  // once each time it is opened, so its section folded while it is open stays folded; a pinned one shows among the
+  // pins, and its section unfolds as it is unpinned. Its section is noted while it is pinned too, so one hidden while
+  // open (its menu's Hide, which unpins it) counts as moved, not opened, and leaves Hidden folded (unfoldsFor).
   const openRow = openKey === null || sheet ? undefined : projects?.find((p) => p.key === openKey);
-  const unfoldFor = openRow === undefined || openRow.pinned ? null : `${openRow.hub}\0${openRow.section ?? BOTS_SECTION}`;
+  const openAt = openRow === undefined ? null : `${openRow.hub}\0${openRow.section ?? BOTS_SECTION}\0${openRow.pinned ? "pinned" : ""}`;
   const unfolded = useRef<string | null>(null);
   useEffect(() => {
     unfolded.current = null;
   }, [openKey]);
   useEffect(() => {
-    if (unfoldFor === null || unfoldFor === unfolded.current) return;
-    unfolded.current = unfoldFor;
-    const [hubId = "", section = ""] = unfoldFor.split("\0");
-    unfold(hubId, section);
-  }, [openKey, unfoldFor]);
+    if (openAt === null || openAt === unfolded.current) return;
+    const was = unfolded.current;
+    unfolded.current = openAt;
+    const [hubId = "", section = "", pinned = ""] = openAt.split("\0");
+    if (pinned !== "") return;
+    if (unfoldsFor(was === null ? null : (was.split("\0")[1] ?? ""), section)) unfold(hubId, section);
+  }, [openKey, openAt]);
 
   // Before pairing, after a refused key, or on a hub of another protocol there is nothing to navigate; the
   // onboarding screen has the window to itself. With several hubs, only when none of them can be used: one with a

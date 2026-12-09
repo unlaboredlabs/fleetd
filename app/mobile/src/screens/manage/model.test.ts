@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectSettings, ProjectSummary } from "../../desktop";
-import { deleteConfirmed, deleteWords } from "./model";
+import type { ProfilesListOutput, ProjectSettings, ProjectSummary } from "../../desktop";
+import { deleteConfirmed, deleteWords, profileLines, profilesValue } from "./model";
+
+type Profile = ProfilesListOutput["profiles"][number];
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -48,3 +50,23 @@ describe("Delete", () => {
   });
 });
 
+
+describe("profileLines", () => {
+  const profile = (name: string, isDefault = false): Profile => ({ id: 1, name, model: "claude-opus-5-5", effort: "high", fast: false, default: isDefault, updatedAt: AT });
+  const view = (profiles: Profile[]): ProfilesListOutput => ({ profiles, allowed: ["high", "medium"], efforts: [], models: [], modelsFrom: "builtin" });
+
+  it("reads no note: a hub without one and an older hub still sending one give the same lines", () => {
+    const now = view([profile("high", true), profile("medium"), profile("quick")]);
+    // An older hub's profiles still carry their "Use for" note; the phone shows none of it.
+    const older = view(now.profiles.map((p) => ({ ...p, note: p.name === "medium" ? "Only renames." : "" }) as Profile));
+    const lines = [
+      { name: "high", checked: true, fixed: true },
+      { name: "medium", checked: true, fixed: false },
+      { name: "quick", checked: false, fixed: false },
+    ];
+    expect(profileLines(now)).toEqual(lines);
+    expect(profileLines(older)).toEqual(lines);
+    expect(JSON.stringify(profileLines(now))).not.toContain("undefined");
+    expect(profilesValue(now)).toBe("high, medium");
+  });
+});

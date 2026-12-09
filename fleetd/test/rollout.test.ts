@@ -2,7 +2,7 @@
 // release side's pure rules (.github/release/rollout.ts): what's new in plain words, which builds stay listed, the
 // first ring's gate and the desktop app's stage feeds.
 import { expect, test } from "bun:test";
-import { prune } from "../../.github/release/rollout.ts";
+import { feedBuild, prune } from "../../.github/release/rollout.ts";
 import { parseSpeed, pick, type Picker, type Rollout, type RolloutBuild } from "../src/update/rollout.ts";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
@@ -43,6 +43,24 @@ test("halted builds go to nobody new; a pulled one sends its hubs back to the bu
   const pulled: Rollout = { builds: [b(2, { passedAt: ago(4), pulledAt: ago(1) }), b(1, { passedAt: ago(5) })] };
   expect(pick(pulled, fast(70), b(2).version, NOW)).toMatchObject({ kind: "move", back: true, build: { build: "2026.11.23.1" } });
   expect(pick(pulled, fast(70), b(1).version, NOW)).toMatchObject({ kind: "stay" });
+});
+
+test("an app pulled alone leaves the desktop feeds for the app before it, and its hubs keep the build", () => {
+  const r: Rollout = { builds: [b(2, { passedAt: ago(4), appPulledAt: ago(1) }), b(1, { passedAt: ago(5) })] };
+  const all = () => true;
+  expect(feedBuild(r, 100, NOW, all)).toBe("2026.11.23.1");
+  expect(feedBuild({ builds: [b(2, { passedAt: ago(4) }), b(1, { passedAt: ago(5) })] }, 100, NOW, all)).toBe("2026.11.23.2");
+  // A later build that ships the same app (no desktop change) is off the feeds with it.
+  const carried: Rollout = { builds: [b(3, { passedAt: ago(4), appVersion: b(2).version }), ...r.builds] };
+  expect(feedBuild(carried, 100, NOW, all)).toBe("2026.11.23.1");
+  // Pulled by naming a later build that only carries it (no desktop change since): off the feeds all the same.
+  const byCarrier: Rollout = {
+    builds: [b(3, { passedAt: ago(4), appVersion: b(2).version, appPulledAt: ago(1) }), b(2, { passedAt: ago(5), appVersion: b(2).version }), b(1, { passedAt: ago(6), appVersion: b(1).version })],
+  };
+  expect(feedBuild(byCarrier, 100, NOW, all)).toBe("2026.11.23.1");
+  // Hubs never read it: a hub on build 2 stays, one on build 1 moves up to it.
+  expect(pick(r, fast(70), b(2).version, NOW)).toMatchObject({ kind: "stay" });
+  expect(pick(r, fast(70), b(1).version, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.2" } });
 });
 
 test("Update speed Steady takes only builds out 2 days and never halted; old channel names map to speeds", () => {

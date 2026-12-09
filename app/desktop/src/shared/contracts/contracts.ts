@@ -7160,6 +7160,11 @@ export type Profile = {
   model: ModelName;
   name: ProfileName;
   /**
+   * @deprecated Always "": profiles have no note of their own since Which profile for what
+   * (`ProfilesListOutput.guide`). Sent only for apps from before it, which read it.
+   */
+  note?: string;
+  /**
    * Set by the hub: claude refused `model`, so its agents run on the runner's own model until a person sets the
    * model again. What claude said, and where.
    */
@@ -7176,6 +7181,8 @@ export type ProfileCreateInput = {
   lead?: boolean;
   model: ModelName;
   name: ProfileName;
+  /** @deprecated Ignored: profiles have no note of their own since Which profile for what. Apps from before it send it. */
+  note?: string;
 };
 
 export type ProfileCreateOutput = {
@@ -7233,6 +7240,8 @@ export type ProfileUpdateInput = {
   model?: ModelName;
   /** A rename: the tasks not yet ended move to the new name; ended ones keep the old in their history. */
   name?: ProfileName;
+  /** @deprecated Ignored: profiles have no note of their own since Which profile for what. Apps from before it send it. */
+  note?: string;
 };
 
 export type ProfileUpdateOutput = {
@@ -8013,6 +8022,11 @@ export type ProjectSettingsGetInput = {
 
 export type ProjectSettingsGetOutput = {
   next?: string;
+  /**
+   * The caller may read these settings but not change them (`project_settings_set` would refuse it), so the apps show
+   * them with their controls off. Absent: it may, and from older hubs.
+   */
+  readOnly?: boolean;
   settings: ProjectSettings;
   truncated?: boolean;
 };

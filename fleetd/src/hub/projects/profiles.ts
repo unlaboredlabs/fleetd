@@ -121,6 +121,8 @@ function rowOf(r: Row): Profile {
     fast: Boolean(r.fast),
     default: Boolean(r.is_default),
     lead: Boolean(r.is_lead),
+    // Always "": an app from before Which profile for what reads it, and a missing one broke it.
+    note: "",
     updatedAt: r.set_at,
   } as Profile;
   if (r.refused !== null) p.refused = r.refused;

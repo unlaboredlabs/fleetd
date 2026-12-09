@@ -109,3 +109,15 @@ test("a chat on a machine the key can't read is left out, not refused", async ()
   const narrow = key("p_bobobobo", [{ role: "operate", machines: ["devbox"] }]);
   expect(ok(await set(narrow, sections)).sections).toEqual([sections[0]!]);
 });
+
+test("Hidden, where the apps keep a person's hidden bots, may share its name with a section of theirs", async () => {
+  const { get, set, ada } = setup();
+  const sections = [
+    { id: "s1", name: "Hidden", chats: [ref("shop")] },
+    { id: "~hidden", name: "Hidden", chats: [ref("site")] },
+  ];
+  ok(await set(ada, sections));
+  expect(await get(ada)).toEqual(sections);
+  // Two of the person's own of one name are still refused.
+  expect(refusal(await set(ada, [...sections, { id: "s2", name: "Hidden", chats: [ref("docs")] }]))).toStartWith("invalid: Two sections are named “Hidden”.");
+});

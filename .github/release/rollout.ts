@@ -12,7 +12,9 @@
 //                               and the phone's feeds offer, stage by stage; builds no longer listed lose their files
 //   rollout.ts halt <build>     nobody new takes <build>
 //   rollout.ts pull <build>     everyone on <build> goes back to the build before it
-//   rollout.ts resume <build>   undoes a halt or a pull
+//   rollout.ts app-pull <build> only <build>'s desktop app: the feeds offer the app before it, and apps on it step
+//                               back to that, whichever build built it; hubs keep the build
+//   rollout.ts resume <build>   undoes a halt, a pull or an app-pull
 //   rollout.ts urgent <build>   an urgent fix: <build> goes to everyone at once, without the first ring or the stages
 //                               (hubs on Update speed Steady still wait their 2 days)
 //   rollout.ts moving           exits 0 while a build waits on the gate or hasn't reached everyone yet, or a phone
@@ -207,10 +209,12 @@ export const nightlyFeed = (feed: string) => feed.replace(/^(version: .*)-edge\.
  */
 export function feedBuild(r: Rollout, percent: number, now: number, hasFeed: (build: string) => boolean): string | undefined {
   const good = (b: RolloutBuild) => b.haltedAt === undefined && b.pulledAt === undefined;
+  const appPulled = (version: string) => r.builds.some((x) => (x.appVersion ?? x.version) === version && x.appPulledAt !== undefined);
   for (const [i, b] of r.builds.entries()) {
     if (!good(b) || percentAt(b, now) < percent) continue;
     const app = b.appVersion === undefined ? r.builds.slice(i).find((x) => hasFeed(x.build)) : r.builds.find((x) => x.version === b.appVersion);
-    if (app !== undefined && good(app) && hasFeed(app.build)) return app.build;
+    // An app pulled alone (`app-pull`) is off the feeds as a pulled build's is, by whichever build carrying it was named.
+    if (app !== undefined && good(app) && !appPulled(app.version) && hasFeed(app.build)) return app.build;
   }
   return undefined;
 }
@@ -257,6 +261,7 @@ export function releaseNotes(r: Rollout, now: number): string {
     if (notes.length > 30) lines.push(`- and ${notes.length - 30} more`);
     if (notes.length === 0) lines.push("- No merged changes listed.");
     if (b.cloud?.startsWith("skipped") === true) lines.push(`- The cloud check was ${b.cloud}.`);
+    if (b.appPulledAt !== undefined) lines.push("- Its desktop app was pulled: apps on it went back to the app before.");
   }
   return lines.join("\n");
 }
@@ -501,7 +506,7 @@ function add(): void {
 /** How long after its pass a build reaches everyone. */
 const LAST_STAGE_MS = STAGES[STAGES.length - 1]!.afterMs;
 
-function flag(kind: "halt" | "pull" | "resume" | "pass" | "urgent", build: string): Rollout {
+function flag(kind: "halt" | "pull" | "app-pull" | "resume" | "pass" | "urgent", build: string): Rollout {
   const at = Date.now();
   const now = iso(at);
   const r = update(
@@ -516,6 +521,10 @@ function flag(kind: "halt" | "pull" | "resume" | "pass" | "urgent", build: strin
         if (b.pulledAt !== undefined) return false;
         b.pulledAt = now;
         b.wasHalted = true;
+      } else if (kind === "app-pull") {
+        // Hubs never read it, so Update speed Steady's never-halted rule stays as it is.
+        if (b.appPulledAt !== undefined) return false;
+        b.appPulledAt = now;
       } else if (kind === "pass") {
         if (b.hubPassedAt !== undefined) return false;
         b.hubPassedAt = now;
@@ -528,9 +537,10 @@ function flag(kind: "halt" | "pull" | "resume" | "pass" | "urgent", build: strin
         if (b.passedAt === undefined) b.cloud = "skipped: sent to everyone at once, as an urgent fix";
         b.passedAt = iso(at - LAST_STAGE_MS);
       } else {
-        if (b.haltedAt === undefined && b.pulledAt === undefined) return false;
+        if (b.haltedAt === undefined && b.pulledAt === undefined && b.appPulledAt === undefined) return false;
         delete b.haltedAt;
         delete b.pulledAt;
+        delete b.appPulledAt;
       }
       return true;
     },
@@ -539,12 +549,20 @@ function flag(kind: "halt" | "pull" | "resume" | "pass" | "urgent", build: strin
       if (!b) return false;
       if (kind === "halt") return b.haltedAt !== undefined;
       if (kind === "pull") return b.pulledAt !== undefined;
+      if (kind === "app-pull") return b.appPulledAt !== undefined;
       if (kind === "pass") return b.hubPassedAt !== undefined;
       if (kind === "urgent") return b.urgentAt !== undefined;
-      return b.haltedAt === undefined && b.pulledAt === undefined;
+      return b.haltedAt === undefined && b.pulledAt === undefined && b.appPulledAt === undefined;
     },
   );
-  const words = { resume: "resumed", pass: "passed the first ring's self-check", halt: "halted", pull: "pulled", urgent: "sent to everyone at once" } as const;
+  const words = {
+    resume: "resumed",
+    pass: "passed the first ring's self-check",
+    halt: "halted",
+    pull: "pulled",
+    "app-pull": "its desktop app pulled",
+    urgent: "sent to everyone at once",
+  } as const;
   console.log(`${build}: ${words[kind]}`);
   return r;
 }
@@ -721,12 +739,12 @@ if (import.meta.main) {
       phoneFlag(command.slice("phone-".length) as "halt" | "pull" | "resume" | "urgent", build);
       await tick();
     }
-    else if ((command === "halt" || command === "pull" || command === "resume" || command === "pass" || command === "urgent") && build) {
+    else if ((command === "halt" || command === "pull" || command === "app-pull" || command === "resume" || command === "pass" || command === "urgent") && build) {
       flag(command, build);
       await tick();
     } else {
       console.error(
-        "usage: rollout.ts add | tick | pass <build> | halt <build> | pull <build> | resume <build> | urgent <build> | phone-add <package> | phone-halt <id> | phone-pull <id> | phone-resume <id> | phone-urgent <id>",
+        "usage: rollout.ts add | tick | pass <build> | halt <build> | pull <build> | app-pull <build> | resume <build> | urgent <build> | phone-add <package> | phone-halt <id> | phone-pull <id> | phone-resume <id> | phone-urgent <id>",
       );
       process.exit(2);
     }

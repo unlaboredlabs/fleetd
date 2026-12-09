@@ -88,6 +88,8 @@ export const fixtures = [
   "sidebar-many-hubs",
   // Several hubs: Personal and Acme in one sidebar, and Acme unreachable beside Personal.
   "sidebar-hubs",
+  // Hidden (W1358): a section and three hidden bots, one waiting on you.
+  "sidebar-hidden",
   // The panel's Artifacts tab with a published artifact (fixtures/artifacts).
   "artifacts-published",
   // W533: agents' DMs to each other, on an agent's work, in Activity and in the lead chat's island (fixtures/dms).
@@ -231,6 +233,71 @@ export const screens: readonly Screen[] = [
     route: "#/project/buildbox/558dc655-fbca-48f0-abf1-6977a0709ea9?at=h2",
     fixtures: ["sidebar-hubs"],
     variant: "other-hub",
+  },
+  // Hidden (W1358): last, folded until opened, its dot for mobile, which waits on you; a bot's menu offers Hide.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sidebar-hidden"],
+    variant: "hidden",
+    open: async (page) => {
+      const hidden = page.locator("[data-section-label='~hidden']");
+      await expect(hidden).toHaveAttribute("aria-expanded", "false");
+      await expect(hidden.locator("[data-section-dot]")).toHaveCount(1);
+    },
+  },
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sidebar-hidden"],
+    variant: "hide-menu",
+    open: async (page) => {
+      await page.getByRole("button", { name: /^billing/ }).first().click({ button: "right" });
+      await expect(page.getByRole("menuitem", { name: "Hide", exact: true })).toBeVisible();
+    },
+  },
+  // The bot on screen hidden from its menu: out of sight, Hidden still folded.
+  {
+    id: "chat",
+    route: "#/project/buildbox/23bd779f-79e8-4cf9-a1ac-789afec612e4",
+    fixtures: ["sidebar-hidden"],
+    variant: "hide-open-bot",
+    open: async (page) => {
+      await page.getByRole("button", { name: /^inventory/ }).first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
+      const hidden = page.locator("[data-section-label='~hidden']");
+      await expect(hidden).toHaveText(/Hidden.*4/);
+      await expect(hidden).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator("section[aria-label='Bots']").getByRole("button", { name: /^inventory/ })).toHaveCount(0);
+    },
+  },
+  // ...and the pinned bot on screen hidden from its pin's menu: unpinned and out of sight, Hidden still folded.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sidebar-hidden"],
+    variant: "hide-pinned-open-bot",
+    open: async (page) => {
+      const bots = page.locator("section[aria-label='Bots']");
+      await bots.getByRole("button", { name: /^storefront/ }).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
+      const hidden = page.locator("[data-section-label='~hidden']");
+      await expect(hidden).toHaveText(/Hidden.*4/);
+      await expect(hidden).toHaveAttribute("aria-expanded", "false");
+      await expect(bots.getByRole("button", { name: /^storefront/ })).toHaveCount(0);
+    },
+  },
+  // ...opened: its bots, and a hidden bot's menu offers Unhide.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sidebar-hidden"],
+    variant: "hidden-open",
+    open: async (page) => {
+      await page.locator("[data-section-label='~hidden']").click();
+      await page.getByRole("button", { name: /^docs/ }).first().click({ button: "right" });
+      await expect(page.getByRole("menuitem", { name: "Unhide", exact: true })).toBeVisible();
+    },
   },
   // UX-1 [23]: a long reply streams in with the chat open, the typing bubble standing in for it; checked after its last
   // delta.
