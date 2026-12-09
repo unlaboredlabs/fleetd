@@ -113,7 +113,7 @@ function RunList({ rows, project, render, heads }: { rows: readonly Row[]; proje
                 <span className={s.sysTime}>{shortClock(r.item.at)}</span>
               </div>
             ) : null}
-            {r.kind === "message" ? render(r) : r.item.message !== undefined ? <EventBody project={project} message={r.item.message} /> : null}
+            {r.item.message !== undefined ? <EventBody project={project} message={r.item.message} /> : null}
           </div>
         ) : null,
       )}
@@ -123,7 +123,7 @@ function RunList({ rows, project, render, heads }: { rows: readonly Row[]; proje
 
 /**
  * A run of lines with nothing between them: one centred line of labels, one per kind ("Remembered · Repo added · Skill
- * saved", "5 texts with Tern"), each opening only its own lines under the line, one at a time.
+ * saved", "2 setup changes"), each opening only its own lines under the line, one at a time.
  */
 export function FoldLine({ row, project, render }: { row: Extract<Row, { kind: "fold" }>; project: ProjectRef; render: (r: Row) => ReactNode }) {
   const parts = partsOf(row.rows);

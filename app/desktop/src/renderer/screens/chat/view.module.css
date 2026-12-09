@@ -168,7 +168,7 @@
 .message,
 .quietRow,
 .day,
-.clock,
+.stamp,
 .top {
   max-width: calc(var(--measure) + 2 * var(--pad));
   margin: 0 auto;
@@ -185,21 +185,57 @@
 .messageHead {
   padding-top: var(--turn-gap);
 }
+/*
+ * A message from another bot's lead, an agent or an integration (FromLabel.tsx): one quiet centred line, "Message from
+ * [avatar] Shop", the same room above and below it, then the message's own bubbles, as the lead's are.
+ */
+.messageFrom {
+  --from-gap: var(--space-3);
+  padding-top: var(--from-gap);
+}
+.from {
+  align-self: stretch;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  /* The row's gap between its children (3 px) makes up the rest. */
+  margin-bottom: calc(var(--from-gap) - 3px);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.fromWho {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.fromAvatar {
+  flex: none;
+}
+.fromName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* Yours, on the right. */
 .mine {
   align-items: flex-end;
 }
 
 /*
- * A bubble with what goes beside it: the reply on hover, the time on hover. Three quarters of the
- * column at most, like a messaging app's; a rich block takes the column.
+ * A bubble with what goes beside it: the reply on hover, the time on hover. Most of the column at most (about 600 px
+ * of the 720 px measure, a comfortable line), still clear of the other side; a rich block takes the column.
  */
 .line {
   position: relative;
   display: flex;
   align-items: flex-end;
   gap: var(--space-1);
-  max-width: 80%;
+  max-width: 86%;
   min-width: 0;
 }
 .mine .line {
@@ -586,7 +622,7 @@ span.changeUndo {
   overflow-wrap: anywhere;
   user-select: text;
 }
-/* A day, "New" or "From before this chat": just the words, centred and quiet, with no rule on either side. */
+/* "New" or "From before this chat": just the words, centred and quiet, with no rule on either side. */
 .day {
   display: flex;
   justify-content: center;
@@ -602,10 +638,14 @@ span.changeUndo {
   letter-spacing: 0.01em;
   color: var(--quiet);
 }
-.clock {
+/*
+ * A day's first message or one after a long pause: "Today 10:27 AM", small, quiet and centred, no rule on either side,
+ * the same room above it as the turn under it keeps (.messageHead).
+ */
+.stamp {
   display: flex;
   justify-content: center;
-  padding-top: var(--space-4);
+  padding-top: var(--turn-gap);
 }
 /* One height whatever it says: the button turning into "Loading…" took what's under it up by the difference, against
    a reader scrolling up. */
@@ -617,8 +657,7 @@ span.changeUndo {
   padding-top: var(--space-4);
   padding-bottom: var(--space-2);
 }
-/* A message from before the chat existed (an old order's conversation), or from an agent's key: the same message, a
-   step quieter. */
+/* A message from before the chat existed (an old order's conversation): the same message, a step quieter. */
 .quietMessage .theirs {
   --text: var(--quiet);
 }
