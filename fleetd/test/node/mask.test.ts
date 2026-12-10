@@ -154,3 +154,43 @@ test("pieces are found in time linear in the output's length", () => {
   expect({ linear: ratio < 15 }).toEqual({ linear: true });
   expect(m.text(`${output(300_000)} ${body[2]!.slice(4, 30)}`)).toEndWith(" ***APP_KEY***");
 });
+
+test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapped-base64 forms without false positives", () => {
+  const body = Buffer.from("made-up filler for shell and base64 wrap tests, not a key: ".repeat(5) + "end.").toString("base64").match(/.{1,64}/g)!;
+  const pem = ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----"].join("\n");
+  // A secret stored with literal `\n` and a short 10-char body line (between MIN_LINE=8 and MIN_FRAGMENT=16) plus a 5-char line (< MIN_LINE).
+  const literalKey = ["-----BEGIN PRIVATE KEY-----", body[0]!, "short10chr", "tiny5", "-----END PRIVATE KEY-----"].join("\\n");
+  const quoted = `line one with "quotes"\nand a\\backslash\tline`;
+  const m = new Masker([
+    ["APP_KEY", pem],
+    ["LIT_KEY", literalKey],
+    ["QUOTED", quoted],
+  ]);
+
+  // `printf %q` (`$'...\n...'`) and double-quoted with literal `\n`.
+  const ansiC = `$'${pem.replaceAll("\n", "\\n")}'`;
+  const doubleQuoted = `"${pem.replaceAll("\n", "\\n")}"`;
+  for (const printed of [ansiC, doubleQuoted]) {
+    const masked = m.text(printed);
+    for (const line of body) expect(masked).not.toContain(line);
+    expect(masked).toContain("***APP_KEY***");
+  }
+  expect(m.text(`QUOTED="${JSON.stringify(quoted).slice(1, -1)}"`)).toBe('QUOTED="***QUOTED***"');
+
+  // Secret stored with literal `\n`: 10-char line is masked, PEM armor and 5-char line are left alone.
+  expect(m.text("line: short10chr")).toBe("line: ***LIT_KEY***");
+  expect(m.text("tiny5 stays")).toBe("tiny5 stays");
+  expect(m.text("-----BEGIN PRIVATE KEY-----")).toBe("-----BEGIN PRIVATE KEY-----");
+  expect(m.text("-----END PRIVATE KEY-----")).toBe("-----END PRIVATE KEY-----");
+
+  // `base64` (76-col wrap) and `base64 -w 64` (64-col wrap): every wrapped line >= MIN_LINE is masked.
+  const b64 = Buffer.from(pem, "utf8").toString("base64");
+  for (const width of [76, 64]) {
+    const wrapped = b64.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n");
+    const masked = m.text(wrapped);
+    for (const line of wrapped.split("\n")) {
+      if (line.length >= 8) expect(masked).not.toContain(line);
+    }
+    expect(masked).toContain("***APP_KEY***");
+  }
+});

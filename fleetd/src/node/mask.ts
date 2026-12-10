@@ -191,19 +191,29 @@ export class Masker {
       const url = b64.replace(/\+/g, "-").replace(/\//g, "_");
       const forms = [
         value,
+        JSON.stringify(value).slice(1, -1),
         b64,
         url,
         url.replace(/=+$/, ""),
         encodeBytes(value, "-_.!~*'()"),
         encodeBytes(value, "*-._", "+"),
         ...value
-          .split(/\r?\n/)
+          .split(/\r?\n|(?:\\r)?\\n/)
           .map((l) => l.trim())
-          .flatMap((l) => [l, l.replace(/=+$/, "")])
+          .flatMap((l) => [l, l.replace(/=+$/, ""), JSON.stringify(l).slice(1, -1)])
           .filter((l) => utf8(l).length >= MIN_LINE && !pemArmor(l) && l.length < value.length),
       ];
-      for (const form of forms) if (!this.patterns.some(([p]) => p === form)) this.patterns.push([form, shown]);
+      // Trailing short lines (MIN_LINE..MIN_FRAGMENT-1) of 64- and 76-column wrapped base64 (`base64`, `openssl base64`).
+      for (const encoded of b64 === url ? [b64] : [b64, url]) {
+        for (const width of [64, 76]) {
+          const tail = encoded.slice(Math.floor(encoded.length / width) * width);
+          if (tail.length >= MIN_LINE && tail.length < MIN_FRAGMENT) forms.push(tail, tail.replace(/=+$/, ""));
+        }
+      }
+      for (const form of forms) if (utf8(form).length >= MIN_LEN && !this.patterns.some(([p]) => p === form)) this.patterns.push([form, shown]);
       this.#fragments.add(value, shown);
+      this.#fragments.add(b64, shown);
+      if (url !== b64) this.#fragments.add(url, shown);
     }
     this.#sort();
   }

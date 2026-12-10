@@ -2564,14 +2564,41 @@ export class SessionService {
     return { kind: "session_copy", ...copy };
   }
 
-  /** Masks the session's secrets (and the values filled into its browsers) in claude's own file of it, here. A hosted
-   * session's file is its box's, and an Antigravity one keeps none of claude's. */
+  /** Masks the session's secrets (and the values filled into its browsers) in the harness's own transcript file(s),
+   * here. A hosted session's file is its box's. */
   #scrubTranscript(id: string, filled: [string, string][]): void {
     try {
       const row = this.store.session(id);
-      if (!row || row.local.hosted || overAcp(row.summary.model)) return;
-      const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-      if (file) scrubTranscript(file, this.#secrets(row), filled);
+      if (!row || row.local.hosted) return;
+      const secrets = this.#secrets(row);
+      if (!overAcp(row.summary.model)) {
+        const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
+        if (file) scrubTranscript(file, secrets, filled);
+        return;
+      }
+      // Antigravity (`agy/antigravity-cli/brain/<conv>/.system_generated/logs/*.jsonl`) and fx (`fx/**/*.jsonl`).
+      const dir = join(this.home, "sessions", id);
+      const brain = join(dir, "agy", "antigravity-cli", "brain");
+      if (existsSync(brain)) {
+        for (const conv of readdirSync(brain)) {
+          const logs = join(brain, conv, ".system_generated", "logs");
+          if (!existsSync(logs)) continue;
+          for (const name of readdirSync(logs)) {
+            if (name.endsWith(".jsonl")) scrubTranscript(join(logs, name), secrets, filled);
+          }
+        }
+      }
+      const fxDir = join(dir, "fx");
+      if (existsSync(fxDir)) {
+        const walk = (at: string) => {
+          for (const e of readdirSync(at, { withFileTypes: true })) {
+            const p = join(at, e.name);
+            if (e.isDirectory()) walk(p);
+            else if (e.name.endsWith(".jsonl")) scrubTranscript(p, secrets, filled);
+          }
+        };
+        walk(fxDir);
+      }
     } catch (error) {
       console.warn(`${nowIso()} WARN couldn't scrub a session's transcript {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
     }
