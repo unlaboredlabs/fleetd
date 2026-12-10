@@ -93,6 +93,7 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
     let recording = false;
     let heldJpeg: Buffer | undefined;
     let waitKey = false;
+    let lastKeyReq = 0;
     const pressed = { down: false };
 
     const sendHolder = (type: number, body: Buffer | Uint8Array) => {
@@ -109,9 +110,14 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
         s.write(pack(type, body));
         return;
       }
-      // H.264: on a stalled link, drop until the next keyframe so frames never pile up.
+      // H.264: on a stalled link, drop until the next keyframe and ask the encoder for one (rate-limited) so recovery is immediate.
       if (s.writableLength > BACKLOG) {
         waitKey = true;
+        const now = performance.now();
+        if (now - lastKeyReq >= 500) {
+          lastKeyReq = now;
+          sendPart(5, Buffer.from([wantH264 ? 1 : 0, 1]));
+        }
         return;
       }
       if (waitKey && !key) return;
