@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../../src/shared/github_placeholders.ts";
-import { addToPath, BLOCKED_LINE, binDir, ORDER_SCRIPT_ENV, UNRENEWED_LINE } from "../../src/node/order_token.ts";
+import { addToPath, BLOCKED_LINE, binDir, ORDER_SCRIPT_ENV, renewFor, UNRENEWED_LINE } from "../../src/node/order_token.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -29,7 +29,7 @@ function machine() {
   const fleetd = join(root, "fleetd");
   writeFileSync(
     fleetd,
-    `#!/bin/sh\necho "$*" >> ${root}/asked\nif [ -e ${root}/refuse ]; then echo "fleetd: GitHub answered 500" >&2; exit 1; fi\nprintf "export GH_TOKEN='ghs_renewed_now'\\n" > ${order}\n`,
+    `#!/bin/sh\necho "$*" >> ${root}/asked\nif [ -e ${root}/meanwhile ]; then printf "export GH_TOKEN='ghs_from_another_ask'\\n" > ${order}; fi\nif [ -e ${root}/refuse ]; then echo "fleetd: GitHub answered 500" >&2; exit 1; fi\nprintf "export GH_TOKEN='ghs_renewed_now'\\n" > ${order}\n`,
   );
   chmodSync(fleetd, 0o755);
   const env: Record<string, string> = { PATH: `${tools}:/usr/bin:/bin` };
@@ -46,7 +46,9 @@ function machine() {
   };
   const asked = () => (existsSync(join(root, "asked")) ? readFileSync(join(root, "asked"), "utf8").trim().split("\n") : []);
   const refuse = () => writeFileSync(join(root, "refuse"), "");
-  return { home, env, order, hold, run, asked, refuse };
+  /** Another of the order's agents' asks brings a token while this one's is refused. */
+  const meanwhile = () => writeFileSync(join(root, "meanwhile"), "");
+  return { home, env, order, hold, run, asked, refuse, meanwhile };
 }
 
 test("an agent's git and gh run the real ones with the order's token as the node holds it at each call", () => {
@@ -98,6 +100,15 @@ test("a placeholder the workspace can't renew now, or one for a GitHub taken bac
   expect(m.asked()).toEqual(["github-token renew"]);
 });
 
+test("an ask refused while another agent's ask brought the token: the push reads it, and goes out saying nothing", () => {
+  const m = machine();
+  m.hold(UNRENEWED_TOKEN);
+  m.refuse();
+  m.meanwhile();
+  expect(m.run("git", ["push"])).toEqual({ code: 0, out: "git ghs_from_another_ask", err: "" });
+  expect(m.asked()).toEqual(["github-token renew"]);
+});
+
 test("a wrapper never runs another fleetd wrapper as the tool, and says so when there is no real one", () => {
   const m = machine();
   m.hold("ghs_first");
@@ -111,4 +122,24 @@ test("a wrapper never runs another fleetd wrapper as the tool, and says so when 
   const none = Bun.spawnSync([join(binDir(m.home), "git"), "push"], { env: { PATH: "/nonexistent" }, stdout: "pipe", stderr: "pipe" });
   expect(none.exitCode).toBe(127);
   expect(none.stderr.toString()).toContain("no git on PATH");
+});
+
+test("a session in a hosted box has the renewed token in its box before its ask is answered, and none sent for a refusal", async () => {
+  const events: string[] = [];
+  const toBox = async (session: string) => {
+    events.push(`box ${session}`);
+  };
+  const yes = await renewFor("s1", async () => (events.push("hub"), { renewed: "yes" }), toBox);
+  expect(yes).toEqual({ renewed: "yes" });
+  expect(events).toEqual(["hub", "box s1"]);
+  expect(await renewFor("s1", async () => ({ renewed: "no", problem: "GitHub answered 500" }), toBox)).toEqual({ renewed: "no", problem: "GitHub answered 500" });
+  expect(events).toEqual(["hub", "box s1"]);
+  // A box that can't take it now: the answer stands, and the box's next look sends it.
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    expect(await renewFor("s2", async () => ({ renewed: "yes" }), async () => Promise.reject(new Error("link down")))).toEqual({ renewed: "yes" });
+  } finally {
+    console.warn = warn;
+  }
 });

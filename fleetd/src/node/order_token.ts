@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../shared/github_placeholders.ts";
 import type { Node } from "./api.ts";
 import { hubCall, onLocal } from "./browser/node.ts";
+import { mirrorNow } from "./place/hosted.ts";
 import { writeWrapper } from "./build_slots.ts";
 import type { Env } from "./util.ts";
 
@@ -81,11 +82,17 @@ case "\${GH_TOKEN:-}" in
     ${remote}
     if [ -n "$remote" ]; then
       if [ "$GH_TOKEN" = ${quoted(UNRENEWED_TOKEN)} ] && [ -n "\${FLEETD_NODE_SOCK:-}" ] && [ -n "$order" ]; then
-        ${exe.map(quoted).join(" ")} github-token renew </dev/null >/dev/null && current
+        # Read again whatever it answered: another agent's ask may have brought the token meanwhile. Why it failed is
+        # said only when the token is still the placeholder.
+        why=$(${exe.map(quoted).join(" ")} github-token renew 2>&1 </dev/null >/dev/null)
+        current
       fi
       case "$GH_TOKEN" in
         ${quoted(BLOCKED_TOKEN)}) echo ${quoted(BLOCKED_LINE)} >&2 ;;
-        ${quoted(UNRENEWED_TOKEN)}) echo ${quoted(UNRENEWED_LINE)} >&2 ;;
+        ${quoted(UNRENEWED_TOKEN)})
+          [ -n "\${why:-}" ] && printf '%s\\n' "$why" >&2
+          echo ${quoted(UNRENEWED_LINE)} >&2
+          ;;
       esac
     fi
     ;;
@@ -111,8 +118,29 @@ export function addToPath(home: string, env: Env, orderScript: string, exe: stri
 /** How long the node waits for the hub's renewal: it asks GitHub, then hands the token here. */
 const RENEW_WAIT_MS = 45_000;
 
-/** `github_token_renew` for a session's `fleetd github-token renew`: the hub renews the session's order's token now. */
+/**
+ * `github_token_renew` for `session`'s `fleetd github-token renew`: `ask` is the hub's renewal of the session's order's
+ * token, which hands it to this machine before it answers. A session in a hosted box gets it in the box before the
+ * answer too (`sendToBox`), as its `git` reads it there next; else the box's next look would, up to 30 s on, and the
+ * push would go out on the placeholder.
+ */
+export async function renewFor(
+  session: string,
+  ask: () => Promise<Record<string, unknown>>,
+  sendToBox: (session: string) => Promise<void> = mirrorNow,
+): Promise<Record<string, unknown>> {
+  const answer = await ask();
+  if (answer.renewed === "yes") {
+    await sendToBox(session).catch((error: unknown) =>
+      console.warn(`${new Date().toISOString()} WARN the order's renewed GitHub token didn't go into the session's box now: its next look sends it {"sessionId":"${session}","error":${JSON.stringify((error as Error).message)}}`),
+    );
+  }
+  return answer;
+}
+
 export function start(node: Node): void {
   // "/" is in no bot's workspace: the hub knows the call's task by its session.
-  onLocal(node, "github_token_renew", (session) => hubCall(node, "github_token_renew", {}, { threadId: session, cwd: "/", waitMs: RENEW_WAIT_MS }));
+  onLocal(node, "github_token_renew", (session) =>
+    renewFor(session, () => hubCall(node, "github_token_renew", {}, { threadId: session, cwd: "/", waitMs: RENEW_WAIT_MS })),
+  );
 }

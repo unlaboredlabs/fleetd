@@ -608,6 +608,47 @@ test("an agent whose git found its order's token a placeholder has it renewed no
   await expect(Promise.resolve().then(() => ask({ ...by, agent: { kind: "task", taskId: "T404" } } as never, { op: "github_token_renew" }))).rejects.toMatchObject({ code: "not_found" });
 });
 
+test("an order's agents pushing while its first ask waits on GitHub wait for it, and all go out on the one token it brings", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const { r, w } = order(l, "devbox", "acme/web");
+  l.clock.advance(61 * 60_000);
+  l.fake.down = true;
+  expect(await deliverAtLaunch(l.hub, r, w, undefined, true, r)).toBe(TOKEN_PENDING);
+  l.fake.down = false;
+  // The first agent's ask waits at GitHub; a second agent pushes meanwhile.
+  let go = () => {};
+  l.fake.hold = new Promise<void>((resolve) => (go = resolve));
+  const held = new Promise<void>((resolve) => (l.fake.onHold = resolve));
+  const first = renewNow(l.hub, w, "devbox");
+  await held;
+  l.fake.hold = undefined;
+  const minted = l.fake.minted.length;
+  const second = renewNow(l.hub, w, "devbox");
+  go();
+  expect(await Promise.all([first, second])).toEqual([{ renewed: "yes" }, { renewed: "yes" }]);
+  expect(l.fake.minted.length).toBe(minted + 1);
+  expect(n1.got.at(-1)!.token).toBe(l.fake.minted.at(-1)!);
+});
+
+test("an ask the hub hands no token for, as the App reaches the repository no more, is a no, not a yes", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  node(l, "devbox");
+  const { r, w } = order(l, "devbox", "acme/web");
+  l.clock.advance(61 * 60_000);
+  l.fake.down = true;
+  expect(await deliverAtLaunch(l.hub, r, w, undefined, true, r)).toBe(TOKEN_PENDING);
+  l.fake.down = false;
+  // The installation no longer takes acme/web: the order's token is taken back from the machine.
+  l.hub.db.conn.query("UPDATE repos SET repo_key = 'github.com/acme/gone'").run();
+  l.hub.db.conn.query("UPDATE work_projects SET repo_key = 'github.com/acme/gone'").run();
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "no", problem: "GitHub no longer gives the workspace a token for this order's repository" });
+});
+
 beforeEach(() => {
   n = 0;
 });
