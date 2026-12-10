@@ -1612,4 +1612,35 @@ test("a checker or breaker stopped by a usage limit never refutes its findings a
   });
   expect(one.k.host.sends.length).toBe(1);
   expect(one.k.host.sends[0]![1]).toContain("Breaker bug");
+
+  // 3. Hub restart after a usage-limited checker never stalls on a sliding relative reset deadline;
+  //    fresh Reviews/Panel retries cleanly, and an un-notified rate-limited failure caches its reset deadline once.
+  const restart = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")],
+  });
+  restart.k.pr(36, "fleetd/T36-a", { "src/c.ts": "export const c = 1;\n" });
+  const c3 = await restart.k.enqueue(36);
+  await restart.report("T50", c3.headSha, [f("src/c.ts", 1, "Restart bug")], { company: "claude", model: "claude-opus-5-5" });
+  expect(restart.k.host.spawns.length).toBe(2);
+  restart.k.host.tasks.set("T51", { ...restart.k.host.tasks.get("T51")!, state: "failed", resultTail: LIMITED });
+  await restart.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+
+  // Simulate hub restart with fresh Reviews/Panel on the same DB: must retry immediately instead of stalling forever!
+  withReviews(restart.k.train, restart.k.host);
+  restart.k.clock.ms += 10 * 60_000;
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(3);
+  expect(restart.k.host.spawns[2]!.title).toBe("Checking 1 finding on #36");
+
+  // Un-notified rate-limited failure (train.step sees it before task.failed): caches reset deadline once, retries after reset!
+  restart.k.host.tasks.set("T52", { ...restart.k.host.tasks.get("T52")!, state: "failed", resultTail: LIMITED });
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(3);
+  restart.k.clock.ms += 4 * 60_000;
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(3);
+  restart.k.clock.ms += 30_000;
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(4);
+  expect(restart.k.host.spawns[3]!.title).toBe("Checking 1 finding on #36");
 });

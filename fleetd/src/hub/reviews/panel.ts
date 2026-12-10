@@ -1382,10 +1382,13 @@ export class Panel {
     const role = this.db
       .query<{ role: string }, [string]>("SELECT role FROM review_tasks WHERE task_id = ?1")
       .get(checkTask)?.role;
+    if (role === "panel_limited") return 0;
     const tail = this.g.host.task(checkTask)?.resultTail ?? "";
     const stop = limitStop(tail, this.g.train.nowMs());
-    if (role !== "panel_limited" && stop === undefined) return undefined;
-    return stop?.resetMs ?? 0;
+    if (stop === undefined) return undefined;
+    const until = stop.resetMs ?? 0;
+    this.limitedUntil.set(checkTask, until);
+    return until;
   }
 
   /**
