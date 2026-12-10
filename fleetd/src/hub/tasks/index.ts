@@ -1809,6 +1809,7 @@ export class Tasks {
       }
       checked = [scope, observed];
     }
+    await this.ports.refreshModels?.();
     const release = await this.lock.acquire();
     let stored: StoredTask;
     let note: string | undefined;

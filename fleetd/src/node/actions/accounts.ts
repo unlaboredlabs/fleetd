@@ -9,7 +9,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ClaudeAccount } from "../../shared/contracts.ts";
+import type { AiCompany, ClaudeAccount } from "../../shared/contracts.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { ApiModel, ClaudeSecretSet } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
@@ -208,14 +208,14 @@ export function accountSettingsEnv(accountVars: Vars): Env {
 
 /** The models the hub's API key offers: `GET /v1/models` at its endpoint, else at the Anthropic API. Throws why not,
  * with the key masked, when the node holds no key or the endpoint lists none (a gateway without the Models API). */
-export async function hubModels(home: string): Promise<ApiModel[]> {
+export async function hubModels(home: string, fetcher: Fetcher = fetch): Promise<ApiModel[]> {
   const file = read(home, { kind: "hub" });
   if (!file) throw new Error("this machine holds no workspace API key");
   const base = (file.endpoint ?? "https://api.anthropic.com").replace(/\/+$/, "");
   const masker = new Masker([[API_KEY_ENV, file.value]]);
   let response: Response;
   try {
-    response = await fetch(`${base}/v1/models?limit=1000`, {
+    response = await fetcher(`${base}/v1/models?limit=1000`, {
       headers: { "x-api-key": file.value, "anthropic-version": "2023-06-01" },
       signal: AbortSignal.timeout(10_000),
     });
@@ -235,6 +235,78 @@ export async function hubModels(home: string): Promise<ApiModel[]> {
   );
   if (!models.length) throw new Error(`the Models API at ${base} listed no models`);
   return models;
+}
+
+/** The models the workspace's Gemini key offers: paginated `GET /v1beta/models` at its endpoint, else Google's API. */
+export async function geminiModels(home: string, fetcher: Fetcher = fetch): Promise<ApiModel[]> {
+  const file = readSecret(join(home, GEMINI_FILE), GEMINI_SHOWN);
+  if (!file) throw new Error("this machine holds no Gemini key");
+  const base = (file.endpoint ?? GEMINI_API).replace(/\/+$/, "");
+  const masker = new Masker([[GEMINI_KEY_ENV, file.value]]);
+  const signal = AbortSignal.timeout(10_000);
+  const models: ApiModel[] = [];
+  let page: string | undefined;
+  for (let i = 0; i < 10; i++) {
+    const url = `${base}/v1beta/models?pageSize=1000${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`;
+    let response: Response;
+    try {
+      response = await fetcher(url, { headers: { "x-goog-api-key": file.value }, signal });
+    } catch (error) {
+      throw new Error(masker.text(`the Gemini Models API at ${base} didn't answer: ${(error as Error).message}`));
+    }
+    if (!response.ok) throw new Error(`the Gemini Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
+    let body: { models?: { name?: unknown; displayName?: unknown }[]; nextPageToken?: unknown };
+    try {
+      body = (await response.json()) as typeof body;
+      if (!Array.isArray(body.models)) throw new Error("no models");
+    } catch (error) {
+      throw new Error(masker.text(`the Gemini Models API at ${base} sent no model list: ${(error as Error).message}`));
+    }
+    for (const m of body.models) {
+      if (typeof m?.name !== "string") continue;
+      const id = m.name.replace(/^models\//, "");
+      if (id) models.push({ id, ...(typeof m.displayName === "string" ? { displayName: m.displayName } : {}) });
+    }
+    page = typeof body.nextPageToken === "string" && body.nextPageToken ? body.nextPageToken : undefined;
+    if (!page) break;
+  }
+  if (!models.length) throw new Error(`the Gemini Models API at ${base} listed no models`);
+  return models;
+}
+
+/** The models the workspace's OpenAI key offers: `GET /models` at its endpoint, else OpenAI's API. */
+export async function openaiModels(home: string, fetcher: Fetcher = fetch): Promise<ApiModel[]> {
+  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  if (!file) throw new Error("this machine holds no OpenAI key");
+  const base = (file.endpoint ?? OPENAI_API).replace(/\/+$/, "");
+  const masker = new Masker([[OPENAI_KEY_ENV, file.value]]);
+  let response: Response;
+  try {
+    response = await fetcher(`${base}/models`, {
+      headers: { authorization: `Bearer ${file.value}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    throw new Error(masker.text(`the OpenAI Models API at ${base} didn't answer: ${(error as Error).message}`));
+  }
+  if (!response.ok) throw new Error(`the OpenAI Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
+  let page: { data?: { id?: unknown }[] };
+  try {
+    page = (await response.json()) as typeof page;
+    if (!Array.isArray(page.data)) throw new Error("no data");
+  } catch (error) {
+    throw new Error(masker.text(`the OpenAI Models API at ${base} sent no model list: ${(error as Error).message}`));
+  }
+  const models = page.data.flatMap((m) => (typeof m?.id === "string" && m.id ? [{ id: m.id }] : []));
+  if (!models.length) throw new Error(`the OpenAI Models API at ${base} listed no models`);
+  return models;
+}
+
+/** The models the workspace's key for `provider` lists at its endpoint. */
+export function providerModels(home: string, provider: AiCompany = "claude", fetcher: Fetcher = fetch): Promise<ApiModel[]> {
+  if (provider === "google") return geminiModels(home, fetcher);
+  if (provider === "openai") return openaiModels(home, fetcher);
+  return hubModels(home, fetcher);
 }
 
 export const ENDPOINT_PROBE_MS = 5_000;
