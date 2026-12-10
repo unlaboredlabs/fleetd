@@ -8,11 +8,15 @@
 // frame is acked on the peer as it lands, so the node paces it as the hub paces its socket.
 import { RTC_QUIET_MS, RTC_STUN, type BrowserFrame, type BrowserInput, type RtcFromApp, type RtcFromNode } from "../../../shared/contracts";
 import { toBase64 } from "../../../shared/base64";
-import type { HubFrame } from "../../../shared/hub";
+import { attachFrameBytes, type HubFrame } from "../../../shared/hub";
 import type { DataLayer } from "../../src/data/queries";
 
 /** The longest the window gathers its candidates before it offers what it has. */
-export const GATHER_MS = 2_000;
+export const GATHER_MS = 1_500;
+/** Grace window after the first STUN server-reflexive candidate arrives so secondary interfaces don't stall offer creation. */
+const SRFLX_GRACE_MS = 150;
+/** Grace window after the first host candidate arrives (lets STUN reply on WAN while staying fast on local/offline networks). */
+const HOST_GRACE_MS = 400;
 /** An offer with no answer by then, or channels not open by then, is given up on. */
 export const OPEN_MS = 15_000;
 /** The waits before each new peer after one failed, the last repeating. */
@@ -200,8 +204,10 @@ export class RtcViewer {
     this.#parts = [];
     this.#send({ t: "ack", seq: head.seq });
     const { t: _t, kind, bytes: _n, ...rest } = head;
-    const b64 = toBase64(bytes);
-    const frame: BrowserFrame = { ...rest, link: this.#link, ...(kind === "h264" ? { h264B64: b64 } : { jpegB64: b64 }) };
+    const frame: BrowserFrame =
+      kind === "h264"
+        ? attachFrameBytes({ ...rest, link: this.#link, h264B64: "" }, bytes)
+        : attachFrameBytes({ ...rest, link: this.#link, jpegB64: toBase64(bytes) }, bytes);
     this.seams.frame({ t: "browser_frame", frame, rtc: true });
     if (!this.#carrying && this.#peer !== null) {
       this.#carrying = true;
@@ -254,20 +260,39 @@ export class RtcViewer {
   }
 }
 
-/** Resolves once `pc` has gathered its candidates, or after `ms` with those it has. */
+/** Resolves once `pc` has gathered its candidates, shortly after a usable STUN/host candidate arrives, or after `ms`. */
 function gathered(pc: RTCPeerConnection, ms: number): Promise<void> {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
+    let early: ReturnType<typeof setTimeout> | undefined;
+    let sawSrflx = false;
+    let sawHost = false;
     const done = () => {
       clearTimeout(timer);
+      if (early !== undefined) clearTimeout(early);
       pc.removeEventListener("icegatheringstatechange", check);
+      pc.removeEventListener("icecandidate", onCandidate);
       resolve();
     };
     const check = () => {
       if (pc.iceGatheringState === "complete") done();
     };
+    const onCandidate = (e: Event) => {
+      const c = (e as RTCPeerConnectionIceEvent).candidate;
+      if (c === null) return done();
+      const s = c.candidate ?? "";
+      if (!sawSrflx && (c.type === "srflx" || s.includes(" typ srflx"))) {
+        sawSrflx = true;
+        if (early !== undefined) clearTimeout(early);
+        early = setTimeout(done, SRFLX_GRACE_MS);
+      } else if (!sawSrflx && !sawHost && (c.type === "host" || s.includes(" typ host"))) {
+        sawHost = true;
+        early = setTimeout(done, HOST_GRACE_MS);
+      }
+    };
     const timer = setTimeout(done, ms);
     pc.addEventListener("icegatheringstatechange", check);
+    pc.addEventListener("icecandidate", onCandidate);
   });
 }
 

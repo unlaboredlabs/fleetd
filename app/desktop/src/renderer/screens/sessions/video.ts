@@ -6,10 +6,11 @@
 // are drawn into the canvas too, so it always holds the newest picture whichever way it came: a device frame that takes
 // the surface (a 3D one's texture) never needs the <img>. A frame let go unread watches anew (a JPEG, then a keyframe);
 // a decoder that fails watches without H.264, JPEG from then on.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BrowserFrame } from "../../../shared/contracts";
 import { H264_CODEC, H264_CONFIG } from "../../../shared/h264";
-import { useData } from "../../src/data/react";
+import { frameBytesOf } from "../../../shared/hub";
+import { useData, useDataLayer } from "../../src/data/react";
 import { Surface } from "./player";
 import { perfDecodeIn, perfDecodeOut, perfDrawn } from "./perf";
 
@@ -20,7 +21,8 @@ const bytes = (b64: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(b64
 /** Where an H.264 frame goes: into the decoder as a chunk, or nowhere while the decoder waits for a keyframe. */
 export function chunkOf(frame: BrowserFrame, keyed: boolean): EncodedVideoChunkInit | undefined {
   if (frame.h264B64 === undefined || (!frame.key && !keyed)) return undefined;
-  return { type: frame.key ? "key" : "delta", timestamp: frame.seq * 1000, data: bytes(frame.h264B64) };
+  const data = frameBytesOf(frame) ?? bytes(frame.h264B64);
+  return { type: frame.key ? "key" : "delta", timestamp: frame.seq * 1000, data };
 }
 
 /**
@@ -42,31 +44,36 @@ export function useVideo(
   under: number | undefined,
   again: () => void,
   jpeg: () => void,
-  picture?: { readonly seq: number; readonly jpegB64?: string | undefined },
+  picture?: BrowserFrame,
 ) {
+  const layer = useDataLayer();
   const video = useData((st) => (on && st.browserVideo?.sessionId === sessionId ? st.browserVideo : undefined));
   const surface = useMemo(() => new Surface(document.createElement("canvas")), []);
   const decoder = useRef<VideoDecoder | null>(null);
   const keyed = useRef(false);
   const decoded = useRef(-1);
+  const linkRef = useRef<number | undefined>(undefined);
+  const underRef = useRef(under);
+  underRef.current = under;
   // The newest picture drawn, by its frame's seq, for the session it was drawn for.
   const [drawn, setDrawn] = useState<{ sessionId: string; seq: number } | undefined>(undefined);
   // The newest picture's seq on the canvas, H.264's or a JPEG's: an older one that decodes late isn't drawn over it.
   const onCanvas = useRef(-1);
+  const resetDecoder = useCallback(() => {
+    if (decoder.current?.state !== "closed") decoder.current?.close();
+    decoder.current = null;
+    keyed.current = false;
+    decoded.current = -1;
+    onCanvas.current = -1;
+    setDrawn(undefined);
+  }, []);
   // A node that linked again (restarted, or the next server that took the screen over) counts its frames from the
   // start: its stream is decoded afresh, as another session's is.
   const link = video?.link;
-  useEffect(
-    () => () => {
-      if (decoder.current?.state !== "closed") decoder.current?.close();
-      decoder.current = null;
-      keyed.current = false;
-      decoded.current = -1;
-      onCanvas.current = -1;
-      setDrawn(undefined);
-    },
-    [sessionId, link],
-  );
+  useEffect(() => {
+    linkRef.current = link;
+    return resetDecoder;
+  }, [sessionId, link, resetDecoder]);
   // A JPEG newer than the canvas's picture, drawn into it once decoded (off the page's main work): only while the
   // canvas shows (its H.264 drew) or something takes its pictures (a 3D frame), never for a hidden canvas nobody
   // reads. JPEG and H.264 frames share one count, so while H.264 shows, the JPEG beneath is older than the canvas's
@@ -77,11 +84,12 @@ export function useVideo(
   const shows = drawn !== undefined && drawn.sessionId === sessionId && drawn.seq > (under ?? 0);
   const wanted = shows || surface.taken();
   useEffect(() => {
-    if (jpegB64 === undefined || jpegSeq === undefined || !wanted || typeof createImageBitmap === "undefined") return undefined;
+    if (picture === undefined || jpegB64 === undefined || jpegSeq === undefined || !wanted || typeof createImageBitmap === "undefined") return undefined;
     if (!shows && jpegSeq < onCanvas.current) onCanvas.current = -1;
     if (jpegSeq <= onCanvas.current) return undefined;
     let live = true;
-    void createImageBitmap(new Blob([bytes(jpegB64)], { type: "image/jpeg" })).then(
+    const raw = frameBytesOf(picture) ?? bytes(jpegB64);
+    void createImageBitmap(new Blob([raw], { type: "image/jpeg" })).then(
       (bitmap) => {
         if (live && jpegSeq > onCanvas.current) {
           onCanvas.current = jpegSeq;
@@ -94,47 +102,52 @@ export function useVideo(
     return () => {
       live = false;
     };
-  }, [jpegB64, jpegSeq, surface, wanted, shows]);
-  useEffect(() => {
-    if (video === undefined || typeof VideoDecoder === "undefined") return;
-    const { fresh, lost } = unread(video.frames, video.dropped, decoded.current);
-    const newest = fresh.at(-1);
-    if (newest === undefined) return;
-    decoded.current = newest.seq;
-    if (lost) {
-      keyed.current = false;
-      again();
-    }
-    let d = decoder.current;
-    if (d === null || d.state === "closed") {
-      d = new VideoDecoder({
-        output: (decodedPicture) => {
-          const seq = decodedPicture.timestamp / 1000;
-          perfDecodeOut(sessionId, seq);
-          if (seq > onCanvas.current) {
-            onCanvas.current = seq;
-            surface.draw(decodedPicture, decodedPicture.displayWidth, decodedPicture.displayHeight);
-            perfDrawn(sessionId, seq, decodedPicture.displayWidth, decodedPicture.displayHeight);
-            setDrawn({ sessionId, seq });
-          }
-          decodedPicture.close();
-        },
-        // This app can't decode what comes: JPEG from now on. The canvas's H.264 picture goes stale, so it stops
-        // showing, and the next JPEG draws whatever its seq (a relinked node counts from the start again).
-        error: () => {
-          keyed.current = false;
-          decoder.current = null;
-          onCanvas.current = -1;
-          setDrawn(undefined);
-          jpeg();
-        },
-      });
-      d.configure(H264_CONFIG);
-      decoder.current = d;
-    }
-    for (const frame of fresh) {
+  }, [picture, jpegB64, jpegSeq, surface, wanted, shows]);
+
+  const decodeFrame = useCallback(
+    (frame: BrowserFrame) => {
+      if (typeof VideoDecoder === "undefined" || frame.h264B64 === undefined) return;
+      if (frame.link !== linkRef.current) {
+        linkRef.current = frame.link;
+        resetDecoder();
+      }
+      if (frame.seq <= decoded.current) return;
+      decoded.current = frame.seq;
+      let d = decoder.current;
+      if (d === null || d.state === "closed") {
+        d = new VideoDecoder({
+          output: (decodedPicture) => {
+            const seq = decodedPicture.timestamp / 1000;
+            perfDecodeOut(sessionId, seq);
+            if (seq > onCanvas.current) {
+              onCanvas.current = seq;
+              surface.draw(decodedPicture, decodedPicture.displayWidth, decodedPicture.displayHeight);
+              perfDrawn(sessionId, seq, decodedPicture.displayWidth, decodedPicture.displayHeight);
+              // Only update React state when transitioning from JPEG/hidden to showing the H.264 canvas:
+              // steady-state 60 fps decoding triggers zero React re-renders.
+              setDrawn((prev) =>
+                prev !== undefined && prev.sessionId === sessionId && prev.seq > (underRef.current ?? 0)
+                  ? prev
+                  : { sessionId, seq },
+              );
+            }
+            decodedPicture.close();
+          },
+          // This app can't decode what comes: JPEG from now on. The canvas's H.264 picture goes stale, so it stops
+          // showing, and the next JPEG draws whatever its seq (a relinked node counts from the start again).
+          error: () => {
+            keyed.current = false;
+            decoder.current = null;
+            onCanvas.current = -1;
+            setDrawn(undefined);
+            jpeg();
+          },
+        });
+        d.configure(H264_CONFIG);
+        decoder.current = d;
+      }
       const chunk = chunkOf(frame, keyed.current);
-      if (chunk === undefined) continue;
+      if (chunk === undefined) return;
       if (frame.key === true) keyed.current = true;
       try {
         perfDecodeIn(sessionId, frame.seq);
@@ -143,9 +156,29 @@ export function useVideo(
         // A chunk the decoder refuses outright: start again at a keyframe.
         keyed.current = false;
         again();
-        return;
       }
+    },
+    [sessionId, again, jpeg, surface, resetDecoder],
+  );
+
+  // Direct fast path: decode incoming H.264 frames synchronously on arrival without waiting for rAF or React.
+  useEffect(() => {
+    if (!on) return undefined;
+    return layer.onScreenFrame((hubFrame) => {
+      if (hubFrame.frame.sessionId === sessionId) decodeFrame(hubFrame.frame);
+    });
+  }, [layer, sessionId, on, decodeFrame]);
+
+  // Catch-up path: any frames buffered in the store before the direct listener attached (or pushed directly in tests).
+  useEffect(() => {
+    if (video === undefined || typeof VideoDecoder === "undefined") return;
+    const { fresh, lost } = unread(video.frames, video.dropped, decoded.current);
+    if (fresh.length === 0) return;
+    if (lost) {
+      keyed.current = false;
+      again();
     }
-  }, [video, sessionId, again, jpeg, surface]);
+    for (const frame of fresh) decodeFrame(frame);
+  }, [video, again, decodeFrame]);
   return { surface, on: shows };
 }

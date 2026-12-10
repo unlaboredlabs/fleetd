@@ -108,6 +108,8 @@ export interface DataLayer {
   frame(frame: HubFrame): void;
   /** Each `browser_rtc` frame from main from now on, until the returned stop. */
   onRtc(fn: (frame: Extract<HubFrame, { t: "browser_rtc" }>) => void): () => void;
+  /** Each live `browser_frame` as it arrives, bypassing rAF batching and React renders (for WebCodecs decode and perf). */
+  onScreenFrame(fn: (frame: Extract<HubFrame, { t: "browser_frame" }>) => void): () => void;
 }
 
 /** `window.fleetd.hub` for one hub: every call names it. */
@@ -437,9 +439,43 @@ export const createDataLayer = (
     flush();
   };
   const rtcListeners = new Set<(frame: Extract<HubFrame, { t: "browser_rtc" }>) => void>();
+  const screenFrameListeners = new Set<(frame: Extract<HubFrame, { t: "browser_frame" }>) => void>();
+  /** Newest seq delivered directly per session+link, so stale/duplicate frames are dropped before decode. */
+  let lastScreen: { sessionId: string; link: number | undefined; seq: number } | undefined;
   const onFrame = (frame: HubFrame) => {
     if (frame.t === "browser_rtc") {
       for (const fn of [...rtcListeners]) fn(frame);
+      return;
+    }
+    if (frame.t === "browser_frame") {
+      const s = store.getState();
+      const f = frame.frame;
+      if (frame.rtc !== true && s.browserRtc === f.sessionId) return;
+      if (lastScreen !== undefined && lastScreen.sessionId === f.sessionId && lastScreen.link === f.link && lastScreen.seq >= f.seq) return;
+      lastScreen = { sessionId: f.sessionId, link: f.link, seq: f.seq };
+      if (screenFrameListeners.size > 0) {
+        for (const fn of [...screenFrameListeners]) fn(frame);
+        // Steady-state H.264 frames with unchanged metadata go straight to the decoder without mutating Zustand
+        // or re-rendering React on every frame.
+        const shown = s.browserFrame;
+        if (
+          f.h264B64 !== undefined &&
+          shown !== undefined &&
+          shown.sessionId === f.sessionId &&
+          shown.link === f.link &&
+          s.browserWaiting?.sessionId !== f.sessionId &&
+          (frame.rtc !== true || s.browserRtc === f.sessionId) &&
+          shown.width === f.width &&
+          shown.height === f.height &&
+          shown.control === f.control &&
+          shown.url === f.url
+        ) {
+          return;
+        }
+      }
+      // First frame, JPEGs, and metadata transitions apply immediately without waiting for the next animation frame.
+      flushNow();
+      apply([[frame, now()]]);
       return;
     }
     if (frame.t === "state" || frame.t === "snapshot") {
@@ -468,6 +504,10 @@ export const createDataLayer = (
     onRtc: (fn) => {
       rtcListeners.add(fn);
       return () => void rtcListeners.delete(fn);
+    },
+    onScreenFrame: (fn) => {
+      screenFrameListeners.add(fn);
+      return () => void screenFrameListeners.delete(fn);
     },
     start: () => {
       // The first connect's quiet seconds (DataState.starting), until the hub's first state ends them sooner.
