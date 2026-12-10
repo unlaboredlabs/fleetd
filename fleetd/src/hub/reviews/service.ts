@@ -336,7 +336,16 @@ export class Reviews implements ReviewGate {
     return patchId;
   }
 
-  private resolvedOn(changeId: string, patchId: string): boolean {
+  private resolvedOn(changeId: string, patchId: string, headSha?: string): boolean {
+    if (headSha !== undefined) {
+      return (
+        this.db
+          .query(
+            "SELECT 1 FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'resolved' AND (head_sha = ?3 OR head_sha IS NULL) LIMIT 1",
+          )
+          .get(changeId, patchId, headSha) !== null
+      );
+    }
     return (
       this.db.query("SELECT 1 FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'resolved' LIMIT 1").get(changeId, patchId) !== null
     );
@@ -428,8 +437,8 @@ export class Reviews implements ReviewGate {
     const isCarried = rebasedRow !== undefined && carries(rebasedRow.outcome);
     const existingIdx = isCarried
       ? stored.findIndex((r) => r.headSha === rebasedRow.fromHead)
-      : stored.findIndex((r) => r.patchId === patchId);
-    const resolvedHere = this.resolvedOn(change.changeId, patchId);
+      : stored.findIndex((r) => r.patchId === patchId && r.headSha === change.headSha);
+    const resolvedHere = this.resolvedOn(change.changeId, patchId, change.headSha);
     const round = existingIdx >= 0 ? stored[existingIdx]!.round : isCarried ? 1 : stored.length + 1;
     const prior = existingIdx >= 0 ? (resolvedHere ? stored : stored.slice(0, existingIdx)) : isCarried ? [] : stored;
     const earlierMustFixes = prior.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
@@ -725,8 +734,8 @@ export class Reviews implements ReviewGate {
       const actualModel = task.model ?? spawnModel;
       const actualCompany = task.company ?? spawnCompany ?? (actualModel ? companyOf(actualModel) : undefined);
       this.db
-        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6)")
-        .run(task.taskId, change.changeId, patchId, lane, actualCompany ?? null, actualModel ?? null);
+        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model, head_sha) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6, ?7)")
+        .run(task.taskId, change.changeId, patchId, lane, actualCompany ?? null, actualModel ?? null, change.headSha);
       for (const item of inserted) {
         this.db
           .query("UPDATE review_checks SET check_task = ?3, kind = ?4, company = ?5, model = ?6 WHERE task_id = ?1 AND n = ?2")
@@ -873,19 +882,39 @@ export class Reviews implements ReviewGate {
         const still = this.panel.state(change.changeId, patchId)?.missing[0];
         return still === undefined ? RETRIED_LANE : heldLine(still.lane, still.why);
       }
-      this.train.records.db.transaction((c) => {
-        c.query(
-          `UPDATE review_tasks SET role = 'resolved' WHERE change_id = ?1 AND (
-             (patch_id = ?2 AND role IN ('reviewer', 'tools_failed', 'limited'))
-             OR task_id IN (SELECT task_id FROM review_bindings WHERE patch_id = ?2 AND blocking > 0))`,
-        ).run(change.changeId, patchId);
-        c.query("DELETE FROM review_stalls WHERE change_id = ?1 AND patch_id = ?2").run(change.changeId, patchId);
-        c.query("DELETE FROM review_blocked WHERE change_id = ?1 AND patch_id = ?2").run(change.changeId, patchId);
-      });
-      this.panel.reset(change.changeId, patchId);
+      this.putPatch(change.changeId, change.headSha, patchId);
+      this.clearBlocked(change.changeId, patchId);
       await this.spawnReviewer(change, patchId);
       return findings ? RESOLVED : RESTARTED;
     });
+  }
+
+  /** Marks prior review/panel tasks on `(changeId, patchId)` resolved so a fresh review can start for the current head. */
+  private clearBlocked(changeId: string, patchId: string): void {
+    this.train.records.db.transaction((c) => {
+      c.query(
+        `UPDATE review_tasks SET role = 'resolved' WHERE change_id = ?1 AND (
+           (patch_id = ?2 AND role IN ('reviewer', 'tools_failed', 'limited'))
+           OR task_id IN (SELECT task_id FROM review_bindings WHERE patch_id = ?2 AND blocking > 0))`,
+      ).run(changeId, patchId);
+      c.query("DELETE FROM review_stalls WHERE change_id = ?1 AND patch_id = ?2").run(changeId, patchId);
+      c.query("DELETE FROM review_blocked WHERE change_id = ?1 AND patch_id = ?2").run(changeId, patchId);
+    });
+    this.panelPosted.delete(`${changeId}\u0000${patchId}`);
+    this.panel.reset(changeId, patchId);
+  }
+
+  /** Whether every active bound verdict on `(changeId, patchId)` reviewed a different head than `headSha`. */
+  private blockedOnOtherHead(changeId: string, patchId: string, headSha: string): boolean {
+    const heads = this.db
+      .query<{ pr_head_sha: string }, [string, string]>(
+        `SELECT DISTINCT b.pr_head_sha
+           FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
+           WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded')`,
+      )
+      .all(changeId, patchId)
+      .map((r) => r.pr_head_sha);
+    return heads.length > 0 && heads.every((h) => h !== headSha);
   }
 
   private reviewerBoundRows(changeId: string, patchId: string) {
@@ -947,6 +976,13 @@ export class Reviews implements ReviewGate {
     return this.gateFor(change, change.patchId)[0].ready;
   }
 
+  /** Whether blocking findings (not a round-limit hold) currently hold `change`'s patch waiting for a new head. */
+  blocked(change: Change): boolean {
+    if (change.patchId === undefined) return false;
+    if (getCouncil(this.db, change.changeId)?.needsYou !== undefined) return false;
+    return this.gateFor(change, change.patchId)[0].waitingForHead;
+  }
+
   private cachedDeltaRanges(change: Change, patchId: string): Map<string, [number, number][]> | undefined {
     const rounds = listRounds(this.db, change.changeId);
     if (rounds.length === 0 || rounds[0]!.patchId === patchId) return undefined;
@@ -981,7 +1017,7 @@ export class Reviews implements ReviewGate {
       priorMusts.length > 0
         ? priorMusts.map((f, i) => `${f.id ?? `M${i + 1}`}: ${where(f) ? `\`${where(f)}\`: ` : ""}${f.claim}`).join("\n")
         : undefined;
-    const roundNum = storedRounds.find((r) => r.patchId === patchId)?.round ?? storedRounds.length + 1;
+    const roundNum = storedRounds.find((r) => r.patchId === patchId && r.headSha === change.headSha)?.round ?? storedRounds.length + 1;
     const repros = conflicts ? [] : this.panel.reprosBefore(change.changeId, patchId);
 
     // If panel.ts implements the full council hook (`startCouncil`), delegate member spawning to it.
@@ -1052,8 +1088,8 @@ export class Reviews implements ReviewGate {
     const model = task.model ?? this.defaultModelId(change);
     const company = task.company ?? companyOf(model);
     this.db
-      .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, company, model) VALUES (?1, ?2, 'reviewer', ?3, ?4, ?5)")
-      .run(task.taskId, change.changeId, patchId, company, model);
+      .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, company, model, head_sha) VALUES (?1, ?2, 'reviewer', ?3, ?4, ?5, ?6)")
+      .run(task.taskId, change.changeId, patchId, company, model, change.headSha);
     setRound(this.db, change.changeId, roundNum, this.nowMs());
     if (!conflicts) {
       try {
@@ -1198,6 +1234,17 @@ export class Reviews implements ReviewGate {
     const [before, reviews] = this.gateFor(change, patchId);
     if (before.ready) return this.unlessHeld(change, { kind: "ready", reviews });
     if (before.waitingForHead) {
+      if (this.blockedOnOtherHead(change.changeId, patchId, change.headSha)) {
+        this.clearBlocked(change.changeId, patchId);
+        if (change.lastError?.startsWith(BLOCKED)) {
+          this.train.update(change.changeId, ["reviewing"], (c) => {
+            const { lastError: _, ...rest } = c;
+            return rest;
+          });
+        }
+        await this.spawnReviewer(change, patchId);
+        return { kind: "pending" };
+      }
       const awaitingNewHead =
         councilRec?.choice !== undefined &&
         councilRec.choice.patchId === patchId &&
@@ -1442,9 +1489,10 @@ export class Reviews implements ReviewGate {
 
     const diffSize = await this.diffSizeOf(now);
     const storedFindings = state.merged.map(toStoredFinding);
+    const reviewedHead = this.reviewerBoundRows(now.changeId, patchId).at(-1)?.pr_head_sha ?? now.headSha;
     const settledRound =
       state.complete || state.blocks
-        ? putRound(this.db, now.changeId, patchId, now.headSha, diffSize, storedFindings, this.nowMs())
+        ? putRound(this.db, now.changeId, patchId, reviewedHead, diffSize, storedFindings, this.nowMs())
         : undefined;
 
     // 1. Follow-ups go to the bot's lead as tasks to start (deduplicated per Change).
@@ -1466,7 +1514,7 @@ export class Reviews implements ReviewGate {
     if (!this.panelPosted.has(postKey)) {
       this.panelPosted.add(postKey);
       const commentBody = this.buildGitHubSummary(now, patchId, state);
-      this.postText(now, now.headSha, mustFixes.length, nonBlockingCount, commentBody);
+      this.postText(now, reviewedHead, mustFixes.length, nonBlockingCount, commentBody);
     }
 
     // 3. Clean (0 must-fixes): save approved snapshot and mark ready (only when complete — no held missing lane).
@@ -1485,6 +1533,13 @@ export class Reviews implements ReviewGate {
     if (!parked && thisRoundNum >= roundsLimit) {
       const why = `${mustFixes.length} must-fix ${mustFixes.length === 1 ? "finding is" : "findings are"} still open after ${roundsLimit} rounds.`;
       await this.enterNeedsYou(now, patchId, why, state);
+      return;
+    }
+
+    // Head already moved past the reviewed head (same patch id) while the review was in flight: kick the train so
+    // `again()` starts a fresh review of `now.headSha` rather than sending stale findings to the writer.
+    if (!parked && this.blockedOnOtherHead(now.changeId, patchId, now.headSha)) {
+      this.train.kick(now.repo);
       return;
     }
 

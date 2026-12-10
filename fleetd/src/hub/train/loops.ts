@@ -40,12 +40,17 @@ export function start(hub: Hub): void {
     },
     reviews: { isReviewer: (taskId: string) => reviews.isReviewer(taskId), openBlocking: (pr: string) => openBlocking(hub.db, pr) },
   } satisfies Pick<TaskHooks, "train" | "reviews">);
-  // The head a review task reviewed when its verdict doesn't say: its round's head, else its PR's head now.
+  // The head a review task reviewed when its verdict doesn't say: the head recorded when the task was spawned,
+  // falling back to its patch's newest head (pre-migration rows), else its PR's head now.
   reviewedHeads(hub).of = async (task) => {
+    const direct = hub.db.conn
+      .query<{ head_sha: string | null }, [string]>("SELECT head_sha FROM review_tasks WHERE task_id = ?1")
+      .get(task.taskId);
+    if (direct?.head_sha) return direct.head_sha;
     const round = hub.db.conn
       .query<{ head_sha: string }, [string]>(
         `SELECT p.head_sha FROM review_tasks t JOIN review_patch_ids p ON p.change_id = t.change_id AND p.patch_id = t.patch_id
-           WHERE t.task_id = ?1 LIMIT 1`,
+           WHERE t.task_id = ?1 ORDER BY p.rowid DESC LIMIT 1`,
       )
       .get(task.taskId);
     if (round) return round.head_sha;

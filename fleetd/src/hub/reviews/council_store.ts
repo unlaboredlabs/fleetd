@@ -180,7 +180,7 @@ export function setRound(db: Database, changeId: string, round: number, nowMs: n
   ).run(changeId, round, nowMs);
 }
 
-/** Records a settled review round (idempotent per `(change_id, patch_id)`: updates the same round if already stored). */
+/** Records a settled review round (idempotent per `(change_id, patch_id, head_sha)`: updates the same round if already stored). */
 export function putRound(
   db: Database,
   changeId: string,
@@ -191,7 +191,7 @@ export function putRound(
   nowMs: number,
 ): StoredRound {
   const rounds = listRounds(db, changeId);
-  const existing = rounds.find((r) => r.patchId === patchId);
+  const existing = rounds.find((r) => r.patchId === patchId && r.headSha === headSha);
   const round = existing ? existing.round : rounds.length + 1;
   const prior = rounds.filter((r) => r.round < round);
   const withIds = assignMustFixIds(findings, prior);

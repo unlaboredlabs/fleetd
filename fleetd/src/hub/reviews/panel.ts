@@ -390,6 +390,7 @@ export class Panel {
   /** Saved round context per patch for retries/respawns. */
   private readonly contexts = new Map<string, RoundContext>();
   private hasTaskMetaCache: boolean | undefined;
+  private hasTaskHeadCache: boolean | undefined;
   private hasCheckMetaCache: boolean | undefined;
   private hasCheckBatchMetaCache: boolean | undefined;
   private hasProfilesTableCache: boolean | undefined;
@@ -410,6 +411,14 @@ export class Panel {
       this.hasTaskMetaCache = cols.includes("company") && cols.includes("model");
     }
     return this.hasTaskMetaCache;
+  }
+
+  private hasTaskHead(): boolean {
+    if (this.hasTaskHeadCache === undefined) {
+      const cols = this.db.query<{ name: string }, []>("PRAGMA table_info(review_tasks)").all().map((c) => c.name);
+      this.hasTaskHeadCache = cols.includes("head_sha");
+    }
+    return this.hasTaskHeadCache;
   }
 
   private hasCheckMeta(): boolean {
@@ -1258,12 +1267,28 @@ export class Panel {
     }
   }
 
-  private insertTask(taskId: string, changeId: string, patchId: string, lane: CouncilLane, company?: AiCompany, model?: string): void {
+  private insertTask(
+    taskId: string,
+    changeId: string,
+    patchId: string,
+    lane: CouncilLane,
+    company?: AiCompany,
+    model?: string,
+    headSha?: string,
+  ): void {
     if (company && model) this.taskMeta.set(taskId, { company, model });
-    if (this.hasTaskMeta()) {
+    if (this.hasTaskMeta() && this.hasTaskHead()) {
+      this.db
+        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model, head_sha) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6, ?7)")
+        .run(taskId, changeId, patchId, lane, company ?? null, model ?? null, headSha ?? null);
+    } else if (this.hasTaskMeta()) {
       this.db
         .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6)")
         .run(taskId, changeId, patchId, lane, company ?? null, model ?? null);
+    } else if (this.hasTaskHead()) {
+      this.db
+        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, head_sha) VALUES (?1, ?2, 'panel', ?3, ?4, ?5)")
+        .run(taskId, changeId, patchId, lane, headSha ?? null);
     } else {
       this.db
         .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'panel', ?3, ?4)")
@@ -1304,10 +1329,10 @@ export class Panel {
     if (task.state === "failed") {
       const tail = task.resultTail ?? "";
       this.g.note(change.changeId, `review council: ${laneWord(lane)} ${task.taskId} failed to start: ${tail}`);
-      if (lane !== "check" && task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, member.company, member.model);
+      if (lane !== "check" && task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, member.company, member.model, change.headSha);
       return { ok: false, taskId: task.taskId || undefined, unavailable: providerUnavailable(tail) };
     }
-    if (task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, member.company, member.model);
+    if (task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, member.company, member.model, change.headSha);
     return { ok: task.taskId !== "", taskId: task.taskId || undefined };
   }
 
@@ -1329,10 +1354,10 @@ export class Panel {
     }
     if (task.state === "failed") {
       this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} ${task.taskId} failed to start: ${task.resultTail ?? ""}`);
-      if (lane !== "check" && task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane);
+      if (lane !== "check" && task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, undefined, undefined, change.headSha);
       return false;
     }
-    this.insertTask(task.taskId, change.changeId, patchId, lane);
+    this.insertTask(task.taskId, change.changeId, patchId, lane, undefined, undefined, change.headSha);
     return task.taskId !== "";
   }
 
@@ -1735,7 +1760,13 @@ export class Panel {
   /** A lane that can't run holds the PR, by a row of its own: its line once on the Change, and its lead woken once. */
   private async hold(change: Change, patchId: string, lane: CouncilLane, why: string): Promise<void> {
     const id = `unrun:${change.changeId}:${patchId}:${lane}`;
-    const first = this.db.query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'unrun', ?3, ?4)").run(id, change.changeId, patchId, lane).changes === 1;
+    const first = (
+      this.hasTaskHead()
+        ? this.db
+            .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, head_sha) VALUES (?1, ?2, 'unrun', ?3, ?4, ?5)")
+            .run(id, change.changeId, patchId, lane, change.headSha)
+        : this.db.query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'unrun', ?3, ?4)").run(id, change.changeId, patchId, lane)
+    ).changes === 1;
     if (!first) return;
     const line = heldLine(lane, why);
     this.g.note(change.changeId, line);

@@ -127,6 +127,8 @@ export interface ReviewGate {
   rereview(change: Change): boolean;
   /** Final pre-merge check: the Change's current patch still passes all review council lanes. */
   gateReady?(change: Change): boolean;
+  /** Whether blocking findings (not a round-limit hold) currently hold the Change's patch waiting for a new head. */
+  blocked?(change: Change): boolean;
   /**
    * The lead enqueued the Change again while blocking findings hold its current patch, or after its reviewers stalled
    * without a verdict: a fresh full review starts, and this is the Change's note. Undefined when neither holds it.
@@ -697,11 +699,17 @@ export class Train {
   async admit(change: Change, pull: Pull): Promise<void> {
     const [headSha, patchId] = await this.seen(change, pull);
     const stacked = await next.stack(this, change, pull);
-    if (stacked.patchId === patchId && stacked.state !== "queued") {
+    const samePatch = stacked.patchId === patchId && stacked.state !== "queued";
+    // A PR blocked by findings starts a fresh review on any head move (e.g. main merged in carrying the fix), even
+    // when its own patch id is unchanged; approved and in-flight PRs keep patch-id dedupe.
+    const blockedMoved =
+      samePatch && stacked.state === "reviewing" && stacked.headSha !== headSha && this.gate.blocked?.(stacked) === true;
+    if (samePatch && !blockedMoved) {
       const moved = this.update(stacked.changeId, [stacked.state], (c) => ({ ...c, headSha }));
       if (moved && moved.state !== "reviewing" && moved.state !== "ready") this.setReady(moved, []);
       return;
     }
+    if (blockedMoved) this.records.endWait(stacked.changeId, WAIT_BLOCKED);
     const reviewing = this.update(stacked.changeId, [stacked.state], (c) => {
       if (heldFor(c) === "review") return { ...c, headSha, patchId, state: "reviewing" };
       const { lastError: _, ...rest } = c;
