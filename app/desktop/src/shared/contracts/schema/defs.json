@@ -4363,9 +4363,8 @@
       "type": "string"
     },
     "ReviewChoice": {
-      "description": "A choice on a PR whose review stopped at a limit (`review_choose`): split off extra work, grant one more round, or merge as is (a person only).",
+      "description": "A choice on a PR whose review stopped at the round limit (`review_choose`): grant one more round, or merge as is (a person only).",
       "enum": [
-        "split",
         "round",
         "merge"
       ],

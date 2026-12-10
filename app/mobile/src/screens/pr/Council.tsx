@@ -58,7 +58,7 @@ export function Council({
       )}
 
       {council.ask === undefined ? null : (
-        <View style={[styles.ask, { backgroundColor: t.warningSoft }]} accessibilityLabel="Needs you">
+        <View style={[styles.ask, { backgroundColor: t.warningSoft }]} accessibilityLabel="Review limit">
           <Text style={[type.subhead, { color: t.label }]}>{council.ask.why}</Text>
           {chosen !== null ? (
             <Text style={[type.subhead, { color: t.secondary }]}>{`${choiceWords(chosen)}: done.`}</Text>

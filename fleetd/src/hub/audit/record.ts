@@ -124,7 +124,7 @@ const PLANS: Record<AuditedTool, Plan> = {
     const repo = str(input.repo);
     const num = typeof input.number === "number" ? input.number : undefined;
     const choice = str(input.choice);
-    const label = choice === "split" ? "Split off the extra" : choice === "round" ? "One more round" : choice === "merge" ? "Merge as is" : (choice ?? "?");
+    const label = choice === "round" ? "One more round" : choice === "merge" ? "Merge as is" : (choice ?? "?");
     const pr = repo !== undefined && num !== undefined ? `${repo}#${num}` : "a PR";
     return {
       kind: "bot.settings",

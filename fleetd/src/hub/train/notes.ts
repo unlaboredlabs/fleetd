@@ -90,7 +90,7 @@ export const NEEDS_YOU_PREFIX = "held: needs you: ";
  * Change takes no place in the merge line the apps show, and the PRs behind it count without it.
  */
 export function heldFor(c: Change): PrHeldFor | undefined {
-  if (c.state === "reviewing" && c.lastError?.startsWith(NEEDS_YOU_PREFIX)) return "review";
+  if (c.state === "reviewing" && c.lastError?.startsWith("held: ")) return "review";
   if (c.state !== "ready") return undefined;
   if (c.lastError === PEOPLE) return "person";
   if (c.lastError === HELD) return "hold";

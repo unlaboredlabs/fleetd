@@ -4,7 +4,7 @@
 // review_choose, then read again.
 import { useState } from "react";
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
-import { checksWord, choiceWords, councilOf, councilState, councilTone, reviewsShort, sizeWords, stateLine, type PrCouncilChoice } from "../../desktop";
+import { checksWord, choiceWords, councilOf, councilState, councilTone, reviewsShort, stateLine, type PrCouncilChoice } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
@@ -56,7 +56,6 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
   const checks = pr?.checks === undefined ? undefined : checksWord(pr.checks);
   const tone = council === undefined ? undefined : councilTone(council);
   const review = council !== undefined ? { text: council.short, color: tone === "needs-you" ? t.warning : tone === "failed" ? t.danger : undefined } : pr === undefined ? undefined : reviewsShort(pr);
-  const size = council?.size === undefined ? undefined : sizeWords(council.size);
 
   return (
     <ScrollView
@@ -89,7 +88,6 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
             {shownState === undefined ? null : <ListRow title="State" value={shownState.word} valueColor={shownState.tone === "needs-you" ? t.warning : undefined} />}
             {checks === undefined ? null : <ListRow title="Checks" value={checks.text} valueColor={checks.tone === "failed" ? t.danger : undefined} />}
             {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text} valueColor={"color" in review ? review.color : undefined} />}
-            {size === undefined ? null : <ListRow title="Size" value={size.text} valueColor={size.over ? t.warning : undefined} />}
           </ListSection>
           {council === undefined ? null : (
             <View style={styles.council}>

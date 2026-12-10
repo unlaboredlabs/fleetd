@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrCouncil, PrRow } from "../../../shared/contracts";
-import { groupsOf, placeOf, primaryChoice, sizeWords } from "./councilWords";
+import { groupsOf, placeOf, primaryChoice } from "./councilWords";
 import { listItems, rowMeta } from "./listModel";
 import { reviewsShort, stateLine } from "./words";
 
@@ -29,11 +29,11 @@ const row = (c: PrCouncil, queue?: PrRow["queue"]): PrRow => ({
 });
 const STOPPED = council({
   verdict: "needs-you",
-  line: "Needs you: the same finding is back after two fixes.",
-  short: "Needs you · same finding twice",
+  line: "Review reached 3 rounds; back with the lead.",
+  short: "3 rounds",
   ask: {
     why: "Back after two fixes.",
-    limit: "repeat",
+    limit: "rounds",
     choices: [
       { id: "merge", label: "Merge as is", personOnly: true },
       { id: "round", label: "One more round" },
@@ -45,12 +45,12 @@ describe("a PR's review as one verdict", () => {
   it("says a stopped review needs you over where the queue has it, why it stopped as its sentence, and its short words", () => {
     const r = row(STOPPED, { changeId: "X1", state: "reviewing", length: 2 });
     expect(stateLine(r)).toEqual({
-      word: "needs you",
-      sentence: "Stopped: the same must-fix came back after two fixes.",
+      word: "round limit",
+      sentence: "Stopped after 3 rounds of review.",
       tone: "needs-you",
     });
     expect(reviewsShort(r)).toEqual({
-      text: "Needs you · same finding twice",
+      text: "3 rounds",
       tone: "needs-you",
     });
   });
@@ -76,14 +76,6 @@ describe("a PR's review as one verdict", () => {
       full: "src/cart/api.ts:64",
     });
     expect(placeOf({})).toBeUndefined();
-  });
-
-  it("is amber on size only past the budget", () => {
-    expect(sizeWords({ first: 352, now: 434, budget: 528 })).toEqual({
-      text: "434 lines · 352 at first review",
-      over: false,
-    });
-    expect(sizeWords({ first: 41, now: 612, budget: 161 }).over).toBe(true);
   });
 
   it("groups findings by what happens to them, a bucket it doesn't know among the notes", () => {

@@ -13,7 +13,7 @@ import { AgentRowLink } from "../agents/AgentsPane";
 import { CheckIcon, ChecksMark } from "./Bits";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
-import { councilOf, sizeWords } from "./councilWords";
+import { councilOf } from "./councilWords";
 import {
   authorWords,
   checkTook,
@@ -186,7 +186,6 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
   const author = authorWords(pr.author);
   // The workspace's one verdict; an older workspace sends only its reviews' texts, shown as they were.
   const council = councilOf(pr);
-  const size = council?.size === undefined ? undefined : sizeWords(council.size);
   return (
     <div className={s.measure}>
       {data.githubError !== undefined && !githubSaid ? (
@@ -226,13 +225,6 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
               {reviews?.text ?? "None asked for."}
             </Text>
           </Fact>
-          {size !== undefined ? (
-            <Fact label="Size">
-              <Text size="sm" tone={size.over ? "warning" : "default"} tabular>
-                {size.text}
-              </Text>
-            </Fact>
-          ) : null}
           {pr.queue?.mergeRule !== undefined && pr.queue.mergeRule !== "" ? (
             <Fact label="Who merges">
               <Text size="sm">{sentence(pr.queue.mergeRule)}</Text>

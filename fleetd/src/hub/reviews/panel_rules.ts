@@ -36,14 +36,8 @@ export const LANE_WORDS: Record<Lane, string> = {
   check: "the model check",
 };
 
-/** Hard round limit before stopping and asking the person (needs-you). */
+/** Hard round limit before stopping and waking the bot's lead. */
 export const MAX_ROUNDS = 3;
-/** How many failed fix rounds before the same must-fix stops the review at once. */
-export const REPEAT_FIXES = 2;
-/** Minimum lines fix rounds may add past the first reviewed diff size. */
-export const SIZE_BUDGET_MIN_ADD = 120;
-/** Share of the first reviewed diff size fix rounds may add, when larger than SIZE_BUDGET_MIN_ADD. */
-export const SIZE_BUDGET_RATIO = 0.5;
 
 /** Legacy constant kept for imports; person paths now trigger the council at any size. */
 export const RISKY_KIND_LINES = 50;
@@ -51,13 +45,6 @@ export const RISKY_KIND_LINES = 50;
 export const RISKY_LINES = 400;
 /** How long a revert marks the files it touched as risky. */
 export const REVERT_DAYS = 30;
-
-/** Extra lines fix rounds may add to a PR whose first reviewed diff was `firstSize` lines. */
-export const allowedGrowth = (firstSize: number): number =>
-  Math.max(SIZE_BUDGET_MIN_ADD, Math.ceil(Math.max(firstSize, 0) * SIZE_BUDGET_RATIO));
-
-/** Maximum total changed lines allowed during fix rounds: `first + max(120, ceil(50% of first))`. */
-export const sizeBudget = (firstSize: number): number => Math.max(firstSize, 0) + allowedGrowth(firstSize);
 
 /** What the train knows of a PR when deciding single reviewer vs council. */
 export type RiskInput = {
@@ -1194,16 +1181,4 @@ export function priorMustFixRounds(
     if (roundFindings.some((prev) => sameMustFix(prev, finding))) count++;
   }
   return count;
-}
-
-/** Must-fixes in the current round that have already come back after `REPEAT_FIXES` (2) fixes. */
-export function repeatedMustFixes(
-  current: readonly Merged[],
-  priorRounds: readonly (readonly (Pick<ReviewFinding, "path" | "line" | "endLine" | "claim"> & { id?: string; mustFixId?: string })[])[],
-): Merged[] {
-  return current.filter(
-    (m) =>
-      m.bucket === "must" &&
-      priorMustFixRounds({ ...m.finding, ...(m.mustFixId !== undefined ? { mustFixId: m.mustFixId } : {}) }, priorRounds) >= REPEAT_FIXES,
-  );
 }

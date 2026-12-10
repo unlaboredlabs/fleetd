@@ -1954,7 +1954,6 @@
      },
      "choice": {
       "enum": [
-       "split",
        "round",
        "merge"
       ],
@@ -3482,7 +3481,6 @@
    "/choice": {
     "expected": "a string",
     "variants": [
-     "split",
      "round",
      "merge"
     ]

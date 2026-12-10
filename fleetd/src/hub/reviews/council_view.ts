@@ -1,4 +1,4 @@
-// Builds the PR's one `PrCouncil` object (verdict, line, short, round, lanes, findings, size, ask) from merged round
+// Builds the PR's one `PrCouncil` object (verdict, line, short, round, lanes, findings, ask) from merged round
 // records and council state. Pure, so the hub and fleetd cloud render identical verdicts and wording.
 import type {
   AiCompany,
@@ -9,7 +9,6 @@ import type {
   PrCouncilLane,
   PrCouncilLimit,
   PrCouncilProof,
-  PrCouncilSize,
   PrCouncilVerdict,
   TaskId,
 } from "../../shared/contracts.ts";
@@ -18,7 +17,6 @@ import { redact } from "../../shared/redact.ts";
 import { clip } from "../train/text.ts";
 import { where } from "./finding_text.ts";
 import {
-  allowedGrowth,
   attributionOf,
   companyDisplay,
   findingFingerprint,
@@ -30,9 +28,8 @@ import {
 } from "./panel_rules.ts";
 import type { Repro, ReviewFinding } from "./verdict_input.ts";
 
-/** The three choices offered when a review hits a limit (index 0 is primary/recommended). */
+/** The choices offered when a review hits the round limit (index 0 is primary/recommended). */
 export const COUNCIL_CHOICES: readonly PrCouncilChoice[] = [
-  { id: "split", label: "Split off the extra" },
   { id: "round", label: "One more round" },
   { id: "merge", label: "Merge as is", personOnly: true },
 ];
@@ -52,9 +49,9 @@ export type StoredFinding = {
   proofKind?: "test" | "check";
 };
 
-/** Stored needs-you hold state on a Change's council record. */
+/** Stored round-limit hold state on a Change's council record. */
 export type NeedsYouState = {
-  limit: "rounds" | "repeat" | "size";
+  limit: "rounds";
   why: string;
   patchId: string;
   headSha: string;
@@ -90,9 +87,8 @@ export type BuildCouncilInput = {
   currentFindings?: readonly StoredFinding[];
   /** Whether the current round has settled (all lanes reported and proofs answered). */
   settled: boolean;
-  /** Whether a person chose "Merge as is" (turns open must-fixes into follow-ups and clears needs-you). */
+  /** Whether a person chose "Merge as is" (turns open must-fixes into follow-ups and clears the round-limit hold). */
   mergedAsIs?: boolean;
-  size?: PrCouncilSize;
   needsYou?: NeedsYouState;
   followups: readonly StoredFollowup[];
   /** GitHub URL of the review comment carrying failing tests, when posted. */
@@ -190,40 +186,23 @@ export function followupTitle(claim: string): string {
   return chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : clean;
 }
 
-/** Builds the `ask` block and top verdict/short lines when a review hits a limit. */
+/** Builds the `ask` block and top verdict/short lines when a review hits the round limit. */
 export function limitCopy(
-  limit: "rounds" | "repeat" | "size",
-  opts: { rounds: number; openMust: number; size?: PrCouncilSize; customWhy?: string },
+  _limit: "rounds",
+  opts: { rounds: number; openMust: number; customWhy?: string },
 ): { line: string; short: string; ask: PrCouncilAsk } {
-  const s = opts.size;
-  const overSize = s !== undefined && s.now > s.budget;
-  const sizeWhy =
-    s !== undefined ? `It grew from ${s.first} to ${s.now} lines; fixes may add ${allowedGrowth(s.first)}.` : undefined;
-  let line: string;
-  let short: string;
-  let why: string;
-  if (limit === "repeat") {
-    line = "Needs you: the same finding is back after two fixes.";
-    short = "Needs you · same finding twice";
-    why = opts.customWhy ?? (overSize && sizeWhy ? sizeWhy : "The same must-fix is back after two fixes.");
-  } else if (limit === "size") {
-    line = "Needs you: fix rounds grew the PR past its size budget.";
-    short = "Needs you · over size budget";
-    why = opts.customWhy ?? sizeWhy ?? "Fix rounds grew the PR past its size budget.";
-  } else {
-    line = `Needs you: review reached ${opts.rounds} rounds.`;
-    short = `Needs you · ${opts.rounds} rounds`;
-    why =
-      opts.customWhy ??
-      (opts.openMust > 0
-        ? `${opts.openMust} must-fix ${opts.openMust === 1 ? "finding is" : "findings are"} still open after ${opts.rounds} rounds.`
-        : `Review reached ${opts.rounds} rounds.`);
-  }
+  const line = `Review reached ${opts.rounds} rounds; back with the lead.`;
+  const short = `${opts.rounds} rounds`;
+  const why =
+    opts.customWhy ??
+    (opts.openMust > 0
+      ? `${opts.openMust} must-fix ${opts.openMust === 1 ? "finding is" : "findings are"} still open after ${opts.rounds} rounds.`
+      : `Review reached ${opts.rounds} rounds.`);
   return {
     line,
     short,
     ask: {
-      limit: limit as PrCouncilLimit,
+      limit: "rounds" as PrCouncilLimit,
       why,
       choices: COUNCIL_CHOICES.map((c) => ({ ...c })),
     },
@@ -345,10 +324,9 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
 
   if (input.needsYou !== undefined && !input.mergedAsIs) {
     verdict = "needs-you";
-    const copy = limitCopy(input.needsYou.limit, {
+    const copy = limitCopy("rounds", {
       rounds: roundsLimit,
       openMust,
-      ...(input.size ? { size: input.size } : {}),
       customWhy: input.needsYou.why,
     });
     line = copy.line;
@@ -381,7 +359,6 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     rounds: roundsLimit,
     lanes,
     findings,
-    ...(input.size !== undefined ? { size: input.size } : {}),
     ...(ask !== undefined ? { ask } : {}),
   };
 }

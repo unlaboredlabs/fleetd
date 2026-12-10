@@ -95,7 +95,7 @@ function Ask({ why, choices, repo, number }: { why: string; choices: readonly Pr
   const live = useLive();
   const { choose, pending, chosen, problem } = useChoose(repo, number);
   return (
-    <div className={c.ask} role="group" aria-label="Needs you">
+    <div className={c.ask} role="group" aria-label="Review limit">
       <Text size="sm">{why}</Text>
       {chosen !== null ? (
         <Text size="sm" tone="quiet">{`${choiceWords(choices.find((c) => c.id === chosen) ?? { id: chosen, label: "" })}: done.`}</Text>
