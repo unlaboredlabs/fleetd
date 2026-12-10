@@ -17,6 +17,7 @@
 // of the Monitors it armed: claude queues each one's notice, then exits before any turn takes it. One with
 // `background-ms=<n>:` ends its turn on a command it runs in the background, which exits n ms later. One with
 // `background:` runs one that goes on until a later Send's `background-exit:` ends it (its notice, then that turn).
+// One with `background-late:` runs one that exits while its turn's last answer is written, its notice left for the next turn.
 import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -180,6 +181,18 @@ Bun.listen({
           // Monitor on it, as the agent's "I'll push when the check passes"; n ms later the command exits, claude queues
           // its notice and runs a turn of its own for it (run `woke-<run>`), unless it was shut down first.
           if (text.includes("background-exit:")) for (const tool of background.splice(0)) emit({ WatchEnded: { tool_use_id: tool } });
+          // `background-late:` runs one that exits while the turn's last answer is written: the turn ends with its
+          // notice untold, and the next turn takes it in (claude's own, here the next Send's).
+          if (text.includes("background-late:")) {
+            const at = new Date().toISOString();
+            const tool = `bg-${run_id}`;
+            const kind = { type: "command", command: "bun bench.ts", output: "Command running in background with ID: b3", outputOmitted: false, exitCode: 0, background: true };
+            emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Run the benchmark", startedAt: at, completedAt: at, updatedAt: at, kind } });
+            emit({ WatchEnded: { tool_use_id: tool } });
+            emit({ AssistantText: { message_id: `msg-${run_id}`, text: "Waiting for the benchmark to finish." } });
+            emit({ RunEnded: { run_id, outcome: { Completed: { text: "Waiting for the benchmark to finish." } }, usage: null, untold_watches: [tool] } });
+            continue;
+          }
           if (text.includes("background:")) {
             const at = new Date().toISOString();
             const tool = `bg-${run_id}`;

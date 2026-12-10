@@ -88,6 +88,18 @@ test("a command in the background may still run: one open, or one whose call end
   expect(backgroundRunning(viewOf(command("a", "completed", at(1)), command("b", "cancelled", at(1), { background: true })), NOW)).toBe(false);
 });
 
+test("from a node that names its commands in the background in its summary, that is read, not the window", () => {
+  const recent = viewOf(command("a", "completed", at(1), { background: true }));
+  // One that exited while the turn's last answer was written: its exit is still to wake the agent.
+  expect(backgroundRunning(newView(), NOW, { backgroundUntil: new Date(NOW + 60_000).toISOString() })).toBe(true);
+  // None named: none left, though one ended into the background a minute ago.
+  expect(backgroundRunning(recent, NOW, {})).toBe(false);
+  // Its time ran out.
+  expect(backgroundRunning(newView(), NOW, { backgroundUntil: new Date(NOW - 1).toISOString() })).toBe(false);
+  // An older node's says nothing: the window is read.
+  expect(backgroundRunning(recent, NOW)).toBe(true);
+});
+
 test("the watchdog waits a background command's time for a turn agy holds open on one, not a tool's", () => {
   const STALL = 10 * 60_000;
   // A command with no stated time: 20 minutes, then it is a stall.
