@@ -183,14 +183,24 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(m.text("-----BEGIN PRIVATE KEY-----")).toBe("-----BEGIN PRIVATE KEY-----");
   expect(m.text("-----END PRIVATE KEY-----")).toBe("-----END PRIVATE KEY-----");
 
-  // `base64` (76-col wrap) and `base64 -w 64` (64-col wrap): every wrapped line >= MIN_LINE is masked.
-  const b64 = Buffer.from(pem, "utf8").toString("base64");
-  for (const width of [76, 64]) {
-    const wrapped = b64.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n");
-    const masked = m.text(wrapped);
-    for (const line of wrapped.split("\n")) {
-      if (line.length >= 8) expect(masked).not.toContain(line);
+  // `base64` (76-col wrap) and `base64 -w 64` (64-col wrap) at all 3 byte alignments (0, 1, 2): every wrapped line >= 16 is masked.
+  for (const prefix of ["", "a", "ab"]) {
+    const b64 = Buffer.from(`${prefix}${pem}\n`, "utf8").toString("base64");
+    for (const width of [76, 64]) {
+      const wrapped = b64.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n");
+      const masked = m.text(wrapped);
+      for (const line of wrapped.split("\n").slice(1, -1)) {
+        expect(masked).not.toContain(line);
+      }
+      expect(masked).toContain("***APP_KEY***");
     }
-    expect(masked).toContain("***APP_KEY***");
   }
+
+  // Secrets with single quotes and shell metacharacters as `shellQuote` (env.sh) and `printf %q` print them.
+  const sq = "abc'def12345\nxyz\"uvw67890";
+  const meta = "p$ss!w@rd#12";
+  const m2 = new Masker([["S1", sq], ["S2", meta]]);
+  expect(m2.text(`export S1='${sq.replaceAll("'", "'\\''")}'`)).toBe("export S1='***S1***'");
+  expect(m2.text(`$'abc\\'def12345\\nxyz"uvw67890'`)).toBe("$'***S1***'");
+  expect(m2.text("p\\$ss\\!w@rd\\#12")).toBe("***S2***");
 });

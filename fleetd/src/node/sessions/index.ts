@@ -11,7 +11,7 @@
 // answers with a plain refusal, PORT_MAP.md): worktree setup commands, warm builds, steer receipts, the node's own run
 // retries and model fallback.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
@@ -81,6 +81,7 @@ import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
+import { maskHookCommand, maskShellScript } from "../mask_output.ts";
 import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
@@ -324,6 +325,7 @@ export function settingsOverlay(
   memoryNote?: string,
   compact: Record<string, unknown[]> = {},
   paceHook?: string,
+  maskHook?: string,
 ): string {
   const env: Record<string, string> = { ...claude.subagentsOffSettingsEnv(), ...extraEnv };
   env.DISABLE_AUTOUPDATER = "1";
@@ -338,6 +340,8 @@ export function settingsOverlay(
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
         // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
         ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
+        // Mask saved secrets in shell output and block direct reads of env.sh before they reach the model (../mask_output.ts).
+        ...(maskHook ? [{ matcher: "Bash|Read|Grep|Glob", hooks: [{ type: "command", command: maskHook, timeout: 30 }] }] : []),
       ],
       // A process the session's memory cap killed: claude reads which and why beside the next tool result.
       ...(memoryNote
@@ -1873,11 +1877,17 @@ export class SessionService {
     const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
     if (envFile) {
       env.BASH_ENV = envFile;
-      env.SHELL = "/bin/bash";
+      const maskShell = join(dir, "mask-shell.sh");
+      writeAtomic(maskShell, maskShellScript(this.config.fleetd, this.home, row.summary.projectId, row.local.orderId));
+      chmodSync(maskShell, 0o700);
+      env.SHELL = maskShell;
     }
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
+    env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
   }
 
@@ -1963,6 +1973,9 @@ export class SessionService {
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
+    env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     return { program, args: fx.args(spec.model), env };
   }
 
@@ -2068,7 +2081,8 @@ export class SessionService {
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
+    const maskHook = hostedOf(row.local.hosted) === undefined ? maskHookCommand(this.config.fleetd, this.home, row.summary.projectId, row.local.orderId) : undefined;
+    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), maskHook));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
@@ -2565,39 +2579,64 @@ export class SessionService {
   }
 
   /** Masks the session's secrets (and the values filled into its browsers) in the harness's own transcript file(s),
-   * here. A hosted session's file is its box's. */
+   * here (including hosted sessions' transcripts copied back to disk, and ACP sessions' per-session/sign-in/machine dirs). */
   #scrubTranscript(id: string, filled: [string, string][]): void {
     try {
       const row = this.store.session(id);
-      if (!row || row.local.hosted) return;
+      if (!row) return;
       const secrets = this.#secrets(row);
       if (!overAcp(row.summary.model)) {
         const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
         if (file) scrubTranscript(file, secrets, filled);
         return;
       }
-      // Antigravity (`agy/antigravity-cli/brain/<conv>/.system_generated/logs/*.jsonl`) and fx (`fx/**/*.jsonl`).
       const dir = join(this.home, "sessions", id);
-      const brain = join(dir, "agy", "antigravity-cli", "brain");
-      if (existsSync(brain)) {
-        for (const conv of readdirSync(brain)) {
-          const logs = join(brain, conv, ".system_generated", "logs");
-          if (!existsSync(logs)) continue;
-          for (const name of readdirSync(logs)) {
-            if (name.endsWith(".jsonl")) scrubTranscript(join(logs, name), secrets, filled);
-          }
+      const chosen = row.local.modelAccount as ModelAccount | undefined;
+      const walk = (at: string, match: (name: string) => boolean) => {
+        if (!existsSync(at)) return;
+        for (const e of readdirSync(at, { withFileTypes: true })) {
+          const p = join(at, e.name);
+          if (e.isDirectory()) walk(p, match);
+          else if (match(e.name)) scrubTranscript(p, secrets, filled);
+        }
+      };
+      const readConv = (file: string): string | undefined => {
+        try {
+          const s = readFileSync(file, "utf8").trim();
+          return s || undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      // Antigravity: per-session dir, person sign-in dir, or machine `~/.gemini`.
+      const agyConv = readConv(join(dir, "agy-session"));
+      const agyRoots = [join(dir, "agy")];
+      if (chosen?.account.kind === "person" && chosen.provider === "gemini") {
+        try {
+          agyRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
+        } catch {}
+      }
+      if (agyConv) agyRoots.push(join(homeDir(), ".gemini"));
+      for (const root of agyRoots) {
+        const brain = join(root, "antigravity-cli", "brain");
+        if (!existsSync(brain)) continue;
+        const convs = agyConv ? [agyConv] : root === join(dir, "agy") ? readdirSync(brain) : [];
+        for (const conv of convs) {
+          walk(join(brain, conv, ".system_generated"), (name) => name.endsWith(".jsonl") || name.endsWith(".txt"));
         }
       }
-      const fxDir = join(dir, "fx");
-      if (existsSync(fxDir)) {
-        const walk = (at: string) => {
-          for (const e of readdirSync(at, { withFileTypes: true })) {
-            const p = join(at, e.name);
-            if (e.isDirectory()) walk(p);
-            else if (e.name.endsWith(".jsonl")) scrubTranscript(p, secrets, filled);
-          }
-        };
-        walk(fxDir);
+      // fx: per-session dir, person sign-in dir, or machine `~/.fx` (including content-addressed `blobs/*`).
+      const fxConv = readConv(join(dir, "fx-session"));
+      const fxRoots = [join(dir, "fx")];
+      if (chosen?.account.kind === "person" && chosen.provider === "openai") {
+        try {
+          fxRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
+        } catch {}
+      }
+      if (fxConv) fxRoots.push(join(homeDir(), ".fx"));
+      for (const root of fxRoots) {
+        if (fxConv) walk(join(root, "sessions", "v2", fxConv), () => true);
+        else if (root === join(dir, "fx")) walk(root, (name) => name.endsWith(".jsonl") || !name.includes("."));
       }
     } catch (error) {
       console.warn(`${nowIso()} WARN couldn't scrub a session's transcript {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);

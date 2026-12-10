@@ -176,6 +176,8 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "update-finish" && sub !== undefined) return await (await import("../update/finish.ts")).run(sub);
     if (command === "monitor-hook") return await (await import("../node/monitor_pace.ts")).runHook(rest);
     if (command === "monitor-pace") return await (await import("../node/monitor_pace.ts")).runPace();
+    if (command === "mask-hook") return await (await import("../node/mask_output.ts")).runMaskHook(rest);
+    if (command === "mask-output") return await (await import("../node/mask_output.ts")).runMaskOutput(rest);
     if (command === "update-hold" && sub !== undefined) return await (await import("../node/hold.ts")).runHook(sub);
     if (command === "update-claude") return await (await import("./update.ts")).runClaude();
     if (command !== undefined) {

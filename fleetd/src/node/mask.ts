@@ -146,6 +146,14 @@ function htmlEscaped(value: string): string {
   return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
+/** `value` as `shellQuote` (`'...'` with `'` -> `'\''`) writes its inner text. */
+const shellSingleInner = (s: string) => s.replaceAll("'", "'\\''");
+/** `value` as bash `printf %q` writes a single line (backslash-escaping shell metacharacters). */
+const shellPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:,./-])/g, "\\$1");
+/** `value` as bash `printf %q` writes it inside `$'...'` (ANSI-C quoting). */
+const ansiCInner = (s: string) =>
+  s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t");
+
 export class Masker {
   /** Each form and what it becomes, longest first. */
   readonly patterns: [form: string, shown: string][] = [];
@@ -185,13 +193,17 @@ export class Masker {
 
   constructor(secrets: [name: string, value: string][] = []) {
     for (const [name, value] of secrets) {
-      if (utf8(value).length < MIN_LEN) continue;
+      const bytes = utf8(value);
+      if (bytes.length < MIN_LEN) continue;
       const shown = `***${name}***`;
-      const b64 = utf8(value).toString("base64");
+      const b64 = bytes.toString("base64");
       const url = b64.replace(/\+/g, "-").replace(/\//g, "_");
       const forms = [
         value,
         JSON.stringify(value).slice(1, -1),
+        shellSingleInner(value),
+        ansiCInner(value),
+        shellPrintfQ(value),
         b64,
         url,
         url.replace(/=+$/, ""),
@@ -200,8 +212,9 @@ export class Masker {
         ...value
           .split(/\r?\n|(?:\\r)?\\n/)
           .map((l) => l.trim())
-          .flatMap((l) => [l, l.replace(/=+$/, ""), JSON.stringify(l).slice(1, -1)])
-          .filter((l) => utf8(l).length >= MIN_LINE && !pemArmor(l) && l.length < value.length),
+          .filter((l) => !pemArmor(l))
+          .flatMap((l) => [l, l.replace(/=+$/, ""), JSON.stringify(l).slice(1, -1), shellSingleInner(l), ansiCInner(l), shellPrintfQ(l)])
+          .filter((l) => utf8(l).length >= MIN_LINE),
       ];
       // Trailing short lines (MIN_LINE..MIN_FRAGMENT-1) of 64- and 76-column wrapped base64 (`base64`, `openssl base64`).
       for (const encoded of b64 === url ? [b64] : [b64, url]) {
@@ -212,8 +225,18 @@ export class Masker {
       }
       for (const form of forms) if (utf8(form).length >= MIN_LEN && !this.patterns.some(([p]) => p === form)) this.patterns.push([form, shown]);
       this.#fragments.add(value, shown);
-      this.#fragments.add(b64, shown);
-      if (url !== b64) this.#fragments.add(url, shown);
+      // Base64 at all three byte alignments (0, 1, 2) so `base64 "$CLAUDE_ENV_FILE"` is masked regardless of offset.
+      for (let prefix = 0; prefix < 3; prefix++) {
+        const encoded = prefix === 0 ? b64 : Buffer.concat([Buffer.alloc(prefix), bytes]).toString("base64");
+        const start = Math.ceil((8 * prefix) / 6);
+        const end = Math.floor((8 * (prefix + bytes.length)) / 6);
+        if (end >= start + 6) {
+          const inner = encoded.slice(start, end);
+          const innerUrl = inner.replace(/\+/g, "-").replace(/\//g, "_");
+          this.#fragments.add(inner, shown);
+          if (innerUrl !== inner) this.#fragments.add(innerUrl, shown);
+        }
+      }
     }
     this.#sort();
   }

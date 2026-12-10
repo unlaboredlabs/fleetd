@@ -6,6 +6,7 @@
 // renames the model in each request's path to the one served and passes everything else through as it is. Google's own
 // endpoint, and one that serves agy's ids or doesn't list its models, get agy's requests as before.
 import type { AcpSpec } from "./acp.ts";
+import type { Masker } from "../../mask.ts";
 import { ENDPOINT_ENV, KEY_ENV } from "../antigravity_spec.ts";
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
@@ -52,8 +53,9 @@ export async function listModels(base: string, key: string, fetcher: Fetcher = f
 
 export type Relay = { url: string; stop: () => void };
 
-/** A relay on 127.0.0.1 to the endpoint at `target`, each request's `/models/<id>` renamed by `rename`. */
-export function startRelay(target: string, rename: (model: string) => string): Relay {
+/** A relay on 127.0.0.1 to the endpoint at `target`, each request's `/models/<id>` renamed by `rename`, with optional
+ * `masker` applied to outbound request bodies. */
+export function startRelay(target: string, rename: (model: string) => string, masker?: Masker): Relay {
   const base = target.replace(/\/+$/, "");
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -67,7 +69,13 @@ export function startRelay(target: string, rename: (model: string) => string): R
       headers.delete("host");
       // Plain bytes back, so what agy reads is what the endpoint said, its length and encoding as the relay sends it.
       headers.delete("accept-encoding");
-      const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+      let body: RequestInit["body"] = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+      if (body && masker && !masker.empty) {
+        const text = await request.text();
+        const masked = masker.text(text);
+        if (masked !== text) headers.delete("content-length");
+        body = masked;
+      }
       let answer: Response;
       try {
         answer = await fetch(`${base}${path}${url.search}`, { method: request.method, headers, body, redirect: "manual", signal: request.signal });
@@ -88,13 +96,14 @@ export function startRelay(target: string, rename: (model: string) => string): R
  * the spec's model but serves one of its levels, a relay renaming it, with `env` pointed at it. Undefined otherwise, `env`
  * as it was.
  */
-export async function geminiRelay(spec: AcpSpec, env: Record<string, string | undefined>, fetcher?: Fetcher): Promise<Relay | undefined> {
+export async function geminiRelay(spec: AcpSpec, env: Record<string, string | undefined>, fetcher?: Fetcher, masker?: Masker): Promise<Relay | undefined> {
   const endpoint = env[ENDPOINT_ENV];
   const key = env[KEY_ENV];
   if (spec.agent === "fx" || spec.authMethod !== "gemini-api-key" || !endpoint || !key || !spec.model) return undefined;
   const served = await listModels(endpoint, key, fetcher);
-  if (served === undefined || servedModel(spec.model, spec.effort, served) === undefined) return undefined;
-  const relay = startRelay(endpoint, (model) => servedModel(model, spec.effort, served) ?? model);
+  const rename = served !== undefined && servedModel(spec.model, spec.effort, served) !== undefined ? (model: string) => servedModel(model, spec.effort, served) ?? model : undefined;
+  if (!rename && (!masker || masker.empty)) return undefined;
+  const relay = startRelay(endpoint, rename ?? ((model) => model), masker);
   env[ENDPOINT_ENV] = relay.url;
   return relay;
 }
