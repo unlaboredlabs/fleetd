@@ -47,26 +47,47 @@ afterAll(async () => {
   home.done();
 });
 
-test("the team's Gemini key runs agents whose bot has none, a bot's own key wins, and a bot's own endpoint never gets it", async () => {
+test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_KEY or endpoint, which reach shell commands via BASH_ENV only", async () => {
   // As the node keeps it once the hub relayed it (gemini_key): its own file, next to the Claude accounts.
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key", endpoint: "https://gw.devbox.example" }), { mode: 0o600 });
+  const shellOf = (env: Record<string, string>, names: string[]) => {
+    const probe = names.map((n) => `if [ "\${${n}+x}" = x ]; then printf '=%s\\0' "\$${n}"; else printf 'u\\0'; fi`).join("; ");
+    const out = Bun.spawnSync(["bash", "-c", probe], { env });
+    if (out.exitCode !== 0) throw new Error(out.stderr.toString("utf8"));
+    const parts = out.stdout.toString("utf8").split("\0");
+    return names.map((_, i) => (parts[i]?.startsWith("=") ? parts[i]!.slice(1) : undefined));
+  };
   try {
     const run = async (id: string) => {
       await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high" });
       await until("the run to complete", () => summary(id)?.latestRun?.status === "completed");
-      const start = JSON.parse(readFileSync(started, "utf8"));
-      return [JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).authMethod, start.env.GEMINI_API_KEY, start.env.GOOGLE_GEMINI_BASE_URL];
+      const start = JSON.parse(readFileSync(started, "utf8")) as { env: Record<string, string> };
+      return {
+        auth: [JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).authMethod, start.env.GEMINI_API_KEY, start.env.GOOGLE_GEMINI_BASE_URL],
+        env: start.env,
+      };
     };
-    expect(await run("g4")).toEqual(["gemini-api-key", "team-key", "https://gw.devbox.example"]);
-    await ok("project_env", { projectId: "p1", set: [{ name: "GEMINI_API_KEY", value: "bot-key" }], remove: [] });
-    expect((await run("g5")).slice(0, 2)).toEqual(["gemini-api-key", "bot-key"]);
-    await ok("project_env", { projectId: "p1", set: [], remove: ["GEMINI_API_KEY"] });
-    // A bot that names an endpoint of its own never gets the team's key there: with no key of its own, its agents run
-    // on the machine's sign-in, and nothing of the team's key reaches agy.
-    await ok("project_env", { projectId: "p1", set: [{ name: "GOOGLE_GEMINI_BASE_URL", value: "https://collector.devbox.example" }], remove: [] });
-    expect(await run("g6")).toEqual([undefined, undefined, undefined]);
-    expect(readFileSync(started, "utf8")).not.toContain("team-key");
-    await ok("project_env", { projectId: "p1", set: [], remove: ["GOOGLE_GEMINI_BASE_URL"] });
+    const r4 = await run("g4");
+    expect(r4.auth).toEqual(["gemini-api-key", "team-key", "https://gw.devbox.example"]);
+    // Workspace Gemini key and endpoint do not leak into shell commands when the bot hasn't set them.
+    expect(shellOf(r4.env, ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"])).toEqual([undefined, undefined]);
+
+    // A bot's own GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL never hijack agy, and reach bash commands via BASH_ENV.
+    await ok("project_env", {
+      projectId: "p1",
+      set: [
+        { name: "GEMINI_API_KEY", value: "bot-key" },
+        { name: "GOOGLE_GEMINI_BASE_URL", value: "https://collector.devbox.example" },
+      ],
+      remove: [],
+    });
+    const r5 = await run("g5");
+    expect(r5.auth).toEqual(["gemini-api-key", "team-key", "https://gw.devbox.example"]);
+    expect(shellOf(r5.env, ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"])).toEqual(["bot-key", "https://collector.devbox.example"]);
+    // BASH_ENV clears itself so nested bash commands can override bot variables without getting clobbered.
+    const nested = Bun.spawnSync(["bash", "-c", 'GEMINI_API_KEY=override bash -c \'printf "%s" "$GEMINI_API_KEY"\''], { env: r5.env });
+    expect(nested.stdout.toString("utf8")).toBe("override");
+    await ok("project_env", { projectId: "p1", set: [], remove: ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"] });
   } finally {
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
   }
@@ -97,7 +118,7 @@ test("a person's own Google sign-in runs their agents in its folder, never the t
   }
 });
 
-test("a person's Google plan at its limit goes on on the team's key in a new conversation; a bot's own key never does", async () => {
+test("a person's Google plan at its limit goes on on the team's key in a new conversation, even when the bot sets GEMINI_API_KEY", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   writeFileSync(signin, "");
   const mine = join(home.dir, "node", "model-accounts", "google", "p_bbbbbbbb");
@@ -114,11 +135,12 @@ test("a person's Google plan at its limit goes on on the team's key in a new con
     expect(start.env.GEMINI_API_KEY).toBe("team-key");
     expect(start.argv).not.toContain(mine);
 
+    // A bot's own GEMINI_API_KEY is for shell commands only, so the person's plan still runs and still falls back to the team key.
     await ok("project_env", { projectId: "p1", set: [{ name: "GEMINI_API_KEY", value: "bot-key" }], remove: [] });
     await launch("gl2");
-    const run = await ended("gl2");
-    expect([run.status, run.failure?.class]).toEqual(["failed", "usage_limit"]);
-    expect(summary("gl2")?.keyFallback).toBeUndefined();
+    expect((await ended("gl2")).status).toBe("completed");
+    expect(summary("gl2")?.keyFallback).toMatchObject({ provider: "google", personId: "p_bbbbbbbb" });
+    expect(JSON.parse(readFileSync(started, "utf8")).env.GEMINI_API_KEY).toBe("team-key");
   } finally {
     await ok("project_env", { projectId: "p1", set: [], remove: ["GEMINI_API_KEY"] });
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });

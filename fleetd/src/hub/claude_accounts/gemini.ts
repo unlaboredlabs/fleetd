@@ -1,7 +1,7 @@
 // The team's Gemini API key (W809): gemini_key_set and gemini_key_remove, for an owner's or admin's device, kept the way
 // the hub's Claude API key is. The app seals the key to each machine's box key; the hub relays each box to its node
-// (`gemini_key`) and records the fingerprint it answers, never the key. Agents on Google whose bot has no
-// GEMINI_API_KEY of its own run on it (node/sessions `#antigravity`); antigravity_status says where it is.
+// (`gemini_key`) and records the fingerprint it answers, never the key. Agents on Google run on it (node/sessions
+// `#antigravity`); antigravity_status says where it is.
 // gemini_key_test asks a machine holding it whether Google takes it (one model list), kept as the key's lastTest:
 // Get started's model step ticks a Gemini key only once one worked.
 import type { ClaudeSealedOn, ClaudeTest, GeminiKey } from "../../shared/contracts.ts";
@@ -55,7 +55,7 @@ export function register(tools: Registry): void {
       geminiKey: key,
       ...(missing.length > 0 ? { missingOn: missing } : {}),
       next: [
-        "Agents on Google started from now on run on it, unless their bot has a GEMINI_API_KEY of its own; a running agent keeps what it started on.",
+        "Agents on Google started from now on run on it; a running agent keeps what it started on.",
         ...problems,
       ].join(" "),
     };
@@ -77,7 +77,7 @@ export function register(tools: Registry): void {
       s.removeGeminiKey();
       await forgetSecret(hub, GEMINI, before.sealedOn.map((x) => x.machineId), "the team's Gemini key");
     }
-    return { ok: true, next: "Agents on Google run on their bot's own GEMINI_API_KEY, else each machine's Google sign-in, from their next start." };
+    return { ok: true, next: "Agents on Google run on a person's or the machine's Google sign-in from their next start." };
   });
 }
 

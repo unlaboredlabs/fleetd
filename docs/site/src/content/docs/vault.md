@@ -23,7 +23,11 @@ The phone app has the same lists, under Settings › Vault and a bot's Info › 
 - A **token** is a name and a value, with no website: an API key, or the bearer token of an
   [MCP server](/docs/mcp-servers). A custom MCP's header can use it.
 - A **card** fills only at a checkout an agent is on.
-- A **variable** is secret by default: masked in lists and logs. Agents get it at their next start.
+- A **variable** is secret by default: masked in lists and logs. Agents get it in their shell commands at their next start.
+  You can set provider keys such as `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
+  `GOOGLE_API_KEY` for the bot's own code and tests: they reach shell commands only, while agents' and the lead's own
+  model calls keep using the workspace's login or key. Only names fleetd needs for itself (`FLEETD_*`, `HOME`, `PATH`,
+  `USER`, `TMPDIR`, `TMP`, `TEMP`) are reserved.
 
 Values are encrypted on your device before they're sent. Deleted items stay in **Trash** for 30 days.
 
@@ -41,7 +45,7 @@ Only an item's creator or an admin can show or change it. Everyone else's agents
 | Login | On one of its own websites |
 | Card | At a checkout, once |
 | Address | At a checkout, or on a website the vault has a login for |
-| Variable | In their environment, from their start |
+| Variable | In their shell commands, from their start (never as the harness's own model login) |
 
 Agents can list what they may use, but have no way to show, change or delete an item. You aren't asked before a fill
 or a payment. Only a bank check, a captcha, a passkey or a device approval is handed to you. See

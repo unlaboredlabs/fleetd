@@ -1,7 +1,7 @@
 // Google Antigravity as a session's agent: a profile whose model is one of Antigravity's runs `agy acp`, its own Agent
 // Client Protocol server, in place of claude; the session's host speaks ACP to it (./host/acp.ts). It runs signed in as
-// the machine's Antigravity is (its own sign-in, which fleetd never reads), or on a Gemini API key: the project's
-// `GEMINI_API_KEY` Vault variable, with `GOOGLE_GEMINI_BASE_URL` for an endpoint of its own. A machine without agy gets
+// the machine's Antigravity is (its own sign-in, which fleetd never reads), a person's Google sign-in, or the
+// workspace's Gemini API key (`gemini-key.json`). A bot's own Vault variables reach shell commands only (via BASH_ENV).
 // it from Google's release channel, its checksum checked, at the first session that needs it. The launch itself, which
 // a box shares, is ./antigravity_spec.ts.
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";

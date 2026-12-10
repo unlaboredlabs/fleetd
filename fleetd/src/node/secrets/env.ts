@@ -155,7 +155,7 @@ export function applyProjectEnv(
   for (const name of remove) delete file.vars[name];
   for (const change of set) {
     const name = change.name;
-    if (envNameReserved(name)) throw new Error(`${name} is fleetd's or claude's own: a bot can't set it`);
+    if (envNameReserved(name)) throw new Error(`${name} is reserved for fleetd itself: a bot can't set it`);
     if (change.sealed === undefined) {
       file.vars[name] = { value: change.value ?? "", secret: false };
       continue;
@@ -214,7 +214,46 @@ export function forgetProjectEnv(home: string, projectId: string): void {
 const plain = (id: string) => /^[A-Za-z0-9_-]+$/.test(id);
 const orderFile = (home: string, projectId: string, orderId: string) =>
   plain(projectId) && plain(orderId) ? join(home, ORDER_DIR, projectId, `${orderId}.json`) : undefined;
-const exportable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !envNameReserved(name) && name !== "OP_SERVICE_ACCOUNT_TOKEN";
+export const exportable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !envNameReserved(name) && name !== "OP_SERVICE_ACCOUNT_TOKEN";
+
+/** Harness auth and gateway variables cleared before a session's shell exports the bot's own variables, so shell
+ * commands never inherit the workspace's model login or proxy while still letting a bot set any of them itself. */
+export const HARNESS_AUTH_VARS = [
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "GEMINI_API_KEY",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "AGY_ADC_AUTH",
+  "GEMINI_HOME",
+  "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "FLEETD_FX_API_KEY",
+] as const;
+
+/**
+ * Shell script sourced before each command of a session (`CLAUDE_ENV_FILE` for Claude Code, `BASH_ENV` for
+ * Antigravity and host monitors): clears fleetd's own `BASH_ENV` so nested bash commands don't re-source it,
+ * prepends a legacy own-home setup if any, unsets harness auth/gateway variables inherited from the harness process,
+ * exports every exportable bot variable, and sources the order's script dynamically so order variables win.
+ */
+export function sessionEnvScript(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string): string {
+  let out = `[ "\${BASH_ENV:-}" != ${shellQuote(scriptPath)} ] || unset BASH_ENV\n`;
+  if (ownHome) out += ownHome;
+  out += `unset ${HARNESS_AUTH_VARS.join(" ")}\n`;
+  for (const [name, value] of botVars) {
+    if (!exportable(name)) continue;
+    out += `export ${name}=${shellQuote(value)}\n`;
+  }
+  if (orderScript) out += orderScript;
+  return out;
+}
 
 function writeOrder(path: string, order: OrderFile, shown: string): void {
   try {
@@ -238,7 +277,7 @@ function writeOrder(path: string, order: OrderFile, shown: string): void {
 export function deliverOrderVar(home: string, projectId: string, orderId: string, name: string, value: Uint8Array): void {
   const path = orderFile(home, projectId, orderId);
   if (!path) throw new Error(`${projectId}/${orderId} names no order`);
-  if (envNameReserved(name)) throw new Error(`${name} is fleetd's or claude's own: an order can't set it`);
+  if (envNameReserved(name)) throw new Error(`${name} is reserved for fleetd itself: an order can't set it`);
   if (value.length === 0) throw new Error(`${name}'s value is empty`);
   if (value.length > ENV_VALUE_MAX_BYTES) throw new Error(`${name}'s value is over 64 KiB`);
   if (value.includes(0)) throw new Error(`${name}'s value holds a NUL character`);

@@ -93,13 +93,13 @@ test("a profile's model picks fx: OpenAI's gpt- models and openai/<model>, nothi
 test("fx starts on the person's sign-in or a key, with no OpenAI variable of the machine's and no self-update", () => {
   const machine = { PATH: "/bin", OPENAI_API_KEY: "sk-machine", OPENAI_BASE_URL: "https://elsewhere", CODEX_HOME: "/x", FX_PROVIDER: "openai" };
   const signin = fx.spawnEnv(machine, { kind: "signin" }, "/homes/p_1");
-  expect([signin.OPENAI_API_KEY, signin.OPENAI_BASE_URL, signin.CODEX_HOME, signin.FX_HOME, signin.FX_PROVIDER, signin.FX_AUTO_UPGRADE]).toEqual([undefined, undefined, undefined, "/homes/p_1", "codex", "0"]);
-  const key = fx.spawnEnv(machine, { kind: "key", key: "sk-team" }, "/sessions/s1/fx");
-  expect([key.OPENAI_API_KEY, key.FX_PROVIDER, key.FX_HOME]).toEqual(["sk-team", "openai", "/sessions/s1/fx"]);
-  // A key fx sends its own way: the endpoint it names, the key from the variable, never in the file.
+  expect([signin.OPENAI_API_KEY, signin.FLEETD_FX_API_KEY, signin.OPENAI_BASE_URL, signin.CODEX_HOME, signin.FX_HOME, signin.FX_PROVIDER, signin.FX_AUTO_UPGRADE]).toEqual([undefined, undefined, undefined, undefined, "/homes/p_1", "codex", "0"]);
+  const key = fx.spawnEnv(machine, { kind: "key", key: "sk-team" }, "/sessions/s1/fx", [["OPENAI_API_KEY", "sk-bot"], ["OPENAI_BASE_URL", "https://bot.example/v1"], ["FX_PROVIDER", "codex"]]);
+  expect([key.FLEETD_FX_API_KEY, key.OPENAI_API_KEY, key.OPENAI_BASE_URL, key.FX_PROVIDER, key.FX_HOME]).toEqual(["sk-team", "sk-bot", "https://bot.example/v1", "openai", "/sessions/s1/fx"]);
+  // A key fx sends its own way: the endpoint it names, the key from FLEETD_FX_API_KEY, never in the file.
   const settings = fx.settingsFor({ kind: "key", key: "sk-team", endpoint: "http://127.0.0.1:9/v1" }, "openai/gpt-6-luna");
   expect(JSON.stringify(settings)).not.toContain("sk-team");
-  expect(settings).toMatchObject({ provider: "openai", models: { openai: "gpt-6-luna" }, auto_upgrade: false, providers: { openai: { base_url: "http://127.0.0.1:9/v1", auth: { type: "bearer", env: "OPENAI_API_KEY" } } } });
+  expect(settings).toMatchObject({ provider: "openai", models: { openai: "gpt-6-luna" }, auto_upgrade: false, providers: { openai: { base_url: "http://127.0.0.1:9/v1", auth: { type: "bearer", env: fx.AUTH_ENV } } } });
   // The key never goes in the clear over a network.
   expect(["https://gw.example/v1", "http://localhost:8080/v1", "http://127.0.0.1/v1"].map(fx.endpointProblem)).toEqual([undefined, undefined, undefined]);
   expect(fx.endpointProblem("http://gw.example/v1")).toBeDefined();

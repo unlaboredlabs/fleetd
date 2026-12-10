@@ -52,10 +52,9 @@ export function secretEnvName(secretKey: string): string | undefined {
   return ENV_NAME.test(name) ? name : undefined;
 }
 
-/** A variable fleetd or claude sets itself, which no project or order may set. */
+/** A variable fleetd needs for itself, which no project or order may set. */
 export const envNameReserved = (name: string) =>
-  ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"].includes(name) ||
-  ["FLEETD_", "ANTHROPIC_", "CLAUDE"].some((p) => name.startsWith(p));
+  ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"].includes(name) || name.startsWith("FLEETD_");
 
 const STANDARD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

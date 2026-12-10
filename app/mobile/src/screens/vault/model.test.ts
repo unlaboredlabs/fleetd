@@ -57,7 +57,9 @@ describe("a form, checked", () => {
 
   it("checks a variable's name and keeps its value exactly", () => {
     expect(check(draft("env", { envName: "API_KEY", secret: false }, { value: " v " }), false, NOW)).toEqual({ ok: true, value: { secret: { value: " v " }, label: "API_KEY", sites: [], envName: "API_KEY", secretEnv: false } });
+    expect(check(draft("env", { envName: "ANTHROPIC_API_KEY" }, { value: "sk-bot" }), false, NOW)).toEqual({ ok: true, value: { secret: { value: "sk-bot" }, label: "ANTHROPIC_API_KEY", sites: [], envName: "ANTHROPIC_API_KEY", secretEnv: true } });
     expect(check(draft("env", { envName: "HOME" }, { value: "x" }), false, NOW)).toEqual({ ok: false, problem: "fleetd sets HOME itself." });
+    expect(check(draft("env", { envName: "FLEETD_THREAD_ID" }, { value: "x" }), false, NOW)).toEqual({ ok: false, problem: "fleetd sets FLEETD_THREAD_ID itself." });
     expect(check(draft("env", { envName: "K" }), false, NOW)).toEqual({ ok: false, problem: "Give it a value." });
     expect(check(draft("env", { envName: "K" }, { value: "a\u0000b" }), false, NOW)).toMatchObject({ ok: false });
   });

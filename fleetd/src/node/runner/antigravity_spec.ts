@@ -68,13 +68,14 @@ export const thinking = (model: string, effort: Effort) => effortOn(model, effor
 
 export const KEY_ENV = "GEMINI_API_KEY";
 export const ENDPOINT_ENV = "GOOGLE_GEMINI_BASE_URL";
-/** Google credentials a session never takes from the machine's environment: the sign-in mode runs on agy's own sign-in,
- * the key mode on the project's key alone. */
-const GOOGLE_VARS = [KEY_ENV, ENDPOINT_ENV, "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_ADC_AUTH", "GEMINI_HOME"];
+/** Google and Claude credentials a session never takes from the machine's environment: the sign-in mode runs on agy's
+ * own sign-in, the key mode on the workspace's key alone. */
+export const GOOGLE_VARS = [KEY_ENV, ENDPOINT_ENV, "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_ADC_AUTH", "GEMINI_HOME"];
+const CLAUDE_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
 /** Updates come from fleetd (`install`), never under a running agent. */
 export const AUTOUPDATE_OFF: [string, string] = ["AGY_CLI_DISABLE_AUTO_UPDATE", "1"];
 
-/** How a session signs in: the project's key when it has one, else the machine's own Antigravity sign-in. */
+/** How a session signs in: the workspace's key when it has one, else the machine's own Antigravity sign-in. */
 export type Auth = { kind: "signin" } | { kind: "key"; key: string; endpoint?: string };
 export const authOf = (vars: Env): Auth =>
   vars[KEY_ENV] ? { kind: "key", key: vars[KEY_ENV]!, ...(vars[ENDPOINT_ENV] ? { endpoint: vars[ENDPOINT_ENV] } : {}) } : { kind: "signin" };
@@ -83,10 +84,10 @@ export const authOf = (vars: Env): Auth =>
  * agy keeps its sign-in and settings. */
 export const args = (auth: Auth, home: string): string[] => (auth.kind === "key" ? ["acp", "--gemini-dir", home] : ["acp"]);
 
-/** The environment agy starts with: `env` without Google credentials, then the key's and fleetd's own. */
+/** The environment agy starts with: `env` without machine Google or Claude credentials, then the key's and fleetd's own. */
 export function spawnEnv(env: Env, auth: Auth): Env {
   const out: Env = {};
-  for (const [k, v] of Object.entries(env)) if (!GOOGLE_VARS.includes(k)) out[k] = v;
+  for (const [k, v] of Object.entries(env)) if (!GOOGLE_VARS.includes(k) && !CLAUDE_VARS.includes(k)) out[k] = v;
   if (auth.kind === "key") {
     out[KEY_ENV] = auth.key;
     if (auth.endpoint) out[ENDPOINT_ENV] = auth.endpoint;

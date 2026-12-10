@@ -143,7 +143,7 @@ export function cleanSites(sites: unknown): string[] {
 
 export function checkEnvName(name: string): void {
   if (!ENV_NAME.test(name)) throw invalid(`${name.slice(0, 130)} isn't a variable name.`, "Use letters, digits and _, not starting with a digit.");
-  if (envNameReserved(name)) throw invalid(`${name} is fleetd's or claude's own: it can't be set.`, "Pick another name.");
+  if (envNameReserved(name)) throw invalid(`${name} is reserved for fleetd itself: it can't be set.`, "Pick another name.");
 }
 
 /** Variables that change what later sessions run (a loader, a shell's start file, a runtime's options, git's

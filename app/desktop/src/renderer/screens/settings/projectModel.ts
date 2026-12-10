@@ -7,9 +7,9 @@ export type EnvKind = "plain" | "secret";
 /** project_settings.rs EnvVarName. */
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 
-/** project_settings.rs env_name_reserved: what fleetd sets itself for every session, and claude's own. */
+/** project_settings.rs env_name_reserved: what fleetd sets itself for every session. */
 export const reservedName = (name: string): boolean =>
-  ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"].includes(name) || ["FLEETD_", "ANTHROPIC_", "CLAUDE"].some((p) => name.startsWith(p));
+  ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"].includes(name) || name.startsWith("FLEETD_");
 
 export const byteLength = (value: string): number => new TextEncoder().encode(value).length;
 
@@ -20,7 +20,7 @@ export const ENV_MAX = 100;
 export function nameProblem(name: string): string | null {
   if (name === "") return "Name it.";
   if (!NAME.test(name)) return "A name is letters, digits and _, and doesn't start with a digit.";
-  if (reservedName(name)) return `fleetd or Claude sets ${name} itself, so a bot can't set it.`;
+  if (reservedName(name)) return `fleetd uses ${name} itself, so a bot can't set it.`;
   return null;
 }
 

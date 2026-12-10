@@ -99,6 +99,29 @@ describe("host monitor", () => {
     expect(wakes[0]).toContain('Monitor "silent job" exited (code 0)');
   });
 
+  test("monitor commands source CLAUDE_ENV_FILE so bot variables reach them without workspace creds", async () => {
+    const dir = tempDir();
+    const envFile = join(dir, "env.sh");
+    writeFileSync(envFile, `[ "\${BASH_ENV:-}" != '${envFile}' ] || unset BASH_ENV\nunset ANTHROPIC_API_KEY\nexport ANTHROPIC_API_KEY='bot-mon-key'\n`);
+    const wakes: string[] = [];
+    let resolveEnded!: () => void;
+    const allEnded = new Promise<void>((r) => (resolveEnded = r));
+
+    const monitors = new HostMonitors({
+      env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: "ws-key", CLAUDE_ENV_FILE: envFile },
+      marker: "test-marker-env",
+      cwd: dir,
+      dir,
+      onWake: (text) => wakes.push(text),
+      onAllEnded: () => resolveEnded(),
+    });
+    cleanups.push(() => monitors.stop());
+
+    expect(monitors.arm({ command: '[ "$ANTHROPIC_API_KEY" = "bot-mon-key" ] && echo MATCH', description: "env check" }).ok).toBe(true);
+    await allEnded;
+    expect(wakes.some((w) => w.includes("MATCH"))).toBe(true);
+  });
+
   test("an ACP session woken by its host monitor starts a second turn automatically", async () => {
     const dir = tempDir();
     const specFile = join(dir, "acp.json");

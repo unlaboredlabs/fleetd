@@ -4,7 +4,7 @@
 import { ioMessage } from "../cli/common.ts";
 import { refreshOwnUnit } from "../cli/setup/units.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { runNodeAction } from "./actions/index.ts";
@@ -96,11 +96,14 @@ export function clearHold(home: string): void {
  * screens went with it) and the Telegram state of an older node (D339); and kept browser profiles still where they
  * were before D310 move to where every project's are (own_homes.ts). Stale pins are self_exe.ts's. */
 export function startupCleanups(home: string): void {
-  let sessions: string[] = [];
+  let sessions: Dirent[] = [];
   try {
-    sessions = readdirSync(join(home, "sessions"));
+    sessions = readdirSync(join(home, "sessions"), { withFileTypes: true });
   } catch {}
-  for (const id of sessions) for (const dir of ["device-remote", "device-work"]) rmSync(join(home, "sessions", id, dir), { recursive: true, force: true });
+  for (const entry of sessions) {
+    if (!entry.isDirectory()) continue;
+    for (const dir of ["device-remote", "device-work"]) rmSync(join(home, "sessions", entry.name, dir), { recursive: true, force: true });
+  }
   rmSync(join(home, "telegram"), { recursive: true, force: true });
   moveKeptProfiles(home);
 }

@@ -56,9 +56,10 @@ export function named(argv: string[], env: Record<string, string | undefined>, u
   };
   for (const a of argv) for (const part of a.split("=")) consider(part);
   for (const v of Object.values(env)) if (v) for (const part of v.split(":")) consider(part);
-  // The order's script the env file sources at each command: `. '<path>'`.
+  // The order's script the env file sources at each command: `. '<path>'`. Match sourced paths only so a bot
+  // variable's value containing a path never mirrors arbitrary files under the node's home.
   const envFile = env.CLAUDE_ENV_FILE;
-  if (envFile && existsSync(envFile)) for (const m of readFileSync(envFile, "utf8").matchAll(/'(\/[^']+)'/g)) consider(m[1]!);
+  if (envFile && existsSync(envFile)) for (const m of readFileSync(envFile, "utf8").matchAll(/(?:^|[\s;])\.\s+'(\/[^']+)'/g)) consider(m[1]!);
   // A path inside another named one goes with it.
   return [...out].filter((p) => ![...out].some((o) => o !== p && beneath(p, [o])));
 }

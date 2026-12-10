@@ -10,7 +10,6 @@ import * as machine from "../../cli/setup/machine.ts";
 import { type AddArgs, type Found, type HubSide, type Progress, type Resolved, Stop } from "../../cli/setup/machine.ts";
 import { isHuman, readable } from "../api/grants.ts";
 import { runners } from "../machine_roles/places.ts";
-import { vault } from "../vault/index.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import type { Hub } from "../api/hub.ts";
 import { eraseIn } from "../project_lead/erase.ts";
@@ -230,16 +229,11 @@ export function register(tools: Registry): void {
           return { machineId, ...said };
         }),
     );
-    const keyIn = vault(hub)
-      .store.select("kind = 'env' AND scope = 'project' AND env_name = ?", [GEMINI_KEY])
-      .flatMap((row) => (row.machineId !== undefined && row.projectId !== undefined && readable(caller, row.machineId) ? [{ machineId: row.machineId, projectId: row.projectId }] : []));
     const teamKey = accounts(hub).geminiKey();
-    return { machines: asked.filter((m) => m !== undefined), keyIn, ...(teamKey ? { teamKey } : {}) };
+    return { machines: asked.filter((m) => m !== undefined), keyIn: [], ...(teamKey ? { teamKey } : {}) };
   });
 }
 
-/** The Vault variable a bot's agents on Antigravity run on (node/runner/antigravity.ts). */
-const GEMINI_KEY = "GEMINI_API_KEY";
 /** How long a machine's answer to antigravity_status is kept. */
 export const AGY_CHECKED_MS = 60_000;
 const agyCheckedOf = new WeakMap<Hub, Map<string, { at: number; signedIn?: string }>>();

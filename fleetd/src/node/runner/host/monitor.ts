@@ -123,9 +123,12 @@ export class HostMonitors {
     const timeoutMs = clampTimeout(req.timeout_ms);
     const cwd = typeof req.cwd === "string" && req.cwd.trim() ? req.cwd : this.#cwd;
 
+    const env: Record<string, string | undefined> = { ...this.#env, [SESSION_MARKER]: this.#marker };
+    // Source the session's shell env script (bot and order vars, harness creds cleared) as Bash tool commands do.
+    if (!env.BASH_ENV && env.CLAUDE_ENV_FILE) env.BASH_ENV = env.CLAUDE_ENV_FILE;
     const child = spawn("bash", ["-c", req.command], {
       cwd,
-      env: { ...this.#env, [SESSION_MARKER]: this.#marker },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });

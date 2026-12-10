@@ -1,7 +1,7 @@
 // fx.sh as a session's agent: a profile whose model is one of OpenAI's runs `fx acp`, its own Agent Client Protocol
 // server, in place of claude; the session's host speaks ACP to it (./host/acp.ts). It runs on a person's ChatGPT sign-in
-// (kept in their own fx home, node/actions/model_signin.ts), on an OpenAI key (the bot's `OPENAI_API_KEY`, else the
-// workspace's), or signed in as the machine's own fx is. A machine without fx gets fleetd's tested release, its checksum
+// (kept in their own fx home, node/actions/model_signin.ts), on the workspace's OpenAI key (passed via FLEETD_FX_API_KEY),
+// or signed in as the machine's own fx is. A machine without fx gets fleetd's tested release, its checksum
 // checked, at the first session that needs it. The launch itself, which a box shares, is ./fx_spec.ts.
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";

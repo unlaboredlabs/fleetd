@@ -1,12 +1,11 @@
 // The workspace's OpenAI API key: openai_key_set, openai_key_test and openai_key_remove, for an owner's or admin's device,
 // kept the way the team's Gemini key is (./gemini.ts). The app seals the key to each machine's box key; the hub relays
 // each box to its node (`openai_key`) and records the fingerprint it answers, never the key. Agents on OpenAI that run on
-// the workspace's key (a lead, unrequested work, or a person who chose it) take it unless their bot has an
-// OPENAI_API_KEY of its own (node/sessions `#fx`). openai_status says where it is held, for the Providers page.
+// the workspace's key (a lead, unrequested work, or a person who chose it) take it (node/sessions `#fx`). openai_status
+// says where it is held, for the Providers page.
 import type { ClaudeSealedOn, ClaudeTest, OpenaiKey } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_OPENAI_KEY, CAP_OPENAI_KEY_TEST } from "../../shared/node_link.ts";
-import { readable } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
@@ -14,7 +13,6 @@ import { resumeAllIntros } from "../projects/intro.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import { vault } from "../vault/index.ts";
 import { administrator, refOf } from "./people.ts";
 import { checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
@@ -29,9 +27,6 @@ const OPENAI: NodeSecret = {
     }
   },
 };
-
-/** The Vault variable a bot's agents on OpenAI run on before the workspace's key (node/runner/fx.ts). */
-const KEY_VAR = "OPENAI_API_KEY";
 
 /** An endpoint fx is sent the key to: https, or http only on this machine (a local proxy), so the key never crosses a
  * network in the clear. The node checks the same before each start. */
@@ -64,7 +59,7 @@ export function register(tools: Registry): void {
       openaiKey: key,
       ...(missing.length > 0 ? { missingOn: missing } : {}),
       next: [
-        "Agents on OpenAI that run on the workspace's key use it from their next start, unless their bot has an OPENAI_API_KEY of its own; a running agent keeps what it started on.",
+        "Agents on OpenAI that run on the workspace's key use it from their next start; a running agent keeps what it started on.",
         ...problems,
       ].join(" "),
     };
@@ -87,17 +82,14 @@ export function register(tools: Registry): void {
       await forgetSecret(hub, OPENAI, before.sealedOn.map((x) => x.machineId), "the workspace's OpenAI key");
       signedInAgain(hub);
     }
-    return { ok: true, next: "Agents on OpenAI run on their bot's own OPENAI_API_KEY, else their person's ChatGPT subscription, from their next start." };
+    return { ok: true, next: "Agents on OpenAI run on their person's ChatGPT subscription from their next start." };
   });
 
-  // Where an OpenAI key is, for the Providers page and the model pickers: the bots whose Vault holds an OPENAI_API_KEY,
-  // and the workspace's key. A person's own ChatGPT sign-in is model_accounts_get's.
-  tools.add("openai_status", async (hub, caller) => {
-    const keyIn = vault(hub)
-      .store.select("kind = 'env' AND scope = 'project' AND env_name = ?", [KEY_VAR])
-      .flatMap((row) => (row.machineId !== undefined && row.projectId !== undefined && readable(caller, row.machineId) ? [{ machineId: row.machineId, projectId: row.projectId }] : []));
+  // Where an OpenAI key is, for the Providers page and the model pickers: the workspace's key. A person's own ChatGPT
+  // sign-in is model_accounts_get's. `keyIn` stays empty: a bot's OPENAI_API_KEY reaches its shell commands only.
+  tools.add("openai_status", async (hub) => {
     const teamKey = accounts(hub).openaiKey();
-    return { keyIn, ...(teamKey ? { teamKey } : {}) };
+    return { keyIn: [], ...(teamKey ? { teamKey } : {}) };
   });
 }
 
