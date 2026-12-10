@@ -34,6 +34,9 @@ paths=(
   app/desktop/src/shared/artifactTarget.ts
   # The reasoning levels each model takes, which the hub lists, agy's spec clamps to and the apps' picker offers.
   app/desktop/src/shared/efforts.ts
+  # The desktop app's check whether a build or a renderer hot update was pulled, which the rollout's tests read
+  # rollout.json with as the app does.
+  app/desktop/src/main/update-stage.ts
 )
 
 run=true

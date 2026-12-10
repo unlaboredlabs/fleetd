@@ -11,11 +11,11 @@ import { memoryPins, Pins, type PinStore } from "./pins";
 import { memorySections, Sections, type Section, type SectionStore } from "./sections";
 import { deviceZone } from "./zone";
 import { registerDevice, signOut, type PushDeps } from "./push";
-import { farPageFrom } from "./chatView";
+import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
-import { initial, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
+import { initial, keyOf, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
 import { LOOK, sayable, WARM } from "./store";
 
 const CHAT_PAGE = 50;
@@ -45,9 +45,21 @@ export interface SessionOptions {
   readonly previews?: PreviewStore;
 }
 
+export interface PreviewRef {
+  readonly attachmentId: string;
+  readonly uri: string;
+  readonly mime: string;
+  readonly name: string;
+  readonly preview?: boolean | undefined;
+  readonly dataB64?: string | undefined;
+}
+
 export interface PreviewStore {
   load(hub: string, attachmentId: string): AttachmentGetOutput | null;
   save(hub: string, attachmentId: string, preview: AttachmentGetOutput): void;
+  /** Optional binary file URI cache: lets Image decode natively from disk with zero base64 retained in JS heap. */
+  loadUri?(hub: string, attachmentId: string): PreviewRef | null;
+  saveUri?(hub: string, attachmentId: string, preview: AttachmentGetOutput): PreviewRef | null;
 }
 
 export interface CacheStore {
@@ -109,6 +121,22 @@ export class Session {
   #state: State;
   readonly #client: HubClient;
   readonly #listeners = new Set<() => void>();
+  /** Per-message live stream text listeners (`${key}\0${messageId}`), flushed at most once per animation frame. */
+  readonly #streamListeners = new Map<string, Set<() => void>>();
+  readonly #dirtyStreams = new Set<string>();
+  #streamFlush: number | ReturnType<typeof setTimeout> | null = null;
+  #streamFlushIsRaf = false;
+  readonly #mentionsCache = new Map<Key, Promise<Typed<"chat_mentions">>>();
+  /** Incremented on every snapshot so warm-chat skips re-fetch once after reconnect/resync. */
+  #snapshotGen = 0;
+  readonly #loadingLatest = new Map<Key, number>();
+  readonly #loadedGen = new Map<Key, number>();
+  readonly #pinsGen = new Map<Key, number>();
+  readonly #pinsReq = new Map<Key, number>();
+  readonly #screensGen = new Map<Key, number>();
+  readonly #screensReq = new Map<Key, number>();
+  readonly #readingMissing = new Set<Key>();
+  #cacheDirty = false;
   readonly #eventListeners = new Set<(event: HubEvent) => void>();
   readonly #frameListeners = new Set<(frame: BrowserFrame) => void>();
   readonly #inputErrorListeners = new Set<(error: HubError) => void>();
@@ -189,6 +217,50 @@ export class Session {
 
   getState = (): State => this.#state;
 
+  /** Subscribe to live streaming text updates for one message (O(1), rAF-coalesced, bypasses full chat re-renders). */
+  subscribeStream(key: Key, messageId: string, listener: () => void): () => void {
+    const k = `${key}\0${messageId}`;
+    let set = this.#streamListeners.get(k);
+    if (set === undefined) {
+      set = new Set();
+      this.#streamListeners.set(k, set);
+    }
+    set.add(listener);
+    return () => {
+      const s = this.#streamListeners.get(k);
+      if (s === undefined) return;
+      s.delete(listener);
+      if (s.size === 0) this.#streamListeners.delete(k);
+    };
+  }
+
+  /** Latest streamed text for one message, or undefined once finalized. */
+  streamText(key: Key, messageId: string): string | undefined {
+    return this.#state.chats[key]?.streams[messageId]?.text;
+  }
+
+  #scheduleStreamNotify(streamKey: string): void {
+    this.#dirtyStreams.add(streamKey);
+    if (this.#streamFlush !== null) return;
+    const flush = () => {
+      this.#streamFlush = null;
+      const dirty = [...this.#dirtyStreams];
+      this.#dirtyStreams.clear();
+      for (const k of dirty) {
+        const set = this.#streamListeners.get(k);
+        if (set === undefined) continue;
+        for (const listener of set) listener();
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      this.#streamFlushIsRaf = true;
+      this.#streamFlush = requestAnimationFrame(flush);
+    } else {
+      this.#streamFlushIsRaf = false;
+      this.#streamFlush = setTimeout(flush, 16);
+    }
+  }
+
   start(): void {
     this.#client.start();
     this.#unsubscribeToken = this.#push?.onToken((token) => {
@@ -203,6 +275,12 @@ export class Session {
     // Stopped for a Disconnect, or another hub: nothing more is kept (going behind kept what there was).
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
+    if (this.#streamFlush !== null) {
+      if (this.#streamFlushIsRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.#streamFlush as number);
+      else clearTimeout(this.#streamFlush);
+      this.#streamFlush = null;
+    }
+    this.#dirtyStreams.clear();
     this.#client.stop();
     // The update's run is this hub's: another paired after it starts from nothing.
     resetFlow();
@@ -271,7 +349,7 @@ export class Session {
   sleep(): void {
     this.#client.sleep();
     if (this.#open !== null) this.#client.chat(null);
-    this.#saveNow();
+    if (this.#open !== null || this.#cacheDirty || this.#saveTimer !== null) this.#saveNow();
   }
 
   /** The phone's network changed: the link is checked, or dialled now (client.ts networkChanged). */
@@ -303,16 +381,31 @@ export class Session {
   }
 
   openChat(key: Key | null): void {
-    if (key !== this.#open) this.#openAt = key !== null && key === this.#reopen?.key ? this.#reopen.at : NEWEST;
+    const changed = key !== this.#open;
+    if (changed) {
+      this.#openAt = key !== null && key === this.#reopen?.key ? this.#reopen.at : NEWEST;
+      this.#cacheDirty = true;
+    }
     this.#reopen = undefined;
     this.#open = key;
     this.#push?.onScreen?.(key);
     this.#client.chat(key === null ? null : refOf(key));
     if (key === null) return;
+    const chat = this.#state.chats[key];
+    const alreadyLoaded =
+      chat?.loaded === true &&
+      chat.cached !== true &&
+      chat.gap !== true &&
+      chat.error === undefined &&
+      this.#loadedGen.get(key) === this.#snapshotGen;
     this.#dispatch({ t: "chat_open", key });
-    void this.#loadLatest(key);
-    void this.readScreens(key);
-    void this.readMessagePins(key);
+    // Avoid firing guaranteed-offline RPCs on cold start before the socket is live (snapshot loads it as soon as live).
+    if (this.#state.hub.phase !== "live") return;
+    // A chat already loaded on this snapshot generation is kept up to date by live events; still recover any background missing seqs or post-snapshot pins/screens.
+    if (!alreadyLoaded) void this.#loadLatest(key);
+    else if (chat.missing.length > 0) void this.#readMissing(key);
+    if (this.#state.screens[key] === undefined || this.#screensGen.get(key) !== this.#snapshotGen) void this.readScreens(key);
+    if (this.#state.messagePins[key] === undefined || this.#pinsGen.get(key) !== this.#snapshotGen) void this.readMessagePins(key);
   }
 
   /** The chat followed now: on screen, on top. */
@@ -332,7 +425,17 @@ export class Session {
 
   /** Where the open chat is scrolled to now (Chat.tsx), for the cache: it opens there again after the app is closed. */
   scrolledTo(key: Key, at: Partial<OpenAt>): void {
-    if (key === this.#open) this.#openAt = { ...this.#openAt, ...at };
+    if (key !== this.#open) return;
+    const prev = this.#openAt;
+    if (
+      (at.offset === undefined || at.offset === prev.offset) &&
+      (at.rows === undefined || at.rows === prev.rows) &&
+      (at.oldestSeq === undefined || at.oldestSeq === prev.oldestSeq)
+    ) {
+      return;
+    }
+    this.#openAt = { ...prev, ...at };
+    this.#cacheDirty = true;
   }
 
   async loadOlder(key: Key): Promise<void> {
@@ -376,14 +479,27 @@ export class Session {
   async readMessagePins(key: Key): Promise<void> {
     const hub = this.#state.hub;
     if (hub.phase !== "live" || hub.features?.includes(FIND_PINS) !== true) return;
+    const gen = this.#snapshotGen;
+    const req = (this.#pinsReq.get(key) ?? 0) + 1;
+    this.#pinsReq.set(key, req);
     const r = await this.#client.call("chat_message_pins", { projectRef: refOf(key) });
-    if (r.ok) this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    if (this.#stopped || this.#pinsReq.get(key) !== req) return;
+    if (r.ok) {
+      if (gen === this.#snapshotGen) this.#pinsGen.set(key, gen);
+      this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    }
   }
 
   /** A message pinned or unpinned, for everyone in the chat: the hub's list after it, shown at once. */
   async pinMessage(key: Key, messageId: string, pinned: boolean): Promise<Typed<"chat_message_pin">> {
+    const gen = this.#snapshotGen;
+    const req = (this.#pinsReq.get(key) ?? 0) + 1;
+    this.#pinsReq.set(key, req);
     const r = await this.#client.call("chat_message_pin", { projectRef: refOf(key), messageId, pinned });
-    if (r.ok) this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    if (r.ok && !this.#stopped && this.#pinsReq.get(key) === req) {
+      if (gen === this.#snapshotGen) this.#pinsGen.set(key, gen);
+      this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    }
     return r;
   }
 
@@ -397,9 +513,16 @@ export class Session {
   /** Optimistic `ChatMention[]` for bubbles still in flight, by clientRequestId. */
   readonly #optimisticMentions = new Map<string, readonly ChatMention[]>();
 
-  /** Who can be `@mentioned` in `key`'s chat (bots in the workspace and teammates who can see this bot). */
+  /** Who can be `@mentioned` in `key`'s chat (bots in the workspace and teammates who can see this bot), cached per live session. */
   mentions(key: Key): Promise<Typed<"chat_mentions">> {
-    return this.#client.call("chat_mentions", { projectRef: refOf(key) });
+    const known = this.#mentionsCache.get(key);
+    if (known !== undefined) return known;
+    const call = this.#client.call("chat_mentions", { projectRef: refOf(key) });
+    this.#mentionsCache.set(key, call);
+    void call.then((r) => {
+      if (!r.ok && this.#mentionsCache.get(key) === call) this.#mentionsCache.delete(key);
+    });
+    return call;
   }
 
   /** Optimistic mentions for an in-flight send, so its bubble draws mention chips before the hub echoes it back. */
@@ -497,8 +620,56 @@ export class Session {
   }
 
   readonly #previews = new Map<string, Promise<Typed<"attachment_get">>>();
-  /** The previews read so far, for keptPreview. */
+  /** The previews read so far, for keptPreview (only when disk file-URI store isn't used). */
   readonly #previewsRead = new Map<string, AttachmentGetOutput>();
+  /** Lightweight file:// preview references (zero base64 retained in JS heap). */
+  readonly #previewUris = new Map<string, PreviewRef>();
+  readonly #previewUriLoads = new Map<string, Promise<{ readonly ok: true; readonly output: PreviewRef } | { readonly ok: false; readonly error: HubError }>>();
+
+  /**
+   * A picture's preview as a file:// URI at once, when already cached on disk or in memory, retaining zero base64 in JS heap.
+   */
+  keptPreviewUri(attachmentId: string): PreviewRef | undefined {
+    const known = used(this.#previewUris, attachmentId);
+    if (known !== undefined) return known;
+    const fromDisk = this.#previewStore?.loadUri?.(this.#hub, attachmentId) ?? null;
+    if (fromDisk !== null) {
+      keep(this.#previewUris, attachmentId, fromDisk, PREVIEWS_KEPT);
+      return fromDisk;
+    }
+    const legacy = this.keptPreview(attachmentId);
+    if (legacy === undefined) return undefined;
+    const ref: PreviewRef = { attachmentId: legacy.attachmentId, uri: `data:${legacy.mime};base64,${legacy.dataB64}`, mime: legacy.mime, name: legacy.name, preview: legacy.preview, dataB64: legacy.dataB64 };
+    keep(this.#previewUris, attachmentId, ref, PREVIEWS_KEPT);
+    return ref;
+  }
+
+  /** Reads a picture preview and stores it as a binary file on disk so JS retains only a tiny file:// URI. */
+  previewUri(key: Key, attachmentId: string): Promise<{ readonly ok: true; readonly output: PreviewRef } | { readonly ok: false; readonly error: HubError }> {
+    const cached = this.keptPreviewUri(attachmentId);
+    if (cached !== undefined) return Promise.resolve({ ok: true, output: cached });
+    const inflight = used(this.#previewUriLoads, attachmentId);
+    if (inflight !== undefined) return inflight;
+    const load = readPreview(this.#transfer, { projectRef: refOf(key), attachmentId }, PREVIEW_SIDE.phone).then((r) => {
+      if (!r.ok) return { ok: false as const, error: { code: r.code, message: r.message } };
+      const file = r.file;
+      if (file.preview !== true && !this.#files.has(attachmentId)) keep(this.#files, attachmentId, Promise.resolve({ ok: true, output: file }), FILES_KEPT);
+      const saved = this.#previewStore?.saveUri?.(this.#hub, attachmentId, file) ?? null;
+      if (saved !== null) {
+        keep(this.#previewUris, attachmentId, saved, PREVIEWS_KEPT);
+        return { ok: true as const, output: saved };
+      }
+      this.#previewStore?.save(this.#hub, attachmentId, file);
+      const ref: PreviewRef = { attachmentId: file.attachmentId, uri: `data:${file.mime};base64,${file.dataB64}`, mime: file.mime, name: file.name, preview: file.preview, dataB64: file.dataB64 };
+      keep(this.#previewUris, attachmentId, ref, PREVIEWS_KEPT);
+      return { ok: true as const, output: ref };
+    });
+    keep(this.#previewUriLoads, attachmentId, load, PREVIEWS_KEPT);
+    void load.finally(() => {
+      if (this.#previewUriLoads.get(attachmentId) === load) this.#previewUriLoads.delete(attachmentId);
+    });
+    return load;
+  }
 
   /**
    * A picture's preview at once, when it was read already or is on disk: a bubble draws it in its first frame rather
@@ -541,8 +712,8 @@ export class Session {
   readonly #pictures = new Map<string, Promise<string | null>>();
 
   /**
-   * A project's or a person's picture by its id (its summary's or person's `avatar`), base64 JPEG, read once
-   * (project_avatar_get, person_avatar_get) and kept while the app runs; null when the hub can't give it.
+   * A project's or a person's picture by its id (its summary's or person's `avatar`), base64 JPEG, deduplicated while in
+   * flight; Avatar.tsx persists it to disk and releases the base64 payload so JS heap holds only tiny file:// URIs.
    */
   picture(of: ProjectRef | { readonly personId: string }, avatar: string): Promise<string | null> {
     const known = used(this.#pictures, avatar);
@@ -554,6 +725,11 @@ export class Session {
       if (out === null) this.#pictures.delete(avatar);
     });
     return read;
+  }
+
+  /** Releases a cached base64 avatar promise once persisted to disk by Avatar.tsx. */
+  dropPicture(avatar: string): void {
+    this.#pictures.delete(avatar);
   }
 
   /** Search opened: each chat's newest page, read once per connection, for search to look through. */
@@ -581,8 +757,15 @@ export class Session {
 
   /** A chat's screens, read again: as it opens, its live view opens, and one of them changes. */
   async readScreens(key: Key): Promise<void> {
+    const gen = this.#snapshotGen;
+    const req = (this.#screensReq.get(key) ?? 0) + 1;
+    this.#screensReq.set(key, req);
     const r = await this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE });
-    if (r.ok) this.#dispatch({ t: "screens", key, sessions: r.output.sessions });
+    if (this.#stopped || this.#screensReq.get(key) !== req) return;
+    if (r.ok) {
+      if (gen === this.#snapshotGen) this.#screensGen.set(key, gen);
+      this.#dispatch({ t: "screens", key, sessions: r.output.sessions });
+    }
   }
 
   /** Watch one screen's frames (null stops), which go to each onFrame listener. */
@@ -710,12 +893,25 @@ export class Session {
   }
 
   async #loadLatest(key: Key): Promise<void> {
-    void this.#readStatus();
-    const asked = perfOn ? Date.now() : 0;
-    const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
-    if (perfOn) perfMark("call", { key, ms: Date.now() - asked, ok: r.ok, bytes: r.ok ? JSON.stringify(r.output).length : 0, messages: r.ok ? r.output.messages.length : 0 });
-    if (r.ok) this.#dispatch({ t: "history", key, page: r.output, direction: "latest" });
-    else if (r.error.code !== "offline") this.#dispatch({ t: "history_failed", key, error: r.error, direction: "latest" });
+    const gen = this.#snapshotGen;
+    if (this.#loadingLatest.get(key) === gen) return;
+    this.#loadingLatest.set(key, gen);
+    try {
+      void this.#readStatus();
+      const asked = perfOn ? Date.now() : 0;
+      const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
+      if (perfOn) perfMark("call", { key, ms: Date.now() - asked, ok: r.ok, bytes: r.ok ? JSON.stringify(r.output).length : 0, messages: r.ok ? r.output.messages.length : 0 });
+      if (this.#stopped || gen !== this.#snapshotGen) return;
+      if (r.ok) {
+        this.#loadedGen.set(key, gen);
+        this.#dispatch({ t: "history", key, page: r.output, direction: "latest" });
+        if ((this.#state.chats[key]?.missing.length ?? 0) > 0) void this.#readMissing(key);
+      } else if (r.error.code !== "offline") {
+        this.#dispatch({ t: "history_failed", key, error: r.error, direction: "latest" });
+      }
+    } finally {
+      if (this.#loadingLatest.get(key) === gen) this.#loadingLatest.delete(key);
+    }
   }
 
   /**
@@ -777,12 +973,19 @@ export class Session {
       if (this.#stopped || !this.#wantsWarm(key)) return;
       // Its screens with it, so each card is in its place from the first frame too, rather than coming in among the
       // messages on screen.
+      const gen = this.#snapshotGen;
+      const wantScreens = this.#state.screens[key] === undefined;
+      const req = wantScreens ? (this.#screensReq.get(key) ?? 0) + 1 : 0;
+      if (wantScreens) this.#screensReq.set(key, req);
       const [r, screens] = await Promise.all([
         this.#client.call("chat_history", { projectRef: refOf(key), limit: WARM }),
-        this.#state.screens[key] === undefined ? this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE }) : undefined,
+        wantScreens ? this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE }) : undefined,
       ]);
       if (this.#stopped) return;
-      if (screens?.ok === true) this.#dispatch({ t: "screens", key, sessions: screens.output.sessions });
+      if (screens?.ok === true && this.#screensReq.get(key) === req) {
+        if (gen === this.#snapshotGen) this.#screensGen.set(key, gen);
+        this.#dispatch({ t: "screens", key, sessions: screens.output.sessions });
+      }
       // Not had (the link down): asked again as the list shows it again.
       if (!r.ok) return;
       this.#warmed.add(key);
@@ -849,10 +1052,23 @@ export class Session {
 
   /** Messages an event named but didn't carry, read one by one. */
   async #readMissing(key: Key): Promise<void> {
-    for (const seq of this.#state.chats[key]?.missing ?? []) {
-      const r = await this.#client.call("chat_history", { projectRef: refOf(key), after: seq - 1, limit: 1 });
-      if (!r.ok) return;
-      this.#setChat(key, (chat) => mergeMessages(chat, r.output.messages));
+    if (this.#readingMissing.has(key)) return;
+    this.#readingMissing.add(key);
+    try {
+      while (!this.#stopped) {
+        const seqs = this.#state.chats[key]?.missing ?? [];
+        if (seqs.length === 0) return;
+        let fetched = false;
+        for (const seq of seqs) {
+          const r = await this.#client.call("chat_history", { projectRef: refOf(key), after: seq - 1, limit: 1 });
+          if (this.#stopped || !r.ok) return;
+          if (r.output.messages.some((m) => m.seq === seq)) fetched = true;
+          this.#setChat(key, (chat) => mergeMessages(chat, r.output.messages));
+        }
+        if (!fetched) return;
+      }
+    } finally {
+      this.#readingMissing.delete(key);
     }
   }
 
@@ -883,33 +1099,77 @@ export class Session {
       for (const listener of this.#inputErrorListeners) listener(frame.error);
       return;
     }
+    if (frame.t === "chat_delta") {
+      const key = keyOf(frame.delta.projectRef);
+      const id = frame.delta.messageId;
+      const streamKey = `${key}\0${id}`;
+      const prevChat = this.#state.chats[key];
+      const prevStream = prevChat?.streams[id];
+      const continuation =
+        prevChat !== undefined &&
+        prevChat.gap !== true &&
+        prevStream !== undefined &&
+        unmarked(prevStream.text).trim() !== "";
+      const was = this.#state;
+      const next = reduce(was, { t: "frame", frame, nowMs: this.#now() });
+      if (next === was) return;
+      this.#state = next;
+      const open = next.chats[key];
+      if (open !== undefined && open.gap === true && prevChat?.gap !== true) {
+        this.#notify();
+        void this.#loadLatest(key);
+        return;
+      }
+      if (continuation && (this.#streamListeners.get(streamKey)?.size ?? 0) > 0) {
+        // O(1) streaming path: notify only the active streaming bubble on the next animation frame.
+        this.#scheduleStreamNotify(streamKey);
+        return;
+      }
+      this.#notify();
+      return;
+    }
     const before = this.#state.chats[this.#open ?? ""];
-    if (frame.t === "state" && frame.state.phase !== "live" && this.#state.hub.phase === "live") this.#resumable = before?.loaded === true ? this.#open : null;
+    if (frame.t === "state" && frame.state.phase !== "live" && this.#state.hub.phase === "live") {
+      this.#resumable = before?.loaded === true && before.gap !== true && before.missing.length === 0 ? this.#open : null;
+    }
     const wasLive = this.#state.hub.phase === "live";
     this.#dispatch({ t: "frame", frame, nowMs: this.#now() });
     if (frame.t === "state") this.#onState(frame.state, wasLive);
     if (perfOn && frame.t === "state" && frame.state.phase === "live" && !wasLive) perfMark("live");
     if (frame.t === "snapshot") {
-      void this.#readRequests();
-      void this.#readBoard();
-      void this.#readStatus();
-      // After the snapshot: an older build's pins go up only for this hub's own chats.
-      void this.#pins.read();
-      void this.#sections.read();
-      this.#listed = this.#readLatest().then(() => this.#warmOn());
-      // An admin's: the build the hub has ready, and a run going on, followed.
-      if (this.#state.admin === true && serves(this.#state, "hub_update_status")) void loadRun(this.updates);
-      // Back from a drop whose events replay, the open chat goes on with them; else its latest page starts it over.
-      if (this.#open !== null && frame.replay === true && this.#resumable === this.#open) this.#dispatch({ t: "resume", key: this.#open });
-      else if (this.#open !== null) void this.#loadLatest(this.#open);
-      // Someone may have pinned or unpinned while the link was down.
-      if (this.#open !== null) void this.readMessagePins(this.#open);
+      this.#mentionsCache.clear();
+      this.#snapshotGen += 1;
+      // Prioritize the open (or about-to-reopen) chat's latest page first so cold-start-with-chat-open isn't queued behind 30-bot background reads.
+      const active = this.#open ?? this.#reopen?.key ?? null;
+      let openPage: Promise<void> | undefined;
+      if (active !== null && frame.replay === true && this.#resumable === active) {
+        this.#dispatch({ t: "resume", key: active });
+        this.#loadedGen.set(active, this.#snapshotGen);
+      } else if (active !== null) openPage = this.#loadLatest(active);
       this.#resumable = null;
-      // The screens of the chats looked at may have changed while the link was down; the open chat's too, which a
-      // cold start opens before the link is up, when its read can't go.
-      const looked = Object.keys(this.#state.screens);
-      if (this.#open !== null && !looked.includes(this.#open)) looked.push(this.#open);
-      for (const key of looked) void this.readScreens(key);
+      void this.#readRequests();
+      if (active !== null) void this.readMessagePins(active);
+      // Background metadata reads run after the open chat's page starts (or immediately on the Chats list).
+      const background = () => {
+        if (this.#stopped) return;
+        void this.#readBoard();
+        void this.#readStatus();
+        // After the snapshot: an older build's pins go up only for this hub's own chats.
+        void this.#pins.read();
+        void this.#sections.read();
+        this.#listed = this.#readLatest().then(() => this.#warmOn());
+        // An admin's: the build the hub has ready, and a run going on, followed.
+        if (this.#state.admin === true && serves(this.#state, "hub_update_status")) void loadRun(this.updates);
+        // The screens of the chats looked at may have changed while the link was down; the open chat's too, which a
+        // cold start opens before the link is up, when its read can't go.
+        const looked = Object.keys(this.#state.screens);
+        if (active !== null && !looked.includes(active)) looked.push(active);
+        for (const key of looked) {
+          if (this.#screensGen.get(key) !== this.#snapshotGen) void this.readScreens(key);
+        }
+      };
+      if (openPage === undefined) background();
+      else void openPage.finally(background);
       for (const [key, rows] of Object.entries(this.#state.sends)) {
         for (const row of toResend(rows)) void this.#send(key, { ...row, state: { t: "sending" } });
       }
@@ -926,8 +1186,14 @@ export class Session {
       if (effects.pins) void this.#pins.read();
       if (effects.sections) void this.#sections.read();
       if (effects.info) void this.#readInfo();
-      if (effects.messagePins !== undefined && (effects.messagePins === this.#open || this.#state.messagePins[effects.messagePins] !== undefined)) void this.readMessagePins(effects.messagePins);
-      if (effects.screens !== undefined && (effects.screens === this.#open || this.#state.screens[effects.screens] !== undefined)) void this.readScreens(effects.screens);
+      if (effects.messagePins !== undefined && (effects.messagePins === this.#open || this.#state.messagePins[effects.messagePins] !== undefined)) {
+        this.#pinsGen.delete(effects.messagePins);
+        void this.readMessagePins(effects.messagePins);
+      }
+      if (effects.screens !== undefined && (effects.screens === this.#open || this.#state.screens[effects.screens] !== undefined)) {
+        this.#screensGen.delete(effects.screens);
+        void this.readScreens(effects.screens);
+      }
     }
     const open = this.#open === null ? undefined : this.#state.chats[this.#open];
     if (this.#open !== null && open !== undefined && open !== before) {
@@ -963,8 +1229,15 @@ export class Session {
     const next = reduce(was, action);
     if (next === was) return;
     this.#state = next;
-    if (next.sends !== was.sends) this.#saveSoon(CACHE_SAVE_MS);
-    else if (next.projects !== was.projects || next.chatStates !== was.chatStates || next.latest !== was.latest || next.requests !== was.requests || next.meName !== was.meName) this.#saveSoon(CACHE_LATER_MS);
+    if (next.sends !== was.sends) {
+      this.#cacheDirty = true;
+      this.#saveSoon(CACHE_SAVE_MS);
+    } else if (next.projects !== was.projects || next.chatStates !== was.chatStates || next.latest !== was.latest || next.requests !== was.requests || next.meName !== was.meName) {
+      this.#cacheDirty = true;
+      this.#saveSoon(CACHE_LATER_MS);
+    } else if (this.#open !== null && next.chats[this.#open] !== was.chats[this.#open]) {
+      this.#cacheDirty = true;
+    }
     this.#notify();
   }
 
@@ -981,6 +1254,7 @@ export class Session {
   #saveNow(): void {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
+    this.#cacheDirty = false;
     this.#cache?.save(cachedOf(this.#hub, this.#state, this.#open === null ? undefined : { key: this.#open, at: this.#openAt }));
   }
 

@@ -6,10 +6,7 @@ import { settingsPath } from "../../shared/settings_path.ts";
 /** The node capability an `order:` sink needs (contracts `CAP_ORDER_ENV`). */
 export const CAP_ORDER_ENV = "order_env";
 
-/** What an order's agents hold as `GH_TOKEN` once their person's token is taken back: GitHub refuses it. */
-export const BLOCKED_TOKEN = "fleetd-github-not-connected-connect-it-in-settings";
-/** What an order's agents hold as `GH_TOKEN` once theirs ended before the hub could renew it. */
-export const UNRENEWED_TOKEN = "fleetd-github-token-not-renewed-ask-your-lead";
+export { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../../shared/github_placeholders.ts";
 
 /** What a task launched while GitHub gave no token for its order is told, after its prompt: it starts anyway. */
 export const TOKEN_PENDING =

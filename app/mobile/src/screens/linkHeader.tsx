@@ -6,7 +6,7 @@ import type { NativeStackNavigationOptions } from "@react-navigation/native-stac
 import { useEffect, useLayoutEffect, useState } from "react";
 import { ActivityIndicator, Platform } from "react-native";
 import { useRun } from "../desktop";
-import { useHub } from "../hubContext";
+import { shallowEqual, useHubMeta, useHubSelect } from "../hubContext";
 import { holding, hubWord, nextChange, slowLine, type HubWord, type SlowLine } from "../hubWord";
 import { LINK_GRACE_MS } from "../link";
 import { useTheme } from "../theme";
@@ -16,10 +16,15 @@ import { useTheme } from "../theme";
  * what they show rather than say the hub can't be reached; again each time one of them changes by itself.
  */
 export const useHubWord = (): { readonly word: HubWord | undefined; readonly line: SlowLine | undefined; readonly hold: boolean } => {
-  const { state, paired } = useHub();
+  const { paired } = useHubMeta();
+  const slice = useHubSelect(
+    (s) => ({ hub: s.hub, restart: s.restart, hubUpdate: s.hubUpdate }),
+    shallowEqual,
+  );
   const run = useRun();
   const [now, setNow] = useState(() => Date.now());
-  const input = { hub: state.hub, restart: state.restart, run, update: state.hubUpdate, now: Date.now() };
+  const hub = slice?.hub ?? { phase: "connecting" as const, hub: paired.hub, attempt: 0 };
+  const input = { hub, restart: slice?.restart ?? null, run, update: slice?.hubUpdate, now: Date.now() };
   const next = nextChange(input);
   useEffect(() => {
     if (next === undefined) return;
@@ -31,9 +36,9 @@ export const useHubWord = (): { readonly word: HubWord | undefined; readonly lin
 
 /** The bar's word while the link is down, once it has been down a moment's grace: undefined while live, and through a wake's quick redial. */
 export const useLinkDown = (): HubWord | undefined => {
-  const { state } = useHub();
+  const phase = useHubSelect((s) => s.hub.phase);
   const { word } = useHubWord();
-  const link = state.hub.phase === "live" ? undefined : word;
+  const link = phase === "live" ? undefined : word;
   const down = link !== undefined;
   const [shown, setShown] = useState(false);
   useEffect(() => {

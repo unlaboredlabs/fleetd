@@ -168,6 +168,9 @@ const scroll = async (page: Page, list: Locator) => {
   await scrollOnce(page, list);
   const rounds: Array<Awaited<ReturnType<typeof scrollOnce>>> = [];
   for (let i = 0; i < SCROLL_ROUNDS; i++) {
+    // A reload reopens a chat read back at the same line (keptPlace.ts), which the page writes as it goes; each round
+    // reads back from the newest message, so the place it writes is dropped after it (a later listener runs last).
+    await page.evaluate(() => window.addEventListener("pagehide", () => localStorage.removeItem("fleetd.chatPlaces.v1")));
     await page.reload();
     rounds.push(await scrollOnce(page, (await openChat(page)).log));
   }

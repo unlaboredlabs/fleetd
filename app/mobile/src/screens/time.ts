@@ -4,4 +4,16 @@ import { useSyncExternalStore } from "react";
 import type { Clock } from "../chatView";
 import { clock } from "../minuteClock";
 
-export const useNow = (): Clock => ({ nowMs: useSyncExternalStore(clock.subscribe, clock.now) });
+let cachedMs = -1;
+let cachedClock: Clock = { nowMs: 0 };
+
+const snapshotClock = (): Clock => {
+  const now = clock.now();
+  if (now !== cachedMs) {
+    cachedMs = now;
+    cachedClock = { nowMs: now };
+  }
+  return cachedClock;
+};
+
+export const useNow = (): Clock => useSyncExternalStore(clock.subscribe, snapshotClock);

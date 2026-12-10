@@ -107,6 +107,9 @@ export type Driver = {
   /** Undefined when the agent no longer waits for the answer. */
   answer(requestId: string, decision: PermissionDecision, by: DecidedBy | undefined, now: Now): Out | undefined;
   hasOpenRun(): boolean;
+  /** ACP: when a turn the agent woke into by itself ends unless it says more (epoch ms), and that end, due by `now`. */
+  quietAt?(): number | undefined;
+  quiet?(now: Now): Out | undefined;
   /** What a shutdown writes before it closes stdin. */
   interrupt(): unknown[];
   stopping(): void;
@@ -159,6 +162,8 @@ function acpDriver(sessionId: string, spec: AcpSpec): Driver {
     withdraw: (runId) => acp.withdraw(runId),
     answer: (requestId, decision, by, now) => acp.answer(requestId, decision, by, now),
     hasOpenRun: () => acp.hasOpenRun(),
+    quietAt: () => acp.quietAt(),
+    quiet: (now) => acp.quiet(now),
     interrupt: () => acp.interrupt(),
     stopping: () => acp.stopping(),
     stderr: (line) => acp.stderr(line),
@@ -220,6 +225,8 @@ class Live {
   readonly pid: number;
   #phase: Phase = "running";
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends the turn the agent woke into by itself once it goes quiet (Driver `quietAt`). */
+  #quietTimer: ReturnType<typeof setTimeout> | undefined;
   /** Everything any sweep of this session found, killed again at the exit. */
   #swept: Proc[] = [];
   #queue: RunnerEvent[] = [];
@@ -283,7 +290,20 @@ class Live {
         this.mapper.stderr(line);
       }
     }
+    this.#armQuiet();
     this.#deliver();
+  }
+
+  /** Arms the end of a turn the agent woke into by itself for when it is due, again on each line the agent sends. */
+  #armQuiet(): void {
+    clearTimeout(this.#quietTimer);
+    const at = this.mapper.quietAt?.();
+    if (at === undefined || this.#phase !== "running") return;
+    this.#quietTimer = setTimeout(() => {
+      const out = this.mapper.quiet?.(systemNow());
+      if (out) this.#take(out);
+      this.#deliver();
+    }, Math.max(0, at - Date.now()));
   }
 
   /** Writes a driver's lines and queues its events. */
@@ -555,6 +575,7 @@ class Live {
     // Bun has collected the status; from here the pid is no longer claude's.
     untrack(this.pid);
     clearTimeout(this.#timer);
+    clearTimeout(this.#quietTimer);
     // Whatever the session started dies with it, which also releases any pipe a descendant held.
     this.#swept = dedupe([...this.#swept, ...sweep(this.pid, this.marker)]);
     signal(this.#swept, "SIGKILL");

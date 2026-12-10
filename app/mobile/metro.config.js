@@ -19,5 +19,15 @@ config.watchFolders = [
   path.join(desktop, "renderer/ui/primitives"),
 ];
 config.resolver.nodeModulesPaths = [path.resolve(__dirname, "node_modules")];
+// Defer evaluating secondary screens and seldom-used native wrappers until first read, cutting cold-start JS eval.
+config.transformer = {
+  ...config.transformer,
+  getTransformOptions: async () => ({
+    transform: {
+      experimentalImportSupport: false,
+      inlineRequires: true,
+    },
+  }),
+};
 
 module.exports = config;

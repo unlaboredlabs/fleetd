@@ -165,6 +165,9 @@ export interface TaskPorts {
    * Undefined when the node could not say; plain ports never can.
    */
   latestText?(thread: ThreadRef): Promise<string | undefined>;
+  /** Whether a command the agent runs in the background may still be running, its end to wake the agent
+   * (thread_view.ts `backgroundRunning`); undefined when unread, and from plain ports. */
+  backgroundRunning?(thread: ThreadRef, nowMs: number): Promise<boolean | undefined>;
   /** The thread's newest KEPT_STEPS steps, newest first, as agent_work reads them; undefined when unread. */
   workSteps?(thread: ThreadRef): Promise<WorkStep[] | undefined>;
   /** A node command (`cmd_check`); undefined when the node could not run it. */
@@ -391,6 +394,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       return pending ? pendingQuestionText(pending) : undefined;
     },
     latestText: (thread) => ex().views.latestText(thread).catch(() => undefined),
+    backgroundRunning: (thread, nowMs) => ex().views.backgroundRunning(thread, nowMs).catch(() => undefined),
     workSteps: async (thread) => {
       try {
         const work = await ex().views.work(thread, undefined, KEPT_STEPS);

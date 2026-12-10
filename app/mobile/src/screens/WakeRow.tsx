@@ -35,7 +35,7 @@ import {
   type TransientStatus,
   type Wake,
 } from "../desktop";
-import { useHub } from "../hubContext";
+import { shallowEqual, useHubSelect, useSession } from "../hubContext";
 import { refOf, type Key } from "../store";
 import { codeRuns, leadActivityOf } from "../turn";
 import { mono, space, type, useTheme } from "../theme";
@@ -123,8 +123,17 @@ function WokenRow({
   // Claude's retries too: their plain line comes once they have gone on for a while (RETRY_SAID_MS).
   const ticking = working || wake.phase === "waking" || wake.phase === "failed" || wake.phase === "received";
   // Timed on the hub's clock, as its start's times are (store.ts skewMs).
-  const { state } = useHub();
-  const skew = state.skewMs ?? 0;
+  const slice = useHubSelect(
+    (state) => ({
+      skew: state.skewMs ?? 0,
+      activity: leadActivityOf(state, chatKey),
+      messages: state.chats[chatKey]?.messages,
+      turnSince: state.turnSince[chatKey],
+      paused: state.usagePaused?.[chatKey],
+    }),
+    shallowEqual,
+  );
+  const skew = slice?.skew ?? 0;
   const [local, setNow] = useState(() => Date.now());
   const now = local + skew;
   useEffect(() => {
@@ -133,15 +142,15 @@ function WokenRow({
     return () => clearInterval(timer);
   }, [ticking]);
   // What the lead does now in plain words, held steady through its short tool calls; a computer's start is wakeWords'.
-  const activity = leadActivityOf(state, chatKey);
+  const activity = slice?.activity;
   const step = activity === undefined || activity.kind === "starting" ? undefined : activityLabel(activity);
   const doing = useSteady(step, step ?? "", step === undefined);
   // Since its turn began; opened mid-turn, since your message it answers.
-  const messages = state.chats[chatKey]?.messages;
-  const since = state.turnSince[chatKey] ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
+  const messages = slice?.messages;
+  const since = slice?.turnSince ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
   const reason = wakeWords(wake, now);
   // Held by its machine's usage pause: Resume beside the line, as the desktop's blocked line has it.
-  const paused = state.usagePaused?.[chatKey];
+  const paused = slice?.paused;
   const said = reason ?? workingLine(wake, doing, since, now);
   const atStep = working && reason === undefined && said !== undefined;
   const activityLabelNow = atStep && status !== undefined && status.endsWait !== true ? status.label : undefined;
@@ -224,7 +233,7 @@ const RECENT = 6;
  */
 function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number | undefined; now: number; doing: string | undefined }) {
   const t = useTheme();
-  const { session } = useHub();
+  const session = useSession();
   const [steps, setSteps] = useState<readonly (StepLabel & { readonly at: number })[]>();
   useEffect(() => {
     let gone = false;
@@ -276,7 +285,7 @@ function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number
 /** Try again: the start's waiting try goes now. A tap that started nothing says why beside it (tryAgainNote). */
 function TryAgain({ chatKey, wake, now }: { chatKey: Key; wake: Extract<Wake, { phase: "failed" }>; now: number }) {
   const t = useTheme();
-  const { session } = useHub();
+  const session = useSession();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
   // VoiceOver hears it as Android's live region does.
@@ -311,7 +320,7 @@ function TryAgain({ chatKey, wake, now }: { chatKey: Key; wake: Extract<Wake, { 
 /** Restart Lead, beside a start that never came, and what it came to. */
 function RestartLead({ chatKey }: { chatKey: Key }) {
   const t = useTheme();
-  const { session } = useHub();
+  const session = useSession();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
   useAnnounceChange(note);
@@ -348,8 +357,9 @@ function RestartLead({ chatKey }: { chatKey: Key }) {
  */
 function ResumeUsage({ machineId }: { machineId: string }) {
   const t = useTheme();
-  const { session, state } = useHub();
-  const name = state.machines.find((m) => m.machineId === machineId)?.name ?? (machineId === RUNNER_ID ? "fleetd’s computers" : machineId);
+  const session = useSession();
+  const foundName = useHubSelect((s) => s.machines.find((m) => m.machineId === machineId)?.name);
+  const name = foundName ?? (machineId === RUNNER_ID ? "fleetd’s computers" : machineId);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
   useAnnounceChange(note);

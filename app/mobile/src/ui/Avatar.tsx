@@ -72,7 +72,11 @@ export const usePicture = (of: Pictured | undefined): { uri: string | undefined;
     if (whose === undefined) return;
     let live = true;
     void session.picture(whose, avatar).then((b64) => {
-      if (b64 !== null && live) setRead({ avatar, uri: keep(avatar, b64) });
+      if (b64 === null) return;
+      const uri = keep(avatar, b64);
+      // Persisted to disk (file:// URI cached in onDisk): drop base64 payload from Session memory.
+      if (uri.startsWith("file:")) session.dropPicture(avatar);
+      if (live) setRead({ avatar, uri });
     });
     return () => {
       live = false;
@@ -128,12 +132,14 @@ export function Avatar({
   const shape = picture !== undefined && "machineId" in picture ? picture.avatarShape : undefined;
   const drawn = bot ?? state;
   // The picture that has come in over the bot, which goes from under it.
-  const [covers, setCovers] = useState<string | undefined>(undefined);
+  // A picture already on disk (`!shown.fresh`) skips mounting a throwaway SVG Being underneath on frame 1.
+  const [covers, setCovers] = useState<string | undefined>(() => (shown.uri !== undefined && !shown.fresh ? shown.uri : undefined));
   if (drawn !== undefined) {
     const uri = shown.uri;
+    const hideBeing = uri !== undefined && (covers === uri || !shown.fresh);
     return (
       <View accessible={false} style={{ width: size, height: size }}>
-        {uri !== undefined && covers === uri ? null : <Being state={drawn} size={size} color={color} shape={shape} />}
+        {hideBeing ? null : <Being state={drawn} size={size} color={color} shape={shape} />}
         {uri === undefined ? null : (
           <View style={[styles.base, inked(size)]}>
             <Picture key={uri} uri={uri} fade={shown.fresh} onShown={() => setCovers(uri)} />

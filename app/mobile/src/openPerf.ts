@@ -18,11 +18,17 @@
 export const perfOn = process.env.EXPO_PUBLIC_FLEETD_PERF === "1";
 
 type Mark = { readonly at: number; readonly name: string } & Readonly<Record<string, unknown>>;
+const MAX_MARKS = 2000;
 const marks: Mark[] = [];
 let writing = false;
 let again = false;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-const write = (): void => {
+const flushNow = (): void => {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
   if (writing) {
     again = true;
     return;
@@ -37,16 +43,86 @@ const write = (): void => {
       writing = false;
       if (!again) return;
       again = false;
-      write();
+      flushNow();
     });
+};
+
+const write = (immediate = true): void => {
+  if (immediate) return flushNow();
+  if (flushTimer === null) flushTimer = setTimeout(flushNow, 400);
 };
 
 declare const __BUNDLE_START_TIME__: number | undefined;
 
 export const perfMark = (name: string, data?: Readonly<Record<string, unknown>>): void => {
   if (!perfOn) return;
-  marks.push({ ...data, at: Date.now(), name });
-  write();
+  const mark: Mark = { ...data, at: Date.now(), name };
+  marks.push(mark);
+  if (marks.length > MAX_MARKS) marks.splice(0, marks.length - MAX_MARKS);
+  // Logged so Android/iOS log streams can read milestones directly alongside open-perf.json.
+  if (name !== "js_frames" && name !== "ui_frames") console.info(`FLEETD_PERF:${JSON.stringify(mark)}`);
+  write(name !== "js_frames" && name !== "ui_frames");
+};
+
+let jsLoopStarted = false;
+
+/** Samples JS-thread rAF frame intervals into 500 ms buckets (measuring builds only). */
+export const startJsFrameMeter = (): void => {
+  if (!perfOn || jsLoopStarted || typeof requestAnimationFrame !== "function") return;
+  jsLoopStarted = true;
+  let prev = performance.now();
+  let bucketStart = prev;
+  let n = 0;
+  let drop20 = 0;
+  let drop33 = 0;
+  let maxMs = 0;
+  let stallMs = 0;
+  const step = () => {
+    const now = performance.now();
+    const dt = now - prev;
+    prev = now;
+    // Ignore huge gaps caused by app backgrounding (> 2 s).
+    if (dt > 0 && dt < 2000) {
+      n += 1;
+      if (dt > 20) drop20 += 1;
+      if (dt > 33.34) drop33 += 1;
+      if (dt > maxMs) maxMs = dt;
+      if (dt > 16.7) stallMs += dt - 16.7;
+    }
+    if (now - bucketStart >= 500) {
+      if (n > 0) {
+        perfMark("js_frames", {
+          spanMs: Math.round(now - bucketStart),
+          n,
+          drop20,
+          drop33,
+          maxMs: Math.round(maxMs * 10) / 10,
+          stallMs: Math.round(stallMs * 10) / 10,
+        });
+      }
+      bucketStart = now;
+      n = 0;
+      drop20 = 0;
+      drop33 = 0;
+      maxMs = 0;
+      stallMs = 0;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+};
+
+/** Records one UI-thread CADisplayLink/Choreographer 500 ms frame bucket (measuring builds only). */
+export const recordUiFrames = (spanMs: number, n: number, drop20: number, drop33: number, maxMs: number, stallMs: number): void => {
+  if (!perfOn || n <= 0) return;
+  perfMark("ui_frames", {
+    spanMs: Math.round(spanMs),
+    n,
+    drop20,
+    drop33,
+    maxMs: Math.round(maxMs * 10) / 10,
+    stallMs: Math.round(stallMs * 10) / 10,
+  });
 };
 
 if (perfOn) perfMark("js", { bundleMs: typeof __BUNDLE_START_TIME__ === "number" ? Math.round(performance.now() - __BUNDLE_START_TIME__) : undefined, origin: performance.timeOrigin });

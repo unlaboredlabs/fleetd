@@ -320,8 +320,9 @@ export type ThreadRow =
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
    * `afterRelay`: the row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly.
+   * `relays`: one of two or more texts back to back with the same bot (relayRuns), drawn as one line until opened.
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean }
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -334,9 +335,56 @@ export type ThreadRow =
 export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
-  if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && a.afterRelay === b.afterRelay && sameItem(a.item, b.item);
+  if (a.t === "item" && b.t === "item")
+    return a.side === b.side && a.first === b.first && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
+};
+
+/**
+ * Texts back to back with one bot, sent or received: drawn as one line, "3 messages with Shop", that opens to each.
+ * `key`: the first text's row, so the run stays open as it grows; `head`: this row is that first one, which draws the
+ * line; `ids`: every text's message, to open them all with it.
+ */
+export interface RelayRun {
+  readonly key: string;
+  readonly bot: string;
+  readonly head: boolean;
+  readonly ids: readonly string[];
+}
+
+const sameRun = (a: RelayRun | undefined, b: RelayRun | undefined): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.key === b.key && a.bot === b.bot && a.head === b.head && a.ids.length === b.ids.length);
+
+/** The other bot a lead-to-lead text is with, sent or received; undefined for any other message. */
+const relayWith = (item: ChatItem): string | undefined => (isBotRelay(item) ? (senderOf(item)?.name ?? "another bot") : undefined);
+
+/**
+ * The rows with each run of two or more texts back to back with the same bot marked as one; any row between breaks it
+ * (a screen card too: withScreens marks them again, unmarking a text left alone).
+ */
+const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
+  const out: ThreadRow[] = [];
+  let run: Array<Extract<ThreadRow, { t: "item" }>> = [];
+  let bot: string | undefined;
+  const flush = () => {
+    const [head] = run;
+    const other = bot;
+    if (head !== undefined && other !== undefined && run.length > 1) {
+      const ids = run.map((r) => r.item.id);
+      out.push(...run.map((r, n) => ({ ...r, relays: { key: head.id, bot: other, head: n === 0, ids } })));
+    } else out.push(...run.map(({ relays: _, ...alone }) => alone));
+    run = [];
+  };
+  for (const row of rows) {
+    const other = row.t === "item" && row.side === "them" ? relayWith(row.item) : undefined;
+    if (other === undefined || other !== bot) flush();
+    bot = other;
+    if (other !== undefined && row.t === "item") run.push(row);
+    else out.push(row);
+  }
+  flush();
+  return out;
 };
 
 /**
@@ -373,14 +421,24 @@ export const withScreens = (
     out.push(row);
   }
   for (const s of byTime.slice(next)) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
-  return out;
+  return relayRuns(out);
 };
 
-const sameItem = (a: ChatItem, b: ChatItem): boolean => {
-  if (a === b) return true;
-  const keys = Object.keys(a) as Array<keyof ChatItem>;
-  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
-};
+const sameItem = (a: ChatItem, b: ChatItem): boolean =>
+  a === b ||
+  (a.id === b.id &&
+    a.author === b.author &&
+    a.kind === b.kind &&
+    a.text === b.text &&
+    a.at === b.at &&
+    a.attachments === b.attachments &&
+    a.state === b.state &&
+    a.error === b.error &&
+    a.clientRequestId === b.clientRequestId &&
+    a.delivery === b.delivery &&
+    a.leadWaiting === b.leadWaiting &&
+    a.mentions === b.mentions &&
+    a.message === b.message);
 
 /** Messages this close together are one burst. */
 const GROUP_MS = 5 * 60_000;
@@ -388,9 +446,15 @@ const GROUP_MS = 5 * 60_000;
 /** This long since the message before, the thread says the time again over the next (the desktop's rule too). */
 export const TIME_GAP_MS = 60 * 60_000;
 
+const parsedMs = new Map<string, number>();
 const msOf = (at: string): number => {
+  const hit = parsedMs.get(at);
+  if (hit !== undefined) return hit;
   const ms = Date.parse(at);
-  return Number.isNaN(ms) ? 0 : ms;
+  const out = Number.isNaN(ms) ? 0 : ms;
+  if (parsedMs.size >= 10_000) parsedMs.clear();
+  parsedMs.set(at, out);
+  return out;
 };
 
 /** Who wrote it, as grouping sees it: two agents' or two teammates' messages don't group, nor the lead's with theirs. */
@@ -455,7 +519,7 @@ export const threadRows = (
     });
     prev = item;
   }
-  return rows;
+  return relayRuns(rows);
 };
 
 export interface Clock {
@@ -467,15 +531,26 @@ export interface Clock {
 const DAY_MS = 86_400_000;
 
 /**
- * Formatters, made once each: making one is slow on the phone, and a thread asks for two per message each time it
- * draws, which a streamed reply does with every word.
+ * Formatters, made once each by static format slot (no JSON.stringify per call): making one is slow on the phone, and a
+ * thread asks for two per message each time it draws.
  */
+type FormatSlot = "day" | "time" | "year" | "fullDate" | "weekday" | "shortDate" | "wdm" | "wdmy";
+const SLOT_OPTIONS: Readonly<Record<FormatSlot, Intl.DateTimeFormatOptions>> = {
+  day: { year: "numeric", month: "numeric", day: "numeric" },
+  time: { hour: "numeric", minute: "2-digit" },
+  year: { year: "numeric" },
+  fullDate: { weekday: "long", day: "numeric", month: "long", year: "numeric" },
+  weekday: { weekday: "long" },
+  shortDate: { day: "numeric", month: "numeric", year: "2-digit" },
+  wdm: { weekday: "short", day: "numeric", month: "short" },
+  wdmy: { weekday: "short", day: "numeric", month: "short", year: "numeric" },
+};
 const formatters = new Map<string, Intl.DateTimeFormat>();
-const formatter = (locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat => {
-  const key = `${locale ?? ""}|${JSON.stringify(options)}`;
+const formatterFor = (slot: FormatSlot, locale: string | undefined, timeZone: string | undefined): Intl.DateTimeFormat => {
+  const key = `${slot}|${locale ?? ""}|${timeZone ?? ""}`;
   let made = formatters.get(key);
   if (made === undefined) {
-    made = new Intl.DateTimeFormat(locale, options);
+    made = new Intl.DateTimeFormat(locale, timeZone === undefined ? SLOT_OPTIONS[slot] : { ...SLOT_OPTIONS[slot], timeZone });
     formatters.set(key, made);
   }
   return made;
@@ -483,15 +558,23 @@ const formatter = (locale: string | undefined, options: Intl.DateTimeFormatOptio
 
 /** The calendar day `ms` falls on in the clock's zone, as the UTC midnight of that date. */
 const dayOf = (ms: number, clock: Pick<Clock, "timeZone">): number => {
-  const parts = formatter("en-US", { timeZone: clock.timeZone, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(ms);
-  const n = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  return Date.UTC(n("year"), n("month") - 1, n("day"));
+  const parts = formatterFor("day", "en-US", clock.timeZone).formatToParts(ms);
+  let y = 0;
+  let m = 1;
+  let d = 1;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!;
+    if (p.type === "year") y = Number(p.value);
+    else if (p.type === "month") m = Number(p.value);
+    else if (p.type === "day") d = Number(p.value);
+  }
+  return Date.UTC(y, m - 1, d);
 };
 
 /** A message's day by its time as the hub wrote it, worked out once per zone: a thread asks for each with every word streamed. */
 const days = new Map<string, number>();
 const dayAt = (at: string, clock: Pick<Clock, "timeZone">): number => {
-  const key = `${clock.timeZone ?? ""}|${at}`;
+  const key = clock.timeZone === undefined ? at : `${clock.timeZone}|${at}`;
   let day = days.get(key);
   if (day === undefined) {
     if (days.size >= 10_000) days.clear();
@@ -504,9 +587,9 @@ const dayAt = (at: string, clock: Pick<Clock, "timeZone">): number => {
 /** Days from `ms` to now, by the calendar in the clock's zone: 0 today, 1 yesterday. */
 const daysAgo = (ms: number, clock: Clock): number => Math.round((dayOf(clock.nowMs, clock) - dayOf(ms, clock)) / DAY_MS);
 
-const fmt = (ms: number, clock: Clock, options: Intl.DateTimeFormatOptions): string => formatter(clock.locale, { timeZone: clock.timeZone, ...options }).format(ms);
+const fmtSlot = (ms: number, clock: Pick<Clock, "locale" | "timeZone">, slot: FormatSlot): string => formatterFor(slot, clock.locale, clock.timeZone).format(ms);
 
-const clockTime = (ms: number, clock: Clock): string => fmt(ms, clock, { hour: "numeric", minute: "2-digit" });
+const clockTime = (ms: number, clock: Pick<Clock, "locale" | "timeZone">): string => fmtSlot(ms, clock, "time");
 
 /**
  * A thread's time line, small and centred over a group: "Today 10:27 AM", "Yesterday 9:02 PM", then the weekday, day and
@@ -514,28 +597,53 @@ const clockTime = (ms: number, clock: Clock): string => fmt(ms, clock, { hour: "
  */
 export const timeLine = (at: string, clock: Clock): string => {
   const ms = msOf(at);
-  const days = daysAgo(ms, clock);
+  const daysDiff = daysAgo(ms, clock);
   const time = clockTime(ms, clock);
-  if (days <= 0) return `Today ${time}`;
-  if (days === 1) return `Yesterday ${time}`;
-  const thisYear = fmt(ms, clock, { year: "numeric" }) === fmt(clock.nowMs, clock, { year: "numeric" });
-  return `${fmt(ms, clock, { weekday: "short", day: "numeric", month: "short", ...(thisYear ? {} : { year: "numeric" }) })} ${time}`;
+  if (daysDiff <= 0) return `Today ${time}`;
+  if (daysDiff === 1) return `Yesterday ${time}`;
+  const thisYear = fmtSlot(ms, clock, "year") === fmtSlot(clock.nowMs, clock, "year");
+  return `${fmtSlot(ms, clock, thisYear ? "wdm" : "wdmy")} ${time}`;
 };
 
+const bubbleTimeCache = new Map<string, string>();
+const fullTimeCache = new Map<string, string>();
+
 /** A bubble's own time, small in its corner: "9:41". */
-export const bubbleTime = (at: string, clock: Clock): string => clockTime(msOf(at), clock);
+export const bubbleTime = (at: string, clock: Pick<Clock, "locale" | "timeZone"> = {}): string => {
+  if (clock.locale === undefined && clock.timeZone === undefined) {
+    const hit = bubbleTimeCache.get(at);
+    if (hit !== undefined) return hit;
+    const out = clockTime(msOf(at), clock);
+    if (bubbleTimeCache.size >= 5_000) bubbleTimeCache.clear();
+    bubbleTimeCache.set(at, out);
+    return out;
+  }
+  return clockTime(msOf(at), clock);
+};
 
 /** When a message was sent, in full, for its menu: "Thursday, 29 October 2026 at 9:41". */
-export const fullTime = (at: string, clock: Clock): string => `${fmt(msOf(at), clock, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} at ${clockTime(msOf(at), clock)}`;
+export const fullTime = (at: string, clock: Pick<Clock, "locale" | "timeZone"> = {}): string => {
+  if (clock.locale === undefined && clock.timeZone === undefined) {
+    const hit = fullTimeCache.get(at);
+    if (hit !== undefined) return hit;
+    const ms = msOf(at);
+    const out = `${fmtSlot(ms, clock, "fullDate")} at ${clockTime(ms, clock)}`;
+    if (fullTimeCache.size >= 5_000) fullTimeCache.clear();
+    fullTimeCache.set(at, out);
+    return out;
+  }
+  const ms = msOf(at);
+  return `${fmtSlot(ms, clock, "fullDate")} at ${clockTime(ms, clock)}`;
+};
 
 /** A chats list row's time: the time today, then "Yesterday", the weekday this week, else the date. */
 export const listTime = (at: string, clock: Clock): string => {
   const ms = msOf(at);
-  const days = daysAgo(ms, clock);
-  if (days <= 0) return clockTime(ms, clock);
-  if (days === 1) return "Yesterday";
-  if (days < 7) return fmt(ms, clock, { weekday: "long" });
-  return fmt(ms, clock, { day: "numeric", month: "numeric", year: "2-digit" });
+  const daysDiff = daysAgo(ms, clock);
+  if (daysDiff <= 0) return clockTime(ms, clock);
+  if (daysDiff === 1) return "Yesterday";
+  if (daysDiff < 7) return fmtSlot(ms, clock, "weekday");
+  return fmtSlot(ms, clock, "shortDate");
 };
 
 // Where the thread lands and what counts as read. The list is upside down: its offset 0 is the newest end, and a row's

@@ -1,7 +1,7 @@
 // A text between two bots' leads (project_message), shown the same quiet way whether sent or received: just the
 // centred quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop"), clearly apart from speech bubbles
 // addressed to you. Pressing expands it in place to the full formatted message in a soft quiet block; pressing again
-// folds it back to the label.
+// folds it back to the label. Texts back to back with the same bot show as one line until opened (RelayGroup.tsx).
 import { Pin, PinOff } from "lucide-react";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectSummary } from "../../../shared/contracts";
@@ -22,19 +22,33 @@ export const RELAY_AVATAR = 16;
 
 const opened = new Set<string>();
 
-/** The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions. */
+/** Show these texts opened when they next mount: a group of them was just opened, to read them all. */
+export const openRelays = (ids: readonly string[]): void => {
+  for (const id of ids) opened.add(id);
+};
+
+/** The other bot by its title, when this hub has it: its avatar. */
+export const useRelayBot = (name: string): ProjectSummary | undefined =>
+  useDataIf((d) => (d === undefined ? undefined : Object.values(d.projects).find((p) => p.title === name)));
+
+/**
+ * The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions.
+ * `count`: a group of texts with the bot, "3 messages with [avatar] Name".
+ */
 export function BotRelayLabel({
   to,
   name,
   bot,
+  count,
 }: {
   to: boolean;
   name: string;
   bot?: ProjectSummary | undefined;
+  count?: number | undefined;
 }) {
   return (
     <span className={s.relayLabel}>
-      <span>{to ? "Message to" : "Message from"}</span>
+      <span>{relayWords(to, count)}</span>
       <span className={s.fromWho}>
         {bot !== undefined ? <ProjectAvatar project={bot} size={RELAY_AVATAR} className={s.fromAvatar} /> : <Avatar name={name} size={RELAY_AVATAR} className={s.fromAvatar} />}
         <span className={s.fromName}>{name}</span>
@@ -42,6 +56,10 @@ export function BotRelayLabel({
     </span>
   );
 }
+
+/** The label's words before the bot's name. */
+export const relayWords = (to: boolean, count?: number): string =>
+  count !== undefined ? `${String(count)} messages with` : to ? "Message to" : "Message from";
 
 /** Expanded state that survives virtual-list unmount/remount, and opens when Show jumps to the message. */
 function useRelayOpen(id: string, jumpSeq: number | undefined): [boolean, () => void] {
@@ -75,7 +93,7 @@ export function BotRelay({
   const item = row.item;
   const actions = useBubbleActions();
   const { name, to } = fromOf(item.message);
-  const bot = useDataIf((d) => (d === undefined ? undefined : Object.values(d.projects).find((p) => p.title === name)));
+  const bot = useRelayBot(name);
 
   const mark = markOf(actions?.shown, item.id, "0") ?? markOf(actions?.shown, item.id);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -86,7 +104,7 @@ export function BotRelay({
   const pins = actions?.pins;
   const pinnable = pins !== undefined && item.message !== undefined && item.state === "sent";
   const pinned = pinnable && pins.pinned.has(item.id);
-  const heading = `${to ? "Message to" : "Message from"} ${name}`;
+  const heading = `${relayWords(to)} ${name}`;
 
   const menu = () => (
     <>

@@ -10,7 +10,7 @@ import { fileSize } from "../chatView";
 import { glyphOf, kindOf, type AttachmentGetOutput, type FileGlyph, type HubError } from "../desktop";
 import { useSession } from "../hubContext";
 import { imageSize } from "../imageSize";
-import type { Typed } from "../hub/client";
+import type { PreviewRef } from "../session";
 import { openFile, shareFile } from "../shareFile";
 import type { Key } from "../store";
 import { space, type, useTheme, type Palette } from "../theme";
@@ -20,23 +20,29 @@ import { Icon, type IconName } from "./Icon";
 import { usePaneWidth, useStrip } from "./pane";
 import { SkeletonBlock } from "./Skeleton";
 
+type PreviewResult = { readonly ok: true; readonly output: PreviewRef } | { readonly ok: false; readonly error: HubError };
+
 /**
- * A picture's preview for its bubble, read from the hub or the disk: undefined while it comes, else the preview or why
- * it couldn't be had; one already read, or on disk, from the first frame. One that couldn't is read again on `retry`
- * (a tap) and each time the link is live again, never kept as it failed.
+ * A picture's preview for its bubble, read from disk (file:// URI) or the hub: zero base64 kept in JS heap once on
+ * disk. One already cached draws in its first frame; one that failed retries on tap or reconnect.
  */
-const usePreview = (chatKey: Key, attachmentId: string): { got: Typed<"attachment_get"> | undefined; retry: () => void } => {
+const usePreview = (chatKey: Key, attachmentId: string): { got: PreviewResult | undefined; retry: () => void } => {
   const session = useSession();
-  const kept = (): Typed<"attachment_get"> | undefined => {
-    const output = session.keptPreview(attachmentId);
+  const kept = (): PreviewResult | undefined => {
+    const output = session.keptPreviewUri(attachmentId);
     return output === undefined ? undefined : { ok: true, output };
   };
-  const [got, setGot] = useState<Typed<"attachment_get"> | undefined>(kept);
+  const [got, setGot] = useState<PreviewResult | undefined>(kept);
   const [tries, setTries] = useState(0);
   useEffect(() => {
+    const existing = kept();
+    if (existing !== undefined) {
+      setGot(existing);
+      return;
+    }
     let on = true;
-    setGot((was) => (was?.ok === true && was.output.attachmentId === attachmentId ? was : kept()));
-    void session.preview(chatKey, attachmentId).then((out) => {
+    setGot(undefined);
+    void session.previewUri(chatKey, attachmentId).then((out) => {
       if (on) setGot(out);
     });
     return () => {
@@ -50,9 +56,9 @@ const usePreview = (chatKey: Key, attachmentId: string): { got: Typed<"attachmen
 };
 
 /** A picture opened full screen: the one its bubble showed, until the picture itself is read. */
-export type OpenedImage = { readonly chatKey: Key; readonly attachmentId: string; readonly shown: AttachmentGetOutput };
+export type OpenedImage = { readonly chatKey: Key; readonly attachmentId: string; readonly shown: PreviewRef };
 
-const uriOf = (a: AttachmentGetOutput): string => `data:${a.mime};base64,${a.dataB64}`;
+const uriOf = (a: AttachmentGetOutput | PreviewRef): string => ("uri" in a ? a.uri : `data:${a.mime};base64,${a.dataB64}`);
 
 /**
  * A picture in the thread, sized as Messages sizes one (../bubble.ts): its own shape, a soft block while it loads.
@@ -78,7 +84,7 @@ export function ImageBubble({
   const got = read?.ok === true ? read.output : undefined;
   // Its shape as the hub read it; else from its preview's header, at once; from the decoded image only for a header that
   // can't be read.
-  const header = useMemo(() => (known !== undefined || got === undefined ? undefined : imageSize(got.dataB64)), [known, got]);
+  const header = useMemo(() => (known !== undefined || got === undefined || got.dataB64 === undefined ? undefined : imageSize(got.dataB64)), [known, got]);
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   useEffect(() => {
     if (known !== undefined || got === undefined || header !== undefined) return;
@@ -189,7 +195,7 @@ export function ImageViewer({ image: opened, onClose }: { image: OpenedImage | n
   const strip = useStrip();
   const session = useSession();
   const [chrome, setChrome] = useState(true);
-  const [full, setFull] = useState<AttachmentGetOutput | null>(null);
+  const [full, setFull] = useState<AttachmentGetOutput | PreviewRef | null>(null);
   useEffect(() => {
     setFull(null);
     if (opened === null) return;

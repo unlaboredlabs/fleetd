@@ -1,4 +1,4 @@
-// The desktop app's renderer hot update for a release (build-release.yml's desktop-renderer jobs; the app's side is
+// The desktop app's renderer hot update for a release (desktop-renderer.yml, its own workflow; the app's side is
 // src/main/renderer-hot.ts). Node's own modules only, so signing runs with no npm install and its key is never near
 // npm's packages.
 //

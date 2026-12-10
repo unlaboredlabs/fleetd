@@ -43,7 +43,8 @@ const CLIENT = { name: "fleetd", title: "fleetd", version: "1" };
 type Pending =
   | { what: "initialize" | "authenticate" | "resume" | "new" | "config" }
   | { what: "prompt"; runId: string };
-type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string };
+/** `status`: the agent's latest word on the call (`pending` while it asks, `in_progress` once it runs). */
+type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string };
 type Ask = { rpcId: string | number; allow: string; deny: string; toolName: string; summary: string };
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
@@ -52,27 +53,40 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
 
 /**
- * The words agy ends a turn with when it gave up on the model, past its own tries (some 2.5 minutes of them): a call
- * that got no answer (a dropped or reset connection, an endpoint that didn't answer), one the endpoint kept refusing
- * (`⚠ agent executor error: … Error 503, Message: …`), or a model that kept being busy. agy says it as the turn's last
- * line and answers the prompt `end_turn`, as if the work were done; fleetd ends the turn Failed in those words instead,
- * classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit), so the node tries the turn
- * again as it does Claude's.
+ * How agy ends a turn it gave up on the model in, past its own tries (some 2.5 minutes of them): a call that got no
+ * answer (a dropped or reset connection, an endpoint that didn't answer), one the endpoint kept refusing, or a model that
+ * kept being busy. It says why in a chunk of its own, one line between line breaks with a warning sign
+ * (`"\n⚠ There was a network issue connecting to the server, please try again.\n"`, `"\n⚠ agent executor error: … Error
+ * 503, Message: …\n"`), and answers the prompt `end_turn`, as if the work were done. fleetd ends the turn Failed in those
+ * words instead, classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit, a 400 a bad
+ * request), so the node tries a passing one again as it does Claude's.
  */
+const AGY_NOTICE = /^\n⚠\uFE0F?\s*([^\n]+)\n$/u;
+/** agy 1.5's own words for it, which end a reply's last line as they are, the warning sign or not. */
 const AGY_GAVE_UP = [/^there was a network issue connecting to the server, please try again\.?$/i, /^our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
-/** agy's own failed turn, as it prints one: `⚠ ` first, only ever in agy's own words. */
-const AGY_FAILED = /^⚠\s*(agent executor error:.*)$/u;
+/** agy's own failed call (`agent executor error: … Error 503, Message: …`), a notice whatever came before it. */
+const AGY_EXECUTOR = /^agent executor error:/i;
+/** A notice in other words is agy's when it is the whole reply and says something failed. */
+const FAILED_WORDS = /\berror\b|\bfail|try again|network|connect|unavailable|timed? ?out|server|quota|exceeded|limit|overloaded|busy|traffic/i;
 
-/** agy's words for giving up, when `reply`'s last line is them, with the HTTP status they name. */
-export function gaveUp(reply: string): { text: string; status?: number } | undefined {
-  const last = reply.trimEnd().split("\n").pop()!.trim();
-  const failed = AGY_FAILED.exec(last)?.[1];
-  if (failed !== undefined) {
-    const status = Number(/\bError (\d{3})\b/.exec(failed)?.[1]);
-    return { text: failed, ...(status ? { status } : {}) };
-  }
-  const text = last.replace(/^\W+/u, "");
-  return AGY_GAVE_UP.some((r) => r.test(text)) ? { text } : undefined;
+/**
+ * agy's words for giving up, with the HTTP status they name, when the turn's reply ends with them: its known words as
+ * the reply's last line, its executor error as the reply's last chunk in a notice's shape (`last`), or, in any words
+ * that say something failed, a reply that is all one such chunk. The model's own text ends the turn as it is, a
+ * warning sign of its own included.
+ */
+export function gaveUp(reply: string, last = ""): { text: string; status?: number } | undefined {
+  const line = reply.trimEnd().split("\n").pop()!.trim().replace(/^\W+/u, "");
+  const notice = AGY_NOTICE.exec(last)?.[1]?.trim();
+  const text =
+    AGY_GAVE_UP.some((r) => r.test(line))
+      ? line
+      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
+        ? notice
+        : undefined;
+  if (text === undefined) return undefined;
+  const status = Number(/\bError:? (\d{3})\b/.exec(text)?.[1]);
+  return { text, ...(status ? { status } : {}) };
 }
 
 /** A glob as Claude's permission rules read one: `*` is any run of characters. */
@@ -201,6 +215,12 @@ function outputOf(update: Record<string, any>): string | undefined {
   return parts.length ? parts.join("\n") : undefined;
 }
 
+/** What a command agy runs on in the background shows as its output until it exits. */
+export const BACKGROUND_OUTPUT = "Running in the background: the agent is woken when it exits.";
+/** How long agy stays quiet once the last step of a turn it woke into by itself told its usage, before that turn ends:
+ * its words come within moments of that usage, before or after it, all at once or streamed. */
+export const WOKE_QUIET_MS = 5_000;
+
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
@@ -225,6 +245,9 @@ export class AcpDriver {
   #cancelled = false;
   #stopping = false;
   #tools = new Map<string, Tool>();
+  /** Commands agy runs on in the background past the turn that started them (see #background): their end, when it
+   * comes, wakes the agent by itself. */
+  #background = new Map<string, Tool>();
   #toolCalls = new Map<string, number>();
   #asks = new Map<string, Ask>();
   /** Session options still to set, in order: agy applies a set as it comes, so one sent before the last is answered
@@ -236,7 +259,14 @@ export class AcpDriver {
   #thought = "";
   #thoughts = 0;
   #reply = "";
+  /** The running turn's last text chunk, as agy sent it: its give-up notice comes as one (`gaveUp`). */
+  #lastChunk = "";
   #woken: string | undefined;
+  /** The woken turn's last model step told its usage with no call of its open: its words, before or after that usage
+   * (agy sends them either way round), are all that is left of it, and the turn ends once agy goes quiet (`quiet`). */
+  #wokeDone = false;
+  /** When agy last said anything: the woken turn ends WOKE_QUIET_MS past it. */
+  #heardMs = 0;
   #minted = 0;
   #stderrTail = "";
   #runStderr = "";
@@ -384,6 +414,7 @@ export class AcpDriver {
     }
     if (!m || m.jsonrpc !== "2.0") return undefined;
     const out: AcpOut = { events: [], replies: [] };
+    this.#heardMs = now.ms;
     if (typeof m.method === "string") {
       if (m.id !== undefined) this.#agentRequest(m.id, m.method, rec(m.params) ?? {}, now, out);
       else if (m.method === "session/update") this.#update(rec(m.params?.update) ?? {}, now, out);
@@ -554,6 +585,7 @@ export class AcpDriver {
     this.#cancelled = false;
     this.#runStderr = "";
     this.#reply = "";
+    this.#lastChunk = "";
     this.#limit = undefined;
     this.#limited = undefined;
     this.#sessionCostUsd = undefined;
@@ -596,6 +628,9 @@ export class AcpDriver {
       ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
     };
     const reason = str(result?.stopReason);
+    // The running prompt answered because a steer took its turn over: the turn goes on as the steer's, a give-up
+    // notice of agy's included, as the steer's prompt asks the model again.
+    const steer = this.#steering !== runId ? this.#steering : undefined;
     let outcome: RunOutcome;
     if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
     else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
@@ -603,10 +638,7 @@ export class AcpDriver {
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
     // fx ends a turn its provider refused (a key it wouldn't take, no credit left) `refused`, its reply saying why.
     else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
-    else outcome = this.#replied(now);
-    // The running prompt answered because a steer took its turn over: the turn goes on as the steer's.
-    const steer = this.#steering !== runId ? this.#steering : undefined;
-    if (steer !== undefined && "Completed" in (outcome as object)) outcome = { Superseded: { by: steer } };
+    else outcome = steer !== undefined ? { Superseded: { by: steer } } : this.#replied(now);
     this.#superseding = undefined;
     this.#end(runId, outcome, usage, now, out);
     if (steer !== undefined) {
@@ -640,9 +672,22 @@ export class AcpDriver {
   }
 
   #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
+    // A turn that ended with its reply, or that a steer took over at its end (not one fleetd cancelled).
+    const completed = typeof outcome === "object" && ("Completed" in outcome || ("Superseded" in outcome && !(this.#active === runId && this.#cancelled)));
     for (const [id, tool] of [...this.#tools]) {
       if (tool.runId !== runId) continue;
       this.#tools.delete(id);
+      // A command agy still runs as its turn ends normally runs on in the background (`IsDaemon`, or one past its
+      // `WaitMsBeforeAsync`), and agy wakes the agent by itself when it exits; so does one a steer took the turn over
+      // from. Its call ends as Claude's
+      // `run_in_background` does, so the node keeps agy up for it (sessions `#watching`); any other call is cut off.
+      if (!this.#fx && completed && tool.kind.type === "command") {
+        this.#background.set(id, tool);
+        this.#spans.toolResult(id, "", "ok", undefined, undefined, now.ms);
+        const kind: ItemKind = { ...tool.kind, output: BACKGROUND_OUTPUT, outputOmitted: false, background: true };
+        out.events.push({ Item: { ...this.#item(id, "completed", tool.title, tool.startedAt, now, kind), runId } });
+        continue;
+      }
       out.events.push({ Item: { ...this.#item(id, "cancelled", tool.title, tool.startedAt, now, tool.kind), runId } });
     }
     if (typeof outcome === "object" && "Failed" in outcome) {
@@ -665,9 +710,11 @@ export class AcpDriver {
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
   #replied(now: Now): RunOutcome {
-    const notice = this.#fx ? undefined : gaveUp(this.#reply);
+    const notice = this.#fx ? undefined : gaveUp(this.#reply, this.#lastChunk);
     if (notice === undefined) return { Completed: { text: this.#reply } };
-    return { Failed: this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
+    const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
+    // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
+    return { Failed: failure.class === "other" ? { ...failure, class: "network" } : failure };
   }
 
   #failure(e: FailureEvidence): RunFailure {
@@ -687,10 +734,50 @@ export class AcpDriver {
     return undefined;
   }
 
+  /** The model speaks while a command of its turn still runs: agy moved it to the background (past its
+   * `WaitMsBeforeAsync`), and holds the turn open until it exits, however long that is. It shows as a command in the
+   * background, which the hub's watchdog gives a background command's time (thread_view.ts `openTool`) rather than
+   * taking the quiet wait for a stall. fx runs no command past its call. */
+  #backgrounded(now: Now, out: AcpOut): void {
+    if (this.#fx) return;
+    for (const [id, tool] of this.#tools) {
+      if (tool.runId !== this.#active || tool.status !== "in_progress" || tool.kind.type !== "command" || tool.kind.background) continue;
+      tool.kind = { ...tool.kind, background: true };
+      out.events.push({ Item: { ...this.#item(id, "running", tool.title, tool.startedAt, undefined, tool.kind), runId: tool.runId } });
+    }
+  }
+
+  /** When the turn agy woke into by itself ends unless agy says more: WOKE_QUIET_MS after it last spoke, once its last
+   * step told its usage with no call open. Undefined while it may go on: a call open, or a step not done yet. */
+  quietAt(): number | undefined {
+    const runId = this.#woken;
+    if (runId === undefined || this.#active !== runId || !this.#wokeDone) return undefined;
+    if ([...this.#tools.values()].some((t) => t.runId === runId)) return undefined;
+    return this.#heardMs + WOKE_QUIET_MS;
+  }
+
+  /** The turn agy woke into by itself ends, its reply whole, when it is due (`quietAt`): agy answers no prompt for it,
+   * and nothing it sends marks its end, its usage coming before or after its last words. */
+  quiet(now: Now): AcpOut | undefined {
+    const at = this.quietAt();
+    if (at === undefined || now.ms < at) return undefined;
+    const out: AcpOut = { events: [], replies: [] };
+    this.#endWoken(this.#woken!, now, out);
+    return out;
+  }
+
+  #endWoken(runId: string, now: Now, out: AcpOut): void {
+    this.#wokeDone = false;
+    this.#flush(now, out);
+    this.#end(runId, this.#replied(now), undefined, now, out);
+    this.#next(now, out);
+  }
+
   /** Output with no prompt open: the agent woke by itself (a background job ended). It runs as a run of its own. */
   #wake(now: Now, out: AcpOut): string {
     const runId = `woke-${now.ms}-${++this.#minted}`;
     this.#woken = runId;
+    this.#wokeDone = false;
     this.#begin(runId, now, out);
     return runId;
   }
@@ -704,15 +791,18 @@ export class AcpDriver {
       case "agent_message_chunk": {
         const text = str(u.content?.text);
         if (!text || runId === undefined) return;
+        this.#backgrounded(now, out);
         this.#flushThought(now, out);
         if (!this.#text.id) this.#text = { id: `${runId}:m${++this.#text.n}`, text: "", n: this.#text.n };
         this.#text.text += text;
+        this.#lastChunk = text;
         out.events.push({ Delta: { message_id: this.#text.id, append: text } });
         return;
       }
       case "agent_thought_chunk": {
         const text = str(u.content?.text);
         if (!text) return;
+        this.#backgrounded(now, out);
         this.#flushText(out);
         this.#thought += text;
         return;
@@ -724,8 +814,11 @@ export class AcpDriver {
         const id = str(u.toolCallId);
         if (!id) return;
         const status = str(u.status);
-        let tool = this.#tools.get(id);
+        const ended = this.#background.get(id);
+        let tool = this.#tools.get(id) ?? ended;
         if (!tool) {
+          // The woken turn's model step goes on with a call: its words are yet to come.
+          this.#wokeDone = false;
           const [k, title] = toolKind(u, this.#servers);
           tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
           this.#tools.set(id, tool);
@@ -734,8 +827,16 @@ export class AcpDriver {
           this.#spans.toolUse(id, spanName, spanIn, now.ms);
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
+        if (status) tool.status = status;
         if (status === "completed" || status === "failed") {
           this.#tools.delete(id);
+          // A command in the background exited: the node stops keeping agy up for it, and its call shows how it ended.
+          if (ended) {
+            this.#background.delete(id);
+            out.events.push({ WatchEnded: { tool_use_id: id } });
+            // agy answers this exit in the turn it woke into, if one is open: that turn's last step is yet to come.
+            this.#wokeDone = false;
+          }
           const text = outputOf(u);
           // agy's `rawOutput.exit_code`, fx's `command_result.exit_code`: a command that ran and exited non-zero
           // completed, as Claude's Bash does; fx marks it failed.
@@ -745,6 +846,10 @@ export class AcpDriver {
           const spanStatus: SpanStatus = itemStatus === "completed" ? "ok" : itemStatus === "cancelled" ? "cancelled" : "failed";
           this.#spans.toolResult(id, text ?? "", spanStatus, exit, undefined, now.ms);
           let k = tool.kind;
+          if (k.type === "command" && k.background) {
+            const { background: _, ...rest } = k;
+            k = rest;
+          }
           const capped = text === undefined ? undefined : headUtf16(text, OUTPUT_MAX);
           if (k.type === "command") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false, ...(exit !== undefined ? { exitCode: exit } : {}) };
           else if (k.type === "tool") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false };
@@ -758,12 +863,9 @@ export class AcpDriver {
       case "usage_update": {
         const amount = usdAmount(u.cost);
         if (amount !== undefined) this.#sessionCostUsd = amount;
-        // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it.
-        if (this.#woken !== undefined && this.#woken === runId && (this.#text.text || this.#reply)) {
-          this.#flush(now, out);
-          this.#end(runId, this.#replied(now), undefined, now, out);
-          this.#next(now, out);
-        }
+        // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
+        // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
+        if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
         return;
       }
     }

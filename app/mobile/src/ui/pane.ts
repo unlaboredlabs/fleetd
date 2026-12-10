@@ -1,11 +1,32 @@
 // What a screen knows of the list beside the chat (../split.ts), where the window has room for both: the width of the
 // pane it draws in, and, beside the list, the way a chat picked there opens in the other pane.
-import { createContext, useContext } from "react";
-import { Platform, useWindowDimensions } from "react-native";
+import { createContext, useContext, useSyncExternalStore } from "react";
+import { Dimensions, Platform, type ScaledSize } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ChatsParams } from "../hubContext";
 import { paneStrip, sideStrip, type Strip } from "../split";
 import type { Key } from "../store";
+
+// One shared Dimensions subscription for the whole app instead of one per bubble/row via useWindowDimensions().
+let winMetrics = Dimensions.get("window");
+const winListeners = new Set<() => void>();
+let winWatching = false;
+const subscribeWindow = (listener: () => void): (() => void) => {
+  if (!winWatching) {
+    winWatching = true;
+    Dimensions.addEventListener("change", ({ window }: { window: ScaledSize }) => {
+      winMetrics = window;
+      for (const l of winListeners) l();
+    });
+  }
+  winListeners.add(listener);
+  return () => {
+    winListeners.delete(listener);
+  };
+};
+
+export const useFontScale = (): number => useSyncExternalStore(subscribeWindow, () => winMetrics.fontScale);
+export const useWindowWidth = (): number => useSyncExternalStore(subscribeWindow, () => winMetrics.width);
 
 /** The width of the pane a screen draws in, where it's one of two; the window's otherwise. */
 export const PaneWidth = createContext<number | undefined>(undefined);
@@ -15,7 +36,7 @@ export const PaneWidth = createContext<number | undefined>(undefined);
  * the iPhone Duo's side strip its screen keeps out of (useStrip).
  */
 export const usePaneWidth = (): number => {
-  const { width } = useWindowDimensions();
+  const width = useWindowWidth();
   const strip = useStrip();
   return (useContext(PaneWidth) ?? width) - (strip === undefined ? 0 : strip.left + strip.right);
 };

@@ -41,10 +41,11 @@ import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
 import { addToPath, briefLine, slotsHere } from "../build_slots.ts";
 import * as bunCopies from "../bun_copies.ts";
+import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderVarsForSpawn, projectSecrets, projectVars, sessionEnvScript } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVarsForSpawn, projectSecrets, projectVars, sessionEnvScript } from "../secrets/env.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -2089,6 +2090,10 @@ export class SessionService {
     for (const [k, v] of jobsEnv(env, buildJobsHere())) env[k] = v;
     addToPath(this.home, selfArgv(), env);
     bunCopies.addToPath(this.home, env);
+    // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them: fx's shell
+    // keeps the environment of its spawn, where a token renewed since never reaches.
+    const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    if (orderToken) orderTokens.addToPath(this.home, env, orderToken, selfArgv());
     try {
       heavySlots.install(this.home, selfArgv());
     } catch (error) {
