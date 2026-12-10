@@ -11,6 +11,7 @@ import {
   type StoredThread,
   transitionEvent,
 } from "../src/hub/executor/shell_mapper.ts";
+import { MAX_DATA_BYTES, trim } from "../src/hub/store/new_event.ts";
 import type { MachineEvent, SessionSummary } from "../src/shared/sessions.ts";
 
 const MACHINE = "lab-b";
@@ -122,5 +123,43 @@ test("a restart reports runs that ended meanwhile, late, by run id", () => {
   const last = applied.threads.findLast((t) => t.summary.threadId === "s-a");
   expect([last?.lastRunId, last?.lastRunStatus]).toEqual(["a2", "completed"]);
   expect([...(applied.present ?? [])].sort()).toEqual(["s-a", "s-c", "s-d"]);
+});
+
+test("a waiting permission with a long or escaping-heavy summary stays within MAX_DATA_BYTES so trim keeps data.permission intact", () => {
+  const state = beforeTurns();
+  const longSql = `node -e '\n${'SELECT "a", "b"\n'.repeat(130)}'`.slice(0, 2000);
+  const waitingLong = row("c", 5, run("c1", "waiting", 1), {
+    status: "waiting",
+    activeRunId: "c1",
+    pendingPermission: { requestId: "acp-8", toolName: "Bash", summary: longSql },
+  });
+  const applied = applyMachineEvent(state, BEFORE + 1, updated(waitingLong), { machineId: MACHINE, now: NOW, stored: new Map(), baseline: false });
+  const tr = applied.transitions.find((t) => t.kind === "waiting")!;
+  expect(tr).toBeDefined();
+  const ev = transitionEvent(tr, state.threads.get("s-c")!, MACHINE);
+  expect(Buffer.byteLength(JSON.stringify(ev.data))).toBeLessThanOrEqual(MAX_DATA_BYTES);
+  const trimmed = trim(ev);
+  expect(trimmed.data).toMatchObject({
+    status: "waiting",
+    runId: "c1",
+    permission: { requestId: "acp-8", toolName: "Bash" },
+  });
+  expect((trimmed.data as { truncated?: boolean }).truncated).toBeUndefined();
+
+  // Also fits with multi-byte characters and a large prior lastError attached to the summary.
+  const emoji = "🔥".repeat(600);
+  const waitingEmoji = row("d", 9, run("d2", "waiting", 2, { failure: { class: "other", message: '"err"\n'.repeat(120) } }), {
+    status: "waiting",
+    activeRunId: "d2",
+    pendingPermission: { requestId: "acp-9", toolName: "Bash", summary: emoji },
+  });
+  const applied2 = applyMachineEvent(state, BEFORE + 2, updated(waitingEmoji), { machineId: MACHINE, now: NOW, stored: new Map(), baseline: false });
+  const ev2 = transitionEvent(applied2.transitions.find((t) => t.kind === "waiting")!, state.threads.get("s-d")!, MACHINE);
+  expect(Buffer.byteLength(JSON.stringify(ev2.data))).toBeLessThanOrEqual(MAX_DATA_BYTES);
+  const trimmed2 = trim(ev2);
+  expect(trimmed2.data).toMatchObject({
+    status: "waiting",
+    permission: { requestId: "acp-9", toolName: "Bash" },
+  });
 });
 

@@ -10,6 +10,9 @@
 // computers out of starts: until a cap frees, an hour off or more) or failed. A wait for a free slot on the slot
 // board is no run yet, so it is never timed. Deterministic, no LLM.
 import type { Hub } from "../api/hub.ts";
+import type { Approvals } from "../approvals/index.ts";
+import { reconcilePending } from "../approvals/permissions.ts";
+import { projectKey } from "../approvals/request.ts";
 import { executors } from "../executor/index.ts";
 import { interrupt, latestRun } from "../executor/sessions.ts";
 import type { OpenTool } from "../executor/thread_view.ts";
@@ -18,10 +21,10 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { every } from "../sweep/index.ts";
-import { STALL_MS, startWhy, stallWhy, thresholdMs } from "./rules.ts";
+import { ORPHAN_PROMPT_RETRY_MS, STALL_MS, startWhy, stallWhy, thresholdMs, waitingWhy } from "./rules.ts";
 
 export type { OpenTool };
-export { STALL_MS, thresholdMs } from "./rules.ts";
+export { ORPHAN_PROMPT_RETRY_MS, STALL_MS, thresholdMs, waitingWhy } from "./rules.ts";
 
 /** `machineId \0 threadId`. */
 export type Key = string;
@@ -32,11 +35,14 @@ const parts = (k: Key) => k.split("\0") as [string, string];
 export interface WatchPort {
   nowMs(): number;
   /**
-   * `[key, runId, starting]` of threads whose shell row says running, on machines with a live node link. Not one
-   * waiting on a person (a tool prompt): its node sends nothing until they answer. `starting`: its run hasn't started
-   * yet (its computer still coming up), which only changes how a stall is told.
+   * `[key, runId, starting, waitingPromptId]` of threads whose shell row says running, on machines with a live node
+   * link, plus any lead thread stuck in `waiting` with no open approval card for a person (`waitingPromptId` set).
+   * A thread genuinely waiting on a person's card is left out: its node sends nothing until they answer. `starting`:
+   * its run hasn't started yet (its computer still coming up), which only changes how a stall is told.
    */
-  running(): [Key, string, boolean?][];
+  running(): [Key, string, boolean?, string?][];
+  /** Re-drives an orphaned lead permission prompt once before stalling its turn. */
+  retryWaiting?(k: Key): Promise<boolean> | boolean;
   /** `{ runId, running }` as last seen, running while its run is on (waiting on a person too); undefined for an unknown thread. */
   latestRun(k: Key): { runId?: string; running: boolean } | undefined;
   /** Opens the thread's stream if needed and keeps it open; false when it could not. */
@@ -52,6 +58,8 @@ export interface WatchPort {
 export class Watchdog {
   /** The run each thread stalled in: nothing more happens to that run. */
   private readonly stalled = new Map<Key, string>();
+  /** The orphaned waiting prompt (`runId:promptId`) already re-driven once for each thread. */
+  private readonly retriedWaiting = new Map<Key, string>();
   /** Threads this watchdog has pinned a stream for. */
   private readonly followed = new Set<Key>();
   /** One pass at a time (the Rust state's mutex). */
@@ -87,7 +95,8 @@ export class Watchdog {
     });
   }
 
-  private async checkRunning(k: Key, runId: string, starting: boolean, now: number): Promise<void> {
+  private async checkRunning(k: Key, runId: string, starting: boolean, waitingPromptId: string | undefined, now: number): Promise<void> {
+    if (waitingPromptId === undefined) this.retriedWaiting.delete(k);
     if (this.stalled.get(k) === runId) return;
     this.stalled.delete(k);
     const progress = this.port.progress(k);
@@ -97,15 +106,33 @@ export class Watchdog {
     }
     const waitsUntil = progress.waitsUntilMs ?? 0;
     if (waitsUntil > now) return;
-    const limit = thresholdMs(this.stallMs, progress.tool);
+    const orphanedWaiting = waitingPromptId !== undefined;
     const idle = Math.max(0, now - Math.max(progress.lastFrameMs, waitsUntil));
+    if (orphanedWaiting) {
+      const retryAfter = Math.min(ORPHAN_PROMPT_RETRY_MS, Math.floor(this.stallMs / 2));
+      const retryKey = `${runId}:${waitingPromptId}`;
+      if (idle >= retryAfter && this.retriedWaiting.get(k) !== retryKey && this.port.retryWaiting) {
+        this.retriedWaiting.set(k, retryKey);
+        let retried = false;
+        try {
+          retried = (await this.port.retryWaiting(k)) === true;
+        } catch (error) {
+          const [machineId, threadId] = parts(k);
+          console.warn(`watchdog: re-driving pending prompt of ${machineId}/${threadId} failed:`, error);
+        }
+        if (retried || idle < this.stallMs) return;
+      }
+    }
+    // While waiting on an orphaned permission prompt, the tool has not started executing yet, so its timeout doesn't extend the stall limit.
+    const limit = orphanedWaiting ? this.stallMs : thresholdMs(this.stallMs, progress.tool);
     if (idle < limit) return;
-    const why = starting ? startWhy(idle) : stallWhy(idle, progress.tool !== undefined);
+    const inTool = !orphanedWaiting && progress.tool !== undefined;
+    const why = orphanedWaiting ? waitingWhy(idle) : starting ? startWhy(idle) : stallWhy(idle, inTool);
     const data = {
       status: "failed",
       runId,
       reason: "stalled",
-      inTool: progress.tool !== undefined,
+      inTool,
       idleSec: Math.round(idle / 1000),
       thresholdSec: Math.round(limit / 1000),
       error: { class: "stalled", message: why },
@@ -123,7 +150,8 @@ export class Watchdog {
 
   /** A stalled or followed thread that is no longer running. */
   private checkEnded(k: Key): void {
-    // Running but not listed: its machine is disconnected.
+    this.retriedWaiting.delete(k);
+    // Running but not listed: its machine is disconnected, or it waits on an open person approval card.
     if (this.port.latestRun(k)?.running) return;
     this.stalled.delete(k);
     if (this.followed.delete(k)) this.port.release(k);
@@ -134,9 +162,9 @@ export class Watchdog {
     return this.exclusive(async () => {
       const now = this.port.nowMs();
       const running = this.port.running();
-      for (const [k, runId, starting] of running) await this.checkRunning(k, runId, starting === true, now);
+      for (const [k, runId, starting, waitingPromptId] of running) await this.checkRunning(k, runId, starting === true, waitingPromptId, now);
       const listed = new Set(running.map(([k]) => k));
-      const ended = [...new Set([...this.followed, ...this.stalled.keys()])].filter((k) => !listed.has(k));
+      const ended = [...new Set([...this.followed, ...this.stalled.keys(), ...this.retriedWaiting.keys()])].filter((k) => !listed.has(k));
       for (const k of ended) this.checkEnded(k);
     });
   }
@@ -164,18 +192,65 @@ export function hubWatch(hub: Hub): WatchPort {
     const status = ex().views.runStatus(r, tracked.activeRunId);
     return status === "queued" || status === "starting";
   };
+  const isLeadThread = (machineId: string, threadId: string): boolean => {
+    try {
+      return (
+        hub.db.conn
+          .query<{ n: number }, [string, string]>("SELECT 1 AS n FROM leads WHERE machine_id = ? AND thread_id = ? LIMIT 1")
+          .get(machineId, threadId) !== null
+      );
+    } catch {
+      return false;
+    }
+  };
+  const hasOpenApproval = (machineId: string, projectId: string, threadId: string, requestId: string): boolean => {
+    try {
+      return (
+        hub.db.conn
+          .query<{ n: number }, [string, string, string]>(
+            `SELECT 1 AS n FROM requests
+             WHERE project_key = ?1 AND kind = 'approval' AND state = 'open'
+               AND json_extract(data, '$.permission.threadId') = ?2
+               AND json_extract(data, '$.permission.requestId') = ?3
+               AND COALESCE(json_extract(data, '$.permission.checker.verdict'), '') != 'block'
+             LIMIT 1`,
+          )
+          .get(projectKey({ machineId, projectId }), threadId, requestId) !== null
+      );
+    } catch {
+      return false;
+    }
+  };
   return {
     nowMs: () => Math.max(0, hub.clock.now()),
     running: () =>
       ex()
         .running()
-        .flatMap(({ thread }) => {
-          // `running()` lists a waiting thread too, which the watchdog leaves to the person it waits on.
+        .flatMap(({ thread }): [Key, string, boolean?, string?][] => {
+          // `running()` lists waiting threads too: non-leads and leads with an open person approval card are left alone,
+          // while a lead stuck waiting with no open approval card is watched and recovered.
           const run = latestRun(hub, thread);
-          // One whose run is still queued or starting (its computer not up yet) is said so, for its stall's words.
-          const starting = waitsToStart(thread);
-          return run?.running && run.runId !== undefined ? [[key(thread.machineId, thread.threadId), run.runId, starting] as [Key, string, boolean]] : [];
+          if (run?.running && run.runId !== undefined) {
+            // One whose run is still queued or starting (its computer not up yet) is said so, for its stall's words.
+            const starting = waitsToStart(thread);
+            return [[key(thread.machineId, thread.threadId), run.runId, starting]];
+          }
+          const tracked = ex().tracked(thread);
+          if (tracked?.summary.status === "waiting" && run?.runId !== undefined && isLeadThread(thread.machineId, thread.threadId)) {
+            const pendingId = tracked.pending?.requestId;
+            if (pendingId !== undefined && hasOpenApproval(thread.machineId, tracked.summary.projectId, thread.threadId, pendingId)) return [];
+            return [[key(thread.machineId, thread.threadId), run.runId, false, pendingId ?? ""]];
+          }
+          return [];
         }),
+    retryWaiting: async (k) => {
+      const a = hub.peek<Approvals>("approvals");
+      if (!a) return false;
+      const r = ref(k);
+      const tracked = ex().tracked(r);
+      if (!tracked || tracked.summary.status !== "waiting") return false;
+      return reconcilePending(a, { machineId: r.machineId, projectId: tracked.summary.projectId }, r.threadId);
+    },
     latestRun: (k) => {
       const r = ref(k);
       const run = latestRun(hub, r);

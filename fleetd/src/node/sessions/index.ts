@@ -455,7 +455,14 @@ type Live = {
   tools: Set<string>;
   /** Until when each Monitor it armed may still fire (epoch ms): it isn't reaped before the last of them. */
   watching: Map<string, number>;
+  /** Queued runs explicitly withdrawn via `withdraw` (`by_stop: false`), so their end doesn't re-queue their message. */
+  withdrawn: Set<string>;
 };
+
+/** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
+const preservesQueued = (cause: state.EndCause | undefined) =>
+  cause !== undefined &&
+  (cause.kind !== "requested" || cause.why === "watchdog" || cause.why === "interrupted through fleetd");
 
 type Change = {
   row: SessionRow;
@@ -642,6 +649,7 @@ export class SessionService {
 
   #settleRestarted(id: string): void {
     this.update(id, (c) => {
+      this.#preserveQueuedRuns(id, c, { kind: "node_restarted" });
       state.closeOut(c.runs, { kind: "node_restarted" }, c.at);
       this.#cancelPending(c);
       delete c.row.local.pid;
@@ -652,7 +660,20 @@ export class SessionService {
   #newLive(link: HostLink, secrets: [string, string][]): Live {
     let markExited!: () => void;
     const exited = new Promise<void>((r) => (markExited = r));
-    return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map() };
+    return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set() };
+  }
+
+  /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
+  #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
+    const text = this.store.message(id, run.id)?.text;
+    if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+  }
+
+  /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
+  #preserveQueuedRuns(id: string, c: Change, cause: state.EndCause, withdrawn?: ReadonlySet<string>): void {
+    if (!preservesQueued(cause)) return;
+    const queued = c.runs.filter((r) => r.status === "queued" && !withdrawn?.has(r.id)).sort((a, b) => a.ordinal - b.ordinal);
+    for (const run of queued) this.#preserveQueuedRun(id, c, run);
   }
 
   /** The node's retry delays: the config's, else retryDelayMs's, each drawn with its jitter. */
@@ -1558,12 +1579,12 @@ export class SessionService {
     live.lastActive = Date.now();
     if (alias) live.aliases.set(alias[0], alias[1]);
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
-    // didn't come up never sent goes before this one.
+    // didn't come up or whose session died before starting never sent goes before this one.
     const unsent = typeof command === "object" && "Send" in command ? (this.store.session(id)?.local.unsent ?? []) : [];
-    if (unsent.length) this.update(id, (c) => void delete c.row.local.unsent);
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length && typeof command === "object" && "Send" in command ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
+    if (unsent.length) this.update(id, (c) => void delete c.row.local.unsent);
   }
 
   /** The fleetd run id of claude's user-message uuid. */
@@ -2195,6 +2216,7 @@ export class SessionService {
             break;
           case "Withdrawn": {
             const run = this.#resolve(live, body.run_id);
+            if (body.cancelled && !body.by_stop) live.withdrawn.add(run);
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
             this.#steers.withdrawn(run, !!body.cancelled, !!body.by_stop);
@@ -2308,13 +2330,25 @@ export class SessionService {
       live.link.send(shutdown(REAP_GRACE_MS));
     } else if (typeof outcome === "object" && "Completed" in outcome) this.#healthChanged((h) => h.runCompleted());
     const cause = live.ending ?? (this.#stopping ? ({ kind: "node_stopping" } as const) : undefined);
-    live.ending = undefined;
     const end = state.runEnd(outcome, cause, false);
     const endedBy = cause && state.causeEndedBy(cause);
     this.update(id, (c) => {
       const at = state.ending(c.runs, runId);
+      let wasQueued = false;
       if (at !== undefined) {
         const run = c.runs[at]!;
+        wasQueued = run.status === "queued";
+        // A queued run never reached the agent: keep its message for the next send on process death, node restart, or watchdog interrupt.
+        if (
+          wasQueued &&
+          !live.withdrawn.has(run.id) &&
+          (typeof outcome === "object" && "Failed" in outcome
+            ? true
+            : outcome === "Interrupted" && preservesQueued(cause))
+        ) {
+          this.#preserveQueuedRun(id, c, run);
+        }
+        live.withdrawn.delete(run.id);
         delete run.failure;
         if (typeof outcome === "object" && "Completed" in outcome) run.status = "completed";
         else if (outcome === "Interrupted") {
@@ -2334,6 +2368,7 @@ export class SessionService {
         else delete run.endedBy;
         if (toolCalls !== undefined) run.toolCalls = toolCalls;
       }
+      if (!wasQueued || !c.runs.some((r) => isActive(r.status))) live.ending = undefined;
       // A turn that went through to its end took in the notice of a Monitor whose time ran out during it, unless the
       // Monitor ended after the turn's last request: that notice starts a turn of its own, which the task's end must
       // not cut off, so it stays kept until that turn starts.
@@ -2373,7 +2408,10 @@ export class SessionService {
           else delete c.row.local.monitors;
         }
         const retried = c.runs.some((r) => isActive(r.status) && this.#retries.has(r.id));
-        if (!live.between && (requested || !retried)) closed = state.closeOut(c.runs, cause, c.at).map((i) => c.runs[i]!.id);
+        if (!live.between && (requested || !retried)) {
+          this.#preserveQueuedRuns(id, c, cause, live.withdrawn);
+          closed = state.closeOut(c.runs, cause, c.at).map((i) => c.runs[i]!.id);
+        }
         this.#cancelPending(c);
         if (c.row.local.pid === live.pid) {
           delete c.row.local.pid;
@@ -2910,7 +2948,9 @@ export class SessionService {
     const live = this.#live.get(id);
     if (!live) {
       this.update(id, (c) => {
-        state.closeOut(c.runs, { kind: "requested", why }, c.at);
+        const cause: state.EndCause = { kind: "requested", why };
+        this.#preserveQueuedRuns(id, c, cause);
+        state.closeOut(c.runs, cause, c.at);
         this.#cancelPending(c);
       });
       if (settingUp) await Promise.race([settingUp, Bun.sleep(EXIT_WAIT_MS)]);

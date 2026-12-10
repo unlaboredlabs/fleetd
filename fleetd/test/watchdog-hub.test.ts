@@ -2,6 +2,7 @@
 // node and the kit's clock. A run with no frame past its threshold is failed as stalled and interrupted once; a run that
 // is slow, waiting on a person, between turns, or on a machine that came back is left alone.
 import { expect, spyOn, test } from "bun:test";
+import { approvals } from "../src/hub/approvals/index.ts";
 import { leadWorking } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
@@ -10,7 +11,7 @@ import { FROZEN_CARRIES_LINE, FROZEN_LINE, start as startLeads, stuckLine } from
 import { link } from "../src/hub/link/server.ts";
 import { CAP_LAUNCH_AHEAD } from "../src/shared/node_link.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { hubWatch, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
+import { hubWatch, ORPHAN_PROMPT_RETRY_MS, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
 import type { MachineEvent, RunInfo, SessionCall, SessionSummary, ThreadEvent, ThreadItem } from "../src/shared/sessions.ts";
 import { eventsOf } from "./people-kit.ts";
 import { AT, kit } from "./work-kit.ts";
@@ -469,5 +470,88 @@ test("a lead that stalls on every run is started again twice for the same messag
   expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(3);
   await Bun.sleep(50);
   expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(3);
+  n.end();
+});
+
+test("a lead waiting on an orphaned prompt is re-driven once, and one with an open approval card is left alone", async () => {
+  const n = await standIn();
+  const r = { machineId: "devbox", projectId: "app" };
+  leads(n.hub).records.leadPut({ projectRef: r, threadId: "lead-1", startedAt: AT, sessionGeneration: 1 });
+  const a = approvals(n.hub);
+  a.deps.hooks.isLead = async (project, threadId) => project.machineId === "devbox" && project.projectId === "app" && threadId === "lead-1";
+  const answered: string[] = [];
+  a.deps.nodes.answerPermission = async (_m, _t, requestId) => {
+    answered.push(requestId);
+    // Answering clears the pending permission and resumes the run.
+    await n.set("lead-1", running("r1"));
+  };
+  await n.set("lead-1", {
+    ...running("r1"),
+    status: "waiting",
+    pendingPermission: { requestId: "acp-8", toolName: "Bash", summary: "node -e '1'", input: { command: "node -e '1'" } },
+  });
+  await n.link();
+  // Still no open approval card: watchdog sees it as an orphaned waiting lead and re-drives approvals after ORPHAN_PROMPT_RETRY_MS.
+  expect(hubWatch(n.hub).running().map(([k, runId, , promptId]) => [k, runId, promptId])).toEqual([["devbox\0lead-1", "r1", "acp-8"]]);
+  await n.minutes(Math.ceil(ORPHAN_PROMPT_RETRY_MS / MIN));
+  expect(answered).toEqual(["acp-8"]);
+  expect(n.stalls()).toEqual([]);
+
+  // When a genuine open approval card exists for the lead's prompt, the watchdog leaves it alone for hours.
+  await n.set("lead-1", {
+    ...running("r1"),
+    status: "waiting",
+    pendingPermission: { requestId: "acp-card", toolName: "WebFetch", summary: "https://docs.example", input: { url: "https://docs.example" } },
+  });
+  a.create({
+    projectRef: r,
+    kind: "approval",
+    text: "WebFetch: https://docs.example",
+    permission: { threadId: "lead-1", requestId: "acp-card", toolName: "WebFetch", summary: "https://docs.example" },
+    at: AT,
+    atMs: n.hub.clock.now(),
+  });
+  expect(hubWatch(n.hub).running()).toEqual([]);
+  await n.minutes(300);
+  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
+  n.end();
+});
+
+test("an orphaned waiting lead whose re-drive fails stalls after STALL_MS, interrupts, posts a plain chat line, and restarts if frozen", async () => {
+  const n = await standIn();
+  const r = { machineId: "devbox", projectId: "app" };
+  leads(n.hub).records.leadPut({ projectRef: r, threadId: "lead-stuck", startedAt: AT, sessionGeneration: 1 });
+  leads(n.hub).settleMs = 10;
+  startLeads(n.hub, { sleep: () => Promise.resolve() });
+  const a = approvals(n.hub);
+  a.deps.hooks.isLead = async (project, threadId) => project.machineId === "devbox" && project.projectId === "app" && threadId === "lead-stuck";
+  let retries = 0;
+  a.deps.nodes.answerPermission = async () => {
+    retries++;
+    throw new Error("node refused answer");
+  };
+  await n.set("lead-stuck", {
+    ...running("r1"),
+    status: "waiting",
+    pendingPermission: { requestId: "acp-8", toolName: "Bash", summary: "node -e '1'", input: { command: "node -e '1'" } },
+  });
+  await n.link();
+  // Even with a running command item alongside the pending permission, the tool never started, so stall triggers at STALL_MS (10 min).
+  n.item("lead-stuck", "r1", "call-1", "running", { type: "command", command: "node -e '1'", timeoutMs: 30 * MIN });
+  await n.minutes(9);
+  expect(retries).toBe(1);
+  expect(n.stalls()).toEqual([]);
+  await n.minutes(1);
+  expect(n.stalls().length).toBe(1);
+  expect(n.stalls()[0]?.data).toMatchObject({ reason: "stalled", runId: "r1", inTool: false, thresholdSec: 600 });
+  expect(n.stalls()[0]?.summary).toBe('"work lead-stuck" on devbox stalled: no progress for 10 min while waiting on a tool prompt, so fleetd interrupted it');
+  expect(n.interrupts().some((c) => c.sessionId === "lead-stuck" && c.runId === "r1")).toBe(true);
+  const said = () => chat(n.hub).page(r, undefined, undefined, 10).messages.filter((m) => m.author === "system").map((m) => m.text);
+  for (let i = 0; i < 200 && !said().includes(FROZEN_LINE); i++) await Bun.sleep(10);
+  expect(said()).toEqual([
+    "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",
+    FROZEN_LINE,
+  ]);
+  expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(2);
   n.end();
 });

@@ -62,8 +62,18 @@ export async function followThreads(a: Approvals): Promise<void> {
 export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void> {
   const { machineId, threadId, projectId } = event;
   if (machineId === undefined || threadId === undefined || projectId === undefined) return;
-  const current = pendingOf(event.data);
-  if (event.type === "thread.waiting" && !current) return;
+  const project = { machineId, projectId };
+  const fromEvent = pendingOf(event.data);
+  let fetched: PendingPermission | undefined;
+  let leadChecked = false;
+  if (event.type === "thread.waiting" && !fromEvent) {
+    // A truncated thread.waiting event (`{ truncated: true }`) may still reflect a live prompt on the node.
+    if (!(await a.deps.hooks.isLead(project, threadId))) return;
+    leadChecked = true;
+    fetched = await a.deps.nodes.pendingPermission(machineId, threadId);
+    if (!fetched) return;
+  }
+  const current = fromEvent ?? fetched;
   const why =
     current || event.type === "thread.started" ? "closed: the prompt was answered elsewhere" : "expired: the run ended";
   let filed = false;
@@ -74,12 +84,41 @@ export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void
     else closePrompt(a, open.requestId, why);
   }
   if (!current || filed) return;
-  const project = { machineId, projectId };
   // Only a lead runs with prompts; any other session's are not this relay's to answer.
-  if (!(await a.deps.hooks.isLead(project, threadId))) return;
+  if (!leadChecked && !(await a.deps.hooks.isLead(project, threadId))) return;
   // The event carries no input (an event's data is at most 2 KB): the thread does.
-  const pending = await a.deps.nodes.pendingPermission(machineId, threadId);
+  const pending = fetched ?? (await a.deps.nodes.pendingPermission(machineId, threadId));
   await raise(a, project, threadId, pending && pending.requestId === current.requestId ? pending : current);
+}
+
+/**
+ * Re-drives a lead thread's pending permission prompt when no open approval card exists and no checker is already
+ * judging it (e.g. after a transient answer failure, a missed event, or a restart). Returns true when it re-drove one.
+ */
+export async function reconcilePending(a: Approvals, project: ProjectRef, threadId: string): Promise<boolean> {
+  if (!(await a.deps.hooks.isLead(project, threadId))) return false;
+  const pending = await a.deps.nodes.pendingPermission(project.machineId, threadId);
+  if (!pending) return false;
+  const alreadyOpen = openPrompts(a).some(
+    (open) =>
+      open.projectRef.machineId === project.machineId &&
+      open.permission?.threadId === threadId &&
+      open.permission.requestId === pending.requestId,
+  );
+  if (alreadyOpen) return false;
+  const key = JSON.stringify([project.machineId, threadId, pending.requestId]);
+  if (a.checking.has(key)) return false;
+  await onThreadEvent(a, {
+    seq: 0,
+    at: a.now(),
+    type: "thread.waiting",
+    machineId: project.machineId,
+    projectId: project.projectId,
+    threadId,
+    summary: "",
+    data: { status: "waiting", permission: { requestId: pending.requestId, toolName: pending.toolName, summary: pending.summary } },
+  });
+  return true;
 }
 
 const toObject = (input: unknown): Record<string, unknown> =>
