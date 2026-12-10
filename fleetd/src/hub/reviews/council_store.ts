@@ -1,9 +1,8 @@
 // SQLite storage for review council state (`review_councils`, `review_rounds`, `review_followups`).
-// Keeps firstSize/budget/lastSize, round history, needs-you holds, review_choose decisions, follow-up task records,
+// Keeps round history, round-limit holds, review_choose decisions, follow-up task records,
 // and the latest `PrCouncil` snapshot so `pr_list`/`pr_get` serve one verdict fast and offline lab hubs can seed it.
 import type { Database } from "bun:sqlite";
 import type { PrCouncil, ReviewChoice, TaskId } from "../../shared/contracts.ts";
-import { sizeBudget } from "./panel_rules.ts";
 import { assignMustFixIds, type NeedsYouState, type StoredFinding, type StoredFollowup, type StoredRound } from "./council_view.ts";
 
 /** Recorded `review_choose` decision on a Change. */
@@ -18,9 +17,6 @@ export type RecordedChoice = {
 /** One Change's persisted council record (`review_councils`). */
 export type CouncilRecord = {
   changeId: string;
-  firstSize?: number;
-  budget?: number;
-  lastSize?: number;
   extraRounds: number;
   round: number;
   needsYou?: NeedsYouState;
@@ -31,9 +27,6 @@ export type CouncilRecord = {
 
 type CouncilSqlRow = {
   change_id: string;
-  first_size: number | null;
-  budget: number | null;
-  last_size: number | null;
   extra_rounds: number;
   round: number;
   needs_you: string | null;
@@ -51,15 +44,19 @@ function parseJson<T>(raw: string | null): T | undefined {
   }
 }
 
+function stripSize(snap: PrCouncil | undefined): PrCouncil | undefined {
+  if (snap === undefined) return undefined;
+  const copy = { ...snap } as PrCouncil & { size?: unknown };
+  delete copy.size;
+  return copy;
+}
+
 function toRecord(row: CouncilSqlRow): CouncilRecord {
   const needsYou = parseJson<NeedsYouState>(row.needs_you);
   const choice = parseJson<RecordedChoice>(row.choice);
-  const snapshot = parseJson<PrCouncil>(row.snapshot);
+  const snapshot = stripSize(parseJson<PrCouncil>(row.snapshot));
   return {
     changeId: row.change_id,
-    ...(row.first_size !== null ? { firstSize: row.first_size } : {}),
-    ...(row.budget !== null ? { budget: row.budget } : {}),
-    ...(row.last_size !== null ? { lastSize: row.last_size } : {}),
     extraRounds: row.extra_rounds,
     round: row.round,
     ...(needsYou !== undefined ? { needsYou } : {}),
@@ -100,55 +97,26 @@ export function setSnapshot(db: Database, changeId: string, council: PrCouncil, 
 
 /** Writes or updates a full `PrCouncil` row on a Change (used by `scripts/phone-lab.sh` and tests to seed PRs). */
 export function putCouncilSnapshot(db: Database, changeId: string, council: PrCouncil, nowMs: number): void {
-  const first = council.size?.first ?? null;
-  const budget = council.size?.budget ?? null;
-  const last = council.size?.now ?? null;
-  const rawLimit = council.ask?.limit;
-  const limit: "rounds" | "repeat" | "size" =
-    rawLimit === "repeat" ? "repeat" : rawLimit === "size" ? "size" : "rounds";
+  const clean = stripSize(council)!;
   const needsYou =
-    council.verdict === "needs-you" && council.ask !== undefined
+    clean.verdict === "needs-you" && clean.ask !== undefined
       ? JSON.stringify({
-          limit,
-          why: council.ask.why,
+          limit: "rounds",
+          why: clean.ask.why,
           patchId: "",
           headSha: "",
           atMs: nowMs,
         } satisfies NeedsYouState)
       : null;
   db.query(
-    `INSERT INTO review_councils (change_id, first_size, budget, last_size, extra_rounds, round, needs_you, snapshot, updated_ms)
-       VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)
+    `INSERT INTO review_councils (change_id, extra_rounds, round, needs_you, snapshot, updated_ms)
+       VALUES (?1, 0, ?2, ?3, ?4, ?5)
        ON CONFLICT (change_id) DO UPDATE SET
-         first_size = COALESCE(review_councils.first_size, excluded.first_size),
-         budget = COALESCE(review_councils.budget, excluded.budget),
-         last_size = COALESCE(excluded.last_size, review_councils.last_size),
          round = excluded.round,
          needs_you = excluded.needs_you,
          snapshot = excluded.snapshot,
          updated_ms = excluded.updated_ms`,
-  ).run(changeId, first, budget, last, council.round, needsYou, JSON.stringify(council), nowMs);
-}
-
-/**
- * Records the diff size at a reviewed head. The first call sets `firstSize` and `budget` (`first + max(120, 50%)`),
- * which stay fixed across fix rounds; later calls update `lastSize`. Returns the updated record.
- */
-export function recordSize(db: Database, changeId: string, diffSize: number, nowMs: number): CouncilRecord {
-  const clean = Math.max(Math.round(diffSize), 0);
-  const existing = getCouncil(db, changeId);
-  const first = existing?.firstSize ?? clean;
-  const budget = existing?.budget ?? sizeBudget(first);
-  db.query(
-    `INSERT INTO review_councils (change_id, first_size, budget, last_size, extra_rounds, round, updated_ms)
-       VALUES (?1, ?2, ?3, ?4, 0, 0, ?5)
-       ON CONFLICT (change_id) DO UPDATE SET
-         first_size = COALESCE(review_councils.first_size, excluded.first_size),
-         budget = COALESCE(review_councils.budget, excluded.budget),
-         last_size = excluded.last_size,
-         updated_ms = excluded.updated_ms`,
-  ).run(changeId, first, budget, clean, nowMs);
-  return getCouncil(db, changeId)!;
+  ).run(changeId, clean.round, needsYou, JSON.stringify(clean), nowMs);
 }
 
 /** Sets or clears the `needs_you` state on a Change's council record. */

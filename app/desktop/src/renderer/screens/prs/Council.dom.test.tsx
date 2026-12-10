@@ -16,8 +16,8 @@ import { Council } from "./Council";
 
 const STOPPED: PrCouncil = {
   verdict: "needs-you",
-  line: "Needs you: the same finding is back after two fixes.",
-  short: "Needs you · same finding twice",
+  line: "Review reached 3 rounds; back with the lead.",
+  short: "3 rounds",
   round: 3,
   rounds: 3,
   lanes: [
@@ -70,12 +70,10 @@ const STOPPED: PrCouncil = {
       by: "Opus 5.5",
     },
   ],
-  size: { first: 41, now: 612, budget: 161 },
   ask: {
-    why: "It grew from 41 to 612 lines; fixes may add 120.",
-    limit: "size",
+    why: "1 must-fix finding is still open after 3 rounds.",
+    limit: "rounds",
     choices: [
-      { id: "split", label: "Split off the extra" },
       { id: "round", label: "One more round" },
       { id: "merge", label: "Merge as is", personOnly: true },
     ],
@@ -155,19 +153,18 @@ const press = async (name: string) => {
 
 it("sends the person's choice to the workspace as review_choose, then says it's done", async () => {
   await render(STOPPED);
-  expect([...host.querySelectorAll("[aria-label='Needs you'] button")].map((b) => b.textContent)).toEqual([
-    "Split off the extra",
+  expect([...host.querySelectorAll("[aria-label='Review limit'] button")].map((b) => b.textContent)).toEqual([
     "One more round",
     "Merge as is",
   ]);
-  await press("Split off the extra");
+  await press("One more round");
   expect(calls.filter((c) => c.tool === "review_choose")).toEqual([
     {
       tool: "review_choose",
-      input: { repo: "acme/storefront", number: 232, choice: "split" },
+      input: { repo: "acme/storefront", number: 232, choice: "round" },
     },
   ]);
-  expect(host.textContent).toContain("Split off the extra: done.");
+  expect(host.textContent).toContain("One more round: done.");
 });
 
 it("shows the workspace's refusal and keeps the choices", async () => {
@@ -175,7 +172,7 @@ it("shows the workspace's refusal and keeps the choices", async () => {
   await render(STOPPED);
   await press("Merge as is");
   expect(host.querySelector("[role='alert']")?.textContent).toBe("Only a person may choose Merge as is.");
-  expect(button("Split off the extra")?.disabled).toBe(false);
+  expect(button("One more round")?.disabled).toBe(false);
 });
 
 it("reads a finding's place as file:line, and opens a failing test's proof", async () => {

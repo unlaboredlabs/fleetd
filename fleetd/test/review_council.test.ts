@@ -19,7 +19,6 @@ import {
   parseDiffRanges,
   riskOf,
   sameFinding,
-  sizeBudget,
 } from "../src/hub/reviews/panel_rules.ts";
 import { reviewRead } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -558,12 +557,13 @@ test("round limit 3 stops at needs-you (heldFor='review'), blocks further review
   const held = k.change(20);
   expect(held.state).toBe("reviewing");
   expect(heldFor(held)).toBe("review");
-  expect(toldPerson.some((m) => m.includes("review reached 3 rounds"))).toBe(true);
+  // Never posts a chat line to the person; wakes the bot's lead instead.
+  expect(toldPerson).toEqual([]);
+  expect(k.host.wakes.some((w) => w.includes("Review reached 3 rounds"))).toBe(true);
   const rec = getCouncil(k.db.conn, held.changeId);
   expect(rec?.needsYou?.limit).toBe("rounds");
   expect(rec?.snapshot?.verdict).toBe("needs-you");
   expect(rec?.snapshot?.ask?.choices.map((x) => [x.id, x.personOnly ?? false])).toEqual([
-    ["split", false],
     ["round", false],
     ["merge", true],
   ]);
@@ -597,81 +597,41 @@ test("round limit 3 stops at needs-you (heldFor='review'), blocks further review
   expect(k.change(20).state).toBe("merged");
 });
 
-test("same must-fix back after 2 fixes stops at once with limit='repeat' and asks the lead at once", async () => {
-  const { k, reviews, report } = lab();
-  k.pr(21, "fleetd/T21-a", { "a.ts": "v1\n" });
+test("repeat must-fix and grown fix rounds continue without size-budget or repeat holds; only round limit wakes the lead", async () => {
+  const { k, reviews, report, toldPerson } = lab();
+  const tenLines = Array.from({ length: 10 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+  k.pr(21, "fleetd/T21-a", { "big.ts": tenLines });
   await k.enqueue(21);
   // Round 1: must-fix A.
-  await report("T50", k.change(21).headSha, [f("a.ts", 1, "Token leak in auth header", { repro: REPRO })]);
-  // Fix 1 -> Round 2: same must-fix A comes back.
-  k.pr(21, "fleetd/T21-a", { "a.ts": "v2\n" });
+  await report("T50", k.change(21).headSha, [f("big.ts", 1, "Token leak in auth header", { repro: REPRO })]);
+  // Fix 1 grows the diff far past 130 lines: NOT stopped by any size budget; reviewer spawns normally.
+  const huge = Array.from({ length: 160 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+  k.pr(21, "fleetd/T21-a", { "big.ts": huge });
   await k.settle();
-  await report("T51", k.change(21).headSha, [f("a.ts", 1, "Token leak in auth header", { repro: REPRO })]);
-  // Fix 2 -> Round 3: same must-fix A comes back after two fixes -> stops at once with limit='repeat'!
-  k.pr(21, "fleetd/T21-a", { "a.ts": "v3\n" });
+  expect(k.host.spawns.length).toBe(2);
+  // Round 2: same must-fix A comes back -> gets another fix round (not stopped early).
+  await report("T51", k.change(21).headSha, [f("big.ts", 1, "Token leak in auth header", { repro: REPRO })]);
+  expect(getCouncil(k.db.conn, k.change(21).changeId)?.needsYou).toBeUndefined();
+  // Round 3: same must-fix A again -> hits round limit (3), wakes lead with no chat line to person.
+  k.pr(21, "fleetd/T21-a", { "big.ts": `${huge}// fix2\n` });
   await k.settle();
-  await report("T52", k.change(21).headSha, [f("a.ts", 1, "Token leak in auth header", { repro: REPRO })]);
+  await report("T52", k.change(21).headSha, [f("big.ts", 1, "Token leak in auth header", { repro: REPRO })]);
 
   const held = k.change(21);
   const rec = getCouncil(k.db.conn, held.changeId);
-  expect(rec?.needsYou?.limit).toBe("repeat");
-  expect(rec?.needsYou?.leadAsked).toBe(true);
+  expect(rec?.needsYou?.limit).toBe("rounds");
+  expect(toldPerson).toEqual([]);
   expect(heldFor(held)).toBe("review");
-  expect(k.host.wakes.some((w) => w.includes("Decide at once with `review_choose`"))).toBe(true);
+  expect(k.host.wakes.some((w) => w.includes("Review reached 3 rounds"))).toBe(true);
 
-  // Lead chooses "split": reads as "reviewing" (never "approved" and never re-enters needs-you across ticks),
-  // writer gets split instructions, and trimmed PR can be reviewed and merged.
-  const afterSplit = await reviews.choose(REPO, 21, "split", { by: "lead", isPerson: false });
-  expect(afterSplit.verdict).toBe("reviewing");
-  expect(k.host.sends.at(-1)![1]).toContain("Split off everything past the brief's goal");
+  // Lead grants one more round, writer fixes, PR merges.
+  const afterRound = await reviews.choose(REPO, 21, "round", { by: "lead", isPerson: false });
+  expect(afterRound.verdict).toBe("reviewing");
+  k.pr(21, "fleetd/T21-a", { "big.ts": `${huge}// fix3\n` });
   await k.settle();
-  expect(k.change(21).state).toBe("reviewing");
-  expect(heldFor(k.change(21))).toBeUndefined();
-  expect(getCouncil(k.db.conn, held.changeId)?.snapshot?.verdict).toBe("reviewing");
-  k.pr(21, "fleetd/T21-a", { "a.ts": "v4-trimmed\n" });
-  await k.settle();
-  await report("T53", k.change(21).headSha, []);
+  await report("T53", k.change(21).headSha, [], { resolved: [{ id: "M1", status: "fixed", why: "fixed" }] });
   await k.settle();
   expect(k.change(21).state).toBe("merged");
-});
-
-test("size budget: records firstSize/budget = first + max(120, 50%) and stops over-budget fix round BEFORE spawning reviewer", async () => {
-  expect(sizeBudget(30)).toBe(150);
-  expect(sizeBudget(400)).toBe(600);
-  expect(sizeBudget(241)).toBe(362);
-
-  const { k, reviews, report } = lab();
-  // Round 1: 10 lines -> budget is 10 + 120 = 130.
-  const tenLines = Array.from({ length: 10 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
-  k.pr(22, "fleetd/T22-a", { "big.ts": tenLines });
-  const c1 = await k.enqueue(22);
-  const rec1 = getCouncil(k.db.conn, c1.changeId);
-  expect(rec1?.firstSize).toBe(10);
-  expect(rec1?.budget).toBe(130);
-
-  await report("T50", c1.headSha, [f("big.ts", 1, "Overflow on negative input", { repro: REPRO })]);
-  expect(k.host.spawns.length).toBe(1);
-
-  // Writer balloons the PR to 160 lines (> 130 budget) in the fix round!
-  const huge = Array.from({ length: 160 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
-  k.pr(22, "fleetd/T22-a", { "big.ts": huge });
-  await k.settle();
-
-  // Stopped BEFORE spawning a fix-round reviewer!
-  expect(k.host.spawns.length).toBe(1);
-  const held = k.change(22);
-  expect(heldFor(held)).toBe("review");
-  const rec2 = getCouncil(k.db.conn, held.changeId);
-  expect(rec2?.needsYou?.limit).toBe("size");
-  expect(rec2?.snapshot?.size).toEqual({ first: 10, now: 160, budget: 130 });
-  expect(rec2?.snapshot?.ask?.why).toContain("10 to 160 lines");
-
-  // Choosing "round" waives the size stop on this head, reads as "reviewing" (never "approved"), and spawns the reviewer.
-  const afterSizeRound = await reviews.choose(REPO, 22, "round", { by: "Alice", isPerson: true });
-  expect(afterSizeRound.verdict).toBe("reviewing");
-  expect(k.host.spawns.length).toBe(2);
-  await k.settle();
-  expect(k.change(22).state).toBe("reviewing");
 });
 
 test("review_read hides sibling council members' verdicts on the same patch, while exposing earlier rounds' blocking findings (not notes)", async () => {
@@ -851,7 +811,6 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
       },
     ],
     settled: true,
-    size: { first: 50, now: 50, budget: 170 },
     needsYou: { limit: "rounds", why: "1 must-fix finding is still open after 3 rounds.", patchId: "p1", headSha: SHA, atMs: k.clock.ms },
     followups: [],
     commentUrl: `https://github.com/${REPO}/pull/7#issuecomment-99`,
@@ -903,7 +862,6 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
   expect(humanRound.output?.council.line).toBe("Reviewing round 3 of 4.");
   expect(humanRound.output?.council.short).toBe("Reviewing");
   expect(humanRound.output?.council.rounds).toBe(4);
-  expect(humanRound.output?.council.size).toEqual({ first: 50, now: 50, budget: 170 });
   const gotAfterRound = (await tools.call(hub, caller("read", true), "pr_get", { repo: REPO, number: 7 })) as {
     output?: { pr: { council?: typeof seeded } };
   };
@@ -1066,7 +1024,7 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
     [f("src/auth.ts", 1, "Credentials are dumped to stderr on incoming calls")],
     { resolved: [{ id: "M1", status: "open", why: "still broken" }] },
   );
-  expect(getCouncil(k.db.conn, c1.changeId)?.needsYou?.limit).toBe("repeat");
+  expect(getCouncil(k.db.conn, c1.changeId)?.needsYou?.limit).toBe("rounds");
   expect(heldFor(k.change(29))).toBe("review");
 
   // Grant one more round, writer fixes caller, reviewer answers resolved: fixed (even without touching src/auth.ts) -> merges!

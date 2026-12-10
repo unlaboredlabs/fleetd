@@ -1,11 +1,11 @@
-// `review_choose`: answers a PR whose review stopped at a limit (round limit, size budget, or same must-fix back
-// after two fixes). Exposed both as an MCP hub tool (for desktop/phone apps) and as a lead call (for the bot's lead).
+// `review_choose`: answers a PR whose review stopped at the round limit.
+// Exposed both as an MCP hub tool (for desktop/phone apps) and as a lead call (for the bot's lead).
 //
 // Permissions:
-// - Hub MCP tool: any person with `operate` on the bot's machine may choose "split", "round", or "merge".
+// - Hub MCP tool: any person with `operate` on the bot's machine may choose "round" or "merge".
 //   Non-human keys are refused "merge".
-// - Lead call: leads may choose "split" or "round"; "merge" is ALWAYS refused ("Only a person may choose Merge as is.").
-// - Person override: if the lead already chose "split" or "round" on a limit, a person may still override while the PR
+// - Lead call: leads may choose "round"; "merge" is ALWAYS refused ("Only a person may choose Merge as is.").
+// - Person override: if the lead already chose "round" on a limit, a person may still override while the PR
 //   is open.
 import type { PrCouncil, ReviewChoice, ReviewChooseOutput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -18,15 +18,14 @@ import { trainArea } from "../train/index.ts";
 import { positive, repo as repoInput } from "../train/input.ts";
 
 export const MERGE_PERSON_ONLY = "Only a person may choose Merge as is.";
-export const MERGE_PERSON_ONLY_FIX = "Ask the person to choose Merge as is on the PR, or pick split or round.";
+export const MERGE_PERSON_ONLY_FIX = "Ask the person to choose Merge as is on the PR, or pick round.";
 
-function parseChoice(raw: unknown): "split" | "round" | "merge" {
-  if (raw === "split" || raw === "round" || raw === "merge") return raw;
-  throw new ToolError("invalid", `choice: expected split, round or merge, got ${String(raw)}`, "Pass choice: 'split', 'round' or 'merge'.");
+function parseChoice(raw: unknown): "round" | "merge" {
+  if (raw === "round" || raw === "merge") return raw;
+  throw new ToolError("invalid", `choice: expected round or merge, got ${String(raw)}`, "Pass choice: 'round' or 'merge'.");
 }
 
-function nextLine(choice: "split" | "round" | "merge", repo: string, number: number): string {
-  if (choice === "split") return `Asked the writer to split extra work off ${repo}#${number}; review continues once it pushes the trimmed PR.`;
+function nextLine(choice: "round" | "merge", repo: string, number: number): string {
   if (choice === "round") return `Granted one more review round on ${repo}#${number}.`;
   return `Accepted open findings as follow-up tasks; ${repo}#${number} is moving to merge.`;
 }

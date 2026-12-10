@@ -17,14 +17,13 @@ const row = (over: Partial<PrRow> = {}): PrRow =>
     ...over,
   }) as PrRow;
 
-const SPLIT = { id: "split", label: "Split off the extra" } as const;
 const ROUND = { id: "round", label: "One more round" } as const;
 const MERGE = { id: "merge", label: "Merge as is", personOnly: true } as const;
 
 const stuck: PrCouncil = {
   verdict: "needs-you",
-  line: "Needs you: the same finding is back after two fixes.",
-  short: "Needs you · same finding twice",
+  line: "Review reached 3 rounds; back with the lead.",
+  short: "3 rounds",
   round: 3,
   rounds: 3,
   lanes: [{ company: "Claude", model: "Opus 5.5", verdict: "blocked" }],
@@ -32,8 +31,7 @@ const stuck: PrCouncil = {
     { bucket: "followup", claim: "Store credit isn't taken off before tax.", at: "src/tax/apply.ts:51", path: "src/tax/apply.ts", line: 51, by: "Outside the brief", after: "Store credit before tax" },
     { bucket: "must", claim: "Two tabs lose one cart.", at: "src/cart/api.ts:64", path: "src/cart/api.ts", line: 64, by: "Proven by a failing test", state: "fixed", after: "Fixed", proof: { kind: "test", url: "https://github.com/lab/storefront/blob/main/test/cart/refresh.test.ts" } },
   ],
-  size: { first: 41, now: 612, budget: 161 },
-  ask: { limit: "repeat", why: "The same finding is back after two fixes.", choices: [SPLIT, ROUND, MERGE] },
+  ask: { limit: "rounds", why: "1 must-fix finding is still open after 3 rounds.", choices: [ROUND, MERGE] },
 };
 
 describe("a PR's one verdict on the phone", () => {
@@ -47,14 +45,14 @@ describe("a PR's one verdict on the phone", () => {
     expect(m.parts[1]).toEqual({ text: "Proven by a failing test", link: true });
   });
 
-  it("puts a stopped review on the chat card in amber, with the recommended choice as its button", () => {
+  it("puts a stopped review on the chat card in amber without prompting a choice button", () => {
     const f = cardFacts(row({ council: stuck }));
-    expect(f.parts).toEqual([{ text: "All 9 checks passed" }, { text: "Needs you · same finding twice", tone: "warning" }]);
-    expect(f.choice).toEqual(SPLIT);
+    expect(f.parts).toEqual([{ text: "All 9 checks passed" }, { text: "3 rounds", tone: "warning" }]);
+    expect(f.choice).toBeUndefined();
   });
 
   it("never puts Merge as is on the card", () => {
-    expect(cardFacts(row({ council: { ...stuck, ask: { limit: "size", why: "", choices: [MERGE] } } })).choice).toBeUndefined();
+    expect(cardFacts(row({ council: { ...stuck, ask: { limit: "rounds", why: "", choices: [MERGE] } } })).choice).toBeUndefined();
   });
 
   it("reads a PR from a workspace without the verdict as before", () => {

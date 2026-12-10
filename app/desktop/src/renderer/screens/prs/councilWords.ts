@@ -1,7 +1,7 @@
 // A PR's review as one verdict (the workspace's `council` on its record), in words: what the PR page, the chat card and
 // the list row say about it, and which of a stopped review's choices a card offers. Pure, so the phone app takes the
 // same words (app/mobile/src/desktop.ts).
-import type { PrCouncil, PrCouncilChoice, PrCouncilFinding, PrCouncilLane, PrCouncilSize } from "../../../shared/contracts";
+import type { PrCouncil, PrCouncilChoice, PrCouncilFinding, PrCouncilLane } from "../../../shared/contracts";
 
 /** The groups a finding lands in, by what happens to it, in the order the page shows them. */
 export const GROUPS = [
@@ -27,7 +27,6 @@ export const groupsOf = (findings: readonly PrCouncilFinding[]): Group[] =>
 
 /** A choice's button: the workspace's own label, else these words. */
 const CHOICE_WORDS: Readonly<Partial<Record<string, string>>> = {
-  split: "Split off the extra",
   round: "One more round",
   merge: "Merge as is",
 };
@@ -35,11 +34,10 @@ export const choiceWords = (choice: Pick<PrCouncilChoice, "id" | "label">): stri
   choice.label !== "" ? choice.label : (CHOICE_WORDS[choice.id] ?? choice.id);
 
 /**
- * The one choice a chat card puts beside Open: the workspace's first, never one only a person may make (Merge as is),
- * which they make on the PR's page with the finding in front of them.
+ * Reviews never prompt the person with choice buttons on chat PR cards: the round limit goes to the lead,
+ * and Merge as is stays a person-only action on the PR page.
  */
-export const primaryChoice = (council: Pick<PrCouncil, "ask">): PrCouncilChoice | undefined =>
-  council.ask?.choices.find((c) => c.personOnly !== true && c.id !== "merge");
+export const primaryChoice = (_council: Pick<PrCouncil, "ask">): PrCouncilChoice | undefined => undefined;
 
 /** A model's chip's hover: its company and what it said. */
 const LANE_WORDS: Readonly<Partial<Record<string, string>>> = {
@@ -49,17 +47,11 @@ const LANE_WORDS: Readonly<Partial<Record<string, string>>> = {
 };
 export const laneWords = (lane: PrCouncilLane): string => `${lane.company} · ${LANE_WORDS[lane.verdict] ?? lane.verdict}`;
 
-/** A PR whose review stopped for a person: its state word. */
-export const NEEDS_YOU = "needs you";
+/** A PR whose review stopped at the round limit: its state word. */
+export const NEEDS_YOU = "round limit";
 
 /** How a failing-test proof reads in a finding's `by`; the page makes it the link to the test. */
 export const PROVEN_BY_TEST = "Proven by a failing test";
-
-/** "434 lines · 352 at first review", amber once fixes added more than the budget allows. */
-export const sizeWords = (size: PrCouncilSize): { readonly text: string; readonly over: boolean } => ({
-  text: size.now === size.first ? `${String(size.now)} lines` : `${String(size.now)} lines · ${String(size.first)} at first review`,
-  over: size.now > size.budget,
-});
 
 /** A finding's place: "apply.ts:57" to read, "src/tax/apply.ts:57" for its hover. Undefined when it has none. */
 export const placeOf = (f: Pick<PrCouncilFinding, "path" | "line" | "at">): { readonly short: string; readonly full: string } | undefined => {
@@ -85,8 +77,6 @@ export const councilOf = (pr: { readonly council?: PrCouncil | undefined } | und
  */
 export const stoppedWords = (council: Pick<PrCouncil, "ask" | "line" | "rounds">): string => {
   const limit = council.ask?.limit;
-  if (limit === "repeat") return "Stopped: the same must-fix came back after two fixes.";
-  if (limit === "size") return "Stopped: fixes grew it past its size budget.";
   if (limit === "rounds") return `Stopped after ${String(council.rounds)} rounds of review.`;
   return council.ask?.why ?? council.line;
 };

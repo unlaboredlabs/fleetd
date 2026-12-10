@@ -106,11 +106,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const change = changes[0];
   const ctx = join.rowCtx(projectTasks(hub, project));
   fillCtx(hub, ctx, [repo]);
-  const liveSizes =
-    change !== undefined && detail !== undefined
-      ? new Map([[change.changeId, count(detail.additions) + count(detail.deletions)]])
-      : undefined;
-  fillCouncils(hub, ctx, changes.slice(0, 1), liveSizes);
+  fillCouncils(hub, ctx, changes.slice(0, 1));
   fillHolds(hub, ctx, changes.slice(0, 1));
   const pr = join.row(repo, detail?.pull, change, ctx);
   if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);

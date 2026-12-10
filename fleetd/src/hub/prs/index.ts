@@ -10,7 +10,7 @@ import { githubApps } from "../github_app/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { readCouncilSnapshot, reviewCommentUrl } from "../reviews/council_store.ts";
 import { buildCouncil, toStoredFinding } from "../reviews/council_view.ts";
-import { type Lane, type LaneVerdict, mergeCouncil, sizeBudget } from "../reviews/panel_rules.ts";
+import { type Lane, type LaneVerdict, mergeCouncil } from "../reviews/panel_rules.ts";
 import { openOf } from "../reviews/people.ts";
 import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
 import { ChangeRecords } from "../train/records.ts";
@@ -80,15 +80,12 @@ export function fillCtx(hub: Hub, ctx: RowCtx, repos: string[]): void {
  * Populates `ctx.councils` with each Change's unified `PrCouncil` object (from `review_councils` snapshot when
  * stored, else synthesized from recorded agent verdicts so older/pre-council PRs render in the same shape).
  */
-export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[], liveSizes?: ReadonlyMap<string, number>): void {
+export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
   for (const c of changes) {
     if (ctx.councils.has(c.changeId)) continue;
-    const liveSize = liveSizes?.get(c.changeId);
     const snap = readCouncilSnapshot(hub.db.conn, c.changeId);
     if (snap !== undefined) {
-      const updated: PrCouncil =
-        liveSize !== undefined && snap.size !== undefined ? { ...snap, size: { ...snap.size, now: liveSize } } : snap;
-      ctx.councils.set(c.changeId, updated);
+      ctx.councils.set(c.changeId, snap);
       continue;
     }
     const vs = verdicts(hub, c.prUrl);
@@ -121,7 +118,6 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[], liveSizes
     const merged = mergeCouncil(laneVerdicts, []);
     const stored = merged.map(toStoredFinding);
     const commentUrl = reviewCommentUrl(hub.db.conn, c.repo, c.prNumber, prKey(c.prUrl));
-    const size = liveSize !== undefined ? { first: liveSize, now: liveSize, budget: sizeBudget(liveSize) } : undefined;
     ctx.councils.set(
       c.changeId,
       buildCouncil({
@@ -130,7 +126,6 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[], liveSizes
         lanes,
         rounds: [{ round: 1, patchId: c.patchId ?? "", headSha: newestSha, findings: stored, atMs: 0 }],
         settled: true,
-        ...(size !== undefined ? { size } : {}),
         followups: [],
         ...(commentUrl !== undefined ? { commentUrl } : {}),
         repo: c.repo,

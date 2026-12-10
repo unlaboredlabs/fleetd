@@ -207,7 +207,6 @@ test("pr_get joins GitHub's detail, the reviewer's verdict and the queue, with s
     rounds: 3,
     lanes: [{ company: "Claude", model: "Opus 5.5", verdict: "approved" }],
     findings: [],
-    size: { first: 15, now: 15, budget: 135 },
   });
   expect(out.links).toEqual({ files: "https://github.com/acme/web/pull/7/files", checks: "https://github.com/acme/web/pull/7/checks", pr: "https://github.com/acme/web/pull/7" });
   const missing = await l.tools.call(l.hub, reader, "pr_get", { repo: "acme/web", number: 8 });

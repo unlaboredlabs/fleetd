@@ -275,6 +275,5 @@ export {
   placeOf,
   primaryChoice,
   PROVEN_BY_TEST,
-  sizeWords,
   type Group as CouncilGroup,
 } from "../../desktop/src/renderer/screens/prs/councilWords";

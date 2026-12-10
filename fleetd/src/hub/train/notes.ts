@@ -82,15 +82,17 @@ export const HELD = "held: the PR has the `hold` label; the train takes it once 
 export const LEFT_OUT = "not in this batch: ";
 /** A ready Change's `lastError` while its base requires an approving review it doesn't have. */
 export const APPROVAL = "held: waiting for a person's approval on GitHub; the train merges it once it is approved";
-/** A reviewing Change's `lastError` while its review stopped at a limit and waits on `review_choose`. */
+/** A reviewing Change's `lastError` while its review stopped at the round limit and waits on `review_choose`. */
+export const ROUND_LIMIT_PREFIX = "held: round limit: ";
+/** Legacy alias kept for callers checking older persisted notes. */
 export const NEEDS_YOU_PREFIX = "held: needs you: ";
 /**
  * Who a Change the train leaves alone waits for: a person to merge it (its bot's Who merges), its `hold` label to
- * come off, an approval its base requires, or a review limit choice (`needs-you`); undefined for any other. Such a
+ * come off, an approval its base requires, or a round-limit hold; undefined for any other. Such a
  * Change takes no place in the merge line the apps show, and the PRs behind it count without it.
  */
 export function heldFor(c: Change): PrHeldFor | undefined {
-  if (c.state === "reviewing" && c.lastError?.startsWith(NEEDS_YOU_PREFIX)) return "review";
+  if (c.state === "reviewing" && (c.lastError?.startsWith(ROUND_LIMIT_PREFIX) || c.lastError?.startsWith(NEEDS_YOU_PREFIX))) return "review";
   if (c.state !== "ready") return undefined;
   if (c.lastError === PEOPLE) return "person";
   if (c.lastError === HELD) return "hold";

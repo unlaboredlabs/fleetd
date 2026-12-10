@@ -77,7 +77,6 @@ export default defineGroup({
           by: "Opus 5.5",
         },
       ],
-      size: { first: 76, now: 76, budget: 196 },
     };
     const c231 = {
       verdict: "approved",
@@ -140,12 +139,11 @@ export default defineGroup({
           by: "GPT-6.2 Sol",
         },
       ],
-      size: { first: 352, now: 434, budget: 528 },
     };
     const c232 = {
       verdict: "needs-you",
-      line: "Needs you: the same finding is back after two fixes.",
-      short: "Needs you · same finding twice",
+      line: "Review reached 3 rounds; back with the lead.",
+      short: "3 rounds",
       round: 3,
       rounds: 3,
       lanes: [{ ...OPUS, verdict: "blocked" }, { ...NEON, verdict: "blocked" }, SOL],
@@ -178,12 +176,10 @@ export default defineGroup({
           by: "GPT-6.2 Sol",
         },
       ],
-      size: { first: 41, now: 612, budget: 161 },
       ask: {
-        why: "It grew from 41 to 612 lines; fixes may add 120.",
-        limit: "repeat",
+        why: "1 must-fix finding is still open after 3 rounds.",
+        limit: "rounds",
         choices: [
-          { id: "split", label: "Split off the extra" },
           { id: "round", label: "One more round" },
           { id: "merge", label: "Merge as is", personOnly: true },
         ],

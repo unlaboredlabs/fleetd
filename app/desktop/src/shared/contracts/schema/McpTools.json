@@ -15275,9 +15275,6 @@
           "description": "Short verdict for a chat card or PR list row.",
           "type": "string"
         },
-        "size": {
-          "$ref": "#/$defs/PrCouncilSize"
-        },
         "verdict": {
           "$ref": "#/$defs/PrCouncilVerdict"
         }
@@ -15431,9 +15428,7 @@
     },
     "PrCouncilLimit": {
       "enum": [
-        "rounds",
-        "repeat",
-        "size"
+        "rounds"
       ],
       "type": "string",
       "x-open": true
@@ -15460,32 +15455,6 @@
       },
       "required": [
         "kind"
-      ],
-      "type": "object"
-    },
-    "PrCouncilSize": {
-      "description": "Lines changed at first review, now, and the max allowed after fix rounds.",
-      "properties": {
-        "budget": {
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "first": {
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "now": {
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "first",
-        "now",
-        "budget"
       ],
       "type": "object"
     },

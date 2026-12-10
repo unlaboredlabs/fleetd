@@ -1,10 +1,9 @@
 // The merge train's review gate. Each time a Change enters `reviewing` the
 // train hands it over with its current patch id; the gate runs one reviewer (low-risk PRs) or a council of one model
-// per connected company (risky PRs, via panel.ts), merges findings deterministically (panel_rules.ts), enforces hard
-// limits (3 rounds, repeat must-fix after 2 fixes, size budget max(120, 50% of first diff)), holds at `needs-you`
-// until `review_choose`, sends follow-ups to the lead as tasks, and keeps notes folded off the writer.
+// per connected company (risky PRs, via panel.ts), merges findings deterministically (panel_rules.ts), enforces the
+// round limit (3 rounds), holds until `review_choose`, sends follow-ups to the lead as tasks, and keeps notes folded off the writer.
 import type { Database } from "bun:sqlite";
-import type { AiCompany, Change, ChangeReview, PrCouncil, PrCouncilSize } from "../../shared/contracts.ts";
+import type { AiCompany, Change, ChangeReview, PrCouncil } from "../../shared/contracts.ts";
 import { autoModel, companyOf, COMPANIES } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { tellWriter } from "../train/back.ts";
@@ -12,7 +11,6 @@ import { prNote, prReviewNotRecorded, prReviewStalled } from "../train/events.ts
 import type { Pull, TrainGitHub } from "../train/github.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
-import { NEEDS_YOU_PREFIX } from "../train/notes.ts";
 import { short } from "../train/rules.ts";
 import { reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, RESTARTED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
@@ -34,9 +32,9 @@ import {
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
 import { findingText, findingsText as listText, where } from "./finding_text.ts";
+import { ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { heldLine, Panel, panelHead } from "./panel.ts";
 import {
-  allowedGrowth,
   attributionOf,
   blockedCompanies,
   changedLinesBetweenDiffs,
@@ -57,7 +55,6 @@ import {
   notesOf,
   parseDiffRanges,
   type ProofAnswer,
-  repeatedMustFixes,
   verdictCompany,
 } from "./panel_rules.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, limitCopy, toStoredFinding } from "./council_view.ts";
@@ -68,7 +65,6 @@ import {
   putRound,
   recordChoice,
   recordFollowup,
-  recordSize,
   reviewCommentUrl,
   setNeedsYou,
   setRound,
@@ -143,8 +139,6 @@ export class Reviews implements ReviewGate {
   private readonly diffSizes = new Map<string, number>();
   /** Cached round-1-to-head changed line ranges per `(changeId, round1Head, headSha)`. */
   private readonly deltaRanges = new Map<string, Map<string, [number, number][]>>();
-  /** Patches explicitly granted "One more round" after tripping the size budget, so they aren't stopped twice. */
-  private readonly sizeWaived = new Set<string>();
   /** The verdicts being posted on their PRs, one after another. */
   private posting: Promise<void> = Promise.resolve();
 
@@ -255,7 +249,7 @@ export class Reviews implements ReviewGate {
 
   private holdNote(change: Change, text: string): void {
     const now = this.train.records.get(change.changeId);
-    if (now?.state === "reviewing" && !now.lastError?.startsWith(BLOCKED) && !now.lastError?.startsWith(NEEDS_YOU_PREFIX)) {
+    if (now?.state === "reviewing" && !now.lastError?.startsWith(BLOCKED) && !now.lastError?.startsWith(ROUND_LIMIT_PREFIX)) {
       this.note(change.changeId, text);
     }
   }
@@ -837,14 +831,11 @@ export class Reviews implements ReviewGate {
   private gateFor(change: Change, patchId: string): [{ ready: boolean; waitingForHead: boolean; why: string }, ChangeReview[]] {
     const rec = getCouncil(this.db, change.changeId);
     if (rec?.needsYou !== undefined) {
-      return [{ ready: false, waitingForHead: true, why: `needs you: ${rec.needsYou.why}` }, []];
+      return [{ ready: false, waitingForHead: true, why: `${ROUND_LIMIT_PREFIX}${rec.needsYou.why}` }, []];
     }
     if (rec?.choice?.choice === "merge" && rec.choice.isPerson && rec.choice.patchId === patchId) {
       const reviews: ChangeReview[] = [{ taskId: "merge-as-is", prHeadSha: change.headSha, patchId, blocking: 0, nonBlocking: 0 }];
       return [{ ready: true, waitingForHead: false, why: "approved via Merge as is by a person" }, reviews];
-    }
-    if (rec?.choice?.choice === "split" && rec.choice.patchId === patchId) {
-      return [{ ready: false, waitingForHead: true, why: "waiting for the writer to split off extra work" }, []];
     }
     const rows = this.reviewerBoundRows(change.changeId, patchId);
     const shortPatch = patchId.slice(0, 12);
@@ -887,7 +878,7 @@ export class Reviews implements ReviewGate {
     return this.deltaRanges.get(`${change.changeId}\u0000${rounds[0]!.headSha}\u0000${change.headSha}`);
   }
 
-  /** Spawns the round's reviewer(s) for `patchId` (checking size budget first on fix rounds). */
+  /** Spawns the round's reviewer(s) for `patchId`. */
   private async spawnReviewer(change: Change, patchId: string): Promise<string | undefined> {
     const reviewedRow = this.db
       .query<{ pr_head_sha: string }, [string, string]>(
@@ -906,20 +897,7 @@ export class Reviews implements ReviewGate {
     const rebased = resolved ? undefined : this.rebased(change.changeId, patchId);
     const conflicts = rebased?.outcome.kind === "conflicts";
 
-    // Track firstSize/budget at round 1, and enforce size budget on fix rounds (round 2+) before spawning reviewers!
     const storedRounds = listRounds(this.db, change.changeId);
-    const isFixRound = !conflicts && storedRounds.length > 0 && !storedRounds.some((r) => r.patchId === patchId);
-    const diffSize = conflicts ? undefined : await this.diffSizeOf(change, pull);
-    if (diffSize !== undefined) {
-      const rec = recordSize(this.db, change.changeId, diffSize, this.nowMs());
-      const waiveKey = `${change.changeId}\u0000${patchId}`;
-      if (isFixRound && rec.firstSize !== undefined && rec.budget !== undefined && diffSize > rec.budget && !this.sizeWaived.has(waiveKey)) {
-        const why = `It grew from ${rec.firstSize} to ${diffSize} lines; fixes may add ${allowedGrowth(rec.firstSize)}.`;
-        await this.enterNeedsYou(change, patchId, "size", why, false);
-        return undefined;
-      }
-    }
-
     const set = this.train.prompts.current(change.projectRef);
     const reviewed = resolved ? undefined : reviewedRow?.pr_head_sha;
     const goal = this.host.workstreamGoal?.(change.workstreamId);
@@ -1132,7 +1110,7 @@ export class Reviews implements ReviewGate {
     // Needs-you holds the PR like a person's hold: no new reviews start until `review_choose` is called.
     const councilRec = getCouncil(this.db, change.changeId);
     if (councilRec?.needsYou !== undefined) {
-      const holdLine = `${NEEDS_YOU_PREFIX}${councilRec.needsYou.why}`;
+      const holdLine = `${ROUND_LIMIT_PREFIX}${councilRec.needsYou.why}`;
       const live = this.train.records.get(change.changeId);
       if (live && live.state === "reviewing" && live.lastError !== holdLine) {
         this.train.update(change.changeId, ["reviewing"], (c) => ({ ...c, lastError: holdLine }));
@@ -1148,8 +1126,7 @@ export class Reviews implements ReviewGate {
       const awaitingNewHead =
         councilRec?.choice !== undefined &&
         councilRec.choice.patchId === patchId &&
-        (councilRec.choice.choice === "split" ||
-          (councilRec.choice.choice === "round" && !this.sizeWaived.has(`${change.changeId}\u0000${patchId}`)));
+        councilRec.choice.choice === "round";
       if (!awaitingNewHead) await this.advanceAndSettle(change, patchId);
       return { kind: "blocked" };
     }
@@ -1389,7 +1366,6 @@ export class Reviews implements ReviewGate {
     }
 
     const diffSize = await this.diffSizeOf(now);
-    if (diffSize !== undefined) recordSize(this.db, now.changeId, diffSize, this.nowMs());
     const storedFindings = state.merged.map(toStoredFinding);
     const settledRound =
       state.complete || state.blocks
@@ -1425,29 +1401,15 @@ export class Reviews implements ReviewGate {
       return;
     }
 
-    // 4. Blocked (1+ must-fixes): check hard limits BEFORE sending back to the writer!
+    // 4. Blocked (1+ must-fixes): check round limit BEFORE sending back to the writer!
     const councilRec = getCouncil(this.db, now.changeId);
     const roundsLimit = MAX_ROUNDS + (councilRec?.extraRounds ?? 0);
     const allRounds = listRounds(this.db, now.changeId);
     const thisRoundNum = settledRound?.round ?? allRounds.length;
-    const priorMusts = allRounds
-      .filter((r) => r.round < thisRoundNum)
-      .map((r) => r.findings.filter((f) => f.bucket === "must"));
-    const repeats = repeatedMustFixes(state.merged, priorMusts);
-
-    if (!parked && repeats.length > 0) {
-      const size = this.sizeOf(now.changeId);
-      const why =
-        size !== undefined && size.now > size.budget
-          ? `It grew from ${size.first} to ${size.now} lines; fixes may add ${allowedGrowth(size.first)}.`
-          : "The same must-fix is back after two fixes.";
-      await this.enterNeedsYou(now, patchId, "repeat", why, true, state);
-      return;
-    }
 
     if (!parked && thisRoundNum >= roundsLimit) {
       const why = `${mustFixes.length} must-fix ${mustFixes.length === 1 ? "finding is" : "findings are"} still open after ${roundsLimit} rounds.`;
-      await this.enterNeedsYou(now, patchId, "rounds", why, false, state);
+      await this.enterNeedsYou(now, patchId, why, state);
       return;
     }
 
@@ -1524,18 +1486,11 @@ export class Reviews implements ReviewGate {
     return parts.join("\n\n") || "No blocking findings.";
   }
 
-  private sizeOf(changeId: string): PrCouncilSize | undefined {
-    const rec = getCouncil(this.db, changeId);
-    if (rec?.firstSize === undefined || rec.budget === undefined) return undefined;
-    return { first: rec.firstSize, now: rec.lastSize ?? rec.firstSize, budget: rec.budget };
-  }
-
   /** Rebuilds and stores the `PrCouncil` snapshot for `change`. */
   private refreshSnapshot(change: Change, patchId: string, settled: boolean, state?: CouncilState): PrCouncil {
     const rec = getCouncil(this.db, change.changeId);
     const rounds = listRounds(this.db, change.changeId);
     const followups = listFollowups(this.db, change.changeId);
-    const size = this.sizeOf(change.changeId);
     const commentUrl = reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl));
     const liveState = state ?? this.councilState(change, patchId, this.cachedDeltaRanges(change, patchId));
     const mergedAsIs = rec?.choice?.choice === "merge" && rec.choice.isPerson;
@@ -1551,7 +1506,6 @@ export class Reviews implements ReviewGate {
       ...(liveFindings !== undefined ? { currentFindings: liveFindings } : {}),
       settled,
       mergedAsIs,
-      ...(size !== undefined ? { size } : {}),
       ...(rec?.needsYou !== undefined ? { needsYou: rec.needsYou } : {}),
       followups,
       ...(commentUrl !== undefined ? { commentUrl } : {}),
@@ -1563,60 +1517,53 @@ export class Reviews implements ReviewGate {
   }
 
   /**
-   * Stops the review at a limit: sets `needs-you`, holds the PR like a person's hold (`heldFor: "review"`),
-   * updates the `PrCouncil` snapshot, and notifies the person (and for same-must-fix-twice, asks the lead at once).
+   * Stops the review at the round limit: holds the PR, updates the `PrCouncil` snapshot,
+   * and wakes the bot's lead (never posts a chat line to the person).
    */
   private async enterNeedsYou(
     change: Change,
     patchId: string,
-    limit: "rounds" | "repeat" | "size",
     why: string,
-    askLeadAtOnce: boolean,
     state?: CouncilState,
   ): Promise<void> {
     const existing = getCouncil(this.db, change.changeId)?.needsYou;
-    if (existing !== undefined && existing.patchId === patchId && existing.limit === limit) return;
+    if (existing !== undefined && existing.patchId === patchId) return;
     setNeedsYou(
       this.db,
       change.changeId,
-      { limit, why, patchId, headSha: change.headSha, atMs: this.nowMs(), ...(askLeadAtOnce ? { leadAsked: true } : {}) },
+      { limit: "rounds", why, patchId, headSha: change.headSha, atMs: this.nowMs(), leadAsked: true },
       this.nowMs(),
     );
     const council = this.refreshSnapshot(change, patchId, true, state);
-    const hold = `${NEEDS_YOU_PREFIX}${why}`;
+    const hold = `${ROUND_LIMIT_PREFIX}${why}`;
     this.train.update(change.changeId, ["reviewing"], (c) => ({ ...c, lastError: hold }));
 
-    const copy = limitCopy(limit, {
+    const copy = limitCopy("rounds", {
       rounds: council.rounds,
       openMust: council.findings.filter((f) => f.bucket === "must" && f.state === "open").length,
-      ...(council.size ? { size: council.size } : {}),
       customWhy: why,
     });
-    this.host.tellPerson?.(change.projectRef, `${change.repo}#${change.prNumber} — ${copy.line} ${copy.ask.why}`);
-
-    const leadText = askLeadAtOnce
-      ? `${copy.line} ${copy.ask.why} Decide at once with \`review_choose\` (${change.repo}#${change.prNumber}): pick \`split\` (writer moves extra work to a new PR/task) or \`round\` (one more round). Only a person may choose \`merge\`, and a person can override your choice.`
-      : `${copy.line} ${copy.ask.why} Held for a choice via \`review_choose\` (\`split\`, \`round\`, or \`merge\` by a person).`;
+    const leadText = `${copy.line} ${copy.ask.why} You may split the leftover into its own PR or grant one more round with \`review_choose\` (\`round\`; \`merge\` is person-only).`;
     try {
       await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, leadText));
     } catch (error) {
-      console.warn(`reviews: lead not woken for needs-you on ${change.changeId}: ${(error as Error).message}`);
+      console.warn(`reviews: lead not woken for round limit on ${change.changeId}: ${(error as Error).message}`);
     }
   }
 
   /**
-   * Executes a `review_choose` choice (`split`, `round`, or person-only `merge`) on a PR stopped at a limit,
+   * Executes a `review_choose` choice (`round`, or person-only `merge`) on a PR stopped at the round limit,
    * or allows a person to override a lead's earlier choice while the PR is still open.
    */
   async choose(
     repo: string,
     prNumber: number,
-    choice: "split" | "round" | "merge",
+    choice: "round" | "merge",
     actor: { by: string; isPerson: boolean },
   ): Promise<PrCouncil> {
     return this.lock.run(async () => {
       if (choice === "merge" && !actor.isPerson) {
-        throw new ToolError("forbidden", "Only a person may choose Merge as is.", "Ask the person to choose Merge as is on the PR, or pick split or round.");
+        throw new ToolError("forbidden", "Only a person may choose Merge as is.", "Ask the person to choose Merge as is on the PR, or pick round.");
       }
       const change = this.train.records.openFor(repo, prNumber);
       if (!change) {
@@ -1627,7 +1574,6 @@ export class Reviews implements ReviewGate {
       if (rec?.needsYou === undefined && !isOverride) {
         throw new ToolError("invalid", `${repo}#${prNumber} isn't waiting on a review choice.`, "Only a PR stopped at a review limit takes review_choose.");
       }
-      const prevLimit = rec?.needsYou?.limit;
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
 
       recordChoice(this.db, change.changeId, {
@@ -1686,45 +1632,13 @@ export class Reviews implements ReviewGate {
         return council;
       }
 
-      if (choice === "split") {
-        // Ensure at least 1 round remains for reviewing the trimmed PR once the writer splits off the extra.
-        const afterRec = getCouncil(this.db, change.changeId);
-        const roundsLimit = MAX_ROUNDS + (afterRec?.extraRounds ?? 0);
-        if ((afterRec?.round ?? 1) >= roundsLimit) {
-          this.db.query("UPDATE review_councils SET extra_rounds = extra_rounds + 1 WHERE change_id = ?1").run(change.changeId);
-        }
-        this.train.update(change.changeId, ["reviewing"], (c) => ({
-          ...c,
-          lastError: `${BLOCKED}split off the extra requested by ${actor.by}`,
-        }));
-        // Never show Approved before the writer pushes the trimmed PR and its new review settles.
-        const council = this.refreshSnapshot(change, patchId, false);
-        const splitText =
-          "Split off everything past the brief's goal into a separate PR or follow-up task, keep this PR focused on the brief's goal within its size budget, run the quick pre-push checks, push to this PR, and stop so review continues on the rest.";
-        const author = change.taskId;
-        if (author !== undefined) {
-          const msg = fixYourPr(this.train.prompts.forTask(change.projectRef, author), change, `${actor.by} chose Split off the extra`, splitText);
-          await tellWriter(this.train, change, author, msg, REVIEWS_BY);
-        } else {
-          await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${actor.by} chose Split off the extra: ${splitText}`));
-        }
-        return council;
-      }
-
       // choice === "round" ("One more round"):
-      this.train.update(change.changeId, ["reviewing"], (c) => {
-        const { lastError: _, ...rest } = c;
-        return prevLimit === "size" ? rest : { ...rest, lastError: `${BLOCKED}one more round granted by ${actor.by}` };
-      });
+      this.train.update(change.changeId, ["reviewing"], (c) => ({
+        ...c,
+        lastError: `${BLOCKED}one more round granted by ${actor.by}`,
+      }));
 
-      if (prevLimit === "size" && patchId !== "") {
-        // Stopped before reviewing this head because of size: waive size for this head and review it now.
-        this.sizeWaived.add(`${change.changeId}\u0000${patchId}`);
-        await this.spawnReviewer(change, patchId);
-        return this.refreshSnapshot(change, patchId, false);
-      }
-
-      // Stopped after reviewing (rounds or repeat): send open must-fixes back to the writer for one more fix round.
+      // Send open must-fixes back to the writer for one more fix round.
       const latestRound = listRounds(this.db, change.changeId).at(-1);
       const openMusts = latestRound?.findings.filter((f) => f.bucket === "must") ?? [];
       const mustLines = openMusts.map((f, i) => `${i + 1}. ${where(f) ? `\`${where(f)}\`: ` : ""}${f.claim} (${f.by})`).join("\n");

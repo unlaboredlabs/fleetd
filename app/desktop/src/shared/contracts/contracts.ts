@@ -7276,11 +7276,11 @@ export type KnownPrCouncilFindingState = "open" | "fixed";
 /** Whether a must-fix finding is still open or fixed in a later round. KnownPrCouncilFindingState, or a value from a newer hub. */
 export type PrCouncilFindingState = KnownPrCouncilFindingState | (string & {});
 
-export type KnownPrCouncilLimit = "rounds" | "repeat" | "size";
+export type KnownPrCouncilLimit = "rounds";
 /** Which review limit stopped the PR for a choice. KnownPrCouncilLimit, or a value from a newer hub. */
 export type PrCouncilLimit = KnownPrCouncilLimit | (string & {});
 
-export type KnownReviewChoice = "split" | "round" | "merge";
+export type KnownReviewChoice = "round" | "merge";
 /** A choice on a PR whose review stopped at a limit (`review_choose`). KnownReviewChoice, or a value from a newer hub. */
 export type ReviewChoice = KnownReviewChoice | (string & {});
 
@@ -7322,14 +7322,7 @@ export type PrCouncilFinding = {
   taskId?: TaskId;
 };
 
-/** Lines changed at first review, now, and the max allowed after fix rounds. */
-export type PrCouncilSize = {
-  budget: number;
-  first: number;
-  now: number;
-};
-
-/** One choice button offered when a review stopped at a limit. */
+/** One choice button offered when a review stopped at the round limit. */
 export type PrCouncilChoice = {
   id: ReviewChoice;
   label: string;
@@ -7354,7 +7347,6 @@ export type PrCouncil = {
   rounds: number;
   /** Short verdict for a chat card or PR list row. */
   short: string;
-  size?: PrCouncilSize;
   verdict: PrCouncilVerdict;
 };
 

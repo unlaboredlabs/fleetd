@@ -145,16 +145,13 @@ A deterministic merge pass groups matching findings and sorts them into three bu
   lead as tasks while the PR keeps moving.
 - **Notes**: small comments and suggestions. Stay folded on the PR and never go to the writer or into later rounds.
 
-Hard limits stop review loops:
+A round limit stops review loops:
 
 - **3 rounds max**: rounds 2–3 check only what changed and whether earlier must-fixes are fixed, and never raise new
   blockers on code unchanged since round 1.
-- **Same finding twice**: the same must-fix back after two fixes stops at once.
-- **Size budget**: fix rounds may add at most `max(120 lines, 50% of the first reviewed diff)`.
 
-When a limit hits, the PR pauses in **Needs you** with three choices: **Split off the extra**, **One more round**, or
-**Merge as is**. Only a person may choose **Merge as is**. On the same finding back twice, the lead is asked at once
-and may pick Split off the extra or One more round; a person can override.
+When the round limit hits, the PR pauses and wakes the bot's lead (never posting a chat line to you). The lead can
+grant **One more round** (`review_choose`); **Merge as is** is a person-only action on the PR page, never prompted.
 
 ### People's reviews on GitHub {#people}
 
