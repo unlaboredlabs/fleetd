@@ -237,22 +237,43 @@ export const HARNESS_AUTH_VARS = [
   "FLEETD_FX_API_KEY",
 ] as const;
 
-/**
- * Shell script sourced before each command of a session (`CLAUDE_ENV_FILE` for Claude Code, `BASH_ENV` for
- * Antigravity and host monitors): clears fleetd's own `BASH_ENV` so nested bash commands don't re-source it,
- * prepends a legacy own-home setup if any, unsets harness auth/gateway variables inherited from the harness process,
- * exports every exportable bot variable, and sources the order's script dynamically so order variables win.
- */
-export function sessionEnvScript(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string): string {
-  let out = `[ "\${BASH_ENV:-}" != ${shellQuote(scriptPath)} ] || unset BASH_ENV\n`;
-  if (ownHome) out += `if [ -z "\${_FLEETD_SKIP_OWN_HOME:-}" ]; then\n${ownHome}fi\n`;
-  out += `unset ${HARNESS_AUTH_VARS.join(" ")}\n`;
+/** The sibling 0600 script holding a session's bot variable exports, sourced by path from `env.sh`. */
+export const sessionVarsPath = (scriptPath: string) => (scriptPath.endsWith(".sh") ? scriptPath.replace(/\.sh$/, "-vars.sh") : `${scriptPath}.vars`);
+
+/** Export lines for `botVars`, written to `sessionVarsPath(scriptPath)` (0600) so `CLAUDE_ENV_FILE` never holds values. */
+export function sessionVarsScript(botVars: Vars): string {
+  let out = "";
   for (const [name, value] of botVars) {
     if (!exportable(name)) continue;
     out += `export ${name}=${shellQuote(value)}\n`;
   }
+  return out;
+}
+
+/**
+ * Shell script sourced before each command of a session (`CLAUDE_ENV_FILE` for Claude Code, `BASH_ENV` for
+ * Antigravity and host monitors): clears fleetd's own `BASH_ENV` so nested bash commands don't re-source it,
+ * prepends a legacy own-home setup if any, unsets harness auth/gateway variables inherited from the harness process,
+ * and sources the session's bot-variables file and order script by path so no variable value ever sits in
+ * `CLAUDE_ENV_FILE` (which Claude Code inlines into `bash -c` argv).
+ */
+export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScript?: string, ownHome?: string): string {
+  let out = `[ "\${BASH_ENV:-}" != ${shellQuote(scriptPath)} ] || unset BASH_ENV\n`;
+  if (ownHome) out += `if [ -z "\${_FLEETD_SKIP_OWN_HOME:-}" ]; then\n${ownHome}fi\n`;
+  out += `unset ${HARNESS_AUTH_VARS.join(" ")}\n`;
+  if (varsPath) {
+    const at = shellQuote(varsPath);
+    out += `if [ -r ${at} ]; then . ${at}; fi\n`;
+  }
   if (orderScript) out += orderScript;
   return out;
+}
+
+/** Writes a session's `env.sh` (`CLAUDE_ENV_FILE` / `BASH_ENV`) and its sourced 0600 `env-vars.sh` atomically. */
+export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string): void {
+  const varsPath = sessionVarsPath(scriptPath);
+  writeAtomic(varsPath, sessionVarsScript(botVars));
+  writeAtomic(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
 }
 
 function writeOrder(path: string, order: OrderFile, shown: string): void {

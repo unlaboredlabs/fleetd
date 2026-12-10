@@ -1,7 +1,9 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { effectsOf, matches } from "./effects";
 import { createDataLayer, type HubApi } from "./queries";
-import { card, event, live, snapshot } from "./fixtures.test-util";
+import { AT, card, event, live, snapshot } from "./fixtures.test-util";
+import type { HubEvent } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 
 const fakeHub = () => {
@@ -67,6 +69,71 @@ describe("data layer", () => {
     fake.answers[1]?.({ ...board, orders: [card("W1", { state: "stopped" })] });
     await vi.advanceTimersByTimeAsync(0);
     expect(layer.store.getState().orders?.["W1"]?.state).toBe("stopped");
+    stop();
+  });
+
+  it("scopes bot-level invalidations by projectRef and skips artifacts_list on text-only chat messages", () => {
+    const bot0 = { machineId: "devbox", projectId: "bot-00" };
+    const bot1 = { machineId: "devbox", projectId: "bot-01" };
+    const ev = (seq: number, type: string, data: Record<string, unknown>, p = bot1): HubEvent => ({
+      seq,
+      at: AT,
+      type,
+      summary: type,
+      ...p,
+      data,
+    });
+
+    const prEffects = effectsOf(ev(10, "change.state", { changeId: "C1" })).invalidate;
+    const prListEffect = prEffects.find((e) => e.tool === "pr_list");
+    expect(prListEffect).toBeDefined();
+    if (prListEffect !== undefined) {
+      expect(matches({ projectRef: bot1 }, prListEffect.where)).toBe(true);
+      expect(matches({ projectRef: bot0 }, prListEffect.where)).toBe(false);
+    }
+
+    const textMsg = effectsOf(ev(11, "chat.message", { message: { messageId: "m1", text: "hello" } })).invalidate;
+    expect(textMsg.some((e) => e.tool === "artifacts_list")).toBe(false);
+
+    const fileMsg = effectsOf(
+      ev(12, "chat.message", { message: { messageId: "m2", text: "see file", attachments: [{ attachmentId: "F1" }] } }),
+    ).invalidate;
+    const artEffect = fileMsg.find((e) => e.tool === "artifacts_list");
+    expect(artEffect).toBeDefined();
+    if (artEffect !== undefined) {
+      expect(matches({ projectRef: bot1 }, artEffect.where)).toBe(true);
+      expect(matches({ projectRef: bot0 }, artEffect.where)).toBe(false);
+    }
+  });
+
+  it("fires the first live board refetch promptly and coalesces bursts under 30+ running agents", async () => {
+    vi.useFakeTimers();
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const stop = new QueryObserver(layer.queryClient, layer.toolQuery("orders_board", {})).subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    fake.answers[0]?.(board);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).toEqual(["orders_board"]);
+
+    // First event after idle still flushes after the 100 ms debounce.
+    fake.send(event(2, "task.started", { taskId: "T1" }));
+    await vi.advanceTimersByTimeAsync(110);
+    expect(fake.calls).toHaveLength(2);
+    fake.answers[1]?.(board);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Burst of 10 events over 600 ms coalesces into one trailing refetch at the burst boundary.
+    for (let i = 0; i < 10; i++) {
+      fake.send(event(3 + i, "task.started", { taskId: `T${i + 2}` }));
+      await vi.advanceTimersByTimeAsync(60);
+    }
+    expect(fake.calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fake.calls).toHaveLength(3);
     stop();
   });
 });

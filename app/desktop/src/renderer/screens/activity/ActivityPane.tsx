@@ -263,7 +263,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
         <div className={s.list}>
           <VirtualList
             items={items}
-            getKey={(item) => item.key}
+            getKey={activityItemKey}
             renderItem={(item) => (
               <ItemView
                 item={item}
@@ -287,7 +287,9 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   );
 }
 
-function ItemView({
+const activityItemKey = (item: Item) => item.key;
+
+const ItemView = memo(function ItemView({
   item,
   project,
   feed,
@@ -349,7 +351,7 @@ function ItemView({
     case "end":
       return <End feed={feed} />;
   }
-}
+});
 
 /** An icon in its tone. */
 function Mark({ icon, tone }: { icon: Icon; tone: Tone }) {

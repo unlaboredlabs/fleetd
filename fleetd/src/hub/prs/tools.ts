@@ -8,6 +8,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { intOr, optionalText, positive, projectRef, repo as repoInput, text } from "../train/input.ts";
 import { clip, isoMs, project as projectRow } from "../train/seams.ts";
 import { hubReviewChoose } from "../reviews/choose.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import {
   agentReview,
   count,
@@ -104,7 +105,23 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
     throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? "GitHub has no such PR."}`, "pr_list shows the bot's PRs.");
   }
   const change = changes[0];
-  const ctx = join.rowCtx(projectTasks(hub, project));
+  const prUrl = change?.prUrl ?? `https://github.com/${repo}/pull/${number}`;
+  const rawVerdicts = verdicts(hub, prUrl);
+  // Load only the tasks referenced by this PR's changes and verdicts; fall back to projectTasks only when
+  // no Change exists and GitHub gave a branch name to match a pre-queue writer task.
+  let ctxTasks;
+  if (change === undefined && detail?.pull.headRefName) {
+    ctxTasks = projectTasks(hub, project);
+  } else {
+    const taskIds: string[] = [];
+    for (const c of changes) {
+      if (c.taskId) taskIds.push(c.taskId);
+      for (const r of c.reviews ?? []) if (r.taskId) taskIds.push(r.taskId);
+    }
+    for (const v of rawVerdicts) if (v.taskId) taskIds.push(v.taskId);
+    ctxTasks = TaskRecords.byIds(hub.db.conn, taskIds);
+  }
+  const ctx = join.rowCtx(ctxTasks);
   fillCtx(hub, ctx, [repo]);
   fillCouncils(hub, ctx, changes.slice(0, 1));
   fillHolds(hub, ctx, changes.slice(0, 1));
@@ -115,7 +132,7 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   // `reviews` keeps people's GitHub reviews (and falls back to agent reviews only when no council exists).
   const reviews: PrReviewEntry[] =
     pr.council === undefined
-      ? verdicts(hub, pr.url).map((v) => {
+      ? rawVerdicts.map((v) => {
           const current = change ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
           return agentReview(v.verdict, v.at, ctx.tasksById.get(v.taskId), current);
         })

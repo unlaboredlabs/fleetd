@@ -11,7 +11,7 @@
 // The hub must not be running: it keeps much of this in memory. The caller checks (the CLI: who has the file open).
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, utimesSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MIGRATIONS } from "../../gen/migrations.ts";
 import type { HubExportArea, HubExportFile, HubExportMachine, HubExportRow, HubExportTable, HubExportValue } from "../../shared/contracts.ts";
@@ -225,13 +225,16 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
 
     mkdirSync(join(stage, "files"), { recursive: true, mode: 0o700 });
     const stagePath = join(stage, "stage.sqlite");
+    const theirs = new Set(manifest.schema.map((m) => m.name));
+    const sameSchema = hub.drift.length === 0 && theirs.size === MIGRATIONS.length && MIGRATIONS.every((m) => theirs.has(m.name));
+    // Same schema as the fresh target hub: clone its empty migrated schema instead of replaying every migration.
+    if (sameSchema) writeFileSync(stagePath, hub.conn.serialize(), { mode: 0o600 });
     const staged = new Database(stagePath, { create: true, strict: true });
     const loaded = new Map<string, number>();
     try {
       staged.run("PRAGMA synchronous = OFF");
       staged.run("PRAGMA journal_mode = MEMORY");
-      const theirs = new Set(manifest.schema.map((m) => m.name));
-      migrate(staged, MIGRATIONS.filter((m) => theirs.has(m.name)));
+      if (!sameSchema) migrate(staged, MIGRATIONS.filter((m) => theirs.has(m.name)));
       const there = tablesOf(staged);
       for (const table of there) if (table !== "migrations_applied" && !table.startsWith("decisions_fts_") && !/^chat_find_(config|content|data|docsize|idx)$/.test(table)) staged.run(`DELETE FROM ${quoted(table)}`);
       staged.run("DELETE FROM sqlite_sequence");

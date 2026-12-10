@@ -2,18 +2,25 @@
 // charts A and C both are. Plain SVG drawn from the tokens, as the time inspector draws its marks: no chart library.
 // The hover is per mark (dataviz): each column is its own hit target over the whole plot height, and the arrow keys
 // walk the same targets with the same card, so nothing needs a pointer.
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Text, cx } from "../../../ui";
 import { GAP, columnPath, stack, type Column } from "../model";
 import s from "../Factory.module.css";
 
+/** Remembered plot width so revisiting Factory draws all five charts on frame 1 without a 0-width double render. */
+let lastPlotWidth = 0;
+
 /** The element's content width, kept current; 0 until it is laid out. */
 export const useWidth = (ref: RefObject<HTMLElement | null>): number => {
-  const [width, setWidth] = useState(0);
+  const [width, setWidth] = useState(() => lastPlotWidth);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el === null) return;
-    const read = () => setWidth(Math.floor(el.clientWidth));
+    const read = () => {
+      const next = Math.floor(el.clientWidth);
+      if (next > 0) lastPlotWidth = next;
+      setWidth(next);
+    };
     read();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(read);
@@ -143,8 +150,19 @@ export interface StackedProps<K extends string> {
   readonly onHover: (h: Hover | undefined) => void;
 }
 
+/** Builds a single SVG path string of circles of radius `r` so scatter plots render hundreds of dots in 1 DOM node. */
+export const dotsPath = (points: readonly (readonly [number, number])[], r: number): string => {
+  if (points.length === 0) return "";
+  const d2 = 2 * r;
+  let out = "";
+  for (const [px, py] of points) {
+    out += `M${(px - r).toFixed(1)},${py.toFixed(1)}a${r},${r} 0 1,0 ${d2},0a${r},${r} 0 1,0 ${-d2},0`;
+  }
+  return out;
+};
+
 /** Stacked columns on one count axis, zero days an empty slot on the baseline. */
-export function StackedColumns<K extends string>(p: StackedProps<K>) {
+export const StackedColumns = memo(function StackedColumns<K extends string>(p: StackedProps<K>) {
   const box = useRef<HTMLDivElement>(null);
   const width = useWidth(box);
   const [active, setActive] = useState<number | undefined>();
@@ -284,4 +302,4 @@ export function StackedColumns<K extends string>(p: StackedProps<K>) {
       )}
     </div>
   );
-}
+}) as <K extends string>(p: StackedProps<K>) => ReturnType<typeof HoverCard>;

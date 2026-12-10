@@ -2,7 +2,7 @@
 // Sorts by any column; "Copy as table" puts the rows on the clipboard as CSV. A click on a chart's column narrows it
 // to those days, until "Show all". The first hundred rows show until you ask for the rest.
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { MetricsMerge, RepoCoverage } from "../../../shared/contracts";
 import { Button, Text, Truncate, copyText, cx, toast } from "../../ui";
 import { stampMs } from "../time/format";
@@ -38,9 +38,28 @@ export interface MergeListProps {
   readonly orderHref: (m: MetricsMerge) => string | undefined;
 }
 
-export function MergeList({ merges, total, coverage, sort, onSort, narrowed, onShowAll, orderTitle, orderHref }: MergeListProps) {
+/** Rows painted on the first frame before filling the rest of `FIRST_ROWS` across subsequent frames. */
+const INITIAL_CHUNK = 25;
+const CHUNK_STEP = 45;
+
+export const MergeList = memo(function MergeList({ merges, total, coverage, sort, onSort, narrowed, onShowAll, orderTitle, orderHref }: MergeListProps) {
   const [every, setEvery] = useState(false);
-  const rows = every ? merges : merges.slice(0, FIRST_ROWS);
+  const rows = useMemo(() => (every ? merges : merges.slice(0, FIRST_ROWS)), [every, merges]);
+  const hasRaf = typeof requestAnimationFrame === "function";
+  const [shown, setShown] = useState(() => (hasRaf && rows.length > INITIAL_CHUNK ? INITIAL_CHUNK : rows.length));
+  const [prevRows, setPrevRows] = useState(rows);
+  if (rows !== prevRows) {
+    setPrevRows(rows);
+    const next = !hasRaf || rows.length <= INITIAL_CHUNK ? rows.length : INITIAL_CHUNK;
+    if (next !== shown) setShown(next);
+  }
+  const limit = hasRaf ? Math.min(shown, rows.length) : rows.length;
+  useEffect(() => {
+    if (limit >= rows.length) return;
+    const id = requestAnimationFrame(() => setShown((n) => Math.min(rows.length, n + CHUNK_STEP)));
+    return () => cancelAnimationFrame(id);
+  }, [limit, rows.length]);
+  const visibleRows = limit < rows.length ? rows.slice(0, limit) : rows;
   const copy = () => {
     void copyText(mergesCsv(merges)).then((ok) =>
       toast({ title: ok ? `${merges.length} ${merges.length === 1 ? "row" : "rows"} copied as CSV` : "Couldn't copy the table", tone: ok ? "success" : "danger" }),
@@ -95,7 +114,7 @@ export function MergeList({ merges, total, coverage, sort, onSort, narrowed, onS
             </tr>
           </thead>
           <tbody>
-            {rows.map((m) => (
+            {visibleRows.map((m) => (
               <Row key={`${m.repo}#${m.prNumber ?? m.sha ?? m.mergedAt}`} m={m} coverage={coverage} orderTitle={orderTitle} orderHref={orderHref} />
             ))}
           </tbody>
@@ -110,7 +129,7 @@ export function MergeList({ merges, total, coverage, sort, onSort, narrowed, onS
       ) : null}
     </section>
   );
-}
+});
 
 /** A row's CI cell on hover: its runs, runner time, reviews and trips back to its writer. */
 const ciHint = (m: MetricsMerge): string | undefined => {
@@ -127,7 +146,7 @@ const ciHint = (m: MetricsMerge): string | undefined => {
     .join(" · ");
 };
 
-function Row({ m, coverage, orderTitle, orderHref }: { m: MetricsMerge } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
+const Row = memo(function Row({ m, coverage, orderTitle, orderHref }: { m: MetricsMerge } & Pick<MergeListProps, "coverage" | "orderTitle" | "orderHref">) {
   const route = knownRoute(m.route);
   const href = orderHref(m);
   // An order off the board (done before the last day) is named by its number.
@@ -196,4 +215,4 @@ function Row({ m, coverage, orderTitle, orderHref }: { m: MetricsMerge } & Pick<
       </td>
     </tr>
   );
-}
+});

@@ -28,14 +28,21 @@ const report = (over: Partial<AppErrorReport> = {}): AppErrorReport => ({
 
 let warned: string[] = [];
 let warn: ReturnType<typeof spyOn>;
+const cleanups: (() => void)[] = [];
 beforeEach(() => {
   warned = [];
   warn = spyOn(console, "warn").mockImplementation((line: unknown) => void warned.push(String(line)));
 });
-afterEach(() => warn.mockRestore());
+afterEach(() => {
+  warn.mockRestore();
+  for (const done of cleanups.splice(0)) done();
+});
+
+const flushMicrotasks = () => Promise.resolve();
 
 test("a report the schema doesn't admit is refused, and nothing is logged", async () => {
   const kit = testHub();
+  cleanups.push(() => kit.hub.db.close());
   const phone = kit.device();
   for (const bad of [{ errors: [] }, { errors: [report({ window: "wide" })] }, { errors: [report({ message: "" })] }, { errors: Array.from({ length: 21 }, () => report()) }]) {
     await expect(kit.call(phone, "app_error_report", bad)).rejects.toThrow();
@@ -52,6 +59,7 @@ function ownWorkspace(settings: object = { ring: "first", reportTo: "unlaboredla
   mkdirSync(join(home, "update"));
   writeFileSync(join(home, "update", "settings.json"), JSON.stringify(settings));
   const kit = testHub({ home });
+  cleanups.push(() => kit.hub.db.close());
   // The tool with a pull that only notes what it was asked, never gh.
   const tools = new Registry();
   register(tools, async (repo, id) => void pulls.push(`${repo} ${id}`));
@@ -65,7 +73,7 @@ test("on fleetd's own workspace, a fatal report on an over-the-air update pulls 
   const phone = kit.device();
   await send(phone, [report({ update: UPDATE, fatal: true }), report({ update: UPDATE, fatal: true })]);
   await send(phone, [report({ update: UPDATE, fatal: true })]);
-  await Bun.sleep(10);
+  await flushMicrotasks();
   expect(pulls).toEqual([`unlaboredlabs/fleetd ${UPDATE}`]);
   expect(warned).toContain(`app error: pulling phone update ${UPDATE} (1 fatal error report)`);
   // Only counts are kept: no message, no stack.
@@ -84,14 +92,14 @@ test("caught reports pull an update only past a few and at twice the rate of the
   kit.clock.advance(3_600_000);
   // This one: 3 caught is never enough, whatever the rate; a 4th, far over 2 an hour, is.
   await send(phone, Array.from({ length: 3 }, () => report({ update: UPDATE })));
-  await Bun.sleep(10);
+  await flushMicrotasks();
   expect(pulls).toEqual([]);
   await send(phone, [report({ update: UPDATE })]);
-  await Bun.sleep(10);
+  await flushMicrotasks();
   expect(pulls).toEqual([`unlaboredlabs/fleetd ${UPDATE}`]);
   // A build's own bundle has nothing to pull.
   await send(phone, [report({ update: "embedded", fatal: true })]);
-  await Bun.sleep(10);
+  await flushMicrotasks();
   expect(pulls).toHaveLength(1);
 });
 
@@ -102,7 +110,7 @@ test("any other workspace counts nothing and pulls nothing", async () => {
     await send(kit.device(), [report({ update: UPDATE, fatal: true })]);
     expect(existsSync(join(home, "update", "phone-errors.json"))).toBe(false);
   }
-  await Bun.sleep(10);
+  await flushMicrotasks();
   expect(pulls).toEqual([]);
 });
 

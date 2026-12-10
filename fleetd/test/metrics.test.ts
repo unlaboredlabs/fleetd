@@ -2,6 +2,8 @@
 // stamps from the train's events, replays, the person's touches, metrics_get's figures by calendar day in a zone, its
 // bounds and grants, the prune, and reviews and comments on the git host (host_acts.rs).
 import { afterEach, expect, test } from "bun:test";
+import { upsertMerge } from "../src/hub/metrics/store.ts";
+import { sweepArea } from "../src/hub/metrics/sweep.ts";
 import { HOUR, REPO, admin, change, done, event, get, hub, ms, orders, projectFrom, rows, sql, type H } from "./metrics-helpers.ts";
 
 afterEach(done);
@@ -105,6 +107,57 @@ test("a replay writes the same rows and the train has the last word", () => {
   projectFrom(h, cursor);
   const pr7 = rows(h).find((r) => r.unitKey === "pr:7")!;
   expect([pr7.route, pr7.mergedMs, pr7.mergedByKind]).toEqual(["train", ms("2026-10-20T12:00:00.000Z"), "train"]);
+});
+
+test("metrics_get cache invalidates on in-place merge updates and still requests sweeps on cache hits", async () => {
+  const { hub: h } = hub();
+  const c = h.db.conn;
+  sql(h, "INSERT INTO trains (repo, machine_id, project_id, watch_since_ms) VALUES ('acme/web', 'devbox', 'web', 0)");
+  upsertMerge(c, {
+    repo: REPO,
+    unitKey: "pr:7",
+    prNumber: 7,
+    route: "direct",
+    mergedMs: ms("2026-10-20T12:00:00.000Z"),
+    additions: 10,
+    deletions: 2,
+    src: "sweep",
+  });
+  const q = { since: "2026-10-18T00:00:00.000Z", until: "2026-10-25T12:00:00.000Z", tz: "UTC" };
+
+  const wanted: string[][] = [];
+  const area = sweepArea(h);
+  const origWant = area.want.bind(area);
+  area.want = (repos) => {
+    wanted.push([...repos]);
+    origWant(repos);
+  };
+
+  const before = await get(h, admin(), q);
+  expect(before.merges[0]?.route).toBe("direct");
+  expect(before.tiles.throughFleetd.pct).toBe(0);
+  expect(wanted).toEqual([[REPO]]);
+
+  // Cache hit still nudges sweepArea.want for the cached repos.
+  const hit = await get(h, admin(), q);
+  expect(hit.merges[0]?.route).toBe("direct");
+  expect(wanted).toEqual([[REPO], [REPO]]);
+
+  // Upgrading the same PR row in-place from direct to train invalidates the cache immediately.
+  upsertMerge(c, {
+    repo: REPO,
+    unitKey: "pr:7",
+    prNumber: 7,
+    route: "train",
+    mergedMs: ms("2026-10-20T12:00:00.000Z"),
+    requestedMs: ms("2026-10-20T08:00:00.000Z"),
+    additions: 10,
+    deletions: 2,
+    src: "event",
+  });
+  const after = await get(h, admin(), q);
+  expect(after.merges[0]?.route).toBe("train");
+  expect(after.tiles.throughFleetd.pct).toBe(100);
 });
 
 // The person's minutes and touches.

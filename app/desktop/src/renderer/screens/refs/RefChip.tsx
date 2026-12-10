@@ -41,6 +41,10 @@ function LiveAgentChip(props: RefChipProps) {
   const boardRead = useData((d) => d.orders !== undefined);
   if (row !== undefined) return <Chip {...props} named={{ title: row.title, project: row.projectRef }} />;
   if (lane !== undefined) return <Chip {...props} named={{ title: lane.title, project: lane.project }} />;
+  // Callers that already carry the agent's recorded title and project (e.g. DM log rows) need not fire N `task_get` calls.
+  if (props.title !== undefined && props.project !== undefined) {
+    return <Chip {...props} named={{ title: props.title, project: props.project }} />;
+  }
   if (boardRead) return <HistoricTaskChip {...props} />;
   return <Chip {...props} named={{}} />;
 }

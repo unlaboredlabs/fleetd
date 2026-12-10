@@ -5,7 +5,7 @@
 // right-click menu) and Clear on the done ones, each with Undo (removal.ts). An item's PR or agent opens in the panel,
 // from its link or its right-click menu.
 import { Circle, CircleCheck, CircleDot, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { TodoItem, TodoState } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectNotLive } from "../../src/data/selectors";
@@ -214,7 +214,7 @@ function Rows({ group, project, onDelete }: { group: ChecklistGroup; project: Pr
   );
 }
 
-function Row({ item, project, onDelete }: { item: TodoItem; project: ProjectKey; onDelete: (item: TodoItem) => void }) {
+const Row = memo(function Row({ item, project, onDelete }: { item: TodoItem; project: ProjectKey; onDelete: (item: TodoItem) => void }) {
   const { icon: Icon, word } = MARK[item.state];
   const pr = item.link?.pr === undefined ? null : prOf(item.link.pr);
   const taskId = item.link?.taskId;
@@ -252,12 +252,10 @@ function Row({ item, project, onDelete }: { item: TodoItem; project: ProjectKey;
             </span>
           ) : null}
         </div>
-        <Tooltip content="Delete">
-          <Button variant="quiet" size="sm" iconOnly className={s.delete} aria-label={`Delete “${item.text}”`} onClick={() => onDelete(item)}>
-            <Trash2 aria-hidden />
-          </Button>
-        </Tooltip>
+        <Button variant="quiet" size="sm" iconOnly className={s.delete} aria-label={`Delete “${item.text}”`} title="Delete" onClick={() => onDelete(item)}>
+          <Trash2 aria-hidden />
+        </Button>
       </li>
     </ContextMenu>
   );
-}
+});

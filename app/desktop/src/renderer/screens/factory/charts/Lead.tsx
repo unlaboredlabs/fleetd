@@ -2,11 +2,11 @@
 // 1d, 1w), with the period's median as a line labelled at the right. One series in one hue, so no legend box: the
 // title names it. Merged by hand is hollow, so the route is never colour alone. The pointer only has to be nearest
 // a dot (within 24 px), and the arrow keys walk the dots in time order.
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { MetricsMerge, RepoCoverage } from "../../../../shared/contracts";
 import { Text, cx } from "../../../ui";
 import { LOG_TICKS, ROUTE_LABEL, dayLabel, dayX, fmtMs, knownRoute, logDomain, logScale, mergeName, stages } from "../model";
-import { BOTTOM, LEFT, PLOT_H, TOP, gutterFor, useWidth, type Hover } from "./parts";
+import { BOTTOM, LEFT, PLOT_H, TOP, dotsPath, gutterFor, useWidth, type Hover } from "./parts";
 import s from "../Factory.module.css";
 
 /** How near the pointer must be to a dot to show it. */
@@ -23,25 +23,38 @@ export interface LeadChartProps {
   readonly onHover: (h: Hover | undefined) => void;
 }
 
-export function LeadChart({ merges, days, medianMs, coverage, orderTitle, onHover }: LeadChartProps) {
+export const LeadChart = memo(function LeadChart({ merges, days, medianMs, coverage, orderTitle, onHover }: LeadChartProps) {
   const box = useRef<HTMLDivElement>(null);
   const width = useWidth(box);
   const [active, setActive] = useState<number | undefined>();
-  const dots = merges.filter((m) => m.orderToMergedMs !== undefined).toSorted((a, b) => a.mergedAt.localeCompare(b.mergedAt));
-  const values = dots.map((m) => m.orderToMergedMs ?? 0);
-  const domain = logDomain(medianMs === undefined ? values : [...values, medianMs]);
+  const dots = useMemo(
+    () => merges.filter((m) => m.orderToMergedMs !== undefined).toSorted((a, b) => a.mergedAt.localeCompare(b.mergedAt)),
+    [merges],
+  );
+  const values = useMemo(() => dots.map((m) => m.orderToMergedMs ?? 0), [dots]);
+  const domain = useMemo(() => logDomain(medianMs === undefined ? values : [...values, medianMs]), [values, medianMs]);
   const baseline = TOP + PLOT_H;
-  const y = logScale(domain, TOP, baseline);
+  const y = useMemo(() => logScale(domain, TOP, baseline), [domain, baseline]);
   const right = gutterFor(width);
   const plotW = Math.max(0, width - LEFT - right);
   // The same x as the column charts: one equal slot per calendar day, whatever the range's last day holds so far.
   const slot = days.length === 0 ? 0 : plotW / days.length;
-  const index = new Map(days.map((d, i) => [d, i]));
+  const index = useMemo(() => new Map(days.map((d, i) => [d, i])), [days]);
   const x = (iso: string) => LEFT + dayX(iso, index) * slot;
   const ticks = LOG_TICKS.filter(([v]) => v >= domain[0] && v <= domain[1]);
   // Dates along the bottom, about every 80 px, at the start of their day's slot.
   const stride = Math.max(1, Math.ceil(days.length / Math.max(1, Math.floor(plotW / 80))));
   const xTicks = days.flatMap((d, i) => (i % stride === 0 ? [{ day: d, at: LEFT + i * slot }] : []));
+  const solidPts: [number, number][] = [];
+  const hollowPts: [number, number][] = [];
+  for (const m of dots) {
+    const pt: [number, number] = [LEFT + dayX(m.mergedAt, index) * slot, y(m.orderToMergedMs ?? 0)];
+    if (m.route === "fleetd_by_hand") hollowPts.push(pt);
+    else solidPts.push(pt);
+  }
+  const solidPath = dotsPath(solidPts, 4);
+  const hollowPath = dotsPath(hollowPts, 4);
+  const activeDot = active === undefined ? undefined : dots[active];
 
   const show = (i: number, at?: { x: number; y: number }) => {
     const m = dots[i];
@@ -153,15 +166,16 @@ export function LeadChart({ merges, days, medianMs, coverage, orderTitle, onHove
                 ) : null}
               </g>
             ) : null}
-            {dots.map((m, i) => (
+            {solidPath !== "" ? <path className={cx(s.dot)} d={solidPath} /> : null}
+            {hollowPath !== "" ? <path className={cx(s.dotHollow)} d={hollowPath} /> : null}
+            {activeDot !== undefined ? (
               <circle
-                key={`${m.repo}#${m.prNumber ?? m.sha ?? i}`}
-                className={cx(m.route === "fleetd_by_hand" ? s.dotHollow : s.dot, active === i && s.dotActive)}
-                cx={x(m.mergedAt)}
-                cy={y(m.orderToMergedMs ?? 0)}
+                className={cx(activeDot.route === "fleetd_by_hand" ? s.dotHollow : s.dot, s.dotActive)}
+                cx={x(activeDot.mergedAt)}
+                cy={y(activeDot.orderToMergedMs ?? 0)}
                 r={4}
               />
-            ))}
+            ) : null}
           </svg>
         ) : (
           <div style={{ height: baseline + BOTTOM }} />
@@ -169,4 +183,4 @@ export function LeadChart({ merges, days, medianMs, coverage, orderTitle, onHove
       </div>
     </section>
   );
-}
+});

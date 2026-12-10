@@ -11,6 +11,8 @@ import { Reader } from "./reader.ts";
 export type Params = SQLQueryBindings[] | Record<string, SQLQueryBindings>;
 
 export class HubDb {
+  /** Serialized empty migrated in-memory database, reused by `HubDb.memory()` so tests don't replay every migration. */
+  private static memoryTemplate: Uint8Array | undefined;
   /** Applied migrations that no longer match what ships (a changed file, or one a newer fleetd ran). */
   readonly drift: Drift[];
   private reader: Reader | undefined;
@@ -20,10 +22,11 @@ export class HubDb {
     /** `<home>/hub.sqlite`; undefined for an in-memory database. */
     readonly path: string | undefined,
     readonly readonly = false,
+    migrated = false,
   ) {
     // Lets the CLI write keys while the hub runs; a writer waits up to 5 s for the other's lock.
     conn.run("PRAGMA busy_timeout = 5000");
-    if (readonly) {
+    if (readonly || migrated) {
       this.drift = [];
       return;
     }
@@ -45,9 +48,19 @@ export class HubDb {
     return new HubDb(new Database(path, { readonly: true, strict: true }), path, true);
   }
 
+  /** Primes `HubDb.memory()` with a pre-migrated empty SQLite database snapshot (tests share one across workers). */
+  static primeMemory(bytes: Uint8Array): void {
+    HubDb.memoryTemplate ??= bytes;
+  }
+
   /** A private in-memory database, for tests. */
   static memory(): HubDb {
-    return new HubDb(new Database(":memory:", { strict: true }), undefined);
+    if (HubDb.memoryTemplate) {
+      return new HubDb(Database.deserialize(HubDb.memoryTemplate, { strict: true }), undefined, false, true);
+    }
+    const db = new HubDb(new Database(":memory:", { strict: true }), undefined);
+    if (db.drift.length === 0) HubDb.memoryTemplate = db.conn.serialize();
+    return db;
   }
 
   /** Runs `fn` in one `BEGIN IMMEDIATE` transaction: committed when it returns, rolled back when it throws. */

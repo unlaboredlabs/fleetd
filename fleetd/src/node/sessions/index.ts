@@ -45,7 +45,7 @@ import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVarsForSpawn, projectSecrets, projectVars, sessionEnvScript } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVarsForSpawn, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -820,7 +820,7 @@ export class SessionService {
       const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
       const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
       try {
-        writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
+        writeSessionEnv(envFile, project, orderScript, ownHome);
       } catch {}
     }
   }
@@ -2009,7 +2009,7 @@ export class SessionService {
     // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
     const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     const envFile = join(dir, "env.sh");
-    writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
+    writeSessionEnv(envFile, project, orderScript, ownHome);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources

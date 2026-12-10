@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { sha256 } from "../src/hub/auth/index.ts";
@@ -32,27 +32,68 @@ export function tempHome(): { dir: string; done: () => void } {
 
 let migrated: Uint8Array | undefined;
 
+/** SHA-256 of the shipped migrations list, so a cached template file is never stale across migration edits. */
+function migrationsKey(): string {
+  const h = new Bun.CryptoHasher("sha256");
+  for (const m of MIGRATIONS) h.update(m.name).update("\0").update(m.sql).update("\0");
+  return h.digest("hex").slice(0, 16);
+}
+
+/**
+ * Bytes of an empty migrated SQLite database (in DELETE journal mode so it works both on disk and with
+ * `Database.deserialize`), cached per test run across parallel workers in FLEETD_TEST_TMPDIR.
+ */
+export function seedHubBytes(): Uint8Array {
+  if (!migrated) {
+    const cacheDir = process.env.FLEETD_TEST_TMPDIR;
+    const cached = cacheDir ? join(cacheDir, `fleetd-migrated-${migrationsKey()}.sqlite`) : undefined;
+    if (cached && existsSync(cached)) {
+      try {
+        migrated = readFileSync(cached);
+      } catch {}
+    }
+    if (!migrated) {
+      const build = tempHome();
+      const path = join(build.dir, "hub.sqlite");
+      const conn = new Database(path, { create: true, strict: true });
+      conn.run("PRAGMA synchronous = OFF");
+      conn.run("PRAGMA journal_mode = DELETE");
+      migrate(conn, MIGRATIONS);
+      conn.close();
+      migrated = readFileSync(path);
+      build.done();
+      if (cached) {
+        const tmp = `${cached}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+        try {
+          writeFileSync(tmp, migrated, { mode: 0o600 });
+          renameSync(tmp, cached);
+        } catch {
+          try {
+            rmSync(tmp, { force: true });
+          } catch {}
+        }
+      }
+    }
+  }
+  return migrated;
+}
+
 /**
  * Writes `<dir>/hub.sqlite` already migrated, so `HubDb.open(dir)` (or a hub built on `dir`) only finds every migration
  * applied. Migrating a fresh file commits each of its migrations on its own and waits on fsync, which takes seconds on
- * a busy disk; this copies one database the run migrated once, by the hub's own runner, with fsync off. Not for the
- * tests of migrating itself (store.test.ts).
+ * a busy disk; this copies one database migrated once per test run (shared across parallel workers in FLEETD_TEST_TMPDIR),
+ * by the hub's own runner, with fsync off. Not for the tests of migrating itself (store.test.ts).
  */
 export function seedHubDb(dir: string): string {
-  if (!migrated) {
-    const build = tempHome();
-    const path = join(build.dir, "hub.sqlite");
-    const conn = new Database(path, { create: true, strict: true });
-    conn.run("PRAGMA synchronous = OFF");
-    conn.run("PRAGMA journal_mode = WAL");
-    migrate(conn, MIGRATIONS);
-    conn.close();
-    migrated = readFileSync(path);
-    build.done();
-  }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, "hub.sqlite"), migrated, { flag: "wx" });
+  writeFileSync(join(dir, "hub.sqlite"), seedHubBytes(), { flag: "wx" });
   return dir;
+}
+
+/** A private in-memory `HubDb`, primed from the test run's shared migrated database bytes. */
+export function memoryHubDb(): HubDb {
+  HubDb.primeMemory(seedHubBytes());
+  return HubDb.memory();
 }
 
 /**

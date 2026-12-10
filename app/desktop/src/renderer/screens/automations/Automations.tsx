@@ -5,7 +5,7 @@
 // The nightly memory refresh isn't one of them: it is on the project's Instructions & memory, beside the memory it tidies.
 // New automation (+) offers the Daily check-in as a preset beside one of your own (CheckIn.tsx): added, it is the first
 // row of Automations.
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { Automation, ProjectRef } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
@@ -131,7 +131,7 @@ export function Automations({ route }: { route: SettingsRoute }) {
             </ul>
           )}
         </SettingsSection>
-        <ListDetail back="Automations" onBack={() => setEditing(null)} detail={editor} />
+        {editor !== null ? <ListDetail back="Automations" onBack={() => setEditing(null)} detail={editor} /> : null}
       </div>
     </div>
   );
@@ -165,7 +165,7 @@ function WebhookUrl(props: { name: string; url: string; onDone: () => void }) {
 }
 
 /** One automation: its triggers, state and last run, its actions, and (opened) its runs. */
-function Card(props: { automation: Automation; locked: boolean; onEdit: () => void; onUrl: (u: { name: string; url: string }) => void }) {
+const Card = memo(function Card(props: { automation: Automation; locked: boolean; onEdit: () => void; onUrl: (u: { name: string; url: string }) => void }) {
   const a = props.automation;
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -282,37 +282,41 @@ function Card(props: { automation: Automation; locked: boolean; onEdit: () => vo
         ) : null}
       </div>
       {/* Its runs are a page of their own in the list's place (ListDetail.tsx). */}
-      <ListDetail
-        back="Automations"
-        onBack={() => setHistory(false)}
-        detail={history ? { title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> } : null}
-      />
-      <Dialog
-        open={deleting}
-        onOpenChange={(open) => !open && setDeleting(false)}
-        title={`Delete ${a.name}?`}
-        description="Its schedule and webhook stop, and its run history goes. Orders its runs opened stay."
-        footer={
-          <>
-            <Button onClick={() => setDeleting(false)}>Keep it</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setDeleting(false);
-                act(async () => {
-                  await hubCall("automation_delete", { automationId: a.automationId });
-                  return null;
-                });
-              }}
-            >
-              Delete
-            </Button>
-          </>
-        }
-      />
+      {history ? (
+        <ListDetail
+          back="Automations"
+          onBack={() => setHistory(false)}
+          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> }}
+        />
+      ) : null}
+      {deleting ? (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && setDeleting(false)}
+          title={`Delete ${a.name}?`}
+          description="Its schedule and webhook stop, and its run history goes. Orders its runs opened stay."
+          footer={
+            <>
+              <Button onClick={() => setDeleting(false)}>Keep it</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setDeleting(false);
+                  act(async () => {
+                    await hubCall("automation_delete", { automationId: a.automationId });
+                    return null;
+                  });
+                }}
+              >
+                Delete
+              </Button>
+            </>
+          }
+        />
+      ) : null}
     </SettingsRow>
   );
-}
+});
 
 const WHEN = [
   { value: "repeats", label: "Repeats" },

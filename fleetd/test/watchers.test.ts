@@ -168,6 +168,11 @@ test("an OK answer posts nothing, and the same evidence again starts no session"
   expect(again).toMatchObject({ state: "done", why: "Nothing changed since its last look.", costUsd: 0 });
   expect(events(hub).page(0, ["automation.run"]).events.at(-1)?.data).toMatchObject({ runId: again.runId, state: "done" });
   expect(automations(hub).get(a.automationId)!.lastDay).toEqual({ runs: 2, spoke: 0, costUsd: 0.0123 });
+  // list() and get() must agree on the watcher's newest run even when the newest look was quiet (no session started).
+  const got = automations(hub).get(a.automationId)!;
+  const listed = automations(hub).list(PROJECT).find((x) => x.automationId === a.automationId)!;
+  expect(listed.lastRun?.runId).toBe(got.lastRun?.runId);
+  expect(listed.lastRun?.why).toBe("Nothing changed since its last look.");
 });
 
 test("Something else gets the sentence, WebFetch, WebSearch and nothing that writes", async () => {

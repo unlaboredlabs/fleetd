@@ -54,6 +54,9 @@ interface Highlight {
   readonly linked: Linked;
 }
 
+/** Minute-bucketed wall clock so warm revisits to Agent time reuse TanStack Query's cache instead of busting `since` every ms. */
+const minuteNow = (): number => Math.floor(Date.now() / 60_000) * 60_000;
+
 export function TimeScreen(props: TimeScreenProps) {
   // Going back from one piece of work goes to its project's chat.
   const openOrder =
@@ -65,7 +68,7 @@ export function TimeScreen(props: TimeScreenProps) {
   const openUrl = props.onOpenUrl ?? copyLink;
   const [order, setOrder] = useState(props.order);
   const [filters, setFilters] = useState<Filters>(() => props.initialFilters ?? loadFilters());
-  const [nowMs, setNow] = useState(() => props.now ?? Date.now());
+  const [nowMs, setNow] = useState(() => props.now ?? minuteNow());
   const [tab, setTab] = useState<TabId>(props.order !== undefined ? "timeline" : "breakdown");
   const [view, setView] = useState<readonly [number, number] | undefined>();
   const [highlight, setHighlight] = useState<Highlight | undefined>();
@@ -84,7 +87,7 @@ export function TimeScreen(props: TimeScreenProps) {
 
   // Each new question is asked as of now (unless a fixture pins it).
   const fixedNow = props.now;
-  const reaim = useCallback(() => setNow(fixedNow ?? Date.now()), [fixedNow]);
+  const reaim = useCallback(() => setNow(fixedNow ?? minuteNow()), [fixedNow]);
 
   const query = useMemo(() => queryOf(filters, order, nowMs), [filters, order, nowMs]);
   const data = useTimeData(query);

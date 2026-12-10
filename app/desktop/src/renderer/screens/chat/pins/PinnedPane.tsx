@@ -4,7 +4,7 @@ import { PinOff } from "lucide-react";
 import { useData } from "../../../src/data/react";
 import { projectKey } from "../../../src/data/store";
 import type { ProjectRef } from "../slots";
-import { Button, Text, Tooltip } from "../../../ui";
+import { Button, Text } from "../../../ui";
 import { usePersonNames } from "../../admin/names";
 import { useHubRole } from "../../admin/role";
 import { useNow } from "../../live/clock";
@@ -42,19 +42,18 @@ export function PinnedPane({ project: ref }: { project: ProjectRef }) {
           </span>
           {actions === undefined ? null : (
             <span className={s.unpin}>
-              <Tooltip content="Unpin">
-                <Button
-                  variant="quiet"
-                  iconOnly
-                  aria-label="Unpin"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    actions.set(p.messageId, false);
-                  }}
-                >
-                  <PinOff />
-                </Button>
-              </Tooltip>
+              <Button
+                variant="quiet"
+                iconOnly
+                aria-label="Unpin"
+                title="Unpin"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  actions.set(p.messageId, false);
+                }}
+              >
+                <PinOff />
+              </Button>
             </span>
           )}
         </div>

@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
+import { marker } from "../../src/node/runner/host.ts";
 import { type AcpSpec, gaveUp } from "../../src/node/runner/host/acp.ts";
 import { classify, evidence } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -58,7 +59,7 @@ class Run {
     const saved = { ...process.env };
     Object.assign(process.env, { [ACP_ENV]: join(this.dir, "acp.json"), AGY_LOG: join(this.dir, "log.jsonl"), ...env });
     try {
-      this.session = await startSession(process.execPath, [FAKE], "s1", `s1.${n}`, (e) => this.events.push(e));
+      this.session = await startSession(process.execPath, [FAKE], "s1", marker(`agy-${n}`), (e) => this.events.push(e));
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

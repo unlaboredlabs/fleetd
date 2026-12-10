@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { startupCleanups } from "../../src/node/index.ts";
 import { deliverSecret } from "../../src/node/secrets/index.ts";
+import { sessionVarsPath } from "../../src/node/secrets/env.ts";
+import { named } from "../../src/node/sandbox/remote/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
@@ -118,4 +120,33 @@ test("vault variables reach shell commands via CLAUDE_ENV_FILE without leaking i
   await ok("project_env", { projectId: "p1", set: [{ name: "ANTHROPIC_API_KEY", sealed: sealed(ROTATED_KEY) }], remove: ["API_URL"] });
   expect(shellEnvOf("s-project", ["API_URL", "ANTHROPIC_API_KEY"])).toEqual([undefined, ROTATED_KEY]);
   expect(envOf("s-project").ANTHROPIC_API_KEY).toBe(WORKSPACE_ANTHROPIC_KEY);
+});
+
+test("saved variables never appear in CLAUDE_ENV_FILE or a shell's cmdline (local and hosted)", async () => {
+  const procEnv = envOf("s-order");
+  const envFile = procEnv.CLAUDE_ENV_FILE!;
+  const varsFile = sessionVarsPath(envFile);
+  expect(statSync(envFile).mode & 0o777).toBe(0o600);
+  expect(statSync(varsFile).mode & 0o777).toBe(0o600);
+
+  // Claude Code reads CLAUDE_ENV_FILE and inlines its text into `bash -c` argv. None of the saved values may sit in
+  // CLAUDE_ENV_FILE itself, nor in the shell's /proc/<pid>/cmdline / `ps` args when started that way.
+  const envText = readFileSync(envFile, "utf8");
+  const probe =
+    '[ -n "$STRIPE_KEY" ] && [ -n "$DEPLOY_TOKEN" ] && [ -n "$ANTHROPIC_API_KEY" ] && ' +
+    '(tr "\\0" " " < /proc/$$/cmdline 2>/dev/null || ps -o args= -p $$)';
+  const out = spawnSync("bash", ["-c", `${envText}\n${probe}`], { env: procEnv, encoding: "utf8" });
+  expect(out.status).toBe(0);
+  const cmdline = out.stdout;
+  const ROTATED_KEY = "sk-ant-bot-rotated-key-3344";
+  for (const secret of [PROJECT_SECRET, ORDER_SECRET, BOT_ANTHROPIC_KEY, ROTATED_KEY]) {
+    expect(envText.includes(secret)).toBe(false);
+    expect(cmdline.includes(secret)).toBe(false);
+  }
+
+  // Hosted boxes mirror CLAUDE_ENV_FILE and every `. '...'` file it sources, so the 0600 vars file reaches them too.
+  const mirrored = named([], { CLAUDE_ENV_FILE: envFile }, [nodeHome], []);
+  expect(mirrored).toContain(envFile);
+  expect(mirrored).toContain(varsFile);
+  expect(mirrored).toContain(join(nodeHome, "order-env", "p1", "W7.sh"));
 });

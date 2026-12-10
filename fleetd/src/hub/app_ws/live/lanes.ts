@@ -122,7 +122,9 @@ function threadStatus(hub: Hub, r: ThreadRef): string | undefined {
 }
 
 function taskLane(hub: Hub, task: Task, focus: boolean): LaneNow {
-  const status = taskLaneStatus(task, task.threadRef ? threadStatus(hub, task.threadRef) : undefined);
+  // Only a running, unparked task consults threadStatus; skipping it for ended/queued/idle/parked tasks avoids N SQL queries per board tick.
+  const needsThreadStatus = task.state === "running" && !task.parked && task.threadRef !== undefined;
+  const status = taskLaneStatus(task, needsThreadStatus ? threadStatus(hub, task.threadRef!) : undefined);
   const parts = task.threadRef ? activity(hub).live(task.threadRef) : undefined;
   return {
     lane: liveLane(task.taskId, status, parts, task.parked),
@@ -183,7 +185,7 @@ export function boardLanes(hub: Hub, caller: Caller): LaneNow[] {
   const lanes = readableTasks(hub, caller, live).map((t) => taskLane(hub, t, false));
   const cutoff = isoMs(hub.clock.now() - BOARD_ENDED_GRACE_MS);
   const ended = (["done", "failed", "cancelled"] as const)
-    .flatMap((state) => tasksList(hub, { state, limit: BOARD_ENDED_SCAN }))
+    .flatMap((state) => tasksList(hub, { state, endedSince: cutoff, limit: BOARD_ENDED_SCAN }))
     .filter((t) => t.endedAt !== undefined && t.endedAt >= cutoff);
   lanes.push(...readableTasks(hub, caller, ended).map((t) => taskLane(hub, t, false)));
   const readable = new Set(readableProjects(hub, caller).map(refKey));

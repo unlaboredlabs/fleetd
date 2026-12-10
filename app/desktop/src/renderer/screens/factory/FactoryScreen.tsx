@@ -4,7 +4,7 @@
 // per PR with the slowest jobs, time in the train by stage, your minutes by source), then the projects table and the
 // merge list, which hold every number the charts draw. The train's tiles and charts show once the hub reports them.
 // Every figure is the hub's (metrics_get); a repo the hub can't read says so and since when, never a silent zero.
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import type { MetricsGetOutput, MetricsMerge, ProjectRef } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectConnection } from "../../src/data/selectors";
@@ -70,9 +70,14 @@ export function FactoryScreen(props: FactoryScreenProps) {
         .sort((a, b) => a.title.localeCompare(b.title) || a.machineId.localeCompare(b.machineId)),
     [projectRows],
   );
-  const projectTitle = (ref: ProjectRef): string =>
-    projects.find((p) => p.machineId === ref.machineId && p.projectId === ref.projectId)?.title ?? "a bot";
-  const orderTitle = (id: string): string | undefined => orders?.[id]?.title;
+  const projectTitle = useCallback(
+    (ref: ProjectRef): string =>
+      projects.find((p) => p.machineId === ref.machineId && p.projectId === ref.projectId)?.title ?? "a bot",
+    [projects],
+  );
+  const orderTitle = useCallback((id: string): string | undefined => orders?.[id]?.title, [orders]);
+  const handlePick = useCallback((c: Column) => setPicked((was) => (was?.from === c.from ? undefined : c)), []);
+  const handleSeen = useCallback(() => setSeen(true), []);
 
   // Each new question is asked as of now (unless a test pins it); the frame holds, dimmed, until it is answered.
   const fixedNow = props.now;
@@ -155,9 +160,9 @@ export function FactoryScreen(props: FactoryScreenProps) {
         sort={sort}
         onSort={setSort}
         picked={picked}
-        onPick={(c) => setPicked((was) => (was?.from === c.from ? undefined : c))}
+        onPick={handlePick}
         onHover={setHover}
-        onSeen={() => setSeen(true)}
+        onSeen={handleSeen}
         orderTitle={orderTitle}
         projectTitle={projectTitle}
         refetching={refetching}
@@ -180,7 +185,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
       <FilterRow filters={filters} project={project} projects={projects} nowMs={nowMs} onFilters={changeFilters} onProject={changeProject} />
       <div className={cx(s.scroll)}>{body}</div>
       {hover !== undefined ? <HoverCard hover={hover} /> : null}
-      <SeenSheet open={seen} onOpenChange={setSeen} data={data} />
+      {seen ? <SeenSheet open={seen} onOpenChange={setSeen} data={data} /> : null}
     </div>
   );
 }
@@ -201,7 +206,7 @@ interface FiguresProps {
   readonly refetching: boolean;
 }
 
-function Figures(p: FiguresProps) {
+const Figures = memo(function Figures(p: FiguresProps) {
   const { data } = p;
   const columns = useMemo(() => columnsOf(data.days), [data.days]);
   const previous = useMemo(() => (data.compare === undefined ? undefined : columnsOf(data.compare.days)), [data.compare]);
@@ -275,7 +280,7 @@ function Figures(p: FiguresProps) {
       ) : null}
     </div>
   );
-}
+});
 
 /** What "from what fleetd sees" means: the estimate, its low bound, and what fleetd can't see at all. */
 function SeenSheet({ open, onOpenChange, data }: { open: boolean; onOpenChange: (open: boolean) => void; data: MetricsGetOutput | undefined }) {

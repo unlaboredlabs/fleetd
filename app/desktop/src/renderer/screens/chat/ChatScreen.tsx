@@ -10,7 +10,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { Square } from "lucide-react";
-import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, StatusChip, Text, toast } from "../../ui";
+import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
 import { hubKey, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
 import { seenOf } from "../../src/data/seen";
@@ -48,8 +48,9 @@ import { nextHeard, type Heard } from "./heard";
 import type { ChatItem } from "../../src/data/chat";
 import s from "./view.module.css";
 
-/** The search field loads with its first ⌘F, not with the chat. */
-const Find = lazy(() => import("./find/Find").then((m) => ({ default: m.Find })));
+/** The search field preloads once idle so the first ⌘F opens without waiting on a chunk fetch. */
+const Find = preloadable(() => import("./find/Find").then((m) => m.Find));
+preloadWhenIdle(Find);
 /** The bot's live screens over the composer, and the one asking for you: loaded only while one is live. */
 const ScreensPill = lazy(() => import("./ScreensPill").then((m) => ({ default: m.ScreensPill })));
 
