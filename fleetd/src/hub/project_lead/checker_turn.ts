@@ -188,11 +188,12 @@ export async function check(
   const rule = review.rules(rv);
   if (rule?.verdict === "block") return rule;
   let answer: review.Answer;
+  const target = checkerTarget(hub, r);
   const launched = launch(hub, r, owner, settings, rv);
   if (typeof launched === "string") answer = { failed: launched };
   else {
     try {
-      answer = { reply: await turn.run(r, owner, launched) };
+      answer = { reply: await turn.run(target, owner, launched) };
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       answer = review.refused(why) ? { refused: true } : { failed: why };
@@ -210,19 +211,35 @@ function nodeAccounts(hub: Hub, machine: string): NodeAccounts {
 
 const nonce = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
+/** The execution machine and node checkout project id where `r`'s lead currently runs. */
+function checkerTarget(hub: Hub, r: ProjectRef): ProjectRef {
+  const lead = hub.db.conn
+    .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId);
+  const machineId = lead?.m ?? r.machineId;
+  const nodeProjectId =
+    hub.db.conn
+      .query<{ node_project_id: string }, [string, string, string]>(
+        "SELECT node_project_id FROM project_checkouts WHERE bot_machine_id = ? AND bot_project_id = ? AND run_machine_id = ? AND repo_name = '' LIMIT 1",
+      )
+      .get(r.machineId, r.projectId, machineId)?.node_project_id ?? r.projectId;
+  return { machineId, projectId: nodeProjectId };
+}
+
 /**
  * The checker's session: no tools at all, on the owner's own Claude, on the checker's model and effort, with the
  * `approvals.checker` prompt as its rules and the review as its one message. A string says why it can't start.
  */
 export function launch(hub: Hub, r: ProjectRef, owner: PersonId | undefined, settings: ProjectApprovals, rv: review.Review): CheckerLaunch | string {
+  const target = checkerTarget(hub, r);
   // Run apart from the project's folder, whose CLAUDE.md and settings the project writes: only on a node that can.
-  if (!link(hub).can(r.machineId, CAP_ISOLATED)) {
-    return `${r.machineId} runs a fleetd too old to hold the checker apart from the lead; update it`;
+  if (!link(hub).can(target.machineId, CAP_ISOLATED)) {
+    return `${target.machineId} runs a fleetd too old to hold the checker apart from the lead; update it`;
   }
   let claudeAccount: ClaudeAccount | undefined;
   try {
     const setup = new ClaudeAccountStore(hub.db).setup();
-    const account = launchAccount(setup, owner !== undefined ? { person: owner } : { hub: true }, r.machineId, () => nodeAccounts(hub, r.machineId));
+    const account = launchAccount(setup, owner !== undefined ? { person: owner } : { hub: true }, target.machineId, () => nodeAccounts(hub, target.machineId));
     if (isRefusal(account)) return `it couldn't start: ${account.message}`;
     claudeAccount = account;
   } catch (error) {
@@ -234,14 +251,14 @@ export function launch(hub: Hub, r: ProjectRef, owner: PersonId | undefined, set
   } catch {}
   return {
     input: {
-      projectId: r.projectId,
+      projectId: target.projectId,
       prompt: review.render(rv),
       systemPrompt: prompts(hub.db).current().render("approvals.checker", {}),
       profile,
       // Its node asks for any tool, and refuses it: it has none.
       runtimeMode: "approval-required",
       title: "fleetd approval check",
-      clientRequestId: `fleetd-approval-check:${r.projectId}:${nonce()}`,
+      clientRequestId: `fleetd-approval-check:${target.projectId}:${nonce()}`,
     },
     options: {
       role: "plain",

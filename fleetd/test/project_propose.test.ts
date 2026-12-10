@@ -16,7 +16,7 @@ import { AT, key, kit } from "./work-kit.ts";
 
 const NOTES = { machineId: "devbox", projectId: "notes" };
 const ada = key("operate", { human: true, person: { personId: "p-ada", name: "Ada" } });
-const WHAT = "A new bot on devbox, once you approve. Everyone on this workspace can use it. Nothing is made before that.";
+const WHAT = "A new bot, once you approve. Everyone on this workspace can use it. Nothing is made before that.";
 
 /** Notes on devbox with its lead (th-lead) and a task of it (T4, th-task), the wakes its lead gets, and its prompts. */
 async function rig(answer: Answer = () => undefined) {

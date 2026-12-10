@@ -35,7 +35,8 @@ import type { McpStartChange } from "../../shared/sessions.ts";
 import { DECLINED_LINE, end, failedLine, failedTurn, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { leadWiring } from "./ports.ts";
-import type { StoredLead } from "./stored.ts";
+import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
+import { stopOrphans, syncAfterTurn } from "./sync.ts";
 import { failedStarts, hubSleep, retryWhenDue, type Sleep } from "./start_retry.ts";
 import { wire as wirePorts } from "./wiring.ts";
 import { intake } from "./workstreams.ts";
@@ -72,7 +73,7 @@ function follow(hub: Hub, types: HubEventType[], fn: (e: import("../../shared/co
  * now "answer again"; a server that stays down says nothing. Each line once per start (its source is the start's).
  */
 export function mcpSkipped(hub: Hub, thread: { machineId: string; threadId: string }, change: McpStartChange, at: string | undefined): void {
-  const lead = leads(hub).records.leadsList().find((l) => l.projectRef.machineId === thread.machineId && l.threadId === thread.threadId);
+  const lead = leads(hub).records.leadsList().find((l) => threadMachineOf(l) === thread.machineId && l.threadId === thread.threadId);
   if (!lead) return;
   void at;
   if (change.down.length > 0) {
@@ -191,7 +192,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   // when idle on a linked machine, else once their machine is back or their turn has ended.
   const switchLeads = async (machineId?: string) => {
     for (const r of area.records.leadsSwitchDue()) {
-      if (machineId !== undefined && r.machineId !== machineId) continue;
+      const lead = area.records.leadGet(r);
+      if (machineId !== undefined && (lead ? threadMachineOf(lead) : r.machineId) !== machineId) continue;
       await switchLead(r);
     }
   };
@@ -201,16 +203,54 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       (error) => console.info(`lead profile switch: ${r.projectId} on ${r.machineId} waits: ${error instanceof Error ? error.message : String(error)}`),
     );
   void switchLeads();
-  // A machine comes online once its runner is usable: then the leads its waiting orders need start.
+  const sleep = o.sleep ?? hubSleep(hub);
+  // Track already-offline machines at hub start and check failover once online machines link.
+  for (const m of store(hub).machinesList()) {
+    if (m.status === "offline") area.noteMachineOffline(m.machineId, Date.parse(m.lastSeenAt) || nowMs(hub.clock));
+  }
+  // A machine comes online: stop any displaced lead threads on it first, place waiting bots, never move back running leads.
   follow(hub, ["machine.online"], async (e) => {
     if (e.machineId === undefined) return;
+    area.noteMachineOnline(e.machineId);
+    await stopOrphans(hub, e.machineId).catch((error) => console.warn("leads: orphan stop failed:", error));
+    await area.checkFailover().catch((error) => console.warn("leads: failover catch-up failed:", error));
     await area.startWaiting(e.machineId).catch((error) => console.warn("waiting orders: leads not started:", error));
-    // A new bot's intro held until its machine could run Claude (projects/intro.ts).
+    // A new bot's intro held until a machine could run Claude (projects/intro.ts).
     await resumeIntros(hub, e.machineId).catch((error) => console.warn("intros: not started:", error));
     await switchLeads(e.machineId);
   });
+  // A machine goes offline: if already removed, move immediately; else wait `moveAfterMs` (2 min), then move any leads still on it.
+  follow(hub, ["machine.offline"], (e) => {
+    if (e.machineId === undefined) return;
+    const offlineMachine = e.machineId;
+    if (store(hub).machineGet(offlineMachine) === undefined) {
+      void area.onMachineUnavailable(offlineMachine).catch((error) => console.warn(`leads: failover after ${offlineMachine} removed failed:`, error));
+      return;
+    }
+    area.noteMachineOffline(offlineMachine, nowMs(hub.clock));
+    const waitMs = area.moveAfterMs;
+    void sleep(waitMs).then(() => {
+      if (hub.shutdown.signal.aborted) return;
+      void area.checkFailover().catch((error) => console.warn(`leads: failover after ${offlineMachine} offline failed:`, error));
+    });
+  });
+  // Light periodic sweep catches out-of-band CLI `machine remove`, hub restarts past 2 min offline, or transient move retries.
+  if (o.sleep === undefined) {
+    let sweeping = false;
+    const sweep = setInterval(() => {
+      if (sweeping || hub.shutdown.signal.aborted) return;
+      sweeping = true;
+      void area
+        .checkFailover()
+        .catch((error) => console.warn("leads: failover sweep failed:", error))
+        .finally(() => {
+          sweeping = false;
+        });
+    }, 15_000);
+    sweep.unref();
+    hub.shutdown.signal.addEventListener("abort", () => clearInterval(sweep), { once: true });
+  }
   // Leads whose start didn't come up are started again by themselves; after a restart, at the time they were due.
-  const sleep = o.sleep ?? hubSleep(hub);
   const retryLater = (r: ProjectRef, lead: StoredLead, seq?: number) =>
     retryWhenDue(hub, r, lead, (p, line) => area.wakes.trigger(p, { kind: "line", line: "cut_off", text: line }), sleep, () => area.records.leadGet(r), seq);
   for (const lead of area.records.leadsList()) retryLater(lead.projectRef, lead);
@@ -222,12 +262,12 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   const restartFrozen = async (r: ProjectRef, run: string, carries: boolean, ask: string) => {
     const lead = area.records.leadGet(r);
     if (lead === undefined) return;
-    const thread = { machineId: r.machineId, threadId: lead.threadId };
+    const thread = threadOf(lead);
     const status = store(hub).threadGet(thread)?.thread.status;
     if ((status !== "running" && status !== "waiting") || latestRun(hub, thread)?.runId !== run) return;
     // A node too old to start a lead with no turn starts it with one: the chat then says it carries on after all, as when a
-  // message of the person's waits for an answer as it starts.
-    const quiet = !carries && link(hub).can(r.machineId, CAP_LAUNCH_AHEAD);
+    // message of the person's waits for an answer as it starts.
+    const quiet = !carries && link(hub).can(thread.machineId, CAP_LAUNCH_AHEAD);
     try {
       await area.switchSoon(r, { waitForMessage: quiet });
       // Said only once it really started again: a start that waits (its machine away, a refusal) says nothing yet. One
@@ -247,14 +287,20 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   // Leads whose turn was cut off carry on; one woken after its own turn ended badly waits for a completed turn.
   const carriedOn = new Set<string>();
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed"], (e) => {
+    // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
+    if (e.machineId !== undefined && e.threadId !== undefined) {
+      const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
+      if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
+    }
     const found = end(e, area.records.leadsList());
     if (!found) {
       // A turn that failed before it replied for a reason nothing else says (a key out of credit): the person reads
       // why and what to do, once per run, and their message stops waiting on it. No wake, which would fail the same way.
       const failed = failedTurn(e, area.records.leadsList());
       if (!failed) return;
-      const thread = area.records.leadGet(failed.project)?.threadId;
-      const account = thread ? accounts(hub).threadAccount(failed.project.machineId, thread) : undefined;
+      const storedLead = area.records.leadGet(failed.project);
+      const runM = storedLead ? threadMachineOf(storedLead) : failed.project.machineId;
+      const account = storedLead ? accounts(hub).threadAccount(runM, storedLead.threadId) : undefined;
       chat(hub).activity(failed.project, {
         kind: "lead",
         tone: "danger",
@@ -286,9 +332,11 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // (./signed_in.ts). No wake, which would be refused the same way.
     if (found.end.kind === "signed_out") {
       const runId = typeof (e.data as { runId?: unknown } | undefined)?.runId === "string" ? (e.data as { runId: string }).runId : String(e.seq);
-      const thread = area.records.leadGet(found.project)?.threadId;
+      const storedLead = area.records.leadGet(found.project);
+      const thread = storedLead?.threadId;
+      const runM = storedLead ? threadMachineOf(storedLead) : found.project.machineId;
       // Another provider's account (`openai:hub`): its node's words and where that one is set up again, never Claude's.
-      const other = /^([a-z]+):(.+)$/.exec((thread ? accounts(hub).threadAccountKey(found.project.machineId, thread) : undefined) ?? "");
+      const other = /^([a-z]+):(.+)$/.exec((thread ? accounts(hub).threadAccountKey(runM, thread) : undefined) ?? "");
       const provider = other ? providerFor(other[1]) : undefined;
       const theirs = other ? accountFromKey(other[2] ?? "") : undefined;
       if (provider && theirs) {
@@ -297,16 +345,16 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         return;
       }
       // Another provider on the machine's own sign-in: its words too.
-      const model = thread ? store(hub).threadGet({ machineId: found.project.machineId, threadId: thread })?.thread.model : undefined;
+      const model = thread ? store(hub).threadGet({ machineId: runM, threadId: thread })?.thread.model : undefined;
       const off = providerOf(model);
       if (off) {
         chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: machineSignedOutLine(off.title, found.end.why), endsWait: true, source: `lead_auth:${runId}` });
         chatStateUpdate(hub, found.project);
         return;
       }
-      const account = thread ? accounts(hub).threadAccount(found.project.machineId, thread) : undefined;
-      const loginFile = account ? undefined : executors(hub).cachedRunner(found.project.machineId)?.loginFile;
-      chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: signedOutLine(account, found.project.machineId, loginFile), endsWait: true, source: `lead_auth:${runId}` });
+      const account = thread ? accounts(hub).threadAccount(runM, thread) : undefined;
+      const loginFile = account ? undefined : executors(hub).cachedRunner(runM)?.loginFile;
+      chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: signedOutLine(account, runM, loginFile), endsWait: true, source: `lead_auth:${runId}` });
       chatStateUpdate(hub, found.project);
       return;
     }
@@ -330,7 +378,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         const ask = area.waitingAsk(r) ?? "";
         const before = restarts.get(key);
         if (before?.ask === ask && before.n >= STALL_RESTARTS_MAX) {
-          const machine = store(hub).machineGet(r.machineId)?.name ?? r.machineId;
+          const runM = area.runMachineOf(r) ?? r.machineId;
+          const machine = store(hub).machineGet(runM)?.name ?? runM;
           chat(hub).activity(r, { kind: "lead", tone: "danger", label: stuckLine(machine), endsWait: true, source: `lead_stuck:${run}` });
           chatStateUpdate(hub, r);
           return;

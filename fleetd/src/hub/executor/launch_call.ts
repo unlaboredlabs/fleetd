@@ -1,7 +1,7 @@
 // A session's launch as the node gets it, without the hub (sessions.ts reads what goes in it and sends it): the
 // launch's input and options, a project's tool rules, a profile as an older node reads it, and the call itself.
 import { companyOf } from "../../shared/ai_models.ts";
-import type { ClaudeAccount, Effort, MachineId, PersonId, WorktreeSetup } from "../../shared/contracts.ts";
+import type { ClaudeAccount, Effort, MachineId, PersonId, ProjectRef, WorktreeSetup } from "../../shared/contracts.ts";
 import type {
   McpAgentRole,
   McpSessionConfig,
@@ -57,6 +57,8 @@ export type LaunchOptions = {
   size?: { cpu: number; memGb: number };
   /** This model and effort in place of the profile's. */
   model?: [string, Effort];
+  /** Canonical bot ProjectRef when the session runs on a different machine than `projectRef.machineId`. */
+  projectRef?: ProjectRef;
 };
 
 /** What a project's policy file says about its sessions' claude: `tools.allow` and `tools.deny`. */

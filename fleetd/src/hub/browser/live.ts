@@ -299,8 +299,23 @@ export const live = (hub: Hub) => hub.area("browser.live", (h) => new Live(h));
 const noSession = (id: string) =>
   new ToolError("not_found", `No screen ${id}.`, "Call browser_sessions for the bot's screens.");
 
-/** The machine a session runs on: the one hosting it for an agent elsewhere, else its agent's (its project's). */
-export const runsOn = (hub: Hub, s: BrowserSession) => runnerOf(hub.db.conn, s.sessionId) ?? s.projectRef.machineId;
+/** The machine a session runs on: the one hosting it for an agent elsewhere, else its lead's/thread's running machine. */
+export const runsOn = (hub: Hub, s: BrowserSession): string => {
+  const hosted = runnerOf(hub.db.conn, s.sessionId);
+  if (hosted !== undefined) return hosted;
+  if (s.taskId === undefined) {
+    const lead = hub.db.conn
+      .query<{ m: string }, [string, string, string]>(
+        "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ? AND thread_id = ? LIMIT 1",
+      )
+      .get(s.projectRef.machineId, s.projectRef.projectId, s.threadId);
+    if (lead) return lead.m;
+  }
+  const thread = hub.db.conn
+    .query<{ machine_id: string }, [string]>("SELECT machine_id FROM threads WHERE thread_id = ? LIMIT 1")
+    .get(s.threadId);
+  return thread?.machine_id ?? s.projectRef.machineId;
+};
 
 /** The app's `browser_watch` of a live session: any key that can read its project's machine. */
 export function startWatch(hub: Hub, caller: Caller, id: string, onFrame: (frame: BrowserFrame) => void, video = false, onWaiting?: (machine: string) => void): Watch {

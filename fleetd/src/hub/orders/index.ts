@@ -19,7 +19,7 @@ import { profiles } from "../projects/profiles.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { sortCards } from "./phase.ts";
-import { hasTrain, leadGet, leadProfile, openRequests, trainChanges } from "./sources.ts";
+import { hasTrain, leadGet, leadProfile, leadThread, openRequests, trainChanges } from "./sources.ts";
 import {
   BOARD_ORDERS,
   BOARD_TRAINS,
@@ -83,6 +83,7 @@ export function lookups(hub: Hub): Lookups {
       }
     },
     leadProfile: (r) => leadProfile(hub, r) ?? defaultProfile(),
+    leadThread: (r) => leadThread(hub, r),
     defaultProfile,
     // Every profile once per read, not one statement per agent.
     profileRuns: (name) => {

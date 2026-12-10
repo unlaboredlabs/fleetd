@@ -811,19 +811,21 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
             {marks(permission.summary, true)}
           </Code>
         ) : null}
-        <Text size="xs" tone="quiet">
-          on {machine}
-          {gated?.cwd === undefined ? null : (
-            <>
-              {" "}
-              in{" "}
-              <InlineCode>
-                <Exact text={gated.cwd} ltr />
-              </InlineCode>
-            </>
-          )}
-          {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
-        </Text>
+        {made === undefined ? (
+          <Text size="xs" tone="quiet">
+            on {machine}
+            {gated?.cwd === undefined ? null : (
+              <>
+                {" "}
+                in{" "}
+                <InlineCode>
+                  <Exact text={gated.cwd} ltr />
+                </InlineCode>
+              </>
+            )}
+            {gated === undefined ? null : ` · stops after ${String(Math.ceil(gated.timeoutSec / 60))} min`}
+          </Text>
+        ) : null}
         {gated === undefined
           ? null
           : secretEnvLines(gated).map((line) => (

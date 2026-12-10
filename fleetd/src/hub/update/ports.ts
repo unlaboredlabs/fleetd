@@ -17,6 +17,7 @@ import type { HubUpdateData } from "../../shared/contracts.ts";
 import type { TrainArea } from "../train/index.ts";
 import { CAP_BUILD_BUN, CAP_BUILD_RUST, CAP_UPDATE_BUILD } from "../../shared/node_link.ts";
 import { leads } from "../leads/index.ts";
+import { threadMachineOf } from "../leads/stored.ts";
 import { leadWorking } from "../chat/flow.ts";
 import { buildFeed } from "../../update/rollout.ts";
 import type { HubEventType } from "../../shared/contracts.ts";
@@ -82,7 +83,7 @@ export function hubPorts(hub: Hub): UpdatePorts {
     leadTurns: {
       mark: () => events(hub).head(),
       since(mark) {
-        const threads = new Set(leads(hub).records.leadsList().map((l) => `${l.projectRef.machineId}/${l.threadId}`));
+        const threads = new Set(leads(hub).records.leadsList().map((l) => `${threadMachineOf(l)}/${l.threadId}`));
         const t: LeadTurns = { completed: 0, failed: 0, why: [], provider: 0, providerWhy: [] };
         for (let after = mark; ; ) {
           const page = events(hub).page(after, LEAD_ENDS);

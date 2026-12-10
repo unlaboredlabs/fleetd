@@ -5,6 +5,7 @@ import type { Hub } from "../api/hub.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
+import { threadMachineOf } from "../leads/stored.ts";
 import { queuePorts } from "../leads/seams.ts";
 import { prompts } from "../prompts/store.ts";
 import { events } from "../store/events.ts";
@@ -50,7 +51,7 @@ function isLeadThread(hub: Hub, machineId: string, threadId: string): boolean {
   try {
     return leads(hub)
       .records.leadsList()
-      .some((l) => l.projectRef.machineId === machineId && l.threadId === threadId);
+      .some((l) => threadMachineOf(l) === machineId && l.threadId === threadId);
   } catch (error) {
     console.warn("usage: listing leads failed:", error);
     return false;

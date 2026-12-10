@@ -23,6 +23,7 @@ import { forLaunch, keyFallback, providerOf, threadKey as modelThreadKey } from 
 import { type Chosen, profiles } from "../projects/profiles.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
+import { store } from "../store/hub_store.ts";
 import { ExecutorError, executors, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS, uuidFrom } from "./index.ts";
 import { fromThread } from "./shell_mapper.ts";
 import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type SessionRules } from "./launch_call.ts";
@@ -41,7 +42,7 @@ export const found: {
   /** The vault's variables brought up to date on the machine before a launch (src/hub/vault/loops.ts sets it). */
   beforeLaunch?: (r: ProjectRef, order: string | undefined) => Promise<void>;
   /** The vault's `inject` audit row for a launch (src/hub/vault/loops.ts sets it). */
-  injected?: (r: ProjectRef, order: string | undefined, threadId: string) => void;
+  injected?: (r: ProjectRef, order: string | undefined, threadId: string, run?: ProjectRef) => void;
 } = {};
 
 /** Per thread (`machine/thread`): its project and a digest of what it last got, so a send carries only changes. */
@@ -129,11 +130,12 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   const cached = ex.cachedRunner(m);
   const runner = cached?.runner ?? "claude";
   const title = input.title?.trim() ? input.title.trim() : jsPrefix(input.prompt.trim().split("\n")[0] ?? "", 80);
-  const r = { machineId: m, projectId: input.projectId };
+  const nodeRef: ProjectRef = { machineId: m, projectId: input.projectId };
+  const r = options.projectRef ?? store(hub).botForNodeProject(m, input.projectId) ?? nodeRef;
   let rules: SessionRules = { allow: [], deny: [] };
   if (found.toolRules) {
     try {
-      rules = await found.toolRules(hub, r);
+      rules = await found.toolRules(hub, nodeRef);
     } catch (error) {
       throw ExecutorError.failed(m, "launch", `the bot's policy file was not read: ${(error as Error).message}`);
     }
@@ -194,7 +196,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   // A new order's first sessions start with its person's variables: delivered now, not at the next sweep.
   try {
-    await found.beforeLaunch?.(r, options.orderId);
+    await found.beforeLaunch?.(nodeRef, options.orderId);
   } catch (error) {
     console.warn(`vault: variables not brought up to date before a launch: ${(error as Error).message}`);
   }
@@ -205,7 +207,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if (options.mcp !== undefined) s.mcpFixed.add(key);
   s.skills.set(key, [input.projectId, digest(skills)]);
   try {
-    found.injected?.(r, options.orderId, sessionId);
+    found.injected?.(r, options.orderId, sessionId, nodeRef);
   } catch (error) {
     console.warn(`vault: a launch's inject row not written: ${(error as Error).message}`);
   }
@@ -232,7 +234,8 @@ function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [str
   const last = s.mcp.get(key);
   const project = projectOfThread(hub, r, last);
   if (project === undefined) return [undefined, undefined];
-  const config = mcpConfig(hub, { machineId: r.machineId, projectId: project });
+  const bot = store(hub).botForNodeProject(r.machineId, project) ?? { machineId: r.machineId, projectId: project };
+  const config = mcpConfig(hub, bot);
   if (!config) return [undefined, undefined];
   const d = digest(config);
   return last?.[1] === d ? [undefined, undefined] : [config, [project, d]];
@@ -244,19 +247,24 @@ function changedSkills(hub: Hub, r: ThreadRef): [SkillBundle[] | undefined, [str
   const last = s.skills.get(threadKey(r));
   const project = projectOfThread(hub, r, last);
   if (project === undefined) return [undefined, undefined];
-  const bundles = skillBundles(hub, { machineId: r.machineId, projectId: project });
+  const bot = store(hub).botForNodeProject(r.machineId, project) ?? { machineId: r.machineId, projectId: project };
+  const bundles = skillBundles(hub, bot);
   const d = digest(bundles);
   return last?.[1] === d ? [undefined, undefined] : [bundles, [project, d]];
 }
 
 /** Why the lead of an archived project takes no turn (repos/mod.rs `archived_lead`, `archived_note`). */
 function archivedLead(hub: Hub, r: ThreadRef): [string, string] | undefined {
-  const lead = hub.db.conn.query<{ project_id: string }, [string, string]>("SELECT project_id FROM leads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);
+  const lead = hub.db.conn
+    .query<{ machine_id: string; project_id: string }, [string, string]>(
+      "SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ?",
+    )
+    .get(r.machineId, r.threadId);
   if (!lead) return undefined;
-  const held = repos.holders(hub.db.conn, { machineId: r.machineId, projectId: lead.project_id })[0];
+  const held = repos.holders(hub.db.conn, { machineId: lead.machine_id, projectId: lead.project_id })[0];
   if (!held) return undefined;
   return [
-    `This bot is archived: its directory is repo ${held.repo.name} of bot ${held.project.projectId} on ${held.project.machineId}.`,
+    `This bot is archived: its directory is repo ${held.repo.name} of bot ${held.project.projectId}.`,
     "Write to that bot's lead instead; project_repo_remove takes the repo out of it and brings this bot back.",
   ];
 }

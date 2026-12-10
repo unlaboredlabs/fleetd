@@ -6,7 +6,6 @@ import { age } from "../live/when";
 import { fmtBytes } from "../time/format";
 import { sizeWord } from "../../../shared/billing";
 import { FLEETD } from "../../../shared/provided";
-import { hostedProvider, RUNNER_ID } from "../../../shared/providers";
 
 /** WorktreeSetup's most commands and input files. */
 export const SETUP_COMMANDS_MAX = 20;
@@ -97,12 +96,9 @@ export const whereOf = (image: ComputerImage | undefined): string | null => (ima
 
 /** The pick's value in the Runs on select: AUTO for none, else `<kind>:<cpu>:<memGb>`. */
 export const AUTO = "auto";
-/**
- * Runs on's hover: the pick is where the agents the lead starts run, and the lead itself stays on the bot's machine
- * (`name`), or on the hosted sandboxes, in a box of its own: on a fleetd cloud team (`cloud`), fleetd's computers.
- */
-export const runsOnHint = (machineId: string, name: string, cloud = false): string =>
-  `Where the agents the lead starts run. The lead itself runs ${machineId !== RUNNER_ID ? `on ${name}` : cloud ? `on ${FLEETD}` : `in a computer of its own on ${hostedProvider().name}`}.`;
+/** Runs on's hover: where the agents the lead starts run. Leads run wherever the workspace has room. */
+export const runsOnHint = (_machineId?: string, _name?: string, _cloud = false): string =>
+  "Where the agents the lead starts run.";
 
 export const pickValue = (p: Pick<ComputerChoice, "kind" | "cpu" | "memGb"> | undefined): string => (p ? `${p.kind}:${p.cpu}:${p.memGb}` : AUTO);
 

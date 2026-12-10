@@ -120,6 +120,8 @@ export const SESSION_CALLS = [
   "read_download",
   "session_copy",
   "session_restore",
+  "folder_copy",
+  "folder_restore",
 ] as const;
 export type SessionCallOp = (typeof SESSION_CALLS)[number];
 

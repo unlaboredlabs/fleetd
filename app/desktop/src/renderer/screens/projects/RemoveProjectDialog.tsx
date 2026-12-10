@@ -8,7 +8,7 @@
 
 import { useState } from "react";
 import { Button, Checkbox, Dialog, Field, Input, Text, toast } from "../../ui";
-import { useData, useDataLayer } from "../../src/data/react";
+import { useDataLayer } from "../../src/data/react";
 import { HubText } from "./HubText";
 import { deleteWords } from "./model";
 import { tilde } from "./source";
@@ -43,10 +43,8 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
   const [typed, setTyped] = useState("");
   const [folderToo, setFolderToo] = useState(false);
   const [error, setError] = useState<{ message: string; fix?: string } | null>(null);
-  const machine = useData((d) => (project ? (d.machines[project.machineId]?.name ?? project.machineId) : ""));
-  const gone = useData((d) => project !== null && d.fresh && d.machines[project.machineId] === undefined);
-  // Every project's removal erases it now: without a worktree list (a caller that has none), the delete says so all the same.
-  const deleting = gone || project === null ? undefined : (project.deleting ?? { unsaved: [] });
+  // Every bot's removal erases it: without a worktree list (a caller that has none), the delete says so all the same.
+  const deleting = project === null ? undefined : (project.deleting ?? { unsaved: [] });
 
   const close = () => {
     setBusy(false);
@@ -64,8 +62,8 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
       {
         machineId: p.machineId,
         projectId: p.projectId,
-        ...(gone ? {} : { removeWorktrees: true }),
-        ...(!gone && folderToo ? { removeFolder: true } : {}),
+        removeWorktrees: true,
+        ...(folderToo ? { removeFolder: true } : {}),
       },
       { timeoutMs: REMOVE_MS },
     );
@@ -76,19 +74,15 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
     }
     close();
     onRemoved?.();
-    if (gone) {
-      toast({ title: `${p.title} forgotten`, description: `${machine} is no longer in this workspace, so fleetd no longer lists it.` });
-      return;
-    }
     if (folderToo) {
-      toast({ title: `${p.title} deleted`, description: `Its folder is gone from ${machine} too.` });
+      toast({ title: `${p.title} deleted`, description: "Its folder is gone too." });
       return;
     }
     // Its folder is still there, so a new bot can start in it again: as a new one, with nothing it had.
     toast({
       title: `${p.title} deleted`,
-      description: p.deleting?.plain === false ? `Its checkout and branches stay on ${machine}.` : `Its folder stays on ${machine}.`,
-      action: { label: "Add the folder again", onClick: () => openAddProject({ text: p.path, machine: p.machineId }) },
+      description: p.deleting?.plain === false ? "Its checkout and branches stay." : "Its folder stays.",
+      action: { label: "Add the folder again", onClick: () => openAddProject({ text: p.path }) },
     });
   };
 
@@ -99,13 +93,11 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
       onOpenChange={(open) => {
         if (!open && !busy) close();
       }}
-      title={project ? (gone ? `Forget ${project.title}?` : `Delete ${project.title}?`) : ""}
+      title={project ? `Delete ${project.title}?` : ""}
       description={
-        gone
-          ? `${machine} is no longer in this workspace, so no machine holds its files. This only forgets the bot, its chat and its settings in fleetd.`
-          : deleting && project
-            ? `${deleteWords(project.title, machine, tilde(project.path)).message}${deleting.plain === false ? " The working copies its agents worked in are removed; its branches and pull requests stay." : ""}`
-            : ""
+        deleting && project
+          ? `${deleteWords(project.title, "", tilde(project.path)).message}${deleting.plain === false ? " The working copies its agents worked in are removed; its branches and pull requests stay." : ""}`
+          : ""
       }
       footer={
         <>
@@ -113,7 +105,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
             Cancel
           </Button>
           <Button variant="danger" disabled={busy || !ready} onClick={() => project && void remove(project)}>
-            {busy ? (gone ? "Forgetting…" : "Deleting…") : gone ? "Forget bot" : "Delete bot"}
+            {busy ? "Deleting…" : "Delete bot"}
           </Button>
         </>
       }
@@ -140,8 +132,8 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
             checked={folderToo}
             onCheckedChange={(on) => setFolderToo(on === true)}
             disabled={busy}
-            label={deleteWords(project.title, machine, tilde(project.path)).folder}
-            description={deleteWords(project.title, machine, tilde(project.path)).folderNote}
+            label={deleteWords(project.title, "", tilde(project.path)).folder}
+            description={deleteWords(project.title, "", tilde(project.path)).folderNote}
           />
           <Field label={`Type ${project.title} to confirm`}>
             <Input value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} disabled={busy} />

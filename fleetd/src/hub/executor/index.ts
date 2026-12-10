@@ -678,14 +678,37 @@ export class Executors {
     this.sinks.caughtUp?.(machineId);
   }
 
-  /** Projects the node removed: dropped from the cache, each with a project.removed event. */
+  /** Projects the node removed: drop local checkouts, and drop the bot only when explicitly removed (never on a clean/rejoined machine snapshot when the bot lives on). */
   private pruneProjects(machineId: MachineId, slot: Slot, event: MachineEvent, now: string): void {
-    const cached = store(this.hub).projectsList(machineId);
-    for (const projectId of removedProjects(slot.shell, event, cached.map((p) => p.projectId))) {
-      const title = cached.find((p) => p.projectId === projectId)?.title ?? projectId;
+    const s = store(this.hub);
+    const cached = s.projectsList(machineId);
+    const checkouts = this.hub.db.conn
+      .query<{ node_project_id: string }, [string]>("SELECT node_project_id FROM project_checkouts WHERE run_machine_id = ?")
+      .all(machineId)
+      .map((r) => r.node_project_id);
+    const knownIds = [...new Set([...cached.map((p) => p.projectId), ...checkouts])];
+    for (const projectId of removedProjects(slot.shell, event, knownIds)) {
+      s.checkoutDelete(machineId, projectId);
       const r: ProjectRef = { machineId, projectId };
+      const erased = this.hub.db.conn
+        .query("SELECT 1 FROM project_erases WHERE machine_id = ? AND project_id = ?")
+        .get(machineId, projectId) !== null;
+      // On snapshot, a wiped/reinstalled node must never silently delete workspace bots unless explicitly erased.
+      if (event.type === "snapshot" && !erased) continue;
+      // On project_removed, keep the bot if its lead runs elsewhere or another machine holds a checkout of it.
+      if (!erased) {
+        const elsewhere =
+          this.hub.db.conn
+            .query("SELECT 1 FROM leads WHERE machine_id = ? AND project_id = ? AND coalesce(thread_machine, machine_id) != ?")
+            .get(machineId, projectId, machineId) !== null ||
+          s.checkoutList(r).some((c) => c.runMachineId !== machineId);
+        if (elsewhere) continue;
+      }
+      const existing = cached.find((p) => p.projectId === projectId);
+      if (!existing) continue;
+      const title = existing.title ?? projectId;
       try {
-        store(this.hub).projectRemove(r);
+        s.projectRemove(r);
       } catch (error) {
         console.error("executor: project remove failed:", error);
       }

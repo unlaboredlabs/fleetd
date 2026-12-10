@@ -165,10 +165,15 @@ export class LeadCalls {
    */
   callProject(machineId: MachineId, projects: WorkspaceProject[], cwd: string, thread: ThreadRef | undefined): ProjectRef {
     const project = projectForCwd(projects, cwd);
-    if (project) return { machineId, projectId: project.projectId };
+    if (project) return project.botRef ?? { machineId, projectId: project.projectId };
     if (!thread) throw outsideEvery(machineId, cwd, projects);
     const { projectRef: own } = this.directory.agentOf(thread);
-    if (own.machineId !== machineId || !projects.some((p) => p.projectId === own.projectId)) {
+    const hasCheckout = projects.some((p) =>
+      p.botRef
+        ? p.botRef.machineId === own.machineId && p.botRef.projectId === own.projectId
+        : own.machineId === machineId && p.projectId === own.projectId,
+    );
+    if (!hasCheckout) {
       throw outsideEvery(machineId, cwd, projects);
     }
     return own;

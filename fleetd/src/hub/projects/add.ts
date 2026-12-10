@@ -80,7 +80,7 @@ export function bindScope(hub: Hub, m: MachineId, projectId: ProjectId, facts: R
         `INSERT INTO work_projects (machine_id, project_id, repo_key, base, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET repo_key = ?3, base = ?4, updated_ms = ?5`,
       ).run(m, projectId, repoKey, base, hub.clock.now());
-      repos.ensureOwn(c, project, undefined);
+      repos.ensureOwn(c, project, undefined, facts.remote);
     });
   } catch (error) {
     console.warn("the project's repo and base were not recorded:", error);
@@ -88,9 +88,9 @@ export function bindScope(hub: Hub, m: MachineId, projectId: ProjectId, facts: R
 }
 
 /** Records the checkout as a repo of `project` (repos/mod.rs `ensure_own`); a failure is logged, never the add's. */
-export function ensureOwn(hub: Hub, project: ProjectRef, path: string, what: string): void {
+export function ensureOwn(hub: Hub, project: ProjectRef, path: string, what: string, remoteUrl?: string): void {
   try {
-    hub.db.transaction((c) => repos.ensureOwn(c, project, path));
+    hub.db.transaction((c) => repos.ensureOwn(c, project, path, remoteUrl));
   } catch (error) {
     console.warn(`${what} was not recorded:`, error);
   }
@@ -138,7 +138,7 @@ async function registerAt(
   }
   bindScope(hub, m, projectId, facts);
   // A git checkout is the project's own repo, with a remote or without; a plain folder holds none.
-  if (facts.isGit) ensureOwn(hub, project, path, "the bot's own repo");
+  if (facts.isGit) ensureOwn(hub, project, path, "the bot's own repo", facts.remote);
   if (created) startApprovals(hub.db.conn, project);
   // Its own lead profile, set before its lead starts so its first turn already runs on it (Get started's pick).
   if (created && start.leadProfile !== undefined) ownProfile(hub, project, start.leadProfile);
@@ -152,7 +152,7 @@ async function registerAt(
   }
   // The event log keeps at most 2 KB of data; a dry-run project_add has the whole inspect.
   const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect, ...(created && intro ? { intro: true } : {}) });
-  appendAdded(hub, m, projectId, `${named} added on ${m}: ${inspect.leadNeeds}`, data);
+  appendAdded(hub, m, projectId, `${named} added: ${inspect.leadNeeds}`, data);
   // A new bot's lead starts now: on its intro turn when onboarding made it, else with no turn, so its first message
   // finds it ready.
   if (created) void (intro ? startIntro(hub, project) : leads(hub).startAhead(project));
@@ -178,9 +178,9 @@ function ownProfile(hub: Hub, r: ProjectRef, name: string): void {
 /** `project_add` with `dryRun`: what it would add, and for a url where it would clone; nothing is added. */
 function dry(m: MachineId, path: string, inspect: ProjectInspect, clone?: ProjectAddOutput["clone"]): ProjectAddOutput {
   const next = clone?.sameRemote
-    ? `${clone.machineId} already has it at ${clone.path}: project_add with useExisting adds that checkout.`
+    ? `Already cloned at ${clone.path}: project_add with useExisting adds that checkout.`
     : clone
-      ? `project_add clones it to ${clone.path} on ${clone.machineId}.`
+      ? `project_add clones it to ${clone.path}.`
       : "Add it with project_add.";
   return { next, machineId: m, path, created: false, inspect, ...(clone ? { clone } : {}) };
 }
@@ -256,7 +256,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
   const path = target.path;
   void cloneAndRegister(hub, m, repo, path, intoProject(hub, m, title, end, newBot(input)), run);
   return {
-    next: `Cloning into ${path} on ${m}. Follow events_wait for project.clone_progress, then project.added or project.add_failed with data.addId ${run.addId}.`,
+    next: `Cloning into ${path}. Follow events_wait for project.clone_progress, then project.added or project.add_failed with data.addId ${run.addId}.`,
     machineId: m,
     path,
     created: true,

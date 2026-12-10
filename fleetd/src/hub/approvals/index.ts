@@ -469,11 +469,13 @@ export class Approvals {
 
   /** `gated_run`: opens the approval holding exactly this command, run in the project workspace by default. */
   async gatedRun(project: ProjectRef, call: GatedRunInput): Promise<HumanRequest> {
-    const root = await this.deps.hub.workspaceRoot(project);
+    const target = this.deps.hub.runTarget?.(project);
+    const runMachine = target?.machineId ?? project.machineId;
+    const root = target?.workspaceRoot ?? (await this.deps.hub.workspaceRoot(project));
     if (root === undefined) {
       throw refuse(
         "not_found",
-        `The workspace has no record of bot ${project.projectId} on ${project.machineId}.`,
+        `The workspace has no record of bot ${project.projectId}.`,
         "Check fleetd_status, then run it again.",
       );
     }
@@ -486,7 +488,7 @@ export class Approvals {
       projectRef: project,
       workstreamId: call.workstreamId,
       kind: "approval",
-      text: clip(`Run ${shownArgv(call.argv)} on ${project.machineId} in ${cwd}: ${call.reason}`, 500),
+      text: clip(`Run ${shownArgv(call.argv)} on ${runMachine} in ${cwd}: ${call.reason}`, 500),
       gated: {
         argv: call.argv,
         cwd,
@@ -687,7 +689,8 @@ export class Approvals {
     for (const r of this.listQuiet({ states: ["approved"], kind: "approval" })) {
       if (!r.gated) continue;
       if (r.evidence?.startsWith(RUNNING)) {
-        void this.recover(r, `the workspace restarted while it ran on ${r.projectRef.machineId}`).catch((e) =>
+        const ranOn = /^running on ([^, ]+)/u.exec(r.evidence ?? "")?.[1] ?? this.deps.hub.runTarget?.(projectOf(r))?.machineId ?? r.projectRef.machineId;
+        void this.recover(r, `the workspace restarted while it ran on ${ranOn}`, ranOn).catch((e) =>
           console.error(`approvals: ${r.requestId}'s result wasn't recovered:`, e),
         );
       } else {
@@ -696,22 +699,24 @@ export class Approvals {
     }
   }
 
-  /** Runs an approval's stored command on its project's node after a person approved it. */
+  /** Runs an approval's stored command on its project's active node after a person approved it. */
   async runApproved(r: HumanRequest): Promise<void> {
     const spec = r.gated;
     if (!spec) return;
     const project = projectOf(r);
     const id = r.requestId;
-    const machine = project.machineId;
+    const target = this.deps.hub.runTarget?.(project);
+    const machine = target?.machineId ?? project.machineId;
+    const nodeProjectId = target?.projectId ?? project.projectId;
     const by = r.answeredBy ?? "";
-    const cwd = spec.cwd ?? (await this.deps.hub.workspaceRoot(project));
+    const cwd = spec.cwd ?? target?.workspaceRoot ?? (await this.deps.hub.workspaceRoot(project));
     // Marks it in flight, so after a hub restart before the result arrives it is asked of the node, never run again.
     this.quietly(() => this.note(id, `${RUNNING} ${machine}, approved by ${by}`));
     let ran: GatedOutcome;
     if (cwd === undefined) {
       ran = { outputTail: "", timedOut: false, error: "the bot has no workspace on record" };
     } else {
-      const input: Record<string, unknown> = { argv: spec.argv, cwd, timeoutSec: spec.timeoutSec, requestId: id, projectId: project.projectId };
+      const input: Record<string, unknown> = { argv: spec.argv, cwd, timeoutSec: spec.timeoutSec, requestId: id, projectId: nodeProjectId };
       // An order's command may read that order's variables on the node (an order: sink), each by the name its request gave.
       if (r.workstreamId) input.orderId = r.workstreamId;
       if (spec.secretEnv !== undefined) input.secretEnv = this.orderNames(r, spec.secretEnv);
@@ -732,7 +737,7 @@ export class Approvals {
           return;
         }
         // A link that dropped mid-run: the node keeps the command going and its result, for when it is back.
-        await this.recover(r, err.message);
+        await this.recover(r, err.message, machine);
         return;
       }
     }
@@ -808,9 +813,13 @@ export class Approvals {
    * that result, which settles it as if it had come in time. Only when the node has none either, or isn't back within
    * RELINK_WAIT, does it go back to the person, saying it may have run.
    */
-  async recover(r: HumanRequest, lost: string): Promise<void> {
+  async recover(r: HumanRequest, lost: string, onMachine?: string): Promise<void> {
     const id = r.requestId;
-    const machine = r.projectRef.machineId;
+    const machine =
+      onMachine ??
+      /^running on ([^, ]+)/u.exec(r.evidence ?? "")?.[1] ??
+      this.deps.hub.runTarget?.(projectOf(r))?.machineId ??
+      r.projectRef.machineId;
     const timeoutSec = r.gated?.timeoutSec ?? 0;
     const deadline = this.deps.clock.now() + RELINK_WAIT_MS;
     let why: string;

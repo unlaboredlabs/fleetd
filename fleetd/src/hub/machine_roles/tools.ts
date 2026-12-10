@@ -4,6 +4,7 @@
 import type { MachineRole, MachineRolesEntry } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
+import { leads } from "../leads/index.ts";
 import { readable, requireRole } from "../api/grants.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
@@ -111,9 +112,11 @@ function machineRolesSet(
   if (!row) throw new ToolError("not_found", `No machine ${m}.`);
   let next: string | undefined;
   if (before.agents && !after.agents) {
-    next = `${m} takes no new agents: those running finish their work, and its bots' agents wait.`;
+    void leads(hub).onMachineUnavailable(m).catch((error) => console.warn(`machine_roles: lead move off ${m} failed:`, error));
+    next = `${m} takes no new agents: running agents finish their work, and leads running there carry on on another machine.`;
   } else if (!before.agents && after.agents) {
-    next = `${m} runs agents again: queued ones start as slots free.`;
+    void leads(hub).checkFailover().catch((error) => console.warn(`machine_roles: lead placement onto ${m} failed:`, error));
+    next = `${m} runs agents again: queued agents and waiting leads start as room opens.`;
   } else if (input.phone !== undefined && before.phone !== after.phone) {
     next = after.phone
       ? `Agents may borrow the iPhone plugged into ${row.runner.name} now, one at a time (mac phone start). The setup checklist on its page says what is left to do.`

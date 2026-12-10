@@ -6,12 +6,12 @@
 import type { Hub } from "../api/hub.ts";
 import { end, SIGNED_IN_LINE } from "./cut_off.ts";
 import { leads } from "./index.ts";
-import { newestFirst } from "./start_retry.ts";
+import { leadEventsRef, newestFirst } from "./start_retry.ts";
 import type { StoredLead } from "./stored.ts";
 
 /** Whether the newest end of `lead`'s thread is a turn Claude refused for its sign-in. */
 export function signedOut(hub: Hub, lead: StoredLead): boolean {
-  for (const e of newestFirst(hub, lead.projectRef)) {
+  for (const e of newestFirst(hub, leadEventsRef(hub, lead))) {
     const found = end(e, [lead]);
     if (found) return found.end.kind === "signed_out";
   }

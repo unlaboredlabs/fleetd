@@ -16,9 +16,9 @@ export const offFooter = (off: OffReason, admin: boolean, ask: string | null, cl
 };
 
 /** The line under its name on its screen. */
-export const subtitle = (p: ProjectSummary, machine: string): string => {
+export const subtitle = (p: ProjectSummary, _machine?: string): string => {
   const repos = p.repos?.length ?? 0;
-  return repos > 1 ? `${String(repos)} repos on ${machine}` : `Bot on ${machine}`;
+  return repos > 1 ? `${String(repos)} repos` : repos === 1 ? "1 repo" : "Bot";
 };
 
 const STATUS: Record<AgentRow["status"], string> = {

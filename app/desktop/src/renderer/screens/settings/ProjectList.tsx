@@ -22,9 +22,9 @@ import {
 import { formatRoute } from "./route";
 import s from "./settings.module.css";
 
-/** Where a bot is: its repos, then its machine. */
+/** A bot's repos, separated by middots (no home machine). */
 const whereLine = (p: ProjectSummary): string =>
-  [...(p.repos ?? []).map((r) => r.name), p.machineId].join(" · ");
+  (p.repos ?? []).map((r) => r.name).join(" · ");
 
 const keyOf = (p: ProjectSummary) => `${p.machineId}/${p.projectId}`;
 
@@ -103,6 +103,7 @@ function BotRow({
   archived?: boolean;
 }) {
   const key = keyOf(p);
+  const where = whereLine(p);
   return (
     <SettingsListRow
       name={p.title}
@@ -114,9 +115,11 @@ function BotRow({
           (window.location.hash = formatRoute({ tab: "projects", for: key })),
       }}
     >
-      <Text size="sm" tone="quiet">
-        {whereLine(p)}
-      </Text>
+      {where === "" ? null : (
+        <Text size="sm" tone="quiet">
+          {where}
+        </Text>
+      )}
     </SettingsListRow>
   );
 }

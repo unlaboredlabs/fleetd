@@ -13,7 +13,7 @@ import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
-import { LeadRecords } from "./records.ts";
+import { LeadRecords, threadOf } from "./records.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 
@@ -200,7 +200,7 @@ export class LeadWakes {
   private leadIdle(r: ProjectRef): boolean {
     const lead = this.records.leadGet(r);
     if (!lead) return false;
-    const thread = store(this.hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread;
+    const thread = store(this.hub).threadGet(threadOf(lead))?.thread;
     return leadState(thread, false) === "idle";
   }
 
@@ -328,7 +328,7 @@ export class LeadWakes {
       return true;
     });
     if (triggers.length === 0) return;
-    const thread = { machineId: r.machineId, threadId: lead.threadId };
+    const thread = threadOf(lead);
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
     if (wiring.hooks.usageHold?.(thread) !== undefined) {
       const clear = wiring.hooks.whenClear?.(thread) ?? Promise.resolve();
@@ -337,7 +337,7 @@ export class LeadWakes {
       });
       return;
     }
-    const set = prompts(this.hub.db).forThread(r.machineId, lead.threadId);
+    const set = prompts(this.hub.db).forThread(thread.machineId, thread.threadId);
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
     try {
