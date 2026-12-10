@@ -30,6 +30,7 @@ import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
 import { ACP_ENV } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
+import { fxKeyRelay } from "./fx_relay.ts";
 import { HostMonitors, MONITOR_SOCK_ENV } from "./monitor.ts";
 
 export { ACP_ENV };
@@ -168,6 +169,9 @@ export async function startSession(program: string, given: string[], sessionId: 
     : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   // agy on a Gemini key whose endpoint names agy's model otherwise talks to it through a relay that renames it.
   const relay = spec ? await geminiRelay(spec, env) : undefined;
+  // fx on the workspace's OpenAI key gets it through a relay that holds it, never in its environment, which its shell
+  // commands inherit.
+  const keyRelay = fxKeyRelay(spec, env);
   let live: Live | undefined;
   const monitors = new HostMonitors({
     env,
@@ -185,12 +189,14 @@ export async function startSession(program: string, given: string[], sessionId: 
   child.once("exit", () => {
     monitors.stop();
     relay?.stop();
+    keyRelay?.stop();
   });
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve);
     child.once("error", (error) => {
       monitors.stop();
       relay?.stop();
+      keyRelay?.stop();
       reject(error);
     });
   });

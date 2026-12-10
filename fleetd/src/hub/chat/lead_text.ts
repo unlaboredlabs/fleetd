@@ -7,8 +7,8 @@ import { bubble } from "./parts.ts";
 
 /**
  * A chat message as the lead reads it: the writer's own words in the `chat.human` or `chat.agent` prompt. A reply to
- * one of the lead's bubbles (`replied`) opens with that bubble whole, in place of its one-line quote, and when the lead
- * wrote it. `writer` names a human message's writer, and `when` says when they wrote it on their clock.
+ * one of the lead's bubbles or the person's own earlier message (`replied`) opens with that bubble whole, in place of
+ * its one-line quote, and when it was written. `writer` names a human message's writer, and `when` says when they wrote it on their clock.
  *
  * Whether it opens "A person (…)" or "An agent (…)" is the message's `author`, which the sender's key decided: never
  * the writer's name, which may hold anything, an agent's id ("Check T12") included.
@@ -96,11 +96,14 @@ export const REPLY_QUOTE_HEAD = 600;
 export const REPLY_QUOTE_TAIL = 300;
 
 /**
- * A reply's text with the bubble it answers whole: "Replying to your message at 22:05 UTC:", the bubble quoted, then
- * the words under the app's one-line quote. Undefined when the bubble isn't there.
+ * A reply's text with the bubble it answers whole: "Replying to your message at 22:05 UTC:" (the lead's) or "Replying
+ * to their own message at …" (the person's), the bubble quoted, then the words under the app's one-line quote. Undefined
+ * when the bubble isn't there.
  */
 export function replying(message: ChatMessage, replied: ChatMessage, part: number): string | undefined {
-  let b = bubble(replied, part);
+  const mine = replied.author !== "lead";
+  // The person's own message: its words, without the one-line quote it opened with when it was a reply too.
+  let b = mine ? unquote(replied.text).trim() || undefined : bubble(replied, part);
   if (b === undefined) return undefined;
   const chars = [...b];
   if (chars.length > REPLY_QUOTE_MAX) {
@@ -124,17 +127,18 @@ export function replying(message: ChatMessage, replied: ChatMessage, part: numbe
   const day = at.length >= 10 ? at.slice(0, 10) : undefined;
   const time = at.length >= 16 ? at.slice(11, 16) : undefined;
   const whenText = day !== undefined && time !== undefined ? (on.slice(0, 10) === day ? `${time} UTC` : `${day} ${time} UTC`) : at;
-  const n = replied.parts?.length ?? 1;
+  const n = mine ? 1 : (replied.parts?.length ?? 1);
   const of = n === 1 ? "" : `, its bubble ${part + 1} of ${n}`;
-  const text = message.text;
   // The app's one-line quote ("> …" and a blank line) gives way to the whole bubble.
-  let words = text;
-  if (text.startsWith("> ")) {
-    const rest = text.slice(2);
-    const i = rest.indexOf("\n\n");
-    if (i >= 0 && !rest.slice(0, i).includes("\n")) words = rest.slice(i + 2);
-  }
-  return `Replying to your message at ${whenText}${of}:\n${quote.join("\n")}\n\n${words}`;
+  return `Replying to ${mine ? "their own" : "your"} message at ${whenText}${of}:\n${quote.join("\n")}\n\n${unquote(message.text)}`;
+}
+
+/** A reply's words, without the app's one-line quote ("> …" and a blank line) it opens with; any other text as it is. */
+function unquote(text: string): string {
+  if (!text.startsWith("> ")) return text;
+  const rest = text.slice(2);
+  const i = rest.indexOf("\n\n");
+  return i >= 0 && !rest.slice(0, i).includes("\n") ? rest.slice(i + 2) : text;
 }
 
 export const agents = (n: number) => (n === 1 ? "1 agent" : `${n} agents`);

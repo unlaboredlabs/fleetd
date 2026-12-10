@@ -384,7 +384,7 @@ function extras(items: readonly ChatItem[], n: number): Pick<Extract<Row, { kind
     if (!item.text.startsWith("> ")) return {};
     const r = replyOf(item.text);
     // The bubble the hub was told it answers; an older app's reply is found by its quote.
-    return r === undefined ? {} : { reply: { ...r, target: item.message?.replyTo?.messageId ?? quoted(items, n, r.quote) } };
+    return r === undefined ? {} : { reply: { ...r, target: item.message?.replyTo?.messageId ?? item.replyTo?.messageId ?? quoted(items, n, r.quote) } };
   }
   if (item.author !== "lead") return {};
   // Fast skip: only lead messages with structured `parts` can hold an `ask` block.

@@ -220,3 +220,21 @@ test("a person's message the machine may have shows, past the queue's limit, as 
     done();
   }
 });
+
+test("a reply to the person's own message reaches the lead with it quoted as theirs; one to another person's names nothing", async () => {
+  const { call, sends, done } = withFlow();
+  const ada = caller("operate", true, { personId: "p_ada", name: "Ada" });
+  const bo = caller("operate", true, { personId: "p_bo", name: "Bo" });
+  const first = await call(ada, "chat_send", { projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1" });
+  const id = first.message.messageId;
+  const reply = await call(ada, "chat_send", { projectRef: PROJECT, text: "> add dark mode\n\nand a toggle", clientRequestId: "c2", replyTo: { messageId: id, part: 0 } });
+  expect(reply.message.replyTo).toEqual({ messageId: id, part: 0 });
+  expect(sends.at(-1)?.text).toMatch(/Replying to their own message at \d\d:\d\d UTC:\n> add dark mode\n\nand a toggle/);
+  // A reply to that reply quotes its words, not its own one-line quote.
+  await call(ada, "chat_send", { projectRef: PROJECT, text: "> and a toggle\n\nin settings", clientRequestId: "c3", replyTo: { messageId: reply.message.messageId, part: 0 } });
+  expect(sends.at(-1)?.text).toMatch(/Replying to their own message at \d\d:\d\d UTC:\n> and a toggle\n\nin settings/);
+  const other = await call(bo, "chat_send", { projectRef: PROJECT, text: "> add dark mode\n\nme too", clientRequestId: "c4", replyTo: { messageId: id, part: 0 } });
+  expect(other.message.replyTo).toBeUndefined();
+  expect(sends.at(-1)?.text).not.toContain("Replying to");
+  done();
+});
