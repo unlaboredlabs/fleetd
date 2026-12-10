@@ -1,7 +1,7 @@
 // The composer's `$` list (skillPickerModel.ts has the rules): the project's skills that fit what follows `$`, above the
 // box. ↑/↓ move, Tab or Enter picks, Esc closes; the mouse picks too. The composer asks it first on each key.
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
-import { Text } from "../../ui";
+import { Text, useShownYet } from "../../ui";
 import { useData, useToolQuery } from "../../src/data/react";
 import { completions, namedSkills, pick, skillToken, type SkillOption } from "./skillPickerModel";
 import s from "./skillPicker.module.css";
@@ -13,7 +13,11 @@ interface ProjectRef {
 
 export function useSkillPicker(project: ProjectRef, text: string, setText: (text: string) => void, box: RefObject<HTMLTextAreaElement | null>) {
   const live = useData((st) => st.hub.phase === "live");
-  const list = useToolQuery("skills_list", { projectRef: project }, { enabled: live });
+  const hasDollar = text.includes("$");
+  // Defer fetching skills until the first chat has shown, unless the person already typed `$`.
+  const shown = useShownYet(5_000);
+  const queryInput = useMemo(() => ({ projectRef: { machineId: project.machineId, projectId: project.projectId } }), [project.machineId, project.projectId]);
+  const list = useToolQuery("skills_list", queryInput, { enabled: live && (hasDollar || shown) });
   const skills: SkillOption[] = useMemo(
     () => (list.data?.skills ?? []).filter((k) => k.shadowedBy === undefined).map((k) => ({ name: k.name, description: k.description })),
     [list.data],
@@ -22,7 +26,7 @@ export function useSkillPicker(project: ProjectRef, text: string, setText: (text
   const [caret, setCaret] = useState(0);
   const [index, setIndex] = useState(0);
   const [closedAt, setClosedAt] = useState<number | null>(null);
-  const token = skillToken(text, Math.min(caret, text.length));
+  const token = hasDollar ? skillToken(text, Math.min(caret, text.length)) : null;
   const options = token === null || token.start === closedAt ? [] : completions(token.query, skills);
   const at = Math.min(index, Math.max(options.length - 1, 0));
   // Drawn fixed over the chat, as menus are, just above the box's top edge.
@@ -63,8 +67,12 @@ export function useSkillPicker(project: ProjectRef, text: string, setText: (text
     return true;
   };
 
-  /** Keeps the caret, which decides the token. */
+  /** Keeps the caret, which decides the token; no-op when the text has no `$` so regular typing triggers no extra state update. */
   const track = (el: HTMLTextAreaElement) => {
+    if (!el.value.includes("$")) {
+      if (closedAt !== null) setClosedAt(null);
+      return;
+    }
     setCaret(el.selectionStart);
     if (closedAt !== null && skillToken(el.value, el.selectionStart)?.start !== closedAt) setClosedAt(null);
   };

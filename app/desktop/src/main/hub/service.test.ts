@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HubCacheFile } from "./cache";
+import { cacheHub, HubCacheFile } from "./cache";
 import { HubService } from "./service";
 import type { CredentialEnv } from "./credentials";
 import type { Transport } from "./transport";
@@ -37,5 +37,23 @@ describe("hub service", () => {
     expect(existsSync(file)).toBe(false);
     expect(service.cacheRead()).toBeNull();
     service.stop();
+  });
+
+  it("reads the hub envelope via the fast path and keeps async writes serialized behind clear", async () => {
+    const { cache } = cacheFile();
+    expect(cacheHub(cacheText("http://devbox:4790"))).toBe("http://devbox:4790");
+    expect(cacheHub(JSON.stringify({ hub: "http://devbox:4790", version: 1 }))).toBe("http://devbox:4790");
+    expect(cacheHub('{"version":1,"hub":"http://devbox:4790"')).toBeUndefined();
+    expect(cacheHub(JSON.stringify({ version: 99, hub: "http://devbox:4790" }))).toBeUndefined();
+
+    await cache.writeAsync(cacheText("http://devbox:4790"), "http://devbox:4790");
+    expect(await cache.readAsync("http://devbox:4790")).toBe(cacheText("http://devbox:4790"));
+    expect(await cache.readAsync("http://other:4790")).toBeNull();
+
+    // A clear() while an async write is queued must not allow the queued write to resurrect the deleted file.
+    const pending = cache.writeAsync(cacheText("http://devbox:4790"), "http://devbox:4790");
+    cache.clear();
+    await pending;
+    expect(await cache.readAsync("http://devbox:4790")).toBeNull();
   });
 });

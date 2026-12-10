@@ -10,7 +10,7 @@ import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, Mes
 import { memo, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
-import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useTheme, type ThemeMode } from "../../ui";
+import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useShownYet, useTheme, type ThemeMode } from "../../ui";
 import { openShortcuts } from "../palette/state";
 import { openConnections } from "../connections/state";
 import { onWeb } from "../../src/web";
@@ -57,7 +57,8 @@ const useLinkMarks = (): ReadonlyArray<HubMark | null> => {
 const useScreensCount = () => {
   // The hub feature that brings screens_count (screensPage/data's THUMBS; named here so the shell loads none of the page).
   const served = useData((d) => d.features.includes("screen_thumbs"));
-  const count = useToolQuery("screens_count", NO_INPUT, { enabled: served }).data;
+  const shown = useShownYet(5_000);
+  const count = useToolQuery("screens_count", NO_INPUT, { enabled: served && shown }).data;
   return { asking: count?.asking ?? 0, live: count?.live ?? 0 };
 };
 

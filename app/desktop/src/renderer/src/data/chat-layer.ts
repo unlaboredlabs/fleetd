@@ -178,10 +178,28 @@ export const createChatActions = (
     if (s.fresh && s.hub.phase === "live" && !chatOf(s, key).loaded) void readLatest(key);
   };
 
+  /** Releases deeply paged history from a chat the person switched away from, keeping its latest page instant on return. */
+  const trimAway = (key: ProjectKey) => {
+    const chat = store.getState().chats[key];
+    if (chat === undefined || chat.loadingOlder || chat.messages.length <= CHAT_PAGE * 2) return;
+    update((s) => {
+      const cur = s.chats[key];
+      if (cur === undefined || cur.loadingOlder || cur.messages.length <= CHAT_PAGE * 2) return {};
+      return {
+        chats: {
+          ...s.chats,
+          [key]: { ...cur, messages: cur.messages.slice(-CHAT_PAGE), hasOlder: true },
+        },
+      };
+    });
+  };
+
   const open: ChatActions["open"] = (key) => {
     if (focused !== key) {
+      const prev = focused;
       focused = key;
       subscribe(key);
+      if (prev !== null) trimAway(prev);
     }
     readIfStale(key);
   };

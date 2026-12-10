@@ -290,13 +290,19 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
     const st = stage.current;
     const el = island.current;
     if (st === null || el === null) return;
+    let lastPillH = -1;
+    let lastRoom = -1;
     const measure = () => {
       const pill = el.lastElementChild;
       if (!(pill instanceof HTMLElement)) return;
-      st.style.setProperty("--island-h", `${String(pill.offsetHeight)}px`);
+      const pillH = pill.offsetHeight;
       // The band's own height, not as tall as it is now: the island's card opens upward over the conversation.
       const band = parseFloat(getComputedStyle(st).getPropertyValue("--island-band-h")) || 0;
       const room = st.clientHeight - (el.offsetTop + pill.offsetTop) + band + ISLAND_CLEAR;
+      if (pillH === lastPillH && room === lastRoom) return;
+      lastPillH = pillH;
+      lastRoom = room;
+      st.style.setProperty("--island-h", `${String(pillH)}px`);
       st.style.setProperty("--island-inset", `${String(room)}px`);
       setInset(room);
     };

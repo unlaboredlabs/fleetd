@@ -407,8 +407,11 @@ export function ChatList(props: {
   useEffect(() => {
     const el = virtualizer.current?.scrollElement;
     if (!el) return;
+    let wasAway = false;
     const onScroll = () => {
       const away = el.scrollHeight - el.scrollTop - el.clientHeight > 24;
+      if (away === wasAway) return;
+      wasAway = away;
       setAwayFrom((from) => (away ? (from ?? newestKey(rowsNow.current)) : undefined));
     };
     el.addEventListener("scroll", onScroll, { passive: true });

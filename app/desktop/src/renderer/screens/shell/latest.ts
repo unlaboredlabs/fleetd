@@ -11,6 +11,7 @@ import type { HubId } from "../../../shared/hubs";
 import type { DataLayer } from "../../src/data/queries";
 import { CHAT_EVENTS } from "../../src/data/chat-contract";
 import type { ProjectRow } from "../../src/data/selectors";
+import { useShownYet } from "../../ui";
 import { replyOf } from "../chat/bubbles";
 import { plainText } from "../chat/plain";
 
@@ -107,6 +108,24 @@ type Lines = Readonly<Record<string, Latest>>;
 let lines: ReadonlyMap<HubId, Lines> = new Map();
 const listeners = new Set<() => void>();
 let saving = 0;
+let notifyTimer = 0;
+let notifyPending = false;
+
+const flushNotify = () => {
+  if (notifyTimer !== 0) {
+    clearTimeout(notifyTimer);
+    notifyTimer = 0;
+  }
+  if (!notifyPending) return;
+  notifyPending = false;
+  for (const l of listeners) l();
+};
+
+const scheduleNotify = () => {
+  notifyPending = true;
+  if (notifyTimer !== 0) return;
+  notifyTimer = window.setTimeout(flushNotify, 60);
+};
 
 const readKept = (): ReadonlyMap<HubId, Lines> => {
   try {
@@ -131,11 +150,19 @@ const keepSoon = () => {
   }, 1000);
 };
 
-const put = (hub: HubId, key: string, next: Latest) => {
+const put = (hub: HubId, key: string, next: Latest, batch = false) => {
   const was = lines.get(hub)?.[key];
   if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq) return;
   lines = new Map(lines).set(hub, { ...lines.get(hub), [key]: next });
-  for (const l of listeners) l();
+  if (batch) scheduleNotify();
+  else {
+    notifyPending = false;
+    if (notifyTimer !== 0) {
+      clearTimeout(notifyTimer);
+      notifyTimer = 0;
+    }
+    for (const l of listeners) l();
+  }
   keepSoon();
 };
 
@@ -172,10 +199,24 @@ export const readAll = async (layer: DataLayer, keys: readonly string[]) => {
   reading.set(layer, busy);
   const queue = keys.filter((k) => !busy.has(k));
   for (const k of queue) busy.add(k);
+  const batch = queue.length > 1;
   const next = async (): Promise<void> => {
     const key = queue.shift();
     if (key === undefined) return;
     const before = lines.get(layer.hub)?.[key];
+    // A chat whose newest messages are already loaded in the store (the open chat, or a prefetched one) needs no RPC.
+    const state = layer.store.getState();
+    const cached = state.chats[key];
+    const targetSeq = state.chatStates[key]?.lastSeq ?? 0;
+    if (cached !== undefined && cached.messages.length > 0) {
+      const candidate = latestOf(cached.messages, before);
+      const hasEnough = candidate.seq >= targetSeq && (candidate.text !== "" || !cached.hasOlder || cached.messages.length >= LOOK);
+      if (hasEnough) {
+        busy.delete(key);
+        put(layer.hub, key, candidate, batch);
+        return next();
+      }
+    }
     let out = await layer.call("chat_history", { projectRef: refOf(key), limit: FIRST_LOOK });
     // None of them a line, and older ones not looked at yet since the kept line: the rest of the LOOK.
     const more = (m: readonly ChatMessage[]) => m.length >= FIRST_LOOK && m.every((x) => lineOf(x) === null) && Math.min(...m.map((x) => x.seq)) > (before?.seq ?? 0) + 1;
@@ -183,10 +224,11 @@ export const readAll = async (layer: DataLayer, keys: readonly string[]) => {
       out = await layer.call("chat_history", { projectRef: refOf(key), limit: LOOK });
     }
     busy.delete(key);
-    if (out.ok) put(layer.hub, key, latestOf(out.output.messages, lines.get(layer.hub)?.[key]));
+    if (out.ok) put(layer.hub, key, latestOf(out.output.messages, lines.get(layer.hub)?.[key]), batch);
     return next();
   };
   await Promise.all(Array.from({ length: AT_ONCE }, next));
+  flushNotify();
 };
 
 /**
@@ -195,8 +237,16 @@ export const readAll = async (layer: DataLayer, keys: readonly string[]) => {
  */
 export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow> | undefined, live: boolean): void => {
   const known = useLatest(layer.hub);
-  // The chats whose newest message is past their line's: on each fresh link, and when the rows change.
-  const stale = live && rows !== undefined ? rows.filter((r) => r.lastSeq !== undefined && r.lastSeq > 0 && r.lastSeq > (known[r.key]?.seq ?? 0)).map((r) => r.key) : [];
+  // Let the first chat finish painting before reading up to dozens of sidebar previews over the wire.
+  const shown = useShownYet(2_000);
+  // The chats whose newest message is past their line's, newest activity first so visible rows fill first.
+  const stale =
+    live && shown && rows !== undefined
+      ? rows
+          .filter((r) => r.lastSeq !== undefined && r.lastSeq > 0 && r.lastSeq > (known[r.key]?.seq ?? 0))
+          .sort((a, b) => b.project.lastActivityAt.localeCompare(a.project.lastActivityAt))
+          .map((r) => r.key)
+      : [];
   const want = stale.join("\n");
   useEffect(() => {
     if (want !== "") void readAll(layer, want.split("\n"));

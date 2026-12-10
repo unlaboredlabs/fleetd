@@ -234,10 +234,22 @@ export class HubService {
     return hub === null ? null : this.#mode.cache.read(hub);
   }
 
+  cacheReadAsync(): Promise<string | null> {
+    if (this.#mode.kind === "fixture") return Promise.resolve(this.#mode.fixture.cache === undefined ? null : JSON.stringify(this.#mode.fixture.cache));
+    const hub = this.url();
+    return hub === null ? Promise.resolve(null) : this.#mode.cache.readAsync(hub);
+  }
+
   cacheWrite(text: string): void {
     if (this.#mode.kind !== "hub") return;
     const hub = this.url();
     if (hub !== null) this.#mode.cache.write(text, hub);
+  }
+
+  cacheWriteAsync(text: string): Promise<void> {
+    if (this.#mode.kind !== "hub") return Promise.resolve();
+    const hub = this.url();
+    return hub === null ? Promise.resolve() : this.#mode.cache.writeAsync(text, hub);
   }
 
 

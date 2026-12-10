@@ -6,7 +6,7 @@
 // (window.fleetd.cloud); main's side against the stand-in team is src/main/cloud/invites.test.ts.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { InviteRequest } from "../../../shared/cloud";
 import type { AccountsInvite, HubInfoOutput, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -14,7 +14,9 @@ import type { PairFailure } from "../../../shared/pairing";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { SettingsScreen } from "../settings/SettingsScreen";
+import { preloadSettingsTab, SettingsScreen } from "../settings/SettingsScreen";
+
+beforeAll(() => preloadSettingsTab("hub.people"));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

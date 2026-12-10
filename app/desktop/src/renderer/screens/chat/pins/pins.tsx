@@ -5,7 +5,7 @@
 import { Pin } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import type { ChatMessagePin } from "../../../../shared/contracts";
-import { toast } from "../../../ui";
+import { toast, useShownYet } from "../../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../../src/data/react";
 import { projectKey, type ProjectKey } from "../../../src/data/store";
 import type { ProjectRef } from "../slots";
@@ -21,7 +21,8 @@ const noPins: readonly ChatMessagePin[] = [];
 /** The chat's pins, newest pinned first; empty until read, or on a hub without them. */
 export function usePins(project: ProjectRef): readonly ChatMessagePin[] {
   const on = useFindPins();
-  const q = useToolQuery("chat_message_pins", { projectRef: project }, { enabled: on });
+  const shown = useShownYet(5_000);
+  const q = useToolQuery("chat_message_pins", { projectRef: project }, { enabled: on && shown });
   return q.data?.pins ?? noPins;
 }
 
