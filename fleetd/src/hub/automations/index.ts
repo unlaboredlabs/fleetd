@@ -378,7 +378,7 @@ export class Automations {
     const runsById = new Map<string, AutomationRun[]>();
     const rows = this.hub.db.conn
       .query<{ automation_id: string; data: string }, string[]>(
-        `SELECT automation_id, data FROM automation_runs WHERE automation_id IN (${placeholders}) ORDER BY started_ms DESC, rowid DESC`,
+        `SELECT automation_id, data FROM automation_runs WHERE automation_id IN (${placeholders}) ORDER BY at_ms DESC, rowid DESC`,
       )
       .all(...ids);
     for (const row of rows) {
