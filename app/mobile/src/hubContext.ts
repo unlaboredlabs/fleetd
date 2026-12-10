@@ -1,7 +1,7 @@
 // What every screen of a paired hub reads: its session, the state it shows, the pairing, and the way out.
 import type { CompositeScreenProps, NavigatorScreenParams } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import type { AccountPreview } from "./accountDelete";
 import type { BillingFailure, Got } from "./billing";
 import type { KeptHub, SavedAccount } from "./cloud/account";
@@ -42,12 +42,34 @@ export interface HubContextValue {
   readonly deleteCloudAccount: (email: string) => Promise<BillingFailure | null>;
 }
 
+/** Stable pairing metadata and actions that never change with live hub state (chat deltas, events). */
+export type HubMeta = Omit<HubContextValue, "state">;
+
+export const HubMetaContext = createContext<HubMeta | null>(null);
+
+export const useHubMeta = (): HubMeta => {
+  const meta = useContext(HubMetaContext);
+  const direct = useContext(HubContext);
+  if (meta !== null) return meta;
+  if (direct !== null) return direct;
+  throw new Error("useHubMeta outside a paired hub");
+};
+
 export const HubContext = createContext<HubContextValue | null>(null);
 
 export const useHub = (): HubContextValue => {
-  const hub = useContext(HubContext);
-  if (hub === null) throw new Error("useHub outside a paired hub");
-  return hub;
+  const direct = useContext(HubContext);
+  const meta = useContext(HubMetaContext);
+  const store = useContext(HubStoreContext);
+  const state = useSyncExternalStore(
+    direct === null && store !== null ? store.subscribe : noSubscribe,
+    () => (direct === null && store !== null ? store.getState() : undefined),
+  );
+  return useMemo(() => {
+    if (direct !== null) return direct;
+    if (meta === null || state === undefined) throw new Error("useHub outside a paired hub");
+    return { ...meta, state };
+  }, [direct, meta, state]);
 };
 
 /** The state as a view follows it: the session's, or the copy a covered screen holds (ui/Covered.tsx). */
@@ -60,14 +82,40 @@ export const HubStoreContext = createContext<HubStore | null>(null);
 
 const noSubscribe = () => () => undefined;
 
+/** Shallow equality on plain record objects, for multi-field useHubSelect selectors. */
+export const shallowEqual = <T extends Record<string, unknown>>(a: T, b: T): boolean => {
+  if (Object.is(a, b)) return true;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!;
+    if (!Object.is(a[k], b[k])) return false;
+  }
+  return true;
+};
+
 /**
- * One value from the state, for a view that shows a small part of it (a row's bot): it draws again only when that
- * value changes, not with every change to the state as a useHub() reader does. `select` returns a primitive, or
- * something the state itself keeps, so the same state gives the same value. Undefined outside a paired hub.
+ * One value from the state, for a view that shows a small part of it (a row's bot, one chat's slice): it draws again
+ * only when that value changes (`equal` or Object.is), not with every change to the state as a useHub() reader does.
+ * Undefined outside a paired hub.
  */
-export const useHubSelect = <T>(select: (state: State) => T): T | undefined => {
+export const useHubSelect = <T>(select: (state: State) => T, equal?: (a: T, b: T) => boolean): T | undefined => {
   const store = useContext(HubStoreContext);
-  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => (store === null ? undefined : select(store.getState())));
+  const cache = useRef<{ has: boolean; value: T | undefined }>({ has: false, value: undefined });
+  const getSnapshot = (): T | undefined => {
+    if (store === null) return undefined;
+    const next = select(store.getState());
+    if (
+      cache.current.has &&
+      (Object.is(cache.current.value, next) ||
+        (equal !== undefined && cache.current.value !== undefined && next !== undefined && equal(cache.current.value, next)))
+    ) {
+      return cache.current.value;
+    }
+    cache.current = { has: true, value: next };
+    return next;
+  };
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, getSnapshot);
 };
 
 /**

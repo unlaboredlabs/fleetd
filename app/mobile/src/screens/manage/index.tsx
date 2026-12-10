@@ -10,37 +10,7 @@ import { Platform, Pressable } from "react-native";
 import type { ChatInfoParams, RootParams } from "../../hubContext";
 import { useTheme, type Palette } from "../../theme";
 import { haptics } from "../../ui/haptics";
-import { Approvals } from "./Approvals";
-import { WhoMerges } from "./WhoMerges";
-import { BotMemory } from "./BotMemory";
-import { Computer, ComputerLog } from "./Computer";
-import { ApprovedLog } from "./ApprovedLog";
-import { IconPicker } from "./IconPicker";
-import { Info } from "./Info";
-import { NewProject } from "./NewProject";
-import { NewScreen } from "./NewScreen";
-import { Payments } from "./Payments";
-import { Watcher, Watching } from "./Watching";
-import { Photo } from "./Photo";
-import { Pr } from "../pr/Pr";
-import { Rename } from "./Rename";
-import { Skill } from "./Skill";
-import { SkillEdit } from "./SkillEdit";
-import { SkillHistory } from "./SkillHistory";
-import { Skills } from "./Skills";
-import { SkillVersion } from "./SkillVersion";
 import { Symbol } from "./parts";
-import { Artifact } from "../artifacts/Artifact";
-import { Artifacts } from "../artifacts/Artifacts";
-import { ArtifactVersions } from "../artifacts/ArtifactVersions";
-import { Agent } from "../agent/Agent";
-import { Dm } from "../dms/Dm";
-import { Dms } from "../dms/Dms";
-import { Vault } from "../vault/Vault";
-import { VaultEdit } from "../vault/VaultEdit";
-import { VaultImport } from "../vault/VaultImport";
-import { VaultItem } from "../vault/VaultItem";
-import { VaultMove } from "../vault/VaultMove";
 import { ownRoom, sheetRoom, stripRoom, useStripBars } from "../../ui/StripRoom";
 
 type RootStack = ReturnType<typeof createNativeStackNavigator<RootParams>>;
@@ -73,14 +43,14 @@ export const pushed = (t: Palette, title: string): NativeStackNavigationOptions 
   contentStyle: { backgroundColor: t.grouped },
 });
 
-/** The root stack's screens for these. */
+/** The root stack's screens for these (loaded lazily so cold start evaluates none of them). */
 export const manageScreens = (Stack: RootStack, t: Palette) => (
   <Stack.Group>
-    <Stack.Screen name="NewProject" component={NewProject} layout={sheetRoom} options={sheet(t, "New Bot")} />
-    <Stack.Screen name="NewScreen" component={NewScreen} layout={sheetRoom} options={sheet(t, "New Screen")} />
+    <Stack.Screen name="NewProject" getComponent={() => (require("./NewProject") as typeof import("./NewProject")).NewProject} layout={sheetRoom} options={sheet(t, "New Bot")} />
+    <Stack.Screen name="NewScreen" getComponent={() => (require("./NewScreen") as typeof import("./NewScreen")).NewScreen} layout={sheetRoom} options={sheet(t, "New Screen")} />
     <Stack.Screen name="ChatInfo" component={ChatInfo} layout={ownRoom} options={{ headerShown: false }} />
-    <Stack.Screen name="Icon" component={IconPicker} layout={sheetRoom} options={sheet(t, "Icon")} />
-    <Stack.Screen name="Photo" component={Photo} options={{ presentation: "fullScreenModal", animation: "fade", headerShown: false, gestureEnabled: false, contentStyle: { backgroundColor: "#000000" } }} />
+    <Stack.Screen name="Icon" getComponent={() => (require("./IconPicker") as typeof import("./IconPicker")).IconPicker} layout={sheetRoom} options={sheet(t, "Icon")} />
+    <Stack.Screen name="Photo" getComponent={() => (require("./Photo") as typeof import("./Photo")).Photo} options={{ presentation: "fullScreenModal", animation: "fade", headerShown: false, gestureEnabled: false, contentStyle: { backgroundColor: "#000000" } }} />
   </Stack.Group>
 );
 
@@ -132,34 +102,34 @@ function ChatInfo() {
   return (
     <InfoStack.Navigator screenLayout={stripRoom} screenOptions={stripBars}>
       {/* Info is a document (List.tsx plain sections): its bar and page on the page's own ground, not the grouped one. */}
-      <InfoStack.Screen name="Info" component={Info} options={{ ...pushed(t, "Info"), ...backTo(t, () => root.goBack()), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
-      <InfoStack.Screen name="Rename" component={Rename} options={pushed(t, "Name")} />
-      <InfoStack.Screen name="Watching" component={Watching} options={pushed(t, "Watching")} />
-      <InfoStack.Screen name="Watcher" component={Watcher} options={pushed(t, "")} />
-      <InfoStack.Screen name="Approvals" component={Approvals} options={pushed(t, "Approvals")} />
-      <InfoStack.Screen name="WhoMerges" component={WhoMerges} options={pushed(t, "Who Merges")} />
-      <InfoStack.Screen name="Memory" component={BotMemory} options={pushed(t, "Memory")} />
-      <InfoStack.Screen name="ApprovedLog" component={ApprovedLog} options={pushed(t, "Ran Without Asking")} />
-      <InfoStack.Screen name="Payments" component={Payments} options={pushed(t, "Payments")} />
-      <InfoStack.Screen name="Skills" component={Skills} options={pushed(t, "Skills")} />
-      <InfoStack.Screen name="Skill" component={Skill} options={pushed(t, "")} />
-      <InfoStack.Screen name="SkillEdit" component={SkillEdit} layout={sheetRoom} options={({ route }) => sheet(t, route.params.name)} />
-      <InfoStack.Screen name="SkillHistory" component={SkillHistory} options={pushed(t, "History")} />
-      <InfoStack.Screen name="SkillVersion" component={SkillVersion} options={({ route }) => pushed(t, `Version ${String(route.params.version)}`)} />
-      <InfoStack.Screen name="Artifacts" component={Artifacts} options={pushed(t, "Artifacts")} />
-      <InfoStack.Screen name="Artifact" component={Artifact} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
-      <InfoStack.Screen name="ArtifactVersions" component={ArtifactVersions} options={pushed(t, "Versions")} />
-      <InfoStack.Screen name="Dms" component={Dms} options={pushed(t, "DMs Between Agents")} />
-      <InfoStack.Screen name="Dm" component={Dm} options={pushed(t, "DM")} />
-      <InfoStack.Screen name="Agent" component={Agent} options={pushed(t, "Agent")} />
-      <InfoStack.Screen name="Pr" component={Pr} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
-      <InfoStack.Screen name="Computer" component={Computer} options={pushed(t, "Computer")} />
-      <InfoStack.Screen name="ComputerLog" component={ComputerLog} options={pushed(t, "Log")} />
-      <InfoStack.Screen name="Vault" component={Vault} options={pushed(t, "Vault")} />
-      <InfoStack.Screen name="VaultItem" component={VaultItem} options={pushed(t, "")} />
-      <InfoStack.Screen name="VaultEdit" component={VaultEdit} layout={sheetRoom} options={sheet(t, "")} />
-      <InfoStack.Screen name="VaultImport" component={VaultImport} layout={sheetRoom} options={sheet(t, "Import from 1Password")} />
-      <InfoStack.Screen name="VaultMove" component={VaultMove} layout={sheetRoom} options={sheet(t, "")} />
+      <InfoStack.Screen name="Info" getComponent={() => (require("./Info") as typeof import("./Info")).Info} options={{ ...pushed(t, "Info"), ...backTo(t, () => root.goBack()), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
+      <InfoStack.Screen name="Rename" getComponent={() => (require("./Rename") as typeof import("./Rename")).Rename} options={pushed(t, "Name")} />
+      <InfoStack.Screen name="Watching" getComponent={() => (require("./Watching") as typeof import("./Watching")).Watching} options={pushed(t, "Watching")} />
+      <InfoStack.Screen name="Watcher" getComponent={() => (require("./Watching") as typeof import("./Watching")).Watcher} options={pushed(t, "")} />
+      <InfoStack.Screen name="Approvals" getComponent={() => (require("./Approvals") as typeof import("./Approvals")).Approvals} options={pushed(t, "Approvals")} />
+      <InfoStack.Screen name="WhoMerges" getComponent={() => (require("./WhoMerges") as typeof import("./WhoMerges")).WhoMerges} options={pushed(t, "Who Merges")} />
+      <InfoStack.Screen name="Memory" getComponent={() => (require("./BotMemory") as typeof import("./BotMemory")).BotMemory} options={pushed(t, "Memory")} />
+      <InfoStack.Screen name="ApprovedLog" getComponent={() => (require("./ApprovedLog") as typeof import("./ApprovedLog")).ApprovedLog} options={pushed(t, "Ran Without Asking")} />
+      <InfoStack.Screen name="Payments" getComponent={() => (require("./Payments") as typeof import("./Payments")).Payments} options={pushed(t, "Payments")} />
+      <InfoStack.Screen name="Skills" getComponent={() => (require("./Skills") as typeof import("./Skills")).Skills} options={pushed(t, "Skills")} />
+      <InfoStack.Screen name="Skill" getComponent={() => (require("./Skill") as typeof import("./Skill")).Skill} options={pushed(t, "")} />
+      <InfoStack.Screen name="SkillEdit" getComponent={() => (require("./SkillEdit") as typeof import("./SkillEdit")).SkillEdit} layout={sheetRoom} options={({ route }) => sheet(t, route.params.name)} />
+      <InfoStack.Screen name="SkillHistory" getComponent={() => (require("./SkillHistory") as typeof import("./SkillHistory")).SkillHistory} options={pushed(t, "History")} />
+      <InfoStack.Screen name="SkillVersion" getComponent={() => (require("./SkillVersion") as typeof import("./SkillVersion")).SkillVersion} options={({ route }) => pushed(t, `Version ${String(route.params.version)}`)} />
+      <InfoStack.Screen name="Artifacts" getComponent={() => (require("../artifacts/Artifacts") as typeof import("../artifacts/Artifacts")).Artifacts} options={pushed(t, "Artifacts")} />
+      <InfoStack.Screen name="Artifact" getComponent={() => (require("../artifacts/Artifact") as typeof import("../artifacts/Artifact")).Artifact} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
+      <InfoStack.Screen name="ArtifactVersions" getComponent={() => (require("../artifacts/ArtifactVersions") as typeof import("../artifacts/ArtifactVersions")).ArtifactVersions} options={pushed(t, "Versions")} />
+      <InfoStack.Screen name="Dms" getComponent={() => (require("../dms/Dms") as typeof import("../dms/Dms")).Dms} options={pushed(t, "DMs Between Agents")} />
+      <InfoStack.Screen name="Dm" getComponent={() => (require("../dms/Dm") as typeof import("../dms/Dm")).Dm} options={pushed(t, "DM")} />
+      <InfoStack.Screen name="Agent" getComponent={() => (require("../agent/Agent") as typeof import("../agent/Agent")).Agent} options={pushed(t, "Agent")} />
+      <InfoStack.Screen name="Pr" getComponent={() => (require("../pr/Pr") as typeof import("../pr/Pr")).Pr} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
+      <InfoStack.Screen name="Computer" getComponent={() => (require("./Computer") as typeof import("./Computer")).Computer} options={pushed(t, "Computer")} />
+      <InfoStack.Screen name="ComputerLog" getComponent={() => (require("./Computer") as typeof import("./Computer")).ComputerLog} options={pushed(t, "Log")} />
+      <InfoStack.Screen name="Vault" getComponent={() => (require("../vault/Vault") as typeof import("../vault/Vault")).Vault} options={pushed(t, "Vault")} />
+      <InfoStack.Screen name="VaultItem" getComponent={() => (require("../vault/VaultItem") as typeof import("../vault/VaultItem")).VaultItem} options={pushed(t, "")} />
+      <InfoStack.Screen name="VaultEdit" getComponent={() => (require("../vault/VaultEdit") as typeof import("../vault/VaultEdit")).VaultEdit} layout={sheetRoom} options={sheet(t, "")} />
+      <InfoStack.Screen name="VaultImport" getComponent={() => (require("../vault/VaultImport") as typeof import("../vault/VaultImport")).VaultImport} layout={sheetRoom} options={sheet(t, "Import from 1Password")} />
+      <InfoStack.Screen name="VaultMove" getComponent={() => (require("../vault/VaultMove") as typeof import("../vault/VaultMove")).VaultMove} layout={sheetRoom} options={sheet(t, "")} />
     </InfoStack.Navigator>
   );
 }

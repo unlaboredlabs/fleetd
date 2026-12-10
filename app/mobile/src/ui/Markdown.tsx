@@ -4,20 +4,34 @@
 // stand, as in Messages: holding one opens its menu, whose Select Text has them.
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
-import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type TextLayoutEvent, type TextStyle } from "react-native";
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type TextLayoutEvent, type TextStyle } from "react-native";
 import { fenceView, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
 import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
 import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
-import { mono, space, type, useTheme } from "../theme";
+import { mono, space, type, useTheme, type Palette } from "../theme";
 import { refOf } from "../../../desktop/src/shared/refs";
 import { blockText } from "../../../desktop/src/shared/blockText";
 import { haptics } from "./haptics";
 import { Icon } from "./Icon";
 import { Name, Names } from "./Names";
-import { usePaneWidth } from "./pane";
+import { useFontScale, usePaneWidth } from "./pane";
 import { SkeletonBlock } from "./Skeleton";
+
+/** Measured fitted widths for text bubbles: remounting a scrolled/cached bubble draws at its exact width on frame 1. */
+const FITTED_MAX = 1000;
+const fittedWidths = new Map<string, number>();
+const rememberFitted = (key: string, width: number): void => {
+  if (fittedWidths.size >= FITTED_MAX) {
+    let drop = FITTED_MAX >> 2;
+    for (const k of fittedWidths.keys()) {
+      fittedWidths.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  fittedWidths.set(key, width);
+};
 
 /**
  * `fit`: the words take only as wide as their longest line, as Messages' bubbles do, where a Text takes all the width it
@@ -30,22 +44,44 @@ import { SkeletonBlock } from "./Skeleton";
  * `holdsBlocks` (on unless a person wrote the words): a fleetd-block fence that reaches here didn't show (`fenceView`),
  * so it never draws as its JSON; a person's own fence is code they wrote.
  */
-export function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, mentions, onMentionPress }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
+export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, mentions, onMentionPress }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
+  const t = useTheme();
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const fits = fit && blocks.every((b) => b.t === "p" || b.t === "h");
-  const { fontScale } = useWindowDimensions();
+  const fontScale = useFontScale();
   const room = usePaneWidth();
-  const key = fitKey(fontScale, room, text);
+  const key = fits ? fitKey(fontScale, room, text) : "";
+  const cachedWidth = fits ? fittedWidths.get(key) : undefined;
   const lines = useRef<{ key: string; widths: number[] }>({ key: "", widths: [] });
-  const [fitted, setFitted] = useState<{ key: string; width: number } | undefined>(undefined);
+  const [fitted, setFitted] = useState<{ key: string; width: number } | undefined>(() => (cachedWidth === undefined ? undefined : { key, width: cachedWidth }));
+  const knownWidth = cachedWidth ?? (fitted?.key === key ? fitted.width : undefined);
+  const maxW = wordsMax(room);
   const measure = (i: number) => (e: TextLayoutEvent) => {
-    if (fitted?.key === key) return;
+    if (fittedWidths.has(key)) return;
+    const lineList = e.nativeEvent.lines;
+    // Single-block single-line text already sizes tightly via Yoga: cache width without triggering a 2nd Fabric mount.
+    if (blocks.length === 1 && lineList.length <= 1) {
+      const w = fitWidth([lineList[0]?.width ?? 0], PixelRatio.get());
+      rememberFitted(key, w);
+      return;
+    }
     if (lines.current.key !== key) lines.current = { key, widths: [] };
     const widths = lines.current.widths;
-    widths[i] = Math.max(0, ...e.nativeEvent.lines.map((l) => l.width));
-    if (blocks.every((_, k) => widths[k] !== undefined)) setFitted({ key, width: fitWidth(widths, PixelRatio.get()) });
+    let widest = 0;
+    for (let j = 0; j < lineList.length; j++) {
+      const lw = lineList[j]!.width;
+      if (lw > widest) widest = lw;
+    }
+    widths[i] = widest;
+    if (blocks.every((_, k) => widths[k] !== undefined)) {
+      const w = fitWidth(widths, PixelRatio.get());
+      rememberFitted(key, w);
+      // Skip 2nd layout/mount pass when text already fills the bubble's max width.
+      if (w < maxW - 1) setFitted({ key, width: w });
+    }
   };
-  const width = fits && fitted?.key === key ? Math.min(fitted.width, wordsMax(room)) : undefined;
+  const width = fits && knownWidth !== undefined && knownWidth < maxW - 1 ? knownWidth : undefined;
+  const needMeasure = fits && knownWidth === undefined;
   const mentionCtx = useMemo(
     () => (mentions === undefined || mentions.length === 0 ? undefined : { mentions, onPress: onMentionPress }),
     [mentions, onMentionPress],
@@ -55,15 +91,14 @@ export function Markdown({ text, ink, onAccent = false, fit = false, streaming =
     <MentionRenderContext.Provider value={mentionCtx}>
       <View key={fits ? `fit:${fitKey(fontScale, room, "")}` : "whole"} style={[styles.blocks, width !== undefined && { width }]}>
         {blocks.map((b, i) => (
-          <BlockView key={i} block={b} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} onLines={fits ? measure(i) : undefined} />
+          <BlockView key={i} block={b} t={t} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} onLines={needMeasure ? measure(i) : undefined} />
         ))}
       </View>
     </MentionRenderContext.Provider>
   );
-}
+});
 
-function BlockView({ block, ink, onAccent, streaming = false, holdsBlocks = true, ground, onLines }: { block: Block; ink: string; onAccent: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string | undefined; onLines?: ((e: TextLayoutEvent) => void) | undefined }) {
-  const t = useTheme();
+const BlockView = memo(function BlockView({ block, t, ink, onAccent, streaming = false, holdsBlocks = true, ground, onLines }: { block: Block; t: Palette; ink: string; onAccent: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string | undefined; onLines?: ((e: TextLayoutEvent) => void) | undefined }) {
   const codeFill = onAccent ? "rgba(255,255,255,0.18)" : t.fillQuiet;
   // Messages' body type (../bubble.ts). No letter spacing of our own: iOS tracks the system font itself, as Messages' does.
   const base: TextStyle = { fontSize: bubble.fontSize, lineHeight: bubble.lineHeight, color: ink };
@@ -71,13 +106,13 @@ function BlockView({ block, ink, onAccent, streaming = false, holdsBlocks = true
     case "p":
       return (
         <Text style={base} onTextLayout={onLines}>
-          <Inlines nodes={block.inline} ink={ink} onAccent={onAccent} />
+          <Inlines nodes={block.inline} t={t} ink={ink} onAccent={onAccent} />
         </Text>
       );
     case "h":
       return (
         <Text style={[base, block.level <= 2 ? type.title3 : type.headline, { color: ink }]} accessibilityRole="header" onTextLayout={onLines}>
-          <Inlines nodes={block.inline} ink={ink} onAccent={onAccent} />
+          <Inlines nodes={block.inline} t={t} ink={ink} onAccent={onAccent} />
         </Text>
       );
     case "code":
@@ -105,7 +140,7 @@ function BlockView({ block, ink, onAccent, streaming = false, holdsBlocks = true
       return (
         <View style={[styles.quote, { borderLeftColor: onAccent ? "rgba(255,255,255,0.5)" : t.tertiary }]}>
           {block.blocks.map((b, i) => (
-            <BlockView key={i} block={b} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} />
+            <BlockView key={i} block={b} t={t} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} />
           ))}
         </View>
       );
@@ -116,7 +151,7 @@ function BlockView({ block, ink, onAccent, streaming = false, holdsBlocks = true
             <View key={i} style={styles.item}>
               <Text style={[base, styles.marker]}>{block.ordered ? `${String(block.start + i)}.` : "•"}</Text>
               <Text style={[base, styles.itemText]}>
-                <Inlines nodes={item} ink={ink} onAccent={onAccent} />
+                <Inlines nodes={item} t={t} ink={ink} onAccent={onAccent} />
               </Text>
             </View>
           ))}
@@ -127,7 +162,7 @@ function BlockView({ block, ink, onAccent, streaming = false, holdsBlocks = true
     case "table":
       return <Grid header={block.header} rows={block.rows} ink={ink} onAccent={onAccent} rule={onAccent ? "rgba(255,255,255,0.3)" : t.separator} ground={ground ?? (onAccent ? t.accentFill : t.bubble)} bleed={ground === undefined ? bubble.padX : 0} settled={!streaming} />;
   }
-}
+});
 
 /**
  * Fenced code: its language and a Copy button over it, and a tap anywhere on it copies it, as chat apps' code blocks.
@@ -169,7 +204,30 @@ const GAP = space.md;
 const FADE = 40;
 
 /** Tables measured, by their cells, text size and screen width: one laid out again (a list's row remounting) draws at once. */
+const LAID_MAX = 500;
 const laidOut = new Map<string, { columns: Measured[]; room: number }>();
+
+const inlineTextKey = (nodes: readonly Inline[]): string => {
+  let out = "";
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    if (n.t === "text" || n.t === "person") out += n.text;
+    else if (n.t === "code") out += `\`${n.text}\``;
+    else out += `${n.t}(${inlineTextKey(n.children)})`;
+  }
+  return out;
+};
+
+const gridKey = (fontScale: number, screen: number, header: ReadonlyArray<readonly Inline[]>, rows: ReadonlyArray<ReadonlyArray<readonly Inline[]>>): string => {
+  let out = `${String(fontScale)}:${String(screen)}:`;
+  for (let c = 0; c < header.length; c++) out += `${inlineTextKey(header[c]!)}\x1f`;
+  for (let r = 0; r < rows.length; r++) {
+    out += "\x1e";
+    const row = rows[r]!;
+    for (let c = 0; c < row.length; c++) out += `${inlineTextKey(row[c]!)}\x1f`;
+  }
+  return out;
+};
 
 /**
  * A table: the desktop's table block, laid out in table.ts. First its cells draw on one line each, column by column, as
@@ -198,9 +256,10 @@ export function Grid({
   bleed: number;
   settled?: boolean;
 }) {
-  const { fontScale } = useWindowDimensions();
+  const t = useTheme();
+  const fontScale = useFontScale();
   const screen = usePaneWidth();
-  const key = `${String(fontScale)}:${String(screen)}:${JSON.stringify([header, rows])}`;
+  const key = useMemo(() => (settled ? gridKey(fontScale, screen, header, rows) : ""), [settled, fontScale, screen, header, rows]);
   const columns = useMemo(() => header.map((h, c) => ({ cells: rows.map((r) => r[c] ?? []), head: longestWord([h]), word: longestWord(rows.map((r) => r[c] ?? [])) })), [header, rows]);
   const numeric = useMemo(() => columns.map((c) => isNumeric(c.cells)), [columns]);
   const [, setLaid] = useState("");
@@ -215,7 +274,13 @@ export function Grid({
     const n = header.length;
     for (let c = 0; c < n; c++) if (s.natural[c] === undefined || s.head[c] === undefined || s.word[c] === undefined) return;
     if (s.room === undefined) return;
-    if (laidOut.size > 200) laidOut.clear();
+    if (laidOut.size >= LAID_MAX) {
+      let drop = LAID_MAX >> 2;
+      for (const k of laidOut.keys()) {
+        laidOut.delete(k);
+        if (--drop <= 0) break;
+      }
+    }
     laidOut.set(key, { columns: columns.map((_, c) => ({ natural: s.natural[c] ?? 0, word: Math.max(s.head[c] ?? 0, s.word[c] ?? 0), numeric: numeric[c] === true })), room: s.room });
     setLaid(key);
   };
@@ -227,7 +292,7 @@ export function Grid({
   useEffect(() => finish(), [settled, key]);
   if (header.length === 0) return null;
   const cellStyle = (c: number) => [type.footnote, styles.cell, { color: ink }, numeric[c] === true && styles.num];
-  const inline = (nodes: readonly Inline[]) => <Inlines nodes={nodes} ink={ink} onAccent={onAccent} small />;
+  const inline = (nodes: readonly Inline[]) => <Inlines nodes={nodes} t={t} ink={ink} onAccent={onAccent} small />;
 
   if (laid === undefined)
     return (
@@ -269,13 +334,25 @@ export function Grid({
       ))}
     </View>
   );
+  const content = (
+    <View style={scrolls ? undefined : { paddingHorizontal: bleed }}>
+      {line(header, true, rule, -1)}
+      {rows.map((r, i) => line(r, false, i === rows.length - 1 ? "transparent" : rule, i))}
+    </View>
+  );
+  // Skip allocating a nested native UIScrollView / HorizontalScrollView when all columns fit inside the bubble.
+  if (!scrolls) {
+    return (
+      <View key="laid" style={{ marginHorizontal: -bleed }}>
+        {content}
+      </View>
+    );
+  }
   const clear = clearOf(ground);
   return (
     <View key="laid" style={{ marginHorizontal: -bleed }}>
       <ScrollView
         horizontal
-        scrollEnabled={scrolls}
-        bounces={scrolls}
         directionalLockEnabled
         scrollsToTop={false}
         showsHorizontalScrollIndicator={false}
@@ -288,13 +365,10 @@ export function Grid({
         style={styles.sideways}
         contentContainerStyle={{ paddingHorizontal: bleed }}
       >
-        <View>
-          {line(header, true, rule, -1)}
-          {rows.map((r, i) => line(r, false, i === rows.length - 1 ? "transparent" : rule, i))}
-        </View>
+        {content}
       </ScrollView>
-      {scrolls && edges.left ? <LinearGradient pointerEvents="none" start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} colors={[ground, clear]} style={[styles.fade, styles.fadeLeft]} /> : null}
-      {scrolls && edges.right ? <LinearGradient pointerEvents="none" start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} colors={[clear, ground]} style={[styles.fade, styles.fadeRight]} /> : null}
+      {edges.left ? <LinearGradient pointerEvents="none" start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} colors={[ground, clear]} style={[styles.fade, styles.fadeLeft]} /> : null}
+      {edges.right ? <LinearGradient pointerEvents="none" start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} colors={[clear, ground]} style={[styles.fade, styles.fadeRight]} /> : null}
     </View>
   );
 }
@@ -315,8 +389,7 @@ export const ArtifactLinks = createContext<((url: string) => boolean) | undefine
 /** Structured mentions for the current bubble, so `@Name` tokens render inline as neutral mention chips. */
 const MentionRenderContext = createContext<{ readonly mentions: readonly BubbleMention[]; readonly onPress?: ((mention: BubbleMention) => void) | undefined } | undefined>(undefined);
 
-function MentionText({ text, ink, onAccent, plain, small = false }: { text: string; ink: string; onAccent: boolean; plain: boolean; small?: boolean }) {
-  const t = useTheme();
+function MentionText({ text, t, ink, onAccent, plain, small = false }: { text: string; t: Palette; ink: string; onAccent: boolean; plain: boolean; small?: boolean }) {
   const ctx = useContext(MentionRenderContext);
   if (ctx === undefined || ctx.mentions.length === 0 || !text.includes("@")) {
     return plain ? <>{text}</> : <Names text={text} />;
@@ -382,8 +455,7 @@ function MentionText({ text, ink, onAccent, plain, small = false }: { text: stri
 }
 
 /** `small`: in a table's cell, its code a step smaller to sit in the cell's smaller type, and kept on one line. */
-function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inline[]; ink: string; onAccent: boolean; small?: boolean }) {
-  const t = useTheme();
+function Inlines({ nodes, t, ink, onAccent, small = false }: { nodes: readonly Inline[]; t: Palette; ink: string; onAccent: boolean; small?: boolean }) {
   const openArtifact = useContext(ArtifactLinks);
   return (
     <>
@@ -391,10 +463,10 @@ function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inli
         switch (n.t) {
           case "text":
             // fleetd's ids in the words by name (Names): an agent's or an order's title, plus structured @ mentions.
-            return <MentionText key={i} text={n.text} ink={ink} onAccent={onAccent} plain={false} small={small} />;
+            return <MentionText key={i} text={n.text} t={t} ink={ink} onAccent={onAccent} plain={false} small={small} />;
           case "person":
             // A person's name as written: "Check T6168" names no agent, while structured @ mentions still render as chips.
-            return <MentionText key={i} text={n.text} ink={ink} onAccent={onAccent} plain small={small} />;
+            return <MentionText key={i} text={n.text} t={t} ink={ink} onAccent={onAccent} plain small={small} />;
           case "code": {
             const kind = refOf(n.text);
             if (kind === "agent" || kind === "order") return <Name key={i} of={{ id: n.text.trim(), kind, opens: false }} />;
@@ -407,23 +479,23 @@ function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inli
           case "strong":
             return (
               <Text key={i} style={styles.strong}>
-                <Inlines nodes={n.children} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
           case "em":
             return (
               <Text key={i} style={styles.em}>
-                <Inlines nodes={n.children} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
           case "del":
             return (
               <Text key={i} style={styles.del}>
-                <Inlines nodes={n.children} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
           case "link":
-            if (n.url.startsWith("artifact:") && openArtifact === undefined) return <Inlines key={i} nodes={n.children} ink={ink} onAccent={onAccent} small={small} />;
+            if (n.url.startsWith("artifact:") && openArtifact === undefined) return <Inlines key={i} nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />;
             return (
               <Text
                 key={i}
@@ -434,7 +506,7 @@ function Inlines({ nodes, ink, onAccent, small = false }: { nodes: readonly Inli
                 }}
                 style={onAccent ? styles.underline : [styles.underline, { color: t.link }]}
               >
-                <Inlines nodes={n.children} ink={ink} onAccent={onAccent} small={small} />
+                <Inlines nodes={n.children} t={t} ink={ink} onAccent={onAccent} small={small} />
               </Text>
             );
         }

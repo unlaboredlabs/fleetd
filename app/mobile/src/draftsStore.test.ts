@@ -12,7 +12,7 @@ vi.mock("expo-file-system", () => ({
   },
 }));
 
-const { changeDraft } = await import("./draftsStore");
+const { changeDraft, changeDraftQuiet, draftOf } = await import("./draftsStore");
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -29,5 +29,13 @@ describe("the drafts store", () => {
     vi.advanceTimersByTime(1);
     expect(writes).toHaveLength(1);
     expect((JSON.parse(writes[0]!) as Record<string, { text: string }>)["m1/c"]?.text).toBe("deploy");
+  });
+
+  it("updates and persists via changeDraftQuiet for uncontrolled typing without forcing subscriber re-renders", () => {
+    changeDraftQuiet("m1/q", (d) => ({ ...d, text: "fast typing" }));
+    expect(draftOf("m1/q").text).toBe("fast typing");
+    vi.advanceTimersByTime(400);
+    expect(writes).toHaveLength(1);
+    expect((JSON.parse(writes[0]!) as Record<string, { text: string }>)["m1/q"]?.text).toBe("fast typing");
   });
 });

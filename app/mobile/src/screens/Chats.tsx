@@ -16,7 +16,7 @@ import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
@@ -26,7 +26,7 @@ import { besideBottomBar, capsuleKey, filterChoices, filterItems, filterLabel, m
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
-import { useHub, type ChatsParams, type RootParams } from "../hubContext";
+import { shallowEqual, useHubMeta, useHubSelect, type ChatsParams, type RootParams } from "../hubContext";
 import { chatList, rowLine, sameChatRow, type ChatRow, type Filter } from "../lists";
 import { pinnedSplit } from "../pinnedGrid";
 import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
@@ -44,7 +44,7 @@ import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
 import { ME_DISC, MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
-import { useBeside, useStrip, type SettingsAt } from "../ui/pane";
+import { useBeside, useFontScale, useStrip, useWindowWidth, type SettingsAt } from "../ui/pane";
 import { Glass, GlassGroup, liquidGlass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
@@ -68,6 +68,7 @@ import { HEADER_INSET, SectionLabel, useSectionMenus } from "./Sections";
 import { useRefreshing } from "./refresh";
 import { useNow } from "./time";
 import { DEVICE } from "../device";
+import { markFirstScreenPainted } from "../firstScreen";
 import { perfMark, perfOn } from "../openPerf";
 
 const AVATAR = 52;
@@ -112,7 +113,7 @@ const useArrived = (keys: readonly string[]): ReadonlySet<string> => {
 export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams, "Chats">) {
   const t = useTheme();
   const reduce = useReduceMotion();
-  const { state, session, paired } = useHub();
+  const { session, paired } = useHubMeta();
   const prefs = usePrefs();
   const own = useNavigation<NavigationProp<RootParams>>();
   // Beside the chat, the list is a navigation tree of its own: its chats, Settings and + go to the root stack beside it.
@@ -130,13 +131,51 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const ownBars = Platform.OS === "ios" && beside !== null;
   const [typed, setTyped] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const query = queryOf(typed);
+  // Narrow subscription: Chats ignores leadActivity, orders, screens, messagePins, turnSince, turnWorked, and chatActivity.
+  const slice = useHubSelect(
+    (s) => ({
+      hub: s.hub,
+      hubUpdate: s.hubUpdate,
+      restart: s.restart,
+      projects: s.projects,
+      chatStates: s.chatStates,
+      machines: s.machines,
+      requests: s.requests,
+      chats: s.chats,
+      sends: s.sends,
+      latest: s.latest,
+      corpus: query === "" ? undefined : s.corpus,
+      running: s.running,
+      me: s.me,
+      meName: s.meName,
+      meAvatar: s.meAvatar,
+    }),
+    shallowEqual,
+  );
+  const state = slice ?? {
+    hub: session.state.hub,
+    hubUpdate: session.state.hubUpdate,
+    restart: session.state.restart,
+    projects: session.state.projects,
+    chatStates: session.state.chatStates,
+    machines: session.state.machines,
+    requests: session.state.requests,
+    chats: session.state.chats,
+    sends: session.state.sends,
+    latest: session.state.latest,
+    corpus: undefined,
+    running: session.state.running,
+    me: session.state.me,
+    meName: session.state.meName,
+    meAvatar: session.state.meAvatar,
+  };
   // A link's filter (Open Approvals: Needs You), each time it's opened.
   const asked = beside === null ? route.params : beside.asked;
   useEffect(() => {
     if (asked?.filter !== undefined) setFilter(asked.filter);
   }, [asked?.filter, asked?.at]);
   const refreshing = useRefreshing(state.projects, state.hub.phase);
-  const query = queryOf(typed);
   // The list's stack holds the open row (App.tsx ChatsHome), so a touch on its bars closes it too. Leaving the list
   // (Settings, a chat opened from a notification) closes it as well.
   const swiped = useSwipes();
@@ -205,9 +244,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   }, [newBuild.newest, newBuild.store]);
   // In the title where it fits between the bar's buttons; else (the folded Duo, which has no title, the unfolded Duo's
   // narrow list pane, a small phone, a large text size) in a capsule over the list's foot.
-  const window = useWindowDimensions();
-  const listWidth = beside === null ? window.width : (splitOf(window.width)?.list ?? window.width);
-  const inTitle = strip === undefined && titleFits(listWidth, window.fontScale);
+  const winWidth = useWindowWidth();
+  const winFontScale = useFontScale();
+  const listWidth = beside === null ? winWidth : (splitOf(winWidth)?.list ?? winWidth);
+  const inTitle = strip === undefined && titleFits(listWidth, winFontScale);
   const buildTitle = inTitle && titleWord === undefined ? build : undefined;
   // The capsule stays until tapped, so the list's foot makes room for it: its height and the gaps above and
   // below it, measured, so every row scrolls clear of it. The room comes only with the capsule, and only past the last
@@ -265,9 +305,24 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   useLayoutEffect(() => dispatchPrefs({ t: "seen", lastSeqs }), [lastSeqs]);
 
   // This hub's pins, only of chats it has: a pin of another hub's never counts or goes up.
-  const pins = pinsOf(prefs, paired.hub).filter((k) => state.projects?.[k] !== undefined);
-  const all = chatList(state, prefs, "all", pins);
-  const shown = chatList(state, prefs, filter, pins);
+  const rawPins = pinsOf(prefs, paired.hub);
+  const pins = useMemo(() => rawPins.filter((k) => state.projects?.[k] !== undefined), [rawPins, state.projects]);
+  const all = useMemo(() => chatList(state, prefs, "all", pins), [state, prefs, pins]);
+  const shown = useMemo(() => {
+    if (all === undefined) return undefined;
+    switch (filter) {
+      case "all":
+        return all;
+      case "unread":
+        return all.filter((r) => r.unread > 0 || r.markedUnread || r.want !== undefined);
+      case "needsYou":
+        return all.filter((r) => r.approvals > 0);
+      case "pinned":
+        return all.filter((r) => r.pinned);
+      case "archived":
+        return chatList(state, prefs, "archived", pins);
+    }
+  }, [all, filter, state, prefs, pins]);
   const split = useMemo(() => pinnedSplit(shown ?? [], pins, filter, query), [shown, pins, filter, query]);
   const sections = sectionsOf(prefs, paired.hub);
   const folded = useMemo(() => foldedOn(prefs.folded, paired.hub), [prefs.folded, paired.hub]);
@@ -278,7 +333,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     if (query === "") return split.rows.map((row) => ({ t: "chat", key: row.key, row }));
     const chats = all.filter((r) => matchesName(r.project.title, query));
     const sources: Record<Key, ChatMessage[]> = {};
-    for (const [k, ms] of [...Object.entries(state.corpus), ...Object.entries(state.latest), ...Object.entries(state.chats).map(([k, c]) => [k, c.messages] as const)]) sources[k] = [...(sources[k] ?? []), ...ms];
+    for (const [k, ms] of [...Object.entries(state.corpus ?? {}), ...Object.entries(state.latest), ...Object.entries(state.chats).map(([k, c]) => [k, c.messages] as const)]) sources[k] = [...(sources[k] ?? []), ...ms];
     const hits = searchMessages(sources, query).filter((h) => state.projects?.[h.key] !== undefined);
     return [
       ...(chats.length === 0 ? [] : [{ t: "head" as const, key: "h:chats", title: "Chats" }, ...chats.map((row) => ({ t: "chat" as const, key: `c:${row.key}`, row }))]),
@@ -290,11 +345,11 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
 
   const open = (key: Key, messageId?: string) => {
     perfMark("tap", { key });
-    // Its newest page asked for now, as the tap lands, rather than once the chat's screen has drawn: the read and the
-    // drawing go side by side (the screen finds it open and asks nothing more).
-    if (session.openKey !== key) session.openChat(key);
+    // Navigate first so Covered marks Chats covered in the same batch as openChat's state update, avoiding a wasted
+    // 30-row Chats re-render right before pushing the Chat screen.
     if (beside === null) own.navigate("Chat", messageId === undefined ? { key } : { key, messageId });
     else beside.open(key, messageId);
+    if (session.openKey !== key) session.openChat(key);
   };
   const pin = (row: ChatRow) => {
     const on = !row.pinned;
@@ -451,8 +506,15 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     <Animated.FlatList
       data={lines}
       onViewableItemsChanged={warmShown}
-      keyExtractor={(l) => l.key}
-      {...(perfOn ? { onContentSizeChange: () => listDrawn(lines.length) } : {})}
+      keyExtractor={lineKey}
+      initialNumToRender={9}
+      maxToRenderPerBatch={6}
+      windowSize={5}
+      updateCellsBatchingPeriod={24}
+      onContentSizeChange={() => {
+        if (lines.length > 0) markFirstScreenPainted();
+        if (perfOn) listDrawn(lines.length);
+      }}
       contentInsetAdjustmentBehavior="automatic"
       // Its own bars beside the chat lay it out between them: nothing of the window's edge is over it to make room for.
       {...(ownBars ? { contentInsetAdjustmentBehavior: "never" as const } : {})}
@@ -931,7 +993,7 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   const unread = row.unread > 0;
   // A reply you haven't read: its bot is done.
   const bot = useBot(row.key, unread || row.markedUnread);
-  const big = useWindowDimensions().fontScale >= STACKED_SCALE;
+  const big = useFontScale() >= STACKED_SCALE;
   return (
     <View style={styles.row}>
       {/* Open beside the list: a faint rounded box inset from the edges, not a slab across the row. */}
@@ -975,7 +1037,7 @@ function HitRow({ hit, picture, title, onPress }: { hit: MessageHit; picture: Pi
   const now = useNow();
   const [from, to] = hit.match;
   const who = hit.author === "human" ? "You: " : "";
-  const big = useWindowDimensions().fontScale >= STACKED_SCALE;
+  const big = useFontScale() >= STACKED_SCALE;
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${title}, ${who}${hit.snippet}`}>
       {({ pressed }) => (
@@ -1003,6 +1065,7 @@ function HitRow({ hit, picture, title, onPress }: { hit: MessageHit; picture: Pi
 
 /** A held row lifts as a card with these corners, as a chat in Messages. */
 const ROW_RADIUS = 16;
+const lineKey = (l: Line): string => l.key;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },

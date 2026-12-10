@@ -8,7 +8,8 @@
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { memo, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
-import { useHub, type RootParams } from "../hubContext";
+import { useHubSelect, useSession, type RootParams } from "../hubContext";
+import type { Session } from "../session";
 import { notPhone } from "../phone";
 import { ASKED_AGAIN, cardOf, cardTitle, ENDED_ASKING, inChat, liveOf, screenCards, type ScreenCard } from "../screen";
 import type { Key } from "../store";
@@ -26,8 +27,8 @@ export const ICON: Readonly<Record<ScreenCard["kind"], IconName>> = { browser: "
  */
 export const ScreensLive = memo(function ScreensLive({ chatKey }: { chatKey: Key }) {
   const t = useTheme();
-  const { state } = useHub();
-  const live = liveOf(screenCards(notPhone(state.screens[chatKey])));
+  const screens = useHubSelect((s) => s.screens[chatKey]);
+  const live = liveOf(screenCards(notPhone(screens)));
   const nav = useNavigation<NavigationProp<RootParams>>();
   if (live === undefined) return null;
   const open = () => {
@@ -49,12 +50,13 @@ export const ScreensLive = memo(function ScreensLive({ chatKey }: { chatKey: Key
 
 /** A screen's card where it asked for the person, in the thread; nothing once it no longer asks. */
 export const ScreenRow = memo(function ScreenRow({ chatKey, sessionId }: { chatKey: Key; sessionId: string }) {
-  const { state, session } = useHub();
+  const session = useSession();
+  const listed = useHubSelect((s) => s.screens[chatKey]?.find((x) => x.sessionId === sessionId));
+  const title = useHubSelect((s) => s.projects?.[chatKey]?.title);
   const nav = useNavigation<NavigationProp<RootParams>>();
   const askAgain = useAskAgain(session);
-  const listed = state.screens[chatKey]?.find((s) => s.sessionId === sessionId);
   if (listed === undefined || !inChat(listed)) return null;
-  const who = state.projects?.[chatKey]?.title ?? "Its agent";
+  const who = title ?? "Its agent";
   return (
     <View style={styles.cards}>
       <ScreenCardView
@@ -69,7 +71,7 @@ export const ScreenRow = memo(function ScreenRow({ chatKey, sessionId }: { chatK
 });
 
 /** Ask Again for a screen that ended before the person took it over: its agent is told to open a new one and ask. */
-export function useAskAgain(session: ReturnType<typeof useHub>["session"]): { busy: boolean; run: (sessionId: string) => Promise<boolean> } {
+export function useAskAgain(session: Session): { busy: boolean; run: (sessionId: string) => Promise<boolean> } {
   const [busy, setBusy] = useState(false);
   const run = async (sessionId: string): Promise<boolean> => {
     if (busy) return false;
