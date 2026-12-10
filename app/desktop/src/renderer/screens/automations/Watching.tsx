@@ -2,7 +2,7 @@
 // repo) on a schedule that says one line in the chat only when something is off. A row is what it watches, then how often
 // and its last day's cost, with its on switch; + adds one (a preset the bot can have, or one sentence). Its menu looks
 // now, edits how often, shows its runs, and deletes it. Watchers think with the bot's Agents pick (Settings › AI).
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { Automation, AutomationWatch, KnownWatchEvery, KnownWatchKind, ProjectRef, WatchKind } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Text, Toggle } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
@@ -55,13 +55,13 @@ export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]
           ))}
         </ul>
       )}
-      <ListDetail back="Automations" onBack={() => setEditing(null)} detail={editor} />
+      {editor !== null ? <ListDetail back="Automations" onBack={() => setEditing(null)} detail={editor} /> : null}
     </SettingsSection>
   );
 }
 
 /** One watcher: its name, its line, its switch and menu; its runs as a page of their own when opened. */
-function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }) {
+const Row = memo(function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }) {
   const a = props.watcher;
   const hubCall = useHubCall();
   const refetch = useRefetch();
@@ -140,37 +140,41 @@ function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }
           </Text>
         </div>
       ) : null}
-      <ListDetail
-        back="Automations"
-        onBack={() => setHistory(false)}
-        detail={history ? { title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> } : null}
-      />
-      <Dialog
-        open={deleting}
-        onOpenChange={(open) => !open && setDeleting(false)}
-        title={`Stop watching ${a.name}?`}
-        description="It stops looking, and its run history goes. What it said in the chat stays."
-        footer={
-          <>
-            <Button onClick={() => setDeleting(false)}>Keep it</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setDeleting(false);
-                act(async () => {
-                  await hubCall("automation_delete", { automationId: a.automationId });
-                  return null;
-                });
-              }}
-            >
-              Delete
-            </Button>
-          </>
-        }
-      />
+      {history ? (
+        <ListDetail
+          back="Automations"
+          onBack={() => setHistory(false)}
+          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <Runs automationId={a.automationId} projectRef={a.projectRef} /> }}
+        />
+      ) : null}
+      {deleting ? (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && setDeleting(false)}
+          title={`Stop watching ${a.name}?`}
+          description="It stops looking, and its run history goes. What it said in the chat stays."
+          footer={
+            <>
+              <Button onClick={() => setDeleting(false)}>Keep it</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setDeleting(false);
+                  act(async () => {
+                    await hubCall("automation_delete", { automationId: a.automationId });
+                    return null;
+                  });
+                }}
+              >
+                Delete
+              </Button>
+            </>
+          }
+        />
+      ) : null}
     </SettingsRow>
   );
-}
+});
 
 /** A new watcher (what to watch, how often) or one being edited (how often). */
 function Editor(props: { projectRef: ProjectRef; watcher?: Automation; kinds: KnownWatchKind[]; onClose: () => void }) {

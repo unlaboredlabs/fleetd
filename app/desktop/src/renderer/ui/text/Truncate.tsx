@@ -34,6 +34,7 @@ export interface TruncateProps extends TextStyleProps {
 export const Truncate = memo(function Truncate({ children, as: As = "span", lines = 1, expand = "popover", inline, className, ...style }: TruncateProps) {
   const elRef = useRef<HTMLElement | null>(null);
   const [cut, setCut] = useState(false);
+  const [armed, setArmed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const [popOpen, setPopOpen] = useState(false);
@@ -47,12 +48,14 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
       refocus.current = false;
       el.focus();
     }
-    if (expanded) return;
+    // When `expand === "none"`, truncation has no keyboard/click affordance — only a hover tooltip, so skip eager
+    // ResizeObserver registration across hundreds of list rows and measure lazily on pointer enter or focus.
+    if (expanded || expand === "none") return;
     // Measured by the observer's first report, which comes once the page has laid out: measuring here would make the
     // browser lay out the page for each list that mounts (60 rows of ⌘K, every sidebar row), before it paints. The
     // ellipsis is CSS's, so the text looks the same meanwhile; only its tooltip waits for that report.
     return observeSize(el, () => setCut(isCut(el)));
-  }, [children, lines, expanded, cut, expand, As]);
+  }, [children, lines, expanded, expand, As]);
 
   // fleetd's ids in its words show as their names (RefText); code (mono) is shown as written.
   const shown = style.mono === true ? children : <RefText text={children} inRow />;
@@ -92,7 +95,17 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
   const open = (fromKeyboard: boolean) => {
     setTipOpen(false);
     if (expand === "inline") toggleInline(true, fromKeyboard);
-    else setPopOpen(true);
+    else {
+      setArmed(true);
+      setPopOpen(true);
+    }
+  };
+  const armOnInteract = () => {
+    const el = elRef.current;
+    if (el === null) return;
+    const nowCut = isCut(el);
+    if (nowCut !== cut) setCut(nowCut);
+    if (nowCut && !armed) setArmed(true);
   };
   const clamp = lines > 1;
   const node = (
@@ -101,6 +114,8 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
       data-text="truncate"
       className={cx(clamp ? s.clamp : s.truncate, inline && s.inline, textClass(style), interactive && s.clickable, className)}
       style={clamp ? { WebkitLineClamp: lines } : undefined}
+      onPointerEnter={!armed ? armOnInteract : undefined}
+      onFocus={!armed ? armOnInteract : undefined}
       {...(interactive
         ? {
             tabIndex: 0,
@@ -125,19 +140,19 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
     </As>
   );
 
-  // Text that fits is the bare element: a long list mounts no tooltip or popover for the rows that don't need one. Once
-  // cut, the element moves into them (React swaps the node, and the callback ref measures the new one).
-  if (!cut) return node;
+  // Text that fits, or hasn't been hovered/focused/clicked yet, stays the bare element: long tables and lists mount
+  // zero Radix Tooltip/Popover roots until a user actually interacts with a cut cell.
+  if (!cut || (!armed && !popOpen)) return node;
 
   const tipped = (
     <Tooltip content={shown} open={tipOpen} onOpenChange={(o) => setTipOpen(o && !popOpen && elRef.current !== null && isCut(elRef.current))}>
-      {expand === "popover" ? <PopoverAnchor asChild>{node}</PopoverAnchor> : node}
+      {expand === "popover" && popOpen ? <PopoverAnchor asChild>{node}</PopoverAnchor> : node}
     </Tooltip>
   );
-  if (expand !== "popover") return tipped;
+  if (expand !== "popover" || !popOpen) return tipped;
 
   return (
-    <Popover open={popOpen && cut} onOpenChange={setPopOpen}>
+    <Popover open={popOpen} onOpenChange={setPopOpen}>
       {tipped}
       <PopoverContent
         align="start"
