@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BOTTOM_EDGE_TAIL, bottomEdgeFade, EDGE_TAIL, topEdgeFade } from "./edgeFade";
+import { BOTTOM_EDGE_TAIL, bottomEdgeFade, EDGE_TAIL, edgeBackdropBleed, topEdgeFade } from "./edgeFade";
 
 describe("edgeFade", () => {
   it("never paints an opaque solid band across the top islands in portrait or Duo side-strip", () => {
@@ -40,5 +40,15 @@ describe("edgeFade", () => {
       expect(bottom.locations[i]!).toBeGreaterThan(bottom.locations[i - 1]!);
       expect(bottom.alphas[i]!).toBeGreaterThan(bottom.alphas[i - 1]!);
     }
+  });
+
+  it("bleeds the backdrop full-width across side strips without affecting unstripped layouts", () => {
+    expect(edgeBackdropBleed(0, 0)).toEqual({ left: 0, right: 0 });
+    // iPhone Duo folded and unfolded chat pane: right status/control column.
+    expect(edgeBackdropBleed(0, 86)).toEqual({ left: 0, right: -86 });
+    // Split with another app: left side strip.
+    expect(edgeBackdropBleed(86, 0)).toEqual({ left: -86, right: 0 });
+    // Negative values clamp cleanly to 0.
+    expect(edgeBackdropBleed(-10, -5)).toEqual({ left: 0, right: 0 });
   });
 });

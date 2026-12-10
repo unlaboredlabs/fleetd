@@ -1,20 +1,26 @@
 // Progressive scroll-edge blur rendered as a leaf backdrop view behind floating chat chrome (the top
 // islands and the bottom composer; layered in a plain RN View by ui/EdgeEffect.tsx so Fabric never mounts
-// React children onto this view). UIKit's UIScrollEdgeEffect does not blur an inverted UIScrollView
-// (scaleY: -1), and gradient-masked UIVisualEffectViews drop their backdrop blur on iOS 26/27. Instead,
-// this view lays out 28 contiguous, non-overlapping, pixel-aligned UIVisualEffectView bands (alpha = 1,
-// no mask) whose blur radius ramps smoothly from 0 at the thread edge to deep Gaussian blur at the screen
-// edge via UIViewPropertyAnimator.fractionComplete (100% public UIKit API). Because bands never overlap,
-// each pixel takes only one material pass (zero stepped tint bands over dark bubbles), while the fine ~4 pt
-// slices produce a continuous Apple-style progressive blur. Animators are created only after bands have
-// non-zero frames and rebuilt whenever bounds change (rotation, Duo fold/unfold, composer growth),
-// on foreground return, and on light/dark trait changes; hidden under Reduce Transparency.
+// React children onto this view).
+//
+// On iOS 26+, UIKit's UIScrollEdgeEffect (.soft) renders a continuous GPU variable-radius Gaussian blur
+// and adaptive fade (the exact scroll-edge pocket used by Messages and Mail), with zero stepped slices,
+// zero horizontal streaks, and zero material wash over pure light/dark backgrounds. Because the chat's
+// FlatList is inverted and inset from the iPhone Duo's side strip, this view hosts its own transparent,
+// non-interactive, non-inverted UIScrollView spanning the view's full width and anchors a bar-sized
+// (<= 44 pt) transparent UIImageView at the inner edge via UIScrollEdgeElementContainerInteraction.
+// UIKit sizes its soft pocket from the outer edge through that anchor and feathers it naturally into
+// the thread, automatically adapting to light/dark mode and Reduce Transparency.
 import ExpoModulesCore
 import UIKit
 
 public final class EdgeEffectModule: Module {
   public func definition() -> ModuleDefinition {
     Name("FleetdEdgeEffect")
+
+    Constant("supported") { () -> Bool in
+      if #available(iOS 26.0, *) { return true }
+      return false
+    }
 
     View(EdgeEffectView.self) {
       Prop("side") { (view: EdgeEffectView, side: String) in
@@ -28,180 +34,171 @@ public final class EdgeEffectModule: Module {
 }
 
 final class EdgeEffectView: ExpoView {
-  /// Which edge of the screen this overlay hugs: "top" (islands) or "bottom" (composer).
+  /// Which edge of the screen this backdrop hugs: "top" (islands) or "bottom" (composer).
   var side = "top" {
-    didSet { if side != oldValue { needsRebuild = true; setNeedsLayout() } }
-  }
-  /// Extra points the progressive blur feathers past this view's inner edge into the thread.
-  var tail: CGFloat = 20 {
-    didSet { if tail != oldValue { needsRebuild = true; setNeedsLayout() } }
+    didSet {
+      if side != oldValue {
+        needsInteractionUpdate = true
+        needsLayoutRefresh = true
+        setNeedsLayout()
+      }
+    }
   }
 
-  /// Fine contiguous slices (~4-5 pt each) so blur radius ramps smoothly with no overlap tint steps.
-  private static let bandCount = 28
+  /// Extra points the progressive blur pocket reaches past this view's inner edge into the thread.
+  var tail: CGFloat = 0 {
+    didSet {
+      if tail != oldValue {
+        needsLayoutRefresh = true
+        setNeedsLayout()
+      }
+    }
+  }
 
-  private let container: UIView = {
+  /// Standard iOS bar-item height so UIScrollEdgeElementContainerInteraction shapes the full pocket
+  /// depth from the outer edge to the anchor's inner edge (taller views are treated as backgrounds).
+  private static let anchorHeight: CGFloat = 44
+  private static let hostExtraHeight: CGFloat = 160
+  private static let minHostHeight: CGFloat = 320
+
+  private let pocketHost: UIScrollView = {
+    let scroll = UIScrollView()
+    scroll.backgroundColor = .clear
+    scroll.isOpaque = false
+    scroll.isUserInteractionEnabled = false
+    scroll.scrollsToTop = false
+    scroll.showsVerticalScrollIndicator = false
+    scroll.showsHorizontalScrollIndicator = false
+    scroll.contentInsetAdjustmentBehavior = .never
+    scroll.automaticallyAdjustsScrollIndicatorInsets = false
+    scroll.isAccessibilityElement = false
+    scroll.accessibilityElementsHidden = true
+    return scroll
+  }()
+
+  private let anchorContainer: UIView = {
     let view = UIView()
+    view.backgroundColor = .clear
     view.isUserInteractionEnabled = false
     view.isAccessibilityElement = false
-    view.backgroundColor = .clear
+    view.accessibilityElementsHidden = true
     return view
   }()
 
-  private var bands: [UIVisualEffectView] = []
-  private var animators: [UIViewPropertyAnimator] = []
-  private var lastSize: CGSize = .zero
-  private var needsRebuild = true
-  private var rebuildScheduled = false
+  private let anchorElement: UIImageView = {
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+    let view = UIImageView(image: image)
+    view.isUserInteractionEnabled = false
+    view.isAccessibilityElement = false
+    return view
+  }()
+
+  private var interaction: NSObject?
+  private var lastLayoutSize: CGSize = .zero
+  private var needsInteractionUpdate = true
+  private var needsLayoutRefresh = true
+  private var nudgePhase = false
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = false
     isUserInteractionEnabled = false
     isAccessibilityElement = false
-    addSubview(container)
-    for _ in 0..<Self.bandCount {
-      let band = UIVisualEffectView(effect: nil)
-      band.isUserInteractionEnabled = false
-      band.isAccessibilityElement = false
-      band.clipsToBounds = true
-      container.addSubview(band)
-      bands.append(band)
-    }
-    updateReduceTransparency()
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(updateReduceTransparency),
-      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
-      object: nil
-    )
+    accessibilityElementsHidden = true
+    addSubview(pocketHost)
+    anchorContainer.addSubview(anchorElement)
+    addSubview(anchorContainer)
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleWillEnterForeground),
       name: UIApplication.willEnterForegroundNotification,
       object: nil
     )
-    if #available(iOS 17.0, *) {
-      registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: EdgeEffectView, _) in
-        self.needsRebuild = true
-        self.setNeedsLayout()
-      }
-    }
   }
 
   deinit {
     NotificationCenter.default.removeObserver(self)
-    clearAnimators()
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
-      needsRebuild = true
+      needsInteractionUpdate = true
+      needsLayoutRefresh = true
       setNeedsLayout()
-    } else {
-      clearAnimators()
+    } else if #available(iOS 26.0, *), let old = interaction as? UIScrollEdgeElementContainerInteraction {
+      anchorContainer.removeInteraction(old)
+      interaction = nil
     }
   }
 
   @objc private func handleWillEnterForeground() {
     if window != nil {
-      needsRebuild = true
-      setNeedsLayout()
-    }
-  }
-
-  @objc private func updateReduceTransparency() {
-    let hidden = UIAccessibility.isReduceTransparencyEnabled
-    container.isHidden = hidden
-    if hidden {
-      clearAnimators()
-    } else if window != nil {
-      needsRebuild = true
+      needsLayoutRefresh = true
       setNeedsLayout()
     }
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    guard #available(iOS 26.0, *) else { return }
 
     let w = bounds.width
     let h = bounds.height
     guard w > 0, h > 0 else { return }
 
-    let total = h + tail
     let isBottom = side == "bottom"
-    container.frame = isBottom
-      ? CGRect(x: 0, y: -tail, width: w, height: total)
-      : CGRect(x: 0, y: 0, width: w, height: total)
+    let effectiveHeight = h + tail
+    let hostHeight = max(effectiveHeight + Self.hostExtraHeight, Self.minHostHeight)
 
-    // Pixel-align contiguous slices so there are no hairline gaps or overlapping seams.
-    let scale = window?.screen.scale ?? traitCollection.displayScale.nonZero ?? 3
-    let count = bands.count
-    for i in 0..<count {
-      let y0 = (CGFloat(i) * total / CGFloat(count) * scale).rounded() / scale
-      let y1 = (CGFloat(i + 1) * total / CGFloat(count) * scale).rounded() / scale
-      bands[i].frame = CGRect(x: 0, y: y0, width: w, height: max(0, y1 - y0))
+    pocketHost.frame = isBottom
+      ? CGRect(x: 0, y: h - hostHeight, width: w, height: hostHeight)
+      : CGRect(x: 0, y: 0, width: w, height: hostHeight)
+    pocketHost.contentSize = CGSize(width: w, height: hostHeight * 3)
+
+    anchorContainer.frame = isBottom
+      ? CGRect(x: 0, y: -tail, width: w, height: effectiveHeight)
+      : CGRect(x: 0, y: 0, width: w, height: effectiveHeight)
+
+    let anchorH = min(Self.anchorHeight, effectiveHeight)
+    anchorElement.frame = isBottom
+      ? CGRect(x: 0, y: 0, width: w, height: anchorH)
+      : CGRect(x: 0, y: max(0, effectiveHeight - anchorH), width: w, height: anchorH)
+
+    if needsInteractionUpdate || interaction == nil {
+      needsInteractionUpdate = false
+      configureEdgeEffect(isBottom: isBottom)
     }
 
-    // Build animators only after bands have real non-zero frames, and defer out of any enclosing
-    // UIKit fold/rotation transition block so paused animators are never completed by a parent
-    // CATransaction.
-    if bounds.size != lastSize || needsRebuild {
-      lastSize = bounds.size
-      needsRebuild = false
-      scheduleRebuild()
-    }
-  }
-
-  private func scheduleRebuild() {
-    guard !rebuildScheduled else { return }
-    rebuildScheduled = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.rebuildScheduled = false
-      self.rebuildAnimators()
-    }
-  }
-
-  private func clearAnimators() {
-    for animator in animators {
-      animator.stopAnimation(true)
-      if animator.state == .stopped {
-        animator.finishAnimation(at: .current)
-      }
-    }
-    animators.removeAll()
-  }
-
-  private func rebuildAnimators() {
-    clearAnimators()
-    guard !container.isHidden, window != nil, bounds.width > 0, bounds.height > 0 else { return }
-
-    let isBottom = side == "bottom"
-    let count = bands.count
-    let style: UIBlurEffect.Style = .systemUltraThinMaterial
-
-    for i in 0..<count {
-      let band = bands[i]
-      band.effect = nil
-      // Normalized distance from the inner (thread) edge (0) to the outer (screen) edge (1).
-      let raw = (CGFloat(i) + 0.5) / CGFloat(count)
-      let t = isBottom ? raw : (1.0 - raw)
-      // Smooth ease-in curve: skip near-zero slices (< 0.02) where CABackdropLayer can show a
-      // 1 px dark edge seam, then ramp smoothly to deep blur across the status bar / outer edge.
-      let fraction = min(0.72, pow(t, 1.85) * 0.72)
-      guard fraction >= 0.02 else { continue }
-      let animator = UIViewPropertyAnimator(duration: 1.0, curve: .linear) {
-        band.effect = UIBlurEffect(style: style)
-      }
-      animator.pausesOnCompletion = true
-      animator.fractionComplete = fraction
-      animators.append(animator)
+    if bounds.size != lastLayoutSize || needsLayoutRefresh {
+      lastLayoutSize = bounds.size
+      needsLayoutRefresh = false
+      // Nudge our private transparent scroll view so UIKit immediately recalculates the pocket
+      // bounds after rotation, iPhone Duo fold/unfold, or composer height changes.
+      nudgePhase.toggle()
+      pocketHost.contentOffset = CGPoint(x: 0, y: hostHeight + (nudgePhase ? 1 : 0))
+      pocketHost.setNeedsLayout()
+      pocketHost.layoutIfNeeded()
     }
   }
-}
 
-private extension CGFloat {
-  var nonZero: CGFloat? { self > 0 ? self : nil }
+  @available(iOS 26.0, *)
+  private func configureEdgeEffect(isBottom: Bool) {
+    if let old = interaction as? UIScrollEdgeElementContainerInteraction {
+      anchorContainer.removeInteraction(old)
+      interaction = nil
+    }
+    pocketHost.topEdgeEffect.style = .soft
+    pocketHost.bottomEdgeEffect.style = .soft
+    pocketHost.topEdgeEffect.isHidden = isBottom
+    pocketHost.bottomEdgeEffect.isHidden = !isBottom
+    pocketHost.leftEdgeEffect.isHidden = true
+    pocketHost.rightEdgeEffect.isHidden = true
+
+    let added = UIScrollEdgeElementContainerInteraction()
+    added.scrollView = pocketHost
+    added.edge = isBottom ? .bottom : .top
+    anchorContainer.addInteraction(added)
+    interaction = added
+  }
 }
