@@ -305,7 +305,7 @@ describe("Settings → Bots", () => {
     await click(button("Delete bot…"));
     expect(dialog().textContent).toContain("fleetd/T1-cart");
     expect(dialog().textContent).not.toContain("fleetd/T2-tax");
-    expect(dialog().textContent).toContain("storefront stops now, and everything fleetd keeps for it is erased from fleetd and devbox");
+    expect(dialog().textContent).toContain("storefront stops now, and everything fleetd keeps for it is erased:");
     expect(dialog().textContent).toContain("its branches and pull requests stay.");
     expect(dialog().textContent).toContain("Also delete its folder, ~/src/storefront");
     const confirm = button("Delete bot");

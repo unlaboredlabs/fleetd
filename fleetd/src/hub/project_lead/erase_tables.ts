@@ -4,7 +4,8 @@ import type { ProjectRef } from "../../shared/contracts.ts";
 
 /** Tables with the project's rows by `machine_id` and `project_id`. */
 export const BY_PROJECT = [
-  "chat_messages", "chat_message_pins", "chat_projects", "chat_status_lines", "checklists", "leads", "lead_mcp", "approval_checks", "memory_changes", "memory_imports",
+  "chat_messages", "chat_message_pins", "chat_projects", "chat_status_lines", "checklists", "leads", "lead_mcp",
+  "lead_transcript_copies", "bot_folder_copies", "approval_checks", "memory_changes", "memory_imports",
   "memory_refreshes", "memory_refresh_lines", "memory_lines", "project_auto_approved", "project_approvals", "project_sites", "skill_versions",
   "skill_uses", "browser_sessions", "screen_waits", "session_prompts", "tasks", "slot_claims", "workstreams",
 ];

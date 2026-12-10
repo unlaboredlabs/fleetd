@@ -342,7 +342,6 @@ export const approvalView = (r: HumanRequest, projectTitle: string | undefined):
     if (made !== undefined) {
       add("Repo", made.repo ?? "None", made.repo === undefined ? {} : { mono: true });
       add("Folder", made.path, { mono: true });
-      add("On", made.machineId);
     }
     add("Input", preview.input, { mono: true, more: true, lines: true });
   } else if (r.permission !== undefined) {

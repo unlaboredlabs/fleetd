@@ -3,19 +3,18 @@ title: Bots
 description: Make a bot, give it repos, change its settings, and archive or delete it.
 ---
 
-A bot is a chat with a lead, in a folder of its own on one of your machines. It can hold one repo, several, or none.
+A bot is a chat with a lead. It isn't tied to any one machine, and can hold one repo, several, or none.
 
-A bot with repos ships code: its lead starts agents that open pull requests. A bot with no repo is an assistant: its lead chats, remembers, writes notes, browses and uses screens in its folder.
+A bot with repos ships code: its lead starts agents that open pull requests. A bot with no repo is an assistant: its lead chats, remembers, writes notes, browses and uses screens in a folder whose files are kept in the workspace and follow the lead wherever it runs.
 
 ## Make a bot {#new}
 
 1. Click **+** at the top of the sidebar.
 2. Give it a name.
-3. Under **Repos**, click **+** to add a GitHub URL, `owner/repo`, or a folder already on the machine. Add none for an assistant.
-4. With several machines, pick where it runs.
-5. Click **Create**.
+3. Under **Repos**, click **+** to add a GitHub URL, `owner/repo`, or a folder on one of your machines. Add none for an assistant.
+4. Click **Create**.
 
-The chat opens at once and the lead is ready for your first message. Repos clone in the background; the dialog shows their progress.
+The chat opens at once and the lead runs automatically wherever the workspace has room (your machines first, then fleetd's computers on fleetd cloud). Repos clone in the background; the dialog shows their progress. See [When a machine goes down](/docs/machines#lead-moves).
 
 On the phone, tap **+** in Chats, then **New Bot**.
 

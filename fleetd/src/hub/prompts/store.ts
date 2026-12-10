@@ -192,11 +192,11 @@ export class Prompts {
 
   /** The texts for a wake to the project's lead: its session's, or the current ones when it has none. */
   forLead(project: ProjectRef): PromptSet {
-    const row = this.db.all<{ thread_id: string }>("SELECT thread_id FROM leads WHERE machine_id = ? AND project_id = ?", [
-      project.machineId,
-      project.projectId,
-    ])[0];
-    return row ? this.forThread(project.machineId, row.thread_id) : this.current(project);
+    const row = this.db.all<{ thread_id: string; run_machine: string }>(
+      "SELECT thread_id, coalesce(thread_machine, machine_id) AS run_machine FROM leads WHERE machine_id = ? AND project_id = ?",
+      [project.machineId, project.projectId],
+    )[0];
+    return row ? this.forThread(row.run_machine, row.thread_id) : this.current(project);
   }
 
   /** The texts for a message to a task's thread (`T<n>`). */

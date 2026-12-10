@@ -1,7 +1,7 @@
 // New Bot, a sheet from the Chats list's +, as the desktop's New bot: what to call it, and its repos, none, one or
-// several: Add Repo opens a field (owner/repo, a GitHub URL, or a folder already on the machine) with what the hub
-// found under it (project_discover: checkouts on the bot's machine, the person's GitHub repos); a repo comes out with
-// its ✕ before creating. Then which machine, when there are several. Create runs the desktop's own flow (create.ts):
+// several: Add Repo opens a field (owner/repo, a GitHub URL, or a folder on a machine) with what the hub
+// found under it (project_discover: checkouts and the person's GitHub repos); a repo comes out with
+// its ✕ before creating. Create runs the desktop's own flow (create.ts):
 // the bot first, then each repo, a clone's progress, ✓, or why it failed with Retry. A bot with no repo opens its chat
 // at once. At its end, who merges its PRs: the Let fleetd merge switch, off by default (You), flipped there (set on
 // the bot once it is made, as its Who merges screen sets it); a member sees the line without the switch.
@@ -19,7 +19,7 @@ import { ListRow, ListSection } from "../../ui/List";
 import { createCall, discover, setWhoMerges } from "./api";
 import { closeThenOpen } from "./arrival";
 import { createRefusal, machineName, mergesRefused, NOT_CONNECTED, onlineNow, refusalNow } from "./model";
-import { CheckRow, errorWords, FieldRow, Note, Problem, sheetOptions, Symbol, useBotLocked, useRead } from "./parts";
+import { errorWords, FieldRow, Note, Problem, sheetOptions, Symbol, useBotLocked, useRead } from "./parts";
 
 type Props = NativeStackScreenProps<RootParams, "NewProject">;
 
@@ -38,7 +38,6 @@ export function NewProject({ navigation }: Props) {
   const [repos, setRepos] = useState<readonly RepoDraft[]>([]);
   // The add field's text; null while it is closed.
   const [adding, setAdding] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
   const [refused, setRefused] = useState<string>();
   // Who merges its PRs, picked on the line over Create: You (people) unless the person lets fleetd merge them.
   const [merges, setMerges] = useState<"people" | "fleetd">("people");
@@ -76,14 +75,14 @@ export function NewProject({ navigation }: Props) {
   }, [state.projects, send]);
 
   const workers = onlineNow(d?.workers ?? state.machines.filter(projectHome).map((m) => ({ machineId: m.machineId, name: m.name, online: m.status !== "offline" })), state.machines);
-  const to = target(d, picked) ?? workers[0] ?? null;
+  const to = target(d, null) ?? workers[0] ?? null;
   const nameIssue = nameProblem(name);
   const named = botName(name, repos);
   // A repo typed in the add field but not added yet names it too (create adds it).
   const nameable = named !== "" || (adding ?? "").trim() !== "";
   // A machine whose node can't make a bot's folder takes one listed, or typed in the add field.
   const toWorker = d?.workers.find((w) => w.machineId === to?.machineId);
-  const block = to === null ? "Nothing that runs agents is online: start fleetd on one of your computers, or connect one in the desktop app." : toWorker === undefined ? undefined : (needsUpdate(toWorker, repos, adding) ?? undefined);
+  const block = to === null ? "No machine is online: start fleetd on one of your computers, or connect one in the desktop app." : toWorker === undefined ? undefined : (needsUpdate(toWorker, repos, adding) ?? undefined);
   const create = () => {
     if (nameIssue !== undefined) return;
     // A repo typed but not yet added goes in with the rest, or Create says why it can't.
@@ -101,7 +100,9 @@ export function NewProject({ navigation }: Props) {
       return;
     }
     haptics.tap();
-    send({ t: "start", draft: { name: botName(name, all), machineId: to.machineId, repos: all } });
+    const own = all.find((r) => r.kind === "folder");
+    const folderMachine = own?.kind === "folder" ? (own.machineId ?? to.machineId) : undefined;
+    send({ t: "start", draft: { name: botName(name, all), ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos: all } });
   };
   // The bar's ✓ is set once per phase, so it calls Create as it is now: with the field's text, the repos and the name typed since.
   const createNow = useRef(create);
@@ -134,7 +135,7 @@ export function NewProject({ navigation }: Props) {
     // `openChat` reads what these are; Create reads the newest `create` through its ref.
   }, [navigation, t, phase, nameable]);
 
-  const list = useMemo(() => (adding === null ? [] : repoSuggestions(adding, d, to?.machineId, repos.map(repoKey), SUGGESTIONS_SHOWN)), [adding, d, to?.machineId, repos]);
+  const list = useMemo(() => (adding === null ? [] : repoSuggestions(adding, d, undefined, repos.map(repoKey), SUGGESTIONS_SHOWN)), [adding, d, repos]);
 
   if (phase.kind === "creating") {
     return (
@@ -173,11 +174,15 @@ export function NewProject({ navigation }: Props) {
     if (r === undefined) return;
     if (r.kind === "folder" && !r.path.startsWith("/")) return setRefused("Type the folder's full path, starting with /.");
     // A folder that is a bot already would take that bot's place: not added.
-    const bot = r.kind === "folder" ? botAtFolder(state.projects ?? {}, to?.machineId, r.path) : undefined;
+    const bot = r.kind === "folder" ? botAtFolder(state.projects ?? {}, r.machineId ?? to?.machineId, r.path) : undefined;
     if (r.kind === "folder" && bot !== undefined) return setRefused(`${tilde(r.path)} is already the bot ${bot.title}: open it from Chats.`);
     haptics.select();
     setRefused(undefined);
-    setRepos((now) => (now.some((x) => repoKey(x) === repoKey(r)) ? now : [...now, r.kind === "clone" ? { kind: "clone", repo: r.repo } : { kind: "folder", path: r.path }]));
+    setRepos((now) =>
+      now.some((x) => repoKey(x) === repoKey(r))
+        ? now
+        : [...now, r.kind === "clone" ? { kind: "clone", repo: r.repo } : { kind: "folder", path: r.path, ...(r.machineId === undefined ? {} : { machineId: r.machineId }) }],
+    );
     setAdding(null);
   };
   const other = adding === null ? null : otherHost(adding);
@@ -256,21 +261,6 @@ export function NewProject({ navigation }: Props) {
         <View style={styles.reading}>
           <ActivityIndicator color={t.secondary} />
         </View>
-      ) : null}
-      {workers.length > 1 ? (
-        <ListSection header="Machine">
-          {workers.map((w) => (
-            <CheckRow
-              key={w.machineId}
-              title={w.name}
-              checked={w.machineId === to?.machineId}
-              onPress={() => {
-                haptics.select();
-                setPicked(w.machineId);
-              }}
-            />
-          ))}
-        </ListSection>
       ) : null}
       <MergesLine
         merges={merges}

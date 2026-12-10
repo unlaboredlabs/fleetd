@@ -438,7 +438,7 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   fake.of("a1b2").discover = { machines: [{ machineId: "laptop", online: true, cloneRoot: "/home/l/src", projectsRoot: "/home/l/fleetd/projects", repos: [] }], github: { owners: [], repos: [] }, best: "laptop" };
   fake.of("a1b2").add = { machineId: "laptop", path: "/home/l/fleetd/projects/notes", projectId: "notes", created: true, inspect: { ci: { workflows: [], requiredChecks: [] }, merge: { protected: false, rulesets: [] }, leadNeeds: "a plain folder with no git", notes: [] } };
   await pickAcme(machineOnly("laptop"));
-  expect(document.body.textContent).toContain("On laptop");
+  expect(document.body.textContent).not.toContain("On laptop");
   const press = async (button: HTMLElement | null | undefined) => {
     await act(async () => {
       button?.click();
@@ -448,7 +448,7 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   };
   await type("Name", "Notes");
   await press([...document.querySelectorAll<HTMLButtonElement>("[data-screen='projects.add'] button")].find((b) => b.textContent === "Create"));
-  expect(hub("a1b2").calls.filter((c) => c.tool === "project_add").map((c) => c.input)).toEqual([expect.objectContaining({ machineId: "laptop", title: "Notes" })]);
+  expect(hub("a1b2").calls.filter((c) => c.tool === "project_add").map((c) => c.input)).toEqual([expect.objectContaining({ title: "Notes" })]);
   expect(hub("hub").calls.filter((c) => c.tool === "project_add")).toEqual([]);
   // Made with no repo: the dialog is done at once and lets go of Acme, the screen still on Personal's chat. The chat
   // opens once Acme's snapshot lists the bot, on Acme.

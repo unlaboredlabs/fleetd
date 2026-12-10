@@ -36,7 +36,7 @@ test("a person's skill: set, versions, revert, off, delete; a secret is refused"
   await call("skill_set", { scope: "global", name: "deploy", text: md("deploy", "Global one.") });
   expect(await call("skill_off", { projectRef: PROJECT, name: "deploy", off: true })).toMatchObject({ output: { ok: true } });
   const listed = (await call("skills_list", { projectRef: PROJECT })).output;
-  expect(listed.repoUnavailable).toBe("lab-a is offline, so its repo's skills aren't listed.");
+  expect(listed.repoUnavailable).toBe("No machine is online, so its repo's skills aren't listed.");
   expect(listed.skills.map((s: { origin: string; shadowedBy?: string; off?: boolean }) => [s.origin, s.shadowedBy, s.off])).toEqual([
     ["project", undefined, true],
     ["global", "project", true],

@@ -23,6 +23,7 @@ import { peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
+import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
@@ -1045,6 +1046,39 @@ export class SessionService {
         if (this.store.session(c.sessionId)) throw invalid(`session ${c.sessionId} has started: a copy is staged for a launch still to come`);
         try {
           stagePiece(this.home, c.sessionId, c.offset, Buffer.from(String(c.dataB64 ?? ""), "base64"));
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
+        return { kind: "done" };
+      }
+      case "folder_copy": {
+        const root = this.#projectRoot(c.projectId);
+        const held =
+          typeof c.sha256 === "string"
+            ? { ...(typeof c.offset === "number" ? { offset: c.offset } : {}), sha256: c.sha256 }
+            : undefined;
+        try {
+          return { kind: "folder_copy", ...folderCopyOf(c.projectId, root, held) };
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
+      }
+      case "folder_restore": {
+        if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
+        if (typeof c.path !== "string" || c.path === "") throw invalid("path is required");
+        const dir = expandHome(c.path);
+        if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${c.path} is not a full path: start it with / or ~/`);
+        if (typeof c.sha256 !== "string") throw invalid("sha256 is required");
+        try {
+          restoreFolderPiece(this.home, {
+            projectId: c.projectId,
+            path: dir,
+            offset: c.offset,
+            sha256: c.sha256,
+            data: Buffer.from(String(c.dataB64 ?? ""), "base64"),
+            more: Boolean(c.more),
+            ...(typeof c.stripPrefix === "string" && c.stripPrefix !== "" ? { stripPrefix: c.stripPrefix } : {}),
+          });
         } catch (error) {
           throw invalid((error as Error).message);
         }

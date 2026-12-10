@@ -8,8 +8,9 @@ This page explains fleetd's parts and what happens after you ask a bot for somet
 
 ## The parts
 
-- **Bot**: one chat with one **lead**, plus a folder that holds zero or more git repos. You make one bot per product
-  or area of work.
+- **Bot**: one chat with one **lead**, holding zero or more git repos. You make one bot per product or area of work.
+  Bots aren't tied to a machine: their lead runs wherever your workspace has room and carries on elsewhere if that
+  machine goes away.
 - **Lead**: the agent you talk to. It plans the work, starts other agents, and tells you when it's done.
 - **Agents**: the lead's helpers. Writers change code and open pull requests; reviewers check them.
 - **Workspace**: the server that keeps every bot, chat and setting. You run it yourself, or use fleetd cloud, where we run it.

@@ -6,9 +6,10 @@
 import type { HubEvent, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { events } from "../store/events.ts";
+import { store } from "../store/hub_store.ts";
 import { nowMs, parseMs } from "../store/time.ts";
 import { failedRun, RETRY_LINE, retryWaitMs } from "./cut_off.ts";
-import type { StoredLead } from "./stored.ts";
+import { type StoredLead, threadMachineOf } from "./stored.ts";
 
 /** How far back in the project's events a run of starts that didn't come up is looked for. */
 const SCAN = 2_000;
@@ -16,9 +17,16 @@ const PAGE = 200;
 
 export type Sleep = (ms: number) => Promise<void>;
 
+/** The `(runMachine, nodeProjectId)` under which `lead`'s thread events are logged. */
+export function leadEventsRef(hub: Hub, lead: StoredLead): ProjectRef {
+  const runMachine = threadMachineOf(lead);
+  const nodeProjectId = store(hub).checkoutGet(lead.projectRef, runMachine, "")?.nodeProjectId ?? lead.projectRef.projectId;
+  return { machineId: runMachine, projectId: nodeProjectId };
+}
+
 /** The lead's starts in a row that didn't come up (`failedRun`), off the hub's event log. */
 export function failedStarts(hub: Hub, lead: StoredLead): ReturnType<typeof failedRun> {
-  return failedRun(newestFirst(hub, lead.projectRef), lead);
+  return failedRun(newestFirst(hub, leadEventsRef(hub, lead)), lead);
 }
 
 /** The project's lead ends (`thread.failed`, `thread.completed`) newest first, as far back as SCAN. */

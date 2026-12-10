@@ -8,20 +8,42 @@ import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import type { CallerAgent } from "./types.ts";
 
-/** What attribution reads of a project: its id and workspace root (a ProjectSummary has both). */
-export type WorkspaceProject = { projectId: ProjectId; workspaceRoot: string };
+/** What attribution reads of a project: its id, workspace root, and canonical bot ProjectRef when checked out on another machine. */
+export type WorkspaceProject = { projectId: ProjectId; workspaceRoot: string; botRef?: ProjectRef };
 
 /** Which of fleetd's agents a session is, and the project it works for; throws the refusal. */
 export interface Directory {
   agentOf(thread: ThreadRef): { agent: CallerAgent; projectRef: ProjectRef };
 }
 
-/** `machineId`'s projects, newest activity first. */
+/** `machineId`'s projects and checkouts, newest activity first. */
 export function projectsOn(hub: Hub, machineId: MachineId): WorkspaceProject[] {
+  const out: WorkspaceProject[] = [];
+  const seen = new Set<string>();
   const rows = hub.db.conn
     .query<{ data: string }, [string]>("SELECT data FROM projects WHERE machine_id = ? ORDER BY last_activity_at DESC")
     .all(machineId);
-  return rows.map((row) => JSON.parse(row.data) as WorkspaceProject);
+  for (const row of rows) {
+    const p = JSON.parse(row.data) as WorkspaceProject;
+    seen.add(`${p.projectId}:${p.workspaceRoot}`);
+    out.push({ ...p, botRef: { machineId, projectId: p.projectId } });
+  }
+  const checkouts = hub.db.conn
+    .query<{ bot_machine_id: string; bot_project_id: string; node_project_id: string; workspace_root: string }, [string]>(
+      "SELECT bot_machine_id, bot_project_id, node_project_id, workspace_root FROM project_checkouts WHERE run_machine_id = ? ORDER BY updated_ms DESC",
+    )
+    .all(machineId);
+  for (const ck of checkouts) {
+    const key = `${ck.node_project_id}:${ck.workspace_root}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      projectId: ck.node_project_id,
+      workspaceRoot: ck.workspace_root,
+      botRef: { machineId: ck.bot_machine_id, projectId: ck.bot_project_id },
+    });
+  }
+  return out;
 }
 
 const lookupFailed = () =>
@@ -77,7 +99,7 @@ export function directoryOver(db: HubDb): Directory {
       );
       if (tidy) return { agent: { kind: "memory_refresh", person: tidy.person_id }, projectRef: { machineId, projectId: tidy.host_project } };
       const lead = one<{ machine_id: string; project_id: string }>(
-        "SELECT machine_id, project_id FROM leads WHERE machine_id = ? AND thread_id = ? ORDER BY machine_id, project_id LIMIT 1",
+        "SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? ORDER BY machine_id, project_id LIMIT 1",
         machineId,
         threadId,
       );

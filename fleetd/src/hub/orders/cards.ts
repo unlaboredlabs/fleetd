@@ -39,6 +39,8 @@ export type Lookups = {
   live(r: ThreadRef): Pick<LiveLane, "activity" | "tokens" | "spark"> | undefined;
   /** The profile the project's lead session started on: the default for one started before fleetd kept it. */
   leadProfile(r: ProjectRef): string | undefined;
+  /** The execution thread ref where the project's lead currently runs (may differ from `r.machineId` after a move). */
+  leadThread?(r: ProjectRef): ThreadRef | undefined;
   /** The workspace's default profile's name: what a task with no profile of its own shows it runs on. */
   defaultProfile?(): string | undefined;
   /** The hosted provider a task's slot runs in (hub/slots), when not its machine's own. */
@@ -210,7 +212,7 @@ export const leadLaneId = (r: ProjectRef) => `lead:${r.machineId}/${r.projectId}
 
 /** The project's lead as a lane. */
 export function leadLane(lead: Lead, projectTitle: string, look: Lookups): AgentLane {
-  const r = { machineId: lead.projectRef.machineId, threadId: lead.threadId };
+  const r = look.leadThread?.(lead.projectRef) ?? { machineId: lead.projectRef.machineId, threadId: lead.threadId };
   const thread = look.thread(r);
   const status = leadLaneStatus(lead.state, lead.parked !== undefined, thread?.status);
   const id = leadLaneId(lead.projectRef);

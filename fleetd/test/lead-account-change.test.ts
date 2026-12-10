@@ -49,6 +49,7 @@ function withLead(r: ProjectRef) {
   start(t.hub);
   // The real port's account (leads/wiring.ts), recorded per thread as the executor's launch does.
   Object.assign(leadWiring(t.hub).ports, {
+    isOnline: () => true,
     launch: async (m: string, input: { prompt: string; projectId: string }) => {
       launches.push(input.prompt);
       const threadId = `lead-${launches.length}`;

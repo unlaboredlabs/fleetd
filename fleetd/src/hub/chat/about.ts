@@ -74,20 +74,24 @@ export function orderFor(hub: Hub, workstreamId: WorkstreamId): PersonRef | unde
   return starter !== undefined && getOn(hub.db.conn, starter.personId)?.removedAt !== undefined ? undefined : starter;
 }
 
-/** The lead's thread of `r`. */
-function leadThread(hub: Hub, r: ProjectRef): string | undefined {
-  return hub.db.all<{ thread_id: string }>("SELECT thread_id FROM leads WHERE machine_id = ?1 AND project_id = ?2", [r.machineId, r.projectId])[0]?.thread_id;
+/** The lead's thread of `r` and the machine it currently runs on. */
+function leadThread(hub: Hub, r: ProjectRef): { machineId: string; threadId: string } | undefined {
+  const row = hub.db.all<{ thread_id: string; run_machine: string }>(
+    "SELECT thread_id, coalesce(thread_machine, machine_id) AS run_machine FROM leads WHERE machine_id = ?1 AND project_id = ?2",
+    [r.machineId, r.projectId],
+  )[0];
+  return row ? { machineId: row.run_machine, threadId: row.thread_id } : undefined;
 }
 
 /** The lead's run that holds `atMs`: from when the run before it ended to when it ended (still running: now). */
-function runAt(hub: Hub, r: ProjectRef, thread: string, atMs: number): { fromMs: number; toMs: number } {
-  const { since } = runWindow(hub.db, r, thread, atMs);
+function runAt(hub: Hub, r: ProjectRef, thread: { machineId: string; threadId: string }, atMs: number): { fromMs: number; toMs: number } {
+  const { since } = runWindow(hub.db, r, thread.threadId, atMs);
   const end = hub.db.all<{ created_ms: number }>(
     `SELECT created_ms FROM events
      WHERE type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
        AND machine_id = ?1 AND created_ms > ?2 AND json_extract(data, '$.threadId') = ?3
      ORDER BY seq LIMIT 1`,
-    [r.machineId, atMs, thread],
+    [thread.machineId, atMs, thread.threadId],
   )[0];
   return { fromMs: since, toMs: end?.created_ms ?? Math.max(nowMs(hub.clock), atMs) };
 }
@@ -131,6 +135,6 @@ export function aboutFor(hub: Hub, r: ProjectRef, atMs: number): { workstreamId?
   const workstreamId = turnOrder(hub, r, atMs);
   const starter = workstreamId === undefined ? undefined : orderFor(hub, workstreamId);
   const thread = leadThread(hub, r);
-  const person = starter ?? (thread === undefined ? undefined : runHuman(hub.db, r, thread, atMs)?.person);
+  const person = starter ?? (thread === undefined ? undefined : runHuman(hub.db, r, thread.threadId, atMs)?.person);
   return { ...(workstreamId !== undefined ? { workstreamId } : {}), ...(person !== undefined ? { for: person } : {}) };
 }

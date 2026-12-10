@@ -831,13 +831,9 @@ export async function remove(
     }
   }
   const store = new HubStore(hub.db);
-  let erased: number;
   let revoked: boolean;
   let rows: number;
   try {
-    const projects = store.projectsList(machineId);
-    for (const p of projects) await erase(hub.db, home, { machineId, projectId: p.projectId } as ProjectRef);
-    erased = projects.length;
     revoked = revokeNodeKey(hub.db, machineId, Date.now());
     rows = store.machineRemove(machineId);
   } catch (error) {
@@ -847,11 +843,9 @@ export async function remove(
   progress.say(
     revoked ? `cancelled ${machineId}'s key; the workspace refuses that machine from now on.` : `the workspace held no key for ${machineId}.`,
   );
-  if (erased === 1) progress.say(`erased ${machineId}'s bot: its chat, memory, skills, files, orders and tasks.`);
-  else if (erased > 1) progress.say(`erased ${machineId}'s ${erased} bots: their chats, memory, skills, files, orders and tasks.`);
   if (rows > 0) {
     progress.say(
-      `the workspace forgot ${machineId}'s sessions, checkouts and settings (${rows} rows); the factory metrics stay as history.`,
+      `the workspace forgot ${machineId}'s sessions, checkouts and settings (${rows} rows); your bots stay and carry on on another machine.`,
     );
   }
   if (state !== undefined && record !== undefined) {
@@ -869,15 +863,9 @@ export async function remove(
   return { revoked, remoteOk };
 }
 
-/** What removing the machine stops, when it runs projects' leads (archived bots' too); undefined when it runs none.
- * `machine remove` and the app's Remove refuse it unless forced. In a person's words: the app shows it beside Remove
- * anyway, and the way to force it goes in the refusal's fix. */
-export function leadsOn(hub: HubSide, machineId: string): string | undefined {
-  const titles = new HubStore(hub.db).machineLeadProjects(machineId);
-  if (titles.length === 0) return undefined;
-  if (titles.length === 1) return `${machineId} still runs ${titles[0]}'s lead. Removing it anyway deletes that bot, with its chat and history`;
-  const named = titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : `${titles.slice(0, -1).join(", ")} and ${titles.at(-1)}`;
-  return `${machineId} still runs the leads of ${named}. Removing it anyway deletes those bots, with their chats and history`;
+/** Leads are no longer tied to a machine: removing a machine never blocks on running leads (they carry on elsewhere). */
+export function leadsOn(_hub: HubSide, _machineId: string): string | undefined {
+  return undefined;
 }
 
 /** How to bring a machine back instead of removing it. */
@@ -928,12 +916,6 @@ async function removeCommand(argv: string[]): Promise<number> {
   }
   try {
     const side: HubSide = { db, home, by: "the fleetd CLI (machine remove)", erase: eraseIn };
-    if (!v.flag("force")) {
-      const leads = leadsOn(side, machineId);
-      if (leads !== undefined) {
-        return Stop.fail(`${leads}. Fix: ${repair(machineId)}; to remove it anyway, run fleetd machine remove ${machineId} --force`).print();
-      }
-    }
     const removed = await remove(home, machineId, v.flag("purge"), side, ssh, print);
     return removed.remoteOk ? 0 : 1;
   } catch (error) {

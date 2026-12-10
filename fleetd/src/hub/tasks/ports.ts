@@ -224,8 +224,14 @@ function projectAt(hub: Hub, m: MachineId, root: string): string {
   const p = store(hub)
     .projectsList(m)
     .find((p) => p.workspaceRoot === root);
-  if (!p) throw new PortError(false, `no bot on ${m} has its workspace root at ${root}`);
-  return p.projectId;
+  if (p) return p.projectId;
+  const ck = hub.db.conn
+    .query<{ node_project_id: string }, [string, string]>(
+      "SELECT node_project_id FROM project_checkouts WHERE run_machine_id = ? AND workspace_root = ? ORDER BY updated_ms DESC LIMIT 1",
+    )
+    .get(m, root);
+  if (ck) return ck.node_project_id;
+  throw new PortError(false, `no bot on ${m} has its workspace root at ${root}`);
 }
 
 /** The real ports, over the hub's areas. */

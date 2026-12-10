@@ -267,20 +267,18 @@ export async function projectCommand(argv: string[]): Promise<number> {
 }
 
 async function list(client: McpClient, v: Parsed) {
-  const body = await call(client, "project_get", { machineId: v.str("machine") ?? null });
+  const body = await call(client, "project_get", { machineId: null });
   const projects: any[] = Array.isArray(body?.projects) ? body.projects : [];
   const archived = v.flag("archived");
   const shown = projects.filter((p) => archived || p.archivedAt === undefined);
   if (projects.length === 0) println("No bots yet: fleetd project add <path|github-url>");
   else if (shown.length === 0) println("Every bot is archived: fleetd project list --archived shows them");
-  // `<machine>/<title>`, what every project command takes; the id only with --ids, or where two bots on one machine
-  // share the title and only the id tells them apart.
   const ids = v.flag("ids");
   for (const p of shown) {
     const arch = p.archivedAt !== undefined ? "  (archived)" : "";
-    const [machine, title] = [s(p, "/machineId"), s(p, "/title")];
-    const twin = projects.filter((o) => s(o, "/machineId") === machine && s(o, "/title") === title).length > 1;
-    const name = ids || twin ? `${machine}/${s(p, "/projectId")}  ${title}` : `${machine}/${title}`;
+    const title = s(p, "/title");
+    const twin = projects.filter((o) => s(o, "/title") === title).length > 1;
+    const name = ids || twin ? `${s(p, "/projectId")}  ${title}` : title;
     println(`${name}  ${tilde(s(p, "/workspaceRoot"))}${arch}`);
   }
 }
@@ -301,7 +299,7 @@ async function stop(client: McpClient, out: Out, v: Parsed) {
   const title = s(project, "/title");
   if (out.tty) {
     const sure = await tty
-      .confirm(`Stop everything in ${title} on ${machine}? The lead's turn and its agents stop; the lead stays.`, false)
+      .confirm(`Stop everything in ${title}? The lead's turn and its agents stop; the lead stays.`, false)
       .catch(() => false);
     if (!sure) return;
   }
@@ -314,20 +312,26 @@ async function stop(client: McpClient, out: Out, v: Parsed) {
 
 const find = (client: McpClient, v: Parsed) => findTarget(client, v.positionals[0]);
 
-/** The project a `<machine>/<project id or title>` argument names. */
+/** The bot named by `<bot id or title>` (or legacy `<machine>/<bot id or title>`). */
 async function findTarget(client: McpClient, target: string | undefined): Promise<[string, any]> {
-  if (target === undefined) throw new Stop(2, "give the bot as <machine>/<bot id or title>");
+  if (target === undefined) throw new Stop(2, "give the bot's name or id");
   const slash = target.indexOf("/");
-  if (slash < 0) throw new Stop(2, `'${target}' is not <machine>/<bot>`);
-  const [machine, which] = [target.slice(0, slash), target.slice(slash + 1)];
-  const body = await call(client, "project_get", { machineId: machine });
-  const projects: any[] = Array.isArray(body?.projects) ? body.projects : [];
-  const byTitle = projects.filter((p) => s(p, "/title") === which);
-  const found = projects.find((p) => s(p, "/projectId") === which) ?? (byTitle.length === 1 ? byTitle[0] : undefined);
-  if (found === undefined) {
-    throw new Stop(3, `no single bot '${which}' on ${machine}`, `fleetd project list --machine ${machine} --ids shows their ids`);
+  if (slash >= 0) {
+    const [machine, which] = [target.slice(0, slash), target.slice(slash + 1)];
+    const body = await call(client, "project_get", { machineId: machine });
+    const projects: any[] = Array.isArray(body?.projects) ? body.projects : [];
+    const byTitle = projects.filter((p) => s(p, "/title") === which);
+    const found = projects.find((p) => s(p, "/projectId") === which) ?? (byTitle.length === 1 ? byTitle[0] : undefined);
+    if (found !== undefined) return [s(found, "/machineId"), found];
   }
-  return [machine, found];
+  const body = await call(client, "project_get", { machineId: null });
+  const projects: any[] = Array.isArray(body?.projects) ? body.projects : [];
+  const byTitle = projects.filter((p) => s(p, "/title") === target);
+  const found = projects.find((p) => s(p, "/projectId") === target) ?? (byTitle.length === 1 ? byTitle[0] : undefined);
+  if (found === undefined) {
+    throw new Stop(3, `no single bot '${target}'`, "fleetd project list --ids shows their ids");
+  }
+  return [s(found, "/machineId"), found];
 }
 
 async function remove(client: McpClient, out: Out, v: Parsed) {
@@ -336,14 +340,14 @@ async function remove(client: McpClient, out: Out, v: Parsed) {
   if (out.tty) {
     const sure = await tty
       .confirm(
-        `Remove ${title} on ${machine}? Its agents stop and its chat, memory, skills and orders are erased; its files stay.`,
+        `Remove ${title}? Its agents stop and its chat, memory, skills and orders are erased; its files stay.`,
         false,
       )
       .catch(() => false);
     if (!sure) return;
   }
   await call(client, "project_remove", { machineId: machine, projectId: s(project, "/projectId") });
-  out.success(`${title} removed from ${machine} and deleted; its files, branches and agents' working copies stay`);
+  out.success(`${title} deleted; its files, branches and agents' working copies stay`);
 }
 
 const NEITHER = (text: string) =>
@@ -713,9 +717,11 @@ async function pick(client: McpClient, out: Out, machine: string | undefined): P
 
 async function add(client: McpClient, out: Out, v: Parsed, home: string) {
   if (out.tty) tty.intro("Add a bot");
-  const givenMachine = v.str("machine");
+  if (v.str("machine") !== undefined) {
+    throw new Stop(2, "bots aren't tied to a machine: leave out --machine");
+  }
   const newName = v.str("new");
-  if (newName !== undefined) return addNew(client, out, v, newName, givenMachine);
+  if (newName !== undefined) return addNew(client, out, v, newName);
   const text = v.positionals[0];
   let picked: Pick;
   if (text !== undefined) {
@@ -723,10 +729,10 @@ async function add(client: McpClient, out: Out, v: Parsed, home: string) {
     if (source === undefined) throw new Stop(2, NEITHER(text));
     picked =
       "path" in source
-        ? { machine: givenMachine ?? localMachine(home), path: resolveUserPath(source.path, process.cwd(), homeDir()) }
+        ? { machine: localMachine(home), path: resolveUserPath(source.path, process.cwd(), homeDir()) }
         : { url: text };
   } else if (out.tty) {
-    picked = await pick(client, out, givenMachine);
+    picked = await pick(client, out, undefined);
   } else {
     throw new Stop(2, "give a path or a GitHub URL (or run it in a terminal to pick one)");
   }
@@ -737,11 +743,9 @@ async function add(client: McpClient, out: Out, v: Parsed, home: string) {
   } else {
     input.url = picked.url;
     input.dest = v.str("dest") ?? null;
-    if (givenMachine !== undefined) input.machineId = givenMachine;
     const preview = await call(client, "project_add", { ...input, dryRun: true });
     const target = preview?.clone ?? {};
-    const [machine, dest] = [s(target, "/machineId"), s(target, "/path")];
-    if (machine !== "") input.machineId = machine;
+    const dest = s(target, "/path");
     if (out.tty) out.info(describe(preview?.inspect ?? null));
     const same = target.sameRemote === true;
     if (v.flag("use-existing")) input.useExisting = true;
@@ -749,15 +753,15 @@ async function add(client: McpClient, out: Out, v: Parsed, home: string) {
       if (!out.tty) {
         throw new Stop(
           3,
-          `${machine} already has it at ${dest}`,
+          `already cloned at ${dest}`,
           "Pass --use-existing to add that checkout, or --dest <dir> to clone elsewhere",
         );
       }
-      const useIt = await tty.confirm(`${machine} already has it at ${tilde(dest)}. Add that checkout?`, true).catch(() => false);
+      const useIt = await tty.confirm(`Already cloned at ${tilde(dest)}. Add that checkout?`, true).catch(() => false);
       if (!useIt) throw new Stop(1, "not added", "Clone somewhere else with --dest <dir>");
       input.useExisting = true;
     } else if (out.tty && dest !== "") {
-      const go = await tty.confirm(`Clone into ${tilde(dest)} on ${machine}?`, true).catch(() => false);
+      const go = await tty.confirm(`Clone into ${tilde(dest)}?`, true).catch(() => false);
       if (!go) return;
     }
   }
@@ -767,7 +771,7 @@ async function add(client: McpClient, out: Out, v: Parsed, home: string) {
   const machine = s(added, "/machineId");
   const path = s(added, "/path");
   if (typeof added?.addId !== "string") {
-    out.success(`${tilde(path)} on ${machine} ${added?.created === true ? "added" : "is already a bot"}`);
+    out.success(`${tilde(path)} ${added?.created === true ? "added" : "is already a bot"}`);
     out.info(describe(added?.inspect ?? null));
     return finish(out);
   }
@@ -776,15 +780,14 @@ async function add(client: McpClient, out: Out, v: Parsed, home: string) {
   finish(out);
 }
 
-async function addNew(client: McpClient, out: Out, v: Parsed, name: string, machine: string | undefined) {
+async function addNew(client: McpClient, out: Out, v: Parsed, name: string) {
   const input: Record<string, unknown> = { create: true, title: name };
-  if (machine !== undefined) input.machineId = machine;
   const dest = v.str("dest");
   if (dest !== undefined) {
     if (!dest.startsWith("/")) {
       throw new Stop(
         2,
-        `--dest ${dest} is not a full path on the machine`,
+        `--dest ${dest} is not a full path`,
         "Give it starting with /, or leave it out for ~/fleetd/projects/<name>",
       );
     }
@@ -792,7 +795,7 @@ async function addNew(client: McpClient, out: Out, v: Parsed, name: string, mach
   }
   if (v.flag("no-git")) input.gitInit = false;
   const added = await call(client, "project_add", input);
-  out.success(`${name} made at ${tilde(s(added, "/path"))} on ${s(added, "/machineId")}`);
+  out.success(`${name} made`);
   out.info(describe(added?.inspect ?? null));
   finish(out);
 }
@@ -807,8 +810,8 @@ async function followClone(
   cursor: unknown,
 ): Promise<any> {
   const bar = out.tty ? tty.progressBar(100) : undefined;
-  bar?.start(`Cloning into ${tilde(path)} on ${machine}`);
-  if (!out.tty) println(`cloning into ${path} on ${machine}`);
+  bar?.start(`Cloning into ${tilde(path)}`);
+  if (!out.tty) println(`cloning into ${path}`);
   let lastPhase = "";
   let heard = Date.now();
   for (;;) {
@@ -816,8 +819,8 @@ async function followClone(
       bar?.error("no word from the clone");
       throw new Stop(
         1,
-        `no progress from the clone on ${machine} for ${QUIET_LIMIT_MS / 60_000} minutes`,
-        `fleetd project list --machine ${machine} shows whether it was added; else add it again`,
+        `no progress from the clone for ${QUIET_LIMIT_MS / 60_000} minutes`,
+        "fleetd project list shows whether it was added; else add it again",
       );
     }
     const page = await call(client, "events_wait", {
@@ -840,7 +843,7 @@ async function followClone(
         } else if (phase !== lastPhase) println(`  ${phase}`);
         lastPhase = phase;
       } else if (type === "project.added") {
-        const done = `${tilde(path)} cloned and added on ${machine}`;
+        const done = `${tilde(path)} cloned and added`;
         if (bar) bar.stop(done);
         else println(`✓ ${done}`);
         return e;
