@@ -9,11 +9,18 @@
 // replaces the one before (the holder redialled, or another instance took the session over) and gets the newest frame
 // at once. With none for `graceMs`, the part ends its stream and exits; the emulator stays for the session's end.
 //
-// Records, both ways: a u32 length (of what follows), a type byte, then the body. Part → holder: 1 a frame (u32 seq,
-// then the JPEG), 2 a note (why the stream went, UTF-8). Holder → part: 3 control bytes, 4 stop.
+// Records, both ways: a u32 length (of what follows), a type byte, then the body.
+// Part → holder:
+//   1 a JPEG frame (u32 seq, then the JPEG)
+//   2 a note (why the stream went, UTF-8)
+//   5 an H.264 access unit in Annex B (u32 seq, u8 flags [bit 0 = key], u16 width, u16 height, then Annex B bytes)
+// Holder → part:
+//   3 control bytes (forwarded to scrcpy's control socket)
+//   4 stop
+//   5 stream mode: u8 wantH264 (1 = native H.264, 0 = JPEG), u8 wantKey (1 = reset encoder for keyframe + still)
 //
-// The config (argv[2], JSON): portFile, token, graceMs, adb, serial, env, jar, serverPath, scid, serverArgs, ffmpeg,
-// decoderArgs. Everything is the holder's word: what it runs is pinned there (../device/pins.ts, scrcpy_wire.ts).
+// The config (argv[2], JSON): portFile, token, graceMs, adb, serial, env, jar, serverPath, scid, serverArgs, packets,
+// ffmpeg, decoderArgs, jpegArgs. Everything is the holder's word: what it runs is pinned there (../device/pins.ts, scrcpy_wire.ts).
 const { readFileSync, renameSync, writeFileSync } = require("node:fs");
 const { spawn } = require("node:child_process");
 const net = require("node:net");
@@ -21,20 +28,29 @@ const { timingSafeEqual } = require("node:crypto");
 
 const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const env = { ...process.env, ...cfg.env };
-/** Frames wait for a slow link no further than this: past it a frame is dropped, and the newest goes once it drains. */
+/** Frames wait for a slow link no further than this: past it a JPEG is dropped, and the newest goes once it drains. */
 const BACKLOG = 2 * 1024 * 1024;
+const H264_ID = 0x68_32_36_34;
+const RESET_VIDEO = Buffer.from([17]);
 
 let conn = null;
-let newest = null;
+let newestJpeg = null;
+let newestKeyH264 = null;
 let held = false;
 let note = null;
 let stopped = false;
 let grace = null;
 let server = null;
 let decoder = null;
+let decoderFed = false;
 let video = null;
 let control = null;
 let forward = 0;
+let seq = 0;
+let wantJpeg = !cfg.packets;
+let sizeNow = [576, 1280];
+let configNal = null;
+let needKeyReset = false;
 
 const log = (m) => process.stderr.write(`${new Date().toISOString()} ${m}\n`);
 function record(type, body) {
@@ -113,6 +129,120 @@ async function connect(port) {
 const SOI = Buffer.from([0xff, 0xd8]);
 const EOI = Buffer.from([0xff, 0xd9]);
 
+function startJpegDecoder() {
+  if (decoder || stopped) return;
+  const args = cfg.packets && cfg.jpegArgs ? cfg.jpegArgs : cfg.decoderArgs;
+  decoder = spawn(cfg.ffmpeg, args, { stdio: ["pipe", "pipe", "ignore"] });
+  decoderFed = false;
+  decoder.on("error", (e) => fail(`cannot start ffmpeg: ${e.message}`));
+  decoder.stdin.on("error", () => {});
+  decoder.once("close", () => {
+    const dead = decoder;
+    decoder = null;
+    if (!cfg.packets && dead) fail("the screen's decoder stopped");
+  });
+  let buf = Buffer.alloc(0);
+  decoder.stdout.on("data", (d) => {
+    buf = buf.length ? Buffer.concat([buf, d]) : d;
+    for (;;) {
+      const s = buf.indexOf(SOI);
+      if (s < 0) return void (buf = Buffer.alloc(0));
+      const e = buf.indexOf(EOI, s + 2);
+      if (e < 0) return void (buf = buf.subarray(s));
+      const jpeg = buf.subarray(s, e + 2);
+      buf = buf.subarray(e + 2);
+      const body = Buffer.alloc(4 + jpeg.length);
+      body.writeUInt32BE(++seq >>> 0, 0);
+      jpeg.copy(body, 4);
+      newestJpeg = record(1, body);
+      offer(newestJpeg, true);
+    }
+  });
+}
+
+function stopJpegDecoder() {
+  if (!decoder) return;
+  const d = decoder;
+  decoder = null;
+  decoderFed = false;
+  try {
+    d.stdin.end();
+  } catch {}
+  try {
+    d.kill("SIGKILL");
+  } catch {}
+}
+
+function feedDecoder(au, key) {
+  if (!decoder) return;
+  if (!decoderFed && !key) return;
+  decoderFed = true;
+  try {
+    decoder.stdin.write(au);
+  } catch {}
+}
+
+function requestKeyframe() {
+  if (control && !control.destroyed) control.write(RESET_VIDEO);
+  else needKeyReset = true;
+}
+
+function emitH264(au, key) {
+  const [w, h] = sizeNow;
+  const body = Buffer.alloc(9 + au.length);
+  body.writeUInt32BE(++seq >>> 0, 0);
+  body[4] = key ? 1 : 0;
+  body.writeUInt16BE(w & 0xffff, 5);
+  body.writeUInt16BE(h & 0xffff, 7);
+  au.copy(body, 9);
+  const rec = record(5, body);
+  if (key) newestKeyH264 = rec;
+  offer(rec, false);
+}
+
+function startPacketPump(v, rest) {
+  let buf = Buffer.alloc(0);
+  let hasCodec = false;
+  const push = (chunk) => {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
+    for (;;) {
+      if (!hasCodec) {
+        if (buf.length < 4) return;
+        const codec = buf.readUInt32BE(0);
+        if (codec !== H264_ID) return fail(`scrcpy's stream is not H.264 (codec ${codec})`);
+        hasCodec = true;
+        buf = buf.subarray(4);
+        continue;
+      }
+      if (buf.length < 12) return;
+      const word = buf.readUInt32BE(0);
+      if (word & 0x8000_0000) {
+        sizeNow = [buf.readUInt32BE(4), buf.readUInt32BE(8)];
+        buf = buf.subarray(12);
+        continue;
+      }
+      const length = buf.readUInt32BE(8);
+      if (buf.length < 12 + length) return;
+      const data = buf.subarray(12, 12 + length);
+      buf = buf.subarray(12 + length);
+      if (word & 0x4000_0000) {
+        configNal = Buffer.from(data);
+        continue;
+      }
+      const key = (word & 0x2000_0000) !== 0;
+      const au = key && configNal ? Buffer.concat([configNal, data]) : Buffer.from(data);
+      emitH264(au, key);
+      if (wantJpeg) {
+        if (!decoder) startJpegDecoder();
+        feedDecoder(au, key);
+      }
+    }
+  };
+  v.on("data", push);
+  if (rest.length) push(rest);
+  v.resume();
+}
+
 async function start() {
   const pushed = await adb(["push", cfg.jar, cfg.serverPath]);
   if (pushed.code !== 0) throw new Error(`adb could not push scrcpy's server: ${pushed.err.trim()}`);
@@ -126,33 +256,20 @@ async function start() {
   control = c;
   control.on("error", () => {});
   control.on("data", () => {});
-  decoder = spawn(cfg.ffmpeg, cfg.decoderArgs, { stdio: ["pipe", "pipe", "ignore"] });
-  decoder.on("error", (e) => fail(`cannot start ffmpeg: ${e.message}`));
-  decoder.stdin.on("error", () => {});
-  if (rest.length) decoder.stdin.write(rest);
-  video.pipe(decoder.stdin);
-  video.resume();
+  if (needKeyReset) {
+    needKeyReset = false;
+    requestKeyframe();
+  }
   video.on("error", () => {});
   video.once("close", () => fail("the screen's stream ended"));
-  decoder.once("close", () => fail("the screen's decoder stopped"));
-  let buf = Buffer.alloc(0);
-  let seq = 0;
-  decoder.stdout.on("data", (d) => {
-    buf = buf.length ? Buffer.concat([buf, d]) : d;
-    for (;;) {
-      const s = buf.indexOf(SOI);
-      if (s < 0) return void (buf = Buffer.alloc(0));
-      const e = buf.indexOf(EOI, s + 2);
-      if (e < 0) return void (buf = buf.subarray(s));
-      const jpeg = buf.subarray(s, e + 2);
-      buf = buf.subarray(e + 2);
-      const body = Buffer.alloc(4 + jpeg.length);
-      body.writeUInt32BE(++seq >>> 0, 0);
-      jpeg.copy(body, 4);
-      newest = record(1, body);
-      offer(newest, true);
-    }
-  });
+  if (cfg.packets) {
+    startPacketPump(video, rest);
+  } else {
+    startJpegDecoder();
+    if (rest.length) decoder.stdin.write(rest);
+    video.pipe(decoder.stdin);
+    video.resume();
+  }
 }
 
 function end() {
@@ -190,6 +307,7 @@ const arm = () => {
 
 const token = Buffer.from(String(cfg.token));
 const listener = net.createServer((sock) => {
+  sock.setNoDelay(true);
   sock.on("error", () => {});
   let buf = Buffer.alloc(0);
   let mine = false;
@@ -206,13 +324,16 @@ const listener = net.createServer((sock) => {
       conn = sock;
       clearTimeout(grace);
       sock.on("drain", () => {
-        if (held && newest && conn === sock) {
+        if (held && newestJpeg && conn === sock) {
           held = false;
-          sock.write(newest);
+          sock.write(newestJpeg);
         }
       });
       if (note) sock.write(record(2, Buffer.from(note)));
-      else if (newest) sock.write(newest);
+      else {
+        if (newestJpeg) sock.write(newestJpeg);
+        if (newestKeyH264) sock.write(newestKeyH264);
+      }
     }
     while (buf.length >= 5) {
       const len = buf.readUInt32BE(0);
@@ -222,6 +343,18 @@ const listener = net.createServer((sock) => {
       buf = buf.subarray(4 + len);
       if (type === 3) control?.write(body);
       else if (type === 4) void stop();
+      else if (type === 5 && cfg.packets) {
+        const wantH264 = body[0] === 1;
+        const wantKey = body[1] === 1;
+        wantJpeg = !wantH264;
+        if (wantJpeg) {
+          startJpegDecoder();
+          requestKeyframe();
+        } else {
+          stopJpegDecoder();
+          if (wantKey) requestKeyframe();
+        }
+      }
     }
   });
   sock.once("close", () => {

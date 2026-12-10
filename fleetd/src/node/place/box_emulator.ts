@@ -37,7 +37,7 @@ import {
   type Sdk,
   wrapperScript,
 } from "../device/pins.ts";
-import { DECODER_ARGS, SERVER_PATH, serverArgs } from "../device/scrcpy_wire.ts";
+import { DECODER_ARGS, JPEG_ARGS, SERVER_PATH, serverArgs } from "../device/scrcpy_wire.ts";
 import type { Box } from "../sandbox/box.ts";
 
 /** What the emulator needs of its box. */
@@ -55,7 +55,7 @@ export const ANDROID_SIZE: [number, number] = [576, 1280];
 /** How long the emulator may take to boot once the SDK is in the box (fetching it has its own 900 s, prepareScript);
  * how long the part waits for a new connection once one dropped; how long a new holder tries to reach a part that
  * should be listening (a test's own, each). */
-export const timing = { upMs: 300_000, graceMs: GRACE_MS, reachMs: 10_000, pollMs: 2_000 };
+export const timing = { upMs: 300_000, graceMs: GRACE_MS, reachMs: 10_000, pollMs: 400 };
 
 const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -68,13 +68,17 @@ const killSession = (file: string) => `p=$(cat ${shq(file)} 2>/dev/null); case "
 /** A stream to `at` on the box's loopback once something listens there, trying again until `ms` is up. */
 async function dialUntil(box: Pick<Box, "dial">, at: number, ms: number): Promise<Duplex> {
   const deadline = Date.now() + ms;
+  const delays = [10, 15, 25, 50, 100];
+  let attempt = 0;
   for (;;) {
     try {
-      return await box.dial("127.0.0.1", at);
+      const s = await box.dial("127.0.0.1", at);
+      (s as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
+      return s;
     } catch (e) {
       if (Date.now() > deadline) throw new Error(`nothing answered in the box within ${ms / 1000} s: ${(e as Error).message}`);
     }
-    await Bun.sleep(100);
+    await Bun.sleep(delays[Math.min(attempt++, delays.length - 1)]!);
   }
 }
 
@@ -246,7 +250,8 @@ export function startScript(pidFile: string): string {
   const s = boxSdk();
   return [
     `${shq(s.adb)} start-server >/dev/null 2>&1`,
-    `setsid ${shq(s.emulator)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot -accel on -port ${CONSOLE} </dev/null >${shq(`${BOX_ROOT}/emulator.log`)} 2>&1 &`,
+    // Allow Quick Boot snapshot reuse across sessions in the same box instead of forcing a ~60s cold boot every time.
+    `setsid ${shq(s.emulator)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -accel on -port ${CONSOLE} </dev/null >${shq(`${BOX_ROOT}/emulator.log`)} 2>&1 &`,
     `echo $! > ${shq(pidFile)}`,
     "",
   ].join("\n");
@@ -254,8 +259,6 @@ export function startScript(pidFile: string): string {
 
 const booted = async (box: AndroidBox) =>
   (await sh(box, `${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null || true`, 30).catch(() => "")).trim() === "1";
-const running = async (box: AndroidBox) =>
-  (await sh(box, `[ -f ${shq(PID_FILE)} ] && kill -0 "$(cat ${shq(PID_FILE)})" 2>/dev/null && echo up || true`).catch(() => "")).trim() === "up";
 
 /**
  * The box's emulator, booted, with everything that drives it fetched: the first time in a box that fetches the pinned
@@ -265,9 +268,13 @@ const running = async (box: AndroidBox) =>
 export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> {
   const why = await kvmIn(box);
   if (why) throw new Error(`${why}, and the Android emulator needs KVM`);
-  await sh(box, prepareScript(), 900);
-  await sh(box, toolsScript(), 900);
-  if ((await running(box)) && (await booted(box))) return { reattached: true };
+  await sh(box, `${prepareScript()}\n${toolsScript()}`, 900);
+  const upAndBooted = await sh(
+    box,
+    `if [ -f ${shq(PID_FILE)} ] && kill -0 "$(cat ${shq(PID_FILE)})" 2>/dev/null && [ "$(${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then echo ready; fi`,
+    30,
+  ).catch(() => "");
+  if (upAndBooted.trim() === "ready") return { reattached: true };
   await stopEmulator(box);
   await sh(box, startScript(PID_FILE));
   const deadline = Date.now() + timing.upMs;
@@ -332,12 +339,16 @@ export async function startPart(box: AndroidBox, sessionId: string): Promise<Par
     jar: sdk.scrcpyServer,
     serverPath: SERVER_PATH,
     scid,
-    serverArgs: serverArgs(scid),
+    packets: true,
+    serverArgs: serverArgs(scid, true),
     ffmpeg: sdk.ffmpeg,
     decoderArgs: DECODER_ARGS,
+    jpegArgs: JPEG_ARGS,
   };
-  await box.write(`${BOX_ROOT}/android_part.mjs`, enc(part), 0o644);
-  await box.write(`${dir}/config.json`, enc(JSON.stringify(config)), 0o600);
+  await Promise.all([
+    box.write(`${BOX_ROOT}/android_part.mjs`, enc(part), 0o644),
+    box.write(`${dir}/config.json`, enc(JSON.stringify(config)), 0o600),
+  ]);
   await sh(box, `cd ${shq(dir)} && setsid bun ${shq(`${BOX_ROOT}/android_part.mjs`)} config.json </dev/null >>part.log 2>&1 & echo $! > ${shq(`${dir}/part.pid`)}`);
   const deadline = Date.now() + timing.reachMs;
   for (;;) {
@@ -348,7 +359,7 @@ export async function startPart(box: AndroidBox, sessionId: string): Promise<Par
       await stopPart(box, sessionId);
       throw new Error(`the screen's part didn't start in the box within ${timing.reachMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
     }
-    await Bun.sleep(Math.min(timing.pollMs, 200));
+    await Bun.sleep(Math.min(timing.pollMs, 25));
   }
 }
 
@@ -362,6 +373,8 @@ export const stopPart = (box: Pick<Box, "run">, sessionId: string) => {
 export type PartEvents = {
   /** A frame of the screen, as JPEG: `seq` 1, 2, … for the part's stream. */
   frame(seq: number, jpeg: Uint8Array): void;
+  /** A native H.264 access unit from scrcpy (`packets: true`). */
+  h264?(seq: number, key: boolean, width: number, height: number, data: Uint8Array): void;
   /** Why the stream went, in the part's words. */
   note(text: string): void;
   /** The connection dropped (the box's link, the part's grace, the part's end). */
@@ -386,6 +399,7 @@ export class PartLink {
     token: string,
     private readonly on: PartEvents,
   ) {
+    (stream as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
     stream.on("data", (d: Buffer) => this.data(d));
     stream.on("error", () => {});
     stream.once("close", () => this.close());
@@ -408,7 +422,15 @@ export class PartLink {
       const body = this.buf.subarray(5, 4 + len);
       this.buf = this.buf.subarray(4 + len);
       if (type === 1 && body.length > 4) this.on.frame(body.readUInt32BE(0), Uint8Array.from(body.subarray(4)));
-      else if (type === 2) this.on.note(body.toString("utf8"));
+      else if (type === 5 && body.length > 9) {
+        this.on.h264?.(
+          body.readUInt32BE(0),
+          (body[4]! & 1) !== 0,
+          body.readUInt16BE(5),
+          body.readUInt16BE(7),
+          Uint8Array.from(body.subarray(9)),
+        );
+      } else if (type === 2) this.on.note(body.toString("utf8"));
     }
   }
 
@@ -422,6 +444,12 @@ export class PartLink {
     if (this.gone) return false;
     for (const m of messages) this.stream.write(record(3, m));
     return true;
+  }
+
+  /** Tells the part whether watchers decode H.264 directly (1) or need JPEG fallback (0), and whether a keyframe is wanted. */
+  want(video: boolean, key = false): void {
+    if (this.gone) return;
+    this.stream.write(record(5, Uint8Array.of(video ? 1 : 0, key ? 1 : 0)));
   }
 
   /** Tells the part to end its stream and exit, then drops the connection. */

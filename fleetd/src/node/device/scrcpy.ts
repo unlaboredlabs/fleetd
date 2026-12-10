@@ -94,7 +94,9 @@ async function connect(port: number): Promise<{ video: Sock; control: Sock; rest
 }
 
 /** How long a still's decode may take before the frames it holds back go without it. */
-const STILL_MS = 1_000;
+const STILL_MS = 250;
+/** Past this many buffered frames in a GOP, decode the still without blocking live H.264 frames. */
+const HOLD_MAX_UNITS = 60;
 /** The frames since the last keyframe are kept for a still up to this many bytes (the device makes one each 10 s, at
  * 2.5 Mbit/s at most: about 3 MB); past it, none until the next. */
 const GOP_BYTES = 4 << 20;
@@ -356,12 +358,19 @@ export class Stream {
     else this.stillNext = true;
   }
 
-  /** The last of `units` as a still, the frames that come meanwhile held back until it goes. */
+  /** The last of `units` as a still; short GOPs hold live frames briefly so the JPEG precedes the keyframe, while
+   * long GOPs emit the still asynchronously without stalling the live H.264 stream. */
   private stillOf(units: Uint8Array[]): void {
     const size = this.sizeNow;
     if (this.held || !size) return;
-    this.held = [];
     const atMs = this.atMs();
+    if (units.length > HOLD_MAX_UNITS) {
+      void this.lastOf(units).then((jpeg) => {
+        if (jpeg && !this.stopped) this.emit({ jpeg, width: size[0], height: size[1], atMs });
+      });
+      return;
+    }
+    this.held = [];
     void this.lastOf(units).then((jpeg) => this.release(jpeg, size, atMs));
   }
 

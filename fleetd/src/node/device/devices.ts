@@ -124,6 +124,7 @@ type Open = {
   newest?: Frame;
   size?: [number, number];
   pump?: Pump;
+  wantVideo: boolean;
   pressed: boolean;
   ticker?: Timer;
   /** Set once it ends or this holder lets go: a late frame or drop starts nothing. */
@@ -292,6 +293,7 @@ export class AndroidSessions {
       recording,
       scrub: new Scrub(this.host.secrets(s.thread)),
       touched: Date.now(),
+      wantVideo: true,
       pressed: false,
       over: false,
       redials: 0,
@@ -324,6 +326,20 @@ export class AndroidSessions {
         entry.recording.video?.frame(jpeg, frame.atMs);
         entry.pump?.offer(frame);
       },
+      h264: (seq, key, width, height, data) => {
+        if (entry.over) return;
+        entry.size = [width, height];
+        const atMs = this.offsetMs(entry);
+        const frame: Frame = { seq, jpeg: new Uint8Array(0), width, height, atMs, video: { data, key } };
+        if (key) entry.newest = frame;
+        const took = entry.recording.video?.h264?.(data, key, [width, height], atMs);
+        if (took === false && entry.wantVideo && !entry.pump) {
+          // Recording only accepts JPEGs: ask the part to decode JPEGs.
+          entry.wantVideo = false;
+          entry.link?.want(false, false);
+        }
+        if (entry.wantVideo) entry.pump?.offer(frame);
+      },
       note: (text) => {
         if (!entry.over) this.addNote(entry, `no video or live view: ${text}`);
       },
@@ -341,6 +357,7 @@ export class AndroidSessions {
     if (!link.open) return void this.redial(entry);
     entry.link = link;
     entry.linkedAt = Date.now();
+    link.want(entry.wantVideo, entry.pump !== undefined);
   }
 
   /**
@@ -504,12 +521,18 @@ export class AndroidSessions {
       entry.pump = undefined;
       return;
     }
+    const wantVideo = frame.video === true;
+    const switched = entry.wantVideo !== wantVideo;
+    entry.wantVideo = wantVideo;
     if (entry.pump) {
       entry.pump.kbps = frame.kbps;
+      entry.pump.relay = frame.relay;
+      if (switched || frame.key) entry.link?.want(wantVideo, frame.key === true || wantVideo);
       return;
     }
-    entry.pump = new Pump(entry.id, () => entry.control, (f) => this.host.send({ t: "browser_frame", ...f }), frame.kbps);
-    if (entry.newest) entry.pump.offer(entry.newest);
+    entry.pump = new Pump(entry.id, () => entry.control, (f) => this.host.send({ t: "browser_frame", ...f }), frame.kbps, frame.relay);
+    entry.link?.want(wantVideo, true);
+    if (entry.newest && (wantVideo ? entry.newest.video !== undefined : entry.newest.video === undefined)) entry.pump.offer(entry.newest);
   }
 
   /** A person's input, while they have control: one finger, a scroll, a key or text, to the part. */
