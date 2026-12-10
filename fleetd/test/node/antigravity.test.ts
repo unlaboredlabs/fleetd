@@ -202,6 +202,8 @@ test("agy's give-up notices: its known words as a reply's last line, else a repl
   expect(failure("Our servers are experiencing high traffic right now, please try again in a minute.")?.class).toBe("overloaded");
   // agy 1.5.14 against an endpoint answering 503 every time, then other statuses and words agy may use.
   const refused = "\n⚠ agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []\n";
+  expect(failure(`Looking at the diff.${refused}`, refused)).toMatchObject({ class: "overloaded", apiStatus: 503 });
+  expect(failure("Looking at the diff.\n⚠ agent executor error: Error 503", "Error 503")).toBeUndefined();
   expect(failure(refused)).toMatchObject({ class: "overloaded", apiStatus: 503, message: "agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []" });
   expect(failure("\n⚠ agent executor error: Error 429, Message: Resource exhausted., Status: RESOURCE_EXHAUSTED\n")?.class).toBe("rate_limit");
   expect(failure("\n⚠ agent executor error: Error 400, Message: Invalid argument.\n")?.class).toBe("invalid_request");

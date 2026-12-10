@@ -63,13 +63,16 @@ const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
 const AGY_NOTICE = /^\n⚠\s*([^\n]+)\n$/u;
 /** agy 1.5's own words for it, which end a reply's last line as they are, the warning sign or not. */
 const AGY_GAVE_UP = [/^there was a network issue connecting to the server, please try again\.?$/i, /^our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
+/** agy's own failed call (`agent executor error: … Error 503, Message: …`), a notice whatever came before it. */
+const AGY_EXECUTOR = /^agent executor error:/i;
 /** A notice in other words is agy's when it is the whole reply and says something failed. */
 const FAILED_WORDS = /\berror\b|\bfail|try again|network|connect|unavailable|timed? ?out|server|quota|exceeded|limit|overloaded|busy|traffic/i;
 
 /**
  * agy's words for giving up, with the HTTP status they name, when the turn's reply ends with them: its known words as
- * the reply's last line, or, in any words that say something failed, a reply that is all one chunk in a notice's shape
- * (`last`, the turn's last chunk). The model's own text ends the turn as it is, a warning sign of its own included.
+ * the reply's last line, its executor error as the reply's last chunk in a notice's shape (`last`), or, in any words
+ * that say something failed, a reply that is all one such chunk. The model's own text ends the turn as it is, a
+ * warning sign of its own included.
  */
 export function gaveUp(reply: string, last = ""): { text: string; status?: number } | undefined {
   const line = reply.trimEnd().split("\n").pop()!.trim().replace(/^\W+/u, "");
@@ -77,7 +80,7 @@ export function gaveUp(reply: string, last = ""): { text: string; status?: numbe
   const text =
     AGY_GAVE_UP.some((r) => r.test(line))
       ? line
-      : notice !== undefined && reply.trim() === last.trim() && FAILED_WORDS.test(notice)
+      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
         ? notice
         : undefined;
   if (text === undefined) return undefined;
