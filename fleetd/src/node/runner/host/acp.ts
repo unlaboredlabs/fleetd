@@ -60,7 +60,7 @@ const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
  * words instead, classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit, a 400 a bad
  * request), so the node tries a passing one again as it does Claude's.
  */
-const AGY_NOTICE = /^\n⚠\s*([^\n]+)\n$/u;
+const AGY_NOTICE = /^\n⚠\uFE0F?\s*([^\n]+)\n$/u;
 /** agy 1.5's own words for it, which end a reply's last line as they are, the warning sign or not. */
 const AGY_GAVE_UP = [/^there was a network issue connecting to the server, please try again\.?$/i, /^our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
 /** agy's own failed call (`agent executor error: … Error 503, Message: …`), a notice whatever came before it. */
@@ -612,6 +612,9 @@ export class AcpDriver {
       ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
     };
     const reason = str(result?.stopReason);
+    // The running prompt answered because a steer took its turn over: the turn goes on as the steer's, a give-up
+    // notice of agy's included, as the steer's prompt asks the model again.
+    const steer = this.#steering !== runId ? this.#steering : undefined;
     let outcome: RunOutcome;
     if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
     else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
@@ -619,10 +622,7 @@ export class AcpDriver {
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
     // fx ends a turn its provider refused (a key it wouldn't take, no credit left) `refused`, its reply saying why.
     else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
-    else outcome = this.#replied(now);
-    // The running prompt answered because a steer took its turn over: the turn goes on as the steer's.
-    const steer = this.#steering !== runId ? this.#steering : undefined;
-    if (steer !== undefined && "Completed" in (outcome as object)) outcome = { Superseded: { by: steer } };
+    else outcome = steer !== undefined ? { Superseded: { by: steer } } : this.#replied(now);
     this.#superseding = undefined;
     this.#end(runId, outcome, usage, now, out);
     if (steer !== undefined) {

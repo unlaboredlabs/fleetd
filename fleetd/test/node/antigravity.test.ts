@@ -190,6 +190,17 @@ test("agy's give-up notice ends the turn Failed as a network failure, its text k
   await run.end();
 });
 
+test("a turn agy gives up on as a steer takes it over is superseded, not failed: the steer's turn asks the model again", async () => {
+  const run = await Run.fresh({}, { GEMINI_API_KEY: "team-key" });
+  run.session.command({ Send: { run_id: "r1", text: "hang-drop", mode: "plain" } });
+  await until(() => run.requests().some((r) => r.method === "session/prompt"), "r1 is out");
+  run.session.command({ Send: { run_id: "r2", text: "do this instead", mode: "boundary" } });
+  await until(() => run.ended("r2") !== undefined, "r2 ends");
+  expect((run.ended("r1") as Extract<RunnerEvent, { RunEnded: unknown }>).RunEnded.outcome).toEqual({ Superseded: { by: "r2" } });
+  expect((run.ended("r2") as Extract<RunnerEvent, { RunEnded: unknown }>).RunEnded.outcome).toEqual({ Completed: { text: "hello" } });
+  await run.end();
+});
+
 test("agy's give-up notices: its known words as a reply's last line, else a reply that is all one notice saying something failed", () => {
   const failure = (reply: string, last = reply) => {
     const said = gaveUp(reply, last);
@@ -204,6 +215,8 @@ test("agy's give-up notices: its known words as a reply's last line, else a repl
   const refused = "\n⚠ agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []\n";
   expect(failure(`Looking at the diff.${refused}`, refused)).toMatchObject({ class: "overloaded", apiStatus: 503 });
   expect(failure("Looking at the diff.\n⚠ agent executor error: Error 503", "Error 503")).toBeUndefined();
+  // The emoji form of the sign too.
+  expect(failure("Looking.\n⚠️ agent executor error: Error 503\n", "\n⚠️ agent executor error: Error 503\n")).toMatchObject({ class: "overloaded", apiStatus: 503, message: "agent executor error: Error 503" });
   expect(failure(refused)).toMatchObject({ class: "overloaded", apiStatus: 503, message: "agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []" });
   expect(failure("\n⚠ agent executor error: Error 429, Message: Resource exhausted., Status: RESOURCE_EXHAUSTED\n")?.class).toBe("rate_limit");
   expect(failure("\n⚠ agent executor error: Error 400, Message: Invalid argument.\n")?.class).toBe("invalid_request");
