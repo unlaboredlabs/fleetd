@@ -70,6 +70,7 @@ export class HostMonitors {
   readonly #onWake: (text: string) => void;
   readonly #onAllEnded: (() => void) | undefined;
   readonly #active = new Map<string, Active>();
+  readonly #spawnId = randomUUID().slice(0, 8);
   #server: NetServer | undefined;
   #seq = 0;
   #stopped = false;
@@ -123,7 +124,7 @@ export class HostMonitors {
 
   arm(req: MonitorRequest, opts?: { wakeNote?: string }): MonitorResponse {
     if (this.#stopped) return { ok: false, error: "Session host is shutting down." };
-    const id = `mon-${++this.#seq}`;
+    const id = `mon-${this.#spawnId}-${++this.#seq}`;
     const description = typeof req.description === "string" && req.description.trim() ? req.description.trim() : undefined;
     const label = description ?? id;
     const timeoutMs = clampTimeout(req.timeout_ms);

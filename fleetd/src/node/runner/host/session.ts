@@ -15,6 +15,7 @@
 // Latency: each stdout chunk is mapped as soon as it is read; the text deltas of one message read in one chunk go out
 // as one Delta, and a delta is never held back waiting for more.
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { nowIso } from "../../util.ts";
 import { dedupe, signal, type Proc } from "../procs.ts";
@@ -229,6 +230,7 @@ class Live {
   #err = new Lines();
   #ended = 0;
   #endedWaiter: (() => void) | undefined;
+  readonly #spawnId = randomUUID().slice(0, 8);
   #monitorSeq = 0;
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
@@ -318,7 +320,7 @@ class Live {
 
   wakeFromMonitor(text: string): void {
     if (this.#phase !== "running") return;
-    this.#command({ Send: { run_id: `${this.sessionId}-monitor-${++this.#monitorSeq}`, text, mode: "plain" } });
+    this.#command({ Send: { run_id: `${this.sessionId}-monitor-${this.#spawnId}-${++this.#monitorSeq}`, text, mode: "plain" } });
   }
 
   monitorsEnded(): void {
@@ -516,7 +518,8 @@ class Live {
     this.#unpushedHeadCount++;
     this.#unpushedTotal++;
 
-    const watchId = `fleetd-unpushed-${++this.#monitorSeq}`;
+    const seq = ++this.#monitorSeq;
+    const watchId = `fleetd-unpushed-${this.#spawnId}-${seq}`;
     const wakeText = unpushedWakeMessage(found);
     // Keep SessionService.#stopIdle from closing the process (especially Claude) before RunStarted arrives.
     this.#queue.push(
@@ -531,7 +534,7 @@ class Live {
     );
     this.#queue.push(event);
     this.#queue.push({ WatchEnded: { tool_use_id: watchId } });
-    const runId = `${this.sessionId}-unpushed-${this.#monitorSeq}`;
+    const runId = `${this.sessionId}-unpushed-${this.#spawnId}-${seq}`;
     this.#take(this.mapper.send(runId, wakeText, "plain"));
   }
 

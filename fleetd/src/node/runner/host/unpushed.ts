@@ -246,8 +246,8 @@ function pickRemote(cwd: string): string | undefined {
   return remotes.length === 1 ? remotes[0] : undefined;
 }
 
-function revListCount(cwd: string, range: string): number {
-  const out = gitSync(cwd, ["rev-list", "--count", range]);
+function revListCount(cwd: string, args: string[]): number {
+  const out = gitSync(cwd, ["rev-list", "--count", ...args]);
   const n = out !== undefined ? Number.parseInt(out, 10) : 0;
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
@@ -295,12 +295,14 @@ export function inspectUnpushed(input: InspectInput): UnpushedResult | undefined
     const remoteSha = gitSync(cwd, ["rev-parse", "--verify", "-q", `refs/remotes/${remote}/${branch}^{commit}`]);
     if (remoteSha) {
       compareTarget = `${remote}/${branch}`;
-      ahead = headSha === remoteSha ? 0 : revListCount(cwd, `${remoteSha}..HEAD`);
+      ahead = headSha === remoteSha ? 0 : revListCount(cwd, ["HEAD", "--not", `--remotes=${remote}`]);
     } else if (headSha !== sessionStartHead || runningCheck !== undefined) {
       const base = remoteBase(cwd, remote);
       if (base) {
         compareTarget = base.name;
-        ahead = headSha === base.sha ? 0 : revListCount(cwd, `${base.sha}..HEAD`);
+        // Count only commits not held by any remote-tracking ref on `remote`, so a takeover writer that pushed
+        // `HEAD:<other PR branch>` is not treated as unpushed.
+        ahead = headSha === base.sha ? 0 : revListCount(cwd, ["HEAD", "--not", `--remotes=${remote}`]);
       }
     }
   }

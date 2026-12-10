@@ -670,4 +670,163 @@ rl.on("line", (line) => {
     expect(cmdlineMatchesCheck(["bun", "run", "check"], "bun run check")).toBe(true);
     expect(cmdlineMatchesCheck(["sleep", "300"], "scripts/check.sh")).toBe(false);
   }, 25_000);
+
+  test("takeover writer pushing HEAD to a differently-named PR branch is not treated as unpushed", () => {
+    const repo = makeWriterRepo("fleetd/T100-original");
+    const takeoverWt = join(repo.root, "takeover-wt");
+    const baseSha = git(repo.mainRepo, "rev-parse", "origin/main");
+    git(repo.mainRepo, "worktree", "add", "--no-track", "-b", "fleetd/T200-takeover", takeoverWt, `origin/${repo.branch}`);
+
+    // Before push: local commit on fleetd/T200-takeover is unpushed.
+    writeFileSync(join(takeoverWt, "file.txt"), "takeover-fix\n");
+    git(takeoverWt, "add", "file.txt");
+    git(takeoverWt, "commit", "-m", "Takeover review fix");
+    expect(
+      inspectUnpushed({ cwd: takeoverWt, sessionStartHead: baseSha, sessionPid: process.pid, marker: "m" })?.kind,
+    ).toBe("unpushed");
+
+    // Push to the original PR branch (`HEAD:fleetd/T100-original`), not `fleetd/T200-takeover`.
+    git(takeoverWt, "push", "origin", `HEAD:${repo.branch}`);
+    expect(
+      inspectUnpushed({ cwd: takeoverWt, sessionStartHead: baseSha, sessionPid: process.pid, marker: "m" }),
+    ).toBeUndefined();
+  });
+
+  test("multi-round SessionService wake run IDs never collide across session-host restarts so stopIdle cannot kill round 2 mid-push", async () => {
+    const repo = makeWriterRepo("fleetd/T10585-rounds");
+    git(repo.mainRepo, "worktree", "remove", "--force", repo.wt);
+    const homeDir = tempDir("fleetd-rounds-home-");
+
+    const fakeBin = join(homeDir, "fake-claude.sh");
+    const scriptTs = join(homeDir, "fake-claude.ts");
+    // Fake Claude that across two separate session-host processes:
+    // - On each primary prompt (r1 / r2): commits locally (marks checked) and ends turn without pushing.
+    // - On each unpushed wake prompt: waits 150ms (giving hub stopIdle time to race), then pushes and finishes.
+    writeFileSync(
+      scriptTs,
+      `
+import { createInterface } from "node:readline";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+if (process.argv.includes("--version")) {
+  console.log("2.1.332 (Claude Code)");
+  process.exit(0);
+}
+
+const cwd = process.cwd();
+const branch = ${JSON.stringify(repo.branch)};
+const out = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\\n");
+const run = (cmd: string[]) => Bun.spawnSync(cmd, {
+  cwd,
+  env: {
+    ...process.env,
+    GIT_AUTHOR_NAME: "devbox",
+    GIT_AUTHOR_EMAIL: "devbox@example.test",
+    GIT_COMMITTER_NAME: "devbox",
+    GIT_COMMITTER_EMAIL: "devbox@example.test",
+  },
+  stdout: "pipe",
+  stderr: "pipe",
+});
+
+out({ type: "system", subtype: "init", claude_code_version: "2.1.332", model: "claude-sonnet", cwd });
+let n = 0;
+const rl = createInterface({ input: process.stdin });
+rl.on("line", async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request") {
+    out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+    return;
+  }
+  if (msg.type !== "user") return;
+  if (msg.uuid) out({ type: "command_lifecycle", command_uuid: msg.uuid, state: "started" });
+  n++;
+  const text = typeof msg.message?.content === "string" ? msg.message.content : "";
+  if (text.includes("Push your branch before ending your turn")) {
+    await Bun.sleep(150);
+    const pushed = run(["git", "push", "origin", branch]);
+    const reply = "Pushed exit=" + pushed.exitCode;
+    out({ type: "assistant", message: { id: "m" + n, content: [{ type: "text", text: reply }] } });
+    out({ type: "result", subtype: "success", is_error: false, result: reply });
+  } else {
+    writeFileSync(join(cwd, "file.txt"), "round-" + text + "\\n");
+    run(["git", "add", "file.txt"]);
+    run(["git", "commit", "-m", "Commit " + text]);
+    const gitDir = run(["git", "rev-parse", "--path-format=absolute", "--git-dir"]).stdout.toString("utf8").trim();
+    const tree = run(["git", "rev-parse", "HEAD^{tree}"]).stdout.toString("utf8").trim();
+    writeFileSync(join(gitDir, ${JSON.stringify(CHECKED)}), tree + "\\n");
+    out({ type: "assistant", message: { id: "m" + n, content: [{ type: "text", text: "Committed " + text }] } });
+    out({ type: "result", subtype: "success", is_error: false, result: "Committed " + text });
+  }
+});
+`,
+    );
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} run ${JSON.stringify(scriptTs)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const fleetdMain = join(import.meta.dir, "../../src/main.ts");
+    const service = await SessionService.start({
+      home: homeDir,
+      claudeEnv: join(homeDir, "claude.env"),
+      baseEnv: { HOME: process.env.HOME ?? homeDir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      claudeBin: fakeBin,
+      fleetd: [process.execPath, fleetdMain],
+      retryScheduleMs: [],
+      idleReapMs: 600_000,
+    });
+    cleanups.push(() => service.stopAll());
+
+    let seq = 0;
+    const call = (op: string, args: Record<string, unknown>) => service.handle({ id: `c${++seq}`, call: { op, ...args } as never });
+    await call("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo.mainRepo });
+
+    // Round 1: launches session-host #1, commits without pushing, wakes, pushes, then closes idle session-host #1.
+    const launched = await call("launch", {
+      sessionId: "w2",
+      projectId: "p1",
+      runtimeMode: "full-access",
+      workspace: { type: "worktree", baseRef: "main", branch: repo.branch },
+      prompt: "round-1",
+      runId: "r1",
+      role: "worker",
+    });
+    const wtPath = (launched.result as { ok: { summary: { worktreePath: string } } }).ok.summary.worktreePath;
+    await until(
+      "round 1 wake pushed and completed",
+      () => {
+        const runs = service.store.runs("w2");
+        return runs.length >= 2 && runs.every((r) => r.status === "completed");
+      },
+      15_000,
+    );
+    expect(git(wtPath, "rev-parse", "HEAD")).toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
+
+    // Close idle session-host #1 so round 2 spawns a fresh session-host #2.
+    await call("stop", { sessionId: "w2", idle: true });
+    expect(service.store.session("w2")?.local.pid).toBeUndefined();
+
+    // Round 2: review fix round on session-host #2.
+    await call("send", { sessionId: "w2", runId: "r2", text: "round-2" });
+    await until(
+      "round 2 primary run completed and wake started",
+      () => service.store.runs("w2").some((r) => r.id === "r2" && r.status === "completed"),
+      15_000,
+    );
+    // Simulate hub calling stopIdle immediately after r2 completes while the round 2 wake turn is pushing.
+    await call("stop", { sessionId: "w2", idle: true });
+
+    await until(
+      "round 2 wake pushed and completed",
+      () => {
+        const runs = service.store.runs("w2");
+        return runs.length >= 4 && runs.every((r) => r.status === "completed");
+      },
+      15_000,
+    );
+    const runs = service.store.runs("w2");
+    expect(runs.length).toBe(4);
+    expect(new Set(runs.map((r) => r.id)).size).toBe(4);
+    expect(git(wtPath, "rev-parse", "HEAD")).toBe(git(wtPath, "rev-parse", `origin/${repo.branch}`));
+  }, 30_000);
 });
