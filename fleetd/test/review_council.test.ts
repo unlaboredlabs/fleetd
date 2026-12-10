@@ -975,13 +975,22 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   );
   expect(unchangedFixed).toEqual([]);
 
-  // Changed lines with no `open` answer marks M1 Fixed.
+  // Omitting an earlier must-fix from `resolved` keeps M1 open even when its lines changed or diff info is absent.
   const changedSilent = mergeCouncil(
     [{ taskId: "T6", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
     [],
     { round: 2, changedSinceRound1: authChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
   );
-  expect(changedSilent).toEqual([]);
+  expect(changedSilent.length).toBe(1);
+  expect(changedSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
+
+  const noDiffSilent = mergeCouncil(
+    [{ taskId: "T7", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
+    [],
+    { round: 2, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(noDiffSilent.length).toBe(1);
+  expect(noDiffSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
 
   // 2. End-to-end hub flow: Round 1 M1 -> Round 2 unchanged lines + totally reworded + resolved: open ->
   // stays open (NOT dropped as unchanged, NOT marked Fixed on PrCouncil) -> Round 3 totally reworded + resolved: open ->
