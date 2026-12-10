@@ -28,8 +28,16 @@ export const maskHookCommand = (fleetd: string[], nodeHome: string, projectId: s
   return `exec ${exe} ${MASK_HOOK_COMMAND} ${args} -- ${exe}`;
 };
 
-/** `command` with stdout+stderr piped through `fleetd mask-output`, preserving exit status where pipefail is supported. */
+/** `command` with stdout+stderr redirected to `fleetd mask-output` via process substitution, so `cd` and shell state
+ * carry between Bash calls and exit status is preserved. */
 export const maskedCommand = (command: string, fleetd: string[], nodeHome: string, projectId: string, orderId?: string) => {
+  const exe = fleetd.map(quote).join(" ");
+  const args = [quote(nodeHome), quote(projectId), quote(orderId ?? "")].join(" ");
+  return `{\n${command}\n} > >(${exe} ${MASK_OUTPUT_COMMAND} ${args}) 2>&1; _fleetd_rc=$?; wait; (exit $_fleetd_rc)`;
+};
+
+/** `command` for a Monitor, piped through `fleetd mask-output` so lines stream out as they arrive. */
+export const maskedMonitorCommand = (command: string, fleetd: string[], nodeHome: string, projectId: string, orderId?: string) => {
   const exe = fleetd.map(quote).join(" ");
   const args = [quote(nodeHome), quote(projectId), quote(orderId ?? "")].join(" ");
   return `set -o pipefail 2>/dev/null\n{\n${command}\n} 2>&1 | ${exe} ${MASK_OUTPUT_COMMAND} ${args}`;
@@ -76,10 +84,14 @@ export function maskHookAnswer(input: string, nodeHome: string, projectId: strin
     }
     return undefined;
   }
-  if (tool !== "Bash") return undefined;
+  if (tool !== "Bash" && tool !== "Monitor") return undefined;
   const command = rec.command;
   if (typeof command !== "string" || !command.trim() || command.includes(` ${MASK_OUTPUT_COMMAND} `)) return undefined;
-  const updatedInput = { ...rec, command: maskedCommand(command, fleetd, nodeHome, projectId, orderId || undefined) };
+  const wrapped =
+    tool === "Monitor"
+      ? maskedMonitorCommand(command, fleetd, nodeHome, projectId, orderId || undefined)
+      : maskedCommand(command, fleetd, nodeHome, projectId, orderId || undefined);
+  const updatedInput = { ...rec, command: wrapped };
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } });
 }
 

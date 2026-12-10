@@ -17,6 +17,18 @@ test("maskHookAnswer wraps Bash commands with mask-output and denies Read/Grep o
   const parsed = JSON.parse(bash!);
   expect(parsed.hookSpecificOutput.updatedInput.command).toContain("mask-output");
   expect(parsed.hookSpecificOutput.updatedInput.command).toContain('cat "$CLAUDE_ENV_FILE"');
+  // Uses process substitution (not a pipeline) so `cd` carries between Bash calls.
+  expect(parsed.hookSpecificOutput.updatedInput.command).toContain("> >(");
+
+  // Monitor commands are also wrapped with mask-output.
+  const mon = maskHookAnswer(
+    JSON.stringify({ tool_name: "Monitor", tool_input: { command: "echo watching" } }),
+    home,
+    "p1",
+    "",
+    ["fleetd"],
+  );
+  expect(JSON.parse(mon!).hookSpecificOutput.updatedInput.command).toContain("mask-output");
 
   // Already-wrapped commands are left alone.
   expect(

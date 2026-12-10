@@ -10,6 +10,7 @@
 // account and 1Password token (../actions/). The calls outside sessions are ../actions/calls.ts's. Not ported (each
 // answers with a plain refusal, PORT_MAP.md): worktree setup commands, warm builds, steer receipts, the node's own run
 // retries and model fallback.
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -35,7 +36,7 @@ import { WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, checkpoint, hasBox, HostedDown } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, checkpoint, hasBox, HostedDown, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -340,8 +341,8 @@ export function settingsOverlay(
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
         // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
         ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
-        // Mask saved secrets in shell output and block direct reads of env.sh before they reach the model (../mask_output.ts).
-        ...(maskHook ? [{ matcher: "Bash|Read|Grep|Glob", hooks: [{ type: "command", command: maskHook, timeout: 30 }] }] : []),
+        // Mask saved secrets in shell/Monitor output and block direct reads of env.sh before they reach the model (../mask_output.ts).
+        ...(maskHook ? [{ matcher: "Bash|Monitor|Read|Grep|Glob", hooks: [{ type: "command", command: maskHook, timeout: 30 }] }] : []),
       ],
       // A process the session's memory cap killed: claude reads which and why beside the next tool result.
       ...(memoryNote
@@ -560,6 +561,7 @@ export class SessionService {
   static async start(config: SessionConfig): Promise<SessionService> {
     mkdirPrivate(config.home);
     const service = new SessionService(new NodeStore(join(config.home, "sessions.sqlite")), config);
+    setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
     const hosts = join(config.home, "hosts");
     const adopted = new Set<string>();
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
@@ -2081,7 +2083,7 @@ export class SessionService {
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    const maskHook = hostedOf(row.local.hosted) === undefined ? maskHookCommand(this.config.fleetd, this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const maskHook = maskHookCommand(this.config.fleetd, this.home, row.summary.projectId, row.local.orderId);
     writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), maskHook));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
@@ -2619,10 +2621,38 @@ export class SessionService {
       if (agyConv) agyRoots.push(join(homeDir(), ".gemini"));
       for (const root of agyRoots) {
         const brain = join(root, "antigravity-cli", "brain");
-        if (!existsSync(brain)) continue;
-        const convs = agyConv ? [agyConv] : root === join(dir, "agy") ? readdirSync(brain) : [];
+        const convs = agyConv ? [agyConv] : root === join(dir, "agy") && existsSync(brain) ? readdirSync(brain) : [];
         for (const conv of convs) {
           walk(join(brain, conv, ".system_generated"), (name) => name.endsWith(".jsonl") || name.endsWith(".txt"));
+          const dbPath = join(root, "antigravity-cli", "conversations", `${conv}.db`);
+          if (existsSync(dbPath)) {
+            const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
+            if (!masker.empty) {
+              try {
+                const db = new Database(dbPath);
+                try {
+                  const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'").all();
+                  for (const { name } of tables) {
+                    const cols = db.query<{ name: string; type: string }, []>(`PRAGMA table_info("${name.replaceAll('"', '""')}")`).all();
+                    const textCols = cols.filter((c) => !c.type || /text|char|clob|json/i.test(c.type)).map((c) => c.name);
+                    if (textCols.length === 0) continue;
+                    const qTable = `"${name.replaceAll('"', '""')}"`;
+                    const rows = db.query<Record<string, unknown>, []>(`SELECT rowid, ${textCols.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ")} FROM ${qTable}`).all();
+                    for (const r of rows) {
+                      for (const col of textCols) {
+                        const v = r[col];
+                        if (typeof v !== "string" || !masker.finds(v)) continue;
+                        const masked = masker.text(v);
+                        if (masked !== v) db.query(`UPDATE ${qTable} SET "${col.replaceAll('"', '""')}" = ? WHERE rowid = ?`).run(masked, r.rowid as number);
+                      }
+                    }
+                  }
+                } finally {
+                  db.close();
+                }
+              } catch {}
+            }
+          }
         }
       }
       // fx: per-session dir, person sign-in dir, or machine `~/.fx` (including content-addressed `blobs/*`).

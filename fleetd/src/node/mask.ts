@@ -148,8 +148,8 @@ function htmlEscaped(value: string): string {
 
 /** `value` as `shellQuote` (`'...'` with `'` -> `'\''`) writes its inner text. */
 const shellSingleInner = (s: string) => s.replaceAll("'", "'\\''");
-/** `value` as bash `printf %q` writes a single line (backslash-escaping shell metacharacters). */
-const shellPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:,./-])/g, "\\$1");
+/** `value` as bash `printf %q` writes a single line (backslash-escaping shell metacharacters; `#` and `~` only at start). */
+const shellPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:,./#~-])/g, "\\$1").replace(/^([#~])/, "\\$1");
 /** `value` as bash `printf %q` writes it inside `$'...'` (ANSI-C quoting). */
 const ansiCInner = (s: string) =>
   s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t");

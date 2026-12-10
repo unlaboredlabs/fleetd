@@ -196,11 +196,13 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
     }
   }
 
-  // Secrets with single quotes and shell metacharacters as `shellQuote` (env.sh) and `printf %q` print them.
+  // Secrets with single quotes and shell metacharacters as `shellQuote` (env.sh) and `printf %q` print them (including `#` and `~`).
   const sq = "abc'def12345\nxyz\"uvw67890";
-  const meta = "p$ss!w@rd#12";
-  const m2 = new Masker([["S1", sq], ["S2", meta]]);
+  const meta = "p$ss!w@rd#12~x";
+  const hashStart = "#secret1234";
+  const m2 = new Masker([["S1", sq], ["S2", meta], ["S3", hashStart]]);
   expect(m2.text(`export S1='${sq.replaceAll("'", "'\\''")}'`)).toBe("export S1='***S1***'");
   expect(m2.text(`$'abc\\'def12345\\nxyz"uvw67890'`)).toBe("$'***S1***'");
-  expect(m2.text("p\\$ss\\!w@rd\\#12")).toBe("***S2***");
+  expect(m2.text("p\\$ss\\!w@rd#12~x")).toBe("***S2***");
+  expect(m2.text("\\#secret1234")).toBe("***S3***");
 });
