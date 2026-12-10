@@ -10,8 +10,8 @@ import type { McpServerName, McpTransport } from "../../shared/contracts.ts";
 import type { McpAgentRole, McpField, McpSecretKey, McpSecretSaved, McpSecretScope, McpSecretSet, McpSessionConfig, McpSessionServer } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
-import type { Vars } from "../secrets/env.ts";
-import { ENV_VALUE_MAX_BYTES, fingerprintOf, writeAtomic } from "../secrets/files.ts";
+import { HARNESS_AUTH_VARS, type Vars } from "../secrets/env.ts";
+import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic } from "../secrets/files.ts";
 import { nowIso } from "../util.ts";
 import type { Resolved } from "./mcp_probe.ts";
 import { viaHub } from "./mcp_tailnet.ts";
@@ -24,6 +24,9 @@ const DIR = "mcp-secrets";
 const KEPT = "mcp-servers.json";
 /** fleetd's own tools server, which no configured one replaces. */
 export const FLEETD_SERVER = "fleetd";
+/** Subdirectory under a session dir holding POSIX shell wrappers for directly launched stdio MCP servers. */
+export const MCP_RUN_DIR = "mcp-run";
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Each server's secrets, by `env/NAME` or `header/NAME`. */
 type SecretsFile = { servers: Record<string, Record<string, { value: string }>> };
@@ -165,11 +168,14 @@ export function kept(dir: string): Kept | undefined {
   }
 }
 
-/** The server's entry in claude's `mcpServers`. */
-export function entry(r: Resolved): Record<string, unknown> {
+/** The server's entry in claude's `mcpServers`. For stdio servers, `baseEnv` sits beneath the server's own configured
+ * env so bot/order variables reach it and harness credentials stay cleared while the server's own values win. */
+export function entry(r: Resolved, baseEnv?: Record<string, string>): Record<string, unknown> {
   const values = Object.fromEntries(r.values);
   const t = r.transport;
-  return t.type === "stdio" ? { type: "stdio", command: t.command, args: t.args ?? [], env: values } : { type: t.type, url: t.url, headers: values };
+  return t.type === "stdio"
+    ? { type: "stdio", command: t.command, args: t.args ?? [], env: baseEnv ? { ...baseEnv, ...values } : values }
+    : { type: t.type, url: t.url, headers: values };
 }
 
 const hasRole = (roles: McpSessionServer["roles"], role: McpAgentRole) => (role === "lead" ? roles.lead : role === "writer" ? roles.writers : roles.reviewers);
@@ -234,6 +240,35 @@ export type SessionMcp = { json: string; secrets: Vars; strict: boolean };
  * each request. */
 export type RelayEntry = (server: string) => Record<string, unknown>;
 
+/** How a session's configured stdio MCP servers receive bot/order variables without workspace harness credentials:
+ * - `wrap`: write a `0600` shell launcher under `dir` (run via `/bin/sh`) that unsets `HARNESS_AUTH_VARS`, `BASH_ENV`
+ *   and `CLAUDE_ENV_FILE`, sources `envFile` (picking up bot/order variables without Claude Code `${VAR}` expansion or
+ *   empty-string clears), exports the server's own env on top, and `exec`s the server command.
+ * - `env`: merge `vars` beneath the server's own env directly in `mcp.json` (used when `fleetd mcp-gateway` owns the
+ *   stdio spawn, strips harness auth vars at the OS level, does not expand `${VAR}`, and masks `env` values on error). */
+export type StdioLaunch =
+  | { kind: "env"; vars: Record<string, string> }
+  | { kind: "wrap"; dir: string; envFile: string };
+
+/** Shell script that starts a configured stdio MCP server cleanly: unsets harness auth vars (whether from process env,
+ * `~/.claude/settings.json`, or `--settings` overlays) so unset ones stay truly unset rather than `""`, sources the
+ * session's `env.sh` without rewriting a legacy own-home `HOME`, overlays the server's own env so it wins, and `exec`s
+ * the command directly with every argument single-quoted. */
+export function stdioWrapperScript(command: string, args: readonly string[], values: readonly [string, string][], envFile: string): string {
+  const lines = [
+    `unset ${HARNESS_AUTH_VARS.join(" ")} BASH_ENV CLAUDE_ENV_FILE`,
+    "_FLEETD_SKIP_OWN_HOME=1",
+    `[ ! -r ${shellQuote(envFile)} ] || . ${shellQuote(envFile)}`,
+    "unset _FLEETD_SKIP_OWN_HOME",
+  ];
+  for (const [name, value] of values) {
+    if (!ENV_NAME.test(name)) continue;
+    lines.push(`export ${name}=${shellQuote(value)}`);
+  }
+  lines.push(`exec ${[command, ...args].map(shellQuote).join(" ")}`);
+  return `${lines.join("\n")}\n`;
+}
+
 /** The session's `--mcp-config`: the configured servers of its role (one whose secrets the node doesn't all hold is
  * left out, with a warning naming them), then fleetd's own server, which no configured one can replace. A server that
  * signs in with OAuth is reached through `relay` (when given): its token, which the hub renews every few minutes, never
@@ -244,14 +279,26 @@ export function sessionConfig(
   fleetd: Record<string, unknown> | undefined,
   sessionId: string,
   relay?: RelayEntry,
+  stdio?: StdioLaunch,
 ): SessionMcp {
   const servers: Record<string, unknown> = {};
   const secrets: Vars = [];
+  if (stdio?.kind === "wrap") rmSync(stdio.dir, { recursive: true, force: true });
+  let wrapped = 0;
   for (const server of k ? ofRole(k) : []) {
     if (server.name.toLowerCase() === FLEETD_SERVER) continue;
     try {
       const resolved = relayed(server) ? resolveSignedIn(home, server) : resolve(home, server);
-      servers[resolved.name] = relay && relayed(server) ? relay(resolved.name) : entry(resolved);
+      if (relay && relayed(server)) {
+        servers[resolved.name] = relay(resolved.name);
+      } else if (resolved.transport.type === "stdio" && stdio?.kind === "wrap") {
+        mkdirPrivate(stdio.dir);
+        const script = join(stdio.dir, `${wrapped++}.sh`);
+        writeAtomic(script, stdioWrapperScript(resolved.transport.command, resolved.transport.args ?? [], resolved.values, stdio.envFile));
+        servers[resolved.name] = { type: "stdio", command: "/bin/sh", args: [script], env: {} };
+      } else {
+        servers[resolved.name] = entry(resolved, stdio?.kind === "env" ? stdio.vars : undefined);
+      }
       secrets.push(...resolved.secrets);
     } catch (error) {
       if (!(error instanceof MissingSecrets)) throw error;

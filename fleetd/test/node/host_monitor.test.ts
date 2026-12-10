@@ -122,6 +122,56 @@ describe("host monitor", () => {
     expect(wakes.some((w) => w.includes("MATCH"))).toBe(true);
   });
 
+  test("monitor commands strip FLEETD_FX_API_KEY on fx sessions and never receive workspace creds in initial environ", async () => {
+    const dir = tempDir();
+    // 1. fx-style session (no CLAUDE_ENV_FILE/BASH_ENV): bot vars stay, workspace FLEETD_FX_API_KEY is stripped.
+    const fxWakes: string[] = [];
+    let fxDone!: () => void;
+    const fxEnded = new Promise<void>((r) => (fxDone = r));
+    const fxMonitors = new HostMonitors({
+      env: { PATH: process.env.PATH, FLEETD_FX_API_KEY: "ws-fx-secret", OPENAI_API_KEY: "bot-openai-key" },
+      marker: "test-marker-fx",
+      cwd: dir,
+      dir,
+      onWake: (text) => fxWakes.push(text),
+      onAllEnded: () => fxDone(),
+    });
+    cleanups.push(() => fxMonitors.stop());
+    expect(
+      fxMonitors.arm({
+        command: 'printf "fx=%s|bot=%s\\n" "${FLEETD_FX_API_KEY:-}" "${OPENAI_API_KEY:-}"',
+        description: "fx check",
+      }).ok,
+    ).toBe(true);
+    await fxEnded;
+    expect(fxWakes.some((w) => w.includes("fx=|bot=bot-openai-key"))).toBe(true);
+
+    // 2. Claude/Antigravity session with env.sh: workspace creds are removed before bash starts (even from /proc/$$/environ).
+    const envFile = join(dir, "env.sh");
+    writeFileSync(envFile, `[ "\${BASH_ENV:-}" != '${envFile}' ] || unset BASH_ENV\nunset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN\nexport ANTHROPIC_API_KEY='bot-key'\n`);
+    const claudeWakes: string[] = [];
+    let claudeDone!: () => void;
+    const claudeEnded = new Promise<void>((r) => (claudeDone = r));
+    const claudeMonitors = new HostMonitors({
+      env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: "ws-key-secret", CLAUDE_CODE_OAUTH_TOKEN: "ws-oauth-secret", CLAUDE_ENV_FILE: envFile },
+      marker: "test-marker-proc",
+      cwd: dir,
+      dir: tempDir(),
+      onWake: (text) => claudeWakes.push(text),
+      onAllEnded: () => claudeDone(),
+    });
+    cleanups.push(() => claudeMonitors.stop());
+    expect(
+      claudeMonitors.arm({
+        command: 'if tr "\\0" "\\n" < /proc/$$/environ | grep -qE "ws-key-secret|ws-oauth-secret"; then echo LEAKED; else echo "CLEAN:$ANTHROPIC_API_KEY"; fi',
+        description: "proc env check",
+      }).ok,
+    ).toBe(true);
+    await claudeEnded;
+    expect(claudeWakes.some((w) => w.includes("CLEAN:bot-key"))).toBe(true);
+    expect(claudeWakes.some((w) => w.includes("LEAKED"))).toBe(false);
+  });
+
   test("an ACP session woken by its host monitor starts a second turn automatically", async () => {
     const dir = tempDir();
     const specFile = join(dir, "acp.json");

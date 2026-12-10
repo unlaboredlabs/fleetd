@@ -7,7 +7,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
-import { readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
+import { named, readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
 
 const tmp = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hosted-files-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -185,4 +185,23 @@ test("a chat file comes from the box under the machine's rules: inside the worki
   symlinkSync(tmp, swapped);
   await expect(readChatFile(local, wd, join(swapped, "secret.png"), 0, false, swapped)).rejects.toThrow("outside your working directory");
   expect(await readChatFile(local, wd, join(swapped, "box-scratch", "proof.png"), 0, false, scratch)).toMatchObject({ name: "proof.png" });
+});
+
+test("named mirrors wrapped stdio MCP launchers alongside --mcp-config only within allowed roots", () => {
+  const nodeHome = join(tmp, "node-home");
+  const sessionDir = join(nodeHome, "sessions", "s1");
+  const mcpRun = join(sessionDir, "mcp-run");
+  mkdirSync(mcpRun, { recursive: true });
+  const mcpConfig = join(sessionDir, "mcp.json");
+  writeFileSync(mcpConfig, "{}\n");
+  writeFileSync(join(mcpRun, "0.sh"), "exec /bin/true\n");
+
+  expect(named(["--mcp-config", mcpConfig], {}, [nodeHome], []).sort()).toEqual([mcpConfig, mcpRun].sort());
+  expect(named([`--mcp-config=${mcpConfig}`], {}, [nodeHome], []).sort()).toEqual([mcpConfig, mcpRun].sort());
+  // Skipped roots and paths outside `under` are never mirrored.
+  expect(named(["--mcp-config", mcpConfig], {}, [nodeHome], [sessionDir])).toEqual([]);
+  const outside = join(tmp, "outside");
+  mkdirSync(join(outside, "mcp-run"), { recursive: true });
+  writeFileSync(join(outside, "mcp.json"), "{}\n");
+  expect(named(["--mcp-config", join(outside, "mcp.json")], {}, [nodeHome], [])).toEqual([]);
 });

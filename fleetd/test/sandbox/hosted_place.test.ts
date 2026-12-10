@@ -5,13 +5,15 @@
 // to reach (the team's tailnet, never a relay), and stop brings the work back and deletes the box. A box on this machine shares its paths, so
 // the worktree's sync is a no-op here (hosted_files.test.ts tests it apart).
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { boatStandIn, KEY, localRunner, type StandIn } from "./stand_ins.ts";
 import { provider } from "../../src/sandbox/providers/index.ts";
 import { Boxes, setBoxes } from "../../src/node/sandbox/remote/boxes.ts";
 import { BOX_DIR } from "../../src/node/sandbox/remote/bootstrap.ts";
 import { BOX_CLAUDE, BoxNotReady, hasBox, HostedDown, hostedBox, hostedPlace, hostedProbe, readRecord } from "../../src/node/place/hosted.ts";
+import { disksDir } from "../../src/node/place/image.ts";
+import { deliverOrderVar, orderEnvFile, sessionEnvScript } from "../../src/node/secrets/env.ts";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { notStartedLine } from "../../src/hub/leads/cut_off.ts";
@@ -74,7 +76,7 @@ async function setup() {
   boxes.wire({ lead: { relay: new LeadRelay(), identify: () => ({ kind: "none" }) as never, maskFor: () => new Masker([]) } });
   setBoxes(boxes);
   const env = { HOME, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, FLEETD_NODE_SOCK: join(home, "node.sock"), TMPDIR: join(home, "tmp", "s1") };
-  return { s, home, cwd, env, boxes };
+  return { base, s, home, repo, cwd, env, boxes };
 }
 
 test("a start that fails once its box exists deletes the box and its record, and the task hears why in plain words", async () => {
@@ -124,4 +126,174 @@ test("fleetd's computers refusing a box for billing sets it aside saying so: the
   // The hub's fresh word (a key that works again) offers it again at once.
   boxes.retry();
   expect(boxes.trouble()).toEqual([]);
+}, 60_000);
+
+test("hostedPlace.start mirrors env.sh before syncIn so git gets the order's GH_TOKEN without workspace credentials", async () => {
+  const { base, home, repo, cwd, env, boxes } = await setup();
+  const origin = join(base, "origin.git");
+  sh(base, `git init -q --bare -b main ${origin}`);
+  sh(repo, `git remote add origin ${origin} && git push -q origin main`);
+
+  const id = "s-sync-token";
+  const dir = join(home, "hosts", id);
+  const sessDir = join(home, "sessions", id);
+  mkdirSync(sessDir, { recursive: true, mode: 0o700 });
+  deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_sync_token"));
+  const envFile = join(sessDir, "env.sh");
+  writeFileSync(
+    envFile,
+    sessionEnvScript(
+      envFile,
+      [
+        ["BOT_VAR", "from-bot"],
+        ["ANTHROPIC_API_KEY", "bot-sync-key"],
+      ],
+      orderEnvFile(home, "p1", "W1"),
+    ),
+    { mode: 0o600 },
+  );
+
+  // Stand-in git binary that records what syncIn's git fetch/clone saw in its environment before running real git.
+  const realGit = Bun.which("git")!;
+  const binDir = join(base, "shim-bin");
+  mkdirSync(binDir, { recursive: true });
+  const gitLog = join(base, "git-env.txt");
+  writeFileSync(
+    join(binDir, "git"),
+    `#!/bin/sh
+case " $* " in
+  *" fetch "*|*" clone "*)
+    printf 'GH_TOKEN=%s|BOT_VAR=%s|ANTHROPIC_API_KEY=%s|OAUTH=%s\\n' "\${GH_TOKEN:-}" "\${BOT_VAR:-}" "\${ANTHROPIC_API_KEY:-}" "\${CLAUDE_CODE_OAUTH_TOKEN:-}" >> '${gitLog}'
+    ;;
+esac
+exec '${realGit}' "$@"
+`,
+  );
+  chmodSync(join(binDir, "git"), 0o755);
+
+  // Confirm env.sh and order.sh are unpacked into the box BEFORE syncIn's git runs (not only later in startIn).
+  const events: string[] = [];
+  const open = boxes.open.bind(boxes);
+  boxes.open = async (r, session) => {
+    const box = await open(r, session);
+    const run = box.run.bind(box);
+    box.run = async (req) => {
+      const cmd = req.argv.join(" ");
+      if (cmd.includes("tar -C") && cmd.includes("-xf")) events.push("mirror");
+      if (cmd.includes("credential.https://github.com.helper")) events.push("syncIn");
+      return run(req);
+    };
+    return box;
+  };
+
+  const place = hostedPlace("boat", id, dir);
+  const link = await place.start({
+    fleetd: [],
+    dir,
+    sessionId: id,
+    program: "claude",
+    args: [],
+    cwd,
+    env: {
+      ...env,
+      PATH: `${binDir}:${env.PATH}`,
+      CLAUDE_CODE_OAUTH_TOKEN: "ws-oauth-secret",
+      ANTHROPIC_API_KEY: "ws-anthropic-secret",
+      CLAUDE_ENV_FILE: envFile,
+    },
+  });
+  try {
+    expect(events.indexOf("mirror")).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("syncIn")).toBeGreaterThan(events.indexOf("mirror"));
+    const recorded = readFileSync(gitLog, "utf8").trim().split("\n");
+    expect(recorded.length).toBeGreaterThan(0);
+    expect(recorded[0]).toBe("GH_TOKEN=ghs_order_sync_token|BOT_VAR=from-bot|ANTHROPIC_API_KEY=bot-sync-key|OAUTH=");
+  } finally {
+    await link.detach();
+    await place.stop(dir);
+  }
+}, 60_000);
+
+test("hostedPlace.start fallback setupAgain gets bot and order variables and never sees workspace Claude credentials", async () => {
+  const { base, home, cwd, env, boxes } = await setup();
+  const id = "s-fallback-setup";
+  const dir = join(home, "hosts", id);
+  const sessDir = join(home, "sessions", id);
+  mkdirSync(sessDir, { recursive: true, mode: 0o700 });
+  deliverOrderVar(home, "p1", "W2", "GH_TOKEN", new TextEncoder().encode("ghs_order_setup_token"));
+  deliverOrderVar(home, "p1", "W2", "SHARED", new TextEncoder().encode("from-order"));
+  const envFile = join(sessDir, "env.sh");
+  writeFileSync(
+    envFile,
+    sessionEnvScript(
+      envFile,
+      [
+        ["BOT_VAR", "from-bot"],
+        ["SHARED", "from-bot"],
+        ["ANTHROPIC_API_KEY", "bot-setup-key"],
+      ],
+      orderEnvFile(home, "p1", "W2"),
+    ),
+    { mode: 0o600 },
+  );
+
+  // Record a computer-image choice whose snapshot has been deleted at the provider so hostedPlace.start falls back to setupAgain.
+  const outFile = join(base, "setup-again-env.txt");
+  const procEnvFile = join(base, "setup-again-proc-environ.txt");
+  mkdirSync(disksDir(home), { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(disksDir(home), `${id}.image.json`),
+    JSON.stringify({
+      where: "boat",
+      ref: "missing-snapshot",
+      key: "k1",
+      builtAt: "2026-12-10T00:00:00.000Z",
+      worktree: false,
+      commands: [
+        `tr '\\0' '\\n' < /proc/$$/environ > '${procEnvFile}'; printf 'GH_TOKEN=%s\\nBOT_VAR=%s\\nSHARED=%s\\nANTHROPIC_API_KEY=%s\\nOAUTH=%s\\nBASE_URL=%s\\nSESSION=%s\\n' "\${GH_TOKEN:-}" "\${BOT_VAR:-}" "\${SHARED:-}" "\${ANTHROPIC_API_KEY:-}" "\${CLAUDE_CODE_OAUTH_TOKEN:-}" "\${ANTHROPIC_BASE_URL:-}" "\${FLEETD_RUNNER_SESSION:-}" > '${outFile}'`,
+      ],
+    }),
+  );
+  await boxes.client("boat").forget!("missing-snapshot");
+
+  const place = hostedPlace("boat", id, dir);
+  const link = await place.start({
+    fleetd: [],
+    dir,
+    sessionId: id,
+    program: "claude",
+    args: [],
+    cwd,
+    env: {
+      ...env,
+      CLAUDE_CODE_OAUTH_TOKEN: "ws-oauth-secret",
+      ANTHROPIC_API_KEY: "ws-anthropic-secret",
+      ANTHROPIC_BASE_URL: "https://ws-proxy.devbox.test",
+      FLEETD_RUNNER_SESSION: "marker-secret",
+      CLAUDE_ENV_FILE: envFile,
+    },
+  });
+  try {
+    expect(readFileSync(outFile, "utf8")).toBe(
+      [
+        "GH_TOKEN=ghs_order_setup_token",
+        "BOT_VAR=from-bot",
+        "SHARED=from-order",
+        "ANTHROPIC_API_KEY=bot-setup-key",
+        "OAUTH=",
+        "BASE_URL=",
+        "SESSION=",
+        "",
+      ].join("\n"),
+    );
+    // Workspace credentials must never even enter the fallback command's initial process environment.
+    const procEnv = readFileSync(procEnvFile, "utf8");
+    expect(procEnv).not.toContain("ws-oauth-secret");
+    expect(procEnv).not.toContain("ws-anthropic-secret");
+    expect(procEnv).not.toContain("ws-proxy.devbox.test");
+    expect(procEnv).not.toContain("marker-secret");
+  } finally {
+    await link.detach();
+    await place.stop(dir);
+  }
 }, 60_000);

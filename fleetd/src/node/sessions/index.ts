@@ -740,7 +740,7 @@ export class SessionService {
   /** A bot's variables as its image's build gets them (setup's, with no order's), and its secrets' values. */
   imageVars(projectId: string): { env: Record<string, string>; secrets: string[] } {
     const env: Record<string, string> = { ...gitCommandEnv() } as Record<string, string>;
-    for (const [k, v] of projectVars(this.home, projectId)) if (!(k in env) && k !== "OP_SERVICE_ACCOUNT_TOKEN") env[k] = v;
+    for (const [k, v] of projectVars(this.home, projectId)) if (exportable(k) && !(k in env)) env[k] = v;
     return { env, secrets: projectSecrets(this.home, projectId) };
   }
 
@@ -1917,9 +1917,48 @@ export class SessionService {
     mkdirPrivate(dir);
     const sock = leadSocketPath(this.home);
     const role = row.local.role ?? "plain";
+    const env: Env = { ...base };
+    // The session's Claude account in place of the machine's own login and gateway, read at each start. One the node
+    // no longer holds fails the start: it never runs on the machine's login instead. The machine's own settings' `env`
+    // would win over the environment, so the account's endpoint, and the other credentials emptied, go in the
+    // session's settings overlay too, which outranks them.
+    const account = row.local.claudeAccount as ClaudeAccount | undefined;
+    let accountSettings: Env = {};
+    if (account) {
+      try {
+        const vars = envFor(this.home, account).vars;
+        putOn(env, vars);
+        accountSettings = accountSettingsEnv(vars);
+      } catch (error) {
+        throw new Refusal("runner_unavailable", (error as Error).message);
+      }
+    }
+    // Bot and order variables go to shell commands only (through `env.sh` via CLAUDE_ENV_FILE / BASH_ENV, or fx's
+    // shell env), never into Claude's own process env, so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can
+    // never hijack the harness's model login. Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const project = projectVars(this.home, row.summary.projectId);
+    const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
+    // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
+    const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
+    const envFile = join(dir, "env.sh");
+    writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
+    // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
+    // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
+    // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
+    // `env.sh`, avoiding Claude Code's `${VAR}` expansion in `mcp.json`, `~/.claude/settings.json` / `--settings` env
+    // inheritance, and empty-string `""` clears. Gated ACP sessions route configured servers through `fleetd mcp-gateway`,
+    // which strips HARNESS_AUTH_VARS at the OS level, does not expand `${VAR}`, and masks their values on error.
+    const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id);
+    const acp = antigravity.agyModel(row.summary.model) !== undefined || fx.fxModel(row.summary.model) !== undefined;
+    const stdio: mcp.StdioLaunch = acp && fleetdEntry !== undefined
+      ? { kind: "env", vars: botEnv }
+      : { kind: "wrap", dir: join(dir, mcp.MCP_RUN_DIR), envFile };
     // The configured servers of the session's role, their secrets resolved here, then fleetd's own. The file holds
     // secrets, so it is written as the node's secret files are (0600).
-    const sessionMcp = mcp.sessionConfig(this.home, mcp.kept(dir), fleetdServer(this.config.fleetd, role, sock, id), id, relayServer(this.config.fleetd, sock, id));
+    const sessionMcp = mcp.sessionConfig(this.home, mcp.kept(dir), fleetdEntry, id, relayServer(this.config.fleetd, sock, id), stdio);
     const mcpConfig = join(dir, "mcp.json");
     // A server reached by address that doesn't answer from here is left out of this start, rather than claude waiting
     // 30 s on it before its first request, and the agent hears it with its next message (../mcp_reach.ts). Not for a
@@ -1946,28 +1985,6 @@ export class SessionService {
       }
     }
     writeAtomic(mcpConfig, mcpJson);
-    const env: Env = { ...base };
-    // The session's Claude account in place of the machine's own login and gateway, read at each start. One the node
-    // no longer holds fails the start: it never runs on the machine's login instead. The machine's own settings' `env`
-    // would win over the environment, so the account's endpoint, and the other credentials emptied, go in the
-    // session's settings overlay too, which outranks them.
-    const account = row.local.claudeAccount as ClaudeAccount | undefined;
-    let accountSettings: Env = {};
-    if (account) {
-      try {
-        const vars = envFor(this.home, account).vars;
-        putOn(env, vars);
-        accountSettings = accountSettingsEnv(vars);
-      } catch (error) {
-        throw new Refusal("runner_unavailable", (error as Error).message);
-      }
-    }
-    // Bot and order variables go to shell commands only (through `env.sh` via CLAUDE_ENV_FILE / BASH_ENV, or fx's
-    // shell env), never into Claude's own process env, so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can
-    // never hijack the harness's model login. Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const project = projectVars(this.home, row.summary.projectId);
-    const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
     const roleVars: Env = {};
     for (const v of claude.PROMPT_CACHE_TTL_VARS) roleVars[v] = env[v] ?? claude.defaultCacheTtl(role);
     Object.assign(roleVars, claude.roleEnv(role, env), claude.compactEnv(role, env));
@@ -1988,12 +2005,6 @@ export class SessionService {
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
-    // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
-    // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
-    const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
-    const envFile = join(dir, "env.sh");
-    writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
     env[claude.ORDER_ENV_FILE_ENV] = envFile;
     env[claude.AUTO_MEMORY_OFF_ENV[0]] = claude.AUTO_MEMORY_OFF_ENV[1];
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;
@@ -2749,7 +2760,7 @@ export class SessionService {
     const env: Env = { ...gitCommandEnv() };
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
     const vars = [...projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n)), ...order];
-    for (const [k, v] of vars) if (!(k in env) && k !== "OP_SERVICE_ACCOUNT_TOKEN") env[k] = v;
+    for (const [k, v] of vars) if (exportable(k) && !(k in env)) env[k] = v;
     const scratch = join(this.home, "tmp", scratchName(scratchOwner(row)));
     mkdirPrivate(scratch);
     for (const k of ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"]) env[k] = scratch;
