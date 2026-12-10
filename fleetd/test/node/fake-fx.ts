@@ -1,7 +1,8 @@
 // A stand-in for `fx acp`: just enough of fx.sh's ACP server for the runner's tests, with no OpenAI behind it. Every
 // request it gets goes to $FX_LOG, one JSON line each. Its shapes are the real fx 0.0.18's, as seen on the devbox. A
 // prompt's text picks what the turn does: `hang` waits for session/cancel, `until <file>` for the file; `cmd <command>` runs a shell command after
-// asking permission (`fail <command>` exits 2), `mcp <server> <tool> [arguments as JSON]` calls an MCP tool, `write <path>` writes a file;
+// asking permission (`fail <command>` exits 2; `sh <command>` runs it for real, in fx's own environment as fx's shell
+// tool does, and replies with what it printed), `mcp <server> <tool> [arguments as JSON]` calls an MCP tool, `write <path>` writes a file;
 // `badkey` and `quota` end as fx ends a key OpenAI refuses and an account out of credit; `limit` tries again and
 // again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
 // while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
@@ -105,7 +106,7 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     return void reply(id, { stopReason: "refused" });
   }
   const [verb, ...rest] = text.split(" ");
-  if (verb === "cmd" || verb === "fail" || verb === "mcp" || verb === "write") {
+  if (verb === "cmd" || verb === "fail" || verb === "sh" || verb === "mcp" || verb === "write") {
     const arg = rest.join(" ");
     const call =
       verb === "mcp"
@@ -118,12 +119,15 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     // fx's permission request carries no `_meta`.
     const { _meta, ...asking } = call as typeof call & { _meta?: unknown };
     write({ jsonrpc: "2.0", id: rpc, method: "session/request_permission", params: { sessionId, toolCall: asking, options: [{ optionId: "allow_once", kind: "allow_once" }, { optionId: "allow_always", kind: "allow_always" }, { optionId: "reject_once", kind: "reject_once" }] } });
-    const chosen = await new Promise<string>((resolve) => answers.set(rpc, resolve));
+    let chosen = await new Promise<string>((resolve) => answers.set(rpc, resolve));
     if (chosen === "cancelled") return void reply(id, { stopReason: "cancelled" });
     if (chosen !== "reject_once") {
-      const exit = verb === "fail" ? 2 : 0;
+      const ran = verb === "sh" ? Bun.spawnSync(["sh", "-c", arg], { env: process.env }) : undefined;
+      const exit = ran ? ran.exitCode : verb === "fail" ? 2 : 0;
+      const output = ran ? ran.stdout.toString() : "ran";
       const result = call.kind === "execute" ? { command_result: { exit_code: exit, signal: null, timed_out: false } } : {};
-      update(sessionId, { sessionUpdate: "tool_call_update", status: exit === 0 ? "completed" : "failed", ...call, ...result, content: [{ type: "content", content: { type: "text", text: "ran" } }] });
+      update(sessionId, { sessionUpdate: "tool_call_update", status: exit === 0 ? "completed" : "failed", ...call, ...result, content: [{ type: "content", content: { type: "text", text: output } }] });
+      if (ran) chosen = output.trim();
     } else update(sessionId, { sessionUpdate: "tool_call_update", status: "failed", ...call });
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chosen } });
     return void reply(id, { stopReason: "end_turn" });
