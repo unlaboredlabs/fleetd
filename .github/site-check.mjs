@@ -54,8 +54,8 @@ function served(urlPath) {
 for (const [kind, rules] of [["rewrites", vercel.rewrites ?? []], ["redirects", vercel.redirects ?? []]]) {
   for (const { source, destination } of rules) {
     if (!destination.startsWith("/")) continue;
-    // The phone app's update manifests: the Vercel build unpacks them from the releases (site/mobile-updates.sh), and
-    // app/mobile/scripts/updates.test.ts checks the route against the files the release writes.
+    // The phone app's update manifests are served from R2 (site/mobile-updates.mjs), and
+    // app/mobile/scripts/updates.test.ts checks the routes against the files the release writes.
     if (destination.startsWith("/updates/")) continue;
     const { error } = served(destination);
     if (error) errors.push(`site/vercel.json: ${kind} ${source} -> ${destination}: ${error}`);
@@ -63,6 +63,7 @@ for (const [kind, rules] of [["rewrites", vercel.rewrites ?? []], ["redirects", 
 }
 // An old page's link with a trailing slash (/docs/cli/) matches no file and no plain /docs/cli source, so it 404s.
 for (const { source } of vercel.redirects ?? []) {
+  if (source.startsWith("/updates/")) continue;
   if (!source.endsWith("{/}?")) errors.push(`site/vercel.json: redirect ${source} must end in {/}? so its address with a trailing slash redirects too`);
 }
 /** What `/` serves to a user agent: the filesystem first (an index.* at the root, caught above), then the first rewrite
@@ -137,10 +138,17 @@ for (const file of FILES) {
     });
 }
 
-// Every clip and poster the landing page names is in the R2 upload set (site/README.md, Media on R2).
+// Every clip and poster the landing page names is in the R2 upload set (site/README.md, Media on R2), and site/build.mjs
+// keeps R2 media, updates, scripts and api/ out of the Vercel output directory.
 const media = spawnSync(process.execPath, ["site/media.mjs", "check"], { encoding: "utf8" });
 process.stdout.write(media.stdout);
 if (media.status !== 0) errors.push(media.stderr.trim() || "site/media.mjs check failed");
+const distCheck = spawnSync(process.execPath, ["site/build.mjs", "check"], { encoding: "utf8" });
+process.stdout.write(distCheck.stdout);
+if (distCheck.status !== 0) errors.push(distCheck.stderr.trim() || "site/build.mjs check failed");
+const siteTests = spawnSync(process.execPath, ["--test", "site/site.test.mjs"], { encoding: "utf8" });
+process.stdout.write(siteTests.stdout);
+if (siteTests.status !== 0) errors.push(siteTests.stderr.trim() || "site/site.test.mjs failed");
 
 for (const e of errors) console.log(`::error::${e}`);
 if (errors.length > 0) process.exit(1);

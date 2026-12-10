@@ -850,8 +850,8 @@ jobs:
 
   mobile-updates:
     # Signs the export's manifests with the code signing key (.github/release/mobile-update.sh, which needs only Node's
-    # own modules: no npm install here) and puts them on the release as mobile-updates.tar.gz. fleetd.sh's build
-    # unpacks each channel's (site/mobile-updates.sh) and serves them by the app's request headers (site/vercel.json).
+    # own modules: no npm install here), puts them on the release as mobile-updates.tar.gz, and uploads the channel to
+    # R2 (site/mobile-updates.mjs), where fleetd.sh's /updates routes serve them by request headers (site/vercel.json).
     # Without the key, nothing is published and the job passes.
     needs: mobile-export
     if: always() && needs.mobile-export.result == 'success'
@@ -908,14 +908,15 @@ jobs:
             gh release upload "$tag" "$RUNNER_TEMP/mobile-updates.tar.gz" --clobber
             echo "uploaded=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Deploy fleetd.sh
-        # Its build fetches the tarball; without the hook, the next deploy of main carries it.
+      - name: Upload to R2
+        # fleetd.sh serves /updates straight from R2: no site redeploy needed.
         if: steps.publish.outputs.uploaded == 'true'
         env:
-          SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
-          if [ -n "$SITE_DEPLOY_HOOK" ]; then
-            curl -fsS -X POST -o /dev/null "$SITE_DEPLOY_HOOK"
-          else
-            echo "::notice::No SITE_DEPLOY_HOOK secret: fleetd.sh serves these updates from its next deploy."
-          fi
+          mkdir -p "$RUNNER_TEMP/mobile-updates"
+          tar -xzf "$RUNNER_TEMP/mobile-updates.tar.gz" -C "$RUNNER_TEMP/mobile-updates" --no-same-owner
+          node site/mobile-updates.mjs upload "$CHANNEL" "$RUNNER_TEMP/mobile-updates"

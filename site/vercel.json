@@ -1,8 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "sh mobile-updates.sh fetch && node media.mjs build && npm ci --prefix ../docs/site --no-audit --no-fund && npm run build --prefix ../docs/site && npx --yes pagefind@1.5.2 --site docs",
-  "ignoreCommand": "sh mobile-updates.sh unchanged && node media.mjs unchanged",
-  "outputDirectory": ".",
+  "buildCommand": "npm ci --prefix ../docs/site --no-audit --no-fund && npm run build --prefix ../docs/site && npx --yes pagefind@1.5.2 --site docs && node build.mjs",
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../docs/site && node media.mjs unchanged",
+  "outputDirectory": "dist",
   "cleanUrls": true,
   "github": {
     "silent": true
@@ -52,6 +52,11 @@
       "source": "/docs/several-hubs{/}?",
       "destination": "/docs/several-workspaces",
       "permanent": true
+    },
+    {
+      "source": "/updates/:channel(edge|stable)/assets/:file",
+      "destination": "https://media.unlabored.net/updates/:channel/assets/:file",
+      "statusCode": 302
     }
   ],
   "rewrites": [
@@ -83,7 +88,7 @@
           "value": "^(?<platform>ios|android)$"
         }
       ],
-      "destination": "/updates/:channel/stage10/:runtime/:platform"
+      "destination": "https://media.unlabored.net/updates/:channel/stage10/:runtime/:platform"
     },
     {
       "source": "/updates",
@@ -109,7 +114,7 @@
           "value": "^(?<platform>ios|android)$"
         }
       ],
-      "destination": "/updates/:channel/stage50/:runtime/:platform"
+      "destination": "https://media.unlabored.net/updates/:channel/stage50/:runtime/:platform"
     },
     {
       "source": "/updates",
@@ -130,7 +135,11 @@
           "value": "^(?<platform>ios|android)$"
         }
       ],
-      "destination": "/updates/:channel/:runtime/:platform"
+      "destination": "https://media.unlabored.net/updates/:channel/:runtime/:platform"
+    },
+    {
+      "source": "/updates/:channel(edge|stable)/:path*",
+      "destination": "https://media.unlabored.net/updates/:channel/:path*"
     },
     {
       "source": "/",
@@ -187,7 +196,16 @@
         },
         {
           "key": "Vary",
-          "value": "expo-channel-name, expo-runtime-version, expo-platform"
+          "value": "expo-channel-name, expo-runtime-version, expo-platform, eas-client-id"
+        }
+      ]
+    },
+    {
+      "source": "/updates/:channel(edge|stable)/:file(served|updates).txt",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "private, max-age=0"
         }
       ]
     },

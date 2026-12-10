@@ -16,7 +16,7 @@ GEMINI.md
 /.local/
 # The docs: the Vercel build of site/ builds them from docs/site, with their search index (site/README.md).
 /site/docs/
-# The phone app's over-the-air updates: the Vercel build of site/ unpacks them from the releases (site/mobile-updates.sh).
-/site/updates/
+# The Vercel build's assembled output directory (site/build.mjs, outputDirectory in site/vercel.json).
+/site/dist/
 # A bun install at the root writes a lockfile nothing uses: the root package.json is the package fleetd's cloud pins, and the runtime's own lock is fleetd/bun.lock.
 /bun.lock
