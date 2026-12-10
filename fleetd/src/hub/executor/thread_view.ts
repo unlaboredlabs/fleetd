@@ -212,14 +212,19 @@ export function pendingQuestionText(pending: PendingPermission): string {
   return text.length > QUESTION_MAX ? `${jsPrefix(text, QUESTION_MAX - 1)}…` : text;
 }
 
-/** The open tool calls of `runId`, if any. A command states its own timeout; other tools state none. */
+/** How long a command an agent runs in the background is waited on, as the node keeps its agent up for one
+ * (node/sessions BACKGROUND_MS, a Monitor's longest time). */
+export const BACKGROUND_WAIT_MS = 30 * 60_000;
+
+/** The open tool calls of `runId`, if any. A command states its own timeout, and one running in the background (agy
+ * holds its turn open on one until it exits) a background command's time; other tools state none. */
 export function openTool(view: ThreadView, runId: string | undefined): OpenTool | undefined {
   let open = false;
   let unstated = false;
   let stated: number | undefined;
   for (const item of view.items.values()) {
     let timeout: number | undefined;
-    if (item.kind.type === "command") timeout = item.kind.timeoutMs;
+    if (item.kind.type === "command") timeout = item.kind.background ? Math.max(item.kind.timeoutMs ?? 0, BACKGROUND_WAIT_MS) : item.kind.timeoutMs;
     else if (item.kind.type !== "tool") continue;
     if (item.status !== "running") continue;
     if (runId !== undefined && item.runId !== runId) continue;
@@ -228,4 +233,19 @@ export function openTool(view: ThreadView, runId: string | undefined): OpenTool 
     else stated = Math.max(stated ?? 0, timeout);
   }
   return open ? { ...(stated !== undefined ? { statedTimeoutMs: stated } : {}), unstated } : undefined;
+}
+
+/** Whether a command the agent runs in the background may still be running at `nowMs`, so its end will wake the
+ * agent: one still open, or one whose call ended into the background (Claude's `run_in_background`, agy's past its
+ * turn) within BACKGROUND_WAIT_MS, the most the node keeps its agent up for one. Its end isn't in the view (Claude
+ * tells it in a later turn), so one that ended sooner still counts. */
+export function backgroundRunning(view: ThreadView, nowMs: number): boolean {
+  for (const item of view.items.values()) {
+    if (item.kind.type !== "command" || !item.kind.background) continue;
+    if (item.status === "running") return true;
+    if (item.status !== "completed") continue;
+    const started = parseMs(item.startedAt);
+    if (started !== undefined && nowMs - started < BACKGROUND_WAIT_MS) return true;
+  }
+  return false;
 }
