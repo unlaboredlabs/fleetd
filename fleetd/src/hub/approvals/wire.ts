@@ -96,12 +96,36 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
       return machine.boxPubKey ?? null;
     },
     async workspaceRoot(project) {
+      const lead = hub.db.conn
+        .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+        .get(project.machineId, project.projectId);
+      if (lead) {
+        const active = store(hub).workspaceRootOn(project, lead.m);
+        if (active) return active;
+      }
       return store(hub).projectGet(project)?.workspaceRoot;
     },
     async wakeRequest(request: HumanRequest) {
       leadWakes(hub).trigger(request.projectRef, { kind: "line", line: "request", text: wakeLine(request) });
     },
     mcpServers,
+    resolveBot(runMachineId, nodeProjectId, threadId) {
+      const byLead = hub.db.conn
+        .query<{ machine_id: string; project_id: string }, [string, string]>(
+          "SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? LIMIT 1",
+        )
+        .get(runMachineId, threadId);
+      if (byLead) return { machineId: byLead.machine_id, projectId: byLead.project_id };
+      return store(hub).botForNodeProject(runMachineId, nodeProjectId) ?? { machineId: runMachineId, projectId: nodeProjectId };
+    },
+    threadMachine(project, threadId) {
+      const lead = hub.db.conn
+        .query<{ m: string }, [string, string, string]>(
+          "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ? AND thread_id = ? LIMIT 1",
+        )
+        .get(project.machineId, project.projectId, threadId);
+      return lead?.m ?? project.machineId;
+    },
   };
 }
 

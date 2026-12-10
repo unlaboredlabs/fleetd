@@ -2810,7 +2810,7 @@ export class Tasks {
     if (TaskRecords.byThread(this.db, r)) return true;
     const row = this.db
       .query<{ owned: number }, [string, string]>(
-        `SELECT (EXISTS (SELECT 1 FROM leads WHERE machine_id = ?1 AND thread_id = ?2)
+        `SELECT (EXISTS (SELECT 1 FROM leads WHERE coalesce(thread_machine, machine_id) = ?1 AND thread_id = ?2)
            OR EXISTS (SELECT 1 FROM memory_refreshes WHERE machine_id = ?1 AND thread_id = ?2)
            OR EXISTS (SELECT 1 FROM memory_tidies WHERE host_machine = ?1 AND thread_id = ?2)
            OR EXISTS (SELECT 1 FROM memory_imports WHERE machine_id = ?1 AND thread_id = ?2)

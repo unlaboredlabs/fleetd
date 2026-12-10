@@ -4,9 +4,12 @@
 // never move back, deliver mid-move messages exactly once, and stop displaced threads on reconnect.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { approvals } from "../src/hub/approvals/index.ts";
+import { answerPrompt, onThreadEvent } from "../src/hub/approvals/permissions.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { found } from "../src/hub/executor/sessions.ts";
+import { sessionOf } from "../src/hub/intake/chat_file.ts";
 import { wire as wireLeads } from "../src/hub/leads/wiring.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
@@ -15,6 +18,8 @@ import { threadMachineOf } from "../src/hub/leads/records.ts";
 import { readFolderCopy, readTranscriptCopy, stopOrphans, syncAfterTurn } from "../src/hub/leads/sync.ts";
 import { link } from "../src/hub/link/index.ts";
 import { register as registerMachineSetup } from "../src/hub/machine_setup/tools.ts";
+import { projectHooks } from "../src/hub/project_lead/hooks.ts";
+import { setApprovals } from "../src/hub/project_lead/checker.ts";
 import { clones } from "../src/hub/projects/add.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -281,6 +286,73 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(betaLaunch.prompt).toContain("What was our secret word?");
       // Mid-move message was released so it is never delivered a second time.
       expect(chat(k.hub).held(bot)).toEqual([]);
+
+      // Moved lead hooks & session lookup: approvals relay, watchdog and chat_file/share_port target beta while alpha is offline.
+      const hooks = projectHooks(k.hub);
+      expect(await hooks.isLead({ machineId: "beta", projectId: bot.projectId }, leadRow2.threadId)).toBe(true);
+      expect(await hooks.isLead(bot, leadRow2.threadId)).toBe(true);
+      expect(sessionOf(k.hub, { agent: { kind: "lead" }, projectRef: bot, by: "lead" })).toEqual({
+        machineId: "beta",
+        threadId: leadRow2.threadId,
+      });
+
+      const app = approvals(k.hub);
+      k.beta.calls.length = 0;
+      await onThreadEvent(app, {
+        seq: 1,
+        at: AT,
+        type: "thread.waiting",
+        machineId: "beta",
+        projectId: bot.projectId,
+        threadId: leadRow2.threadId,
+        summary: "waiting",
+        data: { status: "waiting", permission: { requestId: "perm-bash", toolName: "Bash", summary: "ls", input: { command: "ls" } } },
+      });
+      expect(k.beta.calls.some((c) => c.op === "answer" && c.sessionId === leadRow2.threadId && c.requestId === "perm-bash")).toBe(true);
+
+      // A prompt requiring human approval reads settings from canonical `bot`, files under `bot`, and delivers the answer to `beta`.
+      setApprovals(k.hub.db.conn, bot, "ask");
+      k.beta.calls.length = 0;
+      await onThreadEvent(app, {
+        seq: 2,
+        at: AT,
+        type: "thread.waiting",
+        machineId: "beta",
+        projectId: bot.projectId,
+        threadId: leadRow2.threadId,
+        summary: "waiting",
+        data: {
+          status: "waiting",
+          permission: { requestId: "perm-visit", toolName: "WebFetch", summary: "Fetch example.com", input: { url: "https://example.com" } },
+        },
+      });
+      const openCards = app.listQuiet({ states: ["open"], kind: "approval" });
+      expect(openCards).toHaveLength(1);
+      expect(openCards[0]!.projectRef).toEqual(bot);
+      const approved = app.changeFrom(openCards[0]!.requestId, "open", (row) => {
+        row.state = "approved";
+        row.answeredAt = AT;
+        row.answeredBy = "human:admin";
+      });
+      await answerPrompt(app, approved, undefined);
+      expect(k.beta.calls.some((c) => c.op === "answer" && c.sessionId === leadRow2.threadId && c.requestId === "perm-visit")).toBe(true);
+      // Approving allowed `example.com` on canonical `bot`, so a repeat visit on `beta` auto-allows with no new card.
+      k.beta.calls.length = 0;
+      await onThreadEvent(app, {
+        seq: 3,
+        at: AT,
+        type: "thread.waiting",
+        machineId: "beta",
+        projectId: bot.projectId,
+        threadId: leadRow2.threadId,
+        summary: "waiting",
+        data: {
+          status: "waiting",
+          permission: { requestId: "perm-visit-2", toolName: "WebFetch", summary: "Fetch example.com again", input: { url: "https://example.com" } },
+        },
+      });
+      expect(k.beta.calls.some((c) => c.op === "answer" && c.sessionId === leadRow2.threadId && c.requestId === "perm-visit-2")).toBe(true);
+      expect(app.listQuiet({ states: ["open"], kind: "approval" })).toHaveLength(0);
 
       // Passing status + Activity recorded; NO fixed system chat message about the move (D1113).
       const moveEvents = events(k.hub).page(0, ["chat.activity"]).events;
