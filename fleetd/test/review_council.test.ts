@@ -975,13 +975,22 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   );
   expect(unchangedFixed).toEqual([]);
 
-  // Changed lines with no `open` answer marks M1 Fixed.
+  // Omitting an earlier must-fix from `resolved` keeps M1 open even when its lines changed or diff info is absent.
   const changedSilent = mergeCouncil(
     [{ taskId: "T6", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
     [],
     { round: 2, changedSinceRound1: authChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
   );
-  expect(changedSilent).toEqual([]);
+  expect(changedSilent.length).toBe(1);
+  expect(changedSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
+
+  const noDiffSilent = mergeCouncil(
+    [{ taskId: "T7", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
+    [],
+    { round: 2, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(noDiffSilent.length).toBe(1);
+  expect(noDiffSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
 
   // 2. End-to-end hub flow: Round 1 M1 -> Round 2 unchanged lines + totally reworded + resolved: open ->
   // stays open (NOT dropped as unchanged, NOT marked Fixed on PrCouncil) -> Round 3 totally reworded + resolved: open ->
@@ -1039,4 +1048,29 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   expect(snap4.findings.filter((x) => x.bucket === "must" && x.state === "fixed").length).toBe(1);
   await k.settle();
   expect(k.change(29).state).toBe("merged");
+});
+
+test("lead resolve at round 2 checks against this patch's must-fixes, never resurrecting round-1 must-fixes already marked fixed", async () => {
+  const { k, reviews, report } = lab();
+  const repro = { command: "bun test", output: "fail" };
+  k.pr(30, "fleetd/T30-a", { "a.md": "a\n" });
+  const c1 = await k.enqueue(30);
+  // Round 1: M1 blocking.
+  await report("T50", c1.headSha, [{ severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 leaks the key", repro }]);
+  // Round 2: writer pushes fix; T51 marks M1 fixed and raises new must-fix M2.
+  k.pr(30, "fleetd/T30-a", { "b.md": "b\n" });
+  await k.settle();
+  const c2 = k.change(30);
+  await report(
+    "T51",
+    c2.headSha,
+    [{ severity: "blocking", path: "b.md", line: 1, claim: "b.md:1 drops the token", repro }],
+    { resolved: [{ id: "M1", status: "fixed", why: "fixed" }] },
+  );
+  // Lead resolves on the same patch: fresh reviewer T52 is asked about M2 and marks M2 fixed -> PR merges.
+  await reviews.resolved(k.change(30));
+  await k.settle();
+  await report("T52", c2.headSha, [], { resolved: [{ id: "M2", status: "fixed", why: "fixed" }] });
+  await k.settle();
+  expect(k.change(30).state).toBe("merged");
 });

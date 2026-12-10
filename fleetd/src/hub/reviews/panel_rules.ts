@@ -758,7 +758,7 @@ type EarlierState = {
   fixedAnswers: EarlierAnswer[];
   explicitOpen: boolean;
   explicitFixed: boolean;
-  status: "open" | "fixed" | "unspecified";
+  status: "open" | "fixed";
 };
 
 type Candidate = {
@@ -786,7 +786,8 @@ function addDistinctClaim(claims: string[], raw: string): void {
  * The deterministic merge pass (`reviews-redesign` sections 3 & 6):
  * 1. Dedupe findings within ±3 lines and making the same claim, listing every model/company that found it.
  * 2. Enforce in code: earlier must-fixes are resolved by stable id (any "open" answer keeps them must-fix whatever
- *    the wording; Fixed only when reviewers say "fixed" by id, or its lines changed and no reviewer says "open");
+ *    the wording; Fixed only when reviewers explicitly answer "fixed" by id — omitting an earlier must-fix or only
+ *    mentioning it in prose keeps it open);
  *    CI-owned findings (types, lint, tests, build) never block; round 2+ new blockers on code unchanged since round 1
  *    never block.
  * 3. Vote into three buckets:
@@ -836,15 +837,7 @@ export function mergeCouncil(
     const fixedAnswers = answers.filter((a) => a.answer.status === "fixed");
     const explicitOpen = openAnswers.length > 0;
     const explicitFixed = fixedAnswers.length > 0 && !explicitOpen;
-    const status: "open" | "fixed" | "unspecified" = explicitOpen
-      ? "open"
-      : explicitFixed
-        ? "fixed"
-        : opts.changedSinceRound1 !== undefined
-          ? onChangedLines(em, opts.changedSinceRound1)
-            ? "fixed"
-            : "open"
-          : "unspecified";
+    const status: "open" | "fixed" = explicitFixed ? "fixed" : "open";
     return { em, openAnswers, fixedAnswers, explicitOpen, explicitFixed, status };
   });
 
@@ -1046,7 +1039,7 @@ export function mergeCouncil(
   });
 
   // Synthesize any earlier must-fix that stayed open (explicit `open` answer without a matching finding,
-  // or unchanged lines with no `fixed` answer) so it is never silently dropped.
+  // or omitted from `resolved` without an explicit `fixed` answer) so it is never silently dropped.
   for (const es of earlierStates) {
     if (es.status !== "open" || coveredEarlier.has(es)) continue;
     const firstOpen = es.openAnswers[0];
