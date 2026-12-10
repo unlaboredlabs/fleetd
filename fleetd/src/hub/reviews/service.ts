@@ -31,13 +31,15 @@ import {
   unreportedMessage,
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
-import { findingText, findingsText as listText, where } from "./finding_text.ts";
+import { checkFindingsText, findingText, findingsText as listText, where } from "./finding_text.ts";
 import { ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { heldLine, Panel, panelHead } from "./panel.ts";
 import {
   attributionOf,
   blockedCompanies,
   changedLinesBetweenDiffs,
+  checkBatchTitle,
+  type CheckTarget,
   type CouncilLaneStatus,
   type CouncilStartOpts,
   type CouncilState,
@@ -54,7 +56,9 @@ import {
   needsProof,
   notesOf,
   parseDiffRanges,
+  planChecks,
   type ProofAnswer,
+  resolveCheckVerdicts,
   verdictCompany,
 } from "./panel_rules.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, limitCopy, toStoredFinding } from "./council_view.ts";
@@ -497,9 +501,21 @@ export class Reviews implements ReviewGate {
     const set = new Set(taskIds);
     return this.db
       .query<
-        { task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null },
+        {
+          task_id: string;
+          n: number;
+          kind: string | null;
+          company: string | null;
+          model: string | null;
+          outcome: string | null;
+          blocking: number | null;
+          out_of_scope: number | null;
+          duplicate_of: string | null;
+          why: string | null;
+          repro: string | null;
+        },
         []
-      >("SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks")
+      >("SELECT task_id, n, kind, company, model, outcome, blocking, out_of_scope, duplicate_of, why, repro FROM review_checks")
       .all()
       .filter((r) => set.has(r.task_id))
       .map((r) => {
@@ -517,6 +533,9 @@ export class Reviews implements ReviewGate {
           ...(company !== undefined ? { company } : {}),
           ...(r.model !== null ? { model: r.model } : {}),
           ...(r.outcome === "upheld" || r.outcome === "refuted" ? { outcome: r.outcome } : {}),
+          ...(r.blocking !== null ? { blocking: r.blocking !== 0 } : {}),
+          ...(r.out_of_scope === 1 ? { outOfScope: true } : {}),
+          ...(r.duplicate_of !== null ? { duplicateOf: r.duplicate_of } : {}),
           ...(r.why !== null ? { why: r.why } : {}),
           ...(repro !== undefined ? { repro } : {}),
         };
@@ -605,7 +624,7 @@ export class Reviews implements ReviewGate {
   }
 
   /**
-   * Spawns proof tasks (breaker failing test or cross-company model check) for any single-company blocker waiting on
+   * Spawns one proof task (breaker failing test or cross-company model check) for all single-company blockers waiting on
    * proof (`why === "checking"`). Used when `panel.advanceCouncil` is not yet provided.
    */
   private async ensureProofs(change: Change, patchId: string, merged: readonly Merged[]): Promise<boolean> {
@@ -615,60 +634,60 @@ export class Reviews implements ReviewGate {
       (m) => m.fast !== true && m.refused === undefined,
     );
 
+    const fresh: ReturnType<typeof needsProof> = [];
     for (const m of needsProof(merged)) {
-      const need = m.needsProof;
-      const fresh =
-        this.db
-          .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind) VALUES (?1, ?2, ?3)")
-          .run(m.taskId, m.n, need.kind).changes === 1;
-      if (!fresh) {
-        const row = this.db
-          .query<{ check_task: string | null; outcome: string | null }, [string, number]>(
-            "SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2",
-          )
-          .get(m.taskId, m.n);
-        if (row && row.outcome === null && row.check_task !== null && !this.live(row.check_task) && !this.isBound(row.check_task, patchId)) {
+      const existing = this.db
+        .query<{ check_task: string | null; outcome: string | null }, [string, number]>(
+          "SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2",
+        )
+        .get(m.taskId, m.n);
+      if (existing) {
+        if (existing.outcome === null && existing.check_task !== null && !this.live(existing.check_task) && !this.isBound(existing.check_task, patchId)) {
           this.answerProof(m.taskId, m.n, "refuted", "its proof task ended without an answer");
           settledAny = true;
         }
         continue;
       }
+      fresh.push(m);
+    }
+    if (fresh.length === 0) return settledAny;
 
-      // Pick another company's strongest model for "check", or fall back to "breaker" if none is available.
-      const otherModel = need.kind === "check" ? offered.find((x) => x.company !== need.excludeCompany) : undefined;
-      const kind: "breaker" | "check" = otherModel !== undefined ? "check" : "breaker";
-      this.db.query("UPDATE review_checks SET kind = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, kind);
-
-      const findingStr = findingText(m.finding, undefined);
-      const at = where(m.finding);
-      let prompt: string;
-      let title: string;
-      let lane: Lane;
-      let spawnModel: string | undefined;
-      let spawnCompany: AiCompany | undefined;
-
-      if (kind === "check" && otherModel !== undefined) {
-        lane = "check";
-        spawnModel = otherModel.id;
-        spawnCompany = otherModel.company;
-        prompt = set.render("review.check", {
-          prUrl: change.prUrl,
-          repo: change.repo,
-          prNumber: change.prNumber,
-          headSha: change.headSha,
-          finding: findingStr,
-        });
-        title = oneLine(`Checking a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
-      } else {
-        lane = "breaker";
-        spawnModel = this.defaultModelId(change);
-        spawnCompany = companyOf(spawnModel);
-        prompt = [
-          set.render("review.breaker", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha }),
-          `Focus on reproducing this single finding with a failing test:\n${findingStr}`,
-        ].join("\n\n");
-        title = oneLine(`Proving a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
+    const goal = this.host.workstreamGoal?.(change.workstreamId);
+    for (const batch of planChecks(fresh, offered)) {
+      const inserted: typeof batch.items = [];
+      for (const item of batch.items) {
+        const ok =
+          this.db
+            .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind, company, model, check_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+            .run(item.taskId, item.n, batch.kind, batch.member.company, batch.member.model, item.checkId).changes === 1;
+        if (ok) inserted.push(item);
       }
+      if (inserted.length === 0) continue;
+
+      const batchFindings = inserted.map((item) => ({ id: item.checkId, finding: item.finding }));
+      const lane: Lane = batch.kind;
+      const spawnModel = batch.member.model;
+      const spawnCompany = batch.member.company;
+      const title = checkBatchTitle(batch.kind, inserted.length, change.prNumber);
+      const prompt =
+        batch.kind === "check"
+          ? [
+              set.render("review.check", {
+                prUrl: change.prUrl,
+                repo: change.repo,
+                prNumber: change.prNumber,
+                headSha: change.headSha,
+                finding: checkFindingsText(batchFindings),
+              }),
+              ...(goal !== undefined
+                ? [`The order's goal (judge scope against this; real bugs outside it are outOfScope: true, not blockers): ${oneLine(goal, 600)}`]
+                : []),
+            ].join("\n\n")
+          : [
+              set.render("review.breaker", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha }),
+              ...(goal !== undefined ? [`The order's goal: ${oneLine(goal, 600)}`] : []),
+              `Focus on proving whether each of these single-reviewer findings is a real bug at this head by writing and running a failing test (\`repro\`). Finish with the \`report\` tool passing one entry per finding id in \`checks\` (\`id\`, \`verdict\`: \`"upheld"\` or \`"refuted"\`, \`blocking\`: true or false, \`evidence\`, \`repro\` when reproduced, \`duplicateOf\` when two findings are the same bug, and \`outOfScope: true\` if real but outside the brief's goal). A finding blocks only when reproduced with a failing test.\n\n${checkFindingsText(batchFindings)}`,
+            ].join("\n\n");
 
       let task;
       try {
@@ -679,17 +698,17 @@ export class Reviews implements ReviewGate {
           title,
           prompt,
           pr: change.prUrl,
-          ...(spawnModel !== undefined ? { model: spawnModel } : {}),
-          ...(spawnCompany !== undefined ? { company: spawnCompany } : {}),
+          model: spawnModel,
+          company: spawnCompany,
           lane,
         });
       } catch {
-        this.answerProof(m.taskId, m.n, "refuted", "its proof task couldn't start");
+        for (const item of inserted) this.answerProof(item.taskId, item.n, "refuted", "its proof task couldn't start");
         settledAny = true;
         continue;
       }
       if (task.state === "failed" || task.taskId === "") {
-        this.answerProof(m.taskId, m.n, "refuted", "its proof task failed to start");
+        for (const item of inserted) this.answerProof(item.taskId, item.n, "refuted", "its proof task failed to start");
         settledAny = true;
         continue;
       }
@@ -698,9 +717,11 @@ export class Reviews implements ReviewGate {
       this.db
         .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6)")
         .run(task.taskId, change.changeId, patchId, lane, actualCompany ?? null, actualModel ?? null);
-      this.db
-        .query("UPDATE review_checks SET check_task = ?3, kind = ?4, company = ?5, model = ?6 WHERE task_id = ?1 AND n = ?2")
-        .run(m.taskId, m.n, task.taskId, kind, actualCompany ?? null, actualModel ?? null);
+      for (const item of inserted) {
+        this.db
+          .query("UPDATE review_checks SET check_task = ?3, kind = ?4, company = ?5, model = ?6 WHERE task_id = ?1 AND n = ?2")
+          .run(item.taskId, item.n, task.taskId, batch.kind, actualCompany ?? null, actualModel ?? null);
+      }
     }
     return settledAny;
   }
@@ -714,7 +735,7 @@ export class Reviews implements ReviewGate {
     n: number,
     outcome: "upheld" | "refuted",
     why: string,
-    extra?: { company?: AiCompany; model?: string; repro?: Repro },
+    extra?: { company?: AiCompany; model?: string; repro?: Repro; blocking?: boolean; outOfScope?: boolean; duplicateOf?: string },
   ): void {
     this.db
       .query(
@@ -724,7 +745,10 @@ export class Reviews implements ReviewGate {
            at_ms = ?5,
            company = COALESCE(?6, company),
            model = COALESCE(?7, model),
-           repro = COALESCE(?8, repro)
+           repro = COALESCE(?8, repro),
+           blocking = COALESCE(?9, blocking),
+           out_of_scope = COALESCE(?10, out_of_scope),
+           duplicate_of = COALESCE(?11, duplicate_of)
          WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL`,
       )
       .run(
@@ -736,10 +760,26 @@ export class Reviews implements ReviewGate {
         extra?.company ?? null,
         extra?.model ?? null,
         extra?.repro !== undefined ? JSON.stringify(extra.repro) : null,
+        extra?.blocking !== undefined ? (extra.blocking ? 1 : 0) : null,
+        extra?.outOfScope !== undefined ? (extra.outOfScope ? 1 : 0) : null,
+        extra?.duplicateOf ?? null,
       );
   }
 
-  /** Records a proof task's verdict (check or proof breaker) into `review_checks`. Returns true if it was a proof task. */
+  private findingOf(taskId: string, n: number): ReviewFinding | undefined {
+    const vRow = this.db
+      .query<{ data: string }, [string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1")
+      .get(taskId);
+    if (!vRow) return undefined;
+    try {
+      const parsed = JSON.parse(vRow.data) as ReviewVerdict;
+      return Array.isArray(parsed.findings) ? parsed.findings[n - 1] : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Records a proof task's verdict (check or proof breaker) across every finding in its batch. Returns true if it was a proof task. */
   private recordProofVerdict(
     checkTaskId: string,
     sha: string,
@@ -748,32 +788,42 @@ export class Reviews implements ReviewGate {
     company: AiCompany | undefined,
     model: string | undefined,
   ): boolean {
-    const row = this.db
-      .query<{ task_id: string; n: number; kind: string | null }, [string]>(
-        "SELECT task_id, n, kind FROM review_checks WHERE check_task = ?1",
+    const rows = this.db
+      .query<{ task_id: string; n: number; kind: string | null; check_id: string | null }, [string]>(
+        "SELECT task_id, n, kind, check_id FROM review_checks WHERE check_task = ?1 ORDER BY rowid",
       )
-      .get(checkTaskId);
-    if (!row) return false;
+      .all(checkTaskId);
+    if (rows.length === 0) return false;
     const vRow = this.db
       .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
       .get(checkTaskId, sha);
-    let findings: ReviewFinding[] = [];
+    let parsed: ReviewVerdict | undefined;
     try {
-      const parsed = vRow ? (JSON.parse(vRow.data) as ReviewVerdict) : undefined;
-      if (Array.isArray(parsed?.findings)) findings = parsed.findings;
+      parsed = vRow ? (JSON.parse(vRow.data) as ReviewVerdict) : undefined;
     } catch {}
-    const repro = findings.find((f) => f.severity === "blocking" && f.repro !== undefined)?.repro;
-    if (row.kind === "breaker") {
-      if (repro !== undefined) {
-        this.answerProof(row.task_id, row.n, "upheld", oneLine(summary, 300), { company, model, repro });
-      } else {
-        this.answerProof(row.task_id, row.n, "refuted", "couldn't reproduce with a failing test", { company, model });
-      }
-    } else {
-      this.answerProof(row.task_id, row.n, blocking > 0 ? "upheld" : "refuted", oneLine(summary, 300), {
+    const checks = Array.isArray(parsed?.checks) ? parsed.checks : undefined;
+    const findings = Array.isArray(parsed?.findings) ? parsed.findings : undefined;
+    const targets: CheckTarget[] = rows.map((r) => ({
+      taskId: r.task_id,
+      n: r.n,
+      ...(r.kind === "breaker" || r.kind === "check" ? { kind: r.kind } : {}),
+      ...(r.check_id !== null ? { checkId: r.check_id } : {}),
+      ...(checks === undefined && rows.length > 1 ? { finding: this.findingOf(r.task_id, r.n) } : {}),
+    }));
+    const resolved = resolveCheckVerdicts(targets, {
+      blocking,
+      summary,
+      ...(findings !== undefined ? { findings } : {}),
+      ...(checks !== undefined ? { checks } : {}),
+    });
+    for (const ans of resolved) {
+      this.answerProof(ans.taskId, ans.n, ans.outcome, ans.why, {
         company,
         model,
-        ...(repro !== undefined ? { repro } : {}),
+        blocking: ans.blocking,
+        outOfScope: ans.outOfScope,
+        ...(ans.duplicateOf !== undefined ? { duplicateOf: ans.duplicateOf } : {}),
+        ...(ans.repro !== undefined ? { repro: ans.repro } : {}),
       });
     }
     return true;
@@ -1707,16 +1757,19 @@ export class Reviews implements ReviewGate {
     if (!round) return;
     const bound = this.db.query("SELECT 1 FROM review_bindings WHERE task_id = ?1 LIMIT 1").get(taskId) !== null;
 
-    // If a proof task (breaker or check) ended without reporting a verdict, refute its finding so the round settles!
-    const proofRow = this.db
+    // If a proof task (breaker or check) ended without reporting a verdict, refute every unanswered finding in its batch!
+    const proofRows = this.db
       .query<{ task_id: string; n: number; outcome: string | null }, [string]>(
         "SELECT task_id, n, outcome FROM review_checks WHERE check_task = ?1",
       )
-      .get(taskId);
-    if (proofRow) {
-      if (!bound && proofRow.outcome === null) {
+      .all(taskId);
+    if (proofRows.length > 0) {
+      if (!bound) {
         const limit = limitStop(this.finalText(taskId), this.nowMs());
-        this.answerProof(proofRow.task_id, proofRow.n, "refuted", limit ? "a usage limit stopped its proof check" : "its proof check ended without an answer");
+        const reason = limit ? "a usage limit stopped its proof check" : "its proof check ended without an answer";
+        for (const proofRow of proofRows) {
+          if (proofRow.outcome === null) this.answerProof(proofRow.task_id, proofRow.n, "refuted", reason);
+        }
       }
       const change = this.train.records.get(round.changeId);
       if (change && change.patchId === round.patchId) await this.advanceAndSettle(change, round.patchId);
