@@ -67,7 +67,7 @@ export const submitSandboxKey = async (
 };
 
 /**
- * "My own proxy" for the workspace's browsers: the URL checked, sealed as `{"url":…}` to the hub's own key
+ * "Your own proxy" for the workspace's browsers: the URL checked, sealed as `{"url":…}` to the hub's own key
  * (browser_egress_get's hubBoxKey), then browser_egress_set, whose answer is the workspace's choice as kept.
  */
 export const submitBrowserProxy = async (

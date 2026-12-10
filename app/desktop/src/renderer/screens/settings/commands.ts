@@ -156,7 +156,7 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
     hubPage("go:hub.usage", "Usage", "Usage & billing: time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
     hubPage("go:hub.billing", "Billing", "Usage & billing: the plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
     hubPage("go:hub.signin", "Sign-in", "People: how people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),
-    hubPage("go:hub.browser", "Browser address", "Machines: send your agents' browser traffic through fleetd's computers, your own computer, or your own proxy", "hub.browser", ["browser address", "ip", "home ip", "proxy", "my computer", "through my computer", "browser traffic"], true),
+    hubPage("go:hub.browser", "Route browser traffic", "Machines: route your agents' browser traffic through one of your computers or your own proxy", "hub.browser", ["route browser traffic", "browser address", "ip", "home ip", "proxy", "my computer", "through my computer", "browser traffic"], true),
     hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),
     hubPage("go:hub.share", "Share links", "Machines: dev servers shared as links, and stopping them", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
     hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates, share links", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade", "move to the cloud"]),

@@ -64,7 +64,7 @@ export interface FleetdApi {
      */
     sandboxKey(hub: HubId, request: SandboxKeyRequest): Promise<CallOutcome>;
     /**
-     * "My own proxy" for the workspace's browsers: main checks the URL, seals it to `boxPubKey`, the hub's own key, and
+     * "Your own proxy" for the workspace's browsers: main checks the URL, seals it to `boxPubKey`, the hub's own key, and
      * calls browser_egress_set. Nothing returns the URL.
      */
     browserProxy(hub: HubId, request: BrowserProxyRequest): Promise<CallOutcome>;

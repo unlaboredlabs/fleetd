@@ -12,7 +12,7 @@
 // fleetd's computers are on for the team: with no machine of its own (they alone run its agents), with one (What runs
 // where's Linux machine a pick between them), and on a cloud that doesn't answer the pick yet; `cloud-signin-*`,
 // Workspace › Sign-in: Google required with two domains (one verified, joining on), and nothing set yet; and
-// Workspace › Browser address (`cloud-browser-*`): off, through an online machine, through an offline one, and through
+// Workspace › Machines › Route browser traffic (`cloud-browser-*`): off, through an online machine, through an offline one, and through
 // the workspace's own proxy; and spend limits: People with each person's spend and limit (Bob's reached), a bot's limit in its
 // settings (`cloud-limits-bot`), and a member's own limit in Settings › Account (`cloud-people-member-limit`).
 // Without a `cloud` section every other fixture is today's app.

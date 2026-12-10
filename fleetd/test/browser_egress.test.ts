@@ -2,7 +2,7 @@
 // gate its Chrome goes through (gate.ts), the one socket that carries its streams to the person's machine
 // (shared/egress_mux.ts) and that machine's side (node/egress), then a real Chrome through each route: a throwaway
 // proxy of the test's own standing in for one an admin pasted, and a stand-in workspace's socket to this machine's
-// exit for "Through my computer".
+// exit for "Through one of your computers".
 import { afterEach, expect, test } from "bun:test";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { type EgressRoute, flags, GATE_USER } from "../src/node/browser/egress.ts";

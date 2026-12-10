@@ -1,13 +1,13 @@
-// Settings › Workspace › Browser address (renderer/screens/admin/BrowserAddress.tsx): where the workspace's browsers on
-// fleetd's computers go out, and the proxy URL an admin pastes for "My own proxy", checked here before main seals it
+// Settings › Workspace › Machines › Route browser traffic (renderer/screens/admin/BrowserAddress.tsx): where the workspace's browsers on
+// fleetd's computers go out, and the proxy URL an admin pastes for "Your own proxy", checked here before main seals it
 // (main/secret.ts submitBrowserProxy). Nothing here keeps or prints the URL's password.
 import type { BrowserEgressProxy, BrowserEgressState } from "./contracts";
 
 /** The page's choices, in order. */
 export const EGRESS_CHOICES = [
-  { value: "off", label: "fleetd's computers" },
-  { value: "machine", label: "My computer" },
-  { value: "proxy", label: "My own proxy" },
+  { value: "off", label: "Off" },
+  { value: "machine", label: "Through one of your computers" },
+  { value: "proxy", label: "Your own proxy" },
 ] as const;
 
 export type EgressChoice = (typeof EGRESS_CHOICES)[number]["value"];
