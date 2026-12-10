@@ -476,6 +476,7 @@ function keyFallbackLines(rows: NonNullable<Rows["keyFallbacks"]>, people: Perso
         ...(r.m !== null && r.p !== null ? { projectRef: { machineId: r.m, projectId: r.p } } : {}),
         provider: data.provider,
         text: data.text,
+        ...(data.why === "signed_out" ? { why: data.why } : {}),
       },
     ];
   });

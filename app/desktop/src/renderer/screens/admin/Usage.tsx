@@ -610,11 +610,12 @@ function Review({ usage }: { usage: WorkspaceUsageOutput }) {
 /** Each provider's plan, as a person reads it (the hub's claude_accounts/fallback.ts). */
 const PLAN: Record<string, string> = { claude: "Claude", google: "Google", openai: "ChatGPT" };
 
-/** A line under the section's own title: "Maya Chen's Claude plan hit its limit." The hub's whole sentence for a
- * provider this app doesn't know. */
+/** A line under the section's own title: "Maya Chen's Claude plan hit its limit.", or "Maya Chen's Google sign-in was
+ * removed." when that moved the work. The hub's whole sentence for a provider this app doesn't know. */
 const line = (l: NonNullable<WorkspaceUsageOutput["keyFallbacks"]>[number]): string => {
   const plan = PLAN[l.provider];
-  return plan === undefined ? l.text : `${l.person.name}'s ${plan} plan hit its limit.`;
+  if (plan === undefined) return l.text;
+  return l.why === "signed_out" ? `${l.person.name}'s ${plan} sign-in was removed.` : `${l.person.name}'s ${plan} plan hit its limit.`;
 };
 
 /** Work that went on on the workspace's key when its person's plan hit its limit, the last 30 days whatever the period:

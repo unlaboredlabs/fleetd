@@ -10,3 +10,12 @@ export const KEY_FALLBACK_NOTE =
  * (`current`) when it is another. */
 export const keyFallbackPrompt = (brief: string | undefined, current: string | undefined): string =>
   [KEY_FALLBACK_NOTE, ...(brief !== undefined ? [brief] : []), ...(current !== undefined && current !== brief ? [current] : [])].join("\n\n---\n\n");
+
+/** What an agent on Antigravity or fx reads when the sign-in it ran on was removed and it goes on on the workspace's key
+ * at its next turn: a new conversation, as at a plan's limit. */
+export const SIGNED_OUT_NOTE =
+  "The sign-in you ran on was removed, so you go on on the workspace's key in a new conversation: your earlier messages stayed with that sign-in. Your brief and the message you were working on follow. Check your worktree, branch and PR for what you already did, then carry on.";
+
+/** The new conversation's first message after a removed sign-in: the note, then the session's first message. The
+ * message under way follows it in the same send. */
+export const signedOutNote = (brief: string | undefined): string => [SIGNED_OUT_NOTE, ...(brief !== undefined ? [brief] : [])].join("\n\n---\n\n");

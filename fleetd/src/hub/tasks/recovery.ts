@@ -43,6 +43,9 @@ export type Kind =
   /** The model declined to answer its turn (the API's stop reason `refusal`): its node dropped that turn from the
    * conversation, but a note to continue could ask the same again, so its lead decides. */
   | "Declined"
+  /** The person's own sign-in it ran on was removed and the workspace's key isn't theirs to go on on (the node's
+   * `signed_out`): it waits for a sign-in or the key, then restarts fresh on it, using none of the budget. */
+  | "SignedOut"
   /** A failure a resume doesn't fix. */
   | "Fatal"
   /** Not a death: someone stopped it, or nothing says otherwise. */
@@ -114,7 +117,9 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
           ? ["NoSandbox", "failed"]
           : klass === "refused"
             ? ["Declined", "failed"]
-            : ["Fatal", "failed"];
+            : klass === "signed_out"
+              ? ["SignedOut", "failed"]
+              : ["Fatal", "failed"];
   // The node's own words for its stop and its restart are the node going away whatever else the event says.
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
@@ -179,8 +184,8 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     kind,
     ...(stalled ? { reported: "stalled" } : reported !== undefined ? { reported } : {}),
     cause,
-    // However the box's failure is worded: a sandbox that didn't come up twice in a row is the same death.
-    signature: kind === "NoSandbox" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
+    // However the box's failure or the sign-in's is worded: the same twice in a row is the same death.
+    signature: kind === "NoSandbox" || kind === "SignedOut" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
     text,
   };
 }
@@ -192,6 +197,15 @@ export const refused = (message: string): Death => ({
   text: oneLine(`its thread could not resume: ${message.trim()}`, 200),
   // However the node words it, and whichever thread it was: a fresh thread refused too is the same death.
   signature: "Refused",
+});
+
+/** A start the node refused as signed out (`message` is its words, SIGNED_OUT_MARK): it waits for a sign-in or the
+ * key, then restarts fresh, as when a running thread fails so. */
+export const signedOut = (message: string): Death => ({
+  kind: "SignedOut",
+  cause: "failed",
+  text: oneLine(message.trim(), 200),
+  signature: "SignedOut",
 });
 
 export type Action =
@@ -210,7 +224,9 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
   const streak = prior?.signature !== undefined && prior.signature === d.signature ? prior.streak + 1 : 1;
   // A full context is compacted first; full again since (no fresh thread in between), it starts over in a new one.
   const compacted = prior !== undefined && prior.lastCause === "context_full" && modeOf(prior) !== "fresh";
-  const mode: RecoveryMode = d.kind === "ContextFull" && !compacted ? "compact" : d.kind === "ContextFull" || d.kind === "Refused" ? "fresh" : "resume";
+  // A removed sign-in restarts fresh, as the thread's agent may not go on on the account it runs on now.
+  const mode: RecoveryMode =
+    d.kind === "ContextFull" && !compacted ? "compact" : d.kind === "ContextFull" || d.kind === "Refused" || d.kind === "SignedOut" ? "fresh" : "resume";
   let delay: number;
   switch (d.kind) {
     case "NodeLost":
@@ -222,6 +238,12 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       break;
     case "Refused":
       if (streak !== 1) return { kind: "escalate", why: `${d.text}, again in a fresh thread` };
+      delay = 0;
+      break;
+    // At once: the start waits queued until a sign-in or the key is there for it (index.ts `reserve`). A fresh thread
+    // runs on the account chosen then, so the same twice more is a loop.
+    case "SignedOut":
+      if (streak > 2) return { kind: "escalate", why: `${d.text.replace(/\.$/, "")}, again in a fresh thread` };
       delay = 0;
       break;
     // In its own thread, after the node's next heartbeat, which leaves the provider out, so the slot board places it
@@ -256,7 +278,8 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
     }
     return { kind: "resume", recovery: { ...recovery(d, prior, streak, used, max, nowMs + delay, mode), nodeLost: nodeLost + 1 } };
   }
-  if (d.kind === "Cut") return { kind: "resume", recovery: recovery(d, prior, streak, used, max, nowMs, mode) };
+  // Neither is the task's doing: a person signing out uses none of the budget either.
+  if (d.kind === "Cut" || d.kind === "SignedOut") return { kind: "resume", recovery: recovery(d, prior, streak, used, max, nowMs, mode) };
   // A full context or a refused resume says nothing about whether the run got anywhere.
   const resumedAt = prior?.resumedAt !== undefined ? parseMs(prior.resumedAt) : undefined;
   const unproductive =

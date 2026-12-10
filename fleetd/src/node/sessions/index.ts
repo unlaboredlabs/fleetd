@@ -51,8 +51,8 @@ import * as worktree from "../worktree/index.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
-import { signinDirFor } from "../actions/model_signin.ts";
-import { keyFallbackPrompt } from "../../shared/key_fallback.ts";
+import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
+import { keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
@@ -83,6 +83,7 @@ import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
   isActive,
+  SIGNED_OUT_MARK,
   type MachineEventFrame,
   type PendingPermission,
   type RunInfo,
@@ -232,6 +233,22 @@ export const RETRY_MESSAGE = "Continue where you left off.";
 /** The provider a session's model runs on, as SessionSummary.keyFallback names it. */
 const providerOfModel = (model: string): "claude" | "google" | "openai" =>
   antigravity.agyModel(model) !== undefined ? "google" : fx.fxModel(model) !== undefined ? "openai" : "claude";
+
+/** What a session whose person's sign-in is gone says, by provider: what happened, and what brings it back. */
+const SIGNED_OUT_WORDS: Record<"claude" | "google" | "openai", { gone: string; fix: string }> = {
+  claude: {
+    gone: `The Claude ${SIGNED_OUT_MARK}, and the workspace's API key isn't one it may go on on here.`,
+    fix: "Sign in with Claude again in Settings › AI, or an admin saves the workspace's API key and lets members use it: the agent then goes on by itself.",
+  },
+  google: {
+    gone: `The Google ${SIGNED_OUT_MARK}, and the workspace's Gemini key isn't one it may go on on here.`,
+    fix: "Sign in with Google again in Settings › AI, or an admin saves the workspace's Gemini key and lets members use it: the agent then goes on by itself.",
+  },
+  openai: {
+    gone: `The ChatGPT ${SIGNED_OUT_MARK}, and the workspace's OpenAI key isn't one it may go on on here.`,
+    fix: "Sign in with ChatGPT again in Settings › AI, or an admin saves the workspace's OpenAI key and lets members use it: the agent then goes on by itself.",
+  },
+};
 
 /** About an hour of retries (retryDelayMs): a Claude outage longer than that ends the run, which says why. */
 export const MAX_RUN_RETRIES = 30;
@@ -1515,7 +1532,10 @@ export class SessionService {
       return { queued };
     });
     if ("again" in recorded) return recorded.again;
-    if (!recorded.queued) this.#takeNewTools(id, runId);
+    if (!recorded.queued) {
+      this.#takeNewTools(id, runId);
+      this.#closeSignedOut(id);
+    }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
     if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) this.#steers.track(id, runId, steerId, recorded.queued);
@@ -1671,6 +1691,9 @@ export class SessionService {
       stages.done("exit wait");
     }
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
+    // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
+    // else a plain refusal (`#signedOut`).
+    const signedOut = this.#signedOut(this.#session(id));
     const row = this.#session(id);
     const env = runnerEnv(this.config);
     // A profile on an Antigravity model runs `agy acp`, one on an OpenAI model `fx acp`; its conversation resumes from
@@ -1699,7 +1722,7 @@ export class SessionService {
     // without the system prompt file, its rules; then which MCP servers this start left out (`#spec`).
     const skipped = this.#mcpSkipped.get(id);
     this.#mcpSkipped.delete(id);
-    let note = [rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
+    let note = [signedOut, rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
     // Antigravity and fx take the system prompt in their session/new, never in a note.
     if (this.#noPromptFile && row.local.systemPrompt && !acp) {
       delete spec.systemPrompt;
@@ -2921,11 +2944,7 @@ export class SessionService {
     const provider = providerOfModel(row.summary.model);
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return false;
-    let held = false;
-    try {
-      held = (provider === "claude" ? accountSecrets(this.home, { kind: "hub" }) : provider === "google" ? geminiVars(this.home) : openaiVars(this.home)).length > 0;
-    } catch {}
-    if (!held) return false;
+    if (!this.#keyHeld(provider)) return false;
     // Once: the launch's leave to fall back goes with it, so the key's own limit fails the turn as any limit does.
     if (!this.#retries.has(runId)) this.#retries.set(runId, 0);
     live.closing = true;
@@ -2946,6 +2965,74 @@ export class SessionService {
     for (const f of ["agy-session", "fx-session"]) rmSync(join(dir, f), { force: true });
     this.#resend(id, runId, 0, unread, keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
     return true;
+  }
+
+  /** The person's own sign-in a session runs on, when this machine no longer holds it (`#signedOut`). */
+  #signinGone(row: SessionRow): { provider: "claude" | "google" | "openai"; plan: { kind: "person"; personId: string } } | undefined {
+    const provider = providerOfModel(row.summary.model);
+    const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+    if (plan?.kind !== "person") return undefined;
+    try {
+      const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, plan.personId);
+      return holds ? undefined : { provider, plan };
+    } catch {
+      // Unreadable is not removed: the start says what failed, as before.
+      return undefined;
+    }
+  }
+
+  /** A turn for a session whose process still runs on a person's sign-in removed since: that process ends between
+   * turns, so the turn's start goes through `#signedOut` (the workspace's key, or a plain refusal), never to a process
+   * whose sign-in is gone. */
+  #closeSignedOut(id: string): void {
+    const live = this.#live.get(id);
+    const row = this.store.session(id);
+    if (!live || live.closing || !row || this.#signinGone(row) === undefined) return;
+    console.warn(`${nowIso()} WARN a session's process runs on a sign-in no longer here; it ends before the next turn {"sessionId":"${id}"}`);
+    live.closing = true;
+    live.between = true;
+    live.link.send(shutdown(REAP_GRACE_MS));
+  }
+
+  /** Whether this machine holds the workspace's key for `provider`. */
+  #keyHeld(provider: "claude" | "google" | "openai"): boolean {
+    try {
+      return (provider === "claude" ? accountSecrets(this.home, { kind: "hub" }) : provider === "google" ? geminiVars(this.home) : openaiVars(this.home)).length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A session on a person's own sign-in (Claude's, Google's or ChatGPT's) that this machine no longer holds: they
+   * removed it, or it never came here. Where the workspace's key for that provider is theirs to use and held here
+   * (SessionLaunch.keyFallback, the leave a plan at its limit goes on with), the session moves to the key for good and
+   * its summary says so (`keyFallback`, `why: signed_out`), which the hub records for Usage: Claude resumes the same
+   * conversation; Antigravity and fx start a new one, which opens with the note this answers, the brief and then the
+   * message under way. Else its start is refused as `signed_out`, in plain words, never run on the key or the machine's
+   * own sign-in: the hub restarts it once a sign-in or the key is there for it.
+   */
+  #signedOut(row: SessionRow): string | undefined {
+    const gone = this.#signinGone(row);
+    if (gone === undefined) return undefined;
+    const { provider, plan } = gone;
+    const id = row.summary.sessionId;
+    const words = SIGNED_OUT_WORDS[provider];
+    if (row.local.keyFallback !== true || !this.#keyHeld(provider)) {
+      throw new Refusal("runner_unavailable", `${words.gone} ${words.fix}`, undefined, "signed_out");
+    }
+    console.warn(`${nowIso()} WARN a person's sign-in is no longer here; the session goes on on the workspace's key {"sessionId":"${id}","provider":"${provider}"}`);
+    this.update(id, (c) => {
+      if (provider === "claude") c.row.local.claudeAccount = { kind: "hub" };
+      else c.row.local.modelAccount = { provider, account: { kind: "hub" } };
+      delete c.row.local.keyFallback;
+      c.row.summary.keyFallback = { provider, personId: plan.personId, at: c.at, why: "signed_out" };
+    });
+    if (provider === "claude") return undefined;
+    // The conversation stayed with the sign-in: a new one starts on the key, told what it is doing.
+    const dir = join(this.home, "sessions", id);
+    for (const f of ["agy-session", "fx-session"]) rmSync(join(dir, f), { force: true });
+    return signedOutNote(this.#firstMessage(id));
   }
 
   /** The run stays active while the node waits, with a `node_retry` item saying why it is slow. */

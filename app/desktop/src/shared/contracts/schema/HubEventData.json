@@ -819,6 +819,13 @@
           "maxLength": 300,
           "minLength": 1,
           "type": "string"
+        },
+        "why": {
+          "description": "`signed_out`: the person's own sign-in was removed under running work; absent: their plan hit its limit.",
+          "enum": [
+            "signed_out"
+          ],
+          "type": "string"
         }
       },
       "required": [

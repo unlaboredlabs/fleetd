@@ -31,7 +31,7 @@ export function death(type: HubEventType, data: Record<string, unknown> | undefi
   const stalled = field("reason") === "stalled";
   const node = (how: string) => `the node on ${machine} ${how}`;
   const byClass = (): DeathKind =>
-    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
+    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" || cls === "signed_out" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
       ? reported
