@@ -22,7 +22,7 @@ import { RTC_INPUT_EVERY_MS, type BrowserControlFrame, type BrowserRtcFrame, typ
 import { FrameSender } from "../../hub/browser/flow.ts";
 import { CAP_BROWSER_RTC } from "../../shared/node_link.ts";
 import type { Node } from "../api.ts";
-import { rawBytesOf } from "../screen/live.ts";
+import { attachBytes, rawBytesOf } from "../screen/live.ts";
 import { stamp, type MachineNow } from "../screen/perf.ts";
 import { machineNow } from "../screen/perf_machine.ts";
 
@@ -273,10 +273,16 @@ export class Peers {
     }
   }
 
-  /** A peer's channels are open: it starts at the newest JPEG, or at a keyframe asked of the screen. */
+  /** A peer's channels are open: it starts at the newest JPEG or newest H.264 keyframe (only if no delta followed it), and asks the screen for a fresh keyframe. */
   opened(peer: Peer): void {
     const newest = this.newest.get(peer.sessionId);
     if (newest?.jpegB64 !== undefined) peer.offer(newest);
+    else if (newest?.h264B64 !== undefined && newest.key === true) {
+      const ctrl = this.toldControl.get(peer.sessionId);
+      const raw = rawBytesOf(newest);
+      const f = ctrl !== undefined && ctrl !== newest.control ? { ...newest, control: ctrl } : newest;
+      peer.offer(raw ? attachBytes(f, raw) : f);
+    }
     this.key(peer.sessionId, true);
   }
 
