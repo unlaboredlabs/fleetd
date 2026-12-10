@@ -14,6 +14,7 @@ import { connect, type Connection, type ProbeIo, resolvedOf, RpcError, TIMEOUT_M
 import { spawnGroup } from "../node/actions/mcp_spawn.ts";
 import { Masker } from "../node/mask.ts";
 import { GATEWAY_ENV } from "../node/runner/antigravity_spec.ts";
+import { HARNESS_AUTH_VARS } from "../node/secrets/env.ts";
 import { VERSION } from "../shared/version.ts";
 
 type Json = Record<string, unknown>;
@@ -272,7 +273,8 @@ export async function mcpGateway(argv: string[]): Promise<number> {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
-  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && e[0] !== GATEWAY_ENV));
+  const strip = new Set<string>([GATEWAY_ENV, "BASH_ENV", "CLAUDE_ENV_FILE", ...HARNESS_AUTH_VARS]);
+  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !strip.has(e[0])));
   const gateway = new Gateway(servers, { fetch, spawn: spawnGroup, cwd: process.cwd(), env, version: VERSION });
   const out = Bun.stdout.writer();
   const write = async (answer: Json) => {

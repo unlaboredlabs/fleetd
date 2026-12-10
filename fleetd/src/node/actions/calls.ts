@@ -8,7 +8,7 @@ import { Masker } from "../mask.ts";
 import { inspect } from "../repos/index.ts";
 import { readConfig } from "../config.ts";
 import { adopt } from "../secrets/adopt.ts";
-import { projectSecrets, projectVars } from "../secrets/env.ts";
+import { exportable, HARNESS_AUTH_VARS, projectSecrets, projectVars } from "../secrets/env.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { ClaudeAccount, VaultImportCandidate, VaultImportError } from "../../shared/contracts.ts";
 import type { VaultImportRead } from "../../shared/sessions.ts";
@@ -189,10 +189,11 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     }
     case "mcp_test": {
       const env = ctx.runnerEnv();
+      for (const k of HARNESS_AUTH_VARS) delete env[k];
       let cwd = homeDir();
       if (call.projectId) {
         cwd = ctx.projectRoot(call.projectId);
-        for (const [k, v] of projectVars(home, call.projectId)) if (!(k in env) && k !== TOKEN_ENV) env[k] = v;
+        for (const [k, v] of projectVars(home, call.projectId)) if (exportable(k) && !(k in env)) env[k] = v;
       }
       try {
         // A tailnet server from a machine that isn't on the tailnet: through the hub's Tailscale route, as its agents reach it.

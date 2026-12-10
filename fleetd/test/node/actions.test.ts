@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symli
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { downloadsDir } from "../../src/node/browser/downloads.ts";
+import { deliverOrderVar } from "../../src/node/secrets/env.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
@@ -137,7 +138,7 @@ test("a session gets its role's MCP servers, its skills as a plugin and its Clau
   const dir = join(nodeHome, "sessions", "s1");
   const config = JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8"));
   expect(Object.keys(config.mcpServers)).toEqual(["fake", "fleetd"]);
-  expect(config.mcpServers.fake).toEqual({ type: "stdio", command: "sh", args: fake.transport.args, env: { TOKEN } });
+  expect(config.mcpServers.fake).toEqual({ type: "stdio", command: "sh", args: fake.transport.args, env: { CLAUDE_CODE_OAUTH_TOKEN: "", TOKEN } });
   expect(config.mcpServers.fleetd.args).toEqual(["agent-mcp", "--role", "lead"]);
   expect(statSync(join(dir, "mcp.json")).mode & 0o777).toBe(0o600);
   const argv = readFileSync(join(nodeHome, "hosts", "s1.argv"), "utf8").split("\n");
@@ -162,6 +163,79 @@ test("a session gets its role's MCP servers, its skills as a plugin and its Clau
   expect(existsSync(join(dir, "hub-skills.json"))).toBe(false);
   await until("the second run", () => service.store.session("s1")?.summary.latestRun?.id === "r2" && service.store.session("s1")?.summary.latestRun?.status === "completed");
   await ok("stop", { sessionId: "s1" });
+});
+
+test("mcp_test and session mcp.json pass bot and order variables to stdio servers without workspace model credentials", async () => {
+  await ok("project_env", {
+    projectId: "p1",
+    set: [
+      { name: "BOT_MCP_VAR", value: "from-bot" },
+      { name: "ANTHROPIC_API_KEY", sealed: sealed("bot-mcp-anthropic-key") },
+    ],
+    remove: [],
+  });
+  deliverOrderVar(nodeHome, "p1", "W9", "GH_TOKEN", new TextEncoder().encode("ghs_mcp_order_token"));
+  const envCheck = (wantKey: string, wantBotVar: string) => {
+    const p = join(home.dir, `mcp-env-${wantKey || "global"}.sh`);
+    const init = JSON.stringify({ jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "env-mcp", version: "1" } } });
+    const list = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "ok" }] } });
+    writeFileSync(
+      p,
+      `#!/bin/sh
+if [ "\${ANTHROPIC_API_KEY:-}" != "${wantKey}" ] || [ "\${BOT_MCP_VAR:-}" != "${wantBotVar}" ]; then
+  echo "got key=\${ANTHROPIC_API_KEY:-} bot=\${BOT_MCP_VAR:-}" >&2
+  exit 2
+fi
+read l
+printf '%s\\n' '${init}'
+read l
+read l
+printf '%s\\n' '${list}'
+read l
+`,
+    );
+    return { type: "stdio" as const, command: "sh", args: [p] };
+  };
+  try {
+    // Global mcp_test must never inherit the machine's ANTHROPIC_API_KEY ("machine-key" from baseEnv).
+    const globalRes = await ok("mcp_test", { server: server(envCheck("", ""), []) });
+    expect(globalRes.error).toBeUndefined();
+    expect(globalRes.tools).toHaveLength(1);
+    // Project mcp_test must strip the machine's key and give the bot's own ANTHROPIC_API_KEY and variables.
+    const projRes = await ok("mcp_test", { projectId: "p1", server: server(envCheck("bot-mcp-anthropic-key", "from-bot"), []) });
+    expect(projRes.error).toBeUndefined();
+    expect(projRes.tools).toHaveLength(1);
+
+    // Session mcp.json gives configured stdio servers bot+order vars (server env wins) and clears Claude's login.
+    const fake = server(script(), [{ kind: "secret", name: "TOKEN" }, { kind: "plain", name: "BOT_MCP_VAR", value: "from-server" }]);
+    await ok("launch", {
+      sessionId: "s-mcp-env",
+      projectId: "p1",
+      orderId: "W9",
+      runtimeMode: "full-access",
+      workspace: { type: "root" },
+      prompt: "hello",
+      runId: "r-mcp-env",
+      role: "lead",
+      mcpRole: "lead",
+      mcp: { userServers: false, servers: [fake] },
+      claudeAccount: { kind: "person", personId: "p_aaaaaaaa" },
+    });
+    await until("s-mcp-env run", () => service.store.session("s-mcp-env")?.summary.latestRun?.status === "completed");
+    const cfg = JSON.parse(readFileSync(join(nodeHome, "sessions", "s-mcp-env", "mcp.json"), "utf8"));
+    expect(cfg.mcpServers.fake.env).toEqual({
+      CLAUDE_CODE_OAUTH_TOKEN: "",
+      ANTHROPIC_API_KEY: "bot-mcp-anthropic-key",
+      BOT_MCP_VAR: "from-server",
+      GH_TOKEN: "ghs_mcp_order_token",
+      TOKEN,
+    });
+    expect(cfg.mcpServers.fleetd.env.GH_TOKEN).toBeUndefined();
+    expect(cfg.mcpServers.fleetd.env.ANTHROPIC_API_KEY).toBeUndefined();
+    await ok("stop", { sessionId: "s-mcp-env" });
+  } finally {
+    await ok("project_env", { projectId: "p1", set: [], remove: ["BOT_MCP_VAR", "ANTHROPIC_API_KEY"] });
+  }
 });
 
 test("a session whose Claude account is gone fails to start rather than run on the machine's login", async () => {

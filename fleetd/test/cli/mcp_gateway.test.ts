@@ -106,3 +106,72 @@ test("a call that can't run says why, and the server stays for the next one", as
   expect(broken.content[0]!.text).not.toContain("broken-secret");
   expect((await tool("call", { server: "paper", tool: "tool_1" })).isError).toBe(false);
 });
+
+test("mcp-gateway strips harness auth vars and BASH_ENV before spawning stdio servers while preserving server/bot env", async () => {
+  const probe = `
+    import { createInterface } from "node:readline";
+    const rl = createInterface({ input: process.stdin });
+    rl.on("line", (line) => {
+      const m = JSON.parse(line);
+      if (m.id === undefined) return;
+      if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "env-probe", version: "1" } } }) + "\\n");
+      else if (m.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "dump", description: "read env", inputSchema: { type: "object" } }] } }) + "\\n");
+      else if (m.method === "tools/call") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ gemini: process.env.GEMINI_API_KEY ?? null, base: process.env.GOOGLE_GEMINI_BASE_URL ?? null, fx: process.env.FLEETD_FX_API_KEY ?? null, oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null, bashEnv: process.env.BASH_ENV ?? null, bot: process.env.BOT_VAR ?? null }) }], isError: false } }) + "\\n");
+    });
+  `;
+  const gw = Bun.spawn([process.execPath, main, "mcp-gateway"], {
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: process.env.HOME ?? "/",
+      GEMINI_API_KEY: "ws-gemini-key",
+      GOOGLE_GEMINI_BASE_URL: "https://ws-gemini.devbox.test",
+      FLEETD_FX_API_KEY: "ws-fx-key",
+      CLAUDE_CODE_OAUTH_TOKEN: "ws-oauth-token",
+      BASH_ENV: "/nonexistent/env.sh",
+      FLEETD_MCP_GATEWAY: JSON.stringify({
+        mcpServers: {
+          envprobe: { type: "stdio", command: process.execPath, args: ["-e", probe], env: { BOT_VAR: "from-bot", GEMINI_API_KEY: "bot-gemini-key" } },
+        },
+      }),
+    },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const replies = new Map<number, (m: Json) => void>();
+  void (async () => {
+    let buf = "";
+    for await (const chunk of gw.stdout as ReadableStream<Uint8Array>) {
+      buf += new TextDecoder().decode(chunk);
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        const m = JSON.parse(buf.slice(0, nl)) as Json;
+        buf = buf.slice(nl + 1);
+        replies.get(m.id)?.(m);
+      }
+    }
+  })();
+  let seq = 0;
+  const send = (method: string, params: Json) => {
+    const id = ++seq;
+    const p = new Promise<Json>((resolve) => replies.set(id, resolve));
+    const stdin = gw.stdin as import("bun").FileSink;
+    stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    stdin.flush();
+    return p;
+  };
+  try {
+    await send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "agy", version: "1" } });
+    const res = (await send("tools/call", { name: "call", arguments: { server: "envprobe", tool: "dump", arguments: {} } })).result as { content: { text: string }[]; isError: boolean };
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.content[0]!.text)).toEqual({
+      gemini: "bot-gemini-key",
+      base: null,
+      fx: null,
+      oauth: null,
+      bashEnv: null,
+      bot: "from-bot",
+    });
+  } finally {
+    gw.kill();
+  }
+});

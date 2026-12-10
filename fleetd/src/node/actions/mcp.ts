@@ -165,11 +165,14 @@ export function kept(dir: string): Kept | undefined {
   }
 }
 
-/** The server's entry in claude's `mcpServers`. */
-export function entry(r: Resolved): Record<string, unknown> {
+/** The server's entry in claude's `mcpServers`. For stdio servers, `baseEnv` sits beneath the server's own configured
+ * env so bot/order variables reach it and harness credentials stay cleared while the server's own values win. */
+export function entry(r: Resolved, baseEnv?: Record<string, string>): Record<string, unknown> {
   const values = Object.fromEntries(r.values);
   const t = r.transport;
-  return t.type === "stdio" ? { type: "stdio", command: t.command, args: t.args ?? [], env: values } : { type: t.type, url: t.url, headers: values };
+  return t.type === "stdio"
+    ? { type: "stdio", command: t.command, args: t.args ?? [], env: baseEnv ? { ...baseEnv, ...values } : values }
+    : { type: t.type, url: t.url, headers: values };
 }
 
 const hasRole = (roles: McpSessionServer["roles"], role: McpAgentRole) => (role === "lead" ? roles.lead : role === "writer" ? roles.writers : roles.reviewers);
@@ -244,6 +247,7 @@ export function sessionConfig(
   fleetd: Record<string, unknown> | undefined,
   sessionId: string,
   relay?: RelayEntry,
+  stdioEnv?: Record<string, string>,
 ): SessionMcp {
   const servers: Record<string, unknown> = {};
   const secrets: Vars = [];
@@ -251,7 +255,7 @@ export function sessionConfig(
     if (server.name.toLowerCase() === FLEETD_SERVER) continue;
     try {
       const resolved = relayed(server) ? resolveSignedIn(home, server) : resolve(home, server);
-      servers[resolved.name] = relay && relayed(server) ? relay(resolved.name) : entry(resolved);
+      servers[resolved.name] = relay && relayed(server) ? relay(resolved.name) : entry(resolved, stdioEnv);
       secrets.push(...resolved.secrets);
     } catch (error) {
       if (!(error instanceof MissingSecrets)) throw error;

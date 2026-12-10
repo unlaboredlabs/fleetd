@@ -212,7 +212,7 @@ export type SyncIn = {
   /** The worktree, here and in the box. */
   cwd: string;
   session: string;
-  /** The box's environment for git: HOME, PATH, and GH_TOKEN where the order has one. */
+  /** The box's environment for git: HOME, PATH, and GH_TOKEN (or CLAUDE_ENV_FILE, which exports bot and order variables). */
   env: Record<string, string | undefined>;
   /** Tests: where the box's paths sit (a stand-in box on this machine); "" in a real box. */
   root?: string;
@@ -252,6 +252,9 @@ export async function syncIn(box: BoxFs, o: SyncIn): Promise<string> {
     const repo = root ?? cwd;
     const script = [
       "set -e",
+      // What the agent's commands source (the bot's and order's variables): git's clone and fetch get GH_TOKEN from
+      // here when the box starts from a session launch whose process env holds harness credentials only.
+      `[ -z "\${CLAUDE_ENV_FILE:-}" ] || [ ! -r "$CLAUDE_ENV_FILE" ] || . "$CLAUDE_ENV_FILE"`,
       // The agent's pushes and gh calls, and the clone itself, take the order's token from the environment at each
       // call: the config holds no value.
       `git config --global credential.https://github.com.helper '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f'`,
