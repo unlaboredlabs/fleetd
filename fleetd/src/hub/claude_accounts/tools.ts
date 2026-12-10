@@ -16,6 +16,7 @@ import type { RunnerInfo } from "../../shared/sessions.ts";
 import { claudeAccountOverride } from "../doctor/checks.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
 import { resumeAllIntros } from "../projects/intro.ts";
+import { invalidateServed } from "../projects/served.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { accountKey, ClaudeAccountStore } from "./index.ts";
@@ -251,6 +252,7 @@ export async function testAccount(hub: Hub, account: ClaudeAccount, held: Claude
   const s = accounts(hub);
   const machineId = holding(hub, held, asked, "No machine holding it is online to test it on.", "Start a node, then test again.");
   const [out, override] = await Promise.all([sessionCall(hub, machineId, { op: "claude_account_test", account }), overriding(hub, machineId)]);
+  if (account.kind === "hub") invalidateServed(hub, "claude");
   // The machine's own claude settings replace the account there: a Test that worked tried them, not the account.
   const ok = out.ok === true && override === undefined;
   const said = [typeof out.error === "string" ? plainRefusal(out.error, account.kind) : undefined, override].filter((x) => x !== undefined).join(" ") || undefined;

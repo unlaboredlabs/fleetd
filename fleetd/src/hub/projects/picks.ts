@@ -9,7 +9,7 @@
 // 202612091900_ai_picks migration).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
-import { autoModel, known, listModels, modelsGuide, modelsText, pickWords, pinned, refOf, resolvePick, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { autoModel, known, listModels, modelsGuide, modelsText, pickWords, pinned, refOf, resolvePick, type RunsOn, type ServedModels, shortName, unservedReason } from "../../shared/ai_models.ts";
 import { EFFORTS } from "../../shared/efforts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -28,6 +28,7 @@ import { store } from "../store/hub_store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { administrator, profiles } from "./profiles.ts";
+import { cachedServed, refreshServed } from "./served.ts";
 
 /** Where a person changes the picks. */
 export const AI_PAGE = "Settings › AI";
@@ -128,9 +129,9 @@ export function refusedModels(db: Database): Map<string, string> {
 }
 
 /** What `part` runs on for `r` (none: the workspace's) now. */
-export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart): RunsOn {
+export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): RunsOn {
   const pick = picks(hub).resolved(r, part);
-  return "model" in pick ? pinned(pick) : autoModel(connectedCompanies(hub), refusedModels(hub.db.conn));
+  return "model" in pick ? pinned(pick) : autoModel(connectedCompanies(hub), refusedModels(hub.db.conn), served);
 }
 
 /** A profile's name for a pick: its model (a runner's prefix made a dash), fast, and level, as spawn_agent once took. */
@@ -165,13 +166,15 @@ export function profileFor(db: Database, on: RunsOn, at: string): string {
 const now = (hub: Hub) => isoMs(hub.clock.now());
 
 /** The profile `part` runs on for `r` (none: the workspace's) now. */
-export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPart): string => profileFor(hub.db.conn, runsOn(hub, r, part), now(hub));
+export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): string =>
+  profileFor(hub.db.conn, runsOn(hub, r, part, served), now(hub));
 
 /** The models the workspace offers now, for the pickers. */
-export const offered = (hub: Hub): AiModel[] => listModels(connectedCompanies(hub), refusedModels(hub.db.conn));
+export const offered = (hub: Hub, served: ServedModels = cachedServed(hub)): AiModel[] =>
+  listModels(connectedCompanies(hub), refusedModels(hub.db.conn), served);
 
 /** What `ai_picks_get` answers for the workspace, and for `r` when given. */
-export function view(hub: Hub, r: ProjectRef | undefined): AiPicksGetOutput {
+export function view(hub: Hub, r: ProjectRef | undefined, served: ServedModels = cachedServed(hub)): AiPicksGetOutput {
   const s = picks(hub);
   const companies = connectedCompanies(hub);
   const refused = refusedModels(hub.db.conn);
@@ -181,8 +184,8 @@ export function view(hub: Hub, r: ProjectRef | undefined): AiPicksGetOutput {
     leads,
     agents: s.get(undefined, "agents") ?? { auto: true },
     ...(bot ? { bot } : {}),
-    autoLead: refOf(autoModel(companies, refused)),
-    models: listModels(companies, refused),
+    autoLead: refOf(autoModel(companies, refused, served)),
+    models: listModels(companies, refused, served),
     ...(r ? restartOf(hub, r) : {}),
   };
 }
@@ -199,11 +202,13 @@ function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart
 const unknownModel = (model: string, fast: boolean) =>
   new ToolError("invalid", `${fast ? `${shortName(model)} has no fast mode` : `${model} is not a model fleetd offers`}.`, "Pick one of ai_picks_get's models.");
 
-/** A pick as given, checked: a model fleetd offers, at a level it takes (the nearest below otherwise). */
-export function checkedPick(pick: AiPick): AiPick {
+/** A pick as given, checked: a model fleetd offers and the endpoint serves, at a level it takes (the nearest below otherwise). */
+export function checkedPick(pick: AiPick, served?: ServedModels): AiPick {
   if (!("model" in pick)) return { auto: true };
   const fast = pick.fast === true;
   if (!known(pick.model, fast)) throw unknownModel(pick.model, fast);
+  const why = unservedReason(pick.model, served);
+  if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
   const on = pinned(pick);
   return { model: on.model, ...(fast ? { fast: true as const } : {}), reasoning: on.effort };
 }
@@ -219,19 +224,20 @@ function requireWorkspaceAdmin(hub: Hub, caller: Caller): void {
 }
 
 /** A pick in words, for a chat line or a `next`. */
-function said(hub: Hub, r: ProjectRef | undefined, part: AiPickPart): string {
+function said(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): string {
   const pick = picks(hub).resolved(r, part);
-  const on = runsOn(hub, r, part);
+  const on = runsOn(hub, r, part, served);
   if ("model" in pick) return pickWords(on);
   return part === "leads" ? `Auto (${shortName(on.model, on.fast)} now)` : "Auto (the lead picks per task)";
 }
 
 export function register(tools: Registry): void {
-  tools.add("ai_picks_get", (hub, caller, input) => {
+  tools.add("ai_picks_get", async (hub, caller, input) => {
     const r = input.machineId !== undefined && input.projectId !== undefined ? { machineId: input.machineId, projectId: input.projectId } : undefined;
     requireRole(caller, "read", r?.machineId);
     if (r && !store(hub).projectGet(r)) throw unknownProject(r);
-    return view(hub, r);
+    const served = await refreshServed(hub);
+    return view(hub, r, served);
   });
 
   tools.add("ai_picks_set", async (hub, caller, input) => {
@@ -242,17 +248,18 @@ export function register(tools: Registry): void {
     if (r) requireBotAdmin(hub, caller, r, "models");
     else requireWorkspaceAdmin(hub, caller);
     const part = input.part;
-    const pick = input.pick === null ? undefined : checkedPick(input.pick);
+    const served = await refreshServed(hub);
+    const pick = input.pick === null ? undefined : checkedPick(input.pick, served);
     picks(hub).set(r, part, pick);
     // A person's new pin on a model Claude refused tries it again.
     if (pick !== undefined && "model" in pick) hub.db.conn.query("UPDATE profiles SET refused = NULL WHERE model = ?").run(pick.model);
-    const words = said(hub, r, part);
+    const words = said(hub, r, part, served);
     if (part === "leads") await leadsFollow(hub, r);
     const next =
       part === "leads"
         ? `${r ? "Its lead runs" : "Leads run"} on ${words}; a running lead switches at its next idle moment, keeping its chat.`
         : `New agents run on ${words}${r ? "" : " in every bot without its own pick"}; running ones keep theirs.`;
-    return { ...view(hub, r), next };
+    return { ...view(hub, r, served), next };
   });
 }
 
@@ -267,8 +274,8 @@ async function leadsFollow(hub: Hub, r: ProjectRef | undefined): Promise<void> {
 }
 
 /** The profile a bot's lead runs on now: its Leads pick's. */
-export function leadProfileOf(hub: Hub, r: ProjectRef): Profile {
-  const name = pickProfile(hub, r, "leads");
+export function leadProfileOf(hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): Profile {
+  const name = pickProfile(hub, r, "leads", served);
   const found = profiles(hub).byName(name);
   if (!found) throw new ToolError("failed", "The lead's model was not read.", "Retry.");
   return found;
@@ -283,8 +290,8 @@ export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
 }
 
 /** `modelsText` for the bot `r` now. */
-export const leadModels = (hub: Hub, r: ProjectRef): string =>
-  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents"), offered(hub), agentsGuide(hub, r) !== undefined);
+export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string =>
+  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served), agentsGuide(hub, r) !== undefined);
 
 /** The shipped "Which profile for what", folded from the two shipped profiles' notes: it names profiles that are gone. */
 export const SHIPPED_GUIDE =

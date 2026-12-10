@@ -224,8 +224,20 @@ export function boxPath(path: string | undefined, home: string): string {
 /** The node's home, from a session's host dir (`<home>/hosts/<id>`). */
 const homeOf = (dir: string) => dirname(dirname(dir));
 
+/** Safe OS base variables carried from a session launch into its box's sync and fallback setup commands: never
+ * workspace model credentials or fleetd's internal session variables. */
+const SETUP_BASE_ENV = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] as const;
+
+/** What `ensure` needs from a caller: a clean command env (no harness credentials), forwarded ports, and the
+ * session's env script (`CLAUDE_ENV_FILE`) when bot and order variables live there. */
+type BoxEnv = {
+  cmd: Record<string, string | undefined>;
+  ports: number[];
+  envFile?: string;
+};
+
 /** The box of `session`, made the first time it's needed: its worktree in it as here. */
-async function ensure(provider: ProviderId, session: string, dir: string, cwd: string, env: Record<string, string | undefined>, size?: Size): Promise<Live> {
+async function ensure(provider: ProviderId, session: string, dir: string, cwd: string, boxEnv: BoxEnv, size?: Size): Promise<Live> {
   await ending.get(session);
   const have = live.get(session);
   if (have) return have;
@@ -244,10 +256,11 @@ async function ensure(provider: ProviderId, session: string, dir: string, cwd: s
     // a new box starts from the machine's worktree, and the kept one's work must never land over the new one's.
     await settleKept(home, session);
     // One HOME for setup's git and the session: the git config made here (its credential helper) is the agent's.
-    const HOME = env.HOME ?? homeDir();
-    const PATH = boxPath(env.PATH, home);
+    const HOME = boxEnv.cmd.HOME ?? homeDir();
+    const PATH = boxPath(boxEnv.cmd.PATH, home);
+    const envFile = boxEnv.envFile;
     const git = await gitRoot(cwd);
-    const dirs = [HOME ?? "", home, dirname(cwd), ...(git ? [dirname(git)] : [])];
+    const dirs = [HOME ?? "", home, dirname(cwd), ...(git ? [dirname(git)] : []), ...(boxEnv.cmd.TMPDIR ? [boxEnv.cmd.TMPDIR] : [])];
     // From its bot's computer image when it started from one (./image.ts use), else the template: one whose snapshot
     // went starts from the template and runs the setup it skipped.
     const choice = sessionImage(home, session);
@@ -259,17 +272,17 @@ async function ensure(provider: ProviderId, session: string, dir: string, cwd: s
     const stages = new Stages("hosted box", session);
     stepped(session, "computer");
     try {
-      made = await b.create(provider, session, forwardedPorts(env), dirs, size, image ? { template: image.ref } : {});
+      made = await b.create(provider, session, boxEnv.ports, dirs, size, image ? { template: image.ref } : {});
     } catch (error) {
       if (!image) throw error;
       console.warn(`${nowIso()} WARN a session's box couldn't start from its bot's computer image: it starts clean and runs setup {"sessionId":"${session}","error":${JSON.stringify((error as Error).message)}}`);
       dropChoice(home, session);
       setupAgain = image.worktree ? [] : (image.commands ?? []);
-      made = await b.create(provider, session, forwardedPorts(env), dirs, size);
+      made = await b.create(provider, session, boxEnv.ports, dirs, size);
     }
     stages.done("computer");
     const record: HostedRecord = { ...made, session, cwd, aliveUntil: asked + LIFETIME_MS };
-    record.env = { ...(HOME ? { HOME } : {}), PATH };
+    record.env = { ...(HOME ? { HOME } : {}), PATH, ...(envFile ? { CLAUDE_ENV_FILE: envFile } : {}) };
     save(dir, record);
     let box: Box | undefined;
     let step: keyof typeof STEP_WORDS = "setup";
@@ -279,15 +292,34 @@ async function ensure(provider: ProviderId, session: string, dir: string, cwd: s
       // The team's tailnet and the agent's dirs side by side: neither needs the other, and the files go in after both.
       await Promise.all([withTailnet(box, session, false), prepare(box, dirs)]);
       stages.done("tailnet and dirs");
+      // Mirror env.sh (and its sourced order script) before syncIn and fallback setup so git and setup commands get the
+      // bot's and order's variables (including GH_TOKEN) without workspace model credentials ever entering their env.
+      const skip = [join(home, "hosts"), join(home, "tmp"), join(home, "worktrees"), join(home, "build-slots"), bunCopiesDir(home), cwd];
+      const envPaths = envFile ? named([], { CLAUDE_ENV_FILE: envFile }, [home], skip) : [];
+      if (envPaths.length) await mirror(box, envPaths);
       stepped(session, git ? "clone" : "files");
       step = git ? "repo" : "files";
-      record.base = await syncIn(box, { cwd, session, env: { HOME, PATH, ...(env.GH_TOKEN ? { GH_TOKEN: env.GH_TOKEN } : {}) } });
+      record.base = await syncIn(box, {
+        cwd,
+        session,
+        env: {
+          HOME,
+          PATH,
+          ...(boxEnv.cmd.GH_TOKEN ? { GH_TOKEN: boxEnv.cmd.GH_TOKEN } : {}),
+          ...(envFile ? { CLAUDE_ENV_FILE: envFile } : {}),
+        },
+      });
       record.since = nowIso();
       save(dir, record);
       stages.done(git ? "clone" : "files");
-      if (setupAgain.length) stepped(session, "setup");
+      if (setupAgain.length) {
+        stepped(session, "setup");
+        step = "setup";
+      }
+      const setupEnv = { ...boxEnv.cmd, HOME, PATH };
       for (const command of setupAgain) {
-        const out = await box.run({ argv: ["sh", "-c", command], cwd, env: { ...env, HOME, PATH }, timeoutSec: SETUP_TIMEOUT_SEC });
+        const script = envFile ? `[ ! -r ${shq(envFile)} ] || . ${shq(envFile)}\n${command}` : command;
+        const out = await box.run({ argv: ["sh", "-c", script], cwd, env: setupEnv, timeoutSec: SETUP_TIMEOUT_SEC });
         if (out.exitCode !== 0) console.warn(`${nowIso()} WARN a setup command failed in a session's box {"sessionId":"${session}","exitCode":${out.exitCode}}`);
       }
       const l: Live = { record, box, dir, failed: 0 };
@@ -394,12 +426,12 @@ function failed(provider: ProviderId, error: unknown): HostedDown {
 }
 
 /** The session's box, made when it has none; a provider set aside isn't asked for another until its time is out. */
-async function boxFor(provider: ProviderId, session: string, dir: string, cwd: string, env: Record<string, string | undefined>, size?: Size): Promise<Live> {
+async function boxFor(provider: ProviderId, session: string, dir: string, cwd: string, boxEnv: BoxEnv, size?: Size): Promise<Live> {
   // In the words the hub shows on the provider's row and in queued agents' reasons.
   const aside = live.has(session) ? undefined : boxes()?.trouble().find((t) => t.provider === provider && t.what === "start");
   if (aside) throw new HostedDown(troubleLine(troubleOf(provider, aside)));
   try {
-    return await ensure(provider, session, dir, cwd, env, size);
+    return await ensure(provider, session, dir, cwd, boxEnv, size);
   } catch (error) {
     throw failed(provider, error);
   }
@@ -816,7 +848,9 @@ export function hostedPlace(provider: ProviderId, session: string, dir: string, 
       const env = launch.env;
       if (!ACCOUNT_CLEARS.slice(0, 2).some((k) => env[k]) && !env.ANTHROPIC_AUTH_TOKEN)
         throw new LaunchError("this agent runs on the machine's own Claude login, which never leaves the machine: give its bot a Claude account to run it in a hosted sandbox");
-      const l = await boxFor(provider, session, dir, launch.cwd, env, size);
+      const cmd: Record<string, string | undefined> = {};
+      for (const k of SETUP_BASE_ENV) if (env[k] !== undefined) cmd[k] = env[k];
+      const l = await boxFor(provider, session, dir, launch.cwd, { cmd, ports: forwardedPorts(env), envFile: env.CLAUDE_ENV_FILE }, size);
       // A start that fails once the box exists (Claude out of its reach, a host that didn't come up) ends the box and
       // its record, or its keep-alive would renew it and the reaper would spare it; the error reaches the task as is.
       // A box no session ever ran in has nothing to bring back: its files are the worktree's as they went in.
@@ -865,7 +899,7 @@ export function hostedPlace(provider: ProviderId, session: string, dir: string, 
     async run(r) {
       let l: Live;
       try {
-        l = await boxFor(provider, session, dir, r.cwd, r.env ?? {}, size);
+        l = await boxFor(provider, session, dir, r.cwd, { cmd: r.env ?? {}, ports: forwardedPorts(r.env ?? {}) }, size);
       } catch (error) {
         return { exitCode: null, outputTail: "", timedOut: false, notRun: (error as Error).message };
       }

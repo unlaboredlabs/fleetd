@@ -8,6 +8,8 @@ import { rmSync } from "node:fs";
 import { createConnection, createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AUTH_ENV as FX_AUTH_ENV } from "../fx_spec.ts";
+import { HARNESS_AUTH_VARS } from "../../secrets/env.ts";
 import { SESSION_MARKER } from "./reaper.ts";
 
 export const MONITOR_SOCK_ENV = "FLEETD_MONITOR_SOCK";
@@ -126,6 +128,11 @@ export class HostMonitors {
     const env: Record<string, string | undefined> = { ...this.#env, [SESSION_MARKER]: this.#marker };
     // Source the session's shell env script (bot and order vars, harness creds cleared) as Bash tool commands do.
     if (!env.BASH_ENV && env.CLAUDE_ENV_FILE) env.BASH_ENV = env.CLAUDE_ENV_FILE;
+    // Strip workspace harness credentials before spawning bash so they never enter the monitor process's initial env:
+    // with BASH_ENV set, env.sh exports any bot-owned keys cleanly; without BASH_ENV (fx sessions), only fx's
+    // dedicated workspace-key channel (FLEETD_FX_API_KEY) is removed so bot vars in process env stay intact.
+    delete env[FX_AUTH_ENV];
+    if (env.BASH_ENV) for (const k of HARNESS_AUTH_VARS) delete env[k];
     const child = spawn("bash", ["-c", req.command], {
       cwd,
       env,

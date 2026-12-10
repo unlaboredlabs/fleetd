@@ -21,7 +21,8 @@ import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
 import { AI_PAGE, leadProfileOf, pickProfile, picks, profileOf, runsOn } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
-import { pinned, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { isModelServed, pinned, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { refreshServed } from "./served.ts";
 
 export type { Chosen } from "./chosen.ts";
 
@@ -298,10 +299,12 @@ const modelCaches = new WeakMap<Hub, ModelCache>();
 
 const builtinModels = (): Listed => [BUILTIN_MODELS.map(([id, name]) => ({ id, displayName: name, fast: hasFast(id) }) as ProfileModel), "builtin"];
 
-/** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's, then OpenAI's. */
+/** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's, then OpenAI's (filtered by what their endpoints serve). */
 export async function models(hub: Hub): Promise<Listed> {
-  const [claude, from] = await claudeModels(hub);
-  return [[...claude, ...antigravityModels(), ...openaiModels()], from];
+  const [[claude, from], served] = await Promise.all([claudeModels(hub), refreshServed(hub, { providers: ["google", "openai"] })]);
+  const google = antigravityModels().filter((m) => served.google === undefined || isModelServed("google", m.id, served.google));
+  const openai = openaiModels().filter((m) => served.openai === undefined || isModelServed("openai", m.id, served.openai));
+  return [[...claude, ...google, ...openai], from];
 }
 
 /**

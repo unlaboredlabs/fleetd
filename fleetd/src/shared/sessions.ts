@@ -5,6 +5,7 @@
 // Those Rust types aren't rendered to the TypeScript contracts, so this file is kept by hand: change it with
 // sessions.rs, never apart from it. The hub's executor, the link and the node all import from here.
 import type {
+  AiCompany,
   AttachmentMime,
   BoxPublicKey,
   BrowserSessionId,
@@ -276,7 +277,8 @@ export type SessionCall =
   | { op: "vault_adopt"; to: BoxPublicKey }
   | { op: "vault_import_read"; personId: PersonId; refs: OpItemReference[]; to: BoxPublicKey }
   | { op: "vault_import_search"; personId: PersonId; query: string; kinds?: VaultKind[] }
-  | { op: "claude_models" }
+  /** The models the workspace's key for `provider` (default `"claude"`) lists at its endpoint. */
+  | { op: "claude_models"; provider?: AiCompany }
   | { op: "project_worktrees"; projectId: ProjectId }
   /** The checkout's computer image for `setup` (its repo's): one due starts building, `rebuild` builds it again. */
   | { op: "project_image"; projectId: ProjectId; setup: WorktreeSetup; rebuild?: boolean; base?: string }
