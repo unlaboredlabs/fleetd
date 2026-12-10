@@ -81,7 +81,9 @@ test("refused: a name the bot has, a bad or reserved name, a value not sealed to
   for (const risky of ["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONSTARTUP", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL", "PROMPT_COMMAND"]) {
     expect((await refused(store({ name: risky }))).message).toBe(`${risky} changes what later sessions run: an agent can't store it.`);
   }
-  expect((await refused(store({ name: "PATH" }))).message).toContain("fleetd's or claude's own");
+  expect((await refused(store({ name: "PATH" }))).message).toContain("reserved for fleetd itself");
+  // Provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY) are allowed; fleetd internals stay refused.
+  expect((await store({ name: "ANTHROPIC_API_KEY" })).sealTo).toBeString();
   // A plain name that merely starts like one is fine.
   expect((await store({ name: "GITHUB_TOKEN" })).sealTo).toBeString();
   const shell = await refused(store({ name: "MINE", sealed: sealed("x") }, { ...task, agent: { kind: "person" } }));

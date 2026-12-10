@@ -379,7 +379,7 @@ export function tried(exitedOk: boolean, stdout: string, stderr: string): void {
 }
 
 /** The team's Gemini API key, as the hub sealed it to this node (`gemini_key`): `<node home>/gemini-key.json`. Agents
- * on Google whose bot has no GEMINI_API_KEY of its own run on it. */
+ * on Google run on it when the workspace selects the workspace key. */
 const GEMINI_FILE = "gemini-key.json";
 const GEMINI_SHOWN = "the team's Gemini API key";
 
@@ -428,7 +428,7 @@ export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Prom
 }
 
 /** The workspace's OpenAI API key, as the hub sealed it to this node (`openai_key`): `<node home>/openai-key.json`, with
- * the endpoint its admins saved with it. Agents on OpenAI whose bot has no OPENAI_API_KEY of its own run on it. */
+ * the endpoint its admins saved with it. Agents on OpenAI run on it when the workspace selects the workspace key. */
 const OPENAI_FILE = "openai-key.json";
 const OPENAI_SHOWN = "the workspace's OpenAI API key";
 

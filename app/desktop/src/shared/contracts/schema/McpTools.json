@@ -848,7 +848,7 @@
     "AntigravityStatusOutput": {
       "properties": {
         "keyIn": {
-          "description": "The bots whose Vault holds a GEMINI_API_KEY: their agents on Antigravity run on it.",
+          "description": "Kept empty for compatibility: a bot's GEMINI_API_KEY reaches its shell commands only, never Antigravity's login.",
           "items": {
             "$ref": "defs.json#/$defs/ProjectRef"
           },
@@ -6644,7 +6644,7 @@
     "OpenaiStatusOutput": {
       "properties": {
         "keyIn": {
-          "description": "The bots whose Vault holds an OPENAI_API_KEY: their agents on OpenAI run on it.",
+          "description": "Kept empty for compatibility: a bot's OPENAI_API_KEY reaches its shell commands only, never fx's login.",
           "items": {
             "$ref": "defs.json#/$defs/ProjectRef"
           },

@@ -23,9 +23,9 @@ export function writeAtomic(target: string, bytes: Uint8Array | string): void {
 
 export { fingerprintOf } from "./sink.ts";
 
-/** A name fleetd or claude keeps for itself (project_settings.rs `env_name_reserved`). */
+/** A name fleetd keeps for itself (project_settings.rs `env_name_reserved`). */
 export const envNameReserved = (name: string) =>
-  ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"].includes(name) || ["FLEETD_", "ANTHROPIC_", "CLAUDE"].some((p) => name.startsWith(p));
+  ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"].includes(name) || name.startsWith("FLEETD_");
 
 export const ENV_VALUE_MAX_BYTES = 64 * 1024;
 export const ENV_TOTAL_MAX_BYTES = 512 * 1024;

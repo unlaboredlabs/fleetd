@@ -15,21 +15,30 @@ describe("Settings → Bots", () => {
         "RAW='a # not a comment'",
         "STRIPE_KEY=sk_old",
         "STRIPE_KEY=sk_test_42",
+        "ANTHROPIC_API_KEY=sk-ant-bot",
+        "ANTHROPIC_BASE_URL=https://api.example",
+        "OPENAI_API_KEY=sk-openai-bot",
+        "GEMINI_API_KEY=gem-bot",
         "not a line",
         "1BAD=x",
         "FLEETD_THREAD_ID=x",
       ].join("\r\n"),
     );
     const byName = Object.fromEntries(vars.map((v) => [v.name, v]));
-    expect(vars.map((v) => v.name)).toEqual(["DATABASE_URL", "API_URL", "GREETING", "RAW", "STRIPE_KEY", "1BAD", "FLEETD_THREAD_ID"]);
+    expect(vars.map((v) => v.name)).toEqual(["DATABASE_URL", "API_URL", "GREETING", "RAW", "STRIPE_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "GEMINI_API_KEY", "1BAD", "FLEETD_THREAD_ID"]);
     expect(byName["DATABASE_URL"]).toMatchObject({ value: "postgres://localhost/app", kind: "plain", problem: null });
     expect(byName["API_URL"]?.value).toBe("https://staging.example");
     expect(byName["GREETING"]?.value).toBe("hello\nworld");
     expect(byName["RAW"]?.value).toBe("a # not a comment");
-    // Credentials start as secrets.
+    // Credentials start as secrets, including model-provider keys.
     expect(byName["STRIPE_KEY"]).toMatchObject({ value: "sk_test_42", kind: "secret", problem: null });
+    expect(byName["ANTHROPIC_API_KEY"]).toMatchObject({ value: "sk-ant-bot", kind: "secret", problem: null });
+    expect(byName["ANTHROPIC_BASE_URL"]).toMatchObject({ value: "https://api.example", kind: "plain", problem: null });
+    expect(byName["OPENAI_API_KEY"]).toMatchObject({ value: "sk-openai-bot", kind: "secret", problem: null });
+    expect(byName["GEMINI_API_KEY"]).toMatchObject({ value: "gem-bot", kind: "secret", problem: null });
     expect(byName["1BAD"]?.problem).toBeTruthy();
     expect(byName["FLEETD_THREAD_ID"]?.problem).toContain("a bot can't set it");
+    expect(byName["FLEETD_THREAD_ID"]?.problem).not.toContain("Claude");
   });
 
   it("shows a secret by fingerprint, never a value", () => {

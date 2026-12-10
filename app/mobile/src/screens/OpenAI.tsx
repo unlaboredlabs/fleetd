@@ -67,7 +67,7 @@ export function OpenAI() {
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's OpenAI key?",
-      message: "Each machine forgets it. Agents on OpenAI run on their bot's own key, else their person's ChatGPT subscription, from their next start.",
+      message: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT subscription from their next start.",
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

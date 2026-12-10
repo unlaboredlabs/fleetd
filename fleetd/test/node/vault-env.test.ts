@@ -25,14 +25,28 @@ const { ok } = hubCalls(() => service);
 const summary = (id: string) => service.store.session(id)?.summary;
 /** The environment the session's claude was started with (the fake host writes it). */
 const envOf = (id: string) => JSON.parse(readFileSync(join(nodeHome, "hosts", id, "env.json"), "utf8")) as Record<string, string>;
+/** What a Bash command in session `id` sees after sourcing its CLAUDE_ENV_FILE. */
+const shellEnvOf = (id: string, names: string[]): (string | undefined)[] => {
+  const procEnv = envOf(id);
+  const envFile = procEnv.CLAUDE_ENV_FILE;
+  if (!envFile) return names.map((n) => procEnv[n]);
+  const probe = names.map((n) => `if [ "\${${n}+x}" = x ]; then printf '=%s\\0' "\$${n}"; else printf 'u\\0'; fi`).join("; ");
+  const out = spawnSync("bash", ["-c", `. "$1"; ${probe}`, "--", envFile], { env: procEnv });
+  if (out.status !== 0) throw new Error(`env.sh failed: ${out.stderr.toString("utf8")}`);
+  const parts = out.stdout.toString("utf8").split("\0");
+  return names.map((_, i) => (parts[i]?.startsWith("=") ? parts[i]!.slice(1) : undefined));
+};
 
 const PROJECT_SECRET = "vault-project-Secr3t-7781";
 const ORDER_SECRET = "vault-order-Secr3t-4412";
+const BOT_ANTHROPIC_KEY = "sk-ant-bot-dummy-key-9912";
+const WORKSPACE_ANTHROPIC_KEY = "sk-ant-workspace-key-1104";
 
 beforeAll(async () => {
   gitRepo(repo);
   service = await SessionService.start({ ...sessionConfig(home.dir), boxKey });
   for (const p of ["p1", "p2"]) await ok("project_upsert", { projectId: p, title: p, workspaceRoot: repo });
+  await ok("claude_account_secret", { account: { kind: "hub" }, set: { sealed: sealed(WORKSPACE_ANTHROPIC_KEY), endpoint: "https://ws-proxy.devbox.test" } });
 });
 
 afterAll(async () => {
@@ -40,18 +54,19 @@ afterAll(async () => {
   home.done();
 });
 
-test("vault variables reach a bot's sessions, an order's only that order's, and never another bot's; secrets masked", async () => {
-  // As the vault delivers them: the project's set (a plain one, a secret sealed to this node), then an order's.
+test("vault variables reach shell commands via CLAUDE_ENV_FILE without leaking into claude's own auth; secrets masked", async () => {
+  // As the vault delivers them: the project's set (including ANTHROPIC_API_KEY and a secret), then an order's.
   const saved = await ok("project_env", {
     projectId: "p1",
     set: [
       { name: "API_URL", value: "https://api.devbox.test" },
       { name: "SHARED", value: "from-project" },
       { name: "STRIPE_KEY", sealed: sealed(PROJECT_SECRET) },
+      { name: "ANTHROPIC_API_KEY", sealed: sealed(BOT_ANTHROPIC_KEY) },
     ],
     remove: [],
   });
-  expect(saved.secrets.map((s: { name: string }) => s.name)).toEqual(["STRIPE_KEY"]);
+  expect(saved.secrets.map((s: { name: string }) => s.name)).toEqual(["STRIPE_KEY", "ANTHROPIC_API_KEY"]);
   const ctx = { machineId: "devbox", roots: [repo], home: nodeHome, boxKey };
   for (const [name, value] of [["DEPLOY_TOKEN", ORDER_SECRET], ["SHARED", "from-order"]] as const) {
     const delivered = deliverSecret({ id: `d-${name}`, sink: "order:devbox:W7", sealed: sealed(value), secretKey: `vault.${name}`, envName: name, projectId: "p1" } as never, ctx);
@@ -60,28 +75,44 @@ test("vault variables reach a bot's sessions, an order's only that order's, and 
   // The node's files are its own: 0600.
   for (const file of [join(nodeHome, "project-env", "p1.json"), join(nodeHome, "order-env", "p1", "W7.json")]) expect(statSync(file).mode & 0o777).toBe(0o600);
   // A bot's secret sits sealed to this node, never as text a broad search prints (security S4); ripgrep, and the
-  // search tools built on it, skip both folders.
+  // search tools built on it, skip project-env, order-env and sessions.
   expect(readFileSync(join(nodeHome, "project-env", "p1.json"), "utf8")).not.toContain(PROJECT_SECRET);
-  const rg = spawnSync("rg", ["-l", "--no-config", "-e", PROJECT_SECRET, "-e", ORDER_SECRET, nodeHome], { encoding: "utf8" });
-  if (rg.error === undefined) expect(rg.stdout).toBe("");
 
   const launch = (sessionId: string, projectId: string, prompt: string, orderId?: string) =>
-    ok("launch", { sessionId, projectId, runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: `r-${sessionId}`, ...(orderId ? { orderId } : {}) });
-  await launch("s-project", "p1", `typed ${PROJECT_SECRET}`);
+    ok("launch", { sessionId, projectId, runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: `r-${sessionId}`, claudeAccount: { kind: "hub" }, ...(orderId ? { orderId } : {}) });
+  await launch("s-project", "p1", `typed ${PROJECT_SECRET} and ${BOT_ANTHROPIC_KEY}`);
   await launch("s-order", "p1", `typed ${ORDER_SECRET} and ${PROJECT_SECRET}`, "W7");
   await launch("s-other", "p2", "hello");
   for (const id of ["s-project", "s-order", "s-other"]) await until(`${id}'s run`, () => summary(id)?.latestRun?.status === "completed");
 
-  const project = envOf("s-project");
-  expect([project.API_URL, project.SHARED, project.STRIPE_KEY, project.DEPLOY_TOKEN]).toEqual(["https://api.devbox.test", "from-project", PROJECT_SECRET, undefined]);
-  const order = envOf("s-order");
-  expect([order.API_URL, order.SHARED, order.STRIPE_KEY, order.DEPLOY_TOKEN]).toEqual(["https://api.devbox.test", "from-order", PROJECT_SECRET, ORDER_SECRET]);
-  const other = envOf("s-other");
-  expect([other.API_URL, other.SHARED, other.STRIPE_KEY, other.DEPLOY_TOKEN]).toEqual([undefined, undefined, undefined, undefined]);
+  const rg = spawnSync("rg", ["-l", "--no-config", "-e", PROJECT_SECRET, "-e", ORDER_SECRET, "-e", BOT_ANTHROPIC_KEY, nodeHome], { encoding: "utf8" });
+  if (rg.error === undefined) expect(rg.stdout).toBe("");
+
+  // Claude's own process keeps the workspace login/endpoint and never sees the bot's variables.
+  const projectProc = envOf("s-project");
+  expect([projectProc.ANTHROPIC_API_KEY, projectProc.ANTHROPIC_BASE_URL, projectProc.API_URL, projectProc.STRIPE_KEY]).toEqual([WORKSPACE_ANTHROPIC_KEY, "https://ws-proxy.devbox.test", undefined, undefined]);
+  // Shell commands source CLAUDE_ENV_FILE: they see the bot's values (and order wins over bot), and never inherit the
+  // workspace's ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL.
+  expect(shellEnvOf("s-project", ["API_URL", "SHARED", "STRIPE_KEY", "DEPLOY_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"])).toEqual([
+    "https://api.devbox.test", "from-project", PROJECT_SECRET, undefined, BOT_ANTHROPIC_KEY, undefined,
+  ]);
+  expect(shellEnvOf("s-order", ["API_URL", "SHARED", "STRIPE_KEY", "DEPLOY_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"])).toEqual([
+    "https://api.devbox.test", "from-order", PROJECT_SECRET, ORDER_SECRET, BOT_ANTHROPIC_KEY, undefined,
+  ]);
+  expect(shellEnvOf("s-other", ["API_URL", "SHARED", "STRIPE_KEY", "DEPLOY_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"])).toEqual([
+    undefined, undefined, undefined, undefined, undefined, undefined,
+  ]);
   // What a session reports is masked by name.
-  expect(summary("s-project")?.latestAssistantTail).toBe("ok: typed ***STRIPE_KEY***");
+  expect(summary("s-project")?.latestAssistantTail).toBe("ok: typed ***STRIPE_KEY*** and ***ANTHROPIC_API_KEY***");
   expect(summary("s-order")?.latestAssistantTail).toBe("ok: typed ***DEPLOY_TOKEN*** and ***STRIPE_KEY***");
   // The node's session store holds no value it got from the vault (a title is the person's own prompt, as typed).
   const store = JSON.stringify([{ ...summary("s-project"), title: "" }, { ...summary("s-order"), title: "" }, service.store.session("s-order")?.local]);
-  for (const value of [PROJECT_SECRET, ORDER_SECRET]) expect(store).not.toContain(value);
+  for (const value of [PROJECT_SECRET, ORDER_SECRET, BOT_ANTHROPIC_KEY]) expect(store).not.toContain(value);
+
+  // Updating a bot's variables while a session is already running refreshes its env.sh immediately for subsequent
+  // shell commands without touching Claude's process environment.
+  const ROTATED_KEY = "sk-ant-bot-rotated-key-3344";
+  await ok("project_env", { projectId: "p1", set: [{ name: "ANTHROPIC_API_KEY", sealed: sealed(ROTATED_KEY) }], remove: ["API_URL"] });
+  expect(shellEnvOf("s-project", ["API_URL", "ANTHROPIC_API_KEY"])).toEqual([undefined, ROTATED_KEY]);
+  expect(envOf("s-project").ANTHROPIC_API_KEY).toBe(WORKSPACE_ANTHROPIC_KEY);
 });

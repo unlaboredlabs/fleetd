@@ -50,18 +50,23 @@ afterAll(async () => {
   home.done();
 });
 
-test("the workspace's OpenAI key runs fx in the session's own home, the key in fx's environment and never its file", async () => {
-  expect((await launch("k1", { modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
-  await until("the run to complete", () => summary("k1")?.latestRun?.status === "completed");
-  const { argv, env } = start();
-  const fxHome = join(node, "sessions", "k1", "fx");
-  expect(argv).toEqual(["acp", "--ask", "--model", "gpt-6-luna"]);
-  expect(env).toMatchObject({ OPENAI_API_KEY: "team-key", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
-  // fx refuses a home others can write to; the key reaches it only through its environment.
-  expect(statSync(fxHome).mode & 0o777).toBe(0o700);
-  const settings = readFileSync(join(fxHome, "settings.json"), "utf8");
-  expect(settings).not.toContain("team-key");
-  expect(JSON.parse(settings).providers.openai.base_url).toBe("https://api.openai.com/v1");
+test("the workspace's OpenAI key runs fx via FLEETD_FX_API_KEY while a bot's OPENAI_API_KEY reaches shell commands only", async () => {
+  await call("project_env", { projectId: "p1", set: [{ name: "OPENAI_API_KEY", value: "bot-openai-key" }, { name: "OPENAI_BASE_URL", value: "https://bot.devbox.example/v1" }], remove: [] });
+  try {
+    expect((await launch("k1", { modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the run to complete", () => summary("k1")?.latestRun?.status === "completed");
+    const { argv, env } = start();
+    const fxHome = join(node, "sessions", "k1", "fx");
+    expect(argv).toEqual(["acp", "--ask", "--model", "gpt-6-luna"]);
+    expect(env).toMatchObject({ FLEETD_FX_API_KEY: "team-key", OPENAI_API_KEY: "bot-openai-key", OPENAI_BASE_URL: "https://bot.devbox.example/v1", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
+    // fx refuses a home others can write to; the workspace key reaches it only through FLEETD_FX_API_KEY.
+    expect(statSync(fxHome).mode & 0o777).toBe(0o700);
+    const settings = readFileSync(join(fxHome, "settings.json"), "utf8");
+    expect(settings).not.toContain("team-key");
+    expect(JSON.parse(settings).providers.openai).toMatchObject({ base_url: "https://api.openai.com/v1", auth: { type: "bearer", env: "FLEETD_FX_API_KEY" } });
+  } finally {
+    await call("project_env", { projectId: "p1", set: [], remove: ["OPENAI_API_KEY", "OPENAI_BASE_URL"] });
+  }
 });
 
 test("a person's ChatGPT sign-in runs their agents in its folder without the workspace's key; none held fails the start", async () => {
@@ -82,6 +87,7 @@ test("a person's ChatGPT sign-in runs their agents in its folder without the wor
     const { env } = start();
     expect(env.FX_HOME).toBe(mine);
     expect(env.FX_PROVIDER).toBe("codex");
+    expect(env.FLEETD_FX_API_KEY).toBeUndefined();
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(existsSync(join(mine, "settings.json"))).toBe(false);
   } finally {

@@ -141,9 +141,9 @@ export const sitesOf = (text: string): { sites: string[]; bad: string[] } => {
 // ——— Variables ———
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
-/** What the node and claude set themselves: the hub refuses them (envNameReserved). */
+/** What fleetd sets itself: the hub refuses them (envNameReserved). */
 const RESERVED = ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"];
-const RESERVED_PREFIX = ["FLEETD_", "ANTHROPIC_", "CLAUDE"];
+const RESERVED_PREFIX = ["FLEETD_"];
 export const ENV_VALUE_MAX_BYTES = 64 * 1024;
 
 /** Why a variable's name won't do, in the person's words; undefined when it will. */

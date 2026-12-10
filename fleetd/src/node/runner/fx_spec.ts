@@ -41,6 +41,9 @@ export function fxModel(model: string): string | undefined {
 
 export const KEY_ENV = "OPENAI_API_KEY";
 export const ENDPOINT_ENV = "OPENAI_BASE_URL";
+/** The internal env var fx reads the workspace's OpenAI key from (settings.json `providers.openai.auth.env`), kept
+ * separate from `OPENAI_API_KEY` so a bot's own `OPENAI_API_KEY` reaches its shell commands without hijacking fx. */
+export const AUTH_ENV = "FLEETD_FX_API_KEY";
 export const DEFAULT_ENDPOINT = "https://api.openai.com/v1";
 /** fx's home: its settings, its sign-in and its sessions. */
 export const HOME_ENV = "FX_HOME";
@@ -51,9 +54,32 @@ export const SETTINGS_FILE = "settings.json";
  * sign-in file and settings.json move. */
 export const PORTABLE = [SIGNIN_FILE, SETTINGS_FILE];
 
-/** OpenAI credentials and fx settings a session never takes from the machine's environment: the sign-in runs on the
- * person's own ChatGPT sign-in, the key on the workspace's (or the bot's) key alone. */
-const OPENAI_VARS = [KEY_ENV, ENDPOINT_ENV, HOME_ENV, "FX_MODEL", "FX_PROVIDER", "OPENAI_ORG_ID", "OPENAI_ORGANIZATION", "OPENAI_PROJECT", "CODEX_HOME", "FX_TEST_CHATGPT_TOKEN_URL"];
+/** fx's own control variables that no bot variable may overwrite. */
+const FX_CONTROL_VARS = [HOME_ENV, "FX_MODEL", "FX_PROVIDER", "FX_AUTO_UPGRADE", "CODEX_HOME", "FX_TEST_CHATGPT_TOKEN_URL", AUTH_ENV];
+const RESERVED_OS_VARS = ["HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP"];
+/** Machine credentials and fx settings a session never takes from the machine's environment: the sign-in runs on the
+ * person's own ChatGPT sign-in, the key on the workspace's key alone (via AUTH_ENV). */
+const MACHINE_CLEARS = [
+  KEY_ENV,
+  ENDPOINT_ENV,
+  ...FX_CONTROL_VARS,
+  "OPENAI_ORG_ID",
+  "OPENAI_ORGANIZATION",
+  "OPENAI_PROJECT",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "GEMINI_API_KEY",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "AGY_ADC_AUTH",
+  "GEMINI_HOME",
+];
 
 /** How a session signs in: an OpenAI key when it has one, else the ChatGPT sign-in in its fx home. */
 export type Auth = { kind: "signin" } | { kind: "key"; key: string; endpoint?: string };
@@ -67,24 +93,31 @@ export const args = (model: string): string[] => ["acp", "--ask", "--model", fxM
 /** fx's provider for an auth: `codex` is its ChatGPT sign-in, `openai` the key's, as settingsFor defines it. */
 const providerOf = (auth: Auth) => (auth.kind === "signin" ? "codex" : "openai");
 
-/** The environment fx starts with: `env` without OpenAI credentials, then its home (none: fx's own, `~/.fx`, the
- * machine's own sign-in), its provider and the key. A sign-in's home needs no settings: the provider is named here. */
-export function spawnEnv(env: Env, auth: Auth, home: string | undefined): Env {
+/** The environment fx starts with: `env` without machine provider credentials, then the bot's and order's shell
+ * variables (except fx's own control vars and fleetd's reserved ones), then its home (none: fx's own, `~/.fx`, the
+ * machine's own sign-in), its provider and the workspace key in `AUTH_ENV`. fx passes its process env to `shell`
+ * (running `zsh -f`, which ignores `BASH_ENV`), while reading its own model auth from `AUTH_ENV` / `FX_HOME`. */
+export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars: readonly [string, string][] = []): Env {
   const out: Env = {};
-  for (const [k, v] of Object.entries(env)) if (!OPENAI_VARS.includes(k)) out[k] = v;
+  for (const [k, v] of Object.entries(env)) if (!MACHINE_CLEARS.includes(k)) out[k] = v;
+  for (const [k, v] of botVars) {
+    if (FX_CONTROL_VARS.includes(k) || RESERVED_OS_VARS.includes(k) || k.startsWith("FLEETD_") || k === "OP_SERVICE_ACCOUNT_TOKEN") continue;
+    out[k] = v;
+  }
   if (home !== undefined) out[HOME_ENV] = home;
   out.FX_PROVIDER = providerOf(auth);
   out.FX_AUTO_UPGRADE = "0";
-  if (auth.kind === "key") out[KEY_ENV] = auth.key;
+  if (auth.kind === "key") out[AUTH_ENV] = auth.key;
   return out;
 }
 
 /** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint. The key itself
- * never goes in the file: fx reads it from KEY_ENV. fx takes the home only when no one else can write to it (0700). */
+ * never goes in the file: fx reads it from AUTH_ENV (`FLEETD_FX_API_KEY`). fx takes the home only when no one else can
+ * write to it (0700). */
 export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string): Record<string, unknown> {
   return {
     provider: "openai",
-    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: KEY_ENV } } },
+    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV } } },
     models: { openai: fxModel(model) ?? model },
     auto_upgrade: false,
   };

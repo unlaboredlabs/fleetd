@@ -19,6 +19,15 @@
 import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+const shellVar = (name: string): string => {
+  const envFile = process.env.CLAUDE_ENV_FILE;
+  if (envFile && existsSync(envFile)) {
+    const out = Bun.spawnSync(["bash", "-c", `. "$1"; printf '%s' "\${!2:-}"`, "--", envFile, name], { env: process.env });
+    if (out.exitCode === 0) return out.stdout.toString("utf8");
+  }
+  return process.env[name] ?? "";
+};
+
 const argv = process.argv.slice(2);
 const [, dir, session] = argv;
 const flag = (name: string) => {
@@ -188,7 +197,7 @@ Bun.listen({
           }
           const [, how, printed] = /(print|pieces):([A-Z_]+)/.exec(text) ?? [];
           if (printed !== undefined) {
-            const value = process.env[printed] ?? "";
+            const value = shellVar(printed);
             const lines = `${printed}=${value}`.split("\n");
             const output =
               how === "pieces"
@@ -212,7 +221,7 @@ Bun.listen({
           }
           const streamed = /stream:([A-Z_,]+)/.exec(text)?.[1];
           if (streamed !== undefined) {
-            const said = streamed.split(",").map((name) => `${name} is ${process.env[name] ?? ""} there`).join("\n");
+            const said = streamed.split(",").map((name) => `${name} is ${shellVar(name)} there`).join("\n");
             const pieces = said.match(/[\s\S]{1,7}/g) ?? [];
             waiting = { run: run_id, text: "" };
             const next = (i: number) => {

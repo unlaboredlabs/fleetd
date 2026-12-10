@@ -98,7 +98,7 @@ Leads and agents can run on Google's Gemini models through Antigravity, Google's
 3. Pick a Gemini model for **Leads** or **Agents**, or leave them on Auto: on Auto, a lead may pick Gemini for a
    piece of work.
 
-A bot can use its own key: add `GEMINI_API_KEY` to its [Vault](/docs/vault). Agents on Gemini run on your own machines.
+Agents on Gemini run on your own machines. A `GEMINI_API_KEY` or `GOOGLE_API_KEY` saved in a bot's [Vault](/docs/vault) goes to its shell commands only; the agent's own model calls keep using your workspace's login or key.
 
 Antigravity shows its model only about 60 KB of MCP tools, and a server like Paper has 55 KB on its own. So agents on
 Gemini get every one of the bot's servers through two small tools: one searches the servers' tools and gives the

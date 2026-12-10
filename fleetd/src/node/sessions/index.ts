@@ -42,7 +42,7 @@ import * as bunCopies from "../bun_copies.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderVarsForSpawn, projectSecrets, projectVars } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderVarsForSpawn, projectSecrets, projectVars, sessionEnvScript } from "../secrets/env.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -232,9 +232,6 @@ export const RETRY_MESSAGE = "Continue where you left off.";
 const providerOfModel = (model: string): "claude" | "google" | "openai" =>
   antigravity.agyModel(model) !== undefined ? "google" : fx.fxModel(model) !== undefined ? "openai" : "claude";
 
-/** The variable that holds a bot's own key, in its Vault, for Antigravity and fx: it wins over the account the hub
- * chose. Claude's are fleetd's own (envNameReserved), never a bot's. */
-const OWN_KEY = { google: antigravity.KEY_ENV, openai: fx.KEY_ENV } as const;
 /** About an hour of retries (retryDelayMs): a Claude outage longer than that ends the run, which says why. */
 export const MAX_RUN_RETRIES = 30;
 /** How long a lead's hosted start waits before its one more try, when its box came up but it couldn't start there
@@ -788,6 +785,26 @@ export class SessionService {
     return out;
   }
 
+  /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
+   * starting leads and agents pick up added, edited or removed variables on their very next shell command. */
+  #refreshProjectEnv(projectId: string): void {
+    const project = projectVars(this.home, projectId);
+    for (const row of this.store.sessions()) {
+      if (row.summary.projectId !== projectId) continue;
+      const id = row.summary.sessionId;
+      const live = this.#live.get(id);
+      if (live) live.secrets = this.#secrets(row);
+      const envFile = join(this.home, "sessions", id, "env.sh");
+      if (!existsSync(envFile)) continue;
+      const role = row.local.role ?? "worker";
+      const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
+      const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
+      try {
+        writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
+      } catch {}
+    }
+  }
+
   /** A welcomed link: the streams go through `send` until the returned function detaches it. */
   attach(send: (frame: NodeFrame) => void): () => void {
     this.#outlet = send;
@@ -936,11 +953,14 @@ export class SessionService {
         return this.#projectRemove(c.projectId, !!c.removeWorktrees, !!c.erase, !!c.removeFolder);
       case "project_env": {
         this.#projectRoot(c.projectId);
+        let secrets: { name: string; fingerprint: string }[];
         try {
-          return { kind: "project_env", secrets: applyProjectEnv(this.home, c.projectId, c.set ?? [], c.remove ?? [], this.config.boxKey) };
+          secrets = applyProjectEnv(this.home, c.projectId, c.set ?? [], c.remove ?? [], this.config.boxKey);
         } catch (error) {
           throw invalid((error as Error).message);
         }
+        this.#refreshProjectEnv(c.projectId);
+        return { kind: "project_env", secrets };
       }
       case "project_env_copy":
         this.#projectRoot(c.from);
@@ -950,6 +970,7 @@ export class SessionService {
         } catch (error) {
           throw invalid((error as Error).message);
         }
+        this.#refreshProjectEnv(c.to);
         return { kind: "done" };
       case "order_env_drop":
         try {
@@ -1721,10 +1742,11 @@ export class SessionService {
     return [live, note];
   }
 
-  /** An Antigravity session's launch: agy (installed first when the machine has none), on the project's Gemini key, else
-   * the account the workspace chose (a person's own sign-in, node/actions/model_signin.ts, or the team's key), else the
-   * team's key (`gemini_key`) unless an endpoint the bot or machine set would get it, else signed in as the machine's
-   * agy is, and the ACP spec its host drives it with (runner/host/acp.ts). */
+  /** An Antigravity session's launch: agy (installed first when the machine has none), on the account the workspace
+   * chose (a person's own sign-in, node/actions/model_signin.ts, or the team's key), else the team's key
+   * (`gemini_key`) unless an endpoint the machine set would get it, else signed in as the machine's agy is, and the
+   * ACP spec its host drives it with (runner/host/acp.ts). Bot and order variables reach shell commands through
+   * `BASH_ENV` (never agy's own auth). */
   async #antigravity(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
     let program: string;
     try {
@@ -1733,16 +1755,14 @@ export class SessionService {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     const dir = join(this.home, "sessions", row.summary.sessionId);
-    // The account the workspace chose for it (the person's own Google sign-in, or the team's key), unless the bot's or
-    // its order's variables hold a key of their own; none: as before, the team's key where this machine holds one, else
-    // the machine's own sign-in. A key or endpoint in the machine's own environment is the machine's fallback, never
-    // in place of the chosen account.
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const own = new Set([...projectVars(this.home, row.summary.projectId), ...order].map(([n]) => n));
-    const chosen = own.has(antigravity.KEY_ENV) ? undefined : (row.local.modelAccount as ModelAccount | undefined);
+    // The account the workspace chose for it (the person's own Google sign-in, or the team's key); none: the team's
+    // key where this machine holds one, else the machine's own sign-in. A bot's own GEMINI_API_KEY /
+    // GOOGLE_GEMINI_BASE_URL reaches its shell commands only, never agy's login.
+    const chosen = row.local.modelAccount as ModelAccount | undefined;
+    const authEnv: Env = { ...spec.env };
     if (chosen) {
-      delete spec.env[antigravity.KEY_ENV];
-      if (!own.has(antigravity.ENDPOINT_ENV)) delete spec.env[antigravity.ENDPOINT_ENV];
+      delete authEnv[antigravity.KEY_ENV];
+      delete authEnv[antigravity.ENDPOINT_ENV];
     }
     let signinDir: string | undefined;
     if (chosen?.account.kind === "person") {
@@ -1751,11 +1771,10 @@ export class SessionService {
       } catch (error) {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
-      delete spec.env[antigravity.ENDPOINT_ENV];
-    } else if (!spec.env[antigravity.KEY_ENV] && !spec.env[antigravity.ENDPOINT_ENV]) {
-      // The team's key goes only to Google's own endpoint or the one its admins saved with it: never to an endpoint the
-      // bot's variables or the machine's environment set, which would hand the admins' key to a server of their
-      // choosing. A bot on an endpoint of its own needs a key of its own.
+      delete authEnv[antigravity.ENDPOINT_ENV];
+    } else if (!authEnv[antigravity.KEY_ENV] && !authEnv[antigravity.ENDPOINT_ENV]) {
+      // The team's key goes only to Google's own endpoint or the one its admins saved with it: never to an endpoint
+      // the machine's environment set.
       let team: [string, string][];
       try {
         team = geminiVars(this.home);
@@ -1765,9 +1784,9 @@ export class SessionService {
       if (chosen?.account.kind === "hub" && team.length === 0) {
         throw new Refusal("runner_unavailable", "this machine holds no team Gemini key: save it again while it is online");
       }
-      for (const [k, v] of team) spec.env[k] = v;
+      for (const [k, v] of team) authEnv[k] = v;
     }
-    const auth = antigravity.authOf(spec.env);
+    const auth = antigravity.authOf(authEnv);
     const acp = antigravity.spec({
       cwd: spec.cwd,
       addDirs: spec.addDirs,
@@ -1785,15 +1804,23 @@ export class SessionService {
     // It holds the MCP servers' secrets, as mcp.json does.
     writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
     const env = antigravity.spawnEnv(spec.env, auth);
+    const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
+    if (envFile) {
+      env.BASH_ENV = envFile;
+      env.SHELL = "/bin/bash";
+    }
+    delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
     return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
   }
 
-  /** An OpenAI session's launch: fx (installed first when the machine has none), on the bot's OPENAI_API_KEY, else the
-   * workspace's OpenAI key (`openai_key`) unless an endpoint the bot or machine set would get it, else signed in as the
-   * machine's own fx is (`fx login codex`), and the ACP spec its host drives it with (runner/host/acp.ts). A key session
-   * keeps its conversations in an fx home of its own, which says the key's endpoint. */
+  /** An OpenAI session's launch: fx (installed first when the machine has none), on the account the workspace chose
+   * (a person's ChatGPT sign-in or the workspace's OpenAI key), else the workspace's OpenAI key (`openai_key`) unless
+   * an endpoint the machine set would get it, else signed in as the machine's own fx is (`fx login codex`), and the
+   * ACP spec its host drives it with (runner/host/acp.ts). A key session keeps its conversations in an fx home of its
+   * own, whose settings read the workspace key from `FLEETD_FX_API_KEY` so the bot's own `OPENAI_API_KEY` and
+   * `OPENAI_BASE_URL` reach shell commands without hijacking fx. */
   async #fx(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
     let program: string;
     try {
@@ -1802,14 +1829,12 @@ export class SessionService {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     const dir = join(this.home, "sessions", row.summary.sessionId);
-    // The account the workspace chose for it (the person's own ChatGPT sign-in, or the workspace's key), unless the bot
-    // has a key of its own; none: as before, the workspace's key where this machine holds one, else the machine's fx.
-    // A key in the machine's own environment never stands in for the account the workspace chose.
-    const botKey = [...projectVars(this.home, row.summary.projectId), ...(row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [])].some(
-      ([n, v]) => n === fx.KEY_ENV && v !== "",
-    );
-    const chosen = botKey ? undefined : (row.local.modelAccount as ModelAccount | undefined);
-    if (chosen !== undefined) for (const k of [fx.KEY_ENV, fx.ENDPOINT_ENV]) delete spec.env[k];
+    // The account the workspace chose for it (the person's own ChatGPT sign-in, or the workspace's key); none: the
+    // workspace's key where this machine holds one, else the machine's fx. A bot's own OPENAI_API_KEY /
+    // OPENAI_BASE_URL reaches its shell commands only, never fx's login.
+    const chosen = row.local.modelAccount as ModelAccount | undefined;
+    const authEnv: Env = { ...spec.env };
+    if (chosen !== undefined) for (const k of [fx.KEY_ENV, fx.ENDPOINT_ENV]) delete authEnv[k];
     let home: string | undefined;
     if (chosen?.account.kind === "person") {
       try {
@@ -1817,9 +1842,9 @@ export class SessionService {
       } catch {
         throw new Refusal("runner_unavailable", fx.SIGNIN_MISSING_TEXT, undefined, "auth");
       }
-    } else if (!spec.env[fx.KEY_ENV] && !spec.env[fx.ENDPOINT_ENV]) {
-      // The workspace's key goes only to OpenAI or the endpoint its admins saved with it: never to an endpoint the bot's
-      // variables or the machine's environment set, which would hand the admins' key to a server of their choosing.
+    } else if (!authEnv[fx.KEY_ENV] && !authEnv[fx.ENDPOINT_ENV]) {
+      // The workspace's key goes only to OpenAI or the endpoint its admins saved with it: never to an endpoint the
+      // machine's environment set.
       let team: [string, string][];
       try {
         team = openaiVars(this.home);
@@ -1829,9 +1854,9 @@ export class SessionService {
       if (chosen?.account.kind === "hub" && team.length === 0) {
         throw new Refusal("runner_unavailable", fx.KEY_MISSING_TEXT, undefined, "auth");
       }
-      for (const [k, v] of team) spec.env[k] = v;
+      for (const [k, v] of team) authEnv[k] = v;
     }
-    const auth = fx.authOf(spec.env);
+    const auth = fx.authOf(authEnv);
     if (auth.kind === "key") {
       const problem = auth.endpoint ? fx.endpointProblem(auth.endpoint) : undefined;
       if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${auth.endpoint} ${problem}`);
@@ -1862,7 +1887,12 @@ export class SessionService {
     });
     // It holds the MCP servers' secrets, as mcp.json does.
     writeAtomic(join(dir, "acp.json"), JSON.stringify(acpSpec));
-    const env = fx.spawnEnv(spec.env, auth, home);
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const project = projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n));
+    const env = fx.spawnEnv(spec.env, auth, home, [...project, ...order]);
+    const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
+    if (envFile) env.BASH_ENV = envFile;
+    delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
     return { program, args: fx.args(spec.model), env };
@@ -1878,7 +1908,11 @@ export class SessionService {
    * prompt, and the environment. */
   async #spec(row: SessionRow, resume: boolean, base: Env): Promise<claude.SessionSpec> {
     const id = row.summary.sessionId;
-    const dir = join(this.home, "sessions", id);
+    const sessionsDir = join(this.home, "sessions");
+    mkdirPrivate(sessionsDir);
+    const ignore = join(sessionsDir, ".ignore");
+    if (!existsSync(ignore)) writeFileSync(ignore, "# fleetd: sessions' files; searches skip them.\n*\n", { mode: 0o600 });
+    const dir = join(sessionsDir, id);
     mkdirPrivate(dir);
     const sock = leadSocketPath(this.home);
     const role = row.local.role ?? "plain";
@@ -1927,11 +1961,12 @@ export class SessionService {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
     }
-    // The project's own variables, then its order's in place of the project's of the same name. What the node already
-    // gives claude keeps the node's value; the 1Password token is the node's alone.
+    // Bot and order variables go to shell commands only (through `env.sh` via CLAUDE_ENV_FILE / BASH_ENV, or fx's
+    // shell env), never into Claude's own process env, so a bot's ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / etc. can
+    // never hijack the harness's model login. Only HEAVY_LANGUAGE_SERVERS is read here for Claude's settings overlay.
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const project = projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n));
-    for (const [k, v] of [...project, ...order]) if (!(k in env) && k !== "OP_SERVICE_ACCOUNT_TOKEN") env[k] = v;
+    const project = projectVars(this.home, row.summary.projectId);
+    const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
     const roleVars: Env = {};
     for (const v of claude.PROMPT_CACHE_TTL_VARS) roleVars[v] = env[v] ?? claude.defaultCacheTtl(role);
     Object.assign(roleVars, claude.roleEnv(role, env), claude.compactEnv(role, env));
@@ -1948,21 +1983,17 @@ export class SessionService {
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn(env), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
+    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
-    delete env[claude.ORDER_ENV_FILE_ENV];
-    let sourced = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
     // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
     // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
     const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
-    if (ownHome) sourced = ownHome + (sourced ?? "");
-    if (sourced) {
-      const at = join(dir, "order-env.sh");
-      writeFileSync(at, sourced);
-      env[claude.ORDER_ENV_FILE_ENV] = at;
-    }
+    const envFile = join(dir, "env.sh");
+    writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
+    env[claude.ORDER_ENV_FILE_ENV] = envFile;
     env[claude.AUTO_MEMORY_OFF_ENV[0]] = claude.AUTO_MEMORY_OFF_ENV[1];
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;
     // A writer's commits name its task, so its work merged by hand is found from git alone, and it pushes only a tree
@@ -2057,8 +2088,9 @@ export class SessionService {
         break;
       }
       const more = this.screens?.filledSince(id, filled.length);
-      if (more) {
-        filled = more;
+      if (more || live.secrets !== secrets) {
+        if (more) filled = more;
+        secrets = live.secrets;
         masker = maskerNow();
       }
       // Live text is masked as it goes out (flushDelta), whole across its pieces: a form or a key's block cut between
@@ -2088,7 +2120,7 @@ export class SessionService {
           case "RunStarted": {
             const started = this.#resolve(live, body.run_id);
             runId = started;
-            secrets = this.#secrets(this.#session(id));
+            secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
             this.#steers.delivered(started, false);
             this.update(id, (c) => {
@@ -2834,8 +2866,7 @@ export class SessionService {
    * and held here (SessionLaunch.keyFallback): the session goes on on the key from now on, in a new process, and its
    * summary says so (`keyFallback`), which the hub records for Usage. Claude resumes the same conversation on the key.
    * Antigravity and fx keep their conversations with the sign-in, so there the turn goes again in a new conversation,
-   * with the agent's brief first. Never where a bot's own Antigravity or OpenAI key in its Vault runs the session: no
-   * plan ran it.
+   * with the agent's brief first.
    */
   #keyFallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
@@ -2843,9 +2874,6 @@ export class SessionService {
     const provider = providerOfModel(row.summary.model);
     const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
     if (plan?.kind !== "person") return false;
-    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
-    const bot = [...projectVars(this.home, row.summary.projectId), ...order];
-    if (provider !== "claude" && bot.some(([n, v]) => n === OWN_KEY[provider] && v !== "")) return false;
     let held = false;
     try {
       held = (provider === "claude" ? accountSecrets(this.home, { kind: "hub" }) : provider === "google" ? geminiVars(this.home) : openaiVars(this.home)).length > 0;

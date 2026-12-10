@@ -93,7 +93,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's Gemini key?",
-      message: "It's removed from every machine. From their next start, agents on Google use their bot's own key, or else the machine's Google sign-in.",
+      message: "It's removed from every machine. From their next start, agents on Google use a person's or the machine's Google sign-in.",
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

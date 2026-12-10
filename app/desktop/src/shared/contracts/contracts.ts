@@ -720,7 +720,7 @@ export type AntigravityMachine = {
 export type AntigravityStatusInput = { [key: string]: unknown };
 
 export type AntigravityStatusOutput = {
-  /** The bots whose Vault holds a GEMINI_API_KEY: their agents on Antigravity run on it. */
+  /** Kept empty for compatibility: a bot's GEMINI_API_KEY reaches its shell commands only, never Antigravity's login. */
   keyIn: ProjectRef[];
   /** Each machine agents run on that signs Antigravity in from the app (machine_antigravity_login). */
   machines: AntigravityMachine[];
@@ -3943,7 +3943,7 @@ export type OpenaiKeySetOutput = {
 export type OpenaiStatusInput = { [key: string]: unknown };
 
 export type OpenaiStatusOutput = {
-  /** The bots whose Vault holds an OPENAI_API_KEY: their agents on OpenAI run on it. */
+  /** Kept empty for compatibility: a bot's OPENAI_API_KEY reaches its shell commands only, never fx's login. */
   keyIn: ProjectRef[];
   next?: string;
   /** The workspace's OpenAI key, once an admin saved one (openai_key_set). */

@@ -137,7 +137,7 @@ test("refused, nothing sent and the file kept: not 0600, not a regular file, a s
       `Not stored: ${risky} changes what later sessions run: an agent can't store it. Store it under a plain name; a person may set it in the bot's Vault.`,
     );
   }
-  expect((await call({ name: "PATH", file: target })).text).toContain("fleetd's or claude's own");
+  expect((await call({ name: "PATH", file: target })).text).toContain("reserved for fleetd itself");
   // A worktree path that leads out through a symlinked folder is outside too.
   symlinkSync(home.dir, join(worktree, "up"));
   expect((await call({ name: "A", file: join(worktree, "up", "outside") })).text).toContain("is outside your worktree and TMPDIR");

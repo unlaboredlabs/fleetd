@@ -319,7 +319,7 @@ export class Approvals {
     const name = call.envName ?? secretEnvName(call.key);
     if (name === undefined) throw refuse("invalid", `${call.key} names no valid variable.`, "Ask again with envName.");
     if (envNameReserved(name)) {
-      throw refuse("invalid", `${name} is fleetd's or claude's own: an order can't set it.`, "Ask for it under another envName.");
+      throw refuse("invalid", `${name} is reserved for fleetd itself: an order can't set it.`, "Ask for it under another envName.");
     }
   }
 
