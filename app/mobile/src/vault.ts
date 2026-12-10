@@ -20,21 +20,39 @@ const HUB = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONL
  */
 const MOVED = { afterFirstUnlock: true } as const;
 
-export const loadPaired = async (): Promise<Paired | null> => {
-  const text = await SecureStore.getItemAsync(KEY);
-  if (text === null) return null;
+const parsePaired = (text: string | null): { readonly paired: Paired | null; readonly migrate: boolean } => {
+  if (text === null) return { paired: null, migrate: false };
   try {
     const { hub, key, hubName, afterFirstUnlock } = JSON.parse(text) as Partial<Paired> & { afterFirstUnlock?: unknown };
-    if (typeof hub !== "string" || typeof key !== "string") return null;
-    const paired = { hub, key, hubName: typeof hubName === "string" ? hubName : hub };
-    // An older version kept it under the default, which a backup carries and only an unlocked phone reads: written
-    // again, it stays here from now on.
-    // Awaited, so a Disconnect that follows can't be undone by this write landing after it.
-    if (afterFirstUnlock !== true) await savePaired(paired).catch(() => undefined);
+    if (typeof hub !== "string" || typeof key !== "string") return { paired: null, migrate: false };
+    return { paired: { hub, key, hubName: typeof hubName === "string" ? hubName : hub }, migrate: afterFirstUnlock !== true };
+  } catch {
+    return { paired: null, migrate: false };
+  }
+};
+
+/**
+ * Synchronous paired-hub read for cold start: lets the app start the WebSocket and render its first screen without
+ * waiting on async keychain round-trips. Returns undefined when sync SecureStore isn't available (fall back to loadPaired).
+ */
+export const loadPairedSync = (): Paired | null | undefined => {
+  if (typeof SecureStore.getItem !== "function") return undefined;
+  try {
+    const { paired, migrate } = parsePaired(SecureStore.getItem(KEY));
+    if (paired !== null && migrate) void savePaired(paired).catch(() => undefined);
     return paired;
   } catch {
-    return null;
+    return undefined;
   }
+};
+
+export const loadPaired = async (): Promise<Paired | null> => {
+  const { paired, migrate } = parsePaired(await SecureStore.getItemAsync(KEY));
+  // An older version kept it under the default, which a backup carries and only an unlocked phone reads: written
+  // again, it stays here from now on.
+  // Awaited, so a Disconnect that follows can't be undone by this write landing after it.
+  if (paired !== null && migrate) await savePaired(paired).catch(() => undefined);
+  return paired;
 };
 
 const savePaired = (paired: Paired): Promise<void> => SecureStore.setItemAsync(KEY, JSON.stringify({ ...paired, ...MOVED }), HUB);

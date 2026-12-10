@@ -9,15 +9,20 @@ import type { Key } from "./store";
 const WRITE_MS = 400;
 
 let drafts: Drafts = {};
+let loaded = false;
 const listeners = new Set<() => void>();
 const file = (): File => new File(Paths.document, "drafts.json");
 
-try {
-  const f = file();
-  if (f.exists) drafts = parseDrafts(JSON.parse(f.textSync()) as unknown, Date.now());
-} catch {
-  drafts = {};
-}
+const ensureLoaded = (): void => {
+  if (loaded) return;
+  loaded = true;
+  try {
+    const f = file();
+    if (f.exists) drafts = parseDrafts(JSON.parse(f.textSync()) as unknown, Date.now());
+  } catch {
+    drafts = {};
+  }
+};
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 const save = (): void => {
@@ -31,10 +36,20 @@ const save = (): void => {
 };
 
 export const changeDraft = (key: Key, change: (d: Draft) => Draft): void => {
+  ensureLoaded();
   const next = withDraft(drafts, key, change);
   if (next === drafts) return;
   drafts = next;
   for (const l of listeners) l();
+  save();
+};
+
+/** Updates the draft in memory and schedules disk persistence without notifying React subscribers (fast typing path). */
+export const changeDraftQuiet = (key: Key, change: (d: Draft) => Draft): void => {
+  ensureLoaded();
+  const next = withDraft(drafts, key, change);
+  if (next === drafts) return;
+  drafts = next;
   save();
 };
 
@@ -44,7 +59,10 @@ const subscribe = (l: () => void) => {
 };
 
 /** A chat's draft now: the same object until that chat's own changes, so only its composer draws again. */
-export const draftOf = (key: Key): Draft => drafts[key] ?? emptyDraft;
+export const draftOf = (key: Key): Draft => {
+  ensureLoaded();
+  return drafts[key] ?? emptyDraft;
+};
 
 /** A chat's draft, and how to change it: the change goes to that chat's, wherever the person has gone since. */
 export const useDraft = (key: Key): [Draft, (change: (d: Draft) => Draft) => void] => {

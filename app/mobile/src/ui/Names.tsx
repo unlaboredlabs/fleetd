@@ -5,7 +5,7 @@
 import { Fragment, useContext, useEffect, useMemo, useState } from "react";
 import { StyleSheet, Text } from "react-native";
 import { refWord, splitRefs, type Ref } from "../../../desktop/src/shared/refs";
-import { HubContext } from "../hubContext";
+import { SessionContext, useHubSelect } from "../hubContext";
 import type { Session } from "../session";
 
 /** Titles read once per workspace session: id → title, or null for one the workspace doesn't have. */
@@ -49,25 +49,34 @@ const readTitle = (session: Session, r: Ref): Promise<void> => {
   return done;
 };
 
+const sameTitles = (a: readonly (string | undefined)[], b: readonly (string | undefined)[]): boolean => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+const EMPTY_TITLES: readonly (string | undefined)[] = [];
+
 /** Each id's title, live, in order; undefined while it is read or when it can't be known. */
-const useTitles = (refs: readonly Ref[]): Array<string | undefined> => {
-  const hub = useContext(HubContext);
-  const orders = hub?.state.orders;
-  const session = hub?.session;
-  const open = useMemo(
-    () =>
-      refs.map((r) => {
-        if (orders === undefined) return undefined;
-        if (r.kind === "order") return orders.find((o) => o.workstreamId === r.id)?.title;
-        if (r.kind !== "agent") return undefined;
-        for (const o of orders) for (const l of o.lanes) if (l.taskId === r.id) return l.title;
-        return undefined;
-      }),
-    [orders, refs],
-  );
+const useTitles = (refs: readonly Ref[]): readonly (string | undefined)[] => {
+  const session = useContext(SessionContext) ?? undefined;
+  const open =
+    useHubSelect(
+      (s) => {
+        if (refs.length === 0) return EMPTY_TITLES;
+        const orders = s.orders;
+        return refs.map((r) => {
+          if (r.kind === "order") return orders.find((o) => o.workstreamId === r.id)?.title;
+          if (r.kind !== "agent") return undefined;
+          for (const o of orders) for (const l of o.lanes) if (l.taskId === r.id) return l.title;
+          return undefined;
+        });
+      },
+      sameTitles,
+    ) ?? EMPTY_TITLES;
   const [, setRead] = useState(0);
   // What still needs a read, as its ids: the effect runs again only when that changes, never on a redraw alone.
-  const wanted = (session === undefined ? [] : refs.filter((r, i) => open[i] === undefined && (r.kind === "agent" || r.kind === "order") && known(session, r.id) === undefined && !resting(session, r.id)))
+  const wanted = (session === undefined || refs.length === 0 ? [] : refs.filter((r, i) => open[i] === undefined && (r.kind === "agent" || r.kind === "order") && known(session, r.id) === undefined && !resting(session, r.id)))
     .map((r) => `${r.kind}:${r.id}`)
     .join(" ");
   useEffect(() => {
@@ -84,6 +93,7 @@ const useTitles = (refs: readonly Ref[]): Array<string | undefined> => {
       live = false;
     };
   }, [session, wanted]);
+  if (refs.length === 0) return EMPTY_TITLES;
   return refs.map((r, i) => open[i] ?? (session === undefined ? undefined : (known(session, r.id) ?? undefined)));
 };
 

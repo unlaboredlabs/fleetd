@@ -15,6 +15,7 @@
 // sheet shows, the hub sends each live screen's small picture a few times a minute (`screen_thumbs`, sent again on
 // each ready, as the desktop's main does), as `screen_thumb`s.
 import { leadLaneId, refusedWords, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ScreenThumb, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
+import { perfMark, perfOn } from "../openPerf";
 import { MAX_FPS, type Navigation } from "../screen";
 import { DEFLATE_FEATURE, FrameInflater } from "./inflate";
 
@@ -39,7 +40,7 @@ export const WAKE_PROBE_MS = 2_500;
  * cellular NAT forgets one in 30): back in front, a fresh link is dialled while the old one is asked for a sign of
  * life, and the first to show life is kept, so a dead link costs the dial alone rather than WAKE_PROBE_MS first.
  */
-export const RACE_AFTER_BEHIND_MS = 25_000;
+export const RACE_AFTER_BEHIND_MS = 10_000;
 /**
  * In front, a call sent on a link with nothing else on its way that hears nothing back within this asks the link for a
  * sign of life (askAlive): a message the person sends into a link that died quietly (a tunnel, a lift, a NAT that
@@ -263,8 +264,15 @@ export class HubClient {
    * The app came back to the front: a live link may have died while it slept, so it is asked for a sign of life and
    * dialled again only if none comes; a link waiting out its backoff dials now.
    */
+  /** When wake() asked the link for life (measuring builds only). */
+  #wokeAt = 0;
+
   wake(): void {
     if (this.#stopped) return;
+    if (perfOn) {
+      this.#wokeAt = Date.now();
+      perfMark("resume_start");
+    }
     const behind = this.#behindAt === null ? 0 : Date.now() - this.#behindAt;
     this.#behindAt = null;
     this.#front = true;
@@ -456,6 +464,10 @@ export class HubClient {
     if (connection === this.#connection) {
       this.#heardAt = Date.now();
       this.#heard++;
+      if (perfOn && this.#wokeAt > 0) {
+        perfMark("resume_live", { ms: this.#heardAt - this.#wokeAt });
+        this.#wokeAt = 0;
+      }
       // The live link shows life: the spare racing it isn't needed.
       this.#dropSpare();
       return this.#onFrame(parseFrame(text));

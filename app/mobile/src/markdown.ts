@@ -5,7 +5,6 @@
 
 import { ARTIFACT_TARGET } from "../../desktop/src/shared/artifactTarget";
 import { blockText } from "../../desktop/src/shared/blockText";
-import { mentionAt } from "../../desktop/src/shared/refs";
 
 export type Inline =
   | { readonly t: "text"; readonly text: string }
@@ -49,8 +48,41 @@ const startsBlock = (line: string, next: string | undefined): boolean =>
   QUOTE.test(line) ||
   (line.includes("|") && next !== undefined && TABLE_RULE.test(next) && next.includes("-"));
 
+// Bounded LRU caches:
+// 1. Full document cache eliminates 4-5x redundant parses per bubble (partBubble, Markdown, bubbleActions, spokenText, linkUrls).
+// 2. Per-block cache returns identical Block references for completed blocks above a live streaming block, letting memo(BlockView) bail out in O(1).
+const DOC_CACHE_MAX = 500;
+const BLOCK_CACHE_MAX = 1000;
+const docCache = new Map<string, Block[]>();
+const blockCache = new Map<string, Block>();
+
+const getBlockCached = (key: string, make: () => Block): Block => {
+  const hit = blockCache.get(key);
+  if (hit !== undefined) return hit;
+  const made = make();
+  if (blockCache.size >= BLOCK_CACHE_MAX) {
+    // Drop oldest quarter to keep amortized eviction O(1) without clearing active chat blocks.
+    let drop = BLOCK_CACHE_MAX >> 2;
+    for (const k of blockCache.keys()) {
+      blockCache.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  blockCache.set(key, made);
+  return made;
+};
+
+const HR_BLOCK: Block = { t: "hr" };
+
 export const parseMarkdown = (source: string): Block[] => {
-  const lines = source.replace(/\r\n?/gu, "\n").split("\n");
+  const hit = docCache.get(source);
+  if (hit !== undefined) {
+    docCache.delete(source);
+    docCache.set(source, hit);
+    return hit;
+  }
+  const normalized = source.includes("\r") ? source.replace(/\r\n?/gu, "\n") : source;
+  const lines = normalized.split("\n");
   const blocks: Block[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -67,38 +99,50 @@ export const parseMarkdown = (source: string): Block[] => {
       while (i < lines.length && !(lines[i] ?? "").trim().startsWith(marker)) body.push(lines[i++] ?? "");
       i++;
       const lang = fence[2] ?? "";
-      blocks.push(lang === "" ? { t: "code", text: body.join("\n") } : { t: "code", lang, text: body.join("\n") });
+      const text = body.join("\n");
+      blocks.push(getBlockCached(`c\0${lang}\0${text}`, () => (lang === "" ? { t: "code", text } : { t: "code", lang, text })));
       continue;
     }
     const heading = HEADING.exec(line);
     if (heading !== null) {
-      blocks.push({ t: "h", level: (heading[1] ?? "#").length, inline: parseInline(heading[2] ?? "") });
+      const level = (heading[1] ?? "#").length;
+      const body = heading[2] ?? "";
+      blocks.push(getBlockCached(`h\0${String(level)}\0${body}`, () => ({ t: "h", level, inline: parseInline(body) })));
       i++;
       continue;
     }
     if (RULE.test(line)) {
-      blocks.push({ t: "hr" });
+      blocks.push(HR_BLOCK);
       i++;
       continue;
     }
     if (QUOTE.test(line)) {
       const body: string[] = [];
       while (i < lines.length && QUOTE.test(lines[i] ?? "")) body.push(QUOTE.exec(lines[i++] ?? "")?.[1] ?? "");
-      blocks.push({ t: "quote", blocks: parseMarkdown(body.join("\n")) });
+      const joined = body.join("\n");
+      blocks.push(getBlockCached(`q\0${joined}`, () => ({ t: "quote", blocks: parseMarkdown(joined) })));
       continue;
     }
     const next = lines[i + 1];
     if (line.includes("|") && next !== undefined && TABLE_RULE.test(next) && next.includes("-")) {
-      const header = cells(line).map(parseInline);
-      const rows: Inline[][][] = [];
+      const start = i;
       i += 2;
-      while (i < lines.length && (lines[i] ?? "").includes("|") && !isBlank(lines[i] ?? "")) rows.push(cells(lines[i++] ?? "").map(parseInline));
-      blocks.push({ t: "table", header, rows });
+      while (i < lines.length && (lines[i] ?? "").includes("|") && !isBlank(lines[i] ?? "")) i++;
+      const raw = lines.slice(start, i).join("\n");
+      blocks.push(
+        getBlockCached(`t\0${raw}`, () => {
+          const header = cells(lines[start] ?? "").map(parseInline);
+          const rows: Inline[][][] = [];
+          for (let r = start + 2; r < i; r++) rows.push(cells(lines[r] ?? "").map(parseInline));
+          return { t: "table", header, rows };
+        }),
+      );
       continue;
     }
     const ordered = NUMBERED.exec(line);
     if (ordered !== null || BULLET.test(line)) {
       const pattern = ordered !== null ? NUMBERED : BULLET;
+      const startLine = i;
       const items: string[] = [];
       while (i < lines.length) {
         const l = lines[i] ?? "";
@@ -108,25 +152,41 @@ export const parseMarkdown = (source: string): Block[] => {
         else break;
         i++;
       }
-      blocks.push({ t: "list", ordered: ordered !== null, start: ordered === null ? 1 : Number(ordered[1]), items: items.map(parseInline) });
+      const raw = lines.slice(startLine, i).join("\n");
+      const isOrdered = ordered !== null;
+      const startNum = ordered === null ? 1 : Number(ordered[1]);
+      blocks.push(getBlockCached(`l\0${isOrdered ? "1" : "0"}\0${raw}`, () => ({ t: "list", ordered: isOrdered, start: startNum, items: items.map(parseInline) })));
       continue;
     }
     const para: string[] = [line];
     i++;
     while (i < lines.length && !isBlank(lines[i] ?? "") && !startsBlock(lines[i] ?? "", lines[i + 1])) para.push(lines[i++] ?? "");
-    blocks.push({ t: "p", inline: parseInline(para.join("\n")) });
+    const joined = para.join("\n");
+    blocks.push(getBlockCached(`p\0${joined}`, () => ({ t: "p", inline: parseInline(joined) })));
   }
+  if (docCache.size >= DOC_CACHE_MAX) {
+    const oldest = docCache.keys().next().value;
+    if (oldest !== undefined) docCache.delete(oldest);
+  }
+  docCache.set(source, blocks);
   return blocks;
 };
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/iu;
 // An artifact link (`[Title](artifact:<name>)`) opens it in the chat's Artifacts (ui/Markdown's ArtifactLinks).
 const ARTIFACT_URL = /^artifact:[a-z0-9]/u;
-const BARE_URL = /^https?:\/\/[^\s<>]+/iu;
+// Sticky (y) regexes scan directly from index i in O(match) without slicing the remaining string on every character.
+const BARE_URL_Y = /https?:\/\/[^\s<>]+/iuy;
 // A bare report reference (`artifact:<name>[@<version>]`, not inside a word, a path or a link): a link too, its words
 // in the code voice, as on the desktop (shared/artifactTarget.ts BARE_ARTIFACT).
-const BARE_ARTIFACT = new RegExp(`^artifact:${ARTIFACT_TARGET}(?![\\w/@-])`, "u");
+const BARE_ARTIFACT_Y = new RegExp(`artifact:${ARTIFACT_TARGET}(?![\\w/@-])`, "uy");
+const PERSON_MENTION_Y = /\[((?:\\[\\[\]]|[^\\[\]\n])*)\]\(person:[\w-]*\)/uy;
+const LINK_Y = /\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/uy;
+const AUTO_Y = /<(https?:\/\/[^\s>]+|mailto:[^\s>]+)>/iuy;
 const NOT_BEFORE_ARTIFACT = /[\w/:.(<[-]/u;
+const ESCAPABLE = /[\\`*_~[\]()#>|-]/u;
+const WS = /\s/u;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
 /** Trailing punctuation that ends a sentence, not the URL; a ")" stays when the URL opened one. */
 const trimUrl = (url: string): string => {
   let u = url.replace(/[.,;:!?'"]+$/u, "");
@@ -134,9 +194,23 @@ const trimUrl = (url: string): string => {
   return u;
 };
 
-const wordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+const wordChar = (c: string | undefined): boolean => c !== undefined && WORD_CHAR.test(c);
+
+const isSpecialInline = (code: number): boolean =>
+  code === 92 /* \ */ ||
+  code === 96 /* ` */ ||
+  code === 42 /* * */ ||
+  code === 95 /* _ */ ||
+  code === 126 /* ~ */ ||
+  code === 91 /* [ */ ||
+  code === 60 /* < */ ||
+  code === 97 /* a */ ||
+  code === 104 /* h */ ||
+  code === 72 /* H */;
 
 export const parseInline = (source: string): Inline[] => {
+  const len = source.length;
+  if (len === 0) return [];
   const out: Inline[] = [];
   let text = "";
   const flush = () => {
@@ -144,53 +218,69 @@ export const parseInline = (source: string): Inline[] => {
     text = "";
   };
   let i = 0;
-  while (i < source.length) {
-    const c = source[i] ?? "";
-    const rest = source.slice(i);
-    if (c === "\\" && i + 1 < source.length && /[\\`*_~[\]()#>|-]/u.test(source[i + 1] ?? "")) {
-      text += source[i + 1];
+  while (i < len) {
+    // Fast scan across plain prose until the next potential inline token character (O(L) total, zero per-char slicing).
+    const plainStart = i;
+    while (i < len && !isSpecialInline(source.charCodeAt(i))) i++;
+    if (i > plainStart) text += source.slice(plainStart, i);
+    if (i >= len) break;
+
+    const c = source[i]!;
+    if (c === "\\" && i + 1 < len && ESCAPABLE.test(source[i + 1]!)) {
+      text += source[i + 1]!;
       i += 2;
       continue;
     }
     if (c === "`") {
-      const ticks = /^`+/u.exec(rest)?.[0] ?? "`";
-      const end = source.indexOf(ticks, i + ticks.length);
+      let tickEnd = i + 1;
+      while (tickEnd < len && source.charCodeAt(tickEnd) === 96) tickEnd++;
+      const ticks = source.slice(i, tickEnd);
+      const end = source.indexOf(ticks, tickEnd);
       if (end > i) {
         flush();
-        out.push({ t: "code", text: source.slice(i + ticks.length, end).replace(/^ (.+) $/u, "$1") });
+        out.push({ t: "code", text: source.slice(tickEnd, end).replace(/^ (.+) $/u, "$1") });
         i = end + ticks.length;
         continue;
       }
     }
-    const pair = rest.startsWith("**") ? "**" : rest.startsWith("__") ? "__" : rest.startsWith("~~") ? "~~" : null;
-    if (pair !== null && !/\s/u.test(source[i + 2] ?? " ")) {
+    const pair =
+      c === "*" && source.charCodeAt(i + 1) === 42
+        ? "**"
+        : c === "_" && source.charCodeAt(i + 1) === 95
+          ? "__"
+          : c === "~" && source.charCodeAt(i + 1) === 126
+            ? "~~"
+            : null;
+    if (pair !== null && !WS.test(source[i + 2] ?? " ")) {
       const end = source.indexOf(pair, i + 2);
-      if (end > i + 2 && !/\s/u.test(source[end - 1] ?? " ") && (pair !== "__" || (!wordChar(source[i - 1]) && !wordChar(source[end + 2])))) {
+      if (end > i + 2 && !WS.test(source[end - 1] ?? " ") && (pair !== "__" || (!wordChar(source[i - 1]) && !wordChar(source[end + 2])))) {
         flush();
         out.push({ t: pair === "~~" ? "del" : "strong", children: parseInline(source.slice(i + 2, end)) });
         i = end + 2;
         continue;
       }
     }
-    if ((c === "*" || c === "_") && !/\s/u.test(source[i + 1] ?? " ") && source[i + 1] !== c && (c === "*" || !wordChar(source[i - 1]))) {
+    if ((c === "*" || c === "_") && !WS.test(source[i + 1] ?? " ") && source[i + 1] !== c && (c === "*" || !wordChar(source[i - 1]))) {
       let end = source.indexOf(c, i + 1);
       while (end > 0 && source[end + 1] === c) end = source.indexOf(c, end + 2);
-      if (end > i + 1 && !/\s/u.test(source[end - 1] ?? " ") && (c === "*" || !wordChar(source[end + 1]))) {
+      if (end > i + 1 && !WS.test(source[end - 1] ?? " ") && (c === "*" || !wordChar(source[end + 1]))) {
         flush();
         out.push({ t: "em", children: parseInline(source.slice(i + 1, end)) });
         i = end + 1;
         continue;
       }
     }
-    const person = c === "[" ? mentionAt(rest) : undefined;
-    if (person !== undefined) {
-      flush();
-      out.push({ t: "person", text: person.name });
-      i += person.length;
-      continue;
-    }
     if (c === "[") {
-      const link = /^\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/u.exec(rest);
+      PERSON_MENTION_Y.lastIndex = i;
+      const person = PERSON_MENTION_Y.exec(source);
+      if (person !== null) {
+        flush();
+        out.push({ t: "person", text: (person[1] ?? "").replace(/\\([\\[\]])/gu, "$1") });
+        i += person[0].length;
+        continue;
+      }
+      LINK_Y.lastIndex = i;
+      const link = LINK_Y.exec(source);
       if (link !== null) {
         const url = link[2] ?? "";
         flush();
@@ -201,7 +291,8 @@ export const parseInline = (source: string): Inline[] => {
       }
     }
     if (c === "<") {
-      const auto = /^<(https?:\/\/[^\s>]+|mailto:[^\s>]+)>/iu.exec(rest);
+      AUTO_Y.lastIndex = i;
+      const auto = AUTO_Y.exec(source);
       if (auto !== null) {
         flush();
         const url = auto[1] ?? "";
@@ -210,8 +301,9 @@ export const parseInline = (source: string): Inline[] => {
         continue;
       }
     }
-    if (c === "a" && !NOT_BEFORE_ARTIFACT.test(source[i - 1] ?? " ")) {
-      const bare = BARE_ARTIFACT.exec(rest);
+    if (c === "a" && source.startsWith("artifact:", i) && !NOT_BEFORE_ARTIFACT.test(source[i - 1] ?? " ")) {
+      BARE_ARTIFACT_Y.lastIndex = i;
+      const bare = BARE_ARTIFACT_Y.exec(source);
       if (bare !== null) {
         flush();
         out.push({ t: "link", url: bare[0], children: [{ t: "code", text: bare[0] }] });
@@ -219,8 +311,9 @@ export const parseInline = (source: string): Inline[] => {
         continue;
       }
     }
-    if ((c === "h" || c === "H") && !wordChar(source[i - 1])) {
-      const bare = BARE_URL.exec(rest);
+    if ((c === "h" || c === "H") && (source.charCodeAt(i + 1) === 116 || source.charCodeAt(i + 1) === 84) && !wordChar(source[i - 1])) {
+      BARE_URL_Y.lastIndex = i;
+      const bare = BARE_URL_Y.exec(source);
       if (bare !== null) {
         const url = trimUrl(bare[0]);
         flush();
