@@ -16,44 +16,58 @@ const STORAGE_KEY = "fleetd.chatPlaces.v1";
 /** How long a written place comes back: a reload takes a second or two, a restart into an update a few. */
 export const PLACE_KEPT_MS = 10 * 60_000;
 
-type Saved = { readonly at: number; readonly places: Readonly<Record<string, Place>> };
+/** Each chat's place by key, with when its window wrote it: every window of the app shares the page's storage, and
+ * each writes only the chats it shows (a session or menu bar window shows none), leaving the others'. */
+type Saved = Readonly<Record<string, Place & { readonly at: number }>>;
 
-const isPlace = (p: unknown): p is Place => {
+const isPlace = (p: unknown): p is Place & { at: number } => {
   if (typeof p !== "object" || p === null) return false;
-  const { id, top } = p as { id?: unknown; top?: unknown };
-  return typeof id === "string" && id !== "" && typeof top === "number" && Number.isFinite(top);
+  const { id, top, at } = p as { id?: unknown; top?: unknown; at?: unknown };
+  return typeof id === "string" && id !== "" && typeof top === "number" && Number.isFinite(top) && typeof at === "number";
 };
 
-const read = (storage: Pick<Storage, "getItem">): Saved | undefined => {
+const read = (storage: Pick<Storage, "getItem">): Saved => {
   try {
     const parsed: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "null");
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    const { at, places } = parsed as { at?: unknown; places?: unknown };
-    if (typeof at !== "number" || typeof places !== "object" || places === null) return undefined;
-    return { at, places: Object.fromEntries(Object.entries(places).filter((e): e is [string, Place] => isPlace(e[1]))) };
+    if (typeof parsed !== "object" || parsed === null) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, Place & { at: number }] => isPlace(e[1])));
   } catch {
-    return undefined;
+    return {};
   }
 };
 
-/** Writes `places` (the shown chats', by key; none for one at its end) as of `now`, or clears them when there are none. */
-export function writePlaces(storage: Pick<Storage, "setItem" | "removeItem">, places: ReadonlyMap<string, Place>, now: number): void {
+const fresh = (at: number, now: number): boolean => now - at >= 0 && now - at <= PLACE_KEPT_MS;
+
+const write = (storage: Pick<Storage, "setItem" | "removeItem">, saved: Saved): void => {
   try {
-    if (places.size === 0) storage.removeItem(STORAGE_KEY);
-    else storage.setItem(STORAGE_KEY, JSON.stringify({ at: now, places: Object.fromEntries(places) } satisfies Saved));
+    if (Object.keys(saved).length === 0) storage.removeItem(STORAGE_KEY);
+    else storage.setItem(STORAGE_KEY, JSON.stringify(saved));
   } catch {
     // Storage full or refused: the chat opens at its end, as before.
   }
+};
+
+/**
+ * A window's chats' places as of `now`: `places` for those of `shown` read back (none for one at its end, whose
+ * earlier place goes). Other chats' places stay as another window (or an earlier page) wrote them, while fresh.
+ */
+export function writePlaces(
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+  shown: ReadonlySet<string>,
+  places: ReadonlyMap<string, Place>,
+  now: number,
+): void {
+  const kept = Object.entries(read(storage)).filter(([k, p]) => !shown.has(k) && !places.has(k) && fresh(p.at, now));
+  write(storage, Object.fromEntries([...kept, ...[...places].map(([k, { id, top }]) => [k, { id, top, at: now }] as const)]));
 }
 
 /** Chat `key`'s place written less than PLACE_KEPT_MS before `now`, once: it is gone from storage after. */
 export function takePlace(storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, key: string, now: number): Place | undefined {
   const saved = read(storage);
-  const place = saved?.places[key];
-  if (saved === undefined || place === undefined) return undefined;
-  writePlaces(storage, new Map(Object.entries(saved.places).filter(([k]) => k !== key)), saved.at);
-  const age = now - saved.at;
-  return age >= 0 && age <= PLACE_KEPT_MS ? place : undefined;
+  const place = saved[key];
+  if (place === undefined) return undefined;
+  write(storage, Object.fromEntries(Object.entries(saved).filter(([k]) => k !== key)));
+  return fresh(place.at, now) ? { id: place.id, top: place.top } : undefined;
 }
 
 /** The shown chats' lists (a pooled one registers while it is the active one), each reading its place now: undefined
@@ -65,6 +79,11 @@ export function keepPlace(key: string, place: () => Place | undefined): () => vo
   const me = {};
   readers.set(me, { key, place });
   return () => void readers.delete(me);
+}
+
+/** The chats this window shows now, by key: those its flush writes or clears. */
+export function shownNow(): Set<string> {
+  return new Set([...readers.values()].map((r) => r.key));
 }
 
 /** Every shown chat's place now, by key (the first list of a key that has one). */
@@ -89,7 +108,7 @@ export const pageStorage = (): Storage | undefined => {
 
 const flush = (): void => {
   const storage = pageStorage();
-  if (storage !== undefined) writePlaces(storage, placesNow(), Date.now());
+  if (storage !== undefined) writePlaces(storage, shownNow(), placesNow(), Date.now());
 };
 
 if (typeof window !== "undefined") {

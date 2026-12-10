@@ -351,7 +351,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   // Back where the reader was before a reload or an update's restart (keptPlace.ts), once the chat is read: the same
   // line at the top, read around it when it is far back. A link to a message opens there instead.
   const placeTaken = useRef(false);
-  const viewRead = view !== undefined;
+  // The live chat, not hub-cache.json's newest page shown while the hub connects: a place far back reads around it.
+  const viewRead = view !== undefined && !view.held;
   useEffect(() => {
     if (!active || !viewRead || placeTaken.current) return;
     placeTaken.current = true;
