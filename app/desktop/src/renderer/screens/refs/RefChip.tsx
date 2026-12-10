@@ -38,7 +38,7 @@ function useNamed(r: Ref): Named {
   const lane = working?.lanes.find(isAgent(r.id));
   const card = useData((d) => (order ? d.orders?.[r.id] : undefined));
   const boardRead = useData((d) => d.orders !== undefined);
-  const task = useToolQuery("task_get", agent ? { taskId: r.id } : NO_TASK, { enabled: agent && row === undefined && lane === undefined });
+  const task = useToolQuery("task_get", agent ? { taskId: r.id } : NO_TASK, { enabled: agent && boardRead && row === undefined && lane === undefined });
   const opened = useToolQuery("order_get", order ? { workstreamId: r.id } : NO_ORDER, { enabled: order && boardRead && card === undefined });
   if (row !== undefined) return { title: row.title, project: row.projectRef };
   if (lane !== undefined && working !== undefined) return { title: lane.title, project: working.projectRef };

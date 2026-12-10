@@ -8,6 +8,9 @@
 import { Activity, AppWindow, BookOpen, Bot, FileText, GitPullRequest, ListChecks, Pin, Scale, Send, Smartphone, TrainFront, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { PanelView, ProjectKey } from "../shell/routes";
+import type { PanelTab } from "./tabIds";
+
+export { isPanelTab, type PanelTab } from "./tabIds";
 
 export interface PaneProps {
   readonly project: ProjectKey;
@@ -137,11 +140,7 @@ export const PANEL_TABS = [
     back: "All skills",
     itemOnly: true,
   },
-] as const satisfies readonly PanelTabEntry[];
-
-export type PanelTab = (typeof PANEL_TABS)[number]["id"];
-
-export const isPanelTab = (value: unknown): value is PanelTab => PANEL_TABS.some((t) => t.id === value);
+] as const satisfies readonly (PanelTabEntry & { readonly id: PanelTab })[];
 
 export const tabEntry = (id: PanelTab): PanelTabEntry => PANEL_TABS.find((t) => t.id === id) ?? PANEL_TABS[0];
 

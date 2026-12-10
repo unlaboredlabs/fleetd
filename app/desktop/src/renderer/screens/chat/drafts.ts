@@ -3,6 +3,7 @@
 // layer's call and land here even if the view has gone. The words also outlive the app (persistDrafts); files
 // don't, since an upload the hub never saw sent isn't worth keeping.
 
+import { useCallback } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachmentMime, AttachmentRef, ChatMention } from "../../../shared/contracts";
@@ -121,8 +122,15 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
   };
   const set = (key: string, next: (now: Draft) => Draft) =>
     store.setState((s) => {
-      const d = next(s[key] ?? emptyDraft);
-      return Object.fromEntries([...Object.entries(s).filter(([k]) => k !== key), ...(isEmpty(d) ? [] : [[key, d] as const])]);
+      const prev = s[key];
+      const d = next(prev ?? emptyDraft);
+      if (d === prev) return s;
+      if (isEmpty(d)) {
+        if (!(key in s)) return s;
+        const { [key]: _dropped, ...rest } = s;
+        return rest;
+      }
+      return { ...s, [key]: d };
     }, true);
   const settle = (key: string, local: number, upload: Upload | undefined, error?: string, file?: File) =>
     set(key, (d) => ({
@@ -329,5 +337,6 @@ export function useDrafts(): Drafts {
 export function useDraft(key: string): [Draft, (next: (now: Draft) => Draft) => void, Drafts] {
   const drafts = useDrafts();
   const draft = useStore(drafts.store, (s) => s[key] ?? emptyDraft);
-  return [draft, (next) => drafts.set(key, next), drafts];
+  const set = useCallback((next: (now: Draft) => Draft) => drafts.set(key, next), [drafts, key]);
+  return [draft, set, drafts];
 }

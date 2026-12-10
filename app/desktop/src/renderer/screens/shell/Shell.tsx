@@ -43,10 +43,9 @@ import s from "./shell.module.css";
 import { onWeb } from "../../src/web";
 
 // The banner over a hub that moved to fleetd cloud (rare): it brings the move's sheet and Settings' parts, so it is a
-// chunk of its own, asked for at once on the desktop and once the first chat has shown on the web.
+// chunk of its own, loaded once the first chat has shown.
 const MovedBanner = preloadable(() => import("../admin/MoveToCloud").then((m) => m.MovedBanner));
-if (onWeb()) preloadWhenIdle(MovedBanner);
-else MovedBanner.preload().catch(() => undefined);
+preloadWhenIdle(MovedBanner);
 // New bot's flow and its commands draw nothing until asked for: a chunk, the desktop's at once, the web's once the chat
 // has shown.
 const NewBot = preloadable(() => import("../projects").then((m) => m.NewBot));
@@ -328,7 +327,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const onboarding = blocked || screen.id === "onboarding" || screen.id === "start";
   const shown: Screen = blocked && screen.id !== "onboarding" ? { id: "onboarding", hub: null, code: null } : screen;
   const chrome = !onboarding;
-  const movedBanner = useShownYet(MOVED_AFTER_CHAT_MAX_MS) || !onWeb();
+  const movedBanner = useShownYet(onWeb() ? MOVED_AFTER_CHAT_MAX_MS : 5_000);
   // Settings opens over Get started too, which links to it (Connect Claude): it has the window to itself, not the sheet.
   const settings = sheet && (chrome || screen.id === "start");
 

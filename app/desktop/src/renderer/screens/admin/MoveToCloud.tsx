@@ -27,10 +27,19 @@ import b from "../onboarding/onboarding.module.css";
 const noInput = {};
 const BUSY: ReadonlyArray<HubMove["phase"]> = ["packing", "uploading", "loading"];
 
-/** The hub's move, read every second while `fast`, else as other reads are; undefined on a hub that doesn't serve it. */
+/** The hub's move, read every second while `fast`, every 5 s while a move is running, and otherwise only once (no idle polling). */
 function useMove(fast: boolean, enabled = true): { move: HubMove | undefined; refetch: () => void } {
   const layer = useDataLayer();
-  const q = useQuery({ ...layer.toolQuery("hub_move_status", noInput), enabled, refetchInterval: fast ? 1000 : 30_000, retry: false });
+  const q = useQuery({
+    ...layer.toolQuery("hub_move_status", noInput),
+    enabled,
+    refetchInterval: (query) => {
+      if (fast) return 1000;
+      const phase = query.state.data?.move.phase;
+      return phase !== undefined && BUSY.includes(phase) ? 5_000 : false;
+    },
+    retry: false,
+  });
   return { move: q.data?.move, refetch: () => void q.refetch() };
 }
 

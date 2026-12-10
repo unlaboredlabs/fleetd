@@ -15,7 +15,7 @@ interface ProjectRef {
 }
 
 import { ArrowUp, Check, Paperclip, Reply, RotateCw, Square, X } from "lucide-react";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
+import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AttachmentRef, ChatMention } from "../../../shared/contracts";
 import type { DraftMention, MentionEdit } from "../../../shared/mentions";
 import type { MentionBridge, MentionMirror } from "./MentionPicker";
@@ -80,7 +80,7 @@ const fallbackChatMentions = (mentions: readonly DraftMention[]): ChatMention[] 
       : { kind: "person", personId: m.target.personId, name: m.target.name },
   );
 
-export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top }: ChatComposerProps) {
+export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top }: ChatComposerProps) {
   const projectKey = keyOf(project);
   const [draft, setDraft, drafts] = useDraft(projectKey);
   const draftMentions = draft.mentions ?? NO_MENTIONS;
@@ -229,6 +229,8 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (mentionBridge.current?.onKeyDown(e) === true) return;
     if (skills.onKeyDown(e)) return;
+    // Fast path for normal typing keys: avoid cloning React's SyntheticEvent unless Escape/ArrowUp/Enter was pressed.
+    if (e.key !== "Escape" && e.key !== "ArrowUp" && e.key !== "Enter") return;
     const key = { ...e, isComposing: e.nativeEvent.isComposing };
     if (e.key === "Escape" && replyTo !== undefined) {
       e.preventDefault();
@@ -455,16 +457,22 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;
             }}
             onSelect={(e) => {
-              skills.track(e.currentTarget);
-              setMentionCaret(e.currentTarget.selectionStart);
-              mentionBridge.current?.track(e.currentTarget, draftMentions);
+              const el = e.currentTarget;
+              skills.track(el);
+              if (mountMentionPicker || (mentionsServed && el.value.includes("@"))) {
+                setMentionCaret(el.selectionStart);
+                mentionBridge.current?.track(el, draftMentions);
+              }
             }}
             onChange={(e) => {
-              const text = e.target.value;
+              const el = e.target;
+              const text = el.value;
               const nextMentions = draftMentions.length === 0 ? draftMentions : (mentionBridge.current?.reconcile(draft.text, text, draftMentions) ?? draftMentions);
-              skills.track(e.target);
-              setMentionCaret(e.target.selectionStart);
-              mentionBridge.current?.track(e.target, nextMentions);
+              skills.track(el);
+              if ((mentionsServed && text.includes("@")) || nextMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0) {
+                setMentionCaret(el.selectionStart);
+                mentionBridge.current?.track(el, nextMentions);
+              }
               setDraft((d) => {
                 const { error: _e, ...rest } = d;
                 return { ...rest, text, ...(nextMentions.length > 0 ? { mentions: nextMentions } : { mentions: undefined }) };
@@ -481,7 +489,7 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
       </div>
     </div>
   );
-}
+});
 
 /** The quiet line under one of your messages, with Resend / Edit / Dismiss when it didn't go. */
 const sendableOf = (item: ChatItem) => ({

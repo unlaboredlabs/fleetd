@@ -157,11 +157,21 @@ function FitName({ name }: { name: string }) {
     el.style.minWidth = `${String(least)}px`;
     const island = el.closest<HTMLElement>("[data-island]");
     const press = island?.firstElementChild;
+    let lastWidth = -1;
+    let lastMin = "";
     const ro = new ResizeObserver(() => {
-      setFits(Math.max(MIN_CHARS, Math.floor((el.clientWidth - pad) / charWidth(code))));
+      const cw = el.clientWidth;
+      if (cw === lastWidth) return;
+      lastWidth = cw;
+      const nextFits = Math.max(MIN_CHARS, Math.floor((cw - pad) / charWidth(code)));
+      setFits((was) => (was === nextFits ? was : nextFits));
       if (!island || !(press instanceof HTMLElement)) return;
       // Hidden in a band too narrow for the step (island.module.css), the name sets no floor.
-      island.style.minWidth = el.offsetWidth === 0 ? "" : `${String(Math.ceil(press.offsetWidth - el.offsetWidth + least))}px`;
+      const nextMin = el.offsetWidth === 0 ? "" : `${String(Math.ceil(press.offsetWidth - el.offsetWidth + least))}px`;
+      if (nextMin !== lastMin) {
+        lastMin = nextMin;
+        island.style.minWidth = nextMin;
+      }
     });
     ro.observe(el);
     return () => {

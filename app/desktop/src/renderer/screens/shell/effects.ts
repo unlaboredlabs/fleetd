@@ -10,6 +10,7 @@ import { subscribeRegistry } from "../palette/registry";
 import type { HubEvent } from "../../../shared/hub";
 import { useDataLayer, useHub, useSeveralHubs, useToolQuery } from "../../src/data/react";
 import { selectLeadWorking, selectNeedsYou } from "../../src/data/selectors";
+import { useShownYet } from "../../ui";
 import { useHubRows } from "./hubRows";
 import { useHubEvents } from "./hubFeed";
 import { useHubRole } from "../admin/role";
@@ -162,8 +163,9 @@ export const useNotifications = (live: boolean): void => {
   });
   useHubEvents(onEvent);
 
-  // Fetched once the connection is fresh, and again whenever an event says it changed.
-  const { data: status, refetch } = useToolQuery("fleetd_status", {});
+  // Fetched once the connection is live and the first chat has painted (never competing with startup), and again on policy events.
+  const shown = useShownYet(5_000);
+  const { data: status, refetch } = useToolQuery("fleetd_status", {}, { enabled: live && shown });
   useEffect(() => {
     policy.current = policyFrom(status?.notify) ?? FALLBACK_POLICY;
   }, [status]);

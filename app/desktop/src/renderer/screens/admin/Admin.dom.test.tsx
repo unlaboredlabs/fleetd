@@ -4,7 +4,7 @@
 // copied once, and an open one revoked; a role changed and a person removed, each the call the hub expects.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { HubInfoOutput, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -12,9 +12,11 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { Sidebar } from "../shell/Sidebar";
-import { SettingsScreen } from "../settings/SettingsScreen";
+import { preloadAllSettings, SettingsScreen } from "../settings/SettingsScreen";
 import { SettingsSheet } from "../settings/SettingsSheet";
 import { chooseFromRow } from "../settings/rowMenu.testing";
+
+beforeAll(() => preloadAllSettings());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

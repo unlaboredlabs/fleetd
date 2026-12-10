@@ -8,31 +8,98 @@
 // (admin/HubPages.tsx): what reaches every teammate's work. The route picks the page (#/settings/<tab>,
 // #/settings/hub/<page>), and a tab that was a page once opens the page that holds it now, at its part (route.ts,
 // which also has the links into one prompt). It shows in the sheet over the app (SettingsSheet.tsx), beside its index.
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { YOU_PAGES } from "../../../shared/settingsPages";
-import { Automations } from "../automations";
-import { HubPage } from "../admin/HubPages";
-import { AiPage } from "./Ai";
-import { DevicesSettings } from "./Devices";
+import { preloadable } from "../../ui";
 import { General } from "./General";
-import { GithubSettings } from "./Github";
-import { HubsSettings } from "./Hubs";
-import { CloudAccountSettings } from "./CloudAccount";
-import { ImportMemory } from "./ImportMemory";
-import { YourName } from "./Name";
 import { DetailHost } from "./ListDetail";
-import { Instructions } from "./Instructions";
-import { YourMemory } from "./Memory";
-import { OnePasswordSettings } from "./OnePassword";
 import { Part, ProjectFrame } from "./Frames";
 import { PageHead, SettingsSection, useProjects } from "./parts";
-import { ProjectList } from "./ProjectList";
-import { ProjectSettings } from "./Projects";
-import { Prompts } from "./Prompts";
-import { ProjectVault, TeamVault } from "./Vault";
 import { revealNext } from "./reveal";
 import { isHubTab, isProjectTab, pageOf, projectFor, useSettingsRoute } from "./route";
 import s from "./settings.module.css";
+
+// General stays eager (it is what ⌘, opens on); every other page loads on demand and preloads on sidebar hover/focus.
+const HubPage = preloadable(() => import("../admin/HubPages").then((m) => m.HubPage));
+const AiPage = preloadable(() => import("./Ai").then((m) => m.AiPage));
+const YourName = preloadable(() => import("./Name").then((m) => m.YourName));
+const GithubSettings = preloadable(() => import("./Github").then((m) => m.GithubSettings));
+const OnePasswordSettings = preloadable(() => import("./OnePassword").then((m) => m.OnePasswordSettings));
+const TeamVault = preloadable(() => import("./Vault").then((m) => m.TeamVault));
+const ProjectVault = preloadable(() => import("./Vault").then((m) => m.ProjectVault));
+const YourMemory = preloadable(() => import("./Memory").then((m) => m.YourMemory));
+const ImportMemory = preloadable(() => import("./ImportMemory").then((m) => m.ImportMemory));
+const CloudAccountSettings = preloadable(() => import("./CloudAccount").then((m) => m.CloudAccountSettings));
+const HubsSettings = preloadable(() => import("./Hubs").then((m) => m.HubsSettings));
+const DevicesSettings = preloadable(() => import("./Devices").then((m) => m.DevicesSettings));
+const ProjectList = preloadable(() => import("./ProjectList").then((m) => m.ProjectList));
+const ProjectSettings = preloadable(() => import("./Projects").then((m) => m.ProjectSettings));
+const Instructions = preloadable(() => import("./Instructions").then((m) => m.Instructions));
+const Automations = preloadable(() => import("../automations").then((m) => m.Automations));
+const Prompts = preloadable(() => import("./Prompts").then((m) => m.Prompts));
+
+/** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
+export const preloadSettingsTab = (key: string): Promise<void> => {
+  const ignore = () => undefined;
+  if (key.startsWith("hub.")) {
+    return HubPage.preload()
+      .then(() => import("../admin/HubPages"))
+      .then((m) => m.preloadHubTab(key))
+      .then(ignore, ignore);
+  }
+  switch (key) {
+    case "accounts":
+    case "hubs":
+      return Promise.all([
+        YourName.preload(),
+        CloudAccountSettings.preload(),
+        GithubSettings.preload(),
+        OnePasswordSettings.preload(),
+        HubsSettings.preload(),
+        DevicesSettings.preload(),
+      ]).then(ignore, ignore);
+    case "ai":
+      return AiPage.preload().then(ignore, ignore);
+    case "vault":
+      return TeamVault.preload().then(ignore, ignore);
+    case "your-memory":
+      return Promise.all([YourMemory.preload(), ImportMemory.preload()]).then(ignore, ignore);
+    case "projects":
+      return ProjectList.preload().then(ignore, ignore);
+    case "instructions":
+      return Instructions.preload().then(ignore, ignore);
+    case "automations":
+      return Automations.preload().then(ignore, ignore);
+    case "project-vault":
+      return ProjectVault.preload().then(ignore, ignore);
+    case "prompts":
+      return Prompts.preload().then(ignore, ignore);
+    default:
+      return key.includes("/") ? ProjectSettings.preload().then(ignore, ignore) : Promise.resolve();
+  }
+};
+
+/** Preloads every lazy Settings tab (for DOM tests that walk across tabs synchronously). */
+export const preloadAllSettings = (): Promise<void> =>
+  Promise.all([
+    preloadSettingsTab("accounts"),
+    preloadSettingsTab("ai"),
+    preloadSettingsTab("vault"),
+    preloadSettingsTab("your-memory"),
+    preloadSettingsTab("hubs"),
+    preloadSettingsTab("projects"),
+    preloadSettingsTab("instructions"),
+    preloadSettingsTab("automations"),
+    preloadSettingsTab("project-vault"),
+    preloadSettingsTab("prompts"),
+    ProjectSettings.preload().catch(() => undefined),
+    HubPage.preload()
+      .then(() => import("../admin/HubPages"))
+      .then((m) => m.preloadAllHubTabs())
+      .catch(() => undefined),
+  ]).then(() => undefined);
+
+const PageFallback = <div className={s.scroll} aria-busy="true" />;
 
 export function SettingsScreen() {
   const route = useSettingsRoute();
@@ -80,15 +147,17 @@ export function SettingsScreen() {
   const hosted = <DetailHost key={`${tab}/${project ?? ""}`}>{page}</DetailHost>;
   return (
     <div className={s.frame}>
-      {list ? (
-        <ProjectList />
-      ) : tab !== "prompts" && isProjectTab(tab) && project !== null ? (
-        <ProjectFrame project={project} tab={tab}>
-          {hosted}
-        </ProjectFrame>
-      ) : (
-        hosted
-      )}
+      <Suspense fallback={PageFallback}>
+        {list ? (
+          <ProjectList />
+        ) : tab !== "prompts" && isProjectTab(tab) && project !== null ? (
+          <ProjectFrame project={project} tab={tab}>
+            {hosted}
+          </ProjectFrame>
+        ) : (
+          hosted
+        )}
+      </Suspense>
     </div>
   );
 }

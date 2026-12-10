@@ -5,16 +5,19 @@
 // page that has their option now: a page that became a part of another (route.ts) opens that page at the part. General's Version & updates says which fleetd this app,
 // the hub and each machine run, with Check for updates for everyone and Hub › Machines › Updates for an owner or admin only.
 import { act } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { AppFrame, TopBar, UiProvider } from "../../ui";
 import { SETTINGS_TABS } from "../shell/routes";
+import { preloadAllSettings } from "./SettingsScreen";
 import { SettingsSheet } from "./SettingsSheet";
 import { domRoot, settle } from "../dom.test-util";
 import { SETTINGS } from "./projectPage.test-util";
 import { sectionRead } from "./projectReads.test-util";
+
+beforeAll(() => preloadAllSettings());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

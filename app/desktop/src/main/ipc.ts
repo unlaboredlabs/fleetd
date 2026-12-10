@@ -98,8 +98,8 @@ export const registerIpc = (
   handle(IPC.hubRtcWatch, (_event, id, session, peer) => hubs.get(id)?.rtcWatch(session, peer));
   handle(IPC.hubResync, (_event, id) => hubs.get(id)?.resync());
   handle(IPC.hubRetryNow, (_event, id) => hubs.get(id)?.retryNow());
-  handle(IPC.hubCacheRead, (_event, id) => hubs.get(id)?.cacheRead() ?? null);
-  handle(IPC.hubCacheWrite, (_event, id, text) => hubs.get(id)?.cacheWrite(text));
+  handle(IPC.hubCacheRead, (_event, id) => hubs.get(id)?.cacheReadAsync() ?? null);
+  handle(IPC.hubCacheWrite, (_event, id, text) => hubs.get(id)?.cacheWriteAsync(text));
   handle(IPC.hubConnect, (_event, { target, ...request }) => hubs.connect(request, target));
   // Signed out there first (its key revoked), so Remove cuts this device off and doesn't only blank it.
   handle(IPC.hubForget, async (_event, id) => {

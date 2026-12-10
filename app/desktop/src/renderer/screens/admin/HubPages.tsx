@@ -12,46 +12,106 @@
 // from its foot. Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
 // own controls. With several workspaces the group manages one at a time, named above every page, and switches between
 // the ones this person administers: nothing here acts on a workspace the page doesn't name.
-import { useEffect, useState, type ReactNode } from "react";
-import { Text, Truncate } from "../../ui";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { preloadable, Text, Truncate } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react";
 import { HUB_COLOR } from "../shell/hubColor";
-import { AddMachine, type View } from "../addMachine";
-import { ProvidersGroup, WhatRunsWhere } from "../settings/Places";
-import { FleetCap } from "../settings/FleetCap";
-import { BuiltInPrompts, HubInstructions } from "../settings/Instructions";
+import type { View } from "../addMachine";
 import { Part, UsageFrame } from "../settings/Frames";
 import { PageHead, SettingsSection } from "../settings/parts";
 import { revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
 import { HUB_PAGES } from "../../../shared/settingsPages";
-import { Prompts } from "../settings/Prompts";
 import { replaceHash, type SettingsRoute } from "../settings/route";
-import { HubSkills } from "../settings/Skills";
 import { navigate } from "../shell/navigation";
 import { parseHash, toHash, type HubTab } from "../shell/routes";
-import { ConnectionsSheet } from "../connections/ConnectionsSheet";
-import { AuditLog } from "./AuditLog";
-import { ShareLinks } from "./ShareLinks";
-import { Billing } from "./Billing";
 import { useBillingShown } from "./billingQuery";
-import { DeleteWorkspace } from "./DeleteTeam";
 import { AddMachineButton, MachineList, useTeamMachines } from "./MachineList";
-import { MachinePage } from "./MachinePage";
-import { MoveToCloud } from "./MoveToCloud";
-import { People } from "./People";
-import { Usage } from "./Usage";
-import { AdminGithub } from "../github/AdminGithub";
 import { guideScreen } from "../setup/reopen";
 import { setupGithubReturn } from "../start/kept";
-import { ListenRow } from "./Listen";
-import { Signin } from "./Signin";
-import { BrowserAddress } from "./BrowserAddress";
-import { Updates } from "./Updates";
 import { useAdministers, useHubRole, type HubRoleView } from "./role";
 import s from "../settings/settings.module.css";
 import a from "./admin.module.css";
+
+const People = preloadable(() => import("./People").then((m) => m.People));
+const Signin = preloadable(() => import("./Signin").then((m) => m.Signin));
+const Usage = preloadable(() => import("./Usage").then((m) => m.Usage));
+const Billing = preloadable(() => import("./Billing").then((m) => m.Billing));
+const DeleteWorkspace = preloadable(() => import("./DeleteTeam").then((m) => m.DeleteWorkspace));
+const AuditLog = preloadable(() => import("./AuditLog").then((m) => m.AuditLog));
+const MachinePage = preloadable(() => import("./MachinePage").then((m) => m.MachinePage));
+const Prompts = preloadable(() => import("../settings/Prompts").then((m) => m.Prompts));
+const AdminGithub = preloadable(() => import("../github/AdminGithub").then((m) => m.AdminGithub));
+const ConnectionsSheet = preloadable(() => import("../connections/ConnectionsSheet").then((m) => m.ConnectionsSheet));
+const HubInstructions = preloadable(() => import("../settings/Instructions").then((m) => m.HubInstructions));
+const BuiltInPrompts = preloadable(() => import("../settings/Instructions").then((m) => m.BuiltInPrompts));
+const HubSkills = preloadable(() => import("../settings/Skills").then((m) => m.HubSkills));
+const AddMachine = preloadable(() => import("../addMachine").then((m) => m.AddMachine));
+const FleetCap = preloadable(() => import("../settings/FleetCap").then((m) => m.FleetCap));
+const ListenRow = preloadable(() => import("./Listen").then((m) => m.ListenRow));
+const ProvidersGroup = preloadable(() => import("../settings/Places").then((m) => m.ProvidersGroup));
+const WhatRunsWhere = preloadable(() => import("../settings/Places").then((m) => m.WhatRunsWhere));
+const Updates = preloadable(() => import("./Updates").then((m) => m.Updates));
+const ShareLinks = preloadable(() => import("./ShareLinks").then((m) => m.ShareLinks));
+const BrowserAddress = preloadable(() => import("./BrowserAddress").then((m) => m.BrowserAddress));
+const MoveToCloud = preloadable(() => import("./MoveToCloud").then((m) => m.MoveToCloud));
+
+/** Preloads the chunks for a Workspace Settings page on hover/focus. */
+export const preloadHubTab = (tab: string): Promise<void> => {
+  const ignore = () => undefined;
+  switch (tab) {
+    case "hub.people":
+    case "hub.signin":
+      return Promise.all([People.preload(), Signin.preload()]).then(ignore, ignore);
+    case "hub.usage":
+    case "hub.billing":
+      return Promise.all([Usage.preload(), Billing.preload(), DeleteWorkspace.preload()]).then(ignore, ignore);
+    case "hub.audit":
+      return AuditLog.preload().then(ignore, ignore);
+    case "hub.machines":
+    case "hub.updates":
+    case "hub.share":
+    case "hub.browser":
+      return Promise.all([
+        AddMachine.preload(),
+        FleetCap.preload(),
+        ListenRow.preload(),
+        ProvidersGroup.preload(),
+        WhatRunsWhere.preload(),
+        Updates.preload(),
+        ShareLinks.preload(),
+        BrowserAddress.preload(),
+        MoveToCloud.preload(),
+      ]).then(ignore, ignore);
+    case "hub.agents":
+    case "hub.tools":
+    case "hub.instructions":
+      return Promise.all([HubInstructions.preload(), BuiltInPrompts.preload(), HubSkills.preload()]).then(ignore, ignore);
+    case "hub.prompts":
+      return Prompts.preload().then(ignore, ignore);
+    case "hub.github":
+    case "hub.accounts":
+      return Promise.all([AdminGithub.preload(), ConnectionsSheet.preload()]).then(ignore, ignore);
+    default:
+      return Promise.resolve();
+  }
+};
+
+/** Preloads every lazy Workspace Settings tab (for DOM tests that switch tabs synchronously). */
+export const preloadAllHubTabs = (): Promise<void> =>
+  Promise.all([
+    preloadHubTab("hub.people"),
+    preloadHubTab("hub.usage"),
+    preloadHubTab("hub.audit"),
+    preloadHubTab("hub.machines"),
+    preloadHubTab("hub.agents"),
+    preloadHubTab("hub.prompts"),
+    preloadHubTab("hub.github"),
+    MachinePage.preload().catch(() => undefined),
+  ]).then(() => undefined);
+
+const HubFallback = <div className={s.scroll} aria-busy="true" />;
 
 /** A hub's colour as a small mark before its name; none without a colour. */
 export const HubMark = ({ hub }: { hub: HubView }) =>
@@ -86,7 +146,7 @@ export function HubPage({ tab, route }: { tab: HubTab; route: SettingsRoute }) {
   return (
     <>
       <Managing tab={tab} />
-      {page(tab, route, view)}
+      <Suspense fallback={HubFallback}>{page(tab, route, view)}</Suspense>
     </>
   );
 }

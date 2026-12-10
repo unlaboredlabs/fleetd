@@ -6,7 +6,7 @@
 // show or change says so; items set aside for the person have a section of their own, only when there are some; an
 // older hub's items are one list.
 import { act, type ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { VaultItemSummary } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import type { VaultCopyRequest, VaultRevealRequest, VaultSaveRequest } from "../../../shared/ipc";
@@ -14,8 +14,11 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { openOption, OPTIONS } from "./search";
+import { preloadSettingsTab } from "./SettingsScreen";
 import { SettingsSheet } from "./SettingsSheet";
 import { click, domRoot, settle } from "../dom.test-util";
+
+beforeAll(() => Promise.all([preloadSettingsTab("vault"), preloadSettingsTab("project-vault")]));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

@@ -6,6 +6,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { HubError } from "../../../shared/hub";
 import { useData, useDataLayer } from "../../src/data/react";
+import { useShownYet } from "../../ui";
 
 /** A hub without the tool answers "not found". */
 export const lacksMetrics = (error: Pick<HubError, "code">): boolean => error.code === "not_found";
@@ -20,6 +21,7 @@ export const metricsSupport = (outcome: { readonly ok: true } | { readonly ok: f
 export const useMetricsSupport = (): boolean | undefined => {
   const layer = useDataLayer();
   const fresh = useData((s) => s.fresh);
+  const shown = useShownYet(5_000);
   const probe = useQuery({
     queryKey: ["probe", "metrics_get"],
     queryFn: async () => {
@@ -29,7 +31,7 @@ export const useMetricsSupport = (): boolean | undefined => {
       if (known === undefined) throw new Error("couldn't tell whether the workspace reports metrics");
       return known;
     },
-    enabled: fresh,
+    enabled: fresh && shown,
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
   });

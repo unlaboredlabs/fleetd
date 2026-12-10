@@ -33,6 +33,8 @@ interface Member {
   color: string | undefined;
   /** Its bot's body (BOT_BODIES); none: Pebble. */
   shape: string | undefined;
+  /** Cached theme paint for `color`; updated on theme change or `paint()`. */
+  paint: ReturnType<typeof paintOf>;
   seen: boolean;
   /** Its outline and light as last drawn (poseOf). */
   readonly drawn: number[];
@@ -53,11 +55,15 @@ export const PAD = REACH / CROP.w;
 const GLOW_BLUR = 2.4;
 
 /** How far a bot's outline moves, in device px, before its canvas is drawn again; and how much its eyes' glow or
- * dimming changes, in alpha. Below a quarter pixel an antialiased edge hardly changes. */
+ * dimming changes, in alpha. Solo bots draw at 60 fps and quarter-pixel precision; small list icons coalesce onto a
+ * shared 12 fps cadence with sub-pixel tolerance so dozens of active sidebar rows don't composite the window at 60 Hz. */
 const MOVED = 0.25;
 const FADED = 0.01;
+const LIST_MOVED = 0.85;
+const LIST_FADED = 0.04;
 /** The display frame the clock looks ahead in, and how far it looks, in seconds. */
 const FRAME = 1 / 60;
+const LIST_FRAME = 1 / 12;
 const HORIZON = 1;
 
 let reducedQuery: MediaQueryList | undefined;
@@ -77,9 +83,14 @@ const HOLD_MS = 1200;
 let holdUntil = 0;
 let held: number | undefined;
 let dark = false;
+let dpr = 1;
+/** True while any `[inert]` element exists in the document; avoids `.closest("[inert]")` walks on every tick. */
+let hasInert = false;
 let themes: MutationObserver | undefined;
 /** Watches for a modal covering the app or leaving it (inert). */
 let covers: MutationObserver | undefined;
+/** One shared observer for every bot canvas instead of one per row. */
+let seenObserver: IntersectionObserver | undefined;
 let pixels: MediaQueryList | undefined;
 /** Each body as a path, made the first time a bot wears it. */
 const bodies = new Map<BotShapeName, Path2D>();
@@ -93,7 +104,7 @@ const bodyPath = (shape: string | undefined): Path2D => {
 const outline: number[] = [];
 
 /** Device px per unit of the 100 box for `m`, and its canvas's side in device px. */
-const sideOf = (m: Member): number => Math.round(m.box * (1 + 2 * PAD) * (window.devicePixelRatio || 1));
+const sideOf = (m: Member): number => Math.round(m.box * (1 + 2 * PAD) * dpr);
 
 /** The outline's points as traced, in the body's space: a pen that keeps where each curve ends. */
 let traced: number[] = [];
@@ -127,26 +138,41 @@ const poseOf = (m: Member, rig: Rig, out: number[]): void => {
     out[i] = k * (a * x + c * y + e);
     out[i + 1] = k * (b * x + d * y + f);
   }
-  const paint = paintOf(m.color, dark);
+  const paint = m.paint;
   out[ends] = paint.glowA * glowOf(rig);
   out[ends + 1] = DIMMED * dimOf(rig);
   out.length = ends + 2;
 };
 
 /** How far `now` is from `then`, as a share of what makes a new frame: 1 or more draws. */
-const moved = (now: readonly number[], then: readonly number[]): number => {
+const moved = (now: readonly number[], then: readonly number[], solo: boolean): number => {
   if (now.length !== then.length) return Infinity;
+  const movePx = solo ? MOVED : LIST_MOVED;
+  const fadeA = solo ? FADED : LIST_FADED;
   let most = 0;
   const n = now.length - 2;
-  for (let i = 0; i < n; i++) most = Math.max(most, Math.abs((now[i] ?? 0) - (then[i] ?? 0)) / MOVED);
-  for (let i = n; i < now.length; i++) most = Math.max(most, Math.abs((now[i] ?? 0) - (then[i] ?? 0)) / FADED);
+  for (let i = 0; i < n; i++) {
+    const d = Math.abs((now[i] ?? 0) - (then[i] ?? 0)) / movePx;
+    if (d > most) most = d;
+  }
+  for (let i = n; i < now.length; i++) {
+    const d = Math.abs((now[i] ?? 0) - (then[i] ?? 0)) / fadeA;
+    if (d > most) most = d;
+  }
   return most;
 };
 
+/** Copies `src` into `dst` without allocating a new array. */
+const copyNumbers = (dst: number[], src: readonly number[]): void => {
+  dst.length = src.length;
+  for (let i = 0; i < src.length; i++) dst[i] = src[i] ?? 0;
+};
+
 /** Draws `m`'s frame on its canvas, in its color's paint for the theme and at the display's pixel ratio. */
-const draw = (m: Member): void => {
+const draw = (m: Member, knownPose?: readonly number[]): void => {
   m.due = undefined;
-  poseOf(m, m.rig, m.drawn);
+  if (knownPose !== undefined) copyNumbers(m.drawn, knownPose);
+  else poseOf(m, m.rig, m.drawn);
   const c = m.ctx;
   if (c === null) return;
   const px = sideOf(m);
@@ -161,7 +187,7 @@ const draw = (m: Member): void => {
   const [a, b, cc, d, e, f] = bodyOf(m.rig);
   c.setTransform(k, 0, 0, k, k * (CROP.w * PAD - CROP.x), k * (CROP.w * PAD - CROP.y));
   c.transform(a, b, cc, d, e, f);
-  const paint = paintOf(m.color, dark);
+  const paint = m.paint;
   c.fillStyle = paint.body;
   c.fill(bodyPath(m.shape));
   c.beginPath();
@@ -184,13 +210,18 @@ const draw = (m: Member): void => {
 /** Draws every bot again, moving or not: the theme or the pixel ratio changed. */
 const redraw = (): void => {
   dark = document.documentElement.dataset["theme"] === "dark";
-  for (const m of members.values()) draw(m);
+  dpr = window.devicePixelRatio || 1;
+  for (const m of members.values()) {
+    m.paint = paintOf(m.color, dark);
+    draw(m);
+  }
 };
 
 /** Watches for the next change of the display's pixel ratio (a window moved to another screen). */
 const watchPixels = (): void => {
   pixels?.removeEventListener("change", onPixels);
-  pixels = typeof window.matchMedia === "function" ? window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`) : undefined;
+  dpr = window.devicePixelRatio || 1;
+  pixels = typeof window.matchMedia === "function" ? window.matchMedia(`(resolution: ${dpr}dppx)`) : undefined;
   pixels?.addEventListener("change", onPixels);
 };
 const onPixels = (): void => {
@@ -200,25 +231,42 @@ const onPixels = (): void => {
 
 // One under a modal (inert: the app under Settings, blurred whole) isn't shown either: each frame of it redrew the
 // whole window's blur. The sheet closing wakes the clock (start's `covers`).
-const shown = (m: Member): boolean => m.seen && m.canvas.isConnected && !covered(m.canvas);
+const shown = (m: Member): boolean => m.seen && m.canvas.isConnected && (!hasInert || !covered(m.canvas));
 
-/** `to` made the same as `from`, its arrays copied. */
+/** `to` made the same as `from`, reusing its arrays in place so lookAhead allocates nothing. */
 const copyRig = (to: Rig, from: Rig): void => {
-  Object.assign(to, from, { x: from.x.slice(), v: from.v.slice(), amp: from.amp.slice(), ampV: from.ampV.slice(), blinks: from.blinks.slice() });
+  const { x, v, amp, ampV, blinks } = to;
+  Object.assign(to, from);
+  to.x = x;
+  to.v = v;
+  to.amp = amp;
+  to.ampV = ampV;
+  to.blinks = blinks;
+  copyNumbers(x, from.x);
+  copyNumbers(v, from.v);
+  copyNumbers(amp, from.amp);
+  copyNumbers(ampV, from.ampV);
+  blinks.length = from.blinks.length;
+  for (let i = 0; i < from.blinks.length; i++) {
+    const b = from.blinks[i];
+    if (b !== undefined) blinks[i] = b;
+  }
 };
 
 const ahead: number[] = [];
-/** Looks ahead on a copy of `m`'s rig, a display frame at a time, for when it has moved far enough from its last
- * frame to draw again, up to HORIZON: its due time on its own clock. One that falls asleep first without moving that
- * far takes the copy's place at once, as nothing of it would show, and is due never. */
+/** Looks ahead on a copy of `m`'s rig for when it has moved far enough from its last frame to draw again, up to
+ * HORIZON: its due time on its own clock. One that falls asleep first without moving that far takes the copy's place
+ * at once, as nothing of it would show, and is due never. */
 const lookAhead = (m: Member, still: boolean): void => {
   const r = m.ahead;
+  const solo = m.rig.solo;
+  const step = solo ? FRAME : LIST_FRAME;
   copyRig(r, m.rig);
-  for (let s = FRAME; s <= HORIZON + FRAME / 2; s += FRAME) {
-    advanceRig(r, FRAME, still);
+  for (let s = step; s <= HORIZON + step / 2; s += step) {
+    advanceRig(r, step, still);
     if (!isAwake(r, still)) {
       poseOf(m, r, ahead);
-      if (moved(ahead, m.drawn) < 1) {
+      if (moved(ahead, m.drawn, solo) < 1) {
         copyRig(m.rig, r);
         m.due = Infinity;
         // Asleep, its clock stops here.
@@ -230,7 +278,7 @@ const lookAhead = (m: Member, still: boolean): void => {
       return;
     }
     poseOf(m, r, ahead);
-    if (moved(ahead, m.drawn) >= 1) {
+    if (moved(ahead, m.drawn, solo) >= 1) {
       m.due = r.t;
       m.recheck = false;
       return;
@@ -246,35 +294,47 @@ const tick = (now: number): void => {
   if (document.visibilityState !== "visible" || holding()) return stopClocks();
   const still = calm();
   let due = Infinity;
+  let hasSoloAwake = false;
   let draws = false;
-  const near: Member[] = [];
+  const near: Array<{ m: Member; p: number[] }> = [];
   for (const m of members.values()) {
     if (!shown(m) || !isAwake(m.rig, still)) {
       m.at = undefined;
       continue;
     }
+    const solo = m.rig.solo;
+    if (solo) hasSoloAwake = true;
     // Its clock moves on by the time since it last did, at most a little past the farthest it sleeps.
     const dt = m.at === undefined ? 0 : Math.min(HORIZON + 0.25, (now - m.at) / 1000);
     m.at = now;
     for (let left = dt; left > 0; left -= 0.05) advanceRig(m.rig, Math.min(0.05, left), still);
     poseOf(m, m.rig, pose);
-    const far = moved(pose, m.drawn);
+    const far = moved(pose, m.drawn, solo);
+    const step = solo ? FRAME : LIST_FRAME;
     // A frame comes up to one early (the timer wakes for the frame before it's due): it draws on this one.
-    if (far >= 1 || (m.due !== undefined && !m.recheck && m.due - m.rig.t < FRAME)) {
-      draw(m);
+    if (far >= 1 || (m.due !== undefined && !m.recheck && m.due - m.rig.t < step)) {
+      draw(m, pose);
       draws = true;
-    } else if (far >= 0.5) near.push(m);
+    } else if (far >= 0.45) near.push({ m, p: pose.slice() });
   }
-  // One that's half way there draws on this frame too, rather than wake the window for one of its own soon after.
-  if (draws) for (const m of near) draw(m);
+  // One that's nearly there draws on this frame too, rather than wake the window for one of its own soon after.
+  if (draws) for (const { m, p } of near) draw(m, p);
   for (const m of members.values()) {
     if (!shown(m) || !isAwake(m.rig, still)) continue;
     // Looked for again once drawn, or once its time has come and the frame found it not far enough yet.
-    if (m.due === undefined || m.due <= m.rig.t) lookAhead(m, still);
+    // Continuously active sidebar/list bots don't need multi-step lookAhead simulation: they simply wake on the next list tick.
+    if (m.due === undefined || m.due <= m.rig.t) {
+      if (!m.rig.solo && !still && m.rig.state !== "idle") {
+        m.due = m.rig.t + LIST_FRAME;
+        m.recheck = true;
+      } else {
+        lookAhead(m, still);
+      }
+    }
     if (m.due === undefined || !isAwake(m.rig, still)) continue;
     due = Math.min(due, m.due - m.rig.t);
   }
-  if (due < Infinity) schedule(due);
+  if (due < Infinity) schedule(hasSoloAwake ? due : Math.max(due, LIST_FRAME));
   else stopClocks();
 };
 
@@ -377,10 +437,23 @@ const start = (): void => {
   document.addEventListener("keydown", onKey, { capture: true, passive: true });
   reducedQuery?.addEventListener("change", onMotion);
   dark = document.documentElement.dataset["theme"] === "dark";
+  hasInert = document.querySelector("[inert]") !== null;
   themes = new MutationObserver(redraw);
   themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  covers = new MutationObserver(() => wake());
+  covers = new MutationObserver(() => {
+    hasInert = document.querySelector("[inert]") !== null;
+    wake();
+  });
   covers.observe(document.body, { attributes: true, attributeFilter: ["inert"], subtree: true });
+  if (typeof IntersectionObserver === "function") {
+    seenObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const m = members.get(e.target as HTMLCanvasElement);
+        if (m !== undefined) m.seen = e.isIntersecting;
+      }
+      wake();
+    });
+  }
   watchPixels();
 };
 
@@ -394,8 +467,9 @@ const stop = (): void => {
   reducedQuery?.removeEventListener("change", onMotion);
   themes?.disconnect();
   covers?.disconnect();
+  seenObserver?.disconnect();
   pixels?.removeEventListener("change", onPixels);
-  themes = covers = pixels = undefined;
+  themes = covers = seenObserver = pixels = undefined;
 };
 
 export interface Living {
@@ -409,6 +483,7 @@ export interface Living {
 /** Brings the bot on `canvas` (Bot.tsx's), in a `box` px box, `color` and `shape`, to life on `rig`, drawn at once, until it's
  * released. */
 export const bringToLife = (canvas: HTMLCanvasElement, rig: Rig, box: number, color?: string, shape?: string): Living => {
+  start();
   const m: Member = {
     rig,
     canvas,
@@ -417,25 +492,18 @@ export const bringToLife = (canvas: HTMLCanvasElement, rig: Rig, box: number, co
     box,
     color,
     shape,
+    paint: paintOf(color, dark),
     // Without an observer, as if always seen.
-    seen: typeof IntersectionObserver !== "function",
+    seen: seenObserver === undefined,
     drawn: [],
     due: undefined,
     recheck: false,
-    ahead: { ...rig },
+    ahead: { ...rig, x: rig.x.slice(), v: rig.v.slice(), amp: rig.amp.slice(), ampV: rig.ampV.slice(), blinks: rig.blinks.slice() },
     at: undefined,
   };
   members.set(canvas, m);
-  start();
   draw(m);
-  const seeing =
-    typeof IntersectionObserver === "function"
-      ? new IntersectionObserver((entries) => {
-          for (const e of entries) m.seen = e.isIntersecting;
-          wake();
-        })
-      : undefined;
-  seeing?.observe(canvas);
+  seenObserver?.observe(canvas);
   // A live one moves from its first frame on (an observer's first word, that it's seen, comes after).
   wake(m);
   return {
@@ -446,10 +514,11 @@ export const bringToLife = (canvas: HTMLCanvasElement, rig: Rig, box: number, co
     paint: (next, nextShape) => {
       m.color = next;
       m.shape = nextShape;
+      m.paint = paintOf(next, dark);
       draw(m);
     },
     release: () => {
-      seeing?.disconnect();
+      if (typeof seenObserver?.unobserve === "function") seenObserver.unobserve(canvas);
       members.delete(canvas);
       if (lastTurn === m) lastTurn = undefined;
       if (members.size === 0) stop();

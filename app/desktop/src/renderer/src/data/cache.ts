@@ -99,7 +99,7 @@ export const encodeCache = (cache: HubCache): string | undefined => {
   let chats = cache.chats;
   for (;;) {
     const text = JSON.stringify({ ...cache, chats });
-    if (new TextEncoder().encode(text).length <= HUB_CACHE_MAX_BYTES) return text;
+    if (text.length * 3 <= HUB_CACHE_MAX_BYTES || new TextEncoder().encode(text).length <= HUB_CACHE_MAX_BYTES) return text;
     if (chats.length === 0) return undefined;
     chats = chats.slice(0, -1);
   }
@@ -182,14 +182,31 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
   });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const write = () => {
+  let idle: number | undefined;
+  const cancelScheduled = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
+    if (idle !== undefined && typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+    idle = undefined;
+  };
+  const write = () => {
+    cancelScheduled();
     const s = store.getState();
     const hub = s.hub.phase === "unpaired" ? "" : s.hub.hub;
     const cache = toCache(s, hub, now(), focus());
     const text = cache === undefined ? undefined : encodeCache(cache);
     if (text !== undefined) void io.write(text);
+  };
+  const writeWhenIdle = () => {
+    timer = undefined;
+    if (typeof requestIdleCallback === "function") {
+      idle = requestIdleCallback(() => {
+        idle = undefined;
+        write();
+      }, { timeout: 2_000 });
+    } else {
+      write();
+    }
   };
   const stop = store.subscribe((s, prev) => {
     // The person's words, and the moment the link drops (the "as of" time), go at once.
@@ -200,11 +217,11 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
     // Only what the cache holds: streamed text, live frames and the board change far more often and aren't in it.
     const changed =
       s.projects !== prev.projects || s.chatStates !== prev.chatStates || s.openRequests !== prev.openRequests || s.me !== prev.me || messagesChanged(s.chats, prev.chats);
-    if (changed && timer === undefined) timer = setTimeout(write, WRITE_EVERY_MS);
+    if (changed && timer === undefined && idle === undefined) timer = setTimeout(writeWhenIdle, WRITE_EVERY_MS);
   });
   // Going away while current: the cache says it was current until now.
   const flush = () => {
-    if (timer !== undefined || store.getState().fresh) write();
+    if (timer !== undefined || idle !== undefined || store.getState().fresh) write();
   };
   if (typeof window !== "undefined") window.addEventListener("pagehide", flush);
   return () => {
