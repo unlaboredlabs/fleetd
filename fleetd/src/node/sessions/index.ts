@@ -21,7 +21,7 @@ import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
 import { peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
-import { scrubTranscript } from "./scrub.ts";
+import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
@@ -35,7 +35,7 @@ import { WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, checkpoint, hasBox, HostedDown } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, checkpoint, hasBox, HostedDown, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -556,6 +556,7 @@ export class SessionService {
   static async start(config: SessionConfig): Promise<SessionService> {
     mkdirPrivate(config.home);
     const service = new SessionService(new NodeStore(join(config.home, "sessions.sqlite")), config);
+    setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
     const hosts = join(config.home, "hosts");
     const adopted = new Set<string>();
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
@@ -820,7 +821,8 @@ export class SessionService {
       const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
       const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
       try {
-        writeSessionEnv(envFile, project, orderScript, ownHome);
+        const secretNames = new Set(projectSecrets(this.home, row.summary.projectId).length ? project.filter(([, v]) => projectSecrets(this.home, row.summary.projectId).includes(v)).map(([n]) => n) : []);
+        writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
       } catch {}
     }
   }
@@ -1878,6 +1880,9 @@ export class SessionService {
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
   }
 
@@ -1963,6 +1968,9 @@ export class SessionService {
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     return { program, args: fx.args(spec.model), env };
   }
 
@@ -2011,7 +2019,8 @@ export class SessionService {
     // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
     const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     const envFile = join(dir, "env.sh");
-    writeSessionEnv(envFile, project, orderScript, ownHome);
+    const secretNames = new Set(projectSecrets(this.home, row.summary.projectId).length ? project.filter(([, v]) => projectSecrets(this.home, row.summary.projectId).includes(v)).map(([n]) => n) : []);
+    writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
@@ -2072,6 +2081,9 @@ export class SessionService {
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     env[claude.ORDER_ENV_FILE_ENV] = envFile;
     env[claude.AUTO_MEMORY_OFF_ENV[0]] = claude.AUTO_MEMORY_OFF_ENV[1];
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;
@@ -2564,14 +2576,70 @@ export class SessionService {
     return { kind: "session_copy", ...copy };
   }
 
-  /** Masks the session's secrets (and the values filled into its browsers) in claude's own file of it, here. A hosted
-   * session's file is its box's, and an Antigravity one keeps none of claude's. */
+  /** Masks the session's secrets (and the values filled into its browsers) in the harness's own transcript file(s),
+   * here (including hosted sessions' transcripts copied back to disk, and ACP sessions' per-session/sign-in/machine dirs). */
   #scrubTranscript(id: string, filled: [string, string][]): void {
     try {
       const row = this.store.session(id);
-      if (!row || row.local.hosted || overAcp(row.summary.model)) return;
-      const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-      if (file) scrubTranscript(file, this.#secrets(row), filled);
+      if (!row) return;
+      const secrets = this.#secrets(row);
+      if (!overAcp(row.summary.model)) {
+        const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
+        if (file) scrubTranscript(file, secrets, filled);
+        return;
+      }
+      const dir = join(this.home, "sessions", id);
+      const chosen = row.local.modelAccount as ModelAccount | undefined;
+      const walk = (at: string, match: (name: string) => boolean) => {
+        if (!existsSync(at)) return;
+        for (const e of readdirSync(at, { withFileTypes: true })) {
+          const p = join(at, e.name);
+          if (e.isDirectory()) walk(p, match);
+          else if (match(e.name)) scrubTranscript(p, secrets, filled);
+        }
+      };
+      const readConv = (file: string): string | undefined => {
+        try {
+          const s = readFileSync(file, "utf8").trim();
+          return s || undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      // Antigravity: per-session dir, person sign-in dir, or machine `~/.gemini`.
+      const agyConv = readConv(join(dir, "agy-session"));
+      const agyRoots = [join(dir, "agy")];
+      if (chosen?.account.kind === "person" && chosen.provider === "gemini") {
+        try {
+          agyRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
+        } catch {}
+      }
+      if (agyConv) agyRoots.push(join(homeDir(), ".gemini"));
+      for (const root of agyRoots) {
+        const brain = join(root, "antigravity-cli", "brain");
+        const convs = agyConv ? [agyConv] : root === join(dir, "agy") && existsSync(brain) ? readdirSync(brain) : [];
+        for (const conv of convs) {
+          walk(join(brain, conv, ".system_generated"), (name) => name.endsWith(".jsonl") || name.endsWith(".txt"));
+          const dbPath = join(root, "antigravity-cli", "conversations", `${conv}.db`);
+          if (existsSync(dbPath)) {
+            const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
+            scrubSqliteDb(dbPath, masker);
+          }
+        }
+      }
+      // fx: per-session dir, person sign-in dir, or machine `~/.fx` (including content-addressed `blobs/*`).
+      const fxConv = readConv(join(dir, "fx-session"));
+      const fxRoots = [join(dir, "fx")];
+      if (chosen?.account.kind === "person" && chosen.provider === "openai") {
+        try {
+          fxRoots.push(signinDirFor(this.home, chosen.provider, chosen.account.personId));
+        } catch {}
+      }
+      if (fxConv) fxRoots.push(join(homeDir(), ".fx"));
+      for (const root of fxRoots) {
+        if (fxConv) walk(join(root, "sessions", "v2", fxConv), () => true);
+        else if (root === join(dir, "fx")) walk(root, (name) => name.endsWith(".jsonl") || !name.includes("."));
+      }
     } catch (error) {
       console.warn(`${nowIso()} WARN couldn't scrub a session's transcript {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
     }

@@ -456,6 +456,12 @@ function letGo(l: Live | undefined): void {
   if (![...live.values()].some((o) => o.record.provider === p)) boxes()?.noneLive(p);
 }
 
+let onTranscript: ((sessionId: string, file: string) => void) | undefined;
+/** Registers a callback invoked right after a hosted box's transcript is copied back to the node's disk. */
+export function setOnTranscript(fn: (sessionId: string, file: string) => void): void {
+  onTranscript = fn;
+}
+
 /** The session's box goes: its work and transcript back here, then the box is destroyed. Idempotent. */
 export function teardown(session: string, dir: string, o: { takeBack?: boolean } = {}): Promise<void> {
   const already = ending.get(session);
@@ -506,7 +512,10 @@ export function teardown(session: string, dir: string, o: { takeBack?: boolean }
         }
       }
     }
-    if (box && o.takeBack !== false && record.transcript) await fetchNew(box, record.transcript, TRANSCRIPT_MAX);
+    if (box && o.takeBack !== false && record.transcript) {
+      await fetchNew(box, record.transcript, TRANSCRIPT_MAX);
+      onTranscript?.(session, record.transcript);
+    }
     box?.close();
     l?.box.close();
     if (!kept) {
@@ -553,7 +562,10 @@ async function bringBack(l: Live): Promise<void> {
   const at = nowIso();
   try {
     await syncOut(box, { cwd: record.cwd, session: record.session, base: record.base, env: record.env ?? {} });
-    if (record.transcript) await fetchNew(box, record.transcript, TRANSCRIPT_MAX);
+    if (record.transcript) {
+      await fetchNew(box, record.transcript, TRANSCRIPT_MAX);
+      onTranscript?.(record.session, record.transcript);
+    }
     record.since = at;
     l.notBack = false;
     if (live.get(record.session) === l) save(l.dir, record);
@@ -661,7 +673,10 @@ async function tryOne(b: Boxes, file: string, k: KeptBox, session: string, last:
   else {
     try {
       await syncOut(box, { cwd: r.cwd, session, base: r.base, env: r.env ?? {} });
-      if (r.transcript) await fetchNew(box, r.transcript, TRANSCRIPT_MAX);
+      if (r.transcript) {
+        await fetchNew(box, r.transcript, TRANSCRIPT_MAX);
+        onTranscript?.(session, r.transcript);
+      }
     } catch (error) {
       why = (error as Error).message;
     }

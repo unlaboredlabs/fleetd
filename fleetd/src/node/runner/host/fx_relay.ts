@@ -9,13 +9,14 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpSpec } from "./acp.ts";
+import type { Masker } from "../../mask.ts";
 import { AUTH_ENV, HOME_ENV, SETTINGS_FILE } from "../fx_spec.ts";
 
 export type KeyRelay = { url: string; stop: () => void };
 
 /** A relay on 127.0.0.1 to the endpoint at `target` (`https://api.openai.com/v1`), each request with `key` as its
- * bearer. Its url ends in the relay's own path, under which it answers alone. */
-export function startKeyRelay(target: string, key: string): KeyRelay {
+ * bearer and optional `masker` applied to outbound request bodies. Its url ends in the relay's own path, under which it answers alone. */
+export function startKeyRelay(target: string, key: string, masker?: Masker): KeyRelay {
   const base = target.replace(/\/+$/, "");
   const secret = Buffer.from(randomBytes(24).toString("hex"));
   const server = Bun.serve({
@@ -34,7 +35,20 @@ export function startKeyRelay(target: string, key: string): KeyRelay {
       // Plain bytes back, so what fx reads is what the endpoint said, its length and encoding as the relay sends it.
       headers.delete("accept-encoding");
       headers.set("authorization", `Bearer ${key}`);
-      const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+      let body: RequestInit["body"] = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+      if (body && masker && !masker.empty) {
+        const text = await request.text();
+        let masked = text;
+        try {
+          const parsed = JSON.parse(text);
+          const next = masker.jsonValue(parsed);
+          if (next !== parsed) masked = JSON.stringify(next);
+        } catch {
+          masked = masker.text(text);
+        }
+        if (masked !== text) headers.delete("content-length");
+        body = masked;
+      }
       let answer: Response;
       try {
         answer = await fetch(`${base}${path}${url.search}`, { method: request.method, headers, body, redirect: "manual", signal: request.signal });
@@ -55,7 +69,7 @@ export function startKeyRelay(target: string, key: string): KeyRelay {
  * settings.json) read it from there, their `openai` provider is rewritten to a relay that adds it, and the relay is
  * returned; with no such settings, undefined, and fx runs without the key rather than with it in its commands' reach.
  */
-export function fxKeyRelay(spec: AcpSpec | undefined, env: Record<string, string | undefined>): KeyRelay | undefined {
+export function fxKeyRelay(spec: AcpSpec | undefined, env: Record<string, string | undefined>, masker?: Masker): KeyRelay | undefined {
   if (spec?.agent !== "fx") return undefined;
   const key = env[AUTH_ENV];
   delete env[AUTH_ENV];
@@ -70,7 +84,7 @@ export function fxKeyRelay(spec: AcpSpec | undefined, env: Record<string, string
   }
   const openai = settings?.providers?.openai;
   if (typeof openai?.base_url !== "string" || (openai.auth as { env?: unknown } | undefined)?.env !== AUTH_ENV) return undefined;
-  const relay = startKeyRelay(openai.base_url, key);
+  const relay = startKeyRelay(openai.base_url, key, masker);
   openai.base_url = relay.url;
   openai.auth = { type: "none" };
   try {

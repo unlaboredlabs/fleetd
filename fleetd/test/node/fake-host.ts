@@ -18,7 +18,7 @@
 // `background-ms=<n>:` ends its turn on a command it runs in the background, which exits n ms later. One with
 // `background:` runs one that goes on until a later Send's `background-exit:` ends it (its notice, then that turn).
 // One with `background-late:` runs one that exits while its turn's last answer is written, its notice left for the next turn.
-import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const shellVar = (name: string): string => {
@@ -221,15 +221,25 @@ Bun.listen({
             waiting = { run: run_id, text: "" };
             continue;
           }
-          const [, how, printed] = /(print|pieces):([A-Z_]+)/.exec(text) ?? [];
+          const [, how, printed] = /(print|pieces|shell):([A-Z_]+)/.exec(text) ?? [];
           if (printed !== undefined) {
             const value = shellVar(printed);
             const lines = `${printed}=${value}`.split("\n");
+            const b64Wrapped = Buffer.from(value, "utf8").toString("base64").match(/.{1,76}/g)!.join("\n");
+            const envFile = process.env.CLAUDE_ENV_FILE;
+            const envText = envFile && existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
             const output =
               how === "pieces"
                 ? `${[...lines.map((l) => l.slice(0, 40)), ...lines.map((l) => l.slice(10, 34)), lines.join("").slice(0, 120)].join("\n")}\n`
-                : `${value}\n${lines.map((l) => l.split("=")[0]).join("\n")}\n`;
-            const command = how === "pieces" ? "env | cut -c1-40; env | cut -c11-34; env | tr -d '\\n' | head -c 120" : `printenv ${printed}; env | cut -d= -f1`;
+                : how === "shell"
+                  ? `${envText}\n$'${value.replaceAll("\n", "\\n")}'\n${b64Wrapped}\n`
+                  : `${value}\n${lines.map((l) => l.split("=")[0]).join("\n")}\n`;
+            const command =
+              how === "pieces"
+                ? "env | cut -c1-40; env | cut -c11-34; env | tr -d '\\n' | head -c 120"
+                : how === "shell"
+                  ? `cat "$CLAUDE_ENV_FILE"; printf '%q\\n' "$${printed}"; printf '%s' "$${printed}" | base64`
+                  : `printenv ${printed}; env | cut -d= -f1`;
             const at = new Date().toISOString();
             const tool = `cmd-${run_id}`;
             emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Bash", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command, output, exitCode: 0 } } });
