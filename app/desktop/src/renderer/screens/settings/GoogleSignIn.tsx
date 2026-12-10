@@ -1,4 +1,4 @@
-// Google's sign-in, one flow wherever it is offered: a machine's page, Settings › AI's Google Antigravity row (a machine's own sign-in, from its menu), and
+// A machine's own Google sign-in, one flow wherever it is offered: a machine's page, and
 // beside a model picker whose pick is one of Google's while Google isn't connected (GoogleConnect). Sign in asks the
 // machine (machine_antigravity_login), which says the plan it is signed in on, or starts `agy acp --login` (installing
 // agy first where there is none) and answers the Google page to sign in at. The person opens it on this device and
