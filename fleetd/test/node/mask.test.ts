@@ -205,10 +205,18 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(m2.text(`export S1='${sq.replaceAll("'", "'\\''")}'`)).toBe("export S1='***S1***'");
   expect(m2.text(`$'abc\\'def12345\\nxyz"uvw67890'`)).toBe("$'***S1***'");
   expect(m2.text("p\\$ss\\!w@rd#12~x")).toBe("***S2***");
-  expect(m2.text("p\\$ss\\!w@rd\\#12\\~x")).toBe("***S2***");
+  expect(m2.text("p\\$ss!w@rd\\#12~x")).toBe("***S2***");
   expect(m2.text('declare -x V="p\\$ss!w@rd#12~x"')).toBe('declare -x V="***S2***"');
   expect(m2.text("\\#secret1234")).toBe("***S3***");
   expect(m2.text("abcd\\,efgh")).toBe("***S4***");
+  const eqStart = new Masker([["S5", "=secret1234"]]);
+  expect(eqStart.text("\\=secret1234")).toBe("***S5***");
+
+  // jsonValue leaves unchanged pretty JSON and >2^53 integers untouched byte-for-byte.
+  const pretty = '{\n  "name": "app",\n  "big": 12345678901234567890\n}';
+  const obj = { out: pretty };
+  expect(m2.jsonValue(obj)).toBe(obj);
+  expect(m2.jsonValue(obj).out).toBe(pretty);
 
   // Short/medium secrets (12 bytes) in base64 at all 3 byte alignments (0, 1, 2).
   const shortSec = "p$ss!w@rd#12";

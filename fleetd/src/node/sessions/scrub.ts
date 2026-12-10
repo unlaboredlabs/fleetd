@@ -3,8 +3,63 @@
 // session's claude has exited, each line holding a secret's value or a piece of one, or a private key's PEM block, is
 // written again masked (../mask.ts), so the file keeps none either. Every other line stays byte for byte, and a session
 // resumes from it as before. The model itself saw what a command printed: that can't be taken back.
+import { Database } from "bun:sqlite";
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { Masker } from "../mask.ts";
+
+/** Scrubs secrets in-place from every text and BLOB column of a SQLite database (e.g. Antigravity's `conversations/<conv>.db`),
+ * preserving exact byte length in BLOBs so protobuf wire framing stays valid. */
+export function scrubSqliteDb(dbPath: string, masker: Masker): boolean {
+  if (masker.empty) return false;
+  let updated = false;
+  try {
+    const db = new Database(dbPath);
+    try {
+      db.run("PRAGMA secure_delete = ON");
+      const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+      for (const { name } of tables) {
+        try {
+          const qTable = `"${name.replaceAll('"', '""')}"`;
+          const cols = db.query<{ name: string; pk: number }, []>(`PRAGMA table_info(${qTable})`).all();
+          if (cols.length === 0) continue;
+          const pkCols = cols.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
+          const colList = cols.map((c) => `"${c.name.replaceAll('"', '""')}"`).join(", ");
+          const usePk = pkCols.length > 0;
+          const rows = db.query<Record<string, unknown>, []>(usePk ? `SELECT ${colList} FROM ${qTable}` : `SELECT _rowid_ AS _fleetd_rid, ${colList} FROM ${qTable}`).all();
+          const whereClause = usePk ? pkCols.map((c) => `"${c.replaceAll('"', '""')}" = ?`).join(" AND ") : "_rowid_ = ?";
+          for (const r of rows) {
+            const keyParams = usePk ? pkCols.map((c) => r[c] as any) : [r._fleetd_rid as any];
+            for (const col of cols) {
+              const v = r[col.name];
+              const qCol = `"${col.name.replaceAll('"', '""')}"`;
+              if (typeof v === "string" && masker.finds(v)) {
+                const masked = masker.text(v);
+                if (masked !== v) {
+                  db.query(`UPDATE ${qTable} SET ${qCol} = ? WHERE ${whereClause}`).run(masked, ...keyParams);
+                  updated = true;
+                }
+              } else if (v instanceof Uint8Array) {
+                const copy = new Uint8Array(v);
+                if (masker.maskBytesInPlace(copy)) {
+                  db.query(`UPDATE ${qTable} SET ${qCol} = ? WHERE ${whereClause}`).run(copy, ...keyParams);
+                  updated = true;
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+      if (updated) {
+        try {
+          db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch {}
+      }
+    } finally {
+      db.close();
+    }
+  } catch {}
+  return updated;
+}
 
 /** Masks `file`'s lines that hold one of `secrets` (in any form claude's JSON may write it) or a private key, and the
  * values `filled` into its browsers in every form a page shows them, as its pump masked them. Whether it changed. */

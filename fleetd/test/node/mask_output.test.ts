@@ -1,11 +1,13 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Masker } from "../../src/node/mask.ts";
 import { loadSessionMasker, maskedCommand, maskHookAnswer } from "../../src/node/mask_output.ts";
 import { startKeyRelay } from "../../src/node/runner/host/fx_relay.ts";
 import { startRelay } from "../../src/node/runner/host/gemini_relay.ts";
+import { scrubSqliteDb } from "../../src/node/sessions/scrub.ts";
 
 test("maskHookAnswer wraps Bash commands with mask-output and denies Read/Grep on env.sh", () => {
   const home = "/tmp/fleetd-test-home";
@@ -20,8 +22,8 @@ test("maskHookAnswer wraps Bash commands with mask-output and denies Read/Grep o
   const parsed = JSON.parse(bash!);
   expect(parsed.hookSpecificOutput.updatedInput.command).toContain("mask-output");
   expect(parsed.hookSpecificOutput.updatedInput.command).toContain('cat "$CLAUDE_ENV_FILE"');
-  // Uses dedicated fd + process substitution so `cd` carries between Bash calls and background jobs return immediately.
-  expect(parsed.hookSpecificOutput.updatedInput.command).toContain("exec 3> >(");
+  // Uses a FIFO so it works in both bash and zsh, preserves `cd`, and doesn't hang on background jobs.
+  expect(parsed.hookSpecificOutput.updatedInput.command).toContain("mkfifo");
 
   // Monitor commands chain BOTH mask-output and monitor-pace in one pipeline.
   const mon = maskHookAnswer(
@@ -87,15 +89,18 @@ test("fx and gemini relays mask saved secrets in outbound JSON and nested-JSON m
     // Nested JSON string as fx sends `function_call_output.output`, with zsh/bash `printf %q` backslashes.
     const fxPayload = JSON.stringify({ output: JSON.stringify({ output_delta: `${key}\nSup3r\\$ecret\\#2024\n` }) });
     const gemPayload = JSON.stringify({ tool_output: `${key}\nSup3r\\$ecret#2024\n` });
+    const unchangedPretty = JSON.stringify({ tool_output: '{\n  "name": "app",\n  "big": 12345678901234567890\n}' });
     await fetch(`${fxRelay.url}/v1/responses`, { method: "POST", body: fxPayload });
     await fetch(`${gemRelay.url}/v1beta/models/gemini-4-neon:streamGenerateContent`, { method: "POST", body: gemPayload });
-    expect(seen).toHaveLength(2);
-    for (const body of seen) {
+    await fetch(`${fxRelay.url}/v1/responses`, { method: "POST", body: unchangedPretty });
+    expect(seen).toHaveLength(3);
+    for (const body of seen.slice(0, 2)) {
       expect(body).not.toContain(bodyLine);
       expect(body).not.toContain("Sup3r");
       expect(body).toContain("***APP_KEY***");
       expect(body).toContain("***META_SEC***");
     }
+    expect(seen[2]).toBe(unchangedPretty);
   } finally {
     fxRelay.stop();
     gemRelay.stop();
@@ -103,25 +108,64 @@ test("fx and gemini relays mask saved secrets in outbound JSON and nested-JSON m
   }
 });
 
-test("maskedCommand returns immediately for background jobs and preserves cd", () => {
-  const cmd = maskedCommand("cd /tmp; sleep 3 >/dev/null 2>&1 & echo ok", ["sh", "-c", "cat", "x"], "/nonexistent", "p1");
-  const t0 = Date.now();
-  const res = Bun.spawnSync(["bash", "-c", `${cmd}; echo "cwd=$PWD"`]);
-  expect(Date.now() - t0).toBeLessThan(1500);
-  expect(res.exitCode).toBe(0);
-  expect(res.stdout.toString()).toContain("cwd=/tmp");
+test("maskedCommand returns output, preserves cd, and returns immediately for background jobs under both bash and zsh", () => {
+  for (const shell of ["bash", "zsh"]) {
+    const normal = maskedCommand("cd /tmp; echo HELLO_WORLD", ["sh", "-c", "cat", "x"], "/nonexistent", "p1");
+    const r1 = Bun.spawnSync([shell, "-c", `${normal}; echo "cwd=$PWD"`]);
+    expect(r1.exitCode).toBe(0);
+    expect(r1.stdout.toString()).toContain("HELLO_WORLD");
+    expect(r1.stdout.toString()).toContain("cwd=/tmp");
+
+    const cmd = maskedCommand("sleep 3 >/dev/null 2>&1 & echo bg1", ["sh", "-c", "cat", "x"], "/nonexistent", "p1");
+    const t0 = Date.now();
+    const res = Bun.spawnSync([shell, "-c", cmd]);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.toString()).toContain("bg1");
+  }
 });
 
-test("loadSessionMasker falls back to parsing env.sh and sourced order script on hosted boxes", () => {
+test("loadSessionMasker falls back to parsing only # fleetd:secret exports and sourced order scripts on hosted boxes", () => {
   const dir = mkdtempSync(join(tmpdir(), "fleetd-hosted-mask-"));
   try {
     const orderSh = join(dir, "order.sh");
     const envSh = join(dir, "env.sh");
     writeFileSync(orderSh, "export ORDER_TOK='order-secret-987654'\n");
-    writeFileSync(envSh, `export API_KEY='api-secret-123456'\nif [ -r '${orderSh}' ]; then . '${orderSh}'; fi\n`);
+    writeFileSync(
+      envSh,
+      `export HOME='/home/devbox'\nexport PLAIN_VAR='plain-value-123456'\nexport API_KEY='api-secret-123456' # fleetd:secret\nif [ -r '${orderSh}' ]; then . '${orderSh}'; fi\n`,
+    );
     const masker = loadSessionMasker(join(dir, "missing-node-home"), "p1", "o1", envSh);
     expect(masker.empty).toBe(false);
     expect(masker.text("api-secret-123456 and order-secret-987654")).toBe("***API_KEY*** and ***ORDER_TOK***");
+    // Plain project vars and HOME are never masked.
+    expect(masker.text("/home/devbox plain-value-123456")).toBe("/home/devbox plain-value-123456");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scrubSqliteDb scrubs secrets from BLOB columns in a real-shaped agy conversations db", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-agy-db-"));
+  try {
+    const dbPath = join(dir, "conv.db");
+    const bodyLine = "DummyBodyLineOne123456789012345678901234567890123456789012345678";
+    const key = `-----BEGIN PRIVATE KEY-----\n${bodyLine}\n-----END PRIVATE KEY-----`;
+    const db = new Database(dbPath);
+    db.run("CREATE TABLE steps (step_id TEXT PRIMARY KEY, step_payload BLOB, metadata BLOB)");
+    db.run("CREATE TABLE gen_metadata (id INTEGER PRIMARY KEY, data BLOB)");
+    db.query("INSERT INTO steps (step_id, step_payload, metadata) VALUES (?, ?, ?)").run(
+      "step-1",
+      Buffer.from(`\x0a\x40${key}\x12\x02ok`, "latin1"),
+      Buffer.from("meta", "latin1"),
+    );
+    db.query("INSERT INTO gen_metadata (id, data) VALUES (?, ?)").run(1, Buffer.from(`pre:${bodyLine}:post`, "latin1"));
+    db.close();
+
+    expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(true);
+    const masker = new Masker([["APP_KEY", key]]);
+    expect(scrubSqliteDb(dbPath, masker)).toBe(true);
+    expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -10,7 +10,6 @@
 // account and 1Password token (../actions/). The calls outside sessions are ../actions/calls.ts's. Not ported (each
 // answers with a plain refusal, PORT_MAP.md): worktree setup commands, warm builds, steer receipts, the node's own run
 // retries and model fallback.
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -22,7 +21,7 @@ import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
 import { peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
-import { scrubTranscript } from "./scrub.ts";
+import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
@@ -827,7 +826,8 @@ export class SessionService {
       const orderScript = row.local.orderId ? orderEnvFile(this.home, projectId, row.local.orderId) : undefined;
       const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, projectId, homeDir()) : undefined;
       try {
-        writeSessionEnv(envFile, project, orderScript, ownHome);
+        const secretNames = new Set(projectSecrets(this.home, row.summary.projectId).length ? project.filter(([, v]) => projectSecrets(this.home, row.summary.projectId).includes(v)).map(([n]) => n) : []);
+        writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
       } catch {}
     }
   }
@@ -2027,7 +2027,8 @@ export class SessionService {
     // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
     const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
     const envFile = join(dir, "env.sh");
-    writeSessionEnv(envFile, project, orderScript, ownHome);
+    const secretNames = new Set(projectSecrets(this.home, row.summary.projectId).length ? project.filter(([, v]) => projectSecrets(this.home, row.summary.projectId).includes(v)).map(([n]) => n) : []);
+    writeSessionEnv(envFile, project, orderScript, ownHome, secretNames);
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
     // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
     // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
@@ -2628,36 +2629,7 @@ export class SessionService {
           const dbPath = join(root, "antigravity-cli", "conversations", `${conv}.db`);
           if (existsSync(dbPath)) {
             const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
-            if (!masker.empty) {
-              try {
-                const db = new Database(dbPath);
-                try {
-                  db.run("PRAGMA secure_delete = ON");
-                  const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'").all();
-                  for (const { name } of tables) {
-                    const cols = db.query<{ name: string; type: string }, []>(`PRAGMA table_info("${name.replaceAll('"', '""')}")`).all();
-                    const scrubCols = cols.map((c) => c.name);
-                    if (scrubCols.length === 0) continue;
-                    const qTable = `"${name.replaceAll('"', '""')}"`;
-                    const rows = db.query<Record<string, unknown>, []>(`SELECT rowid, ${scrubCols.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ")} FROM ${qTable}`).all();
-                    for (const r of rows) {
-                      for (const col of scrubCols) {
-                        const v = r[col];
-                        if (typeof v === "string" && masker.finds(v)) {
-                          const masked = masker.text(v);
-                          if (masked !== v) db.query(`UPDATE ${qTable} SET "${col.replaceAll('"', '""')}" = ? WHERE rowid = ?`).run(masked, r.rowid as number);
-                        } else if (v instanceof Uint8Array) {
-                          const copy = new Uint8Array(v);
-                          if (masker.maskBytesInPlace(copy)) db.query(`UPDATE ${qTable} SET "${col.replaceAll('"', '""')}" = ? WHERE rowid = ?`).run(copy, r.rowid as number);
-                        }
-                      }
-                    }
-                  }
-                } finally {
-                  db.close();
-                }
-              } catch {}
-            }
+            scrubSqliteDb(dbPath, masker);
           }
         }
       }

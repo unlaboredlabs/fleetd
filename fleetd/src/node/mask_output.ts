@@ -13,9 +13,10 @@ export const MASK_OUTPUT_COMMAND = "mask-output";
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
-/** Parses `export NAME='...'` entries (including multi-line single-quoted values and `'\''` escapes) and any sourced
- * `. '<path>'` order script from a session's `env.sh`, for hosted boxes where `project-env/*.json` and `box.key` are absent. */
-export function parseEnvScriptSecrets(file: string, seen = new Set<string>()): [string, string][] {
+/** Parses `export NAME='...'` entries marked `# fleetd:secret` (or all entries in sourced order scripts) from a
+ * session's `env.sh`, for hosted boxes where `project-env/*.json` and `box.key` are absent. Never masks plain project
+ * variables or `HOME`/`TMPDIR`. */
+export function parseEnvScriptSecrets(file: string, allSecrets = false, seen = new Set<string>()): [string, string][] {
   if (!file || seen.has(file) || !existsSync(file)) return [];
   seen.add(file);
   let text: string;
@@ -46,8 +47,9 @@ export function parseEnvScriptSecrets(file: string, seen = new Set<string>()): [
             j += 1;
           }
         }
-        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && val) out.push([name, val]);
         const nextNl = text.indexOf("\n", j);
+        const trailer = (nextNl < 0 ? text.slice(j) : text.slice(j, nextNl)).trim();
+        if ((allSecrets || trailer === "# fleetd:secret") && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && val) out.push([name, val]);
         i = nextNl < 0 ? text.length : nextNl + 1;
         continue;
       }
@@ -56,7 +58,7 @@ export function parseEnvScriptSecrets(file: string, seen = new Set<string>()): [
     const sourced = /\.\s+'((?:[^']|'\\'')+)'/.exec(line);
     if (sourced) {
       const target = sourced[1]!.replaceAll("'\\''", "'");
-      out.push(...parseEnvScriptSecrets(target, seen));
+      out.push(...parseEnvScriptSecrets(target, true, seen));
     }
     i = lineEnd < 0 ? text.length : lineEnd + 1;
   }
@@ -81,12 +83,12 @@ export const maskHookCommand = (fleetd: string[], nodeHome: string, projectId: s
   return `exec ${exe} ${MASK_HOOK_COMMAND} ${args} -- ${exe}`;
 };
 
-/** `command` with stdout+stderr redirected to `fleetd mask-output` via a dedicated fd + process substitution, so `cd`
- * carries between Bash calls, background jobs (`&`) return immediately, and exit status is preserved. */
+/** `command` with stdout+stderr routed through a FIFO to `fleetd mask-output`, so it works identically in both bash
+ * and zsh, preserves `cd` and exit status, and returns immediately when background jobs (`&`) are started. */
 export const maskedCommand = (command: string, fleetd: string[], nodeHome: string, projectId: string, orderId?: string) => {
   const exe = fleetd.map(quote).join(" ");
   const args = [quote(nodeHome), quote(projectId), quote(orderId ?? "")].join(" ");
-  return `exec 3> >(${exe} ${MASK_OUTPUT_COMMAND} ${args}); _fleetd_mp=$!; {\n${command}\n} >&3 2>&3 3>&-; _fleetd_rc=$?; exec 3>&-; wait $_fleetd_mp 2>/dev/null; (exit $_fleetd_rc)`;
+  return `_fleetd_f=$(mktemp -u "\${TMPDIR:-/tmp}/fm.XXXXXX"); mkfifo -m 600 "$_fleetd_f" 2>/dev/null; ${exe} ${MASK_OUTPUT_COMMAND} ${args} < "$_fleetd_f" & _fleetd_mp=$!; exec 3>"$_fleetd_f"; rm -f "$_fleetd_f"; {\n${command}\n} >&3 2>&3 3>&-; _fleetd_rc=$?; exec 3>&-; [ "$(jobs -p 2>/dev/null | wc -l)" -le 1 ] && wait $_fleetd_mp 2>/dev/null; (exit $_fleetd_rc)`;
 };
 
 /** `command` for a Monitor, piped through both `fleetd mask-output` and `fleetd monitor-pace` in one pipeline so

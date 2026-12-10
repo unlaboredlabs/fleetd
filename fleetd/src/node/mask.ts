@@ -150,8 +150,8 @@ function htmlEscaped(value: string): string {
 const shellSingleInner = (s: string) => s.replaceAll("'", "'\\''");
 /** `value` as bash `printf %q` writes a single line (escapes `,`; `#` and `~` only at start). */
 const bashPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:./#~-])/g, "\\$1").replace(/^([#~])/, "\\$1");
-/** `value` as zsh `printf %q` writes a single line (escapes `#` and `~` mid-word too). */
-const zshPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:,./-])/g, "\\$1");
+/** `value` as zsh `printf %q` writes a single line (leaves `!` and mid-word `~` bare; escapes `#` mid-word and leading `=`/`~`). */
+const zshPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:,./!~-])/g, "\\$1").replace(/^([=~])/, "\\$1");
 /** `value` as bash `declare -p` / `export -p` writes it inside `"..."` (escapes `"`, `\`, `$`, `` ` ``). */
 const bashDoubleInner = (s: string) => s.replace(/([\\"$`])/g, "\\$1");
 /** `value` as bash `printf %q` writes it inside `$'...'` (ANSI-C quoting). */
@@ -326,7 +326,8 @@ export class Masker {
     return value;
   }
 
-  /** Like `value`, and also recursively parses and masks strings that hold nested JSON objects/arrays (e.g. fx tool outputs). */
+  /** Like `value`, and also recursively parses and masks strings that hold nested JSON objects/arrays (e.g. fx tool outputs),
+   * returning the original value untouched (by reference) when nothing inside it was masked. */
   jsonValue<T>(value: T): T {
     if (typeof value === "string") {
       const trimmed = value.trim();
@@ -334,14 +335,32 @@ export class Masker {
         try {
           const parsed = JSON.parse(value);
           const masked = this.jsonValue(parsed);
+          if (masked === parsed) return value;
           return JSON.stringify(masked) as T;
         } catch {}
       }
-      return this.text(value) as T;
+      const next = this.text(value);
+      return (next === value ? value : next) as T;
     }
-    if (Array.isArray(value)) return value.map((v) => this.jsonValue(v)) as T;
-    if (value && typeof value === "object")
-      return Object.fromEntries(Object.entries(value).map(([k, v]) => [this.text(k), this.jsonValue(v)])) as T;
+    if (Array.isArray(value)) {
+      let changed = false;
+      const out = value.map((v) => {
+        const m = this.jsonValue(v);
+        if (m !== v) changed = true;
+        return m;
+      });
+      return (changed ? out : value) as T;
+    }
+    if (value && typeof value === "object") {
+      let changed = false;
+      const entries = Object.entries(value).map(([k, v]) => {
+        const mk = this.text(k);
+        const mv = this.jsonValue(v);
+        if (mk !== k || mv !== v) changed = true;
+        return [mk, mv] as const;
+      });
+      return (changed ? Object.fromEntries(entries) : value) as T;
+    }
     return value;
   }
 
