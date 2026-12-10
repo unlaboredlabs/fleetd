@@ -60,10 +60,12 @@ export function parseEnvScriptSecrets(file: string, allSecrets = false, seen = n
 /** Loads a session's saved secrets (project secrets + order vars) from disk into a Masker. On hosted boxes where
  * `project-env/*.json` and `box.key` are not mirrored, falls back to parsing `envFile` (`CLAUDE_ENV_FILE`). */
 export function loadSessionMasker(nodeHome: string, projectId: string, orderId?: string, envFile = process.env.CLAUDE_ENV_FILE): Masker {
-  const secrets: [string, string][] = projectEntries(nodeHome, projectId)
-    .filter((e) => e.secret)
-    .map((e) => [e.name, e.value]);
-  if (orderId) secrets.push(...orderVarsForSpawn(nodeHome, projectId, orderId).vars);
+  const secrets: [string, string][] = nodeHome
+    ? projectEntries(nodeHome, projectId)
+        .filter((e) => e.secret)
+        .map((e) => [e.name, e.value])
+    : [];
+  if (nodeHome && orderId) secrets.push(...orderVarsForSpawn(nodeHome, projectId, orderId).vars);
   if (secrets.length === 0 && envFile) secrets.push(...parseEnvScriptSecrets(envFile));
   return new Masker(secrets);
 }

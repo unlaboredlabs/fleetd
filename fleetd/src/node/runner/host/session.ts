@@ -179,7 +179,7 @@ function acpDriver(sessionId: string, spec: AcpSpec): Driver {
  * Rejects when it didn't start (`code` ENOENT: not there). */
 export async function startSession(program: string, given: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
   const { [ACP_ENV]: acpSpec, FLEETD_MASK_HOME: maskHome, FLEETD_MASK_PROJECT: maskProject, FLEETD_MASK_ORDER: maskOrder, ...env } = process.env;
-  const masker = maskHome && maskProject ? loadSessionMasker(maskHome, maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
+  const masker = maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;

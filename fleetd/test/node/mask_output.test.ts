@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Masker } from "../../src/node/mask.ts";
 import { loadSessionMasker } from "../../src/node/mask_output.ts";
+import { named } from "../../src/node/sandbox/remote/files.ts";
 import { claudeRelay, startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
 import { startKeyRelay } from "../../src/node/runner/host/fx_relay.ts";
 import { startRelay } from "../../src/node/runner/host/gemini_relay.ts";
@@ -64,11 +65,24 @@ test("loadSessionMasker falls back to parsing only # fleetd:secret exports and s
       envSh,
       `export HOME='/home/devbox'\nexport PLAIN_VAR='plain-value-123456'\nexport API_KEY='api-secret-123456' # fleetd:secret\nif [ -r '${orderSh}' ]; then . '${orderSh}'; fi\n`,
     );
-    const masker = loadSessionMasker(join(dir, "missing-node-home"), "p1", "o1", envSh);
+    const masker = loadSessionMasker("", "p1", "o1", envSh);
     expect(masker.empty).toBe(false);
     expect(masker.text("api-secret-123456 and order-secret-987654")).toBe("***API_KEY*** and ***ORDER_TOK***");
     // Plain project vars and HOME are never masked.
     expect(masker.text("/home/devbox plain-value-123456")).toBe("/home/devbox plain-value-123456");
+
+    // Hosted launch env (without FLEETD_MASK_HOME) mirrors only the session's own files, never nodeHome/box.key/project-env.
+    const nodeHome = join(dir, "node");
+    const sessDir = join(nodeHome, "sessions", "s1");
+    const { mkdirSync } = require("node:fs") as typeof import("node:fs");
+    mkdirSync(sessDir, { recursive: true });
+    const sEnv = join(sessDir, "env.sh");
+    const sSettings = join(sessDir, "settings.json");
+    writeFileSync(sEnv, "export FOO='bar'\n");
+    writeFileSync(sSettings, "{}\n");
+    const mirrored = named(["--settings", sSettings], { CLAUDE_ENV_FILE: sEnv, FLEETD_MASK_PROJECT: "p1" }, [nodeHome], []);
+    expect(mirrored.every((p) => p.startsWith(sessDir))).toBe(true);
+    expect(mirrored.some((p) => p === nodeHome || p.includes("box.key") || p.includes("project-env"))).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

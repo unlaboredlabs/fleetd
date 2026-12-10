@@ -1880,7 +1880,7 @@ export class SessionService {
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
-    env.FLEETD_MASK_HOME = this.home;
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
     env.FLEETD_MASK_PROJECT = row.summary.projectId;
     if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
@@ -1968,7 +1968,7 @@ export class SessionService {
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
-    env.FLEETD_MASK_HOME = this.home;
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
     env.FLEETD_MASK_PROJECT = row.summary.projectId;
     if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     return { program, args: fx.args(spec.model), env };
@@ -2081,7 +2081,7 @@ export class SessionService {
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
-    env.FLEETD_MASK_HOME = this.home;
+    if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
     env.FLEETD_MASK_PROJECT = row.summary.projectId;
     if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     env[claude.ORDER_ENV_FILE_ENV] = envFile;
