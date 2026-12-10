@@ -69,10 +69,10 @@ const logins = new Map<string, Logins>();
 const loginsOf = (key: string) => logins.get(key) ?? (logins.set(key, new Logins()), logins.get(key)!);
 
 /**
- * `model_signin`: without `code`, the person's sign-in when this machine holds a working one (Google's; ChatGPT's always
- * starts anew), else the provider's sign-in started in their folder and its URL; with `code`, that sign-in finished. Answers the plan and the
- * fingerprint once signed in. ChatGPT's `code` is the address the person's browser ended on (localhost:1455, which
- * doesn't load there), given to fx's sign-in waiting on this machine.
+ * `model_signin`: without `code`, the provider's sign-in started anew in the person's folder and its URL, even over one
+ * kept there; with `code`, that sign-in finished. Answers the plan and the fingerprint once signed in. ChatGPT's
+ * `code` is the address the person's browser ended on (localhost:1455, which doesn't load there), given to fx's
+ * sign-in waiting on this machine.
  */
 export async function modelSignin(
   home: string,
@@ -97,8 +97,8 @@ export async function modelSignin(
     if (!now) throw new Error(`${said}; but Antigravity still reports no sign-in`);
     return now;
   }
-  const now = await signedIn();
-  if (now) return now;
+  // Always a new sign-in, even over one kept here, as ChatGPT's: the person asked for it, to sign in again or with
+  // another account. The one kept stays until this one ends.
   return { loginUrl: await login.start(agy.loginArgv(binary, dir), agy.loginEnv(env)) };
 }
 

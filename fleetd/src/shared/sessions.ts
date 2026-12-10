@@ -253,8 +253,8 @@ export type SessionCall =
   /** That key, tried once against its endpoint's model list: answers `claude_account_tested`. */
   | { op: "openai_key_test" }
   | { op: "onepassword_token_reseal"; personId: PersonId; to: BoxPublicKey }
-  /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it (answers `loginUrl`, or `signedIn`
-   * when one is held already), or with `code` finishes it. Answers `model_signin`. */
+  /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it anew (answers `loginUrl`; an older node
+   * answered `signedIn` when one was held already), or with `code` finishes it. Answers `model_signin`. */
   | { op: "model_signin"; provider: string; personId: PersonId; code?: string }
   /** Sign in with Claude (node/actions/claude_signin.ts): starts `claude setup-token` for the person (answers
    * `loginUrl`), or with `code` finishes it and keeps the token it prints as their subscription (answers its
