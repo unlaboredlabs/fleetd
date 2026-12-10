@@ -593,7 +593,12 @@ async function servePhone(p: PhoneRollout, now: number, work: string, edge: Set<
   if (s.length === 0) return;
   const text = servedText(s);
   const held = edge.has("mobile-updates.tar.gz") ? spawnSync("tar", ["-xzOf", download(TAG, "mobile-updates.tar.gz", join(work, "phone-held")), "./served.txt"], { encoding: "utf8" }) : undefined;
-  if (held?.status === 0 && held.stdout === text) return;
+  if (held?.status === 0 && held.stdout === text) {
+    const live = await fetch(`https://media.unlabored.net/updates/${TAG}/served.txt`, { cache: "no-store", signal: AbortSignal.timeout(10_000) })
+      .then((r) => (r.ok ? r.text() : undefined))
+      .catch(() => undefined);
+    if (live === text) return;
+  }
   const out = join(work, "phone-served");
   const dir = (id: string) => join(work, "phone-packages", id);
   for (const id of new Set(s.map((x) => x.from))) {
@@ -604,7 +609,7 @@ async function servePhone(p: PhoneRollout, now: number, work: string, edge: Set<
   if (DRY) {
     console.log("dry run, not done: upload edge updates to R2");
   } else {
-    const up = spawnSync(process.execPath, [join(import.meta.dir, "../../site/mobile-updates.mjs"), "upload", TAG, out], { stdio: "inherit" });
+    const up = spawnSync(process.execPath, [join(import.meta.dir, "../../site/mobile-updates.mjs"), "upload", TAG, out, "--require-r2"], { stdio: "inherit" });
     if (up.status !== 0) throw new Error(`site/mobile-updates.mjs upload ${TAG}: exited ${up.status ?? up.signal}`);
   }
   const tarball = join(work, "mobile-updates.tar.gz");

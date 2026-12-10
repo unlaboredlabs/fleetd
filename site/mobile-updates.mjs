@@ -210,10 +210,16 @@ async function deleteObject(key, { env, endpoint }) {
   );
 }
 
-export async function upload(channel, dir) {
+export async function upload(channel, dir, { requireR2 = false } = {}) {
   const cfg = r2Config();
   if (cfg.missing) {
-    console.log(`::notice::Mobile updates R2 upload skipped: no ${cfg.missing.join(", ")} (site/README.md, Phone app updates).`);
+    const why = `no ${cfg.missing.join(", ")} (site/README.md, Phone app updates)`;
+    if (requireR2) {
+      console.error(`::error::Mobile updates R2 upload failed: ${why}.`);
+      process.exitCode = 1;
+      return false;
+    }
+    console.log(`::notice::Mobile updates R2 upload skipped: ${why}.`);
     return false;
   }
   const held = await listKeys(`updates/${channel}/`, cfg);
@@ -260,11 +266,14 @@ async function sync() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [command, channel, dir] = process.argv.slice(2);
-  if (command === "upload" && channel && dir) await upload(channel, dir);
+  const args = process.argv.slice(2);
+  const requireR2 = args.includes("--require-r2");
+  const pos = args.filter((a) => a !== "--require-r2");
+  const [command, channel, dir] = pos;
+  if (command === "upload" && channel && dir) await upload(channel, dir, { requireR2 });
   else if (command === "sync") await sync();
   else {
-    console.error("usage: node mobile-updates.mjs upload <edge|stable> <dir> | sync");
+    console.error("usage: node mobile-updates.mjs upload <edge|stable> <dir> [--require-r2] | sync");
     process.exit(2);
   }
 }

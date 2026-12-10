@@ -1,12 +1,16 @@
 // Unit tests for site/build.mjs (dedicated small Vercel output directory) and site/mobile-updates.mjs (R2 OTA upload
 // planner). Run by .github/site-check.mjs via `node --test site/site.test.mjs`.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { assemble, includeEntry } from "./build.mjs";
 import { assetContentType, MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const dirs = [];
 const tempDir = (prefix) => {
@@ -121,4 +125,26 @@ test("site/mobile-updates.mjs plans deduplicated immutable assets, no-store mani
   assert.deepEqual(plan.stale, ["updates/edge/rt0/ios", "updates/edge/stage10/rt0/ios"]);
   assert.equal(assetContentType("assets/a.ttf"), "font/ttf");
   assert.equal(assetContentType("assets/a.bin"), "application/octet-stream");
+});
+
+test("site/mobile-updates.mjs --require-r2 exits non-zero when R2 env vars are missing so rollout never advances mobile-updates.tar.gz without R2", () => {
+  const dir = tempDir("ota-env-");
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.R2_ACCOUNT_ID;
+  delete cleanEnv.R2_ACCESS_KEY_ID;
+  delete cleanEnv.R2_SECRET_ACCESS_KEY;
+
+  const strict = spawnSync(process.execPath, [path.join(HERE, "mobile-updates.mjs"), "upload", "edge", dir, "--require-r2"], {
+    env: cleanEnv,
+    encoding: "utf8",
+  });
+  assert.equal(strict.status, 1);
+  assert.match(strict.stderr, /R2_ACCOUNT_ID/);
+
+  const optional = spawnSync(process.execPath, [path.join(HERE, "mobile-updates.mjs"), "upload", "edge", dir], {
+    env: cleanEnv,
+    encoding: "utf8",
+  });
+  assert.equal(optional.status, 0);
+  assert.match(optional.stdout, /skipped/);
 });
