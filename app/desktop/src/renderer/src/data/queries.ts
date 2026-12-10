@@ -64,7 +64,17 @@ const INVALIDATE_EVERY_MS = 100;
  * Reads that coalesce longer: work_list reads every project on the repo, and agents starting, finishing and opening
  * PRs fire task and change events in runs, so a run of them costs one read every two seconds at most.
  */
-const SLOW_EVERY_MS: Partial<Record<ToolName, number>> = { work_list: 2_000 };
+const SLOW_EVERY_MS: Partial<Record<ToolName, number>> = { work_list: 2_000, metrics_get: 2_000 };
+/**
+ * Trailing burst pacing for fleet-wide reads: the first event after a quiet spell fires in INVALIDATE_EVERY_MS (100 ms)
+ * for instant UI response, while sustained bursts across 30+ running agents coalesce to at most one refetch per window.
+ */
+const BURST_EVERY_MS: Partial<Record<ToolName, number>> = {
+  orders_board: 1_000,
+  agents_list: 1_000,
+  status_get: 1_000,
+  pr_list: 1_000,
+};
 
 export interface DataLayer {
   /** The hub it reads (shared/hubs.ts): each hub the app is paired with has a layer of its own. */
@@ -216,9 +226,10 @@ export const createDataLayer = (
   // A file's bytes (base64, up to 25 MiB each) leave memory soon after nothing shows them, rather than the default
   // five minutes: scrolled through, a chat of screenshots held every one. Shown again, it is read again.
   queryClient.setQueryDefaults(["call", "attachment_get"], { gcTime: ATTACHMENT_GC_MS });
-  // The Factory's figures are read again on the events that change them (effects.ts); Usage's have none, so a return
-  // to it shows the last answer and reads it again behind it.
+  // The Factory's and Agent time's figures are kept cached across revisits rather than dropping after 5 minutes.
   queryClient.setQueryDefaults(["call", "metrics_get"], { gcTime: SCREEN_GC_MS });
+  queryClient.setQueryDefaults(["call", "time_breakdown"], { gcTime: SCREEN_GC_MS });
+  queryClient.setQueryDefaults(["call", "time_insights"], { gcTime: SCREEN_GC_MS });
   queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
   // A bot's screens, read ahead with its chat (chat/prefetch.ts): their cards stand among the messages, so a chat read
   // ahead and opened later still has them in its first frame.
@@ -276,6 +287,7 @@ export const createDataLayer = (
   // One batch per wait: the first event starts its timer, and later ones join the batch until it goes out.
   const pending = new Map<number, Invalidation[]>();
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  const lastFlushed = new Map<ToolName, number>();
   const later = (everyMs: number, invalidations: readonly Invalidation[]): void => {
     if (invalidations.length === 0) return;
     pending.set(everyMs, [...(pending.get(everyMs) ?? []), ...invalidations]);
@@ -286,6 +298,8 @@ export const createDataLayer = (
         timers.delete(everyMs);
         const batch = pending.get(everyMs) ?? [];
         pending.delete(everyMs);
+        const at = now();
+        for (const i of batch) lastFlushed.set(i.tool, at);
         invalidateNow(batch);
       }, everyMs),
     );
@@ -376,8 +390,14 @@ export const createDataLayer = (
     const { invalidate, resync } = effectsOf(frame.event, prev.machines);
     if (resync) void hub.resync();
     const slow = new Map<number, Invalidation[]>();
+    const at = now();
     for (const i of invalidate) {
-      const every = SLOW_EVERY_MS[i.tool] ?? INVALIDATE_EVERY_MS;
+      let every = SLOW_EVERY_MS[i.tool] ?? INVALIDATE_EVERY_MS;
+      const burst = BURST_EVERY_MS[i.tool];
+      if (burst !== undefined) {
+        const last = lastFlushed.get(i.tool);
+        if (last !== undefined && at - last < burst) every = Math.max(every, burst);
+      }
       slow.set(every, [...(slow.get(every) ?? []), i]);
     }
     for (const [every, group] of slow) later(every, group);

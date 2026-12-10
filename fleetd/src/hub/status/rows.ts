@@ -10,6 +10,7 @@ import { leads } from "../leads/index.ts";
 import { eligibleLeadMachines } from "../leads/placement.ts";
 import { threadMachineOf } from "../leads/stored.ts";
 import { link } from "../link/index.ts";
+import { lookups } from "../orders/index.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { type Fresh, github, train } from "./fresh.ts";
@@ -141,6 +142,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
       return ta < tb ? -1 : ta > tb ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
     });
   const allRepos = inputs.trainRepos().map(([repo, p]) => [repo.toLowerCase(), pkey(p)] as const);
+  const look = lookups(hub);
   const out: ProjectStatusRow[] = [];
   for (const [pk, title] of projects) {
     const r = projectRef(pk);
@@ -216,7 +218,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
       }
     }
     const usagePausedOn = usagePaused !== undefined && machine?.status !== "offline" && !moved ? runMachineId : undefined;
-    const [counts, items] = readGroups(hub, r, facts.needsYou, now);
+    const [counts, items] = readGroups(hub, r, facts.needsYou, now, look);
     const merged = merges.get(pk);
     const week = weeks.get(pk);
     out.push({

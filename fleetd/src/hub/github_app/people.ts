@@ -47,6 +47,20 @@ function kept(apps: GithubApps, person: PersonId): Kept | undefined {
 /** The person's account, as kept: no token. */
 export const account = (apps: GithubApps, person: PersonId): GithubAccount | undefined => kept(apps, person)?.account;
 
+/** All kept accounts in one query (no tokens), keyed by person_id. */
+export function allAccounts(apps: GithubApps): Map<PersonId, GithubAccount> {
+  const rows = apps.hub.db.conn.query<{ person_id: string; data: string }, []>("SELECT person_id, data FROM github_accounts").all();
+  const out = new Map<PersonId, GithubAccount>();
+  for (const row of rows) {
+    try {
+      out.set(row.person_id as PersonId, JSON.parse(row.data) as GithubAccount);
+    } catch {
+      // Ignore corrupt rows, matching `kept()`.
+    }
+  }
+  return out;
+}
+
 function putAccount(apps: GithubApps, person: PersonId, acct: GithubAccount, pair: Pair): void {
   const access = apps.seal(pair.access);
   const refresh = pair.refresh === undefined ? null : apps.seal(pair.refresh);

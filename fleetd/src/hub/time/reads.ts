@@ -209,22 +209,38 @@ function ordersIn(c: Database, scope: TimeScope, since: number, until: number): 
        WHERE start_ms < ?2 AND COALESCE(end_ms, ?2) > ?1 AND ${clause} ORDER BY start_ms DESC LIMIT 5000`,
     )
     .all(since, until, ...args);
+  if (rows.length === 0) return [];
+  // Batch the intake.route MIN(start_ms) lookup across all orders instead of 2 queries per order.
+  const intakeByOrder = new Map<string, number>();
+  const intakeKind = kindCode("intake.route");
+  for (let i = 0; i < rows.length; i += 500) {
+    const chunk = rows.slice(i, i + 500).map((r) => r.workstream_id);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const intakes = c
+      .query<{ workstream_id: string; s: number | null }, string[]>(
+        `SELECT workstream_id, MIN(start_ms) AS s FROM time_spans
+         WHERE workstream_id IN (${placeholders}) AND kind = ${intakeKind}
+         GROUP BY workstream_id`,
+      )
+      .all(...chunk);
+    for (const r of intakes) if (r.s !== null) intakeByOrder.set(r.workstream_id, r.s);
+  }
   return rows.map((row) => {
-    const b = orderBounds(c, row.workstream_id);
-    const s = b ? Math.min(b[0], row.start_ms) : row.start_ms;
-    const e = b ? (b[1] ?? row.end_ms ?? undefined) : (row.end_ms ?? undefined);
+    const intake = intakeByOrder.get(row.workstream_id);
+    const s = intake === undefined ? row.start_ms : Math.min(intake, row.start_ms);
+    const e = row.end_ms ?? undefined;
     return [row.workstream_id, s, e ?? until, e !== undefined];
   });
 }
 
-function wall(c: Database, scope: TimeScope, l: Loaded, since: number, until: number): number {
+function wall(c: Database, scope: TimeScope, l: Loaded, since: number, until: number, preloadedOrders?: [string, number, number, boolean][]): number {
   if (scope.kind === "task" || scope.kind === "thread") {
     const s = Math.max(l.rows.length ? Math.min(...l.rows.map((r) => r.startMs)) : since, since);
     const e = Math.min(l.rows.length ? Math.max(...l.rows.map((r) => r.endMs)) : since, until);
     return Math.max(e - s, 0);
   }
   return unionMs(
-    ordersIn(c, scope, since, until)
+    (preloadedOrders ?? ordersIn(c, scope, since, until))
       .map(([, s, e]): [number, number] => [Math.max(s, since), Math.min(e, until)])
       .filter(([s, e]) => e > s),
   );
@@ -277,11 +293,30 @@ function storedBytesOf(c: Database, now: number): number {
 }
 
 /** Critical paths of the orders in the period: stored for finished orders, computed for running ones. */
-function paths(c: Database, scope: TimeScope, since: number, until: number, now: number, cache: PathCache): [string, CriticalPath][] {
+function paths(
+  c: Database,
+  scope: TimeScope,
+  since: number,
+  until: number,
+  now: number,
+  cache: PathCache,
+  preloadedOrders?: [string, number, number, boolean][],
+): [string, CriticalPath][] {
   const out: [string, CriticalPath][] = [];
+  const list = (preloadedOrders ?? ordersIn(c, scope, since, until)).slice(0, 500);
+  const doneIds = list.filter(([, , , done]) => done).map(([w]) => w);
+  const storedByOrder = new Map<string, string>();
+  if (doneIds.length > 0) {
+    const placeholders = doneIds.map(() => "?").join(", ");
+    for (const r of c
+      .query<{ workstream_id: string; data: string }, string[]>(`SELECT workstream_id, data FROM time_paths WHERE workstream_id IN (${placeholders})`)
+      .all(...doneIds)) {
+      storedByOrder.set(r.workstream_id, r.data);
+    }
+  }
   let running = 0;
-  for (const [w, , , done] of ordersIn(c, scope, since, until).slice(0, 500)) {
-    const stored = done ? c.query<{ data: string }, [string]>("SELECT data FROM time_paths WHERE workstream_id = ?1").get(w)?.data : undefined;
+  for (const [w, , , done] of list) {
+    const stored = done ? storedByOrder.get(w) : undefined;
     let path = stored === undefined ? undefined : decodeStored(stored);
     if (!path) {
       if (running >= RUNNING_PATHS) continue;
@@ -297,19 +332,66 @@ function paths(c: Database, scope: TimeScope, since: number, until: number, now:
  * `paths`, as only their `change.ci` segments: a done order's from its stored path, a running one's as the hub last
  * worked them out (within LIVE_CI_MS, as PathCache keeps a path a minute), else as `paths` finds them.
  */
-function ciPaths(c: Database, scope: TimeScope, since: number, until: number, now: number, cache: PathCache): [string, CiSegments][] {
+function ciPaths(
+  c: Database,
+  scope: TimeScope,
+  since: number,
+  until: number,
+  now: number,
+  cache: PathCache,
+  preloadedOrders?: [string, number, number, boolean][],
+): [string, CiSegments][] {
   const out: [string, CiSegments][] = [];
-  const keptCi = c.query<{ done: number; computed_ms: number; ci: string }, [string]>("SELECT done, computed_ms, ci FROM time_order_ci WHERE workstream_id = ?1");
+  const list = (preloadedOrders ?? ordersIn(c, scope, since, until)).slice(0, 500);
+  if (list.length === 0) return out;
+  const allIds = list.map(([w]) => w);
+  const placeholders = allIds.map(() => "?").join(", ");
+  const keptByOrder = new Map<string, { done: number; computed_ms: number; ci: string }>();
+  for (const r of c
+    .query<{ workstream_id: string; done: number; computed_ms: number; ci: string }, string[]>(
+      `SELECT workstream_id, done, computed_ms, ci FROM time_order_ci WHERE workstream_id IN (${placeholders})`,
+    )
+    .all(...allIds)) {
+    keptByOrder.set(r.workstream_id, r);
+  }
+  const doneIds = list.filter(([, , , done]) => done).map(([w]) => w);
+  const pathMetaByOrder = new Map<string, number>();
+  if (doneIds.length > 0) {
+    const donePlaceholders = doneIds.map(() => "?").join(", ");
+    for (const r of c
+      .query<{ workstream_id: string; computed_ms: number }, string[]>(
+        `SELECT workstream_id, computed_ms FROM time_paths WHERE workstream_id IN (${donePlaceholders})`,
+      )
+      .all(...doneIds)) {
+      pathMetaByOrder.set(r.workstream_id, r.computed_ms);
+    }
+  }
+  const needPathData: string[] = [];
+  for (const [w, , , done] of list) {
+    if (!done) continue;
+    const at = pathMetaByOrder.get(w);
+    const kept = keptByOrder.get(w);
+    if (at !== undefined && !(kept?.done === 1 && kept.computed_ms === at)) needPathData.push(w);
+  }
+  const pathDataByOrder = new Map<string, string>();
+  if (needPathData.length > 0) {
+    const ph = needPathData.map(() => "?").join(", ");
+    for (const r of c
+      .query<{ workstream_id: string; data: string }, string[]>(`SELECT workstream_id, data FROM time_paths WHERE workstream_id IN (${ph})`)
+      .all(...needPathData)) {
+      pathDataByOrder.set(r.workstream_id, r.data);
+    }
+  }
   let running = 0;
-  for (const [w, , , done] of ordersIn(c, scope, since, until).slice(0, 500)) {
-    const kept = keptCi.get(w);
+  for (const [w, , , done] of list) {
+    const kept = keptByOrder.get(w);
     if (done) {
-      const at = c.query<{ computed_ms: number }, [string]>("SELECT computed_ms FROM time_paths WHERE workstream_id = ?1").get(w)?.computed_ms;
+      const at = pathMetaByOrder.get(w);
       if (at !== undefined && kept?.done === 1 && kept.computed_ms === at) {
         out.push([w, JSON.parse(kept.ci) as CiSegments]);
         continue;
       }
-      const stored = at === undefined ? undefined : c.query<{ data: string }, [string]>("SELECT data FROM time_paths WHERE workstream_id = ?1").get(w)?.data;
+      const stored = pathDataByOrder.get(w);
       const path = stored === undefined ? undefined : decodeStored(stored);
       if (path) {
         out.push([w, ciOf(path)]);
@@ -399,9 +481,15 @@ function readable(j: Reading, l: Loaded): Loaded {
 function ruleInput(c: Database, l: Loaded, since: number, until: number): { input: RuleInput; metas: Meta[] } {
   const titles = new Map<string, string>();
   const ids = [...new Set(l.rows.flatMap((r) => (r.taskId === undefined ? [] : [r.taskId])))].sort().slice(0, 2000);
-  for (const t of ids) {
-    const title = c.query<{ t: string | null }, [number]>("SELECT json_extract(data, '$.title') AS t FROM tasks WHERE n = ?1").get(numberOf(t))?.t;
-    if (title) titles.set(t, title);
+  const ns = ids.map(numberOf).filter((n) => n > 0);
+  for (let i = 0; i < ns.length; i += 500) {
+    const chunk = ns.slice(i, i + 500);
+    const placeholders = chunk.map(() => "?").join(", ");
+    for (const r of c
+      .query<{ n: number; t: string | null }, number[]>(`SELECT n, json_extract(data, '$.title') AS t FROM tasks WHERE n IN (${placeholders})`)
+      .all(...chunk)) {
+      if (r.t) titles.set(`T${r.n}`, r.t);
+    }
   }
   const rows: Row[] = [];
   const metas: Meta[] = [];
@@ -425,7 +513,8 @@ function periodBreakdown(j: Reading, scope: TimeScope, since: number, until: num
       add(categoryOf(r.kind), r.kind, r.exclMs * (l.weights[i] as number), 1);
     }),
   );
-  return { l, wall: wall(c, scope, l, since, until), agent, cats };
+  const orders = scope.kind === "task" || scope.kind === "thread" ? undefined : ordersIn(c, scope, since, until);
+  return { l, orders, wall: wall(c, scope, l, since, until, orders), agent, cats };
 }
 
 /** The digests and spans a breakdown of `scope` reads (hours.ts); none for an order, a task or a thread. */
@@ -492,7 +581,8 @@ function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string
       if (kind !== undefined && !isDetail(kind)) add(categoryOf(kind), kind, ms, n);
     }
   });
-  return { m, wall: wall(j.c, scope, NO_SPANS, since, until), agent, cats };
+  const orders = ordersIn(j.c, scope, since, until);
+  return { m, orders, wall: wall(j.c, scope, NO_SPANS, since, until, orders), agent, cats };
 }
 
 const NO_SPANS: Loaded = { rows: [], metas: [], weights: [], truncated: false };
@@ -524,7 +614,7 @@ function digestBreakdown(j: Reading, scope: TimeScope, sel: Selection, input: To
     const p = digestTotals(j, scope, sel, role, cmp[0], cmp[1]);
     compare = { since: isoMs(cmp[0]), until: isoMs(cmp[1]), wallMs: Math.max(p.wall, 0), agentMs: Math.max(p.agent, 0), byCategory: p.cats };
   }
-  const { m, wall: wallMs, agent, cats } = digestTotals(j, scope, sel, role, since, until);
+  const { m, orders, wall: wallMs, agent, cats } = digestTotals(j, scope, sel, role, since, until);
   const commands = labelRows(c, sel, topLabels(m.d.labels, 20), since, until).map(([r]) => r);
   const gaps = readMeta(c, { ...sel.filter, sinceMs: since, untilMs: until, startFrom: since - DAY, kind: "gap" }, ALL).filter(([r]) =>
     sel.mayRead(r.machineId, r.projectId),
@@ -540,7 +630,7 @@ function digestBreakdown(j: Reading, scope: TimeScope, sel: Selection, input: To
     repeated: repeatedOf(c, m),
     ciChecks: ciChecks(
       m.d.rows.filter((r) => r.kind === "ci.check"),
-      ciPaths(c, scope, since, until, now, pathCache(c)),
+      ciPaths(c, scope, since, until, now, pathCache(c), orders),
     ),
     humanWait: humanWait(m.d.rows),
     retentionDays: retentionDays(c),
@@ -593,15 +683,61 @@ export type TimeJob =
 /** What a read has to hand: its connection, its key, and now. */
 type Reading = { c: Database; caller: Caller; now: number; spansOnly: boolean };
 
+/** Short per-connection cache for `time_breakdown` and `time_insights`, keyed on query + DB head + minute. */
+const answerCache = new WeakMap<Database, Map<string, { sig: string; value: unknown }>>();
+
+function timeSignature(c: Database, now: number): string {
+  const row = c
+    .query<{ s: number; so: number; o: string; p: string; ci: string; h: string; r: string; lr: number; st: string | null }, []>(
+      `SELECT
+         (SELECT COALESCE(MAX(id), 0) FROM time_spans) AS s,
+         (SELECT COUNT(*) FROM time_spans WHERE end_ms IS NULL) AS so,
+         (SELECT COUNT(*) || ',' || COUNT(end_ms) || ',' || COALESCE(SUM(end_ms), 0) FROM time_orders) AS o,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(computed_ms), 0) || ',' || COALESCE(SUM(computed_ms), 0) FROM time_paths) AS p,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(computed_ms), 0) || ',' || COALESCE(SUM(done), 0) FROM time_order_ci) AS ci,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(version), 0) || ',' || COALESCE(SUM(reset), 0) || ',' || COALESCE(MAX(built_ms), 0) FROM time_hours) AS h,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(n), 0) || ',' || COALESCE(SUM(ms), 0) FROM time_rollups) AS r,
+         (SELECT COUNT(*) FROM time_lead_runs) AS lr,
+         (SELECT GROUP_CONCAT(key || '=' || value, ',') FROM (SELECT key, value FROM time_settings ORDER BY key)) AS st`,
+    )
+    .get();
+  return `${row?.s},${row?.so}|${row?.o}|${row?.p}|${row?.ci}|${row?.h}|${row?.r}|${row?.lr}|${row?.st ?? ""}|${Math.floor(now / 60_000)}`;
+}
+
+function callerKey(caller: Caller): string {
+  if (allowsEverywhere(caller, "read")) return "*";
+  return caller.grants
+    .map((g) => `${g.role}:${Array.isArray(g.machines) ? [...g.machines].sort().join(",") : g.machines}`)
+    .sort()
+    .join("|");
+}
+
 /**
  * The job's answer, read on `c`; throws the ToolError the tool answers with. `spansOnly` reads every span instead of
  * the hourly digests, as the test that holds the two answers equal does.
  */
 export function answer(c: Database, job: TimeJob, spansOnly = false): unknown {
   const j: Reading = { c, caller: job.caller, now: job.now, spansOnly };
+  if (job.tool === "time_spans") return spans(j, job.input);
+  if (!spansOnly) {
+    // Authorization check runs before cache lookup so forbidden callers never read cached entries.
+    const scope = job.tool === "time_breakdown" ? narrow(job.input.scope, job.input.filters) : job.input.scope;
+    check(c, job.caller, scope);
+    const sig = timeSignature(c, job.now);
+    const key = `${job.tool}|${callerKey(job.caller)}|${JSON.stringify(job.input)}`;
+    let map = answerCache.get(c);
+    const hit = map?.get(key);
+    if (hit && hit.sig === sig) return hit.value;
+    const value = job.tool === "time_breakdown" ? breakdown(j, job.input) : insightsOf(j, job.input);
+    if (!map) {
+      map = new Map();
+      answerCache.set(c, map);
+    }
+    if (map.size >= 32) map.clear();
+    map.set(key, { sig, value });
+    return value;
+  }
   switch (job.tool) {
-    case "time_spans":
-      return spans(j, job.input);
     case "time_breakdown":
       return breakdown(j, job.input);
     case "time_insights":
@@ -654,9 +790,9 @@ function breakdown(j: Reading, input: ToolMap["time_breakdown"]["input"]): ToolM
     const p = periodBreakdown(j, scope, cmp[0], cmp[1], role);
     compare = { since: isoMs(cmp[0]), until: isoMs(cmp[1]), wallMs: Math.max(p.wall, 0), agentMs: Math.max(p.agent, 0), byCategory: p.cats };
   }
-  const { l, wall: wallMs, agent, cats } = periodBreakdown(j, scope, since, until, role);
+  const { l, orders, wall: wallMs, agent, cats } = periodBreakdown(j, scope, since, until, role);
   const inPeriod = l.rows.filter((r) => r.startMs >= since && r.startMs < until);
-  const ps = paths(c, scope, since, until, now, pathCache(c));
+  const ps = paths(c, scope, since, until, now, pathCache(c), orders);
   const path = scope.kind === "order" ? ps.find(([w]) => w === scope.workstreamId)?.[1] : undefined;
   const cov = coverage(c, scope, l, path, since, now);
   const profiles = byProfile(l, since, until);

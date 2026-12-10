@@ -366,11 +366,35 @@ export class Automations {
     return a;
   }
 
-  /** The project's automations, oldest first, each with its last run. */
+  /** The project's automations, oldest first, each with its last run (batched in two queries). */
   list(r: ProjectRef): Automation[] {
-    return this.hub.db
+    const list = this.hub.db
       .all<{ data: string }>("SELECT data FROM automations WHERE machine_id = ? AND project_id = ? ORDER BY rowid", [r.machineId, r.projectId])
-      .map((row) => this.withLastRun(decode(row.data)));
+      .map((row) => decode(row.data));
+    if (list.length === 0) return [];
+    const ids = list.map((a) => a.automationId);
+    const placeholders = ids.map(() => "?").join(", ");
+    const limits = new Map(list.map((a) => [a.automationId, a.watch === undefined ? 1 : RUNS_KEPT]));
+    const runsById = new Map<string, AutomationRun[]>();
+    const rows = this.hub.db.conn
+      .query<{ automation_id: string; data: string }, string[]>(
+        `SELECT automation_id, data FROM automation_runs WHERE automation_id IN (${placeholders}) ORDER BY at_ms DESC, rowid DESC`,
+      )
+      .all(...ids);
+    for (const row of rows) {
+      const cap = limits.get(row.automation_id) ?? 1;
+      let arr = runsById.get(row.automation_id);
+      if (!arr) runsById.set(row.automation_id, (arr = []));
+      if (arr.length < cap) arr.push(decodeRun(row.data));
+    }
+    const now = this.now();
+    return list.map((a) => {
+      const runs = runsById.get(a.automationId) ?? [];
+      const last = runs[0];
+      const { lastRun: _, lastDay: __, ...rest } = a;
+      const day = a.watch === undefined ? {} : { lastDay: lastDay(runs, now) };
+      return stored(last ? { ...rest, lastRun: this.settle(last), ...day } : { ...rest, ...day });
+    });
   }
 
   /** The project's automations with a run whose order is open now. */

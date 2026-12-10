@@ -101,6 +101,16 @@ export class ChangeRecords {
     return this.latest(repo, prNumber, false);
   }
 
+  /** All Changes of one PR, newest first (uses `changes_by_pr`). */
+  forPr(repo: string, prNumber: number, limit: number): Change[] {
+    return this.db.conn
+      .query<{ data: string }, [string, number, number]>(
+        "SELECT data FROM changes WHERE repo = ?1 AND pr_number = ?2 ORDER BY n DESC LIMIT ?3",
+      )
+      .all(repo.toLowerCase(), prNumber, limit)
+      .map((row) => decode(row.data));
+  }
+
   /** The PR's merged Change at `headSha`: that head already landed (alone, or in a batch). */
   landedAt(repo: string, prNumber: number, headSha: string): Change | undefined {
     return this.db.conn

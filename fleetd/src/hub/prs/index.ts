@@ -8,7 +8,7 @@ import type { Hub } from "../api/hub.ts";
 import { AppGh } from "../github_app/gh.ts";
 import { githubApps } from "../github_app/index.ts";
 import { profiles } from "../projects/profiles.ts";
-import { readCouncilSnapshot, reviewCommentUrl } from "../reviews/council_store.ts";
+import { readCouncilSnapshots, reviewCommentUrl } from "../reviews/council_store.ts";
 import { buildCouncil, toStoredFinding } from "../reviews/council_view.ts";
 import { type Lane, type LaneVerdict, mergeCouncil } from "../reviews/panel_rules.ts";
 import { openOf } from "../reviews/people.ts";
@@ -81,14 +81,46 @@ export function fillCtx(hub: Hub, ctx: RowCtx, repos: string[]): void {
  * stored, else synthesized from recorded agent verdicts so older/pre-council PRs render in the same shape).
  */
 export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
-  for (const c of changes) {
-    if (ctx.councils.has(c.changeId)) continue;
-    const snap = readCouncilSnapshot(hub.db.conn, c.changeId);
-    if (snap !== undefined) {
-      ctx.councils.set(c.changeId, snap);
-      continue;
+  const todo = changes.filter((c) => !ctx.councils.has(c.changeId));
+  if (todo.length === 0) return;
+  const snapshots = readCouncilSnapshots(
+    hub.db.conn,
+    todo.map((c) => c.changeId),
+  );
+  const missing: Change[] = [];
+  for (const c of todo) {
+    const snap = snapshots.get(c.changeId);
+    if (snap !== undefined) ctx.councils.set(c.changeId, snap);
+    else missing.push(c);
+  }
+  if (missing.length === 0) return;
+  // Batch verdicts for all Changes without a council snapshot in one query instead of N queries.
+  const verdictsByKey = new Map<string, { taskId: string; sha: string; at: string; verdict: ReviewVerdict }[]>();
+  const keys = [...new Set(missing.map((c) => prKey(c.prUrl)))];
+  try {
+    for (let i = 0; i < keys.length; i += 500) {
+      const chunk = keys.slice(i, i + 500);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = hub.db.conn
+        .query<{ pr_key: string; task_id: string; sha: string; at_ms: number; data: string }, string[]>(
+          `SELECT pr_key, task_id, sha, at_ms, data FROM review_verdicts WHERE pr_key IN (${placeholders}) ORDER BY n DESC`,
+        )
+        .all(...chunk);
+      for (const r of rows) {
+        let list = verdictsByKey.get(r.pr_key);
+        if (!list) verdictsByKey.set(r.pr_key, (list = []));
+        if (list.length >= PR_VERDICTS) continue;
+        try {
+          list.push({ taskId: r.task_id, sha: r.sha, at: isoMs(r.at_ms), verdict: JSON.parse(r.data) as ReviewVerdict });
+        } catch {}
+      }
     }
-    const vs = verdicts(hub, c.prUrl);
+  } catch (error) {
+    console.warn(`prs: verdicts not read: ${error}`);
+  }
+  for (const c of missing) {
+    if (ctx.councils.has(c.changeId)) continue;
+    const vs = verdictsByKey.get(prKey(c.prUrl)) ?? [];
     if (vs.length === 0) continue;
     const newestSha = vs[0]!.sha;
     const seen = new Set<string>();
@@ -240,7 +272,7 @@ export function history(hub: Hub, changeIds: string[]): PrQueueStep[] {
 /** Changes of one PR, newest first. */
 export function prChanges(hub: Hub, repo: string, number: number): Change[] {
   const records = new ChangeRecords(hub.db);
-  return records.positioned(records.list({ repo, limit: PROJECT_CHANGES }).filter((c) => c.prNumber === number));
+  return records.positioned(records.forPr(repo, number, PROJECT_CHANGES));
 }
 
 export const count = (n: number) => Math.max(n, 0);

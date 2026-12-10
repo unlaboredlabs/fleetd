@@ -14,11 +14,28 @@ export { fresh, github, train, GITHUB_STALE_MS, TRAIN_STALE_MS } from "./fresh.t
 
 const HOUR_MS = 3_600_000;
 
+/** High-frequency events that do not change any project's status row (streamed text, chat activity, agent DMs). */
+const IGNORED_STATUS_EVENTS = new Set([
+  "thread.progress",
+  "chat.activity",
+  "chat.delta",
+  "chat.typing",
+  "agent.messaged",
+  "agent.message_updated",
+]);
+
 export class Status {
   /** The rows as last read, and the event head they were read at. */
   private rows: { head: number; rows: ProjectStatusRow[] } | undefined;
 
-  constructor(private readonly hub: Hub) {}
+  constructor(private readonly hub: Hub) {
+    const unsub = events(hub).subscribe((ev) => {
+      if (this.rows !== undefined && IGNORED_STATUS_EVENTS.has(ev.type) && this.rows.head === ev.seq - 1) {
+        this.rows.head = ev.seq;
+      }
+    });
+    hub.shutdown.signal.addEventListener("abort", unsub, { once: true });
+  }
 
   /** Every project's row, by title, as of the last event (no caller's filter). */
   all(): ProjectStatusRow[] {

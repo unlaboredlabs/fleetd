@@ -89,6 +89,13 @@ export const usage = (hub: Hub): Usage =>
         sleep: (ms) => hubSleep(h, ms),
         ownerOf: (thread) => ownerOf(h, thread),
         accountOf: (thread) => accountOf(h, thread),
+        allAccounts: () => {
+          try {
+            return new ClaudeAccountStore(h.db).allThreadAccountKeys();
+          } catch {
+            return new Map<string, string>();
+          }
+        },
         stillParked: (p) => {
           if (p.kind === "lead") return isLeadThread(h, p.thread.machineId, p.thread.threadId);
           if (p.taskId === undefined) return false;
