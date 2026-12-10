@@ -378,3 +378,27 @@ test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool s
   )!;
   expect(of(outRes2.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBe(0.04);
 });
+
+test("session/resume carries the current system prompt so edited instructions reach a resumed fx session", async () => {
+  const first = await Run.fresh({ systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide." });
+  expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  await first.end();
+
+  const resumed = await Run.fresh({
+    stateFile: join(first.dir, "fx-session"),
+    systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.",
+  });
+  expect((await resumed.turn("r2", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  const req = resumed.requests().find((m) => m.method === "session/resume");
+  expect(req).toBeDefined();
+  expect(req!.params.systemPrompt).toEqual([
+    {
+      type: "text",
+      text: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.",
+    },
+  ]);
+  expect(req!.params.systemPromptMode).toBe("append");
+  expect(req!.params._meta).toBeUndefined();
+  await resumed.end();
+});
+

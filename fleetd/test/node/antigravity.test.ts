@@ -336,3 +336,26 @@ test("Antigravity ACP runs emit Spans with model, tokens, tool spans, and permis
   await run.end();
 });
 
+test("session/resume carries the current system prompt so edited instructions reach a resumed agy session", async () => {
+  const first = await Run.fresh({ systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide." });
+  expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  await first.end();
+
+  const resumed = await Run.fresh({
+    stateFile: join(first.dir, "agy-session"),
+    systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.",
+  });
+  expect((await resumed.turn("r2", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  const req = resumed.requests().find((m) => m.method === "session/resume");
+  expect(req).toBeDefined();
+  expect(req!.params._meta).toEqual({
+    antigravity: {
+      systemPrompt: {
+        append: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.",
+      },
+    },
+  });
+  await resumed.end();
+});
+
+

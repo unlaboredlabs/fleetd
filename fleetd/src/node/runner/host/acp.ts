@@ -514,16 +514,23 @@ export class AcpDriver {
 
   /** The conversation the session had, else a new one. */
   #openSession(out: AcpOut): void {
-    out.replies.push(this.resumeId ? this.#request("session/resume", { what: "resume" }, { sessionId: this.resumeId, ...this.#setup() }) : this.#newSession());
+    out.replies.push(
+      this.resumeId
+        ? this.#request("session/resume", { what: "resume" }, { sessionId: this.resumeId, ...this.#setup(), ...this.#systemPromptMeta() })
+        : this.#newSession(),
+    );
+  }
+
+  #systemPromptMeta(): Record<string, unknown> {
+    // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
+    const prompt = this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    return this.#fx
+      ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
+      : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
   }
 
   #newSession(): unknown {
-    // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
-    const prompt = this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
-    const meta = this.#fx
-      ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
-      : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
-    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...meta });
+    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...this.#systemPromptMeta() });
   }
 
   /** The session is up: its model and thinking level, then the first waiting send. */
