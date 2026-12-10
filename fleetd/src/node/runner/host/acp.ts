@@ -292,6 +292,8 @@ export class AcpDriver {
   readonly #promptSha: string;
   /** Updated system instructions prepended to the next user turn after `session/resume` when the prompt changed or no hash was recorded. */
   #pendingSystemNote: string | undefined;
+  /** Runs currently carrying `#pendingSystemNote`; `.prompt-sha` is recorded only once one completes. */
+  readonly #deliveringPromptRuns = new Set<string>();
 
   constructor(
     readonly spec: AcpSpec,
@@ -505,13 +507,12 @@ export class AcpDriver {
         }
         this.#sessionId = this.resumeId;
         this.#resumed = true;
-        // Neither harness reliably replaces the persisted system prompt on `session/resume` (fx ignores it; agy's
-        // `_meta` append is ephemeral per process). When the rendered prompt changed — or no hash exists yet for a
-        // pre-existing session — prepend one superseding block to the next user turn so it lives in conversation
-        // history, and record `.prompt-sha` only once that turn is sent.
-        if (this.lastPromptSha !== this.#promptSha) {
-          this.#pendingSystemNote = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
-        }
+        // Both harnesses persist `session/new`'s system prompt across fresh processes, but neither replaces it on
+        // `session/resume` (fx ignores `systemPrompt` on resume; agy's `session/resume` `_meta` append is ephemeral
+        // per process). When the rendered prompt changed — or no hash exists yet for a pre-existing session — prepend
+        // one superseding block to the next user turn so it lives in conversation history, and record `.prompt-sha`
+        // only once that turn completes.
+        if (this.lastPromptSha !== this.#promptSha) this.#queueSystemNote();
         return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
@@ -596,12 +597,16 @@ export class AcpDriver {
     out.replies.push(this.#prompt(w.runId, w.text));
   }
 
+  #queueSystemNote(): void {
+    this.#pendingSystemNote = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
+  }
+
   #prompt(runId: string, text: string): unknown {
     let body = text;
-    if (this.#pendingSystemNote !== undefined) {
+    if (!text.trimStart().startsWith("/") && this.#pendingSystemNote !== undefined) {
       body = `${this.#pendingSystemNote}\n\n${text}`;
       this.#pendingSystemNote = undefined;
-      this.keepPromptSha(this.#promptSha);
+      this.#deliveringPromptRuns.add(runId);
     }
     return this.#request("session/prompt", { what: "prompt", runId }, { sessionId: this.#sessionId, prompt: [{ type: "text", text: body }] });
   }
@@ -624,6 +629,7 @@ export class AcpDriver {
   #promptEnded(runId: string, result: Record<string, any> | undefined, failed: string | undefined, now: Now, out: AcpOut): void {
     if (runId === this.#dropped) {
       this.#dropped = undefined;
+      if (this.#deliveringPromptRuns.delete(runId)) this.#queueSystemNote();
       out.events.push({ Withdrawn: { run_id: runId, cancelled: true, by_stop: true } });
       this.#end(runId, "Interrupted", undefined, now, out);
       if (this.#active === undefined) this.#next(now, out);
@@ -633,6 +639,7 @@ export class AcpDriver {
       // A steer agy refused ends alone, and the turn it meant to steer runs on.
       if (failed) {
         this.#steering = undefined;
+        if (this.#deliveringPromptRuns.delete(runId)) this.#queueSystemNote();
         this.#end(runId, { Failed: this.#failure(evidence({ isError: true, text: failed, nowMs: now.ms })) }, undefined, now, out);
         return;
       }
@@ -667,6 +674,13 @@ export class AcpDriver {
     else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
     else outcome = steer !== undefined ? { Superseded: { by: steer } } : this.#replied(now);
     this.#superseding = undefined;
+    if (this.#deliveringPromptRuns.delete(runId)) {
+      if (typeof outcome === "object" && "Completed" in outcome) {
+        if (this.#pendingSystemNote === undefined) this.keepPromptSha(this.#promptSha);
+      } else {
+        this.#queueSystemNote();
+      }
+    }
     this.#end(runId, outcome, usage, now, out);
     if (steer !== undefined) {
       this.#steering = undefined;
