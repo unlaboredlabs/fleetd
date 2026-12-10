@@ -320,6 +320,7 @@ function runLinkOnce(
     const finish = (end: LinkEnd) => {
       if (ended) return;
       ended = true;
+      options.signal?.removeEventListener("abort", onAbort);
       for (const t of timers) clearTimeout(t);
       timers.clear();
       linkAbort.abort();
@@ -331,6 +332,9 @@ function runLinkOnce(
       } catch {}
       resolve(end);
     };
+    const onAbort = () => finish({ kind: "lost", why: "aborted" });
+    if (options.signal?.aborted) return finish({ kind: "lost", why: "aborted" });
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     const after = (ms: number, fn: () => void) => {
       const t = setTimeout(() => {
         timers.delete(t);

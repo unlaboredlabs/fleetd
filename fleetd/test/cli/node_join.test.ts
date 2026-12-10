@@ -2,6 +2,7 @@
 // a scratch home: it enrolls and exits 0, and re-running with the spent code leaves node.json enrolled.
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import type { Hub } from "../../src/hub/api/hub.ts";
 import { serve, stop } from "../../src/hub/http/index.ts";
@@ -75,6 +76,26 @@ test.skipIf(process.platform === "darwin")("node join --mac off a Mac refuses an
     expect(joined.stderr).toContain("--mac is for the agents' Mac");
     expect(existsSync(join(node, "node.json"))).toBe(false);
   } finally {
+    scratch.done();
+  }
+});
+
+test("node join --enroll-only exits non-zero promptly on SIGTERM while connecting to an unresponsive hub", async () => {
+  const srv = createServer(() => {});
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as { port: number }).port;
+  const scratch = tempHome();
+  try {
+    const node = join(scratch.dir, "node-sigterm");
+    const pending = runNodeJoin(["join", "--workspace", `http://127.0.0.1:${port}`, "--token", "fle_test", "--machine", "m1", "--home", node, "--enroll-only"]);
+    // Wait for the TCP connection to the silent listener before signalling, so the connect/handshake is in flight.
+    await new Promise<void>((resolve) => srv.once("connection", () => resolve()));
+    process.emit("SIGTERM");
+    const res = await pending;
+    expect(res.code).toBe(1);
+    expect(JSON.parse(readFileSync(join(node, "node.json"), "utf8")).enrolled).toBe(false);
+  } finally {
+    srv.close();
     scratch.done();
   }
 });

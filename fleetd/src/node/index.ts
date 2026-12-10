@@ -344,7 +344,14 @@ async function enrollNode(home: string, config: NodeConfig, enrollToken: string)
   const identity = loadOrCreateIdentity(home);
   const boxKey = loadOrCreateBoxKey(home);
   const shutdown = new AbortController();
-  const stop = () => shutdown.abort();
+  let onSignalled: () => void = () => {};
+  const signalled = new Promise<"signalled">((resolve) => {
+    onSignalled = () => resolve("signalled");
+  });
+  const stop = () => {
+    shutdown.abort();
+    onSignalled();
+  };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   let accepted = false;
@@ -382,10 +389,15 @@ async function enrollNode(home: string, config: NodeConfig, enrollToken: string)
       signal: shutdown.signal,
     });
     // Welcomed is enrolled: return at once instead of waiting on the link's close handshake (rejoin.ts).
-    const outcome = await Promise.race([linked, acceptedP]);
+    // On SIGINT/SIGTERM before enrollment, exit promptly with non-zero so callers never treat it as enrolled.
+    const outcome = await Promise.race([linked, acceptedP, signalled]);
     if (accepted || outcome === "accepted") {
       void linked.catch(() => {});
       return 0;
+    }
+    if (outcome === "signalled") {
+      void linked.catch(() => {});
+      return 1;
     }
     const refused = outcome;
     if (refused) {
@@ -397,7 +409,7 @@ async function enrollNode(home: string, config: NodeConfig, enrollToken: string)
       }
       return 1;
     }
-    return 0;
+    return 1;
   } catch (error) {
     process.stderr.write(`fleetd: the link to the workspace failed: ${String((error as Error)?.message ?? error)}\n`);
     return 1;
