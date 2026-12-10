@@ -2,6 +2,7 @@
 // which drives the stand-in fx (./fake-fx.ts) over ACP. Which account fx gets: the workspace's key in a home of the
 // session's own, or a person's ChatGPT sign-in in their folder, never the other's credential and never the machine's.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
@@ -51,21 +52,39 @@ afterAll(async () => {
 });
 
 test("the workspace's OpenAI key runs fx via FLEETD_FX_API_KEY while a bot's OPENAI_API_KEY reaches shell commands only", async () => {
-  await call("project_env", { projectId: "p1", set: [{ name: "OPENAI_API_KEY", value: "bot-openai-key" }, { name: "OPENAI_BASE_URL", value: "https://bot.devbox.example/v1" }], remove: [] });
+  await call("project_env", {
+    projectId: "p1",
+    set: [
+      { name: "OPENAI_API_KEY", value: "bot-openai-key" },
+      { name: "OPENAI_BASE_URL", value: "https://bot.devbox.example/v1" },
+      { name: "DATABASE_URL", value: "postgres://bot-prod/db" },
+    ],
+    remove: [],
+  });
   try {
     expect((await launch("k1", { modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
     await until("the run to complete", () => summary("k1")?.latestRun?.status === "completed");
     const { argv, env } = start();
     const fxHome = join(node, "sessions", "k1", "fx");
     expect(argv).toEqual(["acp", "--ask", "--model", "gpt-6-luna"]);
-    expect(env).toMatchObject({ FLEETD_FX_API_KEY: "team-key", OPENAI_API_KEY: "bot-openai-key", OPENAI_BASE_URL: "https://bot.devbox.example/v1", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
+    expect(env).toMatchObject({ FLEETD_FX_API_KEY: "team-key", OPENAI_API_KEY: "bot-openai-key", OPENAI_BASE_URL: "https://bot.devbox.example/v1", DATABASE_URL: "postgres://bot-prod/db", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
+    // fx runs commands via `zsh -f` (which ignores BASH_ENV), so BASH_ENV must stay unset; otherwise the first
+    // child `bash` process or `#!/bin/bash` script sources env.sh and clobbers per-command env overrides.
+    expect(env.BASH_ENV).toBeUndefined();
+    expect(env.CLAUDE_ENV_FILE).toBeUndefined();
+    const child = spawnSync("bash", ["-c", 'printf "%s|%s" "$DATABASE_URL" "$OPENAI_API_KEY"'], {
+      env: { ...env, DATABASE_URL: "postgres://localhost/test", OPENAI_API_KEY: "override-key" },
+      encoding: "utf8",
+    });
+    expect(child.status).toBe(0);
+    expect(child.stdout).toBe("postgres://localhost/test|override-key");
     // fx refuses a home others can write to; the workspace key reaches it only through FLEETD_FX_API_KEY.
     expect(statSync(fxHome).mode & 0o777).toBe(0o700);
     const settings = readFileSync(join(fxHome, "settings.json"), "utf8");
     expect(settings).not.toContain("team-key");
     expect(JSON.parse(settings).providers.openai).toMatchObject({ base_url: "https://api.openai.com/v1", auth: { type: "bearer", env: "FLEETD_FX_API_KEY" } });
   } finally {
-    await call("project_env", { projectId: "p1", set: [], remove: ["OPENAI_API_KEY", "OPENAI_BASE_URL"] });
+    await call("project_env", { projectId: "p1", set: [], remove: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "DATABASE_URL"] });
   }
 });
 

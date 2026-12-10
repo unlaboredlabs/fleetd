@@ -1890,8 +1890,9 @@ export class SessionService {
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
     const project = projectVars(this.home, row.summary.projectId).filter(([n]) => !order.some(([o]) => o === n));
     const env = fx.spawnEnv(spec.env, auth, home, [...project, ...order]);
-    const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
-    if (envFile) env.BASH_ENV = envFile;
+    // fx runs commands under `zsh -f`, which ignores BASH_ENV; setting BASH_ENV here would leak into the first
+    // child `bash` process or `#!/bin/bash` script and clobber per-command overrides. Bot and order variables are
+    // already in fx's spawn env above.
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
