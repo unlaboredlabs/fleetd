@@ -150,4 +150,21 @@ describe("bot relays", () => {
     const items = rows.filter((r) => r.t === "item");
     expect(items.map((r) => r.afterRelay === true)).toEqual([false, true, false]);
   });
+
+  it("shows texts back to back with the same bot, sent or received, as one run; anything between breaks it", () => {
+    const from = (id: string, bot: string, m: number) => said(id, `2026-12-07T10:0${String(m)}:00Z`, "agent", { by: bot, lead: { handle } });
+    const to = (id: string, bot: string, m: number) => said(id, `2026-12-07T10:0${String(m)}:00Z`, "agent", { by: "lead", lead: { handle, to: bot } });
+    const rows = threadRows([
+      from("a", "Engineering", 0),
+      to("b", "Engineering", 1),
+      to("c", "Engineering", 2),
+      to("d", "Design", 3),
+      from("e", "Engineering", 4),
+      said("f", "2026-12-07T10:05:00Z", "lead"),
+      from("g", "Engineering", 6),
+      from("h", "Engineering", 7),
+    ]);
+    const runs = rows.flatMap((r) => (r.t === "item" ? [`${r.item.id}${r.relays === undefined ? "" : `:${r.relays.key}${r.relays.head ? "*" : ""}`}`] : []));
+    expect(runs).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g:g*", "h:g"]);
+  });
 });

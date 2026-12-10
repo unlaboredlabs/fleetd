@@ -25,7 +25,8 @@ import type * as Keys from "./keys";
 import { useBubbleActions } from "./actions";
 import { markOf, useShown } from "./shown";
 import { EventBody, FoldLine, SystemLine } from "./SystemLine";
-import { eventLabel } from "./systemLines";
+import { eventLabel, relayRun } from "./systemLines";
+import { RelayGroup } from "./RelayGroup";
 // The vault's import card draws from Settings' vault parts: a chunk of its own, asked for at once on the desktop and
 // once the chat has shown on the web (a card is rare; its place is busy the moment it takes to come).
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
@@ -254,8 +255,12 @@ const RowView = memo(function RowView(props: {
       return <Inline item={r.item} enter={props.enter} />;
     case "message":
       return <MessageView row={r} project={project} mineLatest={props.mineLatest} afterRelay={props.afterRelay} enter={props.enter} />;
-    case "fold":
+    case "fold": {
+      const bot = relayRun(r);
+      if (bot !== undefined)
+        return <RelayGroup row={r} name={bot} afterRelay={props.afterRelay === true} render={(m) => <MessageView row={m} project={project} mineLatest={false} afterRelay enter={undefined} />} />;
       return <FoldLine row={r} project={project} render={(m) => (m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
+    }
     case "wake":
       return <WakeRow project={project} writing={r.writing} shown={r.shown} />;
     case "screen":
@@ -641,7 +646,7 @@ export const ChatList = memo(function ChatList(props: {
           onFocus={(e) => chatKeys?.onChatFocus(e)}
           renderItem={(r, index) => {
             const prev = index > 0 ? shown[index - 1] : undefined;
-            const afterRelay = prev?.kind === "message" && isBotRelay(prev.item, prev.history);
+            const afterRelay = prev !== undefined && (prev.kind === "message" ? isBotRelay(prev.item, prev.history) : prev.kind === "fold" && relayRun(prev) !== undefined);
             return (
               <RowView
                 row={r}

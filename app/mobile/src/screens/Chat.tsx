@@ -1260,6 +1260,8 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
         <BotRelayRow
           item={row.item}
           afterRelay={row.afterRelay === true}
+          relays={row.relays}
+          lit={lit}
           more={more}
           onSelectText={actions.selectText}
           onOpenArtifact={(name, version) => actions.openArtifact(name, version)}
