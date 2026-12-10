@@ -52,17 +52,27 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
 
 /**
- * The words agy ends a turn with when it gave up on the model: past its own tries at a call that got no answer (a
- * dropped connection, a reset, an endpoint that didn't answer) or kept answering busy. agy says it as the turn's last
- * text and answers the prompt `end_turn`, as if the work were done; fleetd ends it Failed in those words instead
- * (`network`, `overloaded`), so the node tries the turn again as it does Claude's.
+ * The words agy ends a turn with when it gave up on the model, past its own tries (some 2.5 minutes of them): a call
+ * that got no answer (a dropped or reset connection, an endpoint that didn't answer), one the endpoint kept refusing
+ * (`⚠ agent executor error: … Error 503, Message: …`), or a model that kept being busy. agy says it as the turn's last
+ * line and answers the prompt `end_turn`, as if the work were done; fleetd ends the turn Failed in those words instead,
+ * classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit), so the node tries the turn
+ * again as it does Claude's.
  */
-const AGY_GAVE_UP = [/there was a network issue connecting to the server, please try again\.?$/i, /our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
+const AGY_GAVE_UP = [/^there was a network issue connecting to the server, please try again\.?$/i, /^our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
+/** agy's own failed turn, as it prints one: `⚠ ` first, only ever in agy's own words. */
+const AGY_FAILED = /^⚠\s*(agent executor error:.*)$/u;
 
-/** agy's words for giving up, when `reply` ends with them. */
-export function gaveUp(reply: string): string | undefined {
-  const last = reply.trimEnd().split("\n").pop()!.replace(/^\W+/u, "").trim();
-  return AGY_GAVE_UP.some((r) => r.test(last)) ? last : undefined;
+/** agy's words for giving up, when `reply`'s last line is them, with the HTTP status they name. */
+export function gaveUp(reply: string): { text: string; status?: number } | undefined {
+  const last = reply.trimEnd().split("\n").pop()!.trim();
+  const failed = AGY_FAILED.exec(last)?.[1];
+  if (failed !== undefined) {
+    const status = Number(/\bError (\d{3})\b/.exec(failed)?.[1]);
+    return { text: failed, ...(status ? { status } : {}) };
+  }
+  const text = last.replace(/^\W+/u, "");
+  return AGY_GAVE_UP.some((r) => r.test(text)) ? { text } : undefined;
 }
 
 /** A glob as Claude's permission rules read one: `*` is any run of characters. */
@@ -657,7 +667,7 @@ export class AcpDriver {
   #replied(now: Now): RunOutcome {
     const notice = this.#fx ? undefined : gaveUp(this.#reply);
     if (notice === undefined) return { Completed: { text: this.#reply } };
-    return { Failed: this.#failure(evidence({ isError: true, text: notice, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
+    return { Failed: this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
   }
 
   #failure(e: FailureEvidence): RunFailure {
