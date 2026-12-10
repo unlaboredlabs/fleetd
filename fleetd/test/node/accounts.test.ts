@@ -131,6 +131,58 @@ test("the workspace's key keeps its endpoint, lists the gateway's models, and re
   expect(existsSync(join(nodeHome, "claude-accounts", "hub.json"))).toBe(false);
 });
 
+test("claude_models lists the Gemini and OpenAI endpoints' served models with pagination and key masking", async () => {
+  let geminiKeySeen = null as string | null;
+  let openaiAuthSeen = null as string | null;
+  const api = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1beta/models") {
+        geminiKeySeen = req.headers.get("x-goog-api-key");
+        if (url.searchParams.get("pageToken") === "p2") {
+          return Response.json({ models: [{ name: "models/gemini-4-hydrogen-high" }] });
+        }
+        return Response.json({
+          models: [{ name: "models/gemini-4-neon-high", displayName: "Gemini 4 Neon High" }],
+          nextPageToken: "p2",
+        });
+      }
+      if (url.pathname === "/models") {
+        openaiAuthSeen = req.headers.get("authorization");
+        return Response.json({ data: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.1-terra" }] });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  try {
+    expect((await ok("claude_models", { provider: "google" })).error).toBe("this machine holds no Gemini key");
+    expect((await ok("claude_models", { provider: "openai" })).error).toBe("this machine holds no OpenAI key");
+    const endpoint = `http://127.0.0.1:${api.port}`;
+    await ok("gemini_key", { set: { sealed: sealed("gem-secret-key"), endpoint } });
+    await ok("openai_key", { set: { sealed: sealed("sk-openai-secret"), endpoint } });
+
+    expect(await ok("claude_models", { provider: "google" })).toEqual({
+      kind: "claude_models",
+      models: [
+        { id: "gemini-4-neon-high", displayName: "Gemini 4 Neon High" },
+        { id: "gemini-4-hydrogen-high" },
+      ],
+    });
+    expect(geminiKeySeen).toBe("gem-secret-key");
+
+    expect(await ok("claude_models", { provider: "openai" })).toEqual({
+      kind: "claude_models",
+      models: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.1-terra" }],
+    });
+    expect(openaiAuthSeen).toBe("Bearer sk-openai-secret");
+  } finally {
+    api.stop(true);
+  }
+  await ok("gemini_key");
+  await ok("openai_key");
+});
+
 const FAKE_TOKEN = "ops_devbox-fake-service-account";
 /** The Rust tests' fake `@1password/sdk` (browser/onepassword.rs `fake_sdk`), at the pinned version. */
 function fakeSdk(): boolean {

@@ -116,6 +116,8 @@ export const CAP_VAULT = "vault";
 /** Fills from `vault_fill` and a purchase claim's `sealedCard` (node_link.rs CAP_VAULT_FILL). */
 export const CAP_VAULT_FILL = "vault_fill";
 export const CAP_CLAUDE_MODELS = "claude_models";
+/** `claude_models` with `provider` ("google" | "openai"): the node lists what the workspace's Gemini or OpenAI key's endpoint serves. */
+export const CAP_PROVIDER_MODELS = "provider_models";
 /** `gemini_key`: the node keeps the team's Gemini API key, which its agents on Google run on without a bot's own. */
 export const CAP_GEMINI_KEY = "gemini_key";
 /** `gemini_key_test`: the node asks Google whether the team's Gemini key it holds works (one model list, no model run). */
