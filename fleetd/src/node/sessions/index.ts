@@ -31,6 +31,7 @@ import * as fx from "../runner/fx.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
+import { WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
@@ -2068,6 +2069,7 @@ export class SessionService {
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;
     // A writer's commits name its task, so its work merged by hand is found from git alone, and it pushes only a tree
     // its repo's pre-push check passed on.
+    if (role === "worker" && row.local.branch) env[WRITER_ENV] = "1";
     const task = row.local.branch ? hooks.branchTask(row.local.branch) : undefined;
     if (task && existsSync(row.local.cwd)) {
       try {

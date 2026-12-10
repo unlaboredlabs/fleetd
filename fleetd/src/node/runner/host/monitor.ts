@@ -117,13 +117,18 @@ export class HostMonitors {
     return this.arm(req);
   }
 
-  arm(req: MonitorRequest): MonitorResponse {
+  hasActive(): boolean {
+    return this.#active.size > 0;
+  }
+
+  arm(req: MonitorRequest, opts?: { wakeNote?: string }): MonitorResponse {
     if (this.#stopped) return { ok: false, error: "Session host is shutting down." };
     const id = `mon-${++this.#seq}`;
     const description = typeof req.description === "string" && req.description.trim() ? req.description.trim() : undefined;
     const label = description ?? id;
     const timeoutMs = clampTimeout(req.timeout_ms);
     const cwd = typeof req.cwd === "string" && req.cwd.trim() ? req.cwd : this.#cwd;
+    const wakeSuffix = opts?.wakeNote ? `\n\n${opts.wakeNote}` : "";
 
     const env: Record<string, string | undefined> = { ...this.#env, [SESSION_MARKER]: this.#marker };
     // Source the session's shell env script (bot and order vars, harness creds cleared) as Bash tool commands do.
@@ -156,7 +161,7 @@ export class HostMonitors {
       pendingLines = [];
       lastWakeMs = Date.now();
       wokeOnce = true;
-      this.#onWake(`Monitor "${label}" output:\n${lines}`);
+      this.#onWake(`Monitor "${label}" output:\n${lines}${wakeSuffix}`);
     };
 
     const scheduleLine = (line: string) => {
@@ -190,7 +195,7 @@ export class HostMonitors {
           : "";
       pendingLines = [];
       if (extra || !wokeOnce || reason.startsWith("timed out")) {
-        this.#onWake(`Monitor "${label}" ${reason}.${extra}`);
+        this.#onWake(`Monitor "${label}" ${reason}.${extra}${wakeSuffix}`);
       }
     };
 

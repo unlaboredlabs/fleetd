@@ -31,7 +31,17 @@ import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reap
 import { ACP_ENV } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
 import { fxKeyRelay } from "./fx_relay.ts";
-import { HostMonitors, MONITOR_SOCK_ENV } from "./monitor.ts";
+import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
+import {
+  gitHead,
+  inspectUnpushed,
+  isWriterSession,
+  MAX_UNPUSHED_RESUMES,
+  MAX_UNPUSHED_SESSION,
+  runningCheckMonitor,
+  syntheticMonitorItem,
+  unpushedWakeMessage,
+} from "./unpushed.ts";
 
 export { ACP_ENV };
 
@@ -173,10 +183,11 @@ export async function startSession(program: string, given: string[], sessionId: 
   // commands inherit.
   const keyRelay = fxKeyRelay(spec, env);
   let live: Live | undefined;
+  const cwd = spec?.cwd ?? process.cwd();
   const monitors = new HostMonitors({
     env,
     marker,
-    cwd: spec?.cwd ?? process.cwd(),
+    cwd,
     onWake: (text) => live?.wakeFromMonitor(text),
     onAllEnded: () => live?.monitorsEnded(),
   });
@@ -200,7 +211,7 @@ export async function startSession(program: string, given: string[], sessionId: 
       reject(error);
     });
   });
-  live = new Live(sessionId, child, marker, driver, monitors, onEvent);
+  live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent);
   return live.handle();
 }
 
@@ -219,6 +230,13 @@ class Live {
   #ended = 0;
   #endedWaiter: (() => void) | undefined;
   #monitorSeq = 0;
+  readonly #writer: boolean;
+  readonly #sessionStartHead: string | undefined;
+  #claudeWatches = new Map<string, number>();
+  #askedLeadInRun = false;
+  #lastUnpushedHead: string | undefined;
+  #unpushedHeadCount = 0;
+  #unpushedTotal = 0;
 
   constructor(
     readonly sessionId: string,
@@ -226,9 +244,13 @@ class Live {
     readonly marker: string,
     readonly mapper: Driver,
     readonly monitors: HostMonitors,
+    readonly cwd: string,
+    env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,
   ) {
     this.pid = child.pid!;
+    this.#writer = isWriterSession(cwd, env);
+    this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
     track(this.pid);
     child.on("error", (e) => warn(`claude: ${e.message}`));
     child.stdin!.on("error", () => {});
@@ -373,9 +395,144 @@ class Live {
         }
       } else {
         this.#flushDelta();
+        this.#observeEvent(event);
+        if (typeof event === "object" && "RunEnded" in event) {
+          this.#handleRunEnded(event);
+          continue;
+        }
         this.#queue.push(event);
       }
     }
+  }
+
+  #observeEvent(event: RunnerEvent): void {
+    if (typeof event !== "object" || event === null) return;
+    if ("RunStarted" in event) {
+      this.#askedLeadInRun = false;
+      return;
+    }
+    if ("WatchEnded" in event) {
+      if (event.WatchEnded.tool_use_id !== "*") this.#claudeWatches.delete(event.WatchEnded.tool_use_id);
+      return;
+    }
+    if ("Item" in event) {
+      const item = event.Item;
+      if (item.status !== "completed") return;
+      if (item.kind.type === "tool") {
+        if (item.kind.toolName === "mcp__fleetd__ask_lead" || item.kind.toolName === "ask_lead") {
+          this.#askedLeadInRun = true;
+        } else if (item.kind.toolName === "Monitor") {
+          const input = (item.kind.input ?? {}) as { timeout_ms?: unknown };
+          const ms =
+            typeof input.timeout_ms === "number" && Number.isFinite(input.timeout_ms) && input.timeout_ms >= 0
+              ? Math.min(Math.round(input.timeout_ms), MONITOR_MAX_MS)
+              : MONITOR_DEFAULT_MS;
+          this.#claudeWatches.set(item.id, Date.now() + ms + 60_000);
+        }
+      } else if (item.kind.type === "command" && item.kind.background) {
+        this.#claudeWatches.set(item.id, Date.now() + MONITOR_MAX_MS + 60_000);
+      }
+    }
+  }
+
+  #hasActiveWatch(nowMs: number): boolean {
+    for (const [id, until] of this.#claudeWatches) {
+      if (until <= nowMs) this.#claudeWatches.delete(id);
+    }
+    return this.monitors.hasActive() || this.#claudeWatches.size > 0;
+  }
+
+  /** Prevents a writer from ending a turn with a running background pre-push check or unpushed local commits and no
+   * armed wake: either arms a host monitor on the running check, or resumes the writer immediately to push first. */
+  #handleRunEnded(event: Extract<RunnerEvent, { RunEnded: unknown }>): void {
+    const body = event.RunEnded;
+    const completed = typeof body.outcome === "object" && "Completed" in body.outcome;
+    const untold = body.untold_watches?.length ?? 0;
+    const askedLead = this.#askedLeadInRun;
+    this.#askedLeadInRun = false;
+
+    if (
+      !this.#writer ||
+      this.#phase !== "running" ||
+      !completed ||
+      untold > 0 ||
+      this.mapper.hasOpenRun() ||
+      this.#hasActiveWatch(Date.now())
+    ) {
+      this.#queue.push(event);
+      return;
+    }
+
+    const found = inspectUnpushed({
+      cwd: this.cwd,
+      sessionStartHead: this.#sessionStartHead,
+      sessionPid: this.pid,
+      marker: this.marker,
+    });
+    if (!found) {
+      this.#queue.push(event);
+      return;
+    }
+
+    if (found.kind === "running_check") {
+      if (this.#unpushedTotal >= MAX_UNPUSHED_SESSION) {
+        this.#queue.push(event);
+        return;
+      }
+      this.#unpushedTotal++;
+      const { command, description, wakeNote } = runningCheckMonitor(found);
+      const armed = this.monitors.arm(
+        { command, description, timeout_ms: MONITOR_MAX_MS, cwd: found.topLevel },
+        { wakeNote },
+      );
+      if (armed.ok) {
+        this.#queue.push(
+          syntheticMonitorItem(
+            armed.id,
+            body.run_id,
+            description,
+            command,
+            MONITOR_MAX_MS,
+            "Auto-armed by fleetd for the running background pre-push check.",
+          ),
+        );
+      }
+      this.#queue.push(event);
+      return;
+    }
+
+    if (askedLead) {
+      this.#queue.push(event);
+      return;
+    }
+    if (found.headSha !== this.#lastUnpushedHead) {
+      this.#lastUnpushedHead = found.headSha;
+      this.#unpushedHeadCount = 0;
+    }
+    if (this.#unpushedHeadCount >= MAX_UNPUSHED_RESUMES || this.#unpushedTotal >= MAX_UNPUSHED_SESSION) {
+      this.#queue.push(event);
+      return;
+    }
+    this.#unpushedHeadCount++;
+    this.#unpushedTotal++;
+
+    const watchId = `fleetd-unpushed-${++this.#monitorSeq}`;
+    const wakeText = unpushedWakeMessage(found);
+    // Keep SessionService.#stopIdle from closing the process (especially Claude) before RunStarted arrives.
+    this.#queue.push(
+      syntheticMonitorItem(
+        watchId,
+        body.run_id,
+        "unpushed commits",
+        "git status",
+        60_000,
+        "Resuming writer to push local commits.",
+      ),
+    );
+    this.#queue.push(event);
+    this.#queue.push({ WatchEnded: { tool_use_id: watchId } });
+    const runId = `${this.sessionId}-unpushed-${this.#monitorSeq}`;
+    this.#take(this.mapper.send(runId, wakeText, "plain"));
   }
 
   #flushDelta(): void {
