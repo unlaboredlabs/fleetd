@@ -10,20 +10,30 @@ export const DEFLATE_FEATURE = "deflate";
 const INFLATE_MAX_BYTES = 64 * 1024 * 1024;
 
 const TAIL = new Uint8Array([0, 0, 0xff, 0xff]);
+const nativeDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8", { fatal: false }) : null;
 
-/** UTF-8 to text: Hermes may have no TextDecoder. Sequences that aren't UTF-8 come out as U+FFFD, as TextDecoder's. */
+/** UTF-8 to text: uses native TextDecoder when available, else fast ASCII-chunked UTF-8 decode with U+FFFD replacement. */
 export const decodeUtf8 = (bytes: Uint8Array): string => {
+  if (nativeDecoder !== null) return nativeDecoder.decode(bytes);
+  const len = bytes.length;
   const units: number[] = [];
   let out = "";
   const flush = () => {
+    if (units.length === 0) return;
     out += String.fromCharCode.apply(null, units);
     units.length = 0;
   };
-  for (let i = 0; i < bytes.length; ) {
+  for (let i = 0; i < len; ) {
     const b = bytes[i]!;
-    const n = b < 0x80 ? 0 : b >> 5 === 6 ? 1 : b >> 4 === 14 ? 2 : b >> 3 === 30 ? 3 : -1;
-    let cp = n === 0 ? b : b & (0x3f >> n);
-    let ok = n >= 0 && i + n < bytes.length;
+    if (b < 0x80) {
+      units.push(b);
+      i += 1;
+      if (units.length >= 8192) flush();
+      continue;
+    }
+    const n = b >> 5 === 6 ? 1 : b >> 4 === 14 ? 2 : b >> 3 === 30 ? 3 : -1;
+    let cp = b & (0x3f >> n);
+    let ok = n >= 0 && i + n < len;
     for (let k = 1; ok && k <= n; k++) {
       const c = bytes[i + k]!;
       ok = c >> 6 === 2;
@@ -62,12 +72,13 @@ export class FrameInflater {
   text(message: ArrayBuffer | Uint8Array): string | null {
     if (this.#broken) return null;
     const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
-    const input = new Uint8Array(bytes.length + TAIL.length);
-    input.set(bytes);
-    input.set(TAIL, bytes.length);
     this.#chunks = [];
     this.#size = 0;
-    this.#inflate.push(input, Z_SYNC_FLUSH);
+    // Push payload then the 4-byte sync-flush tail directly without allocating/copying a combined buffer.
+    if (bytes.length > 0) this.#inflate.push(bytes, false);
+    if (this.#inflate.err === 0 && !this.#inflate.ended && this.#size <= INFLATE_MAX_BYTES) {
+      this.#inflate.push(TAIL, Z_SYNC_FLUSH);
+    }
     if (this.#inflate.err !== 0 || this.#inflate.ended || this.#size > INFLATE_MAX_BYTES) {
       this.#broken = true;
       return null;

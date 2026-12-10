@@ -12,7 +12,7 @@ import { Image, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from "react-native-reanimated";
 import { sentenceCase, useSteady, wakeShown, workedFor } from "../desktop";
 import { LOOP_BEATS } from "../glyph";
-import { useHub } from "../hubContext";
+import { shallowEqual, useHubSelect } from "../hubContext";
 import type { Key } from "../store";
 import { mono, space, type, useTheme } from "../theme";
 import { codeRuns, leadActivityOf, SWEEP, SWEEP_WIDTH, turnView } from "../turn";
@@ -34,18 +34,28 @@ interface Words {
 }
 
 export function TurnLine({ chatKey, writing, still }: { chatKey: Key; writing: boolean; still: boolean }) {
-  // The hub's state, which only this line reads: the thread doesn't draw again with it.
-  const { state } = useHub();
-  const running = state.chatStates[chatKey]?.leadWorking === true;
-  const activity = leadActivityOf(state, chatKey);
-  const since = state.turnSince[chatKey];
-  const ended = state.turnWorked[chatKey];
+  // Scoped subscription: only redraws when this chat's turn/activity/wake state actually changes.
+  const slice = useHubSelect(
+    (state) => ({
+      running: state.chatStates[chatKey]?.leadWorking === true,
+      activity: leadActivityOf(state, chatKey),
+      since: state.turnSince[chatKey],
+      ended: state.turnWorked[chatKey],
+      asked: chatWakeIn(state, chatKey, writing) !== undefined,
+      waking: wakeShown(wakeIn(state, chatKey, writing)),
+    }),
+    shallowEqual,
+  );
+  const running = slice?.running === true;
+  const activity = slice?.activity;
+  const since = slice?.since;
+  const ended = slice?.ended;
   const theme = useTheme();
   const reduce = useReduceMotion();
   // A turn of yours (one your message waited on) seen running here, by its start: only its end says "Worked for" here,
   // not one long over as the chat opens, nor the lead's own turns (an agent's news, an automation), which change
   // nothing over the composer (D855).
-  const asked = chatWakeIn(state, chatKey, writing) !== undefined;
+  const asked = slice?.asked === true;
   const [seen, setSeen] = useState<number>();
   if (running && asked && since !== undefined && seen !== since) setSeen(since);
   const over = !running && ended !== undefined && ended.since === seen;
@@ -57,7 +67,7 @@ export function TurnLine({ chatKey, writing, still }: { chatKey: Key; writing: b
   }, [over, seen]);
   // The lead at its turn: while your message waits the bot in the reply's place says it (WakeRow.tsx), and on its own
   // turns (an agent's news, an automation) only the header's "Working…" does. So the line says nothing then.
-  const waking = wakeShown(wakeIn(state, chatKey, writing));
+  const waking = slice?.waking === true;
   const view = running && !waking ? turnView(writing ? { kind: "writing" } : activity, since, 0) : undefined;
   // A turn under a second says nothing: "Worked for 0s" reads as nothing having happened.
   const worked = over && held !== seen && ended.until - ended.since >= 1000 ? workedFor(ended.until - ended.since) : undefined;

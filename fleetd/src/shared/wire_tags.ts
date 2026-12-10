@@ -183,6 +183,7 @@ export const LEAD_CALLS = [
   "mac_where",
   "mac_send",
   "mcp_oauth_renew",
+  "github_token_renew",
   "project_message",
   "factory_status",
   "chat_search",

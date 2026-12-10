@@ -6,7 +6,7 @@
 // again on the main thread as the first screen comes up.
 import { Directory, File, Paths } from "expo-file-system";
 import type { AttachmentGetOutput } from "./desktop";
-import type { CacheStore, PreviewStore } from "./session";
+import type { CacheStore, PreviewRef, PreviewStore } from "./session";
 
 const file = (): File => new File(Paths.cache, "hub.json");
 
@@ -53,6 +53,15 @@ export const diskMeImage = {
 };
 
 const previews = (): Directory => new Directory(Paths.cache, "previews");
+let previewsDirReady = false;
+const ensurePreviewsDir = (): Directory => {
+  const d = previews();
+  if (!previewsDirReady) {
+    d.create({ intermediates: true, idempotent: true });
+    previewsDirReady = true;
+  }
+  return d;
+};
 
 /** A hub's address as a short file-safe name: attachment ids are each hub's own. */
 const hubName = (hub: string): string => {
@@ -61,12 +70,24 @@ const hubName = (hub: string): string => {
   return h.toString(36);
 };
 
-const previewFile = (hub: string, attachmentId: string): File => new File(previews(), `${hubName(hub)}-${attachmentId.replace(/[^A-Za-z0-9]/gu, "")}.json`);
+const safeId = (hub: string, attachmentId: string): string => `${hubName(hub)}-${attachmentId.replace(/[^A-Za-z0-9]/gu, "")}`;
+const extOf = (mime: string): string => (mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : mime === "image/gif" ? "gif" : "jpg");
+
+const legacyPreviewFile = (hub: string, attachmentId: string): File => new File(previews(), `${safeId(hub, attachmentId)}.json`);
+const metaFile = (hub: string, attachmentId: string): File => new File(previews(), `${safeId(hub, attachmentId)}.meta.json`);
+const imageFile = (hub: string, attachmentId: string, ext: string): File => new File(previews(), `${safeId(hub, attachmentId)}.${ext}`);
+
+interface StoredPreviewMeta {
+  readonly mime: string;
+  readonly name: string;
+  readonly preview?: boolean | undefined;
+  readonly ext: string;
+}
 
 export const diskPreviews: PreviewStore = {
   load: (hub, attachmentId) => {
     try {
-      const f = previewFile(hub, attachmentId);
+      const f = legacyPreviewFile(hub, attachmentId);
       return f.exists ? (JSON.parse(f.textSync()) as AttachmentGetOutput) : null;
     } catch {
       return null;
@@ -74,12 +95,54 @@ export const diskPreviews: PreviewStore = {
   },
   save: (hub, attachmentId, preview) => {
     try {
-      previews().create({ intermediates: true, idempotent: true });
-      void previewFile(hub, attachmentId)
+      ensurePreviewsDir();
+      void legacyPreviewFile(hub, attachmentId)
         .write(JSON.stringify(preview))
         .catch(() => undefined);
     } catch {
       // Not kept: it is read from the hub next time.
+    }
+  },
+  loadUri: (hub, attachmentId): PreviewRef | null => {
+    try {
+      const m = metaFile(hub, attachmentId);
+      if (m.exists) {
+        const meta = JSON.parse(m.textSync()) as Partial<StoredPreviewMeta>;
+        if (typeof meta.mime === "string" && typeof meta.name === "string" && typeof meta.ext === "string") {
+          const img = imageFile(hub, attachmentId, meta.ext);
+          if (img.exists) return { attachmentId, uri: img.uri, mime: meta.mime, name: meta.name, ...(meta.preview === true ? { preview: true } : {}) };
+        }
+      }
+      // Migrate a legacy .json preview into a binary file once so Image renders via file:// with zero base64 in JS heap.
+      const legacy = legacyPreviewFile(hub, attachmentId);
+      if (legacy.exists) {
+        const parsed = JSON.parse(legacy.textSync()) as AttachmentGetOutput;
+        const saved = diskPreviews.saveUri?.(hub, attachmentId, parsed) ?? null;
+        try {
+          legacy.delete();
+        } catch {
+          // Best-effort cleanup.
+        }
+        return saved;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+  saveUri: (hub, attachmentId, preview): PreviewRef | null => {
+    try {
+      ensurePreviewsDir();
+      const ext = extOf(preview.mime);
+      const img = imageFile(hub, attachmentId, ext);
+      img.writeSync(preview.dataB64, { encoding: "base64" });
+      const meta: StoredPreviewMeta = { mime: preview.mime, name: preview.name, ext, ...(preview.preview === true ? { preview: true } : {}) };
+      void metaFile(hub, attachmentId)
+        .write(JSON.stringify(meta))
+        .catch(() => undefined);
+      return { attachmentId, uri: img.uri, mime: preview.mime, name: preview.name, ...(preview.preview === true ? { preview: true } : {}) };
+    } catch {
+      return null;
     }
   },
 };
@@ -98,6 +161,7 @@ export const forgetPreviews = (hubs: readonly string[]): void => {
 };
 
 export const forgetCache = (): void => {
+  previewsDirReady = false;
   try {
     for (const f of [file(), meFile()]) if (f.exists) f.delete();
     const d = previews();

@@ -109,6 +109,9 @@ export class FakePorts implements TaskPorts {
   /** When set, how `latestText` reads a thread instead: a slow or silent node. */
   latestRead: ((thread: ThreadRef) => Promise<string | undefined>) | undefined;
   latestText = async (thread: ThreadRef) => (this.latestRead ? this.latestRead(thread) : this.latest);
+  /** Whether a command the agent runs in the background may still be running; undefined: the node couldn't say. */
+  background: boolean | undefined = false;
+  backgroundRunning = async () => this.background;
   runCommand = async (machineId: string, cwd: string, argv: string[]): Promise<CmdOutput | undefined> => {
     this.commands.push({ machineId, cwd, argv });
     if (argv.join(" ") === "git remote get-url origin") return { exitCode: 0, outputTail: `${this.remote}\n` };
