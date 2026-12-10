@@ -1877,7 +1877,8 @@ export class SessionService {
    * an endpoint the machine set would get it, else signed in as the machine's own fx is (`fx login codex`), and the
    * ACP spec its host drives it with (runner/host/acp.ts). A key session keeps its conversations in an fx home of its
    * own, whose settings read the workspace key from `FLEETD_FX_API_KEY` so the bot's own `OPENAI_API_KEY` and
-   * `OPENAI_BASE_URL` reach shell commands without hijacking fx. */
+   * `OPENAI_BASE_URL` reach shell commands without hijacking fx. The session host takes that variable out of fx's
+   * environment and relays fx's model calls with it (runner/host/fx_relay.ts), so no shell command of fx's sees it. */
   async #fx(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
     let program: string;
     try {

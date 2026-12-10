@@ -1,6 +1,6 @@
 // The chat's keys: the list is one Tab stop, as Linear's and Slack's are, not two per message. Tabbing in lands on the
-// newest bubble in view; ↑/↓ go from bubble to bubble, → into a bubble's own actions (reply, its receipt) and
-// ← back; Tab and Shift+Tab leave the list from wherever in it.
+// newest bubble in view; ↑/↓ go from bubble to bubble, → into a bubble's own actions (its receipt, reply) one by one
+// and ← back; Tab and Shift+Tab leave the list from wherever in it.
 import type { FocusEvent, KeyboardEvent } from "react";
 
 const BUBBLE = "[data-bubble]";
@@ -52,11 +52,11 @@ export function onChatKey(e: KeyboardEvent<HTMLElement>): void {
     if (go(next)) e.preventDefault();
     return;
   }
-  if (e.key === "ArrowRight" && bubble !== null && line !== null) {
-    if (go(line.querySelector<HTMLElement>(ACTIONS) ?? undefined)) e.preventDefault();
-    return;
-  }
-  if (e.key === "ArrowLeft" && bubble === null && line !== null) {
-    if (go(line.querySelector<HTMLElement>(BUBBLE) ?? undefined)) e.preventDefault();
+  // → and ← step through the line in order: the bubble, then each action (its receipt, then reply), so one never
+  // hides the next.
+  if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && line !== null) {
+    const stops = [line.querySelector<HTMLElement>(BUBBLE), ...line.querySelectorAll<HTMLElement>(ACTIONS)].filter((el) => el !== null);
+    const i = stops.indexOf(bubble ?? at);
+    if (i >= 0 && go(stops[e.key === "ArrowRight" ? i + 1 : i - 1])) e.preventDefault();
   }
 }

@@ -24,11 +24,13 @@ import type { ReviewSpawn, TaskView, TrainHost } from "../train/host.ts";
 import { globRegex, matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
 import type { PromptSetLike } from "../train/prompts.ts";
 import type { Train } from "../train/service.ts";
-import type { LimitStop } from "./endings.ts";
-import { findingText, where } from "./finding_text.ts";
+import { limitStop, type LimitStop } from "./endings.ts";
+import { checkFindingsText, findingText } from "./finding_text.ts";
 import * as panelRules from "./panel_rules.ts";
 import {
   type CheckAnswer,
+  checkBatchTitle,
+  type CheckTarget,
   EXTRA_LANES,
   type ExtraLane,
   type Lane,
@@ -38,13 +40,16 @@ import {
   mergeFindings,
   needsCheck,
   panelWhy,
+  planChecks,
+  type ProofAnswer,
+  type ProofNeed,
+  resolveCheckVerdicts,
   REVERT_DAYS,
   RISKY_LINES,
   samePlace,
 } from "./panel_rules.ts";
 import { oneLine, revertBar, type RevertOf, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
 import {
-  checkModelFor,
   COMPANY_DISPLAY,
   type CouncilMember,
   councilMembers,
@@ -53,7 +58,7 @@ import {
   lowRiskReviewer,
   strongestOf,
 } from "./second.ts";
-import type { MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
+import type { CheckVerdict, MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** How often a lane starts on one patch, limits aside, before it holds the PR. */
 export const LANE_TRIES = 2;
@@ -182,17 +187,6 @@ type CouncilVerdict = {
   model?: string;
   findings: ReviewFinding[];
   resolved?: MustFixAnswer[];
-};
-
-type ProofAnswer = {
-  taskId: string;
-  n: number;
-  kind?: "breaker" | "check";
-  company?: AiCompany;
-  model?: string;
-  outcome?: "upheld" | "refuted";
-  why?: string;
-  repro?: Repro;
 };
 
 type CouncilMerged = Merged & {
@@ -388,12 +382,16 @@ export class Panel {
   private readonly limitedUntil = new Map<string, number>();
   /** Per-task company/model metadata fallback when `review_tasks` predates the council migration. */
   private readonly taskMeta = new Map<string, { company: AiCompany; model: string }>();
-  /** Per-check proof metadata fallback when `review_checks` predates the council migration. */
-  private readonly checkMeta = new Map<string, { kind: "breaker" | "check"; company?: AiCompany; model?: string; repro?: Repro }>();
+  /** Per-check proof metadata fallback when `review_checks` predates the council/batch migrations. */
+  private readonly checkMeta = new Map<
+    string,
+    { kind: "breaker" | "check"; company?: AiCompany; model?: string; repro?: Repro; checkId?: string; blocking?: boolean; outOfScope?: boolean; duplicateOf?: string }
+  >();
   /** Saved round context per patch for retries/respawns. */
   private readonly contexts = new Map<string, RoundContext>();
   private hasTaskMetaCache: boolean | undefined;
   private hasCheckMetaCache: boolean | undefined;
+  private hasCheckBatchMetaCache: boolean | undefined;
   private hasProfilesTableCache: boolean | undefined;
 
   constructor(private readonly g: PanelGate) {}
@@ -420,6 +418,15 @@ export class Panel {
       this.hasCheckMetaCache = cols.includes("kind") && cols.includes("company") && cols.includes("model") && cols.includes("repro");
     }
     return this.hasCheckMetaCache;
+  }
+
+  private hasCheckBatchMeta(): boolean {
+    if (this.hasCheckBatchMetaCache === undefined) {
+      const cols = this.db.query<{ name: string }, []>("PRAGMA table_info(review_checks)").all().map((c) => c.name);
+      this.hasCheckBatchMetaCache =
+        cols.includes("check_id") && cols.includes("blocking") && cols.includes("out_of_scope") && cols.includes("duplicate_of");
+    }
+    return this.hasCheckBatchMetaCache;
   }
 
   private hasProfilesTable(): boolean {
@@ -610,12 +617,24 @@ export class Panel {
   }
 
   private proofAnswers(): ProofAnswer[] {
-    if (this.hasCheckMeta()) {
+    if (this.hasCheckMeta() && this.hasCheckBatchMeta()) {
       return this.db
         .query<
-          { task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null },
+          {
+            task_id: string;
+            n: number;
+            kind: string | null;
+            company: string | null;
+            model: string | null;
+            outcome: string | null;
+            blocking: number | null;
+            out_of_scope: number | null;
+            duplicate_of: string | null;
+            why: string | null;
+            repro: string | null;
+          },
           []
-        >("SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks")
+        >("SELECT task_id, n, kind, company, model, outcome, blocking, out_of_scope, duplicate_of, why, repro FROM review_checks")
         .all()
         .map((r) => {
           let repro: Repro | undefined;
@@ -632,6 +651,40 @@ export class Panel {
             ...(company ? { company } : {}),
             ...(r.model ? { model: r.model } : {}),
             ...(r.outcome === "upheld" || r.outcome === "refuted" ? { outcome: r.outcome } : {}),
+            ...(r.blocking !== null ? { blocking: r.blocking !== 0 } : {}),
+            ...(r.out_of_scope === 1 ? { outOfScope: true } : {}),
+            ...(r.duplicate_of !== null ? { duplicateOf: r.duplicate_of } : {}),
+            ...(r.why !== null ? { why: r.why } : {}),
+            ...(repro ? { repro } : {}),
+          };
+        });
+    }
+    if (this.hasCheckMeta()) {
+      return this.db
+        .query<
+          { task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null },
+          []
+        >("SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks")
+        .all()
+        .map((r) => {
+          let repro: Repro | undefined;
+          if (r.repro) {
+            try {
+              repro = JSON.parse(r.repro) as Repro;
+            } catch {}
+          }
+          const company = r.company === "claude" || r.company === "google" || r.company === "openai" ? r.company : undefined;
+          const meta = this.checkMeta.get(`${r.task_id}#${r.n}`);
+          return {
+            taskId: r.task_id,
+            n: r.n,
+            ...(r.kind === "breaker" || r.kind === "check" ? { kind: r.kind } : {}),
+            ...(company ? { company } : {}),
+            ...(r.model ? { model: r.model } : {}),
+            ...(r.outcome === "upheld" || r.outcome === "refuted" ? { outcome: r.outcome } : {}),
+            ...(meta?.blocking !== undefined ? { blocking: meta.blocking } : {}),
+            ...(meta?.outOfScope === true ? { outOfScope: true } : {}),
+            ...(meta?.duplicateOf !== undefined ? { duplicateOf: meta.duplicateOf } : {}),
             ...(r.why !== null ? { why: r.why } : {}),
             ...(repro ? { repro } : {}),
           };
@@ -644,6 +697,9 @@ export class Panel {
         ...(meta?.kind ? { kind: meta.kind } : {}),
         ...(meta?.company ? { company: meta.company } : {}),
         ...(meta?.model ? { model: meta.model } : {}),
+        ...(meta?.blocking !== undefined ? { blocking: meta.blocking } : {}),
+        ...(meta?.outOfScope === true ? { outOfScope: true } : {}),
+        ...(meta?.duplicateOf !== undefined ? { duplicateOf: meta.duplicateOf } : {}),
         ...(meta?.repro ? { repro: meta.repro } : {}),
       };
     });
@@ -1034,9 +1090,8 @@ export class Panel {
     if (lanesConcluded) {
       const state = this.stateCouncil(change.changeId, patchId, opts);
       if (state) {
-        for (const m of this.proofPending(state.merged as CouncilMerged[])) {
-          await this.proof(change, patchId, m, models);
-        }
+        const pending = this.proofPending(state.merged as CouncilMerged[]);
+        if (pending.length > 0) await this.proofBatch(change, patchId, pending, models, ctx);
       }
     }
 
@@ -1145,12 +1200,23 @@ export class Panel {
   private breakerPrompt(
     set: PromptSetLike,
     change: Change,
-    opts: { goal?: string; body?: string | null; reviewedSha?: string; finding?: ReviewFinding; revert?: RevertOf },
+    opts: {
+      goal?: string;
+      body?: string | null;
+      reviewedSha?: string;
+      finding?: ReviewFinding;
+      findings?: readonly { id: string; finding: ReviewFinding }[];
+      revert?: RevertOf;
+    },
   ): string {
     const vars = { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha };
     const parts = [set.render("review.breaker", vars), ...revertBar(set, opts.revert)];
     if (opts.goal) parts.push(`The order's goal: ${oneLine(opts.goal, 600)}`);
-    if (opts.finding) {
+    if (opts.findings && opts.findings.length > 0) {
+      parts.push(
+        `Focus on proving whether each of these single-reviewer findings is a real bug at this head by writing and running a failing test (\`repro\`). Finish with the \`report\` tool passing one entry per finding id in \`checks\` (\`id\`, \`verdict\`: \`"upheld"\` or \`"refuted"\`, \`blocking\`: true or false, \`evidence\`, \`repro\` when reproduced, \`duplicateOf\` when two findings are the same bug, and \`outOfScope: true\` if real but outside the brief's goal). A finding blocks only when reproduced with a failing test.\n\n${checkFindingsText(opts.findings)}`,
+      );
+    } else if (opts.finding) {
       parts.push(
         `Focus on proving whether this single-reviewer finding is a real bug at this head by writing and running a failing test (\`repro\`). If you reproduce it, report it as blocking with its \`repro\`; if it is not reachable or cannot be reproduced, report 0 blocking findings and explain why.\n\n${findingText(opts.finding, undefined)}`,
       );
@@ -1293,7 +1359,8 @@ export class Panel {
       const started = await this.spawn(change, patchId, lane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
       if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
     }
-    for (const m of needsCheck(this.merged(change.changeId, patchId))) await this.check(change, patchId, m);
+    const pendingChecks = needsCheck(this.merged(change.changeId, patchId));
+    if (pendingChecks.length > 0) await this.checkBatch(change, patchId, pendingChecks);
     const held = this.state(change.changeId, patchId)?.missing[0];
     if (held !== undefined && this.g.lastError(change.changeId)?.startsWith("review panel: ")) this.g.note(change.changeId, heldLine(held.lane, held.why));
   }
@@ -1308,97 +1375,231 @@ export class Panel {
       .get(changeId, patchId)?.pr_head_sha;
   }
 
-  /** Starts a proof step for a single-company blocker: a different company's model (`check`) when connected, else `breaker`. */
-  private async proof(change: Change, patchId: string, m: CouncilMerged, models: AiModel[]): Promise<void> {
-    const excludeCompanies: AiCompany[] = m.needsProof?.excludeCompany
-      ? [m.needsProof.excludeCompany]
-      : m.companies && m.companies.length > 0
-        ? [...m.companies]
-        : [this.metaForTask(m.taskId, councilLaneOf(m.lane)).company];
-    const checker = checkModelFor(models, excludeCompanies);
-    const kind: "breaker" | "check" = m.needsProof?.kind === "breaker" || checker === undefined ? "breaker" : "check";
-    const member = kind === "check" ? checker! : lowRiskReviewer(models);
-
-    const fresh = this.hasCheckMeta()
-      ? this.db
-          .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind, company, model) VALUES (?1, ?2, ?3, ?4, ?5)")
-          .run(m.taskId, m.n, kind, member.company, member.model).changes === 1
-      : this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n).changes === 1;
-
-    if (!fresh) {
-      const row = this.db.query<{ check_task: string | null; outcome: string | null }, [string, number]>("SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2").get(m.taskId, m.n);
-      if (row && row.outcome === null && row.check_task !== null && !this.live(row.check_task) && !this.bound(row.check_task, patchId)) {
-        this.answer(m.taskId, m.n, "refuted", "its proof step ended without an answer");
-      }
-      return;
-    }
-
-    this.checkMeta.set(`${m.taskId}#${m.n}`, { kind, company: member.company, model: member.model });
-    const set = this.g.train.prompts.current(change.projectRef);
-    const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
-    const at = where(m.finding);
-    const prompt =
-      kind === "breaker"
-        ? this.breakerPrompt(set, change, { finding: m.finding, ...(revert !== undefined ? { revert } : {}) })
-        : [
-            set.render("review.check", {
-              prUrl: change.prUrl,
-              repo: change.repo,
-              prNumber: change.prNumber,
-              headSha: change.headSha,
-              finding: findingText(m.finding, undefined),
-            }),
-            ...revertBar(set, revert),
-          ].join("\n\n");
-    const title =
-      kind === "breaker"
-        ? oneLine(`Proving a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80)
-        : oneLine(`Checking a finding (${member.companyName})${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
-
-    const res = await this.spawnCouncilTask(change, patchId, kind, title, prompt, member);
-    if (!res.ok || res.taskId === undefined) return this.answer(m.taskId, m.n, "refuted", "its proof step couldn't start");
-    this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, res.taskId);
+  /** Returns the retry timestamp if an ended proof task was stopped by a usage/rate limit, else undefined. */
+  private proofLimitUntil(checkTask: string): number | undefined {
+    const known = this.limitedUntil.get(checkTask);
+    if (known !== undefined) return known;
+    const role = this.db
+      .query<{ role: string }, [string]>("SELECT role FROM review_tasks WHERE task_id = ?1")
+      .get(checkTask)?.role;
+    if (role === "panel_limited") return 0;
+    const tail = this.g.host.task(checkTask)?.resultTail ?? "";
+    const stop = limitStop(tail, this.g.train.nowMs());
+    if (stop === undefined) return undefined;
+    const until = stop.resetMs ?? 0;
+    this.limitedUntil.set(checkTask, until);
+    return until;
   }
 
-  /** Starts the legacy check of one extra lane's finding, once; one that can't start refutes it, so it never holds the PR. */
-  private async check(change: Change, patchId: string, m: Merged): Promise<void> {
-    const fresh = this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n).changes === 1;
-    if (!fresh) {
-      const row = this.db.query<{ check_task: string | null; outcome: string | null }, [string, number]>("SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2").get(m.taskId, m.n);
-      if (row && row.outcome === null && row.check_task !== null && !this.live(row.check_task) && !this.bound(row.check_task, patchId)) {
-        this.answer(m.taskId, m.n, "refuted", "its check ended without an answer");
+  /**
+   * Starts ONE checker agent (or breaker when only one company is connected) for all pending single-company
+   * blockers of a round, returning per-finding verdicts by id and merging duplicates.
+   */
+  private async proofBatch(
+    change: Change,
+    patchId: string,
+    pending: readonly CouncilMerged[],
+    models: AiModel[],
+    ctx?: RoundContext,
+  ): Promise<void> {
+    const fresh: (Merged & { needsProof: ProofNeed })[] = [];
+    for (const m of pending) {
+      const existing = this.db
+        .query<{ check_task: string | null; outcome: string | null }, [string, number]>(
+          "SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2",
+        )
+        .get(m.taskId, m.n);
+      if (existing) {
+        if (existing.outcome === null && existing.check_task !== null && !this.live(existing.check_task) && !this.bound(existing.check_task, patchId)) {
+          const until = this.proofLimitUntil(existing.check_task);
+          if (until !== undefined) {
+            if (this.g.train.nowMs() < until) continue;
+            // Usage limit has reset: drop the stale unanswered row so a fresh checker retries the batch.
+            this.db
+              .query("DELETE FROM review_checks WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL AND check_task = ?3")
+              .run(m.taskId, m.n, existing.check_task);
+            this.checkMeta.delete(`${m.taskId}#${m.n}`);
+          } else {
+            this.answer(m.taskId, m.n, "refuted", "its proof step ended without an answer");
+            continue;
+          }
+        } else {
+          continue;
+        }
       }
-      return;
+      const need: ProofNeed = m.needsProof ?? {
+        kind: "check",
+        excludeCompany: m.companies?.[0] ?? this.metaForTask(m.taskId, councilLaneOf(m.lane)).company,
+      };
+      fresh.push({ ...m, needsProof: need });
     }
+    if (fresh.length === 0) return;
+
+    const batches = planChecks(fresh, models);
     const set = this.g.train.prompts.current(change.projectRef);
+    const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
+    const goal = ctx?.goal ?? this.host.workstreamGoal?.(change.workstreamId);
+
+    for (const batch of batches) {
+      const inserted: typeof batch.items = [];
+      for (const item of batch.items) {
+        const ok = this.hasCheckMeta() && this.hasCheckBatchMeta()
+          ? this.db
+              .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind, company, model, check_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+              .run(item.taskId, item.n, batch.kind, batch.member.company, batch.member.model, item.checkId).changes === 1
+          : this.hasCheckMeta()
+            ? this.db
+                .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind, company, model) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .run(item.taskId, item.n, batch.kind, batch.member.company, batch.member.model).changes === 1
+            : this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(item.taskId, item.n).changes === 1;
+        if (!ok) continue;
+        this.checkMeta.set(`${item.taskId}#${item.n}`, {
+          kind: batch.kind,
+          company: batch.member.company,
+          model: batch.member.model,
+          checkId: item.checkId,
+        });
+        inserted.push(item);
+      }
+      if (inserted.length === 0) continue;
+
+      const batchFindings = inserted.map((item) => ({ id: item.checkId, finding: item.finding }));
+      const prompt =
+        batch.kind === "breaker"
+          ? this.breakerPrompt(set, change, {
+              ...(goal !== undefined ? { goal } : {}),
+              findings: batchFindings,
+              ...(revert !== undefined ? { revert } : {}),
+            })
+          : [
+              set.render("review.check", {
+                prUrl: change.prUrl,
+                repo: change.repo,
+                prNumber: change.prNumber,
+                headSha: change.headSha,
+                finding: checkFindingsText(batchFindings),
+              }),
+              ...(goal !== undefined
+                ? [`The order's goal (judge scope against this; real bugs outside it are outOfScope: true, not blockers): ${oneLine(goal, 600)}`]
+                : []),
+              ...revertBar(set, revert),
+            ].join("\n\n");
+      const title = checkBatchTitle(batch.kind, inserted.length, change.prNumber);
+
+      const res = await this.spawnCouncilTask(change, patchId, batch.kind, title, prompt, batch.member);
+      if (!res.ok || res.taskId === undefined) {
+        for (const item of inserted) this.answer(item.taskId, item.n, "refuted", "its proof step couldn't start");
+        continue;
+      }
+      for (const item of inserted) {
+        this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(item.taskId, item.n, res.taskId);
+      }
+    }
+  }
+
+  /** Starts one legacy check for all extra-lane findings needing confirmation; failure to start refutes them. */
+  private async checkBatch(change: Change, patchId: string, pending: readonly Merged[]): Promise<void> {
+    const inserted: (Merged & { checkId: string })[] = [];
+    for (const m of pending) {
+      const existing = this.db
+        .query<{ check_task: string | null; outcome: string | null }, [string, number]>(
+          "SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2",
+        )
+        .get(m.taskId, m.n);
+      if (existing) {
+        if (existing.outcome === null && existing.check_task !== null && !this.live(existing.check_task) && !this.bound(existing.check_task, patchId)) {
+          const until = this.proofLimitUntil(existing.check_task);
+          if (until !== undefined) {
+            if (this.g.train.nowMs() < until) continue;
+            this.db
+              .query("DELETE FROM review_checks WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL AND check_task = ?3")
+              .run(m.taskId, m.n, existing.check_task);
+            this.checkMeta.delete(`${m.taskId}#${m.n}`);
+          } else {
+            this.answer(m.taskId, m.n, "refuted", "its check ended without an answer");
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
+      const checkId = `F${inserted.length + 1}`;
+      const ok = this.hasCheckBatchMeta()
+        ? this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n, check_id) VALUES (?1, ?2, ?3)").run(m.taskId, m.n, checkId).changes === 1
+        : this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n).changes === 1;
+      if (!ok) continue;
+      this.checkMeta.set(`${m.taskId}#${m.n}`, { kind: "check", checkId });
+      inserted.push({ ...m, checkId });
+    }
+    if (inserted.length === 0) return;
+
+    const set = this.g.train.prompts.current(change.projectRef);
+    const batchFindings = inserted.map((item) => ({ id: item.checkId, finding: item.finding }));
     const checked = set.render("review.check", {
       prUrl: change.prUrl,
       repo: change.repo,
       prNumber: change.prNumber,
       headSha: change.headSha,
-      finding: findingText(m.finding, undefined),
+      finding: checkFindingsText(batchFindings),
     });
-    // A train revert's finding is checked against its own bar too, never the reverted PR's brief.
+    // A train revert's findings are checked against its own bar too, never the reverted PR's brief.
     const prompt = [checked, ...revertBar(set, this.g.train.records.revertIn(change.repo, change.prNumber))].join("\n\n");
-    const at = where(m.finding);
-    const title = oneLine(`Checking a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
+    const title = checkBatchTitle("check", inserted.length, change.prNumber);
     const before = this.tasks(change.changeId, patchId, "check").map((t) => t.taskId);
     const started = await this.start1(change, patchId, "check", title, prompt, undefined);
     const task = this.tasks(change.changeId, patchId, "check").find((t) => !before.includes(t.taskId))?.taskId;
-    if (!started || task === undefined) return this.answer(m.taskId, m.n, "refuted", "its check couldn't start");
-    this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, task);
+    if (!started || task === undefined) {
+      for (const item of inserted) this.answer(item.taskId, item.n, "refuted", "its check couldn't start");
+      return;
+    }
+    for (const item of inserted) {
+      this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(item.taskId, item.n, task);
+    }
   }
 
-  private answer(taskId: string, n: number, outcome: "upheld" | "refuted", why: string, repro?: Repro): void {
+  private answer(
+    taskId: string,
+    n: number,
+    outcome: "upheld" | "refuted",
+    why: string,
+    extra?: { repro?: Repro; blocking?: boolean; outOfScope?: boolean; duplicateOf?: string },
+  ): void {
     const key = `${taskId}#${n}`;
-    if (repro) {
-      const existing = this.checkMeta.get(key);
-      if (existing) existing.repro = repro;
-    }
-    if (this.hasCheckMeta()) {
+    const existing = this.checkMeta.get(key) ?? { kind: "check" as const };
+    if (extra?.repro !== undefined) existing.repro = extra.repro;
+    if (extra?.blocking !== undefined) existing.blocking = extra.blocking;
+    if (extra?.outOfScope !== undefined) existing.outOfScope = extra.outOfScope;
+    if (extra?.duplicateOf !== undefined) existing.duplicateOf = extra.duplicateOf;
+    this.checkMeta.set(key, existing);
+
+    if (this.hasCheckMeta() && this.hasCheckBatchMeta()) {
+      this.db
+        .query(
+          `UPDATE review_checks SET
+             outcome = ?3,
+             why = ?4,
+             at_ms = ?5,
+             repro = COALESCE(?6, repro),
+             blocking = COALESCE(?7, blocking),
+             out_of_scope = COALESCE(?8, out_of_scope),
+             duplicate_of = COALESCE(?9, duplicate_of)
+           WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL`,
+        )
+        .run(
+          taskId,
+          n,
+          outcome,
+          why,
+          this.g.train.nowMs(),
+          extra?.repro ? JSON.stringify(extra.repro) : null,
+          extra?.blocking !== undefined ? (extra.blocking ? 1 : 0) : null,
+          extra?.outOfScope !== undefined ? (extra.outOfScope ? 1 : 0) : null,
+          extra?.duplicateOf ?? null,
+        );
+    } else if (this.hasCheckMeta()) {
       this.db
         .query("UPDATE review_checks SET outcome = ?3, why = ?4, at_ms = ?5, repro = COALESCE(?6, repro) WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL")
-        .run(taskId, n, outcome, why, this.g.train.nowMs(), repro ? JSON.stringify(repro) : null);
+        .run(taskId, n, outcome, why, this.g.train.nowMs(), extra?.repro ? JSON.stringify(extra.repro) : null);
     } else {
       this.db
         .query("UPDATE review_checks SET outcome = ?3, why = ?4, at_ms = ?5 WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL")
@@ -1406,33 +1607,121 @@ export class Panel {
     }
   }
 
-  /** A check or breaker proof's verdict: a blocking finding upholds the one it checked, none refutes it. */
-  answered(checkTask: string, blocking: number, summary: string, repro?: Repro): void {
-    const row = this.db.query<{ task_id: string; n: number }, [string]>("SELECT task_id, n FROM review_checks WHERE check_task = ?1").get(checkTask);
-    if (!row) return;
-    const foundRepro = repro ?? (blocking > 0 ? this.reproFromVerdict(checkTask) : undefined);
-    this.answer(row.task_id, row.n, blocking > 0 ? "upheld" : "refuted", oneLine(summary, 300), foundRepro);
+  /**
+   * Records a check or breaker proof's verdict across every finding in its batch (1 or N findings).
+   * Uses `checks` from the stored verdict (or `opts.checks` when passed directly), falling back to legacy
+   * single-finding semantics when `checks` is absent.
+   */
+  answered(
+    checkTask: string,
+    blocking: number,
+    summary: string,
+    repro?: Repro,
+    checks?: readonly CheckVerdict[],
+  ): void {
+    const rows = this.hasCheckMeta() && this.hasCheckBatchMeta()
+      ? this.db
+          .query<{ task_id: string; n: number; kind: string | null; check_id: string | null }, [string]>(
+            "SELECT task_id, n, kind, check_id FROM review_checks WHERE check_task = ?1 ORDER BY rowid",
+          )
+          .all(checkTask)
+      : this.hasCheckMeta()
+        ? this.db
+            .query<{ task_id: string; n: number; kind: string | null }, [string]>(
+              "SELECT task_id, n, kind FROM review_checks WHERE check_task = ?1 ORDER BY rowid",
+            )
+            .all(checkTask)
+            .map((r) => ({ ...r, check_id: this.checkMeta.get(`${r.task_id}#${r.n}`)?.checkId ?? null }))
+        : this.db
+            .query<{ task_id: string; n: number }, [string]>("SELECT task_id, n FROM review_checks WHERE check_task = ?1 ORDER BY rowid")
+            .all(checkTask)
+            .map((r) => ({
+              ...r,
+              kind: this.checkMeta.get(`${r.task_id}#${r.n}`)?.kind ?? null,
+              check_id: this.checkMeta.get(`${r.task_id}#${r.n}`)?.checkId ?? null,
+            }));
+    if (rows.length === 0) return;
+
+    const stored = this.storedVerdict(checkTask);
+    const effectiveChecks = checks ?? stored?.checks;
+    const effectiveFindings =
+      stored?.findings ?? (repro !== undefined ? [{ severity: "blocking" as const, claim: summary, repro }] : undefined);
+    const targets: CheckTarget[] = rows.map((r) => ({
+      taskId: r.task_id,
+      n: r.n,
+      ...(r.kind === "breaker" || r.kind === "check" ? { kind: r.kind } : {}),
+      ...(r.check_id !== null ? { checkId: r.check_id } : {}),
+      ...(effectiveChecks === undefined && rows.length > 1 ? { finding: this.findingOf(r.task_id, r.n) } : {}),
+    }));
+
+    const resolved = resolveCheckVerdicts(targets, {
+      blocking,
+      summary,
+      ...(effectiveFindings !== undefined ? { findings: effectiveFindings } : {}),
+      ...(effectiveChecks !== undefined ? { checks: effectiveChecks } : {}),
+    });
+    for (const ans of resolved) {
+      this.answer(ans.taskId, ans.n, ans.outcome, ans.why, {
+        blocking: ans.blocking,
+        outOfScope: ans.outOfScope,
+        ...(ans.duplicateOf !== undefined ? { duplicateOf: ans.duplicateOf } : {}),
+        ...(ans.repro !== undefined ? { repro: ans.repro } : {}),
+      });
+    }
   }
 
-  private reproFromVerdict(taskId: string): Repro | undefined {
+  private storedVerdict(taskId: string): { findings?: ReviewFinding[]; checks?: CheckVerdict[] } | undefined {
     const row = this.db.query<{ data: string }, [string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1").get(taskId);
     if (!row) return undefined;
     try {
-      const v = JSON.parse(row.data) as { findings?: ReviewFinding[] };
-      return v.findings?.find((f) => f.severity === "blocking" && f.repro !== undefined)?.repro;
+      const v = JSON.parse(row.data) as { findings?: ReviewFinding[]; checks?: CheckVerdict[] };
+      return {
+        ...(Array.isArray(v.findings) ? { findings: v.findings } : {}),
+        ...(Array.isArray(v.checks) ? { checks: v.checks } : {}),
+      };
     } catch {
       return undefined;
     }
   }
 
+  private findingOf(taskId: string, n: number): ReviewFinding | undefined {
+    const v = this.storedVerdict(taskId);
+    return v?.findings?.[n - 1];
+  }
+
   /**
    * A lane task ended without a verdict: one a usage or rate limit stopped starts again once it has reset, and is no
-   * try; else `advance` / `advanceCouncil` starts it again or holds the PR. A check's refutes its finding.
+   * try; else `advance` / `advanceCouncil` starts it again or holds the PR. A proof task ending without a verdict
+   * refutes every unanswered finding in its batch ONLY when not stopped by a usage limit — a usage-limited proof
+   * leaves its findings unresolved and retries after the reset so real must-fixes are never dropped.
    */
   ended(change: Change, patchId: string, taskId: string, lane: CouncilLane, limit: LimitStop | undefined): void {
-    if (lane === "check") {
-      const row = this.db.query<{ task_id: string; n: number }, [string]>("SELECT task_id, n FROM review_checks WHERE check_task = ?1").get(taskId);
-      if (row) this.answer(row.task_id, row.n, "refuted", limit ? "a usage limit stopped its check" : "its check ended without an answer");
+    const proofRows = this.db
+      .query<{ task_id: string; n: number; outcome: string | null }, [string]>(
+        "SELECT task_id, n, outcome FROM review_checks WHERE check_task = ?1",
+      )
+      .all(taskId);
+    if (lane === "check" || proofRows.length > 0) {
+      if (limit) {
+        this.db.query("UPDATE review_tasks SET role = 'panel_limited' WHERE task_id = ?1 AND role = 'panel'").run(taskId);
+        const limited = this.db
+          .query<{ c: number }, [string, string, string]>(
+            "SELECT COUNT(*) AS c FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'panel_limited' AND lane = ?3",
+          )
+          .get(change.changeId, patchId, lane)?.c ?? 1;
+        const at = limit.resetMs ?? this.g.train.nowMs() + checkAfterMs(Math.max(limited - 1, 0));
+        this.limitedUntil.set(taskId, at);
+        this.g.note(
+          change.changeId,
+          `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}, and the PR waits for it`,
+        );
+        return;
+      }
+      for (const row of proofRows) {
+        if (row.outcome === null) {
+          this.answer(row.task_id, row.n, "refuted", "its check ended without an answer");
+        }
+      }
       return;
     }
     if (!limit) return;

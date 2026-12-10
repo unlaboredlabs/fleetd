@@ -41,8 +41,10 @@ export function fxModel(model: string): string | undefined {
 
 export const KEY_ENV = "OPENAI_API_KEY";
 export const ENDPOINT_ENV = "OPENAI_BASE_URL";
-/** The internal env var fx reads the workspace's OpenAI key from (settings.json `providers.openai.auth.env`), kept
- * separate from `OPENAI_API_KEY` so a bot's own `OPENAI_API_KEY` reaches its shell commands without hijacking fx. */
+/** The internal env var the workspace's OpenAI key reaches the session host in (settings.json
+ * `providers.openai.auth.env`), kept separate from `OPENAI_API_KEY` so a bot's own `OPENAI_API_KEY` reaches its shell
+ * commands without hijacking fx. The host takes it out of fx's environment and serves fx a relay that adds it
+ * (./host/fx_relay.ts), so fx's shell commands never see it. */
 export const AUTH_ENV = "FLEETD_FX_API_KEY";
 export const DEFAULT_ENDPOINT = "https://api.openai.com/v1";
 /** fx's home: its settings, its sign-in and its sessions. */
@@ -96,7 +98,8 @@ const providerOf = (auth: Auth) => (auth.kind === "signin" ? "codex" : "openai")
 /** The environment fx starts with: `env` without machine provider credentials, then the bot's and order's shell
  * variables (except fx's own control vars and fleetd's reserved ones), then its home (none: fx's own, `~/.fx`, the
  * machine's own sign-in), its provider and the workspace key in `AUTH_ENV`. fx passes its process env to `shell`
- * (running `zsh -f`, which ignores `BASH_ENV`), while reading its own model auth from `AUTH_ENV` / `FX_HOME`. */
+ * (running `zsh -f`, which ignores `BASH_ENV`), so the session host takes `AUTH_ENV` out before fx starts and relays
+ * fx's model calls with it (./host/fx_relay.ts). */
 export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars: readonly [string, string][] = []): Env {
   const out: Env = {};
   for (const [k, v] of Object.entries(env)) if (!MACHINE_CLEARS.includes(k)) out[k] = v;
@@ -112,8 +115,9 @@ export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars
 }
 
 /** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint. The key itself
- * never goes in the file: fx reads it from AUTH_ENV (`FLEETD_FX_API_KEY`). fx takes the home only when no one else can
- * write to it (0700). */
+ * never goes in the file: it names AUTH_ENV (`FLEETD_FX_API_KEY`), which the session host turns into a relay on
+ * 127.0.0.1 that adds the key (./host/fx_relay.ts), so fx itself runs with no key. fx takes the home only when no one
+ * else can write to it (0700). */
 export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string): Record<string, unknown> {
   return {
     provider: "openai",

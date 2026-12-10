@@ -20,8 +20,8 @@ export function useBilling(enabled: boolean) {
     queryKey: billingKey(hub),
     enabled,
     retry: false,
-    staleTime: 0,
-    refetchOnWindowFocus: true,
+    staleTime: 30_000,
+    refetchOnWindowFocus: "always",
     queryFn: async (): Promise<BillingState> => {
       const out = await window.fleetd.cloud.billing(hub);
       if (!out.ok) throw new Error(said(out.failure));

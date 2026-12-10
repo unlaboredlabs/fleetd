@@ -243,6 +243,23 @@ test("a Gemini key or endpoint in the machine's own environment never runs work 
   }
 });
 
+test("a turn agy ends on its network notice (its tries at the endpoint ran out) is tried again by the node, not finished", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    await ok("launch", { sessionId: "gn1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "drop-once", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high" });
+    const retry = await until("the node's retry", () => service.store.item("gn1", "node-retry-r1-1"));
+    expect(retry.kind).toMatchObject({ type: "node_retry", attempt: 1, reason: { class: "network", message: "There was a network issue connecting to the server, please try again." } });
+    await until("the run to complete", () => (summary("gn1")?.latestRun?.status === "completed" ? true : undefined));
+    expect(summary("gn1")?.latestRun?.id).toBe("r1");
+    // The same conversation goes on: agy got the node's word to carry on, not a new session.
+    const sent = readFileSync(agyLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const prompts = sent.filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text);
+    expect(prompts.slice(-2)).toEqual(["drop-once", "Continue where you left off."]);
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
 test("a run queued behind a waiting permission is preserved when the session dies or the watchdog interrupts it, and not after a person's Stop", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   const prompts = () =>

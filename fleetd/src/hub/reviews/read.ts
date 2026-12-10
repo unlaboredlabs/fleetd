@@ -171,9 +171,11 @@ export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; 
       filtered.length > 0
         ? filtered.map((f, i) => {
             const item: ReviewItem = redactFinding(f);
+            const refId = `${r.task_id}#${i + 1}`;
             const m =
               f.severity === "blocking"
-                ? (merged.find((x) => x.id === `${r.task_id}#${i + 1}`) ?? merged.find((x) => x.foundBy.includes(lane) && samePlace(x.finding, f)))
+                ? (merged.find((x) => x.id === refId || x.duplicateIds?.includes(refId)) ??
+                  merged.find((x) => x.foundBy.includes(lane) && samePlace(x.finding, f)))
                 : undefined;
             return m ? { ...item, counts: m.counts, why: m.why } : item;
           })
@@ -214,9 +216,22 @@ function laneOf(db: HubDb, taskId: string): Lane {
 function checksOf(db: HubDb, tasks: string[]): CheckAnswer[] {
   try {
     return db.conn
-      .query<{ task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null }, []>(
-        "SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks",
-      )
+      .query<
+        {
+          task_id: string;
+          n: number;
+          kind: string | null;
+          company: string | null;
+          model: string | null;
+          outcome: string | null;
+          blocking: number | null;
+          out_of_scope: number | null;
+          duplicate_of: string | null;
+          why: string | null;
+          repro: string | null;
+        },
+        []
+      >("SELECT task_id, n, kind, company, model, outcome, blocking, out_of_scope, duplicate_of, why, repro FROM review_checks")
       .all()
       .filter((c) => tasks.includes(c.task_id))
       .map((c) => {
@@ -233,6 +248,9 @@ function checksOf(db: HubDb, tasks: string[]): CheckAnswer[] {
           ...(c.company === "claude" || c.company === "google" || c.company === "openai" ? { company: c.company } : {}),
           ...(c.model !== null ? { model: c.model } : {}),
           ...(c.outcome === "upheld" || c.outcome === "refuted" ? { outcome: c.outcome } : {}),
+          ...(c.blocking !== null ? { blocking: c.blocking !== 0 } : {}),
+          ...(c.out_of_scope === 1 ? { outOfScope: true } : {}),
+          ...(c.duplicate_of !== null ? { duplicateOf: c.duplicate_of } : {}),
           ...(c.why !== null ? { why: c.why } : {}),
           ...(repro !== undefined ? { repro } : {}),
         };

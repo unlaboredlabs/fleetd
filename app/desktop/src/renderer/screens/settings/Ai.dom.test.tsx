@@ -204,6 +204,20 @@ it("adds Google's workspace key in place, sealed by main, then reads it as conne
   expect(shown("google")).toBe("Google AntigravityConnect");
 });
 
+it("offers one Google sign-in for every place work runs, never one per machine", async () => {
+  // The person signed out of their own plan; devbox and fleetd's computers each hold a machine's own sign-in, and the
+  // workspace has its key: the menu still has a single Sign in with Google.
+  google = { machines: [{ machineId: "devbox", checked: true, signedIn: "Google AI Pro" }, { machineId: "runner", checked: true }], keyIn: [], teamKey: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT } };
+  await render();
+  await act(async () => {
+    buttonIn(row("google"), "Google Antigravity's menu").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    await Promise.resolve();
+  });
+  await settle();
+  const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem'], [role='menuitemcheckbox']")].map((i) => i.textContent.trim());
+  expect(items.filter((i) => i.startsWith("Sign in"))).toEqual(["Sign in with Google"]);
+});
+
 it("turns members' use of the workspace keys off from a keyed row's menu", async () => {
   claude = { ...claude, hubApi: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT } };
   const calls: Call[] = [];
