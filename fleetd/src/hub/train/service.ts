@@ -125,6 +125,8 @@ export interface ReviewGate {
   again(change: Change): Promise<Verdict>;
   /** Whether a reviewer is at work on the Change's current patch and nothing blocks it. */
   rereview(change: Change): boolean;
+  /** Final pre-merge check: the Change's current patch still passes all review council lanes. */
+  gateReady?(change: Change): boolean;
   /**
    * The lead enqueued the Change again while blocking findings hold its current patch, or after its reviewers stalled
    * without a verdict: a fresh full review starts, and this is the Change's note. Undefined when neither holds it.
@@ -1447,6 +1449,24 @@ export class Train {
     this.update(change.changeId, ["ready", "rebasing", "ci", "merging"], (c) => ({ ...c, state: "reviewing", ...(why !== undefined ? { lastError: errorText(why) } : {}) }));
   }
 
+  /**
+   * Pulls an unmerged Change (including `ci_failed`) back to `reviewing` and clears any stale clean review
+   * recorded for `patchId`, so the train never merges past a late blocking or unreported council lane.
+   */
+  pullBackToReview(changeId: string, patchId: string, why?: string): Change | undefined {
+    return this.update(changeId, ["ready", "rebasing", "ci", "merging", "ci_failed"], (c) => ({
+      ...c,
+      state: "reviewing",
+      reviews: c.reviews.filter((r) => r.patchId !== patchId),
+      ...(why !== undefined ? { lastError: errorText(why) } : {}),
+    }));
+  }
+
+  /** Re-checks the review gate on `change`'s current patch right before merge. */
+  reviewReady(change: Change): boolean {
+    return this.gate.gateReady === undefined || this.gate.gateReady(change);
+  }
+
   /** The Change's CI passed, but its re-review didn't finish within `reviewWait`: it waits in review. Why. */
   reviewOverdue(change: Change): string {
     if (change.patchId !== undefined) this.overdue.add(`${change.changeId}\u0000${change.patchId}`);
@@ -1659,6 +1679,11 @@ export class Train {
     }
     const merging = this.update(inCi.changeId, ["ci"], (c) => ({ ...c, state: "merging" }));
     if (!merging) return;
+    // Final pre-merge guard: re-check all review council lanes on the head before posting fleetd/train or merging.
+    if (!this.reviewReady(merging)) {
+      if (merging.patchId !== undefined) this.pullBackToReview(merging.changeId, merging.patchId);
+      return;
+    }
     await this.github.postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${noCi ? "reviewed; the repo has no CI" : "CI green"}`);
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
@@ -1689,6 +1714,11 @@ export class Train {
     for (;;) {
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
       if (await this.leftBeforeMerge(merging)) return;
+      const latest = this.records.get(merging.changeId);
+      if (!latest || latest.state !== "merging" || !this.reviewReady(latest)) {
+        if (latest && latest.state === "merging" && latest.patchId !== undefined) this.pullBackToReview(latest.changeId, latest.patchId);
+        return;
+      }
       const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
       if (checked === MOVED) return;
       const out = await this.github.merge(repo, inCi.prNumber, headSha, [title, body], method);

@@ -678,12 +678,43 @@ export class Panel {
     return this.tasks(changeId, patchId, lane).filter((t) => LANE_ROLES.includes(t.role) || (lane === "reviewer" && t.role === "reviewer"));
   }
 
-  /** How a lane stands on the patch: reported (a task of it bound a verdict), held (why), or neither yet. */
+  /**
+   * How a lane stands on the patch: reported (its newest task bound a verdict, or an earlier task bound a verdict
+   * after the newest task ended without one), held (why), or neither yet.
+   */
   private standing(changeId: string, patchId: string, lane: CouncilLane): { reported: boolean; held?: string } {
     const rows = this.laneRows(changeId, patchId, lane);
-    if (rows.some((t) => isTask(t.taskId) && this.bound(t.taskId, patchId))) return { reported: true };
+    const tasks = rows.filter((t) => isTask(t.taskId));
+    const newest = tasks.at(-1);
+    if (newest !== undefined) {
+      if (this.bound(newest.taskId, patchId)) return { reported: true };
+      if (this.live(newest.taskId)) {
+        if (!rows.some((t) => HELD_ROLES.includes(t.role))) return { reported: false };
+        return { reported: false, held: this.heldWhy(rows.filter((t) => t.role === "panel" || t.role === "dropped")) };
+      }
+      // Newest try ended without a verdict: if an earlier try already bound a verdict, resolve with it (no deadlock).
+      if (tasks.some((t) => this.bound(t.taskId, patchId))) return { reported: true };
+    }
     if (!rows.some((t) => HELD_ROLES.includes(t.role))) return { reported: false };
     return { reported: false, held: this.heldWhy(rows.filter((t) => t.role === "panel" || t.role === "dropped")) };
+  }
+
+  /** Whether any started non-check council/panel task on `patchId` outside `knownLanes` has not bound a verdict. */
+  private hasUnreportedStartedTask(changeId: string, patchId: string, knownLanes: readonly string[]): boolean {
+    const started = this.db
+      .query<{ task_id: string; lane: string | null }, [string, string]>(
+        `SELECT task_id, lane FROM review_tasks
+           WHERE change_id = ?1 AND patch_id = ?2
+             AND role IN ('panel', 'panel_limited')
+             AND COALESCE(lane, 'reviewer') != 'check'`,
+      )
+      .all(changeId, patchId);
+    for (const t of started) {
+      if (!isTask(t.task_id)) continue;
+      if (t.lane !== null && knownLanes.includes(t.lane)) continue;
+      if (!this.bound(t.task_id, patchId)) return true;
+    }
+    return false;
   }
 
   /** Why a held lane couldn't run, from its last task's end; a lane that never had one couldn't start. */
@@ -707,7 +738,7 @@ export class Panel {
   private reported(changeId: string, patchId: string): boolean {
     const row = this.row(changeId, patchId);
     if (!row) return false;
-    return row.lanes.every((lane) => this.standing(changeId, patchId, lane).reported);
+    return row.lanes.every((lane) => this.standing(changeId, patchId, lane).reported) && !this.hasUnreportedStartedTask(changeId, patchId, row.lanes);
   }
 
   /** Where the patch's legacy panel stands; undefined for a patch with none. */
@@ -723,6 +754,7 @@ export class Panel {
       if (s.held !== undefined) missing.push({ lane, why: s.held });
       else concluded = false;
     }
+    if (this.hasUnreportedStartedTask(changeId, patchId, row.lanes)) concluded = false;
     const checked = needsCheck(merged).length === 0;
     return { settled: concluded && checked, complete: concluded && missing.length === 0 && checked, missing, merged, blocks: merged.some((m) => m.counts) };
   }
@@ -771,6 +803,7 @@ export class Panel {
         verdict,
       });
     }
+    if (this.hasUnreportedStartedTask(changeId, patchId, row.lanes)) concluded = false;
     const checked = this.proofPending(merged).length === 0;
     return {
       mode: row.mode,

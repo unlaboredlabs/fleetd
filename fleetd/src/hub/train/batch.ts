@@ -824,6 +824,29 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     return u;
   };
   if (merging.length !== inCi.length) return back({ kind: "failed", why: MEMBER_LEFT });
+  const guardReviews = (): Unlanded | undefined => {
+    const blockedIds: string[] = [];
+    const blockedNotes: string[] = [];
+    for (const m of merging) {
+      const current = t.records.get(m.change.changeId);
+      if (!current || current.state !== "merging" || !t.reviewReady(current)) {
+        if (current && current.patchId !== undefined) t.pullBackToReview(current.changeId, current.patchId);
+        blockedIds.push(m.change.changeId);
+        blockedNotes.push(`#${m.change.prNumber}'s review gate is no longer clean`);
+      }
+    }
+    if (blockedIds.length === 0) return undefined;
+    advance(
+      t,
+      merging.filter((m) => !blockedIds.includes(m.change.changeId)),
+      "merging",
+      "ci",
+    );
+    return { kind: "members", ids: blockedIds, why: `batch #${pr} passed CI, but ${blockedNotes.join(" and ")}; the batch forms again without it` };
+  };
+  // Final pre-merge guard: re-check every member's review gate on its current head before posting fleetd/train or merging.
+  const preStatusGuard = guardReviews();
+  if (preStatusGuard !== undefined) return preStatusGuard;
   try {
     await t.github.postTrainStatus(repo, sha, `batch of ${merging.length}: merged onto ${base}, CI green`);
   } catch (error) {
@@ -831,6 +854,8 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   }
   const message = withTrailers(memberLines(merging), merging.map((m) => m.change), t.fixesOf(merging.map((m) => m.change)));
   const [heading, commitBody] = (await t.unlinkOpen(repo, [`${title} (#${pr})`, message], [pr, ...numbers])) as [string, string];
+  const preMergeGuard = guardReviews();
+  if (preMergeGuard !== undefined) return preMergeGuard;
   // From the merge to its members' closes, an update waits for it before it restarts the hub.
   t.landings += 1;
   try {

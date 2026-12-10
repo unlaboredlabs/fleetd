@@ -862,6 +862,15 @@ export class Reviews implements ReviewGate {
     return [{ ready: true, waitingForHead: false, why: `review council approved patch ${shortPatch}` }, cleanReviews];
   }
 
+  /**
+   * Final pre-merge check: the Change's current patch still passes `gateFor`
+   * (no open blocking findings, no unreported or still-running council lanes, and no pending proofs).
+   */
+  gateReady(change: Change): boolean {
+    if (change.patchId === undefined) return false;
+    return this.gateFor(change, change.patchId)[0].ready;
+  }
+
   private cachedDeltaRanges(change: Change, patchId: string): Map<string, [number, number][]> | undefined {
     const rounds = listRounds(this.db, change.changeId);
     if (rounds.length === 0 || rounds[0]!.patchId === patchId) return undefined;
@@ -1301,7 +1310,22 @@ export class Reviews implements ReviewGate {
     const wasProof = this.recordProofVerdict(taskId, sha, blocking, this.summaryOf(taskId, sha), company, model);
     if (round.lane === "check" && !wasProof) this.panel.answered(taskId, blocking, this.summaryOf(taskId, sha));
 
-    await this.advanceAndSettle(change, patchId);
+    // A late or updated blocking verdict after settling re-opens the council and pulls any unmerged Change
+    // (including ready, rebasing, ci, merging, and ci_failed) back to reviewing with its stale clean review cleared.
+    let current = this.train.records.get(round.changeId) ?? change;
+    if (blocking > 0 && current.patchId === patchId) {
+      const postKey = `${current.changeId}\u0000${patchId}`;
+      const postReviewState = ["ready", "rebasing", "ci", "merging", "ci_failed"].includes(current.state);
+      const wasSettled = this.panelPosted.has(postKey) || postReviewState || current.reviews.some((r) => r.patchId === patchId);
+      if (wasSettled && !this.gateFor(current, patchId)[0].ready) {
+        this.panelPosted.delete(postKey);
+        if (postReviewState) {
+          current = this.train.pullBackToReview(current.changeId, patchId) ?? current;
+        }
+      }
+    }
+
+    await this.advanceAndSettle(current, patchId);
   }
 
   /** Advances proof lanes / council retries, then settles the patch once every lane and proof has answered. */
