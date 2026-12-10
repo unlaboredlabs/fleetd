@@ -51,9 +51,13 @@ export function useChatData(project: ProjectRef): ChatData {
   const state = projectRow === undefined ? undefined : projectStateWord(projectRow.needsYou, projectRow.working, row?.state);
   const blocked = state === "blocked" ? (row?.blockedReason ?? "") : undefined;
   const usagePausedOn = state === "blocked" ? row?.usagePausedOn : undefined;
-  const machineStatus = useData((s) => s.machines[project.machineId]?.status);
-  // A lead moved to fleetd's computers (Status's leadMoved) answers whatever its machine does: the machine is no fix.
-  const machineDown = state === "blocked" && row?.leadMoved !== true && machineStatus !== undefined && machineStatus !== "online" ? project.machineId : undefined;
+  const machines = useData((s) => s.machines);
+  // Blocked because no eligible machine is online: Open machine opens one that is offline or degraded.
+  const downMachine =
+    state === "blocked" && row?.leadMoved !== true
+      ? Object.values(machines).find((m) => m.agentsMac !== true && m.runner !== true && m.status !== "online")?.machineId
+      : undefined;
+  const machineDown = downMachine;
   const warning = row?.warning;
   const loadOlder = useCallback(() => layer.chat.loadOlder(key), [layer, key]);
   // open() reads the newest page again while none has landed.

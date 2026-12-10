@@ -20,6 +20,7 @@ import { allows, isoMs } from "../../auth/index.ts";
 import { activity, jsTake, type LiveParts } from "../../executor/activity.ts";
 import { executors } from "../../executor/index.ts";
 import { leads } from "../../leads/index.ts";
+import { threadOf } from "../../leads/stored.ts";
 import { link } from "../../link/server.ts";
 import { workstreamGet } from "../../orders/workstreams.ts";
 import { state as slotState } from "../../slots/index.ts";
@@ -136,7 +137,8 @@ function leadLanes(hub: Hub, projects: ProjectRef[], focus: boolean): LaneNow[] 
     // The lead with its state as hub/leads derives it, parked by the usage layer included.
     const lead = leads(hub).get(r);
     if (!lead) continue;
-    const thread = { machineId: r.machineId, threadId: lead.threadId };
+    const stored = leads(hub).records.leadGet(r);
+    const thread = stored ? threadOf(stored) : { machineId: r.machineId, threadId: lead.threadId };
     const status = leadLaneStatus(lead.state, lead.parked !== undefined, executors(hub).tracked(thread)?.summary.status);
     const parts = activity(hub).live(thread);
     out.push({ lane: liveLane(leadLaneId(r), status, parts, lead.parked), ...(focus && parts?.text ? { text: parts.text } : {}), thread });

@@ -166,9 +166,13 @@ export type ReviewSpanRow = {
 export const KEY_FALLBACKS = 50;
 export const KEY_FALLBACK_DAYS = 30;
 
+const dayRange = (list: readonly number[]): [number, number] => (list.length === 0 ? [1, 0] : [list[0]!, list[list.length - 1]!]);
+
 export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
   const frame = period(i);
   const { since, prevSince, until } = frame;
+  const [allMin, allMax] = dayRange(frame.allDays);
+  const [perMin, perMax] = dayRange(frame.periodDays);
   const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans] = await Promise.all([
     q<Rows["facts"][number]>(
       `SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, f.at_ms >= ?1 AS cur, COUNT(*) AS n
@@ -190,20 +194,20 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
       [prevSince, until],
     ),
     q<Rows["fleetMs"][number]>(
-      `SELECT r.day, SUM(r.ms) AS ms FROM json_each(?1) d JOIN time_rollups r ON r.day = d.value AND r.scope = 'fleet'
-       WHERE ${WORKING} GROUP BY r.day`,
-      [JSON.stringify(frame.allDays)],
+      `SELECT r.day, SUM(r.ms) AS ms FROM time_rollups r
+       WHERE r.scope = 'fleet' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.day`,
+      [allMin, allMax],
     ),
     q<Rows["botMs"][number]>(
-      `SELECT r.scope_id AS key, SUM(r.ms) AS ms FROM json_each(?1) d JOIN time_rollups r ON r.day = d.value AND r.scope = 'project'
-       WHERE ${WORKING} GROUP BY r.scope_id`,
-      [JSON.stringify(frame.periodDays)],
+      `SELECT r.scope_id AS key, SUM(r.ms) AS ms FROM time_rollups r
+       WHERE r.scope = 'project' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} GROUP BY r.scope_id`,
+      [perMin, perMax],
     ),
     q<Rows["personMs"][number]>(
-      `SELECT o.person_id AS who, SUM(r.ms) AS ms FROM json_each(?1) d JOIN time_rollups r ON r.day = d.value AND r.scope = 'order'
+      `SELECT o.person_id AS who, SUM(r.ms) AS ms FROM time_rollups r
        JOIN usage_facts o ON o.kind = 'order' AND o.key = r.scope_id
-       WHERE ${WORKING} AND o.person_id IS NOT NULL GROUP BY o.person_id`,
-      [JSON.stringify(frame.periodDays)],
+       WHERE r.scope = 'order' AND r.day >= ?1 AND r.day <= ?2 AND ${WORKING} AND o.person_id IS NOT NULL GROUP BY o.person_id`,
+      [perMin, perMax],
     ),
     q<Rows["now"][number]>(
       `SELECT (SELECT COUNT(*) FROM tasks WHERE state = 'queued') AS queued, (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS running,

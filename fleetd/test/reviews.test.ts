@@ -4,6 +4,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { compare } from "../src/hub/reviews/rebase.ts";
+import { reviewPrompt } from "../src/hub/reviews/rules.ts";
 import { Kit } from "./train_kit.ts";
 
 // The train's kit merges and pushes through a real git origin, a git process each: a loaded machine (CI, or a busy
@@ -147,4 +148,12 @@ test("a revert the train opened is reviewed by its own bar, not the reverted PR'
   expect(revert).toContain("in place of the goal and done-when: it applies cleanly on the base, it undoes f57965bb5 so `mobile` passes again, and it breaks nothing else");
   expect(revert).toContain("The order's brief you were given is the reverted PR's, not this PR's");
   expect(revert).toContain("a miss against that brief is never blocking");
+});
+
+test("reviewPrompt lists earlier must-fixes even on a fresh review without a prior reviewed sha", () => {
+  const set = { render: (id: string) => `[${id}]` };
+  const change = { prUrl: "https://github.com/acme/web/pull/1", repo: "acme/web", prNumber: 1, headSha: "abc123" } as Parameters<typeof reviewPrompt>[1];
+  const prompt = reviewPrompt(set, change, undefined, null, undefined, { earlierMustFixes: "M1: `a.ts:1`: leaks the key" });
+  expect(prompt).not.toContain("[review.delta]");
+  expect(prompt).toContain("M1: `a.ts:1`: leaks the key");
 });

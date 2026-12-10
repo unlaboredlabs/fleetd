@@ -68,5 +68,5 @@ export function reposBlock(r: ProjectRef, repos: ProjectRepo[]): string | undefi
     : repos.length === 1
       ? `the bot's directory, except a writer while that directory has no commit: it works in \`${repos[0]?.name}\``
       : "the bot's directory, where a writer needs a commit to branch from";
-  return `## Repos\nThis bot holds these repos, each a checkout on ${r.machineId}:\n${lines.join("\n")}\n\nName the one each agent works in with \`spawn_agent\`'s \`repo\`: its worktree, branch, setup and PR are that repo's. Without \`repo\`, an agent given a \`pr\` works in that PR's repo, and any other in ${absent}. Other repos' files are not in your directory: read them through a read task.`;
+  return `## Repos\nThis bot holds these repos:\n${lines.join("\n")}\n\nName the one each agent works in with \`spawn_agent\`'s \`repo\`: its worktree, branch, setup and PR are that repo's. Without \`repo\`, an agent given a \`pr\` works in that PR's repo, and any other in ${absent}. Other repos' files are not in your directory: read them through a read task.`;
 }

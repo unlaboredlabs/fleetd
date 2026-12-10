@@ -31,9 +31,11 @@ export function sessionOf(hub: Hub, caller: LeadCaller): ThreadRef {
   const r = caller.projectRef;
   if (caller.agent.kind === "lead") {
     const lead = hub.db.conn
-      .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM leads WHERE machine_id = ? AND project_id = ?")
+      .query<{ thread_id: string; run_machine: string }, [string, string]>(
+        "SELECT thread_id, coalesce(thread_machine, machine_id) AS run_machine FROM leads WHERE machine_id = ? AND project_id = ?",
+      )
       .get(r.machineId, r.projectId);
-    if (lead) thread = { machineId: r.machineId, threadId: lead.thread_id };
+    if (lead) thread = { machineId: lead.run_machine, threadId: lead.thread_id };
   } else if (caller.agent.kind === "task") {
     const n = Number(caller.agent.taskId.slice(1));
     const task = hub.db.conn

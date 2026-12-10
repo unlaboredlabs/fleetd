@@ -30,63 +30,94 @@ export async function remove(hub: Hub, caller: Caller, input: ProjectRemoveInput
   requireRole(caller, "operate", m);
   const r = { machineId: m, projectId: input.projectId };
   requireBotAdmin(hub, caller, r, "remove");
+  const project = store(hub).projectGet(r);
+  if (!project) {
+    if (store(hub).machineGet(m) && !executors(hub).isConnected(m)) throw offline(m);
+    throw unknownProject(r);
+  }
   // Read now: its node's answer below already takes it out of the list, and its chat with it.
   const tell = teller(hub, caller, r);
-  if (!store(hub).machineGet(m)) {
+  // Collect all machines holding a checkout of this bot (its original machine if still present, plus any machine it moved to).
+  const checkoutsByMachine = new Map<string, { projectId: string; own: boolean }[]>();
+  for (const ck of store(hub).checkoutList(r)) {
+    const list = checkoutsByMachine.get(ck.runMachineId) ?? [];
+    if (!list.some((x) => x.projectId === ck.nodeProjectId)) {
+      list.push({ projectId: ck.nodeProjectId, own: ck.repoName === "" });
+    }
+    checkoutsByMachine.set(ck.runMachineId, list);
+  }
+  if (store(hub).machineGet(m)) {
+    const list = checkoutsByMachine.get(m) ?? [];
+    if (!list.some((x) => x.projectId === input.projectId)) list.unshift({ projectId: input.projectId, own: true });
+    for (const checkout of otherCheckouts(hub, r)) {
+      if (repos.holders(hub.db.conn, checkout).every((h) => h.project.machineId === r.machineId && h.project.projectId === r.projectId)) {
+        if (!list.some((x) => x.projectId === checkout.projectId)) list.push({ projectId: checkout.projectId, own: false });
+      }
+    }
+    checkoutsByMachine.set(m, list);
+  }
+  // If no machine holding a checkout of this bot still exists in the workspace, forget and erase in the hub directly.
+  const existingMachines = [...checkoutsByMachine.keys()].filter((id) => store(hub).machineGet(id) !== undefined);
+  if (existingMachines.length === 0) {
     const gone = forgetGone(hub, r);
     tell();
     return gone;
   }
-  if (!executors(hub).isConnected(m)) throw offline(m);
+  // Primary machine to check capability/connectivity: the machine currently running its lead if present, else the first existing machine.
+  const leadMachine = hub.db.conn
+    .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId)?.m;
+  const primary = (leadMachine && existingMachines.includes(leadMachine) ? leadMachine : existingMachines[0])!;
+  if (!executors(hub).isConnected(primary)) throw offline(primary);
   const removeWorktrees = input.removeWorktrees === true;
-  if (removeWorktrees && !link(hub).can(m, CAP_PROJECT_SETTINGS)) throw tooOld(m);
-  // The checkouts of its other repos go with it, the same way: each is a node project of its own, hidden only while a
-  // project holds it, so one left on the node would show as a project once this one is gone. One another project
-  // also holds stays.
-  // Every project is erased (D287, one rule since D310), on its node too, which must know how; its folder goes only
-  // if asked.
+  if (removeWorktrees && !link(hub).can(primary, CAP_PROJECT_SETTINGS)) throw tooOld(primary);
   const removeFolder = input.removeFolder === true;
-  const erases = link(hub).can(m, CAP_PROJECT_ERASE);
-  if (!erases) {
+  if (!link(hub).can(primary, CAP_PROJECT_ERASE)) {
     throw new ToolError(
       "invalid",
-      `Update fleetd on ${m} first: its node is too old to erase a bot, so nothing was deleted`,
-      `Run fleetd update on ${m}, then delete it again.`,
+      `Update fleetd on ${primary} first: its node is too old to erase a bot, so nothing was deleted`,
+      `Run fleetd update on ${primary}, then delete it again.`,
     );
   }
-  // Its name for the log's line, read before its node forgets it.
-  const title = store(hub).projectGet(r)?.title;
+  const title = project.title;
   // Marked first: should the node remove it but its answer never come, the hub still erases it (project_lead/erase.ts `run`).
   asked(hub, r);
-  const checkouts: string[] = [];
-  for (const checkout of otherCheckouts(hub, r)) {
-    if (repos.holders(hub.db.conn, checkout).every((h) => h.project.machineId === r.machineId && h.project.projectId === r.projectId)) {
-      checkouts.push(checkout.projectId);
+  const pending: { machineId: string; projectId: string; own: boolean }[] = [];
+  for (const machineId of existingMachines) {
+    if (machineId !== primary && (!executors(hub).isConnected(machineId) || !link(hub).can(machineId, CAP_PROJECT_ERASE))) continue;
+    for (const item of checkoutsByMachine.get(machineId) ?? []) {
+      pending.push({ machineId, projectId: item.projectId, own: item.own });
     }
   }
-  const left = [input.projectId, ...checkouts];
   const once = async () => {
-    // Each checkout its node removed is done: a try after a failure asks only for the rest.
-    while (left.length > 0) {
-      const projectId = left[0]!;
-      const own = projectId === input.projectId;
-      await projectRemove(hub, m, projectId, removeWorktrees, own, removeFolder && own).catch((e) => {
-        throw fromExecutor(e);
+    while (pending.length > 0) {
+      const item = pending[0]!;
+      await projectRemove(hub, item.machineId, item.projectId, removeWorktrees, item.own, removeFolder && item.own).catch((e) => {
+        if (item.machineId === primary) throw fromExecutor(e);
       });
-      left.shift();
+      pending.shift();
     }
-    erase(hub, r, `${whoOf(caller)} removed the bot ${title === undefined ? `${input.projectId}` : `"${title}"`} from ${m}`);
+    erase(hub, r, `${whoOf(caller)} removed the bot ${title === undefined ? `${input.projectId}` : `"${title}"`}`);
+    // If the original identity machine was already gone, the node's `project_removed` on `primary` didn't drop `r`.
+    if (store(hub).projectGet(r) !== undefined) {
+      store(hub).machineProjectForget(r);
+      events(hub).append({
+        at: isoMs(hub.clock.now()),
+        type: "project.removed",
+        machineId: r.machineId,
+        projectId: r.projectId,
+        summary: `Bot "${title}" was removed`,
+        data: { title },
+      });
+    }
     tell();
   };
   const next = removeFolder
     ? `${ERASED}, and its folder with everything in it.`
     : `${ERASED}. Its folder, files and branches stay on the machine.`;
-  // A bot with hundreds of sessions takes its node longer than a call may wait ("no answer within 70 s", then a
-  // second and third Delete): past removeTiming.answerWithinMs the person has their answer, and its node finishes in the
-  // background, tried again on a failure. A refusal before then is still the call's own.
   const work = once();
   const quick = await Promise.race([work.then(() => true), pause(removeTiming.answerWithinMs).then(() => false)]);
-  if (!quick) void inBackground(work, once, m, title ?? input.projectId);
+  if (!quick) void inBackground(work, once, primary, title ?? input.projectId);
   return { ok: true, next };
 }
 

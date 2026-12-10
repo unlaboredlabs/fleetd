@@ -245,7 +245,7 @@ export const HARNESS_AUTH_VARS = [
  */
 export function sessionEnvScript(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string): string {
   let out = `[ "\${BASH_ENV:-}" != ${shellQuote(scriptPath)} ] || unset BASH_ENV\n`;
-  if (ownHome) out += ownHome;
+  if (ownHome) out += `if [ -z "\${_FLEETD_SKIP_OWN_HOME:-}" ]; then\n${ownHome}fi\n`;
   out += `unset ${HARNESS_AUTH_VARS.join(" ")}\n`;
   for (const [name, value] of botVars) {
     if (!exportable(name)) continue;

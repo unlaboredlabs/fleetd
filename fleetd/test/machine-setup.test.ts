@@ -215,28 +215,23 @@ test("only an admin's device adds or removes", async () => {
   expect(ran).toEqual([]);
 });
 
-test("a machine that runs leads is removed only with force, which erases its bots and tells open apps", async () => {
+test("a machine that runs leads is removed without force, keeps its bots, and tells open apps", async () => {
   store(t.hub).machineUpsert({ machineId: "lab-a", name: "lab-a", tags: [], status: "online", lastSeenAt: new Date().toISOString(), nodeVersion: "1" } as never);
   t.hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES ('lab-a', 'k')").run();
   t.hub.db.conn
     .query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('lab-a', 'p1', 'lead-1', 't', 1)")
     .run();
-  await expect(call("machine_remove", { machineId: "lab-a" })).rejects.toMatchObject({
-    code: "invalid",
-    message: "lab-a still runs Shop's lead. Removing it anyway deletes that bot, with its chat and history.",
-    fix: "to repair lab-a instead, run fleetd pair --worker lab-a on the workspace's machine and the line it prints on lab-a with --rejoin; to remove it anyway, call machine_remove again with force: true (Remove anyway in the app)",
-  });
-  expect(store(t.hub).machineGet("lab-a")).toBeDefined();
-  const out = await call("machine_remove", { machineId: "lab-a", force: true });
+  const out = await call("machine_remove", { machineId: "lab-a" });
   expect(out.machineId).toBe("lab-a");
   expect(out.revoked).toBe(true);
   // lab-a joined by itself, so nothing ran on it: only the hub's side.
   expect(out.steps).toEqual([]);
   expect(ran).toEqual([]);
   expect(out.next).toContain("was not set up by fleetd machine add from this workspace");
-  expect(out.next).toContain("erased lab-a's bot: its chat, memory, skills, files, orders and tasks.");
+  expect(out.next).toContain("your bots stay and carry on on another machine.");
   expect(store(t.hub).machineGet("lab-a")).toBeUndefined();
-  expect(store(t.hub).projectsList("lab-a")).toEqual([]);
+  // Bots are not tied to a machine: Shop stays in the workspace to carry on elsewhere.
+  expect(store(t.hub).projectsList("lab-a").map((p) => p.projectId)).toEqual(["p1"]);
   const removed = events(t.hub).page(0, ["machine.removed"]).events;
   expect(removed.map((e) => [e.machineId, e.summary])).toEqual([["lab-a", "lab-a was removed from the workspace"]]);
 });

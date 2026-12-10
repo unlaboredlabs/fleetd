@@ -36,10 +36,16 @@ function hooks(hub: Hub): ProjectHooks {
   const c = () => hub.db.conn;
   return {
     isLead: async (project, threadId) => {
-      const lead = c()
+      const byRun = c()
+        .query<{ thread_id: string }, [string, string]>(
+          "SELECT thread_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? LIMIT 1",
+        )
+        .get(project.machineId, threadId);
+      if (byRun) return true;
+      const byBot = c()
         .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM leads WHERE machine_id = ? AND project_id = ?")
         .get(project.machineId, project.projectId);
-      return lead?.thread_id === threadId;
+      return byBot?.thread_id === threadId;
     },
     siteAllowed: async (project, site) => {
       if (site === undefined) return false;
@@ -98,13 +104,17 @@ async function check(hub: Hub, r: ProjectRef, threadId: string, action: Paramete
     try {
       fromRelays = relayed(hub, r);
     } catch {}
+    const runMachine =
+      c
+        .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+        .get(r.machineId, r.projectId)?.m ?? r.machineId;
     const context: Context = {
       // A project is everyone's on the hub (D491): no one person's name.
       person: { name: null },
       personMessages: said,
       ...(question !== undefined ? { leadLastQuestion: question } : {}),
       standing: standing(hub, r),
-      reads: [...(await reads(hub, { machineId: r.machineId, threadId })), ...fromRelays],
+      reads: [...(await reads(hub, { machineId: runMachine, threadId })), ...fromRelays],
       allowedSites,
       today: isoMs(hub.clock.now()).slice(0, 10),
     };

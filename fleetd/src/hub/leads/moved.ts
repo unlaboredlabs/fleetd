@@ -1,25 +1,34 @@
-// What a lead and its chat are told when the lead moves off its bot's machine and back: on fleetd cloud, a machine
-// unreachable for 2 minutes has its bots' leads carry on on fleetd's computers, from the workspace's copy of each
-// session (shared/session_copy.ts), and move back once the machine returns. Pure: fleetd cloud says these words.
-// One line each, said once per move: no per-step lines.
+// What a lead and Activity are told when the lead moves to another computer: when a lead's machine is unreachable for
+// 2 minutes, removed, or stops taking agents, the lead carries on at the next eligible place from the workspace's copy
+// of its conversation (shared/session_copy.ts), fresh repo clones or its synced folder (shared/folder_copy.ts), and
+// never moves back. Pure: both the hub and fleetd cloud import these words.
 
-/** The line a lead's first turn after it moved to fleetd's computers opens with: why, and what stayed behind. */
-export const movedLine = (machine: string) =>
-  `You moved: ${machine} went offline, so you now run on one of fleetd's computers, with a fresh clone of the bot's repos and this conversation as it was. Unpushed edits, local tools and files outside the repos stayed on ${machine}. If the move cut off your last reply, answer the message it was for.`;
+/** Transient status + Activity label recorded when a lead carries on on another computer (no fixed chat message). */
+export const LEAD_MOVED_ACTIVITY = "Lead moved to another computer";
 
-/** The line a lead's first turn back on its machine opens with: its checkout is as the machine left it. */
+/** The line a moved lead's first turn opens with: why it moved and what came with it (without naming machines). */
+export function leadMovedPrompt(opts: { noRepo?: boolean } = {}): string {
+  if (opts.noRepo) {
+    return "You moved to another computer, with this conversation and the bot's folder files as they were at the end of your last turn. Local tools and files outside the bot's folder stayed on the previous computer. If the move cut off your last reply, answer the message it was for.";
+  }
+  return "You moved to another computer, with a fresh clone of the bot's repos and this conversation as it was. Unpushed edits, local tools and files outside the repos stayed on the previous computer. If the move cut off your last reply, answer the message it was for.";
+}
+
+/** The line a lead's first turn after it moved opens with (kept for backwards compatibility with earlier cloud code). */
+export const movedLine = (_machine?: string) => leadMovedPrompt();
+
+/** @deprecated Leads no longer move back (decision leads.no-home-machine). Kept for pin-transition compatibility. */
 export const backLine = (machine: string) =>
   `You moved back to ${machine}, with this conversation as it was on fleetd's computer. ${machine}'s checkout is as it was when it went offline: pull what you pushed meanwhile. Unpushed edits and files from fleetd's computer didn't come along.`;
 
-/** The chat's one line when the bot's lead moved to fleetd's computers. */
-export const movedChat = (machine: string) => `${machine} is offline, so this bot's lead moved to fleetd's computers.`;
+/** @deprecated Moves emit transient Activity (`LEAD_MOVED_ACTIVITY`), not fixed chat lines. */
+export const movedChat = (_machine?: string) => LEAD_MOVED_ACTIVITY;
 
-/** The chat's one line when the bot's lead moved back to its machine. */
+/** @deprecated Leads no longer move back. */
 export const backChat = (machine: string) => `${machine} is back, and this bot's lead moved back to it.`;
 
-/** The chat's one line, said once, when the machine is offline and the lead can't move (no fleetd's computers): it
- * waits. */
-export const offlineWaits = (machine: string) => `${machine} is offline. This bot's lead waits for it to come back.`;
+/** @deprecated Plain waiting state is shown by status rows (`No machine is online`), not fixed chat lines. */
+export const offlineWaits = (_machine?: string) => "No machine is online. This bot's lead waits for one to come online.";
 
 /** `text` (the first message a moved lead's turn takes) opening with `line`. */
 export const withMoved = (line: string, text: string) => `${line}\n\n${text}`;

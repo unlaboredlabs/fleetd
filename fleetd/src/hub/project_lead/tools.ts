@@ -46,10 +46,12 @@ function changed(hub: Hub, project: ProjectSummary, summary: string, caller?: Ca
 /** Ends the lead's process, its turn first. Best effort: a lead on an offline machine stays stopped there. */
 async function stopLead(hub: Hub, r: ProjectRef): Promise<void> {
   const lead = hub.db.conn
-    .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM leads WHERE machine_id = ? AND project_id = ?")
+    .query<{ thread_id: string; run_machine: string }, [string, string]>(
+      "SELECT thread_id, coalesce(thread_machine, machine_id) AS run_machine FROM leads WHERE machine_id = ? AND project_id = ?",
+    )
     .get(r.machineId, r.projectId);
   if (!lead) return;
-  const thread = { machineId: r.machineId, threadId: lead.thread_id };
+  const thread = { machineId: lead.run_machine, threadId: lead.thread_id };
   try {
     await interruptNow(hub, thread);
   } catch {}

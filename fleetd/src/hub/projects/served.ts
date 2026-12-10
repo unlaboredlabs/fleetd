@@ -1,0 +1,170 @@
+// What models each company's workspace API key actually serves (Claude, Google Gemini, OpenAI): asked through a linked
+// machine holding the key (`claude_models`), cached per hub for SERVED_FRESH_MS (SERVED_RETRY_MS after an error),
+// invalidated immediately when the key or its endpoint changes, and bounded by SERVED_WAIT_MS so a slow endpoint never
+// blocks reads. When no workspace key exists, no capable node is online, or the endpoint lists nothing, that company
+// stays unchecked (`undefined`) and falls back to fleetd's catalog.
+import type { AiCompany } from "../../shared/contracts.ts";
+import { COMPANIES, type ServedModels } from "../../shared/ai_models.ts";
+import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
+import type { ApiModel } from "../../shared/sessions.ts";
+import type { Hub } from "../api/hub.ts";
+import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
+
+/** How long a model list the endpoint gave is reused. */
+export const SERVED_FRESH_MS = 10 * 60_000;
+/** How long fleetd waits after an endpoint failed to list its models before asking again. */
+export const SERVED_RETRY_MS = 60_000;
+/** How long a UI or prompt read waits on the endpoint before answering with the last list and letting the ask finish. */
+export const SERVED_WAIT_MS = 1_000;
+/** How long `spawn_agent` waits on a cold cache so a slightly slow proxy still gets checked up front. */
+export const SERVED_SPAWN_WAIT_MS = 3_000;
+
+const ACCOUNT: Record<AiCompany, string> = {
+  claude: "hub",
+  google: "gemini",
+  openai: "openai",
+};
+
+const DEFAULT_HOST: Record<AiCompany, string> = {
+  claude: "api.anthropic.com",
+  google: "generativelanguage.googleapis.com",
+  openai: "api.openai.com",
+};
+
+const CAPABILITY: Record<AiCompany, string> = {
+  claude: CAP_CLAUDE_MODELS,
+  google: CAP_PROVIDER_MODELS,
+  openai: CAP_PROVIDER_MODELS,
+};
+
+type Cache = { key: string; at?: number; models?: Set<string>; asking?: Promise<Set<string> | undefined>; logged?: string };
+const caches = new WeakMap<Hub, Map<AiCompany, Cache>>();
+
+function hubCache(hub: Hub): Map<AiCompany, Cache> {
+  let map = caches.get(hub);
+  if (!map) caches.set(hub, (map = new Map()));
+  return map;
+}
+
+function accountFor(provider: AiCompany): string | undefined {
+  return ACCOUNT[provider];
+}
+
+function hostOf(provider: AiCompany, endpoint: string | undefined): string {
+  if (endpoint === undefined) return DEFAULT_HOST[provider] ?? provider;
+  try {
+    return new URL(endpoint).host || endpoint;
+  } catch {
+    return endpoint;
+  }
+}
+
+type KeyInfo = { key: string; endpoint?: string; machine?: string };
+
+function keyInfo(hub: Hub, provider: AiCompany): KeyInfo | undefined {
+  const account = accountFor(provider);
+  if (account === undefined) return undefined;
+  const row = hub.db.conn.query<{ data: string }, [string]>("SELECT data FROM claude_accounts WHERE account = ?").get(account);
+  if (!row) return undefined;
+  let api: { endpoint?: string; sealedOn?: { machineId: string }[] };
+  try {
+    api = JSON.parse(row.data) as typeof api;
+  } catch {
+    return undefined;
+  }
+  const cap = CAPABILITY[provider];
+  if (cap === undefined) return undefined;
+  const machine = api.sealedOn?.map((s) => s.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, cap));
+  return { key: row.data, ...(api.endpoint !== undefined ? { endpoint: api.endpoint } : {}), ...(machine !== undefined ? { machine } : {}) };
+}
+
+async function ask(hub: Hub, provider: AiCompany, machine: string, host: string, cache: Cache): Promise<Set<string> | undefined> {
+  let listed: ApiModel[] = [];
+  let failed: string | undefined;
+  try {
+    const call = provider === "claude" ? ({ op: "claude_models" } as const) : ({ op: "claude_models", provider } as const);
+    const out = await sessionCall(hub, machine, call);
+    if (out.kind !== "claude_models") failed = `${machine} answered ${String(out.kind)}`;
+    else if (typeof out.error === "string") failed = out.error;
+    else if (Array.isArray(out.models)) listed = out.models as ApiModel[];
+  } catch (error) {
+    failed = (error as Error).message;
+  }
+  if (failed !== undefined && failed !== cache.logged) {
+    console.warn(`models: ${provider} key listed no models through ${host} on ${machine}: ${failed}`);
+  }
+  cache.logged = failed;
+  const ids = listed.map((m) => m.id).filter((id) => id !== "");
+  return ids.length > 0 ? new Set(ids) : undefined;
+}
+
+/** Synchronous snapshot of whatever served model sets are cached and still match the workspace's current keys. */
+export function cachedServed(hub: Hub): ServedModels {
+  const map = caches.get(hub);
+  if (!map || map.size === 0) return {};
+  const out: ServedModels = {};
+  for (const provider of COMPANIES) {
+    const cache = map.get(provider);
+    if (!cache) continue;
+    const account = accountFor(provider);
+    if (account === undefined) continue;
+    const row = hub.db.conn.query<{ data: string }, [string]>("SELECT data FROM claude_accounts WHERE account = ?").get(account);
+    if (!row) {
+      map.delete(provider);
+      continue;
+    }
+    if (cache.key === row.data && cache.models !== undefined) out[provider] = cache.models;
+  }
+  return out;
+}
+
+/** Drops the cached served-model list for `provider` (or all providers) so the next refresh queries the endpoint again. */
+export function invalidateServed(hub: Hub, provider?: AiCompany): void {
+  const map = caches.get(hub);
+  if (!map) return;
+  if (provider === undefined) map.clear();
+  else map.delete(provider);
+}
+
+async function refreshOne(hub: Hub, provider: AiCompany, waitMs: number): Promise<Set<string> | undefined> {
+  const map = hubCache(hub);
+  const info = keyInfo(hub, provider);
+  if (!info) {
+    map.delete(provider);
+    return undefined;
+  }
+  let c = map.get(provider);
+  if (c?.key !== info.key) map.set(provider, (c = { key: info.key }));
+  const cache = c;
+  if (info.machine === undefined) return cache.models;
+  const age = hub.clock.now() - (cache.at ?? Number.NaN);
+  if (cache.at !== undefined && age >= 0 && age < (cache.models ? SERVED_FRESH_MS : SERVED_RETRY_MS)) return cache.models;
+  const machine = info.machine;
+  cache.asking ??= ask(hub, provider, machine, hostOf(provider, info.endpoint), cache)
+    .catch((error: unknown) => {
+      console.warn(`models: ${provider} key's models were not asked:`, error);
+      return undefined;
+    })
+    .then((models) => {
+      cache.at = hub.clock.now();
+      cache.models = models;
+      cache.asking = undefined;
+      return models;
+    });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
+  const answered = await Promise.race([cache.asking, late]);
+  clearTimeout(timer);
+  return answered === "late" ? cache.models : answered;
+}
+
+/** Refreshes the served model lists for `providers` (default: all companies with a workspace key) and returns all known served sets. */
+export async function refreshServed(
+  hub: Hub,
+  opts?: { providers?: readonly AiCompany[]; waitMs?: number },
+): Promise<ServedModels> {
+  const providers = opts?.providers ?? COMPANIES;
+  const waitMs = opts?.waitMs ?? SERVED_WAIT_MS;
+  await Promise.all(providers.map((p) => refreshOne(hub, p, waitMs)));
+  return cachedServed(hub);
+}

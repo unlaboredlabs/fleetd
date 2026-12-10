@@ -116,6 +116,8 @@ export const CAP_VAULT = "vault";
 /** Fills from `vault_fill` and a purchase claim's `sealedCard` (node_link.rs CAP_VAULT_FILL). */
 export const CAP_VAULT_FILL = "vault_fill";
 export const CAP_CLAUDE_MODELS = "claude_models";
+/** `claude_models` with `provider` ("google" | "openai"): the node lists what the workspace's Gemini or OpenAI key's endpoint serves. */
+export const CAP_PROVIDER_MODELS = "provider_models";
 /** `gemini_key`: the node keeps the team's Gemini API key, which its agents on Google run on without a bot's own. */
 export const CAP_GEMINI_KEY = "gemini_key";
 /** `gemini_key_test`: the node asks Google whether the team's Gemini key it holds works (one model list, no model run). */
@@ -151,6 +153,10 @@ export const CAP_SESSION_COPY = "session_copy";
 /** Takes `session_restore` and `SessionLaunch.restore`: a lead started from the workspace's copy of its session resumes
  * it mid-conversation. A workspace moves no lead onto a machine whose node doesn't list it. */
 export const CAP_SESSION_RESTORE = "session_restore";
+/** Answers `folder_copy`: a no-repo bot's folder packed as deterministic tar bytes in pieces (shared/folder_copy.ts). */
+export const CAP_FOLDER_COPY = "folder_copy";
+/** Takes `folder_restore`: restores a no-repo bot's folder tar archive into a target folder on the node. */
+export const CAP_FOLDER_RESTORE = "folder_restore";
 /** Takes `SessionLaunch.keyFallback`: a turn on a person's own plan that hits the plan's usage limit goes on on the
  * workspace's key, in the same session, and the session's summary says so (`SessionSummary.keyFallback`). */
 export const CAP_KEY_FALLBACK = "key_fallback";

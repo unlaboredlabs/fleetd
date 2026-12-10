@@ -244,7 +244,7 @@ test("a late blocking verdict after settling reopens the council and pulls an un
   expect(pulled.reviews.some((r) => r.patchId === pulled.patchId && r.blocking === 0)).toBe(false);
   // A proof task was started for the single-company blocker.
   const checkSpawn = k.host.spawns.at(-1)!;
-  expect(checkSpawn.title).toContain("PR #44");
+  expect(checkSpawn.title).toBe("Checking 1 finding on #44");
   const checkTaskId = `T${50 + k.host.spawns.length - 1}`;
   // Once the proof upholds the finding, the council re-posts a blocking verdict and does not merge.
   await verdict(checkTaskId, change.headSha, [bug("src/call.ts", 199, { claim: "reproduced duplicate writes" })], "Upheld.");
@@ -298,7 +298,7 @@ test("a breaker proof that fails without a verdict refutes the finding and the P
   k.pr(53, "fleetd/T53-a", { "a.ts": "export const x = 1;\n" });
   const c1 = await k.enqueue(53);
   await verdict("T50", c1.headSha, [bug("a.ts", 1, { claim: "Unproved race condition in export" })]);
-  expect(k.host.spawns[1]!.title).toContain("Proving a finding");
+  expect(k.host.spawns[1]!.title).toBe("Proving 1 finding on #53");
   await failed("T51", "crashed");
   await k.settle();
   expect(k.change(53).state).toBe("merged");

@@ -1,6 +1,7 @@
 // A review's findings as a structured list: what `report` takes (hub/reviews/verdict_input.ts), the counts derived from
 // it, and how the writer, the PR comment and review_read read it back (hub/reviews/finding_text.ts).
 import { expect, test } from "bun:test";
+import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
 import { encode, readVerdict, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 
 const blocking: ReviewFinding = {
@@ -44,4 +45,49 @@ test("a verdict with findings takes its counts from the list; counts that disagr
   expect(JSON.parse(encode(withResolved)).resolved).toEqual(withResolved.resolved);
   expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "M1", status: "maybe" }] })).toThrow("status: expected fixed or open");
   expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "  ", status: "open" }] })).toThrow("id: expected a non-empty id");
+
+  // Checker per-finding `checks` list validates, derives counts without needing `findings`, and round-trips cleanly.
+  const withChecks = readVerdict({
+    summary: "F1 upheld (F2 duplicate of F1), F3 refuted, F4 non-blocking",
+    checks: [
+      { id: "F1", verdict: "upheld", blocking: true, evidence: "divides by zero on empty cart" },
+      { id: "F2", verdict: "upheld", blocking: true, duplicateOf: "F1", evidence: "same bug as F1" },
+      { id: "F3", verdict: "refuted", blocking: false, evidence: "guarded by caller" },
+      { id: "F4", verdict: "upheld", blocking: false, evidence: "naming nit only" },
+    ],
+  });
+  expect(withChecks.blocking).toBe(1);
+  expect(withChecks.nonBlocking).toBe(1);
+  expect(JSON.parse(encode(withChecks)).checks).toEqual(withChecks.checks);
+  expect(
+    readVerdict({
+      summary: "F1 upheld with empty findings array",
+      findings: [],
+      checks: [{ id: "F1", verdict: "upheld", blocking: true, evidence: "real bug" }],
+    }).blocking,
+  ).toBe(1);
+  // LeadCall.json schema accepts `checks` on `review_verdict` and rejects invalid verdict values.
+  expect(
+    decodeFrame({
+      id: "c1",
+      cwd: "/work/app",
+      call: {
+        op: "review_verdict",
+        summary: "checked 2 findings",
+        checks: [
+          { id: "F1", verdict: "upheld", blocking: true, evidence: "confirmed" },
+          { id: "F2", verdict: "refuted", blocking: false, duplicateOf: "F1", evidence: "same bug" },
+        ],
+      } as never,
+    }).call.op,
+  ).toBe("review_verdict");
+  expect(() =>
+    decodeFrame({
+      id: "c1",
+      cwd: "/work/app",
+      call: { op: "review_verdict", summary: "bad", checks: [{ id: "F1", verdict: "invalid" }] } as never,
+    }),
+  ).toThrow();
+  expect(() => readVerdict({ summary: "s", checks: [{ id: "F1", verdict: "maybe" }] })).toThrow("verdict: expected upheld or refuted");
+  expect(() => readVerdict({ summary: "s", checks: [{ id: "F1", verdict: "upheld", duplicateOf: "  " }] })).toThrow("duplicateOf: expected a non-empty id");
 });

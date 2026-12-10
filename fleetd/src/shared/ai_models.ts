@@ -65,9 +65,56 @@ export function shortName(model: string, fast = false): string {
   return fast ? `${name} Fast` : name;
 }
 
-/** The catalog's entries of `companies`, each with its levels; `refused` (model id to Claude's words) marks them. */
-export function listModels(companies: readonly AiCompany[], refused: ReadonlyMap<string, string> = new Map()): AiModel[] {
-  return CATALOG.filter((e) => companies.includes(e.company)).map((e) => {
+/** What models each company's workspace endpoint actually serves, by id (omitted when not checked or unknown). */
+export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>>;
+
+/** Thinking levels a Gemini proxy may append as suffixes (`gemini-4-neon-high`), matching `gemini_relay`. */
+const GEMINI_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+const ENDPOINT_NAME: Record<AiCompany, string> = {
+  claude: "Claude",
+  google: "Gemini",
+  openai: "OpenAI",
+};
+
+/**
+ * Whether `served` (the model IDs a provider or proxy's `/models` endpoint listed) serves `model`.
+ * - Google: exact id, or `<id>-<level>` which `gemini_relay` rewrites to at launch.
+ * - Claude: exact id, or a dated snapshot `<id>-YYYYMMDD` of that alias.
+ * - OpenAI: exact id, or a dated snapshot `<id>-YYYY-MM-DD` of that alias.
+ * Runner-prefixed ids (`antigravity/…`, `openai/…`) are matched by their bare model id.
+ */
+export function isModelServed(company: AiCompany, model: string, served: ReadonlySet<string>): boolean {
+  const bare = model.replace(/^(antigravity|openai)\//u, "");
+  if (served.has(bare)) return true;
+  if (company === "google") return GEMINI_LEVELS.some((level) => served.has(`${bare}-${level}`));
+  if (company === "claude") {
+    for (const id of served) if (id.startsWith(`${bare}-`) && /^\d{8}$/u.test(id.slice(bare.length + 1))) return true;
+    return false;
+  }
+  for (const id of served) if (id.startsWith(`${bare}-`) && /^\d{4}-\d{2}-\d{2}$/u.test(id.slice(bare.length + 1))) return true;
+  return false;
+}
+
+/** Why `model` is not served by its company's workspace endpoint; undefined when served or unchecked. */
+export function unservedReason(model: string, served?: ServedModels): string | undefined {
+  const company = companyOf(model);
+  const set = served?.[company];
+  if (set === undefined || isModelServed(company, model, set)) return undefined;
+  return `${shortName(model)} is not served by this workspace's ${ENDPOINT_NAME[company]} endpoint`;
+}
+
+/** The catalog's entries of `companies` served by their endpoints, each with its levels; `refused` marks refused ones. */
+export function listModels(
+  companies: readonly AiCompany[],
+  refused: ReadonlyMap<string, string> = new Map(),
+  served?: ServedModels,
+): AiModel[] {
+  return CATALOG.filter((e) => {
+    if (!companies.includes(e.company)) return false;
+    const set = served?.[e.company];
+    return set === undefined || isModelServed(e.company, e.id, set);
+  }).map((e) => {
     const why = refused.get(e.id);
     return {
       id: e.id,
@@ -105,18 +152,29 @@ export const resolvePick = (bot: AiPick | undefined, workspace: AiPick | undefin
  * Claude hasn't refused, never a fast mode, at its default level. Nothing connected or everything refused: Opus 5.5,
  * which a machine's own Claude login runs.
  */
-export function autoModel(companies: readonly AiCompany[], refused: ReadonlyMap<string, string> = new Map()): RunsOn {
+export function autoModel(
+  companies: readonly AiCompany[],
+  refused: ReadonlyMap<string, string> = new Map(),
+  served?: ServedModels,
+): RunsOn {
   for (const company of COMPANIES) {
     if (!companies.includes(company)) continue;
-    const found = CATALOG.find((e) => e.company === company && e.fast !== true && !refused.has(e.id));
+    const set = served?.[company];
+    const found = CATALOG.find(
+      (e) => e.company === company && e.fast !== true && !refused.has(e.id) && (set === undefined || isModelServed(company, e.id, set)),
+    );
     if (found) return { model: found.id, fast: false, effort: defaultEffortOf(found.id) };
   }
   return { model: "claude-opus-5-5", fast: false, effort: "high" };
 }
 
 /** What a resolved pick runs on: a pin's model, or Auto's. */
-export const runsOnPick = (pick: AiPick, companies: readonly AiCompany[], refused?: ReadonlyMap<string, string>): RunsOn =>
-  "model" in pick ? pinned(pick) : autoModel(companies, refused);
+export const runsOnPick = (
+  pick: AiPick,
+  companies: readonly AiCompany[],
+  refused?: ReadonlyMap<string, string>,
+  served?: ServedModels,
+): RunsOn => ("model" in pick ? pinned(pick) : autoModel(companies, refused, served));
 
 /** As a ref the apps show (`autoLead`). */
 export const refOf = (on: RunsOn): AiModelRef => ({ model: on.model, ...(on.fast ? { fast: true as const } : {}) });

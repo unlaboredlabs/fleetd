@@ -40,7 +40,9 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
+import { unservedReason } from "../../shared/ai_models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
+import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
@@ -168,6 +170,8 @@ export interface TaskPorts {
   /** A node command (`cmd_check`); undefined when the node could not run it. */
   runCommand(machineId: MachineId, cwd: string, argv: string[], timeoutSec: number): Promise<CmdOutput | undefined>;
   workstream(id: WorkstreamId): Workstream | undefined;
+  /** Refreshes the cached served-model lists before `spawnProfile`, with no lock held. */
+  refreshModels?(): Promise<void>;
   /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
   spawnProfile(r: ProjectRef, ask: SpawnAsk): string;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
@@ -220,8 +224,14 @@ function projectAt(hub: Hub, m: MachineId, root: string): string {
   const p = store(hub)
     .projectsList(m)
     .find((p) => p.workspaceRoot === root);
-  if (!p) throw new PortError(false, `no bot on ${m} has its workspace root at ${root}`);
-  return p.projectId;
+  if (p) return p.projectId;
+  const ck = hub.db.conn
+    .query<{ node_project_id: string }, [string, string]>(
+      "SELECT node_project_id FROM project_checkouts WHERE run_machine_id = ? AND workspace_root = ? ORDER BY updated_ms DESC LIMIT 1",
+    )
+    .get(m, root);
+  if (ck) return ck.node_project_id;
+  throw new PortError(false, `no bot on ${m} has its workspace root at ${root}`);
 }
 
 /** The real ports, over the hub's areas. */
@@ -400,6 +410,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       }
     },
     workstream: (id) => workstreamGet(hub.db.conn, id),
+    refreshModels: async () => {
+      await refreshServed(hub, { waitMs: SERVED_SPAWN_WAIT_MS });
+    },
     spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
     wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
@@ -470,10 +483,28 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
  */
 /** The profile a spawn runs on (`resolveRunsOn`), made when no profile has its model and level yet. */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
-  if (ask.kind === "review" && ask.reviewProfile !== undefined) return ask.reviewProfile;
+  const served = cachedServed(hub);
+  const models = offered(hub, served);
+  const offersSuffix = () => {
+    const names = models.filter((m) => m.refused === undefined && m.fast !== true).map((m) => `\`${m.id}\``);
+    return names.length > 0 ? `; it offers ${names.join(", ")}` : "";
+  };
+  if (ask.kind === "review" && ask.reviewProfile !== undefined) {
+    const reviewProfile = profiles(hub).byName(ask.reviewProfile);
+    if (reviewProfile !== undefined) {
+      const why = unservedReason(reviewProfile.model, served);
+      if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
+    }
+    return ask.reviewProfile;
+  }
   const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
-  if (legacy !== undefined && profiles(hub).byName(legacy)) return legacy;
-  const on = resolveRunsOn(ask, runsOn(hub, r, "agents"), offered(hub), agentsGuide(hub, r));
+  const legacyProfile = legacy !== undefined ? profiles(hub).byName(legacy) : undefined;
+  if (legacyProfile !== undefined) {
+    const why = unservedReason(legacyProfile.model, served);
+    if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
+    return legacyProfile.name;
+  }
+  const on = resolveRunsOn(ask, runsOn(hub, r, "agents", served), models, agentsGuide(hub, r), served);
   return profileFor(hub.db.conn, on, isoMs(hub.clock.now()));
 }
 

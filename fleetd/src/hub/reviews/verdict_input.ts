@@ -27,7 +27,23 @@ export type MustFixAnswer = {
   why?: string;
 };
 
-/** A review task's verdict (LeadCall.json `ReviewVerdict`). With `findings`, the counts are the list's. */
+/** One checker verdict on a round's finding, keyed by its prompt id (e.g. "F1"). */
+export type CheckVerdict = {
+  id: string;
+  verdict: "upheld" | "refuted";
+  /** Whether an upheld finding blocks the PR (default true when upheld, false when refuted). */
+  blocking?: boolean;
+  /** Evidence or reason for upholding or refuting this finding. */
+  evidence?: string;
+  /** Earlier finding id in the same list when this finding is the same bug (e.g. "F1"). */
+  duplicateOf?: string;
+  /** True when the finding is real but outside the brief's goal (becomes a follow-up, never blocks). */
+  outOfScope?: boolean;
+  /** A failing test or command run at this head that proves the finding. */
+  repro?: Repro;
+};
+
+/** A review task's verdict (LeadCall.json `ReviewVerdict`). With `findings` or `checks`, the counts are derived. */
 export type ReviewVerdict = {
   taskId?: string;
   prHeadSha?: string;
@@ -41,6 +57,8 @@ export type ReviewVerdict = {
   findings?: ReviewFinding[];
   /** Round 2+ fixed/open answers for each earlier must-fix id listed in the prompt. */
   resolved?: MustFixAnswer[];
+  /** Round checker per-id verdicts (upheld/refuted, blocking or not, evidence, duplicateOf, outOfScope, repro). */
+  checks?: CheckVerdict[];
 };
 
 /** The most findings one verdict lists, and the longest of each text. */
@@ -79,7 +97,8 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     throw new ToolError("invalid", "summary: expected text of 1 to 4000 characters");
   }
   const findings = raw.findings == null ? undefined : readFindings(raw.findings);
-  if (findings === undefined && (raw.blocking == null || raw.nonBlocking == null)) {
+  const checks = raw.checks == null ? undefined : readChecks(raw.checks);
+  if (findings === undefined && checks === undefined && (raw.blocking == null || raw.nonBlocking == null)) {
     throw new ToolError("invalid", "findings: expected the list of findings (or the blocking and nonBlocking counts)", "List each finding in findings, an empty list when there are none.");
   }
   // A list's counts are its own, and counts given with it must be the list's: a verdict that says it blocks while its
@@ -96,9 +115,18 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
       }
     }
   }
-  const out: ReviewVerdict = findings
-    ? { ...countsOf(findings), summary, findings }
-    : { blocking: count("blocking"), nonBlocking: count("nonBlocking"), summary };
+  const derivedCounts =
+    findings !== undefined && (findings.length > 0 || checks === undefined || checks.length === 0 || raw.blocking != null || raw.nonBlocking != null)
+      ? countsOf(findings)
+      : raw.blocking != null && raw.nonBlocking != null
+        ? { blocking: count("blocking"), nonBlocking: count("nonBlocking") }
+        : countsOfChecks(checks!);
+  const out: ReviewVerdict = {
+    ...derivedCounts,
+    summary,
+    ...(findings !== undefined ? { findings } : {}),
+    ...(checks !== undefined ? { checks } : {}),
+  };
   if (raw.taskId != null) {
     if (typeof raw.taskId !== "string" || !/^T[1-9]\d*$/.test(raw.taskId)) throw new ToolError("invalid", "taskId: expected a task id");
     out.taskId = raw.taskId;
@@ -128,6 +156,12 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
 export const countsOf = (findings: ReviewFinding[]) => ({
   blocking: findings.filter((f) => f.severity === "blocking").length,
   nonBlocking: findings.filter((f) => f.severity !== "blocking").length,
+});
+
+/** The counts a checker's per-id `checks` list makes (deduplicating items linked via `duplicateOf`). */
+export const countsOfChecks = (checks: readonly CheckVerdict[]) => ({
+  blocking: checks.filter((c) => c.verdict === "upheld" && c.blocking !== false && c.outOfScope !== true && c.duplicateOf === undefined).length,
+  nonBlocking: checks.filter((c) => c.verdict === "upheld" && (c.blocking === false || c.outOfScope === true) && c.duplicateOf === undefined).length,
 });
 
 function text(v: unknown, at: string, min: number, max: number): string {
@@ -185,6 +219,42 @@ export function readResolved(raw: unknown): MustFixAnswer[] {
   });
 }
 
+/** A checker verdict's `checks` list (per-finding upheld/refuted verdicts keyed by prompt id); refused as `invalid` otherwise. */
+export function readChecks(raw: unknown): CheckVerdict[] {
+  if (!Array.isArray(raw)) throw new ToolError("invalid", "checks: expected a list");
+  if (raw.length > FINDINGS_MAX) throw new ToolError("invalid", `checks: at most ${FINDINGS_MAX}`);
+  return raw.map((item, i) => {
+    const at = `checks[${i}]`;
+    if (item === null || typeof item !== "object" || Array.isArray(item)) throw new ToolError("invalid", `${at}: expected an object`);
+    const c = item as Record<string, unknown>;
+    const id = text(c.id, `${at}.id`, 1, 40).trim();
+    if (id === "") throw new ToolError("invalid", `${at}.id: expected a non-empty id`);
+    if (c.verdict !== "upheld" && c.verdict !== "refuted") throw new ToolError("invalid", `${at}.verdict: expected upheld or refuted`);
+    const out: CheckVerdict = { id, verdict: c.verdict };
+    if (c.blocking != null) {
+      if (typeof c.blocking !== "boolean") throw new ToolError("invalid", `${at}.blocking: expected a boolean`);
+      out.blocking = c.blocking;
+    }
+    if (c.evidence != null) out.evidence = text(c.evidence, `${at}.evidence`, 1, EVIDENCE_MAX);
+    if (c.duplicateOf != null) {
+      const dup = text(c.duplicateOf, `${at}.duplicateOf`, 1, 40).trim();
+      if (dup === "") throw new ToolError("invalid", `${at}.duplicateOf: expected a non-empty id`);
+      out.duplicateOf = dup;
+    }
+    if (c.outOfScope != null) {
+      if (typeof c.outOfScope !== "boolean") throw new ToolError("invalid", `${at}.outOfScope: expected a boolean`);
+      if (c.outOfScope) out.outOfScope = true;
+    }
+    if (c.repro != null) {
+      const r = c.repro as Record<string, unknown>;
+      if (typeof r !== "object" || Array.isArray(r)) throw new ToolError("invalid", `${at}.repro: expected a command and its output`);
+      out.repro = { command: text(r.command, `${at}.repro.command`, 1, 2000), output: text(r.output, `${at}.repro.output`, 1, EVIDENCE_MAX) };
+      if (r.test != null) out.repro.test = text(r.test, `${at}.repro.test`, 1, TEST_MAX);
+    }
+    return out;
+  });
+}
+
 /** In the contract's field order, its absent fields left out. */
 export const encode = (v: ReviewVerdict) =>
   JSON.stringify({
@@ -197,4 +267,5 @@ export const encode = (v: ReviewVerdict) =>
     summary: v.summary,
     ...(v.findings !== undefined ? { findings: v.findings } : {}),
     ...(v.resolved !== undefined ? { resolved: v.resolved } : {}),
+    ...(v.checks !== undefined ? { checks: v.checks } : {}),
   });

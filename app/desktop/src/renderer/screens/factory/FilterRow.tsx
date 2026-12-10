@@ -62,7 +62,7 @@ export function FilterRow({ filters: f, project, projects, nowMs, onFilters, onP
           <MenuRadioItem value={ALL}>All bots</MenuRadioItem>
           <MenuSeparator />
           {projects.map((p) => (
-            <MenuRadioItem key={keyOf(p)} value={keyOf(p)} hint={p.machineId}>
+            <MenuRadioItem key={keyOf(p)} value={keyOf(p)}>
               {p.title}
             </MenuRadioItem>
           ))}
