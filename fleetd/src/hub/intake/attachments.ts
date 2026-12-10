@@ -418,7 +418,11 @@ export async function store(
   const sha = hasher.digest("hex");
   const path = join(root, sha);
   try {
-    if (existsSync(path)) rmSync(tmp, { force: true });
+    let sameSize = false;
+    try {
+      sameSize = statSync(path).size === len;
+    } catch {}
+    if (sameSize) rmSync(tmp, { force: true });
     else renameSync(tmp, path);
   } catch (error) {
     rmSync(tmp, { force: true });
@@ -551,7 +555,7 @@ export async function readPiece(
   hub: Hub,
   caller: LeadCaller,
   input: { attachmentId: string; offset?: number; length?: number },
-): Promise<{ attachmentId: AttachmentId; name: string; mime: KnownAttachmentMime; bytes: number; offset: number; dataB64: string; bot?: string }> {
+): Promise<{ attachmentId: AttachmentId; name: string; mime: KnownAttachmentMime; bytes: number; sha256: string; offset: number; dataB64: string; bot?: string }> {
   const project = caller.projectRef;
   const id = input.attachmentId as AttachmentId;
   const gone = () => new ToolError("not_found", `No attachment ${id} in this workspace.`, "Use the id (F12) your brief, chat or another bot's text names for the file.");
@@ -569,14 +573,32 @@ export async function readPiece(
     throw new ToolError("invalid", `${id} has ${r.bytes} bytes; offset ${at} is past its end.`, "Ask for an offset within the file's bytes.");
   }
   const path = join(dir(hub), r.sha256);
-  if (!existsSync(path)) throw gone();
-  const bytes = await Bun.file(path)
-    .slice(at, at + Math.min(input.length ?? ATTACHMENT_READ_PIECE, ATTACHMENT_READ_PIECE))
-    .bytes();
+  let onDisk: number;
+  try {
+    onDisk = statSync(path).size;
+  } catch {
+    throw gone();
+  }
+  if (onDisk !== r.bytes) {
+    throw new ToolError(
+      "failed",
+      `Attachment ${id} on disk is ${onDisk} bytes, expected ${r.bytes} bytes.`,
+      "Ask the person to attach the file again.",
+    );
+  }
+  const want = Math.min(r.bytes - at, Math.min(input.length ?? ATTACHMENT_READ_PIECE, ATTACHMENT_READ_PIECE));
+  const bytes = await Bun.file(path).slice(at, at + want).bytes();
+  if (bytes.length !== want) {
+    throw new ToolError(
+      "failed",
+      `Attachment ${id} read ${bytes.length} of ${want} expected bytes at offset ${at}.`,
+      "Try again, or ask the person to attach the file again.",
+    );
+  }
   const bot = other ? (hubStore(hub).projectGet(other)?.title ?? other.projectId) : undefined;
   // One row per file and reader, not per piece: its first piece.
   if (other && at === 0) logRead(hub, caller, other, id, { attachmentId: id });
-  return { attachmentId: id, name: line(r.name), mime, bytes: r.bytes, offset: at, dataB64: b64(bytes), ...(bot !== undefined ? { bot } : {}) };
+  return { attachmentId: id, name: line(r.name), mime, bytes: r.bytes, sha256: r.sha256, offset: at, dataB64: b64(bytes), ...(bot !== undefined ? { bot } : {}) };
 }
 
 /**
