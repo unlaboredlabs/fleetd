@@ -155,7 +155,21 @@ function acpDriver(sessionId: string, spec: AcpSpec): Driver {
   try {
     resume = readFileSync(spec.stateFile, "utf8").trim() || undefined;
   } catch {}
-  const acp = new AcpDriver(spec, resume, classify, (id) => writeFileSync(spec.stateFile, id), warn, sessionId);
+  const promptShaFile = `${spec.stateFile}.prompt-sha`;
+  let lastPromptSha: string | undefined;
+  try {
+    lastPromptSha = readFileSync(promptShaFile, "utf8").trim() || undefined;
+  } catch {}
+  const acp = new AcpDriver(
+    spec,
+    resume,
+    classify,
+    (id) => writeFileSync(spec.stateFile, id),
+    warn,
+    sessionId,
+    lastPromptSha,
+    (sha) => writeFileSync(promptShaFile, sha),
+  );
   return {
     start: () => acp.start(),
     line: (raw, now) => acp.line(raw, now),

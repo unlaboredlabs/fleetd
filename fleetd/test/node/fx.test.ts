@@ -378,3 +378,45 @@ test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool s
   )!;
   expect(of(outRes2.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBe(0.04);
 });
+
+test("session/resume injects updated system instructions on the next turn only when changed or when no hash exists", async () => {
+  const v1 = "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide.";
+  const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
+  const turnRule = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+  const first = await Run.fresh({ systemPrompt: v1 });
+  expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  await first.end();
+
+  const stateFile = join(first.dir, "fx-session");
+
+  // Unchanged prompt on resume: next turn is sent verbatim with no prepended block.
+  const same = await Run.fresh({ stateFile, systemPrompt: v1 });
+  expect((await same.turn("r2", "hi same")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(same.requests().find((m) => m.method === "session/resume")?.params.systemPrompt).toBeUndefined();
+  expect(same.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe("hi same");
+  await same.end();
+
+  // Changed prompt on resume: injected once on the next user turn, then hash is recorded.
+  const changed = await Run.fresh({ stateFile, systemPrompt: v2 });
+  expect((await changed.turn("r3", "hi changed")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(changed.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe(
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nhi changed`,
+  );
+  await changed.end();
+
+  // Subsequent resume with the same updated prompt: no duplicate block.
+  const again = await Run.fresh({ stateFile, systemPrompt: v2 });
+  expect((await again.turn("r4", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(again.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe("hi again");
+  await again.end();
+
+  // Pre-existing session with no `.prompt-sha` file: injects once on resume and records the hash.
+  rmSync(`${stateFile}.prompt-sha`, { force: true });
+  const legacy = await Run.fresh({ stateFile, systemPrompt: v2 });
+  expect((await legacy.turn("r5", "hi legacy")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(legacy.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe(
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nhi legacy`,
+  );
+  await legacy.end();
+});
+
