@@ -11,6 +11,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
 import { resumeAllIntros } from "../projects/intro.ts";
+import { invalidateServed } from "../projects/served.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
@@ -109,6 +110,7 @@ export async function testGeminiKey(hub: Hub, key: GeminiKey): Promise<ClaudeTes
       : new ToolError("invalid", `fleetd on ${on[0]} is too old to test the Gemini key.`, `Update fleetd on ${on[0]}, then try again.`);
   }
   const out = await sessionCall(hub, machineId, { op: "gemini_key_test" });
+  invalidateServed(hub, "google");
   const ok = out.ok === true;
   const tried: ClaudeTest = { at: isoMs(hub.clock.now()), machineId, ok, ...(!ok && typeof out.error === "string" ? { error: out.error } : {}) };
   const s = accounts(hub);

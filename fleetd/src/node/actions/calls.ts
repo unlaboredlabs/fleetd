@@ -14,7 +14,7 @@ import type { ClaudeAccount, VaultImportCandidate, VaultImportError } from "../.
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
-import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, hubModels, OAUTH_TOKEN_ENV, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
+import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, OAUTH_TOKEN_ENV, opened, providerModels, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
@@ -417,7 +417,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     }
     case "claude_models":
       try {
-        return { kind: "claude_models", models: await hubModels(home) };
+        return { kind: "claude_models", models: await providerModels(home, call.provider ?? "claude") };
       } catch (error) {
         return { kind: "claude_models", models: [], error: (error as Error).message };
       }

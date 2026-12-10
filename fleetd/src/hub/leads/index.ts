@@ -13,6 +13,7 @@ import { Memory, youForLead } from "../memory/index.ts";
 import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople } from "../people/store.ts";
 import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
+import { refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
 import { events } from "../store/events.ts";
@@ -647,7 +648,8 @@ export class Leads {
     const manual = wiring.ports.oneLeadMode(r.machineId);
     const ownWork = manual && (project.repos ?? []).length === 0;
     const store_ = profiles(this.hub);
-    const leadProfile = leadProfileOf(this.hub, r);
+    const served = await refreshServed(this.hub);
+    const leadProfile = leadProfileOf(this.hub, r, served);
     // Read before the launch, as the launch reads it: an edit that lands meanwhile reads as changed.
     const launched = this.launchedNow(r);
     const before = this.records.leadLaunchedGet(r);
@@ -655,7 +657,7 @@ export class Leads {
       set,
       r,
       project.title,
-      ownWork ? "" : leadModels(this.hub, r),
+      ownWork ? "" : leadModels(this.hub, r, served),
       digest,
       Memory.of(this.hub).injected(r, true, youForLead(this.hub.db)),
       leadPeople(this.hub.db),

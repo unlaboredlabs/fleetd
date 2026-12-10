@@ -16,7 +16,13 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, listModels, modelsGuide, resolvePick, runsOnPick, shortName } from "../src/shared/ai_models.ts";
+import { autoModel, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason } from "../src/shared/ai_models.ts";
+import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
+import { fakeNodePort } from "../src/hub/link/node_port.ts";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { invalidateServed } from "../src/hub/projects/served.ts";
+import { tasks } from "../src/hub/tasks/index.ts";
+import { Workstreams } from "../src/hub/leads/workstreams.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import type { AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
@@ -401,4 +407,108 @@ test("an older app's Runs on choice changes nothing and says what replaced it", 
     expect((await t.call<{ next?: string }>(tool, input, MEMBER)).next).toBe(RUNS_ON_GONE);
   }
   expect(t.hub.db.conn.query("SELECT 1 FROM claude_choices UNION ALL SELECT 1 FROM model_choices").all()).toEqual([]);
+});
+
+test("served model filtering matches proxy level suffixes and dated snapshots, drops unserved models, and refuses them at spawn", () => {
+  const proxyGoogle = new Set([
+    "gemini-4-neon-high",
+    "gemini-4-neon-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-carbon-high",
+    "gemini-pro-orchestrator-argon",
+    "gemini-3.8-flash-tiered",
+  ]);
+  expect(isModelServed("google", "gemini-4-neon", proxyGoogle)).toBe(true);
+  expect(isModelServed("google", "gemini-4-hydrogen", proxyGoogle)).toBe(true);
+  expect(isModelServed("google", "antigravity/gemini-4-carbon", proxyGoogle)).toBe(true);
+  expect(isModelServed("google", "gemini-4-argon", proxyGoogle)).toBe(false);
+  expect(isModelServed("google", "gemini-3.8-flash", proxyGoogle)).toBe(false);
+  expect(isModelServed("claude", "claude-haiku-5-5", new Set(["claude-haiku-5-5-20261101"]))).toBe(true);
+  expect(isModelServed("claude", "claude-fable-5-1", new Set(["claude-fable-5-2"]))).toBe(false);
+  expect(isModelServed("openai", "gpt-6.2-sol", new Set(["gpt-6.2-sol-2026-11-01"]))).toBe(true);
+  expect(isModelServed("openai", "gpt-6.2-astra", new Set(["gpt-6.2-sol"]))).toBe(false);
+
+  const served = { google: proxyGoogle };
+  const offered = listModels(["claude", "google"], new Map(), served);
+  expect(offered.filter((m) => m.company === "google").map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
+  expect(autoModel(["google"], new Map(), { google: new Set(["gemini-4-hydrogen-high"]) })).toMatchObject({ model: "gemini-4-hydrogen" });
+  expect(unservedReason("gemini-4-argon", served)).toBe("Gemini 4 Argon is not served by this workspace's Gemini endpoint");
+
+  const agents = { model: "claude-opus-5-5", fast: false, effort: "high" as const };
+  expect(() => resolveRunsOn({ kind: "write", model: "gemini-4-argon" }, agents, offered, undefined, served)).toThrow(
+    /Gemini 4 Argon is not served by this workspace's Gemini endpoint; it offers .*`gemini-4-neon`/,
+  );
+  expect(() => resolveRunsOn({ kind: "write", model: "antigravity/gemini-4-argon" }, agents, offered, undefined, served)).toThrow(
+    /gemini-4-argon is not served by this workspace's Gemini endpoint/,
+  );
+  expect(resolveRunsOn({ kind: "write", model: "antigravity/gemini-4-carbon" }, agents, offered, undefined, served)).toMatchObject({
+    model: "antigravity/gemini-4-carbon",
+  });
+  // A bot pinned to an unserved model is refused even when spawn_agent omits `model`.
+  const pinnedArgon = { model: "gemini-4-argon", fast: false, effort: "high" as const };
+  expect(() => resolveRunsOn({ kind: "write" }, pinnedArgon, offered, undefined, served)).toThrow(
+    /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
+  );
+});
+
+test("a model the Gemini proxy stops serving disappears from pickers and leadModels and is refused up front by spawn_agent", async () => {
+  const t = hub();
+  let googleServed = [{ id: "gemini-4-neon-high" }, { id: "gemini-4-hydrogen-high" }, { id: "gemini-pro-orchestrator-argon" }];
+  t.hub.area("node_port", () =>
+    fakeNodePort({
+      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
+      can: (_m, cap) => cap === CAP_CLAUDE_MODELS || cap === CAP_PROVIDER_MODELS,
+      async request(_m, frame) {
+        const call = frame.call as { op: string; provider?: string };
+        if (call.op === "claude_models" && call.provider === "google") {
+          return { id: "1", result: { ok: { kind: "claude_models", models: googleServed } } };
+        }
+        throw new Error(`unexpected ${call.op}`);
+      },
+    }),
+  );
+  new ClaudeAccountStore(t.hub.db).putGeminiKey({
+    endpoint: "http://proxy.devbox.test:8317",
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+
+  // Pickers (ai_picks_get) and lead prompt (leadModels) omit gemini-4-argon and gemini-3.8-flash.
+  const got = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
+  expect(got.models.filter((m) => m.company === "google").map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
+  const text = leadModels(t.hub, PROJECT);
+  expect(text).toContain("`gemini-4-neon`");
+  expect(text).toContain("`gemini-4-hydrogen`");
+  expect(text).not.toContain("gemini-4-argon");
+
+  // Pinning an unserved model via ai_picks_set is refused.
+  await expect(
+    t.call("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "gemini-4-argon", reasoning: "high" } }),
+  ).rejects.toThrow(/Gemini 4 Argon is not served by this workspace's Gemini endpoint/);
+
+  // spawn_agent refuses an unserved model up front without creating a task.
+  const ws = new Workstreams(t.hub).open({
+    projectRef: PROJECT,
+    text: "Fix routing",
+    clientRequestId: "c1",
+    channel: "chat",
+    by: "human",
+  });
+  await expect(
+    tasks(t.hub).spawnNoted(
+      { projectRef: PROJECT, by: "lead" },
+      { workstreamId: ws.workstreamId, kind: "read", title: "Try argon", prompt: "hi", model: "gemini-4-argon" },
+    ),
+  ).rejects.toThrow(/Not spawned: Gemini 4 Argon is not served by this workspace's Gemini endpoint/);
+  expect(tasks(t.hub).list({ projectRef: PROJECT, limit: 50 })).toEqual([]);
+
+  // A served model passes spawnProfile.
+  expect(spawnProfile(t.hub, PROJECT, { kind: "read", model: "gemini-4-neon" })).toBe("gemini-4-neon-high");
+
+  // Once the proxy serves argon again and the cache invalidates, argon is offered again.
+  googleServed = [...googleServed, { id: "gemini-4-argon-high" }];
+  invalidateServed(t.hub, "google");
+  const refreshed = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
+  expect(refreshed.models.filter((m) => m.company === "google").map((m) => m.id)).toContain("gemini-4-argon");
 });
