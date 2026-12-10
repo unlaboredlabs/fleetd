@@ -11,7 +11,7 @@
 // answers with a plain refusal, PORT_MAP.md): worktree setup commands, warm builds, steer receipts, the node's own run
 // retries and model fallback.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
@@ -81,7 +81,6 @@ import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
-import { maskHookCommand, maskShellScript } from "../mask_output.ts";
 import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
@@ -325,7 +324,6 @@ export function settingsOverlay(
   memoryNote?: string,
   compact: Record<string, unknown[]> = {},
   paceHook?: string,
-  maskHook?: string,
 ): string {
   const env: Record<string, string> = { ...claude.subagentsOffSettingsEnv(), ...extraEnv };
   env.DISABLE_AUTOUPDATER = "1";
@@ -338,11 +336,8 @@ export function settingsOverlay(
     hooks: {
       PreToolUse: [
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
-        // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts). When maskHook is present,
-        // maskHook chains both mask-output and monitor-pace in one PreToolUse rewrite so they never collide.
-        ...(paceHook && !maskHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
-        // Mask saved secrets in shell/Monitor output and block direct reads of env.sh before they reach the model (../mask_output.ts).
-        ...(maskHook ? [{ matcher: "Bash|Monitor|Read|Grep|Glob", hooks: [{ type: "command", command: maskHook, timeout: 30 }] }] : []),
+        // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
+        ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
       ],
       // A process the session's memory cap killed: claude reads which and why beside the next tool result.
       ...(memoryNote
@@ -1880,10 +1875,7 @@ export class SessionService {
     const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
     if (envFile) {
       env.BASH_ENV = envFile;
-      const maskShell = join(dir, "mask-shell.sh");
-      writeAtomic(maskShell, maskShellScript(this.config.fleetd, this.home, row.summary.projectId, row.local.orderId));
-      chmodSync(maskShell, 0o700);
-      env.SHELL = maskShell;
+      env.SHELL = "/bin/bash";
     }
     delete env[claude.ORDER_ENV_FILE_ENV];
     env[claude.SESSION_MARKER] = mark;
@@ -2085,11 +2077,13 @@ export class SessionService {
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    const maskHook = maskHookCommand(this.config.fleetd, this.home, row.summary.projectId, row.local.orderId);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), maskHook));
+    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
+    env.FLEETD_MASK_HOME = this.home;
+    env.FLEETD_MASK_PROJECT = row.summary.projectId;
+    if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
     env[claude.ORDER_ENV_FILE_ENV] = envFile;
     env[claude.AUTO_MEMORY_OFF_ENV[0]] = claude.AUTO_MEMORY_OFF_ENV[1];
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;

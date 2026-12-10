@@ -32,6 +32,7 @@ import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reap
 import { ACP_ENV } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
 import { fxKeyRelay } from "./fx_relay.ts";
+import { claudeRelay } from "./claude_relay.ts";
 import { loadSessionMasker } from "../../mask_output.ts";
 import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
 import {
@@ -178,7 +179,7 @@ function acpDriver(sessionId: string, spec: AcpSpec): Driver {
  * Rejects when it didn't start (`code` ENOENT: not there). */
 export async function startSession(program: string, given: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
   const { [ACP_ENV]: acpSpec, FLEETD_MASK_HOME: maskHome, FLEETD_MASK_PROJECT: maskProject, FLEETD_MASK_ORDER: maskOrder, ...env } = process.env;
-  const masker = maskHome && maskProject ? loadSessionMasker(maskHome, maskProject, maskOrder || undefined) : undefined;
+  const masker = maskHome && maskProject ? loadSessionMasker(maskHome, maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
@@ -186,7 +187,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     ? acpDriver(sessionId, spec)
     : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   // agy on a Gemini key talks to its endpoint through a relay that renames models when needed and masks secrets.
-  const relay = spec ? await geminiRelay(spec, env, undefined, masker) : undefined;
+  const relay = spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, masker);
   // fx on the workspace's OpenAI key gets it through a relay that holds it and masks secrets in outbound requests.
   const keyRelay = fxKeyRelay(spec, env, masker);
   let live: Live | undefined;
