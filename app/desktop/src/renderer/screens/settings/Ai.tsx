@@ -597,8 +597,8 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   const more: Item[] = [
-    // One sign-in for every place work runs: the workspace brings it to each machine and to fleetd's computers. A
-    // machine's own sign-in is made on its page (Machines), not here.
+    // One sign-in for every place work runs: the workspace brings it to each machine and to fleetd's computers. Each
+    // press starts a new one, to sign in again or with another account.
     ...(sub === undefined ? [] : [{ label: COMPANY.google.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
