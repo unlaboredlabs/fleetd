@@ -53,15 +53,15 @@ import type { ProjectRef } from "./slots";
 import { InlineText } from "./text";
 import s from "./view.module.css";
 
-function Top({ state, onLoadOlder }: { state: TopState; onLoadOlder: () => void }) {
+function Top({ state, active, onLoadOlder }: { state: TopState; active: boolean; onLoadOlder: () => void }) {
   // Coming within a screen of the top of what is loaded asks for the page before it, so a reader scrolling up reads on
   // into it rather than stopping at the top while it loads (a Mac's scroll bounces off it there). The observer says so
   // once the line is that close, measured after a page that just landed has kept the place: the line it pushed farther
-  // away asks for no more.
+  // away asks for no more. Gated on `active` so hidden pooled chats never page trimmed history in the background.
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
-    if (state !== "more" || !el) return;
+    if (!active || state !== "more" || !el) return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) onLoadOlder();
@@ -70,7 +70,7 @@ function Top({ state, onLoadOlder }: { state: TopState; onLoadOlder: () => void 
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [state, onLoadOlder]);
+  }, [active, state, onLoadOlder]);
   return (
     <div ref={ref} className={s.top} data-glide="row">
       {state === "loading" ? (
@@ -103,11 +103,11 @@ function Top({ state, onLoadOlder }: { state: TopState; onLoadOlder: () => void 
  * yet, so it is read from the message here until E1 moves to H1's generated contract.
  */
 /** A window's last row, with more after it: coming within a screen of it reads the next page, as Top does the one before. */
-function Bottom({ loading, onLoadNewer }: { loading: boolean; onLoadNewer: () => void }) {
+function Bottom({ loading, active, onLoadNewer }: { loading: boolean; active: boolean; onLoadNewer: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
-    if (loading || !el) return;
+    if (!active || loading || !el) return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) onLoadNewer();
@@ -116,7 +116,7 @@ function Bottom({ loading, onLoadNewer }: { loading: boolean; onLoadNewer: () =>
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [loading, onLoadNewer]);
+  }, [active, loading, onLoadNewer]);
   return (
     <div ref={ref} className={s.top} data-glide="row">
       {loading ? (
@@ -177,15 +177,16 @@ const RowView = memo(function RowView(props: {
   afterRelay?: boolean | undefined;
   /** It came in while the chat was open: it enters. */
   enter: Arrival | undefined;
+  active: boolean;
   onLoadOlder: () => void;
   onLoadNewer: () => void;
 }) {
   const { row: r, project } = props;
   switch (r.kind) {
     case "top":
-      return <Top state={r.state} onLoadOlder={props.onLoadOlder} />;
+      return <Top state={r.state} active={props.active} onLoadOlder={props.onLoadOlder} />;
     case "bottom":
-      return <Bottom loading={r.loading} onLoadNewer={props.onLoadNewer} />;
+      return <Bottom loading={r.loading} active={props.active} onLoadNewer={props.onLoadNewer} />;
     case "history":
       return (
         <div className={s.day} role="separator" data-glide="row">
@@ -366,6 +367,8 @@ export const ChatList = memo(function ChatList(props: {
   openSeq?: number | undefined;
   /** The bubble in it to bring into view (Show's mark), by its key: a message can be taller than the view. */
   openPart?: string | undefined;
+  /** Bumped when a pooled chat becomes active again (or receives a new target message) so initial placement re-runs. */
+  visitSeq?: number;
   /** Bumped when the reader sends: back to the end. */
   sent?: number;
   /** Bumped when the reader sends a reply: scrolled up, it stays, and Latest says it went; at the end, as a send. */
@@ -388,7 +391,7 @@ export const ChatList = memo(function ChatList(props: {
   /** Where the reader is: the newest message in view, by id, or undefined at the end (Esc from search goes back there). */
   placeRef?: { current: (() => string | undefined) | undefined } | undefined;
 }) {
-  const { rows, openAt, openSeq, openPart, sent, entering } = props;
+  const { rows, openAt, openSeq, openPart, visitSeq = 0, sent, entering, active = true } = props;
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const mineLatest = useMemo(() => rows.findLast(isMineRow)?.key, [rows]);
   useGlide(virtualizer, rows);
@@ -413,6 +416,7 @@ export const ChatList = memo(function ChatList(props: {
   // pinned after the first paint, and the chat opened at the rows' guessed heights' end (mid-chat for one never drawn
   // before, 4 px short for the island measured after the list) and moved there a frame later.
   useLayoutEffect(() => {
+    if (!active) return;
     const v = virtualizer.current;
     const el = v?.scrollElement;
     const inner = el?.firstElementChild;
@@ -492,7 +496,7 @@ export const ChatList = memo(function ChatList(props: {
       el.removeEventListener("pointerdown", release);
       el.removeEventListener("keydown", release);
     };
-  }, [openKey, openSeq, openPart, sent]);
+  }, [openKey, openSeq, openPart, sent, visitSeq, active]);
 
   // An older page keeps the place. TanStack keeps the row at the scroll offset where it was, but at the very top that
   // row is the top line, or the day's line under it, both still first once the page lands below them: the view would
@@ -500,6 +504,10 @@ export const ChatList = memo(function ChatList(props: {
   // message read before stays where it was.
   const oldest = useRef<{ key: string | number | bigint; start: number }>(undefined);
   useLayoutEffect(() => {
+    if (!active) {
+      oldest.current = undefined;
+      return;
+    }
     const v = virtualizer.current;
     if (!v) return;
     const was = oldest.current;
@@ -510,7 +518,7 @@ export const ChatList = memo(function ChatList(props: {
     if (was !== undefined && row !== undefined && at > first && offset < was.start) v.scrollToOffset(offset + row.start - was.start);
     const now = v.measurementsCache[first];
     oldest.current = now === undefined ? undefined : { key: now.key, start: now.start };
-  }, [rows]);
+  }, [rows, active]);
 
   // Scrolled up past the follow threshold (followOptions'), the newest message's key then; undefined at the end.
   // Driven by VirtualList's single consolidated scroll/resize observer so scrolling never duplicates scrollHeight reads.
@@ -638,6 +646,7 @@ export const ChatList = memo(function ChatList(props: {
                 mineLatest={r.key === mineLatest}
                 afterRelay={afterRelay}
                 enter={entering?.get(r.key)}
+                active={active}
                 onLoadOlder={props.onLoadOlder}
                 onLoadNewer={inWindow?.onLoadNewer ?? noop}
               />

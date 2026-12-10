@@ -14,6 +14,7 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { copyText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
 import { toast } from "./Toast";
@@ -65,17 +66,6 @@ const menuPoint = (target: HTMLElement): { readonly x: number; readonly y: numbe
   return { x: r.left + 8, y: r.top + Math.min(r.height, 24) };
 };
 
-/**
- * Opens the menu from the keyboard as a right-click near the element's top left would. Chromium may also send its
- * own contextmenu for the key; that opens the same menu again, in place.
- */
-const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-  if (e.defaultPrevented || !opensMenu(e) || fromField(e)) return;
-  e.preventDefault();
-  const { x, y } = menuPoint(e.currentTarget);
-  e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-};
-
 /** A text field's right-click never reaches the trigger, so Chromium's own edit menu shows. */
 const onContextMenuCapture = (e: SyntheticEvent) => {
   if (fromField(e)) e.stopPropagation();
@@ -96,29 +86,79 @@ export interface ContextMenuProps {
 
 type ChildProps = Record<string, unknown> & {
   onPointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
+  onPointerMove?: (e: ReactPointerEvent<HTMLElement>) => void;
+  onPointerUp?: (e: ReactPointerEvent<HTMLElement>) => void;
+  onPointerCancel?: (e: ReactPointerEvent<HTMLElement>) => void;
   onContextMenu?: (e: ReactMouseEvent<HTMLElement>) => void;
   onContextMenuCapture?: (e: ReactMouseEvent<HTMLElement>) => void;
   onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
 };
 
-type ArmState = false | true | { readonly x: number; readonly y: number };
+interface OpenSession {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly selected: string;
+  readonly trigger: HTMLElement;
+  readonly returnFocus: HTMLElement | null;
+}
 
-export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
-  const trigger = useRef<HTMLElement>(null);
-  const [armed, setArmed] = useState<ArmState>(false);
-  const [selected, setSelected] = useState("");
+let nextSessionId = 1;
+const LONG_PRESS_MS = 700;
+const longPresses = new WeakMap<EventTarget, { timer: number; x: number; y: number }>();
+
+const cancelLongPressOn = (target: EventTarget): void => {
+  const lp = longPresses.get(target);
+  if (lp === undefined) return;
+  window.clearTimeout(lp.timer);
+  longPresses.delete(target);
+};
+
+/**
+ * Portalled Radix ContextMenu mounted only while a menu is actually open so closed rows keep zero document-level
+ * keydown capture listeners, while the trigger's own React element and DOM subtree stay permanently mounted untouched
+ * (preserving text selection for "Copy selection", trigger focus, and inner stateful blocks).
+ */
+function PortalMenu({
+  session,
+  menu,
+  onClose,
+}: {
+  session: OpenSession;
+  menu: () => ReactNode;
+  onClose: (id: number) => void;
+}) {
+  const ghost = useRef<HTMLSpanElement>(null);
+  const onCloseRef = useRef(onClose);
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  });
   const [open, setOpen] = useState(false);
   const openedOnce = useRef(false);
-  const dispatched = useRef<object | null>(null);
+  const dispatched = useRef<number>(0);
   // Where an item sent the focus while the menu was open: its focus trap takes it back, and it closes onto the page.
   const wanted = useRef<HTMLElement | null>(null);
+
+  const restoreFocus = () => {
+    // An item that sent the focus somewhere (Reply, to the composer) while the menu held it gets it there;
+    // otherwise restore focus to the element that held it before opening (or the trigger itself).
+    const to =
+      wanted.current !== null && wanted.current.isConnected
+        ? wanted.current
+        : session.returnFocus !== null && session.returnFocus !== document.body && session.returnFocus.isConnected
+          ? session.returnFocus
+          : session.trigger;
+    if (to.isConnected) to.focus();
+  };
+
   useEffect(() => {
     if (!open) {
-      // Disarm after close finishes (after onSelect and onCloseAutoFocus) so closed menus keep zero document listeners.
-      if (armed !== false && openedOnce.current && (typeof armed !== "object" || dispatched.current === armed)) {
+      // Unmount only after close has finished, restoring focus if unmounting the portal or ghost left it on body.
+      if (openedOnce.current && dispatched.current === session.id) {
         openedOnce.current = false;
-        dispatched.current = null;
-        setArmed(false);
+        const active = document.activeElement;
+        if (active === null || active === document.body || active === ghost.current) restoreFocus();
+        onCloseRef.current(session.id);
       }
       return;
     }
@@ -133,76 +173,28 @@ export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
     };
     document.addEventListener("focusout", onFocusOut, true);
     return () => document.removeEventListener("focusout", onFocusOut, true);
-  }, [open, armed]);
-  // Once Radix's ContextMenu mounts in response to a right-click or Shift+F10, replay the open point immediately
-  // before paint so the menu opens on the exact same click/keystroke with zero delay.
+    // restoreFocus and onCloseRef read only stable refs and the active session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, session.id]);
+
+  // Trigger Radix's context menu at the requested viewport point before paint on the same click or keystroke.
   useLayoutEffect(() => {
-    if (typeof armed !== "object" || dispatched.current === armed) return;
-    dispatched.current = armed;
-    const el = trigger.current;
+    if (dispatched.current === session.id) return;
+    dispatched.current = session.id;
+    const el = ghost.current;
     if (el !== null) {
-      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: armed.x, clientY: armed.y }));
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: session.x, clientY: session.y }));
     }
-  }, [armed]);
-  // The last press or right-click began inside an inner element's menu. A right-click there never reaches this one,
-  // but a touch's long press opens every menu it is inside, so this one stays shut.
-  const inner = useRef(false);
-  const began = (e: SyntheticEvent) => {
-    inner.current = forInner(e);
-  };
-  // While closed and never right-clicked, avoid mounting Radix's Menu root (which attaches a document-level keydown
-  // capture listener per mounted instance and fires pointer addEventListener calls on every single keystroke).
-  if (armed === false) {
-    const child = children as ReactElement<ChildProps>;
-    const orig = child.props;
-    return cloneElement(child, {
-      "data-context-menu": "",
-      ...(disabled ? { "data-disabled": "" } : {}),
-      onContextMenuCapture: (e: ReactMouseEvent<HTMLElement>) => {
-        orig.onContextMenuCapture?.(e);
-        if (!disabled) onContextMenuCapture(e);
-      },
-      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
-        orig.onPointerDown?.(e);
-        if (disabled) return;
-        // Touch long-press relies on Radix's timer, so arm on non-mouse touch down only.
-        if (e.pointerType !== "mouse" && !forInner(e)) setArmed(true);
-      },
-      onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
-        orig.onContextMenu?.(e);
-        if (disabled || e.defaultPrevented || fromField(e) || forInner(e)) return;
-        e.preventDefault();
-        setArmed({ x: e.clientX, y: e.clientY });
-      },
-      onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
-        orig.onKeyDown?.(e);
-        if (disabled || e.defaultPrevented || !opensMenu(e) || fromField(e)) return;
-        e.preventDefault();
-        setArmed(menuPoint(e.currentTarget));
-      },
-    });
-  }
-  return (
-    <C.Root
-      open={open}
-      onOpenChange={(next) => {
-        if (next && inner.current) return;
-        if (next) setSelected(selectionIn(trigger.current));
-        setOpen(next);
-      }}
-    >
+  }, [session.id, session.x, session.y]);
+
+  return createPortal(
+    <C.Root open={open} onOpenChange={setOpen}>
       <C.Trigger
-        ref={trigger}
-        asChild
-        disabled={disabled ?? false}
-        data-context-menu=""
-        onPointerDown={began}
-        onContextMenu={began}
-        onKeyDown={onKeyDown}
-        onContextMenuCapture={onContextMenuCapture}
-      >
-        {children}
-      </C.Trigger>
+        ref={ghost}
+        aria-hidden
+        tabIndex={-1}
+        style={{ position: "fixed", left: 0, top: 0, width: 0, height: 0, pointerEvents: "none" }}
+      />
       {/* Gone the moment it closes, as a tooltip is: left to Radix, a closed menu stays until its entrance reports an
           end, which never comes when its start went unseen. */}
       {open ? (
@@ -211,16 +203,13 @@ export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
             className={s.surface}
             collisionPadding={8}
             onCloseAutoFocus={(e) => {
-              // An item that sent the focus somewhere (Reply, to the composer) while the menu held it gets it there.
-              const to = wanted.current;
-              if (to === null || !to.isConnected) return;
               e.preventDefault();
-              to.focus();
+              restoreFocus();
             }}
           >
-            {selected !== "" ? (
+            {session.selected !== "" ? (
               <>
-                <ContextMenuCopy text={selected}>Copy selection</ContextMenuCopy>
+                <ContextMenuCopy text={session.selected}>Copy selection</ContextMenuCopy>
                 <ContextMenuSeparator />
               </>
             ) : null}
@@ -228,7 +217,81 @@ export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
           </C.Content>
         </C.Portal>
       ) : null}
-    </C.Root>
+    </C.Root>,
+    document.body,
+  );
+}
+
+export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
+  const [session, setSession] = useState<OpenSession | null>(null);
+
+  const openAt = (el: HTMLElement, x: number, y: number) => {
+    cancelLongPressOn(el);
+    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const selected = selectionIn(el);
+    setSession({ id: nextSessionId++, x, y, selected, trigger: el, returnFocus });
+  };
+
+  const child = children as ReactElement<ChildProps>;
+  const orig = child.props;
+  const triggerEl = cloneElement(child, {
+    "data-context-menu": "",
+    ...(disabled ? { "data-disabled": "" } : {}),
+    onContextMenuCapture: (e: ReactMouseEvent<HTMLElement>) => {
+      orig.onContextMenuCapture?.(e);
+      if (!disabled) onContextMenuCapture(e);
+    },
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      orig.onPointerDown?.(e);
+      if (disabled || e.pointerType === "mouse" || fromField(e) || forInner(e)) return;
+      const target = e.currentTarget;
+      cancelLongPressOn(target);
+      const x = e.clientX;
+      const y = e.clientY;
+      longPresses.set(target, {
+        x,
+        y,
+        timer: window.setTimeout(() => {
+          longPresses.delete(target);
+          if (target.isConnected) openAt(target, x, y);
+        }, LONG_PRESS_MS),
+      });
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      orig.onPointerMove?.(e);
+      const lp = longPresses.get(e.currentTarget);
+      if (lp !== undefined && (Math.abs(e.clientX - lp.x) > 10 || Math.abs(e.clientY - lp.y) > 10)) cancelLongPressOn(e.currentTarget);
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
+      orig.onPointerUp?.(e);
+      cancelLongPressOn(e.currentTarget);
+    },
+    onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => {
+      orig.onPointerCancel?.(e);
+      cancelLongPressOn(e.currentTarget);
+    },
+    onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
+      orig.onContextMenu?.(e);
+      if (disabled || e.defaultPrevented || fromField(e) || forInner(e)) return;
+      e.preventDefault();
+      openAt(e.currentTarget, e.clientX, e.clientY);
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+      orig.onKeyDown?.(e);
+      if (disabled || e.defaultPrevented || !opensMenu(e) || fromField(e) || forInner(e)) return;
+      e.preventDefault();
+      const pt = menuPoint(e.currentTarget);
+      openAt(e.currentTarget, pt.x, pt.y);
+    },
+  });
+
+  return (
+    <>
+      {triggerEl}
+      {!disabled && session !== null ? (
+        <PortalMenu session={session} menu={menu} onClose={(id) => setSession((cur) => (cur?.id === id ? null : cur))} />
+      ) : null}
+    </>
   );
 }
 

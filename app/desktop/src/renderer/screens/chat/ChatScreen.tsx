@@ -95,6 +95,8 @@ function ChatCommands({
   return null;
 }
 
+const EMPTY_LOOKS: ReadonlySet<string> = new Set();
+
 export const ChatScreen = memo(function ChatScreen({ project: projectProp, message, active = true }: { project: ProjectRef; message?: string; active?: boolean }) {
   const project = useMemo(
     () => ({ machineId: projectProp.machineId, projectId: projectProp.projectId }),
@@ -123,13 +125,38 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     () => (workedSince === undefined || workedUntil === undefined ? undefined : { since: workedSince, until: workedUntil, ...(workedMs === undefined ? {} : { ms: workedMs }) }),
     [workedSince, workedUntil, workedMs],
   );
-  // What you had seen when the chat opened, read before the sidebar marks it seen (a key per project remounts this),
-  // and its newest seq once known: only messages already there then are new, never those arriving while it's open.
+  // What you had seen when the chat opened (and each time a pooled chat becomes active again), read during render
+  // before the sidebar marks it seen, and its newest seq once known: only messages already there then are new, never
+  // those arriving while it's open.
   const key = projectKey(project);
   const lastSeq = useData((d) => d.chatStates[key]?.lastSeq);
   const { hub } = useDataLayer();
   const [opened, setOpened] = useState(() => ({ seen: seenOf(hubKey(hub, key)), last: lastSeq }));
-  if (opened.last === undefined && lastSeq !== undefined) setOpened({ ...opened, last: lastSeq });
+  const [wasActive, setWasActive] = useState(active);
+  const [prevMessage, setPrevMessage] = useState(message);
+  const [visitSeq, setVisitSeq] = useState(0);
+  const [finding, setFinding] = useState(0);
+  if (active !== wasActive) {
+    setWasActive(active);
+    if (active) {
+      setOpened({ seen: seenOf(hubKey(hub, key)), last: lastSeq });
+      setSent(0);
+      setShown(undefined);
+      setFinding(0);
+      setPrevMessage(message);
+      setVisitSeq((n) => n + 1);
+    }
+  } else {
+    if (active && message !== prevMessage) {
+      setPrevMessage(message);
+      if (message !== undefined) {
+        setSent(0);
+        setShown(undefined);
+        setVisitSeq((n) => n + 1);
+      }
+    }
+    if (opened.last === undefined && lastSeq !== undefined) setOpened({ ...opened, last: lastSeq });
+  }
   const seenSeq = opened.seen !== undefined && opened.last !== undefined && opened.last > opened.seen ? opened.seen : undefined;
   // What comes in from here on enters with motion; what the chat opens with, and what a reconnect reads back, doesn't.
   const live = view !== undefined && !view.held;
@@ -211,14 +238,15 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const loadOlder = useMemo(() => (windowed ? () => layerOf.chat.pageWindow(key, true) : data.loadOlder), [windowed, layerOf, key, data.loadOlder]);
   const halted = view?.loadingOlder === true || view?.error !== undefined;
   useEffect(() => {
-    if (away && older && !halted) loadOlder();
-  }, [away, older, halted, loadOlder]);
+    if (active && away && older && !halted) loadOlder();
+  }, [active, away, older, halted, loadOlder]);
   const recall = useMemo(() => items?.findLast((i) => isMine(i, me) && i.text.trim() !== "")?.text, [items, me]);
   // Once you send, the chat follows the newest message instead.
   const target = shown?.id ?? (sent === 0 ? message : undefined);
   // A notification or cross-bot link pointing at a message older than the latest page: jump straight to its window.
-  const jumpedTo = useRef<string | undefined>(undefined);
+  const jumpedTo = useRef<{ readonly visit: number; readonly id: string } | undefined>(undefined);
   const missingMessage =
+    active &&
     message !== undefined &&
     sent === 0 &&
     view !== undefined &&
@@ -228,10 +256,14 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       ? message
       : undefined;
   useEffect(() => {
-    if (missingMessage === undefined || jumpedTo.current === missingMessage) return;
-    jumpedTo.current = missingMessage;
+    if (missingMessage === undefined) return;
+    if (jumpedTo.current?.visit === visitSeq && jumpedTo.current.id === missingMessage) return;
+    jumpedTo.current = { visit: visitSeq, id: missingMessage };
     void layerOf.chat.jump(key, missingMessage);
-  }, [missingMessage, layerOf, key]);
+  }, [missingMessage, visitSeq, layerOf, key]);
+  useEffect(() => {
+    if (!active && windowed) layerOf.chat.leaveWindow(key);
+  }, [active, windowed, layerOf, key]);
   const newAt = sent === 0 ? rows?.findIndex((r) => r.kind === "new") : undefined;
   const openAt = rows === undefined ? undefined : target !== undefined ? rowIndexOf(rows, target) : newAt === -1 ? undefined : newAt;
   // A chat known to hold nothing (a bot just made: its state says no message yet) is empty before its first read too,
@@ -279,7 +311,6 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const findPins = useFindPins();
   const pins = usePins(project);
   const pinActions = usePinActions(project, pins);
-  const [finding, setFinding] = useState(0);
   const place = useRef<(() => string | undefined) | undefined>(undefined);
   const back = useRef<{ readonly id: string | undefined } | null>(null);
   const goTo = useCallback(
@@ -409,8 +440,13 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     },
     [layer, project],
   );
+  const activeRef = useRef(active);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+  });
   const seen = useCallback(
     (id: string) => {
+      if (!activeRef.current) return;
       const look = looks.find((l) => l.id === id);
       if (look !== undefined) clear(look, false);
     },
@@ -439,11 +475,13 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       reply: setReplyTo,
       show: (id) => setShown((p) => ({ id, n: (p?.n ?? 0) + 1 })),
       shown: mark,
-      lookAt,
-      seen,
+      // Hidden pooled chats stay in the viewport geometry with visibility: hidden, which still triggers
+      // IntersectionObserver: suppress lookAt/seen while inactive so unread nudges are never dismissed off-screen.
+      lookAt: active ? lookAt : EMPTY_LOOKS,
+      seen: active ? seen : undefined,
       pins: pinActions,
     }),
-    [project, me, onSent, layer, key, mark, lookAt, seen, pinActions],
+    [project, me, onSent, layer, key, mark, active, lookAt, seen, pinActions],
   );
 
   const panel = usePanelHandle();
@@ -570,6 +608,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               openAt={openAt}
               openSeq={shown?.n}
               openPart={shown?.part}
+              visitSeq={visitSeq}
               sent={sent}
               replied={replied}
               entering={arrived?.entering}
@@ -602,21 +641,23 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               {active ? <LeadHeard key={key} items={view?.items} live={live} /> : null}
               <span className={s.say} data-say="">
                 {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf)}</StatusChip> : null}
-                <AttentionLine
-                  waiting={barWaiting}
-                  // As the held chip says: a held chat doesn't say what the project is now.
-                  blocked={view?.held === true ? undefined : data.blocked}
-                  which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}
-                  resume={view?.held === true ? undefined : data.usagePausedOn}
-                  onOpenMachine={view?.held === true ? undefined : openMachine}
-                  onBilling={view?.held === true ? undefined : fixes.onBilling}
-                  onAddMachine={view?.held === true ? undefined : fixes.onAddMachine}
-                  onShow={showNext}
-                  looks={looks}
-                  onLook={showLook}
-                  onDismiss={dismissLook}
-                  onHide={question === undefined ? undefined : () => hideWait(key, question)}
-                />
+                {active ? (
+                  <AttentionLine
+                    waiting={barWaiting}
+                    // As the held chip says: a held chat doesn't say what the project is now.
+                    blocked={view?.held === true ? undefined : data.blocked}
+                    which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}
+                    resume={view?.held === true ? undefined : data.usagePausedOn}
+                    onOpenMachine={view?.held === true ? undefined : openMachine}
+                    onBilling={view?.held === true ? undefined : fixes.onBilling}
+                    onAddMachine={view?.held === true ? undefined : fixes.onAddMachine}
+                    onShow={showNext}
+                    looks={looks}
+                    onLook={showLook}
+                    onDismiss={dismissLook}
+                    onHide={question === undefined ? undefined : () => hideWait(key, question)}
+                  />
+                ) : null}
               </span>
               {/* Latest ↓, while scrolled up: at the band's end, the strip giving way to it. */}
               <span ref={setLatestSlot} className={s.latestSlot} />

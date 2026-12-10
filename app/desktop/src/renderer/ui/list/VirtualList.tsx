@@ -603,11 +603,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     };
   }, [ariaLabel, active]);
 
-  // Initial startAtEnd placement on mount, and snap back to end if a hidden cached chat changed item count while away.
-  const hiddenCountRef = useRef<number | null>(null);
+  // Initial startAtEnd placement on mount, and reset scroll/away state when a hidden cached chat becomes active again
+  // (e.g. if history was trimmed while away, or new messages arrived). When `initialIndex` is set (New divider or
+  // jump-to-message), leave placement to the parent's `openAt` effect.
+  const wasInactiveRef = useRef(false);
   useLayoutEffect(() => {
     if (!active) {
-      hiddenCountRef.current = items.length;
+      wasInactiveRef.current = true;
       return;
     }
     const el = scrollRef.current;
@@ -616,24 +618,30 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         if (initial) virtualizer.scrollToIndex(items.length - 1, { align: "end" });
         return;
       }
-      const view = heightRef.current;
+      const view = heightRef.current > 0 ? heightRef.current : el.clientHeight;
       const total = virtualizer.getTotalSize();
       if (view > 0 && total > 0) {
         const target = Math.max(0, total - view);
-        if (initial || Math.abs((virtualizer.scrollOffset ?? 0) - target) >= 1) {
+        const off = Math.abs((virtualizer.scrollOffset ?? 0) - target) >= 1 || Math.abs(el.scrollTop - target) >= 1;
+        if (initial || off) {
           el.scrollTop = target;
-          if (initial) scrolledWas.current = { top: target, height: Math.max(total, view), view };
+          scrolledWas.current = { top: target, height: Math.max(total, view), view };
           if (Math.abs((virtualizer.scrollOffset ?? 0) - target) >= 1) holdScroll(virtualizer);
         }
+        checkFarAway.current(target, Math.max(total, view), view);
       } else if (initial) {
         el.scrollTop = el.scrollHeight;
         holdScroll(virtualizer);
       }
     };
-    if (hiddenCountRef.current !== null) {
-      const changed = hiddenCountRef.current !== items.length;
-      hiddenCountRef.current = null;
-      if (changed && startAtEnd && initialIndex === undefined && !awayRef.current) snapToEnd(false);
+    if (wasInactiveRef.current) {
+      wasInactiveRef.current = false;
+      scrolledWas.current = null;
+      if (awayRef.current) {
+        virtualizer.options.scrollEndThreshold = endThreshold(false);
+        setAway(false);
+      }
+      if (startAtEnd && initialIndex === undefined) snapToEnd(false);
       return;
     }
     if (mountedRef.current) return;
