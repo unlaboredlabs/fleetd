@@ -66,9 +66,9 @@ function slotBoard(hub: Hub, caller: Caller): SlotState {
 }
 
 /** Each readable project's chat state, the first 50 projects shown (chat/flow.rs `states`, chat/tools.rs). */
-function chatStates(hub: Hub, caller: Caller): ProjectChatState[] {
+function chatStates(hub: Hub, caller: Caller, projects: readonly ProjectSummary[]): ProjectChatState[] {
   const out: ProjectChatState[] = [];
-  for (const p of store(hub).projectsShown().slice(0, 50)) {
+  for (const p of projects) {
     const r = { machineId: p.machineId, projectId: p.projectId };
     if (!readable(caller, r.machineId)) continue;
     try {
@@ -99,7 +99,7 @@ async function fleetdStatus(hub: Hub, caller: Caller): Promise<Record<string, un
     next: `Call events_wait with cursor ${cursor} to wait for changes, or project_get for one bot's outcome.`,
     // Rust's two status hooks (serve/wire.rs `extend_tools`, chat/tools.rs `extend_status`): always present.
     slots: slotBoard(hub, caller),
-    chats: chatStates(hub, caller),
+    chats: chatStates(hub, caller, shown.items),
   };
   for (const hook of executorHooks(hub).status) Object.assign(out, await hook(hub, caller));
   if (shown.truncated) out.truncated = true;
