@@ -240,7 +240,7 @@ final class Encoder {
   /// Starts preparing a VideoToolbox session for `want` in the background if not already ready or preparing.
   func warm(_ want: (Int, Int)) {
     stateLock.lock()
-    if (session != nil && size == want) || preparing == want {
+    if (session != nil && size == want) || (preparing.map { $0 == want } ?? false) {
       stateLock.unlock()
       return
     }
