@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // You › Your memory against a hub that keeps the person's memory: a person edits an entry, deletes one and undoes the
-// delete from its toast, and edits the whole file as text, past the cap too; topics open in place, and the last tidy's
+// delete from its toast, and edits the whole file as text, past the cap too; topics open as their own page in the list's place, and the last tidy's
 // line sits on top with its Undo. The same cards serve a
 // project's files and the hub's Shared memory (Memory.tsx).
 import { act } from "react";
@@ -11,6 +11,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
+import { DetailHost } from "./ListDetail";
 import { YourMemory } from "./Memory";
 import { domRoot } from "../dom.test-util";
 
@@ -59,7 +60,9 @@ async function mount(text: string, refuse?: HubError, extra: Partial<MemoryGetOu
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(api)}>
-          <YourMemory />
+          <DetailHost>
+            <YourMemory />
+          </DetailHost>
         </DataProvider>
       </UiProvider>,
     );
@@ -143,4 +146,21 @@ it("builds an edit from the file as the hub has it now, keeping what the lead wr
   type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
   await click("Save");
   expect(hub.text).toBe("- Plain words.\n# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n");
+});
+
+it("opens a topic as its own page in the list's place, never unfolded in the list, and Back finds the list again", async () => {
+  const topic: MemoryFile = { scope: "user", topic: "deploys", text: "# Deploys\n- Never on a Friday.\n", chars: 30, cap: 4000, notes: [] };
+  await mount(FILE, undefined, { userFiles: [topic] });
+  const row = document.querySelector<HTMLElement>("[data-memory-topic='deploys']");
+  expect(row?.textContent).not.toContain("Never on a Friday.");
+  act(() => {
+    row?.querySelector("button")?.click();
+  });
+  await settle();
+  const page = document.querySelector<HTMLElement>("[data-screen='settings.your-memory.topic']");
+  expect(page?.textContent).toContain("Never on a Friday.");
+  expect(row?.closest("[hidden]")).not.toBeNull();
+  await click("Back to Memory");
+  expect(document.querySelector("[data-screen='settings.your-memory.topic']")).toBeNull();
+  expect(row?.closest("[hidden]")).toBeNull();
 });

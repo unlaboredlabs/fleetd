@@ -1,7 +1,7 @@
 // Settings (⌘, or the app menu) is one sheet over the app (D211): the chat and its sidebar stay where they were under
 // it, and closing it (its ×, Esc) returns to them. In the sheet, an index of pages on a quiet surface of its own, and
 // the page beside it: its head in the sheet's header zone, on the index title's line, the page scrolling under it.
-// The index is three groups, each under its label. You: General, Account, AI, Vault, Memory, Workspaces & devices.
+// The index is three groups, each under its label. You: General, Account, AI, Memory, Vault.
 // Bots: All bots, then each bot by its picture and name, opening its pages under tabs (Frames.tsx). Workspace, for its
 // owners and admins only: Setup guide first while required steps are left (no page but the first run's guide opened
 // again, setup/reopen.ts); then People (sign-in among them on a fleetd cloud workspace), Connections (GitHub and the
@@ -17,7 +17,6 @@ import {
   LayoutGrid,
   ListChecks,
   LockKeyhole,
-  MonitorSmartphone,
   Plug,
   Search,
   ScrollText,
@@ -60,6 +59,7 @@ import {
   useSettingsRoute,
   type Tab,
 } from "./route";
+import { openItem } from "./reveal";
 import { openOption, optionsFor, searchSettings, whereOf } from "./search";
 import { SettingsScreen } from "./SettingsScreen";
 import { vaultServed } from "./vaultModel";
@@ -70,9 +70,8 @@ const YOU: ReadonlyArray<{ tab: Tab; label: string; icon: ReactNode }> = [
   { tab: "general", label: YOU_PAGES.general, icon: <SlidersHorizontal /> },
   { tab: "accounts", label: YOU_PAGES.accounts, icon: <UserRound /> },
   { tab: "ai", label: YOU_PAGES.ai, icon: <Sparkle /> },
-  { tab: "vault", label: YOU_PAGES.vault, icon: <LockKeyhole /> },
   { tab: "your-memory", label: YOU_PAGES.memory, icon: <Brain /> },
-  { tab: "hubs", label: YOU_PAGES.hubs, icon: <MonitorSmartphone /> },
+  { tab: "vault", label: YOU_PAGES.vault, icon: <LockKeyhole /> },
 ];
 
 /** The Workspace group's pages. */
@@ -290,7 +289,11 @@ function Item({ entry }: { entry: Entry }) {
       type="button"
       className={n.item}
       aria-current={entry.current ? "page" : undefined}
-      onClick={entry.go}
+      onClick={() => {
+        // The page you're on: its address stays, so an item open on it closes here, back to its list.
+        if (entry.current) openItem.close?.();
+        entry.go();
+      }}
     >
       <span className={n.itemIcon} aria-hidden>
         {entry.icon}

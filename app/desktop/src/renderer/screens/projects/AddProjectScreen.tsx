@@ -195,7 +195,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   /** A folder that is a bot already: adding it would take that bot's place, so it isn't added. */
   const botAt = (path: string): string | undefined => botAtFolder(projects, to?.machineId, path)?.title;
   // An owner or admin of a cloud team with no GitHub was told to ask an owner or admin (S7): Connect is right here. The
-  // web app goes to GitHub and back to this page; the desktop connects in Settings › Accounts.
+  // web app goes to GitHub and back to this page; the desktop connects in Settings › Account.
   const connectGithub = () => {
     if (!onWeb()) {
       closeAddProject();

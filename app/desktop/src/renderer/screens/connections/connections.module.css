@@ -495,9 +495,6 @@
   padding: 0;
   overflow: visible;
 }
-.inlineBack {
-  align-self: flex-start;
-}
 .inline .label {
   min-height: 0;
   margin: var(--space-8) 0 var(--space-2);

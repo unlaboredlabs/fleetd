@@ -100,11 +100,7 @@ export function MachinePage({ machineId }: { machineId: string }) {
   const frame = useMemo(
     () => ({
       title: name,
-      lead: (
-        <Button variant="ghost" size="sm" onClick={toList}>
-          ‹ Machines
-        </Button>
-      ),
+      back: { to: "Machines", onClick: toList },
     }),
     [name],
   );

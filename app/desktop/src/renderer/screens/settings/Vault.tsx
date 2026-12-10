@@ -1,14 +1,14 @@
 // Settings › Vault and a bot's Vault tab (vault-design §8, D492). The Vault page holds the team's logins, cards and
 // addresses, which everyone on the workspace lists and every project's agents fill without
-// seeing them, as Passwords lays them out: a search field and a filter by kind above the list, the open item above it
-// (VaultItem.tsx), one plus menu to add each kind or import from 1Password (VaultForms.tsx), the trash under the list,
+// seeing them, as Passwords lays them out: a search field and a filter by kind above the list, an item opening as its
+// own page in the list's place (VaultItem.tsx, ListDetail.tsx), one plus menu to add each kind or import from 1Password (VaultForms.tsx), the trash under the list,
 // and under that the items set aside for this person, only when there are some. A project's Vault tab holds its
 // variables and its orders', with a plus for a variable or a pasted .env. The vault key (where it's kept, the recovery
 // code, Rotate) is the foot of Settings › Vault, for the workspace's owners and admins (#/settings/hub/vault lands
 // there). The lists hold metadata alone (vault_list): a value reaches this page only when the person reveals it, and
 // leaves it on a timer or as soon as the window loses focus.
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { VaultItemSummary, VaultStatusOutput } from "../../../shared/contracts";
 import { Button, Dialog, Field, InlineCode, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Segmented, Select, Text, toast } from "../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
@@ -94,12 +94,6 @@ function VaultList({ whose }: { whose: Whose }) {
     return r === undefined ? undefined : (projectName(r.machineId, r.projectId) ?? r.projectId);
   };
 
-  // The open item is its own group above the list, brought into view when a row opens it.
-  const openRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (opened !== null) openRef.current?.scrollIntoView({ block: "nearest" });
-  }, [opened?.itemId]); // eslint-disable-line react-hooks/exhaustive-deps
-
   return (
     <div className={s.scroll} data-screen={SCREEN[whose.kind]}>
       <div className={s.column}>
@@ -111,16 +105,15 @@ function VaultList({ whose }: { whose: Whose }) {
           <AddMenu whose={whose} live={live} onPick={setAdding} />
         </div>
         {opened === null ? null : (
-          <div ref={openRef}>
-            <VaultItemPanel
-              key={opened.itemId}
-              listed={opened}
-              onGone={() => setOpen(null)}
-              onClose={() => setOpen(null)}
-              from={fromName(opened)}
-              notUsed={notUsedLine(opened, listed, fromName)}
-            />
-          </div>
+          <VaultItemPanel
+            key={opened.itemId}
+            back="Vault"
+            listed={opened}
+            onGone={() => setOpen(null)}
+            onClose={() => setOpen(null)}
+            from={fromName(opened)}
+            notUsed={notUsedLine(opened, listed, fromName)}
+          />
         )}
         <SettingsSection title={trash ? "Trash" : undefined}>
           {!live ? (
@@ -148,7 +141,7 @@ function VaultList({ whose }: { whose: Whose }) {
                   tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
                   unused={item.shadowedBy !== undefined}
                   current={item.itemId === open}
-                  onOpen={() => setOpen(item.itemId === open ? null : item.itemId)}
+                  onOpen={() => setOpen(item.itemId)}
                 />
               ))}
               <SettingsListRow

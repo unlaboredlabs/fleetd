@@ -9,7 +9,7 @@ another. Each workspace keeps its own machines, people and keys.
 ## Add a workspace {#add}
 
 1. On the new workspace's machine, run `fleetd pair` to print a pairing code.
-2. In the app, open Settings › Workspaces & devices and click **Add a workspace**.
+2. In the app, open Settings › Account and click **Add a workspace**.
 3. Enter a name (Personal, Acme, anything), pick a color if you like, then the workspace's address and the code.
 4. Click **Connect**. Your other workspaces stay connected.
 
@@ -17,7 +17,7 @@ Opening a `fleetd://pair` link adds a workspace the same way. A link for a works
 
 ## Rename, recolor or remove {#manage}
 
-Settings › Workspaces & devices lists each workspace.
+Settings › Account lists each workspace.
 
 - **Rename:** edit its name and press Enter.
 - **Recolor:** click a swatch. The empty one means no color.

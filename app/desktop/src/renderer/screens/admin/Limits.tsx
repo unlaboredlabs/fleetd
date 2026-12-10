@@ -2,7 +2,7 @@
 // page reads): each person's and each bot's own monthly limit on fleetd's computers, and this month's spend against
 // it. Reaching one stops only that person's or bot's work there; the rest of the workspace carries on. An owner or
 // admin sets a person's from their row on People (a dialog) and a bot's in its settings (a row); Billing lists every
-// limit set. A member sees their own limit and spend alone, in Workspaces & devices, and no one else's.
+// limit set. A member sees their own limit and spend alone, on Settings › Account, and no one else's.
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { capFromInput, capToInput, limitLine, limitsSet, type BillingLimits, type BillingState, type LimitOf, type SpendLimit } from "../../../shared/billing";
@@ -236,7 +236,7 @@ export function LimitsSection({ state }: { state: BillingState }) {
 }
 
 
-/** The signed-in person's own limit on a cloud workspace, for Workspaces & devices; null while they have none. */
+/** The signed-in person's own limit on a cloud workspace, for Settings › Account; null while they have none. */
 export function MyLimitLine({ personId }: { personId: string | undefined }) {
   const got = useLimits(personId !== undefined);
   const mine = got?.limits.members.find((m) => m.personId === personId);

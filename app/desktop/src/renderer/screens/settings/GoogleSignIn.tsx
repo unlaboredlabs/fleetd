@@ -261,7 +261,7 @@ export function GoogleConnect({ project, flush = false }: { project?: ProjectRef
   const { status, machines } = useGoogle();
   const name = useMachineName();
   const [open, setOpen] = useState(false);
-  // The person's own Google sign-in runs their orders as well (Settings › Accounts).
+  // The person's own Google sign-in runs their orders as well (Settings › Account).
   const mine = useToolQuery("model_accounts_get", { provider: "google" }, { enabled: live }).data?.me;
   if (googleConnected(status, project) === "yes" || mine?.subscription !== undefined) return null;
   const unsigned = machines.filter((m) => m.signedIn === undefined);

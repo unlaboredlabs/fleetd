@@ -82,7 +82,7 @@ you invite.
 ## Your name and devices {#you}
 
 - **Change your name:** Settings › You › **General**.
-- **Sign out a lost device:** Settings › You › **Workspaces & devices**, then **Sign out** on its row.
+- **Sign out a lost device:** Settings › You › **Account**, then **Sign out** on its row.
 
 ## Claude accounts {#claude}
 

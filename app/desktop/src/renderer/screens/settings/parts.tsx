@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Ellipsis, ExternalLink, Plus, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ChevronRight, CircleAlert, Ellipsis, ExternalLink, Plus, TriangleAlert } from "lucide-react";
 import { createContext, useContext, useId, type ReactElement, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Button, cx, Dialog, Dot, Menu, MenuContent, MenuItem, MenuTrigger, Text, Toggle, Tooltip, type ButtonProps, type TextTone } from "../../ui";
@@ -45,7 +45,13 @@ export function ConfirmDiscard(props: { open: boolean; what: string; why: string
  * The pages a set of tabs gathers (a project's, Every project's): the set's name and way back stand in the window's top
  * row for each page's own title, which its tab already says.
  */
-export const PageFrame = createContext<{ title: string; lead?: ReactNode; tabs?: ReactNode; icon?: ReactNode } | null>(null);
+export const PageFrame = createContext<{ title: string; back?: Back; tabs?: ReactNode; icon?: ReactNode } | null>(null);
+
+/** A page's way back to what opened it: the arrow before its title, named for the page it returns to. */
+export interface Back {
+  readonly to: string;
+  readonly onClick: () => void;
+}
 
 /** The sheet's header zone (SettingsSheet.tsx), where a page's head goes, so the page scrolls under it. */
 export const HeadSlot = createContext<HTMLElement | null>(null);
@@ -54,24 +60,31 @@ export const HeadSlot = createContext<HTMLElement | null>(null);
  * Every Settings page's title, in the window's top row like every page's. A page has no line of description: its
  * title names it, and what there is to explain is the hint of the section or row it is about. What opens the page
  * instead is state the person needs now (`children`: the hub is too old for this page), with a control for the whole
- * page beside it (a full-size field, too tall for the top row). A page opened from another (a project's built-in
- * prompts, from its Instructions) names its way back in `lead`.
+ * page beside it (a full-size field, too tall for the top row). A page opened from another (an item from its list, a
+ * machine from Machines, a bot's built-in prompts from its Instructions) has a back arrow before its title (`back`), as
+ * the Connections sheet's Custom MCP has.
  */
-export function PageHead(props: { title: string; lead?: ReactNode; children?: ReactNode; aside?: ReactNode }) {
+export function PageHead(props: { title: string; back?: Back | undefined; children?: ReactNode; aside?: ReactNode }) {
   const frame = useContext(PageFrame);
   const slot = useContext(HeadSlot);
-  const lead = frame?.lead ?? props.lead;
-  // The page's head: the way back to what opened it over its title (a built-in prompt's Instructions), the set's
-  // picture beside the title (a bot's), the control for the whole page at the title's line's end, and a set's pages as
-  // tabs under it. In the sheet it stands in the header zone, over the page that scrolls.
+  const back = frame?.back ?? props.back;
+  // The page's head: the way back to what opened it before its title, the set's picture beside the title (a bot's),
+  // the control for the whole page at the title's line's end, and a set's pages as tabs under it. In the sheet it
+  // stands in the header zone, over the page that scrolls.
   const head = (
     <header className={s.pageHead}>
-      {lead === undefined || lead === null ? null : <div className={s.pageLead}>{lead}</div>}
       <div className={s.pageTitleRow}>
-        <h1 className={s.pageTitle}>
-          {frame?.icon === undefined ? null : <span className={s.pageIcon}>{frame.icon}</span>}
-          {frame?.title ?? props.title}
-        </h1>
+        <div className={s.pageTitleStart}>
+          {back === undefined ? null : (
+            <Button variant="quiet" iconOnly aria-label={`Back to ${back.to}`} title={`Back to ${back.to}`} className={s.pageBack} onClick={back.onClick} data-page-back>
+              <ArrowLeft aria-hidden />
+            </Button>
+          )}
+          <h1 className={s.pageTitle}>
+            {frame?.icon === undefined ? null : <span className={s.pageIcon}>{frame.icon}</span>}
+            {frame?.title ?? props.title}
+          </h1>
+        </div>
         {props.aside}
       </div>
       {frame?.tabs}

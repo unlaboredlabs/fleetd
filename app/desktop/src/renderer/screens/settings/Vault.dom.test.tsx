@@ -13,6 +13,7 @@ import type { VaultCopyRequest, VaultRevealRequest, VaultSaveRequest } from "../
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { openOption, OPTIONS } from "./search";
 import { SettingsSheet } from "./SettingsSheet";
 import { click, domRoot, settle } from "../dom.test-util";
 
@@ -143,7 +144,12 @@ const button = (text: string, within: ParentNode = document.body) => {
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const panel = () => dom.host.querySelector<HTMLElement>("[data-vault-item]");
+// The item opens as its own page in the list's place: its head (Show, Edit) and its fields.
+const panel = () => dom.host.querySelector<HTMLElement>("[data-screen='settings.vault.item']");
+/** The item's page head, in the window's head: its back arrow, title, Show and Edit. */
+const head = () => document.querySelector<HTMLElement>("[data-page-back]")?.closest("header") ?? null;
+/** What the item's page offers, head and body. */
+const pageButtons = () => [...(head()?.querySelectorAll("button") ?? []), ...(panel()?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
 /** Opens a row's item, by its title. */
 const openRow = async (title: string) => {
   const row = dom.host.querySelector<HTMLElement>(`[data-vault-row][aria-label='${title}'] button`);
@@ -171,7 +177,7 @@ it("shows an item's fields as dots until Show, through main, and hides them when
   expect(panel()?.textContent).toContain("••••••••");
   expect(panel()?.textContent).toContain("Filled");
   expect(panel()?.textContent).not.toContain(CANARY);
-  await click(button("Show", panel() ?? dom.host));
+  await click(button("Show", head() ?? dom.host));
   expect(reveals).toEqual([{ itemId: amazon.itemId, label: "Amazon", fields: ["username", "password", "totp", "notes"] }]);
   expect(panel()?.textContent).toContain(CANARY);
   await act(async () => {
@@ -190,15 +196,56 @@ it("says an item only its creator or an admin may show or change, instead of gre
   await openRow("Workspace Visa");
   expect(panel()?.textContent).toContain("Only its creator or an admin can show it. Agents still fill it.");
   expect(panel()?.textContent).toContain("Only its creator or an admin can change or delete it.");
-  const words = [...(panel()?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
+  const words = pageButtons();
   expect(words).not.toContain("Show");
   expect(words).not.toContain("Edit");
   expect(words).not.toContain("Delete…");
   expect(panel()?.textContent).not.toContain("Used by");
   // Its creator or an admin gets Show, Edit and Delete, and no line about it.
+  await click(button("Back to Vault"));
   await openRow("Amazon");
-  expect([...(panel()?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Show", "Edit", "Delete…"]));
+  expect(pageButtons()).toEqual(expect.arrayContaining(["Show", "Edit", "Delete…"]));
   expect(panel()?.textContent).not.toContain("Only its creator");
+});
+
+it("opens an item as its own page in the list's place, and Back finds the list as it was left: its search and the row", async () => {
+  await render("#/settings/vault");
+  const search = dom.host.querySelector<HTMLInputElement>("input[aria-label='Search the vault']");
+  if (search === null) throw new Error("no search");
+  await type(search, "Ama");
+  // A person's click focuses the row it opens.
+  dom.host.querySelector<HTMLElement>("[data-vault-row][aria-label='Amazon'] button")?.focus();
+  await openRow("Amazon");
+  // The item's page, with the list hidden behind it, never unfolded above or below it.
+  expect(panel()).not.toBeNull();
+  expect(search.closest("[hidden]")).not.toBeNull();
+  expect(head()?.textContent).toContain("Amazon");
+  await click(button("Back to Vault"));
+  expect(panel()).toBeNull();
+  expect(search.closest("[hidden]")).toBeNull();
+  expect(search.value).toBe("Ama");
+  expect(document.activeElement?.closest("[data-vault-row]")?.getAttribute("aria-label")).toBe("Amazon");
+});
+
+it("goes back to the list when the open page is asked for again: its row in the sidebar, or the page in search", async () => {
+  await render("#/settings/vault");
+  const sidebar = document.querySelector<HTMLElement>("nav[aria-label='Settings']");
+  if (sidebar === null) throw new Error("no sidebar");
+  await openRow("Amazon");
+  expect(panel()).not.toBeNull();
+  await click(button("Vault", sidebar));
+  expect(panel()).toBeNull();
+  expect(window.location.hash).toBe("#/settings/vault");
+  const page = OPTIONS.find((o) => o.key === "vault");
+  if (page === undefined) throw new Error("no Vault in search");
+  await openRow("Amazon");
+  expect(panel()).not.toBeNull();
+  await act(async () => {
+    openOption(page);
+    await Promise.resolve();
+  });
+  for (let i = 0; i < 3; i++) await settle();
+  expect(panel()).toBeNull();
 });
 
 const openPlus = async () => {

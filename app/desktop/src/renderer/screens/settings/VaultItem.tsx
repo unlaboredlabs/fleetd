@@ -1,11 +1,11 @@
-// One vault item, beside the list: its mark, title and line on top; then its fields, each as dots until the person
+// One vault item, as its own page in place of the list (ListDetail.tsx): its title and line on top; then its fields, each as dots until the person
 // asks. Show asks for Touch ID (or a confirm where there is none, main/vault.ts) and shows every field for 30 seconds;
 // the window losing focus, another item or leaving the page hides them at once. Copy never brings a value here: main
 // copies it and empties the clipboard a minute later. A plain variable shows as it is. Then the sites it fills on, its
 // last 20 uses (vault_get's activity) with All activity, and Edit and Delete for whoever may change it (a team item's
 // creator or an admin); anyone else reads why they're not there. An item in the trash says until when, with Restore
 // and Delete now.
-import { ChevronDown, Copy, Eye, EyeOff, X } from "lucide-react";
+import { ChevronDown, Copy, Eye, EyeOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProjectRef, VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
 import { Button, Dialog, InlineCode, Menu, MenuCheckboxItem, MenuContent, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text, toast } from "../../ui";
@@ -13,6 +13,7 @@ import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { when } from "../live/when";
 import { useHubCall, useLive, useRefetch } from "./hub";
 import { DangerButton, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
+import { ListDetail } from "./ListDetail";
 import { useProjectName, VAULT_READS, vaultError } from "./vaultParts";
 import { VaultEditor } from "./VaultForms";
 import {
@@ -66,8 +67,11 @@ export function VaultItemPanel({
   onClose,
   from,
   notUsed,
+  back,
 }: {
   listed: VaultItemSummary;
+  /** The page whose list opened it, for its back arrow. */
+  back: string;
   onGone: () => void;
   onClose: () => void;
   from?: string | undefined;
@@ -132,12 +136,15 @@ export function VaultItemPanel({
   const order = orderTag(item);
   const line = [item.kind === "env" ? (isSecretEnv(item) ? "Secret variable" : "Plain variable") : rowLine(item), order === undefined ? undefined : `Order ${order}`].filter(Boolean).join(" · ");
   const sink = item.kind === "env" ? item.meta.sink : undefined;
+  // Its own page in place of the list, which keeps its search, filter and scroll for the way back.
   return (
-    <SettingsSection
-      title={title}
-      intro={line}
-      data={{ "data-vault-item": item.itemId }}
-      aside={
+    <ListDetail
+      back={back}
+      onBack={onClose}
+      detail={{
+        title,
+        screen: "settings.vault.item",
+        aside: (
         <div className={s.inline}>
           {plain || !reveals || trashed ? null : shown === null ? (
             <Button size="sm" variant="ghost" icon={<Eye size={14} />} disabled={!live || busy} onClick={show}>
@@ -153,12 +160,10 @@ export function VaultItemPanel({
               Edit
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" iconOnly aria-label="Close" title="Close" onClick={onClose}>
-            <X />
-          </Button>
         </div>
-      }
-    >
+        ),
+        children: (
+    <SettingsSection intro={line} data={{ "data-vault-item": item.itemId }}>
       {trashed ? <TrashPart item={item} onGone={onGone} /> : null}
       {(plain ? fieldsOf("env") : fields).map((f) => {
         const value = valueOf(f);
@@ -230,6 +235,9 @@ export function VaultItemPanel({
       {deleting ? <DeleteDialog item={item} onClose={() => setDeleting(false)} onDeleted={onGone} /> : null}
       {allActivity ? <ActivityDialog item={item} onClose={() => setAllActivity(false)} /> : null}
     </SettingsSection>
+        ),
+      }}
+    />
   );
 }
 

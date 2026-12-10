@@ -108,7 +108,7 @@ const googleAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject =
       mayUseHubApi,
       ...(mine
         ? { choice: "subscription", subscription: { connectedAt: "2026-10-18T09:00:00.000Z", plan: "Google AI Pro", sealedOn }, runsOn: { kind: "account", account: { kind: "person", personId: id } } }
-        : { runsOn: mayUseHubApi ? hubAccount : { kind: "refused", message: "Connect your Google Antigravity to start this order.", fix: "Open Settings › Accounts › Google Antigravity." } }),
+        : { runsOn: mayUseHubApi ? hubAccount : { kind: "refused", message: "Connect your Google Antigravity to start this order.", fix: "Open Settings › AI › Google Antigravity." } }),
     },
   };
 };
@@ -124,7 +124,7 @@ const openaiAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject =
     me: mine
       ? { ...person, subscription: { connectedAt: "2026-10-18T09:00:00.000Z", plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: "5d0c2e91" }] } }
       : person["runsOn"] && (person["runsOn"] as JsonObject)["kind"] === "refused"
-        ? { ...person, runsOn: { kind: "refused", message: "Connect your OpenAI to start this order.", fix: "Open Settings › Accounts › OpenAI." } }
+        ? { ...person, runsOn: { kind: "refused", message: "Connect your OpenAI to start this order.", fix: "Open Settings › AI › OpenAI." } }
         : person,
   };
 };

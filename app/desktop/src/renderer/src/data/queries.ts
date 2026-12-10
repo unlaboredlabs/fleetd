@@ -223,7 +223,7 @@ export const createDataLayer = (
   // A bot's screens, read ahead with its chat (chat/prefetch.ts): their cards stand among the messages, so a chat read
   // ahead and opened later still has them in its first frame.
   queryClient.setQueryDefaults(["call", "browser_sessions"], { gcTime: SCREEN_GC_MS });
-  // Each provider's row of Settings › Accounts: a workspace key saved or removed, or the members' switch flipped, sends
+  // Each provider's row of Settings › Account: a workspace key saved or removed, or the members' switch flipped, sends
   // no event, and from another device no refetch either, so the rows read again each time they show.
   queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always" });

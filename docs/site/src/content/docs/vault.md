@@ -112,7 +112,7 @@ list, kept for a year.
 
 ## Import from 1Password {#import}
 
-1. Save a 1Password service account token in Settings › Accounts › 1Password.
+1. Save a 1Password service account token in Settings › Account › 1Password.
 2. In Settings › Vault, click **+ › Import from 1Password…**.
 3. Tick the items and click **Import**.
 

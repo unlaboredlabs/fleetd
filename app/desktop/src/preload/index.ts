@@ -202,7 +202,7 @@ const api: FleetdApi = {
     githubRepos: (hub) => ipcRenderer.invoke(IPC.cloudGithubRepos, hub) as Promise<GithubReposOutcome>,
     startLater: (hub) => ipcRenderer.invoke(IPC.cloudStartLater, hub) as Promise<void>,
     // GitHub's trip in one tab is the web app's: the desktop connects through 127.0.0.1 (github.connect), then installs.
-    connectGithub: () => Promise.resolve<ConnectGithubOutcome>({ ok: false, failure: { code: "desktop", message: "Connect GitHub in Settings › Accounts › GitHub." } }),
+    connectGithub: () => Promise.resolve<ConnectGithubOutcome>({ ok: false, failure: { code: "desktop", message: "Connect GitHub in Settings › Account › GitHub." } }),
   },
   system: {
     hostName: () => ipcRenderer.invoke(IPC.systemHostName) as Promise<string>,

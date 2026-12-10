@@ -44,14 +44,15 @@ export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || tab === 
 export const USAGE_TABS: ReadonlyArray<HubTab> = ["hub.usage", "hub.billing"];
 
 /**
- * The tabs that were pages of their own and are now a part of another: Your devices on Workspaces & devices; Updates,
+ * The tabs that were pages of their own and are now a part of another: Your devices and Workspaces & devices on Account; Updates,
  * Share links and Browser address on Machines; Sign-in on People; Providers (the Workspace group's once) and the task
  * profiles (now Models) on AI; Tools & skills and Instructions on Every bot (Bot defaults' tabs once); the vault key on
  * Vault; Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on Connections, GitHub's page
  * once; a bot's Agents tab on its Bot page, at its AI. Every link to one still works: it opens the page at that part, which is marked for reveal by the tab's own name.
  */
 const PART_OF: Partial<Record<Tab, Tab>> = {
-  devices: "hubs",
+  devices: "accounts",
+  hubs: "accounts",
   agents: "projects",
   "hub.updates": "hub.machines",
   "hub.share": "hub.machines",

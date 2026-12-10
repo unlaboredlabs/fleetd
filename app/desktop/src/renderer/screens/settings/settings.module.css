@@ -58,10 +58,16 @@
   gap: var(--space-3);
   min-width: 0;
 }
-.pageLead {
+/* The title and, on a page opened from another, the back arrow before it (PageHead's back). */
+.pageTitleStart {
   display: flex;
   align-items: center;
-  margin-bottom: calc(-1 * var(--space-2));
+  gap: var(--space-2);
+  min-width: 0;
+}
+.pageBack {
+  flex: none;
+  margin-left: calc(-1 * var(--space-2));
 }
 .pageTitleRow {
   display: flex;
@@ -675,6 +681,15 @@
 .foot .footDanger:not(:disabled) {
   color: var(--danger);
 }
+/* General's foot: the versions, then fleetd's own pages together. */
+.footLinks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.foot:focus {
+  outline: none;
+}
 /* A bot's avatar beside its name, which opens its picture and look under the row. */
 .lookButton {
   display: inline-flex;
@@ -716,4 +731,24 @@
 .suggestion > svg {
   width: 12px;
   height: 12px;
+}
+
+/* A page whose lists open their items in its place (ListDetail.tsx): the page, hidden while an item shows, and the
+   item's page in a scroll of its own. */
+.detailPage {
+  display: contents;
+}
+.detailPage[hidden],
+.detailScroll[hidden] {
+  display: none;
+}
+.detail {
+  display: contents;
+}
+/* A short form opened as its own page (a workspace's name and color): plain fields under the title, no card. */
+.detailForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
 }
