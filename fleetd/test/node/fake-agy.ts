@@ -1,6 +1,7 @@
 // A stand-in for `agy acp`: just enough of Antigravity's ACP server for the runner's tests, with no Google behind it.
 // Every request it gets goes to $AGY_LOG, one JSON line each. A prompt's text picks what the turn does:
-// `hang` waits for session/cancel, or for a prompt sent mid-turn, which steers it as agy does; `cmd <command>` runs a command after asking permission (and `mcp <server> <tool> [arguments as JSON]`
+// `hang` waits for session/cancel, or for a prompt sent mid-turn, which steers it as agy does (`hang-drop` ends on its
+// network notice when steered); `cmd <command>` runs a command after asking permission (and `mcp <server> <tool> [arguments as JSON]`
 // calls an MCP tool so), and a cancel answers that permission `cancelled`; one holding `plan-limit:` fails at a usage
 // limit on any account but the team's key (GEMINI_API_KEY=team-key); anything else thinks,
 // streams "hello" and ends. `authenticate` takes GEMINI_API_KEY, or `oauth-personal` once $AGY_SIGNIN exists;
@@ -8,7 +9,8 @@
 // set or prompt that comes while one is unanswered is logged as `{"overlap": <method>}`. On a Gemini key, the prompt
 // `call-model` asks the key's endpoint ($GOOGLE_GEMINI_BASE_URL) for the session's model as agy does, and says its answer.
 // `drop-once` ends its first turn as agy 1.5.14 does once its tries at a call that got no answer run out (its words as
-// the turn's last text, then `end_turn`), and every later turn as any other.
+// the turn's last text, then `end_turn`), and every later turn as any other; `notice <words>` ends its turn on a notice
+// in those words, after a tool call, as agy does.
 // `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
@@ -65,12 +67,14 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${answer.status} ${await answer.text()}` } });
     return void reply(id, { stopReason: "end_turn" });
   }
-  if (text === "hang") {
+  if (text === "hang" || text === "hang-drop") {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } });
     let mine: ((how: "cancel" | "steer") => void) | undefined;
     const how = await new Promise<"cancel" | "steer">((resolve) => (cancelled = mine = resolve));
     if (cancelled === mine) cancelled = undefined;
-    // Steered: agy answers the running prompt at once, with no usage, and the new prompt carries the turn on.
+    // Steered: agy answers the running prompt at once, with no usage, and the new prompt carries the turn on;
+    // `hang-drop` gives up on the model first, as a turn steered in agy's tries at a call does.
+    if (how === "steer" && text === "hang-drop") update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ There was a network issue connecting to the server, please try again.\n" } });
     reply(id, how === "steer" ? { stopReason: "end_turn" } : { stopReason: "cancelled" });
     return;
   }
@@ -96,6 +100,13 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     dropped = true;
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reading the diff." } });
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ There was a network issue connecting to the server, please try again.\n" } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
+  if (text.startsWith("notice ")) {
+    const call = { toolCallId: "call-n", name: "view_file", kind: "read", title: "Read README.md", rawInput: { AbsolutePath: "README.md" } };
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reading." } });
+    update(sessionId, { sessionUpdate: "tool_call", status: "completed", ...call, rawOutput: { output: "readme" } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n⚠ ${text.slice(7)}\n` } });
     return void reply(id, { stopReason: "end_turn" });
   }
   if (text.includes("plan-limit:") && process.env.GEMINI_API_KEY !== "team-key") return void refuse(id, -32000, "You've hit your usage limit for Gemini 4 Argon.");
