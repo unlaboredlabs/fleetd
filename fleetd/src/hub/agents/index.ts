@@ -26,8 +26,8 @@ export function readableProjects(hub: Hub, caller: Caller, only: ProjectRef | un
   return out;
 }
 
-const tasksIn = (hub: Hub, project: ProjectRef | undefined, state: TaskState, limit: number) =>
-  TaskRecords.list(hub.db.conn, { ...(project ? { projectRef: project } : {}), state, limit });
+const tasksIn = (hub: Hub, project: ProjectRef | undefined, state: TaskState, limit: number, endedSince?: string) =>
+  TaskRecords.list(hub.db.conn, { ...(project ? { projectRef: project } : {}), state, ...(endedSince !== undefined ? { endedSince } : {}), limit });
 
 /** Whether the key may read `task`: a grant on its machine. */
 const taskReadable = (caller: Caller, task: Task) => allows(caller, "read", task.projectRef.machineId);
@@ -40,7 +40,7 @@ export function liveTasks(hub: Hub, caller: Caller, project: ProjectRef | undefi
 /** Tasks that ended at or after `since`, newest first per end state, that the key may read. */
 export function endedTasks(hub: Hub, caller: Caller, project: ProjectRef | undefined, since: string, scan: number): Task[] {
   return (["done", "failed", "cancelled"] as const)
-    .flatMap((s) => tasksIn(hub, project, s, scan))
+    .flatMap((s) => tasksIn(hub, project, s, scan, since))
     .filter((t) => t.endedAt !== undefined && t.endedAt >= since && taskReadable(caller, t));
 }
 
@@ -56,13 +56,16 @@ export function rows(hub: Hub, caller: Caller, project: ProjectRef | undefined, 
   let tasks = liveTasks(hub, caller, project);
   if (endedSince !== undefined) tasks.push(...endedTasks(hub, caller, project, endedSince, ENDED_SCAN));
   tasks = tasks.filter((t) => projects.has(keyOf(t.projectRef)));
-  const changes = new Map<string, Change[]>();
+  const prsByProject = new Map<string, [Change, ReturnType<typeof prRef>][]>();
   const look = lookups(hub);
   const out: AgentRow[] = [];
   for (const task of tasks) {
     const k = keyOf(task.projectRef);
-    if (!changes.has(k)) changes.set(k, projectChanges(hub, task.projectRef));
-    const prs = (changes.get(k) ?? []).map((c): [Change, ReturnType<typeof prRef>] => [c, prRef(c)]);
+    let prs = prsByProject.get(k);
+    if (!prs) {
+      prs = projectChanges(hub, task.projectRef).map((c): [Change, ReturnType<typeof prRef>] => [c, prRef(c)]);
+      prsByProject.set(k, prs);
+    }
     out.push(row(taskLane(task, prs, look), task.projectRef, projects.get(k)?.title ?? "", task));
   }
   for (const r of leadProjects(hub, projects)) {

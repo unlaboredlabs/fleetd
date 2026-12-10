@@ -120,6 +120,48 @@ function setupEmail(home: string): string | undefined {
 
 const readsEverywhere = (caller: Caller) => caller.revokedAt === undefined && caller.grants.some((g) => g.machines === "*");
 
+/** Lightweight per-hub cache of `metrics_get` answers, invalidated whenever metric tables or source freshness change. */
+const metricsCache = new WeakMap<Hub, Map<string, { sig: string; out: MetricsGetOutput }>>();
+
+function callerScopeKey(caller: Caller): string {
+  if (readsEverywhere(caller)) return "*";
+  return caller.grants
+    .map((g) => `${g.role}:${Array.isArray(g.machines) ? [...g.machines].sort().join(",") : g.machines}`)
+    .sort()
+    .join("|");
+}
+
+function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownSince: number | undefined, now: number): string {
+  const stats = c
+    .query<{ m: number; t: number; p: number; rc: number; re: number; ids: number; ch: number; tr: number; mpr: number; mm: number; mt: number; mp: number }, []>(
+      `SELECT
+         (SELECT COUNT(*) FROM metric_merges) AS m,
+         (SELECT COUNT(*) FROM metric_touches) AS t,
+         (SELECT COUNT(*) FROM metric_pipeline) AS p,
+         (SELECT COUNT(*) FROM metric_review_changes) AS rc,
+         (SELECT COUNT(*) FROM metric_escapes) AS re,
+         (SELECT COUNT(*) FROM metric_identities) AS ids,
+         (SELECT COUNT(*) FROM changes) AS ch,
+         (SELECT COUNT(*) FROM trains) AS tr,
+         (SELECT COUNT(*) FROM metric_project_repos) AS mpr,
+         (SELECT COALESCE(MAX(merged_ms), 0) FROM metric_merges) AS mm,
+         (SELECT COALESCE(MAX(at_ms), 0) FROM metric_touches) AS mt,
+         (SELECT COALESCE(MAX(merged_ms), 0) FROM metric_pipeline) AS mp`,
+    )
+    .get();
+  const fresh = hub.peek<Fresh>("status_fresh");
+  const repoSig = stored.map((r) => `${r.repo}:${r.lastOkMs ?? ""}:${r.lastError ?? ""}:${r.backfilledMs ?? ""}`).join(";");
+  const freshSig = stored
+    .map((r) => {
+      const tr = store.trainRepo(r.repo);
+      const v = tr === undefined ? undefined : fresh?.view(`github:${tr}`, now);
+      return v ? `${r.repo}:${v.asOfMs ?? ""}:${v.stale?.sinceMs ?? ""}:${v.stale?.reason ?? ""}` : "";
+    })
+    .filter(Boolean)
+    .join(";");
+  return `${stats?.m},${stats?.t},${stats?.p},${stats?.rc},${stats?.re},${stats?.ids},${stats?.ch},${stats?.tr},${stats?.mpr}|${stats?.mm},${stats?.mt},${stats?.mp}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
+}
+
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
   const p = input.projectRef;
   if (p) requireRole(caller, "read", p.machineId);
@@ -133,7 +175,17 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   const c = hub.db.conn;
   // The person's identities: those recorded (the host's signed-in login) and the commit identity setup wrote.
   const email = setupEmail(hub.config.home);
-  const ids = new Identities([...store.identities(c), ...(email === undefined ? [] : [email])]);
+  const knownSince = readCursor(c, store.KNOWN_SINCE);
+  const stored = store.repos(c);
+  // Check cache BEFORE `repoProjects(c)` (which scans changes + metric_merges).
+  const untilKey = input.until === undefined ? Math.floor(until / 60_000) : until;
+  const cacheKey = `${callerScopeKey(caller)}|${p ? `${p.machineId}/${p.projectId}` : "*"}|${since}|${untilKey}|${tz}|${input.compare ? 1 : 0}|${email ?? ""}`;
+  const sig = metricsSignature(hub, c, stored, knownSince, now);
+  let map = metricsCache.get(hub);
+  const cached = map?.get(cacheKey);
+  if (cached && cached.sig === sig) {
+    return input.until === undefined ? { ...cached.out, until: isoMs(until) } : cached.out;
+  }
   const projects = repoProjects(c);
   const everywhere = readsEverywhere(caller);
   for (const [repo, refs] of projects) {
@@ -145,6 +197,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   const repos = [...projects.keys()].sort();
   // A read asks the sweep for these repos' latest; it answers with what is stored now.
   sweepArea(hub).want(repos);
+  const ids = new Identities([...store.identities(c), ...(email === undefined ? [] : [email])]);
   // The big reads, off the event loop: landed changes of both periods, and touches up to a review's credit past
   // `until` (one recorded then may have started before it).
   const [mergeSql, mergeParams] = store.mergesSql(prevSince, until, repos);
@@ -167,8 +220,6 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
         : everywhere;
     return kept && attributed(t, ids);
   });
-  const knownSince = readCursor(c, store.KNOWN_SINCE);
-  const stored = store.repos(c);
   const cur = rows.filter((r) => r.mergedMs >= since);
   const prevRows = rows.filter((r) => r.mergedMs < since);
   const days = compute.days(since, until, tz);
@@ -218,16 +269,20 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     next: NEXT,
     ...(items.length > MAX_MERGES ? { truncated: true } : {}),
   };
+  if (!map) {
+    map = new Map();
+    metricsCache.set(hub, map);
+  }
+  if (map.size >= 24) map.clear();
+  map.set(cacheKey, { sig, out });
   return out;
 }
 
 /** Each day with the train's figures of the changes that landed in it, once the train has any in the range. */
 function withPipeline(list: MetricsDay[], ds: compute.Day[], rows: pipeline.PipelineRow[]): MetricsDay[] {
   if (rows.length === 0) return list;
-  return list.map((d, i) => {
-    const day = ds[i];
-    return day === undefined ? d : { ...d, pipeline: pipeline.day(rows.filter((r) => r.mergedMs >= day.start && r.mergedMs < day.end)) };
-  });
+  const perDay = compute.byDay(rows, (r) => r.mergedMs, ds);
+  return list.map((d, i) => (ds[i] === undefined ? d : { ...d, pipeline: pipeline.day(perDay[i] ?? []) }));
 }
 
 export function register(tools: Registry): void {

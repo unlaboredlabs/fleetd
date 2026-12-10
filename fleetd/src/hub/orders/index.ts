@@ -6,6 +6,7 @@ import type {
   Change,
   OrderCard,
   ProjectRef,
+  Task,
   ThreadRef,
   TrainLive,
   Workstream,
@@ -118,30 +119,60 @@ export const projectChanges = (hub: Hub, project: ProjectRef) => trainChanges(hu
 const leadWorking = (hub: Hub, project: ProjectRef) => leadGet(hub, project)?.state === "working";
 
 /** One order joined, for the board or order_get. */
-export function join(hub: Hub, w: Workstream, changes: Change[], requests: number): Joined {
+export function join(hub: Hub, w: Workstream, changes: Change[], requests: number, sharedLook?: Lookups, preloadedTasks?: Task[], preloadedLeadWorking?: boolean): Joined {
   return card(
     {
       workstream: w,
-      tasks: orderTasks(hub, w.workstreamId),
+      tasks: preloadedTasks ?? orderTasks(hub, w.workstreamId),
       changes: changes.filter((c) => c.workstreamId === w.workstreamId),
       openRequests: requests,
-      leadWorking: leadWorking(hub, w.projectRef),
+      leadWorking: preloadedLeadWorking ?? leadWorking(hub, w.projectRef),
     },
-    lookups(hub),
+    sharedLook ?? lookups(hub),
   );
 }
 
 /** Cards for these orders, sorted for the board, and the trains of their repos. */
 export function board(hub: Hub, orders: Workstream[]): { cards: OrderCard[]; trains: TrainLive[]; truncated: boolean } {
+  const shown = orders.slice(0, BOARD_ORDERS);
   const requests = openRequestsByOrder(hub);
+  const look = lookups(hub);
+  const tasksByOrder = TaskRecords.byWorkstreams(
+    hub.db.conn,
+    shown.map((w) => w.workstreamId),
+    ORDER_TASKS,
+  );
   const changes = new Map<string, Change[]>();
+  const changesByOrder = new Map<string, Change[]>();
+  const leadWorkingByProject = new Map<string, boolean>();
   const keyOf = (r: ProjectRef) => `${r.machineId}\u0000${r.projectId}`;
   const cards: OrderCard[] = [];
   let truncated = orders.length > BOARD_ORDERS;
-  for (const w of orders.slice(0, BOARD_ORDERS)) {
+  for (const w of shown) {
     const k = keyOf(w.projectRef);
-    if (!changes.has(k)) changes.set(k, projectChanges(hub, w.projectRef));
-    const joined = join(hub, w, changes.get(k) ?? [], requests.get(w.workstreamId) ?? 0);
+    if (!changes.has(k)) {
+      const list = projectChanges(hub, w.projectRef);
+      changes.set(k, list);
+      for (const c of list) {
+        if (c.workstreamId === undefined) continue;
+        const wk = `${k}\u0000${c.workstreamId}`;
+        let arr = changesByOrder.get(wk);
+        if (!arr) changesByOrder.set(wk, (arr = []));
+        arr.push(c);
+      }
+      leadWorkingByProject.set(k, leadWorking(hub, w.projectRef));
+    }
+    const orderChanges = changesByOrder.get(`${k}\u0000${w.workstreamId}`) ?? [];
+    const joined = card(
+      {
+        workstream: w,
+        tasks: tasksByOrder.get(w.workstreamId) ?? [],
+        changes: orderChanges,
+        openRequests: requests.get(w.workstreamId) ?? 0,
+        leadWorking: leadWorkingByProject.get(k) ?? false,
+      },
+      look,
+    );
     truncated ||= joined.truncated;
     cards.push(joined.card);
   }

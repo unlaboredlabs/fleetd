@@ -235,10 +235,15 @@ export class Chat {
       await before;
       if (this.historyRead(r)) return;
       const list = [...(await entries())].sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0));
-      for (const e of list) this.insertQuiet(r, e);
-      this.db.conn
-        .query("INSERT OR IGNORE INTO chat_projects (machine_id, project_id, history_ms) VALUES (?1, ?2, ?3)")
-        .run(r.machineId, r.projectId, this.now());
+      const now = this.now();
+      this.db.transaction((c) => {
+        for (const e of list) this.insertQuietOn(c, r, e);
+        c.query("INSERT OR IGNORE INTO chat_projects (machine_id, project_id, history_ms) VALUES (?1, ?2, ?3)").run(
+          r.machineId,
+          r.projectId,
+          now,
+        );
+      });
     } finally {
       done();
     }
@@ -255,8 +260,13 @@ export class Chat {
 
   /** Adds a message without announcing it; the same request or source returns the stored one. */
   private insertQuiet(r: ProjectRef, n: NewMessage): { message: ChatMessage; created: boolean } {
+    return this.db.transaction((c) => this.insertQuietOn(c, r, n));
+  }
+
+  /** Same as `insertQuiet`, on a caller-owned transaction (for batch backfills in `readHistory`). */
+  private insertQuietOn(c: Database, r: ProjectRef, n: NewMessage): { message: ChatMessage; created: boolean } {
     const createdMs = n.createdMs ?? this.now();
-    return this.db.transaction((c) => {
+    {
       const existing = c
         .query<{ data: string }, [string, string, string | null, string | null]>(
           `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
@@ -319,7 +329,7 @@ export class Chat {
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
-    });
+    }
   }
 
   /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
