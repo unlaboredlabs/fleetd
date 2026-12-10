@@ -1,7 +1,7 @@
 // A message as bubbles: the lead's on the left, yours on the right in the accent, a run from one author drawn as one
 // stack, its inner corners tight. A lead message the hub split shows one bubble per part, its blocks as
 // cards. While the lead writes, its bot stands in the reply's place saying so (WakeRow.tsx) until the text is whole. Hovering a bubble shows its time and, on the
-// lead's, Reply; right-clicking one copies it, and on the lead's replies to it too. A reply of yours
+// lead's and yours, Reply; right-clicking one copies it, and on those replies to it too. A reply of yours
 // shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A
 // message from another bot's lead, an agent or an integration is an ordinary bubble on the lead's side under one quiet
 // centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
@@ -153,8 +153,8 @@ const BubbleLine = memo(function BubbleLine(props: {
   bubble: Bubble;
   first: boolean;
   last: boolean;
-  /** The lead's: it takes replies. */
-  lead: boolean;
+  /** The lead's, or yours once the hub has it: it takes replies. */
+  replies: boolean;
   answer: string | undefined;
   enter: Arrival | undefined;
   /** Its place in the message, for the stagger as the message enters. */
@@ -174,7 +174,7 @@ const BubbleLine = memo(function BubbleLine(props: {
   /** And the order its run closed, which the stamp opens with the run. */
   closed?: ChatClosed | undefined;
 }) {
-  const { item, bubble, first, last, lead, mine } = props;
+  const { item, bubble, first, last, replies, mine } = props;
   const time = <span className={s.time}>{shortClock(item.at)}</span>;
   const actions = useBubbleActions();
   const enter = useEnter(props.enter, props.step);
@@ -189,9 +189,9 @@ const BubbleLine = memo(function BubbleLine(props: {
   const mark = markOf(actions?.shown, item.id, bubble.key) ?? (props.opening ? markOf(actions?.shown, item.id) : undefined);
   const box = useRef<HTMLDivElement>(null);
   const shown = useShown(box, mark);
-  const reply = () => actions?.reply({ id: item.id, part: Number(bubble.key), quote: quoteOf(bubble.text) });
+  const reply = () => actions?.reply({ id: item.id, part: Number(bubble.key), quote: quoteOf(bubble.text), mine });
   const words = bubble.text.trim() !== "";
-  const answers = lead && actions !== undefined;
+  const answers = replies && actions !== undefined;
   // Any message the hub has, yours or the lead's, once its words are final.
   const pins = actions?.pins;
   const pinnable = pins !== undefined && item.message !== undefined && item.state === "sent";
@@ -264,7 +264,7 @@ const BubbleLine = memo(function BubbleLine(props: {
       ) : null}
       {/* Not Tab stops: → from the bubble reaches them (keys.ts). */}
       <span className={s.aside} data-line-actions="">
-        {lead && actions !== undefined ? (
+        {answers ? (
           <>
             <Tooltip content="Reply">
               <Button variant="quiet" iconOnly aria-label="Reply" onClick={reply} tabIndex={-1}>
@@ -315,6 +315,8 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   const projectRef = project ?? actions?.project;
   const mine = isMineRow(r);
   const lead = i.author === "lead" && !r.history;
+  // Yours as the lead's, once the hub has it: the hub takes a reply to the lead's messages and to your own.
+  const replies = lead || (mine && !r.history && i.state === "sent");
   const body = r.reply?.body;
   const bubbles = useMemo((): readonly Bubble[] => (body !== undefined ? [{ kind: "text", key: "0", text: body }] : bubblesOf(i)), [i, body]);
   const typing = i.state === "streaming";
@@ -439,7 +441,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
                 bubble={b}
                 first={(r.run && n === 0) || quoted}
                 last={(r.end && n === bubbles.length - 1 && !files) || breaksAfter}
-                lead={lead}
+                replies={replies}
                 answer={r.answered?.[b.key]}
                 enter={enter}
                 step={n}
