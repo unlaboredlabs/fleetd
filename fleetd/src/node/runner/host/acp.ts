@@ -288,7 +288,10 @@ export class AcpDriver {
   #lastSessionCostUsd: number | undefined;
   /** True when `session/resume` succeeded (its first cumulative cost includes earlier turns). */
   #resumed = false;
+  readonly #renderedPrompt: string;
   readonly #promptSha: string;
+  /** Updated system instructions prepended to the next user turn after `session/resume` when the prompt changed or no hash was recorded. */
+  #pendingSystemNote: string | undefined;
 
   constructor(
     readonly spec: AcpSpec,
@@ -305,7 +308,8 @@ export class AcpDriver {
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
-    this.#promptSha = createHash("sha256").update(spec.systemPrompt ?? "").digest("hex");
+    this.#renderedPrompt = spec.systemPrompt ? `${spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
   }
 
   /** The lines that start the agent: its `initialize`. */
@@ -495,12 +499,19 @@ export class AcpDriver {
         // A conversation the agent no longer has starts anew.
         if (failed) {
           this.warn(`session/resume refused, starting a new conversation: ${failed}`);
+          this.#pendingSystemNote = undefined;
           out.replies.push(this.#newSession());
           return;
         }
         this.#sessionId = this.resumeId;
         this.#resumed = true;
-        this.keepPromptSha(this.#promptSha);
+        // Neither harness reliably replaces the persisted system prompt on `session/resume` (fx ignores it; agy's
+        // `_meta` append is ephemeral per process). When the rendered prompt changed — or no hash exists yet for a
+        // pre-existing session — prepend one superseding block to the next user turn so it lives in conversation
+        // history, and record `.prompt-sha` only once that turn is sent.
+        if (this.lastPromptSha !== this.#promptSha) {
+          this.#pendingSystemNote = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
+        }
         return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
@@ -519,38 +530,21 @@ export class AcpDriver {
     }
   }
 
-  /** The conversation the session had, else a new one. On resume, only send the system prompt when it changed since
-   * the last start (agy stacks `_meta.antigravity.systemPrompt.append` across resumes). */
+  /** The conversation the session had, else a new one. */
   #openSession(out: AcpOut): void {
-    if (!this.resumeId) {
-      out.replies.push(this.#newSession());
-      return;
-    }
-    const changed = this.lastPromptSha !== undefined && this.lastPromptSha !== this.#promptSha;
     out.replies.push(
-      this.#request("session/resume", { what: "resume" }, {
-        sessionId: this.resumeId,
-        ...this.#setup(),
-        ...(changed ? this.#systemPromptMeta(true) : {}),
-      }),
+      this.resumeId
+        ? this.#request("session/resume", { what: "resume" }, { sessionId: this.resumeId, ...this.#setup() })
+        : this.#newSession(),
     );
   }
 
-  #systemPromptMeta(supersedes = false): Record<string, unknown> {
-    // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
-    const base = this.spec.systemPrompt?.trimEnd();
-    const body = base
-      ? supersedes
-        ? `## Updated system instructions (supersedes earlier system instructions)\n${base}\n\n${ACP_TURN_PROMPT}`
-        : `${base}\n\n${ACP_TURN_PROMPT}`
-      : ACP_TURN_PROMPT;
-    return this.#fx
-      ? { systemPrompt: [{ type: "text", text: body }], systemPromptMode: "append" }
-      : { _meta: { antigravity: { systemPrompt: { append: body } } } };
-  }
-
   #newSession(): unknown {
-    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...this.#systemPromptMeta(false) });
+    // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
+    const meta = this.#fx
+      ? { systemPrompt: [{ type: "text", text: this.#renderedPrompt }], systemPromptMode: "append" }
+      : { _meta: { antigravity: { systemPrompt: { append: this.#renderedPrompt } } } };
+    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...meta });
   }
 
   /** The session is up: its model and thinking level, then the first waiting send. */
@@ -603,7 +597,13 @@ export class AcpDriver {
   }
 
   #prompt(runId: string, text: string): unknown {
-    return this.#request("session/prompt", { what: "prompt", runId }, { sessionId: this.#sessionId, prompt: [{ type: "text", text }] });
+    let body = text;
+    if (this.#pendingSystemNote !== undefined) {
+      body = `${this.#pendingSystemNote}\n\n${text}`;
+      this.#pendingSystemNote = undefined;
+      this.keepPromptSha(this.#promptSha);
+    }
+    return this.#request("session/prompt", { what: "prompt", runId }, { sessionId: this.#sessionId, prompt: [{ type: "text", text: body }] });
   }
 
   #begin(runId: string, now: Now, out: AcpOut): void {
