@@ -62,7 +62,8 @@ export async function followThreads(a: Approvals): Promise<void> {
 export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void> {
   const { machineId, threadId, projectId } = event;
   if (machineId === undefined || threadId === undefined || projectId === undefined) return;
-  const project = { machineId, projectId };
+  const runMachine = machineId;
+  const project = a.deps.hub.resolveBot?.(runMachine, projectId, threadId) ?? { machineId: runMachine, projectId };
   const fromEvent = pendingOf(event.data);
   let fetched: PendingPermission | undefined;
   let leadChecked = false;
@@ -70,7 +71,7 @@ export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void
     // A truncated thread.waiting event (`{ truncated: true }`) may still reflect a live prompt on the node.
     if (!(await a.deps.hooks.isLead(project, threadId))) return;
     leadChecked = true;
-    fetched = await a.deps.nodes.pendingPermission(machineId, threadId);
+    fetched = await a.deps.nodes.pendingPermission(runMachine, threadId);
     if (!fetched) return;
   }
   const current = fromEvent ?? fetched;
@@ -79,7 +80,7 @@ export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void
   let filed = false;
   for (const open of openPrompts(a)) {
     const p = open.permission!;
-    if (open.projectRef.machineId !== machineId || p.threadId !== threadId) continue;
+    if (p.threadId !== threadId || (!sameProject(open.projectRef, project) && open.projectRef.machineId !== runMachine)) continue;
     if (current && current.requestId === p.requestId) filed = true;
     else closePrompt(a, open.requestId, why);
   }
@@ -87,8 +88,8 @@ export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void
   // Only a lead runs with prompts; any other session's are not this relay's to answer.
   if (!leadChecked && !(await a.deps.hooks.isLead(project, threadId))) return;
   // The event carries no input (an event's data is at most 2 KB): the thread does.
-  const pending = fetched ?? (await a.deps.nodes.pendingPermission(machineId, threadId));
-  await raise(a, project, threadId, pending && pending.requestId === current.requestId ? pending : current);
+  const pending = fetched ?? (await a.deps.nodes.pendingPermission(runMachine, threadId));
+  await raise(a, project, runMachine, threadId, pending && pending.requestId === current.requestId ? pending : current);
 }
 
 /**
@@ -96,23 +97,25 @@ export async function onThreadEvent(a: Approvals, event: HubEvent): Promise<void
  * judging it (e.g. after a transient answer failure, a missed event, or a restart). Returns true when it re-drove one.
  */
 export async function reconcilePending(a: Approvals, project: ProjectRef, threadId: string): Promise<boolean> {
-  if (!(await a.deps.hooks.isLead(project, threadId))) return false;
-  const pending = await a.deps.nodes.pendingPermission(project.machineId, threadId);
+  const runMachine = a.deps.hub.threadMachine?.(project, threadId) ?? project.machineId;
+  const bot = a.deps.hub.resolveBot?.(runMachine, project.projectId, threadId) ?? project;
+  if (!(await a.deps.hooks.isLead(bot, threadId))) return false;
+  const pending = await a.deps.nodes.pendingPermission(runMachine, threadId);
   if (!pending) return false;
   const alreadyOpen = openPrompts(a).some(
     (open) =>
-      open.projectRef.machineId === project.machineId &&
+      (sameProject(open.projectRef, bot) || open.projectRef.machineId === runMachine) &&
       open.permission?.threadId === threadId &&
       open.permission.requestId === pending.requestId,
   );
   if (alreadyOpen) return false;
-  const key = JSON.stringify([project.machineId, threadId, pending.requestId]);
+  const key = JSON.stringify([runMachine, threadId, pending.requestId]);
   if (a.checking.has(key)) return false;
   await onThreadEvent(a, {
     seq: 0,
     at: a.now(),
     type: "thread.waiting",
-    machineId: project.machineId,
+    machineId: runMachine,
     projectId: project.projectId,
     threadId,
     summary: "",
@@ -128,10 +131,9 @@ const toObject = (input: unknown): Record<string, unknown> =>
  * Answers a new prompt by the hub's policy, or decides it by the project's approval mode: a card the person answers,
  * the checker's verdict, or (YOLO) at once.
  */
-async function raise(a: Approvals, project: ProjectRef, threadId: string, prompt: PendingPermission): Promise<void> {
+async function raise(a: Approvals, project: ProjectRef, machine: string, threadId: string, prompt: PendingPermission): Promise<void> {
   const { hooks } = a.deps;
   const tool = prompt.toolName;
-  const machine = project.machineId;
   const servers = await a.deps.hub.mcpServers(project);
   const input = prompt.input ?? null;
   const unshown = prompt.input === undefined;
@@ -220,7 +222,7 @@ async function raise(a: Approvals, project: ProjectRef, threadId: string, prompt
       await answerByRule(a, machine, threadId, prompt, deny(refused));
       return;
     }
-    await go(a, project, threadId, prompt, action, "yolo");
+    await go(a, project, machine, threadId, prompt, action, "yolo");
     return;
   }
   if (!alone && settings?.mode === "checker" && risky) {
@@ -231,7 +233,7 @@ async function raise(a: Approvals, project: ProjectRef, threadId: string, prompt
     void (async () => {
       try {
         const verdict = await hooks.checkAction(project, threadId, action, settings);
-        await checked(a, project, threadId, prompt, action, verdict);
+        await checked(a, project, machine, threadId, prompt, action, verdict);
       } catch (e) {
         console.warn("approvals: the checker failed:", e);
       } finally {
@@ -296,13 +298,14 @@ async function answerByRule(
 async function go(
   a: Approvals,
   project: ProjectRef,
+  machine: string,
   threadId: string,
   prompt: PendingPermission,
   action: Action,
   by: "checker" | "yolo",
   reason?: string,
 ): Promise<void> {
-  if (!(await answerByRule(a, project.machineId, threadId, prompt, ALLOW))) return;
+  if (!(await answerByRule(a, machine, threadId, prompt, ALLOW))) return;
   if (action.site !== undefined) await a.deps.hooks.allowSite(project, action.site, by);
   await a.deps.hooks.autoApproved(project, action, by, reason);
 }
@@ -315,27 +318,28 @@ async function go(
 async function checked(
   a: Approvals,
   project: ProjectRef,
+  machine: string,
   threadId: string,
   prompt: PendingPermission,
   action: Action,
   verdict: Checked,
 ): Promise<void> {
-  const still = await a.deps.nodes.pendingPermission(project.machineId, threadId);
+  const still = await a.deps.nodes.pendingPermission(machine, threadId);
   if (still?.requestId !== prompt.requestId) return;
   if ("publicRead" in verdict) {
-    await answerByRule(a, project.machineId, threadId, prompt, ALLOW);
+    await answerByRule(a, machine, threadId, prompt, ALLOW);
     return;
   }
   const note = verdict.note;
   if (note.verdict === "go") {
-    await go(a, project, threadId, prompt, action, "checker", note.reason);
+    await go(a, project, machine, threadId, prompt, action, "checker", note.reason);
   } else if (note.verdict === "ask") {
     await file(a, project, threadId, prompt, action, note);
   } else {
     const why =
       `Blocked by fleetd's approval checker: ${note.reason.replace(/\.+$/, "")}. The person was told, and can approve it ` +
       "anyway; don't try it another way. If they approve it, call it again with exactly the same input.";
-    if (await answerByRule(a, project.machineId, threadId, prompt, deny(why))) await file(a, project, threadId, prompt, action, note);
+    if (await answerByRule(a, machine, threadId, prompt, deny(why))) await file(a, project, threadId, prompt, action, note);
   }
 }
 
@@ -466,7 +470,9 @@ export async function refusePrompt(a: Approvals, r: HumanRequest, why: string): 
     }),
   );
   const by = r.answeredBy ?? "a person";
-  await answerByRule(a, projectOf(r).machineId, p.threadId, { requestId: p.requestId, toolName: p.toolName, summary: p.summary }, deny(`${by} approved it (${r.requestId}), but ${why}`));
+  const project = projectOf(r);
+  const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
+  await answerByRule(a, machine, p.threadId, { requestId: p.requestId, toolName: p.toolName, summary: p.summary }, deny(`${by} approved it (${r.requestId}), but ${why}`));
 }
 
 /**
@@ -477,7 +483,7 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   const p = r.permission;
   if (!p) return;
   const project = projectOf(r);
-  const machine = project.machineId;
+  const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
   const by = r.answeredBy ?? "a person";
   const allow = r.state === "approved";
   // Its prompt was refused already: approved anyway, the project hears so and runs exactly this input once when it asks

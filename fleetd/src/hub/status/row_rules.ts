@@ -76,15 +76,17 @@ export type MachineFacts = {
    * lead failover): nothing the machine does blocks the bot then.
    */
   leadMoved?: boolean | undefined;
+  /** No eligible machine in the workspace is online to run leads right now (self-hosted waiting state). */
+  noMachine?: boolean | undefined;
 };
 
 /**
- * Why its machine blocks the bot, in this order: offline, degraded (and its usage paused), its usage paused, a usage
- * window claude rejected, its link's pause. Nothing while the bot's lead moved off the machine: the lead answers from
- * fleetd's computers, so the chat says nothing is blocked.
+ * Why its machine blocks the bot: no eligible machine online, offline, degraded (and its usage paused), its usage
+ * paused, a usage window claude rejected, its link's pause. Nothing while the bot's lead moved off the machine.
  */
 export function machineBlock(f: MachineFacts): string | undefined {
   if (f.leadMoved === true) return undefined;
+  if (f.noMachine === true) return "No machine is online";
   const why = f.degradedReason?.trim();
   const cant = why ? `${f.name} can't run agents: ${why.replace(/\.+$/, "")} (see Machines)` : `${f.name} can't run agents (see Machines)`;
   if (f.status === "offline") return `${f.name} is offline`;

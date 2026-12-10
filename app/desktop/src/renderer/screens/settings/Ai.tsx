@@ -17,7 +17,7 @@ import { PauseNotice } from "../admin/PauseNotice";
 import { useAdministers } from "../admin/role";
 import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, sealedLine, testLine } from "./claudeModel";
 import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
-import { AntigravityRow, useGoogle, useMachineName } from "./GoogleSignIn";
+import { useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
@@ -46,8 +46,8 @@ type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest
 /** One line of a menu: an action, or the members' check. */
 type Item = { label: string; onSelect: () => void; danger?: true } | { label: string; checked: boolean; onChecked: (on: boolean) => void };
 
-/** What opens under a row: a form, or a sign-in on one machine. */
-type Panel = { kind: "plan" | "key" | "token" } | { kind: "machine"; machineId: string };
+/** What opens under a row: a form. */
+type Panel = { kind: "plan" | "key" | "token" };
 
 /** Who runs on what in a line: "Your work runs on your subscription.", "Leads and automations run on the workspace's API key." */
 function runsOnSaid(who: string, runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
@@ -391,7 +391,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
     ...(sub === undefined
       ? []
       : [
-          { label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) },
+          { label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) },
           { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
         ]),
     ...(admin && key !== undefined
@@ -597,9 +597,9 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   const more: Item[] = [
-    ...(sub === undefined ? [] : [{ label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) }]),
-    // A machine's own Google sign-in, for leads and automations without a key: an admin's, one machine at a time.
-    ...(admin ? google.machines.map((m) => ({ label: `Sign in on ${name(m.machineId)}${m.signedIn === undefined ? "" : " again"}…`, onSelect: () => row.setPanel({ kind: "machine", machineId: m.machineId }) })) : []),
+    // One sign-in for every place work runs: the workspace brings it to each machine and to fleetd's computers. Each
+    // press starts a new one, to sign in again or with another account.
+    ...(sub === undefined ? [] : [{ label: COMPANY.google.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
@@ -650,9 +650,6 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
       }
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
-      {row.panel?.kind === "machine" ? (
-        <AntigravityRow machineId={row.panel.machineId} title={name(row.panel.machineId)} signedIn={undefined} autoStart flush />
-      ) : null}
       {row.panel?.kind === "key" ? (
         <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
       ) : null}
@@ -699,7 +696,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
   ];
   // One ChatGPT sign-in per person: the workspace brings it to every machine their work runs on and renews it there.
   const more: Item[] = [
-    ...(sub === undefined ? [] : [{ label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(sub === undefined ? [] : [{ label: COMPANY.openai.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),

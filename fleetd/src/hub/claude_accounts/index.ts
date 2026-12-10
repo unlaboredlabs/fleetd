@@ -190,33 +190,33 @@ export function forTask(db: HubDb, node: (m: string) => NodeAccounts, r: Project
   }
 }
 
-/** `launchAccount` for the lead of project `r` on its machine. */
-export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef) {
+/** `launchAccount` for the lead of project `r` on `runMachine` (default: `r.machineId`). */
+export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: ProjectRef, runMachine = r.machineId) {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    return launchAccount(setup, whoseForLead(), r.machineId, () => node(r.machineId));
+    return launchAccount(setup, whoseForLead(), runMachine, () => node(runMachine));
   } catch (e) {
     return unread(e);
   }
 }
 
-/** `leadAccountMoved` for the lead of project `r`, on its thread `threadId`. */
-export function leadMoved(db: HubDb, r: ProjectRef, threadId: string): boolean {
+/** `leadAccountMoved` for the lead of project `r`, on its thread `threadId` running on `runMachine`. */
+export function leadMoved(db: HubDb, r: ProjectRef, threadId: string, runMachine = r.machineId): boolean {
   try {
     const s = new ClaudeAccountStore(db);
     // A lead on another provider's account (model_accounts) keeps its thread: Claude's changes don't move it.
-    if (s.threadAccountKey(r.machineId, threadId)?.includes(":")) return false;
-    return leadAccountMoved(s.setup(), r.machineId, s.threadAccount(r.machineId, threadId));
+    if (s.threadAccountKey(runMachine, threadId)?.includes(":")) return false;
+    return leadAccountMoved(s.setup(), runMachine, s.threadAccount(runMachine, threadId));
   } catch {
     return false;
   }
 }
 
 /** The refusal an order would meet anywhere, before any agent is spawned for it. */
-export function orderRefusal(db: HubDb, r: ProjectRef, order: string): Refusal | undefined {
+export function orderRefusal(db: HubDb, r: ProjectRef, order: string, machine?: string): Refusal | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order));
+    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
     return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
   } catch (e) {
     return unread(e);
@@ -234,11 +234,11 @@ export function taskAccountKey(db: HubDb, r: ProjectRef, order: string | undefin
   }
 }
 
-/** The key of the account the lead of project `r` runs on. */
-export function leadAccountKey(db: HubDb, r: ProjectRef): string | undefined {
+/** The key of the account the lead of project `r` runs on (`runMachine` defaults to `r.machineId`). */
+export function leadAccountKey(db: HubDb, r: ProjectRef, runMachine = r.machineId): string | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForLead(), r.machineId);
+    const on = setup.runsOn(whoseForLead(), runMachine);
     return on.kind === "account" ? accountKey(on.account) : undefined;
   } catch {
     return undefined;

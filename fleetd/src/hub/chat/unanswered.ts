@@ -9,6 +9,7 @@ import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts"
 import type { Hub } from "../api/hub.ts";
 import { leads } from "../leads/index.ts";
 import { leadWiring } from "../leads/ports.ts";
+import { threadOf } from "../leads/stored.ts";
 import { oneLine } from "../leads/text.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -35,7 +36,7 @@ const asked = (hub: Hub) => hub.area("chat_unanswered", () => new Map<string, As
 function threadWorking(hub: Hub, r: ProjectRef): boolean {
   const lead = leads(hub).records.leadGet(r);
   if (!lead) return false;
-  const status = store(hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread.status;
+  const status = store(hub).threadGet(threadOf(lead))?.thread.status;
   return status === "running" || status === "waiting";
 }
 
@@ -62,9 +63,10 @@ export function stillUnanswered(hub: Hub, r: ProjectRef, working = threadWorking
 }
 
 /** The lead thread's last end (a completed or stopped turn) before `seq`, in ms. */
-function endedBefore(hub: Hub, r: ProjectRef, threadId: string, seq: number): number | undefined {
-  const page = events(hub).projectPage(r, seq, ["thread.completed", "thread.interrupted"], false, 200);
-  const last = page.events.find((e: HubEvent) => (e.threadId ?? (e.data as { threadId?: unknown } | undefined)?.threadId) === threadId);
+function endedBefore(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): number | undefined {
+  const nodeProjectId = store(hub).checkoutGet(r, thread.machineId, "")?.nodeProjectId ?? r.projectId;
+  const page = events(hub).projectPage({ machineId: thread.machineId, projectId: nodeProjectId }, seq, ["thread.completed", "thread.interrupted"], false, 200);
+  const last = page.events.find((e: HubEvent) => (e.threadId ?? (e.data as { threadId?: unknown } | undefined)?.threadId) === thread.threadId);
   return last ? parseMs(last.at) : undefined;
 }
 
@@ -91,7 +93,7 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
     return true;
   }
   if (!(prev?.messageId === m.messageId && prev.deferred)) {
-    const before = endedBefore(hub, r, thread.threadId, seq);
+    const before = endedBefore(hub, r, thread, seq);
     if (before !== undefined && (parseMs(m.createdAt) ?? 0) <= before) return false;
   }
   asked(hub).set(k, { messageId: m.messageId });

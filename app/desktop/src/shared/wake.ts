@@ -92,8 +92,8 @@ export interface WakeIn {
  */
 export const FOLLOW_UP_MS = 15_000;
 
-/** The bot's words while its machine is offline and the hub gave no reason of its own. */
-export const MACHINE_OFFLINE_LINE = "Its machine is offline.";
+/** The bot's words while no eligible machine is online and the hub gave no reason of its own. */
+export const MACHINE_OFFLINE_LINE = "No machine is online.";
 
 /** Past this, a start is slow: its word says so, with the time so far. */
 export const SLOW_MS = 30_000;
@@ -424,8 +424,8 @@ export const followUpUntil = (
 /** A lead whose machine went offline mid-turn, in one line: why (Status's reason), and that it carries on. */
 export const carriesOnWords = (why: string | undefined): string => {
   const reason = why?.trim().replace(/[.\s]+$/u, "") ?? "";
-  // Its words as they come: they start with the machine's name ("factory-a is offline"), never capitalised.
-  return `${reason === "" ? "Its machine is offline" : reason}. The lead carries on when it’s back.`;
+  // Its words as they come: they start with the machine's name or "No machine is online".
+  return `${reason === "" ? "No machine is online" : reason}. The lead carries on when a machine is back.`;
 };
 
 /**

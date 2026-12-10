@@ -114,6 +114,26 @@ function personsScreen(hub: Hub, caller: Caller, id: string, what: string): Brow
   return session;
 }
 
+/** The machine where a lead browser session's thread currently runs (resolves moved leads via `leads.thread_machine`). */
+function leadThreadMachine(hub: Hub, s: BrowserSession): string {
+  const byThread = hub.db.conn
+    .query<{ m: string }, [string, string, string]>(
+      "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ? AND thread_id = ? LIMIT 1",
+    )
+    .get(s.projectRef.machineId, s.projectRef.projectId, s.threadId);
+  if (byThread) return byThread.m;
+  const byBot = hub.db.conn
+    .query<{ m: string }, [string, string]>(
+      "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ? LIMIT 1",
+    )
+    .get(s.projectRef.machineId, s.projectRef.projectId);
+  if (byBot) return byBot.m;
+  const stored = hub.db.conn
+    .query<{ machine_id: string }, [string]>("SELECT machine_id FROM threads WHERE thread_id = ? LIMIT 1")
+    .get(s.threadId);
+  return stored?.machine_id ?? s.projectRef.machineId;
+}
+
 /** What a screen's agent is told when a person asks it again for a screen that ended before they took it over. */
 export const askAgainLine = (s: BrowserSession) =>
   `Your browser session ${s.sessionId} ended before the person took it over${s.asked ? ` (you asked: ${s.asked.reason})` : ""}. ` +
@@ -153,7 +173,7 @@ async function browserAskAgain(hub: Hub, caller: Caller, input: { sessionId: str
     if (session.taskId !== undefined) {
       await steerTasks(hub).message({ projectRef: session.projectRef, by: person(caller) }, session.taskId, line);
     } else {
-      const thread = { machineId: session.projectRef.machineId, threadId: session.threadId };
+      const thread = { machineId: leadThreadMachine(hub, session), threadId: session.threadId };
       await writeQueue(hub).send(thread, line, `askagain:${session.sessionId}:${crypto.randomUUID()}`, undefined, { mode: "boundary" });
     }
   } catch (e) {
@@ -183,7 +203,7 @@ export async function tellHandedBack(hub: Hub, session: BrowserSession, by: stri
       if (state !== "running" && state !== "idle" && state !== "done") return;
       await steerTasks(hub).message({ projectRef: session.projectRef, by }, session.taskId, line);
     } else if (session.openedBy === undefined) {
-      const thread = { machineId: session.projectRef.machineId, threadId: session.threadId };
+      const thread = { machineId: leadThreadMachine(hub, session), threadId: session.threadId };
       await writeQueue(hub).send(thread, line, `handback:${session.sessionId}:${crypto.randomUUID()}`, undefined, { mode: "boundary" });
     }
   } catch (e) {

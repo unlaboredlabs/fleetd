@@ -16,7 +16,7 @@ import { previewsOf } from "../intake/preview.ts";
 import { projectDirName } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
-import { MACHINE_TABLES, store } from "../store/hub_store.ts";
+import { BOT_TABLES, MACHINE_TABLES, store } from "../store/hub_store.ts";
 import { resetHours } from "../time/store.ts";
 import { aProject, BY_KEY, BY_PROJECT, BY_THREAD, hubWide } from "./erase_tables.ts";
 
@@ -75,7 +75,7 @@ export function pruneOrphans(hub: Hub): number {
 function orphans(c: Database): string[] {
   const live = new Set(c.query<{ project_id: string }, []>("SELECT project_id FROM projects").all().map((r) => r.project_id));
   const out = new Set<string>();
-  const tables = [...MACHINE_TABLES, "workstreams", "tasks"].filter((t) => t !== "projects");
+  const tables = [...BOT_TABLES, ...MACHINE_TABLES, "workstreams", "tasks"].filter((t) => t !== "projects");
   for (const table of tables) {
     if (c.query("SELECT 1 FROM pragma_table_info(?) WHERE name = 'project_id'").get(table) === null) continue;
     for (const row of c.query<{ machine_id: string; project_id: string }, []>(`SELECT DISTINCT machine_id, project_id FROM ${table}`).all()) {
@@ -171,6 +171,8 @@ export function eraseIn(db: HubDb, home: string, r: ProjectRef, removed?: string
     }
     gone(join(home, "memory", r.machineId, projectDirName(r)));
     gone(join(home, "skills", "projects", r.machineId, projectDirName(r)));
+    gone(join(home, "lead-copies", r.machineId, projectDirName(r)));
+    gone(join(home, "bot-folders", r.machineId, projectDirName(r)));
   }
   db.conn.query("DELETE FROM project_erases WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
 }
@@ -236,6 +238,8 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
     `DELETE FROM project_asks WHERE (from_machine_id = ?1 AND from_project_id = ?2)
        OR (to_machine_id = ?1 AND to_project_id = ?2)`,
   ).run(m, p);
+  c.query("DELETE FROM project_checkouts WHERE bot_machine_id = ?1 AND bot_project_id = ?2").run(m, p);
+  c.query("DELETE FROM lead_orphans WHERE bot_machine_id = ?1 AND bot_project_id = ?2").run(m, p);
   // The event log: its chat's messages ride in their events, under `data.projectRef`; the rest name it at the top.
   // Its project.removed stays: open apps read the log after it to drop the project (W465).
   c.query(
@@ -249,7 +253,7 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
   c.query(
     `UPDATE events SET data = json_set(json_remove(data, '$.data'), '$.summary', ?3)
      WHERE type = 'project.removed' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2`,
-  ).run(m, p, removed ?? `A bot on ${m} was removed`);
+  ).run(m, p, removed ?? "A bot was removed");
   return { recordings, blobs };
 }
 

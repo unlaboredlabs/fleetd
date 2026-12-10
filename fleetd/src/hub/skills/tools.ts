@@ -12,6 +12,7 @@ import { requireRole } from "../api/grants.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { executors } from "../executor/index.ts";
 import { fromExecutor } from "../executor/tools.ts";
+import { leads } from "../leads/index.ts";
 import { requireHuman, unknownProject } from "../leads/seams.ts";
 import { link } from "../link/index.ts";
 import { events } from "../store/events.ts";
@@ -65,12 +66,20 @@ export function changed(hub: Hub, project: ProjectRef | undefined, names: string
   });
 }
 
-/** The repo's skills from the project's node, or why there are none to show. */
+/** Active checkout `(machineId, nodeProjectId)` for `r`, following the lead's current machine when moved. */
+function activeCheckout(hub: Hub, r: ProjectRef): ProjectRef {
+  const runMachine = leads(hub).runMachineOf(r) ?? r.machineId;
+  const nodeProjectId = store(hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
+  return { machineId: runMachine, projectId: nodeProjectId };
+}
+
+/** The repo's skills from the project's active node, or why there are none to show. */
 export async function repoSkills(hub: Hub, r: ProjectRef): Promise<RepoSkill[] | string> {
-  if (!executors(hub).isConnected(r.machineId)) return `${r.machineId} is offline, so its repo's skills aren't listed.`;
-  if (!link(hub).can(r.machineId, CAP_SKILLS)) return `The node on ${r.machineId} is too old to list its repo's skills; update it.`;
+  const at = activeCheckout(hub, r);
+  if (!executors(hub).isConnected(at.machineId)) return "No machine is online, so its repo's skills aren't listed.";
+  if (!link(hub).can(at.machineId, CAP_SKILLS)) return "The machine running this bot is too old to list its repo's skills; update fleetd there.";
   try {
-    const out = await executors(hub).call(r.machineId, "read", { op: "skills_list", projectId: r.projectId }, 15_000);
+    const out = await executors(hub).call(at.machineId, "read", { op: "skills_list", projectId: at.projectId }, 15_000);
     return (out as { kind?: string; skills?: RepoSkill[] }).kind === "skills" ? ((out as { skills: RepoSkill[] }).skills ?? []) : [];
   } catch (error) {
     return (error as Error).message;
@@ -166,9 +175,10 @@ export function register(tools: Registry): void {
     if (!r) throw new ToolError("invalid", "Only a global skill is read without projectRef.");
     if (input.origin === "project") return keptIn("project", r);
     const path = `${REPO_DIRS[input.origin] ?? ""}/${input.name}/SKILL.md`;
+    const at = activeCheckout(hub, r);
     let text: string | undefined;
     try {
-      const out = await executors(hub).call(r.machineId, "read", { op: "read_file", projectId: r.projectId, path }, 15_000);
+      const out = await executors(hub).call(at.machineId, "read", { op: "read_file", projectId: at.projectId, path }, 15_000);
       text = (out as { kind?: string; contents?: string }).kind === "file" ? (out as { contents?: string }).contents : undefined;
     } catch (error) {
       throw fromExecutor(error);

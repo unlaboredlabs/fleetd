@@ -3433,6 +3433,53 @@
       ],
       "type": "object"
     },
+    "ReviewCheckVerdict": {
+      "description": "One checker verdict on a round's finding, keyed by its prompt id.",
+      "properties": {
+        "blocking": {
+          "description": "Whether an upheld finding blocks the PR (default true when upheld, false when refuted).",
+          "type": "boolean"
+        },
+        "duplicateOf": {
+          "description": "Earlier finding id in the same list when this finding is the same bug (e.g. F1).",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "evidence": {
+          "description": "What you saw that upholds or refutes this finding.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "description": "The finding id from the prompt (e.g. F1).",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "outOfScope": {
+          "description": "True when the finding is real but outside the brief's goal (becomes a follow-up, never blocks).",
+          "type": "boolean"
+        },
+        "repro": {
+          "$ref": "#/$defs/ReviewRepro",
+          "description": "A failing test or command run at this head that proves the finding."
+        },
+        "verdict": {
+          "enum": [
+            "upheld",
+            "refuted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "verdict"
+      ],
+      "type": "object"
+    },
     "ReviewChooseCall": {
       "description": "`review_choose`: answer a PR whose review stopped at a limit (`split` or `round`; `merge` is a person's alone and refused for a lead).",
       "properties": {
@@ -3531,6 +3578,14 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "checks": {
+          "description": "For a round checker: one upheld/refuted verdict per finding id listed in the prompt.",
+          "items": {
+            "$ref": "#/$defs/ReviewCheckVerdict"
+          },
+          "maxItems": 50,
+          "type": "array"
         },
         "company": {
           "description": "Company that ran the review lane (claude, google, openai). The hub fills it in from the task when omitted.",

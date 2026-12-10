@@ -2,30 +2,40 @@
 // prompt plus the digest. A project with no repo's lead does its own work, from `assistant.start` in the assistant
 // role; no lead starts while its project is archived. `leads(hub)` is the area other areas read: `get` (a Lead with
 // its state off its thread), `list`, and `leadProfile`.
-import type { ChatMessage, Lead, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked } from "../../shared/contracts.ts";
+import type { ChatMessage, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
-import { brokenConnectionWake } from "../chat/lead_text.ts";
+import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
+import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
+import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { threadOffClaude } from "../executor/sessions.ts";
+import * as attachments from "../intake/attachments.ts";
+import { link } from "../link/server.ts";
+import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
-import { leadPeople } from "../people/store.ts";
+import { leadPeople, writer as writerName } from "../people/store.ts";
 import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
 import { refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
+import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { leadState } from "./lead_state.ts";
+import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
+import { eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, placeLead } from "./placement.ts";
 import { leadWiring } from "./ports.ts";
 import { renderLeadStart, reposBlock, startPrompt, whole } from "./prompt.ts";
 import { recap, startedAgain, unanswered } from "./recap.ts";
-import { LeadRecords, type StoredLead } from "./records.ts";
-import { ofChat } from "./zone.ts";
+import { LeadRecords, type StoredLead, threadMachineOf, threadOf } from "./records.ts";
+import { drainQueuedChatWrites, prepareBotOnMachine, restoreLeadTranscript } from "./sync.ts";
+import { ofChat, ofPerson, stamp } from "./zone.ts";
 
 export { leadState } from "./lead_state.ts";
 export { STARTED_AGAIN, STARTED_AGAIN_UNANSWERED } from "./recap.ts";
@@ -63,6 +73,10 @@ export class Leads {
   private restarting = false;
   /** SETTLE_MS, which a test shortens. */
   settleMs = SETTLE_MS;
+  /** How long a lead's machine must be offline before the lead moves elsewhere (default 2 min; tests shorten). */
+  moveAfterMs = LEAD_MOVE_AFTER_MS;
+  /** When each currently offline machine went offline, in hub-clock ms. */
+  private readonly offlineSince = new Map<MachineId, number>();
   /** A restart waiting for a stopped turn's end to be followed, by thread (`runEnded`). */
   private readonly ending = new Map<string, () => void>();
   /** Projects whose next restart starts its lead with no turn: it waits for the person's next message. */
@@ -99,8 +113,79 @@ export class Leads {
     return this.records.leadsList().map((l) => this.withState(l));
   }
 
+  /** Workspace machines as deterministic lead placement sees them (own machines that take agents). */
+  machines(): LeadMachine[] {
+    const isOnline = leadWiring(this.hub).ports.isOnline;
+    return store(this.hub)
+      .machinesList()
+      .map((m) => {
+        const roles = rolesOn(this.hub.db.conn, m.machineId);
+        return {
+          machineId: m.machineId,
+          online: isOnline ? isOnline(m.machineId) : m.status !== "offline",
+          agents: roles.agents && m.agentsMac !== true,
+          ready: m.status !== "degraded",
+        };
+      });
+  }
+
+  /** Where `r`'s lead currently runs, or the deterministic machine it would be placed on; undefined if none is online. */
+  runMachineOf(r: ProjectRef): MachineId | undefined {
+    const existing = this.records.leadGet(r);
+    if (existing) return threadMachineOf(existing);
+    const list = this.machines();
+    if (list.length === 0) return r.machineId;
+    return eligibleLeadMachines(list)[0]?.machineId;
+  }
+
+  /** Records when `machineId` went offline so failover waits `moveAfterMs` before moving its leads. */
+  noteMachineOffline(machineId: MachineId, atMs = nowMs(this.hub.clock)): void {
+    if (!this.offlineSince.has(machineId)) this.offlineSince.set(machineId, atMs);
+  }
+
+  /** Clears the offline timestamp when `machineId` reconnects. */
+  noteMachineOnline(machineId: MachineId): void {
+    this.offlineSince.delete(machineId);
+  }
+
+  /** Timestamp when `machineId` went offline, if tracked (or derived from its lastSeenAt). */
+  offlineSinceOf(machineId: MachineId): number | undefined {
+    const tracked = this.offlineSince.get(machineId);
+    if (tracked !== undefined) return tracked;
+    const m = store(this.hub).machineGet(machineId);
+    if (!m || m.status !== "offline") return undefined;
+    return parseMs(m.lastSeenAt);
+  }
+
+  /** Picks the execution machine for launching `r`'s lead under sticky deterministic placement. */
+  private pickRunMachine(r: ProjectRef, existing?: StoredLead): MachineId {
+    const list = this.machines();
+    // Unit tests with fake ports and no seeded machines keep using the project's machineId.
+    if (list.length === 0) return existing ? threadMachineOf(existing) : r.machineId;
+    const current = existing ? threadMachineOf(existing) : undefined;
+    const decision = placeLead(list, current, {
+      offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
+      nowMs: nowMs(this.hub.clock),
+      moveAfterMs: this.moveAfterMs,
+    });
+    if (decision.kind === "stay" || decision.kind === "place") return decision.machineId;
+    if (decision.kind === "move") return decision.to;
+    if (decision.reason === "offline_grace") {
+      throw new ToolError(
+        "machine_offline",
+        "Waiting for a machine to come online or take over this lead.",
+        "The lead moves automatically if its machine stays offline for two minutes.",
+      );
+    }
+    throw new ToolError(
+      "machine_offline",
+      "No machine is online to run this bot's lead.",
+      "Start fleetd on a machine that takes agents; the lead starts once one is online.",
+    );
+  }
+
   withState(lead: StoredLead): Lead {
-    const ref = { machineId: lead.projectRef.machineId, threadId: lead.threadId };
+    const ref = threadOf(lead);
     const thread = store(this.hub).threadGet(ref)?.thread;
     const parked = this.parkedOf(ref);
     const gone = store(this.hub).projectGet(lead.projectRef) === undefined;
@@ -193,15 +278,164 @@ export class Leads {
     }
   }
 
-  /** Starts the lead of each project on `machineId` that has orders waiting as drafts and no lead. */
-  async startWaiting(machineId: string): Promise<void> {
-    for (const project of store(this.hub).projectsShown(machineId)) {
+  /** Starts the lead of every bot that has orders waiting as drafts and no lead (placed on any eligible machine). */
+  async startWaiting(_machineId?: string): Promise<void> {
+    for (const project of store(this.hub).projectsShown()) {
       const r = { machineId: project.machineId, projectId: project.projectId };
       if (this.records.leadGet(r)) continue;
       const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 });
       if (open.every((w) => w.brief !== undefined)) continue;
       const out = await this.autoStart(r);
       if (out.kind === "held") console.info(`waiting orders: the lead of ${project.title} still not started: ${out.error.message}`);
+    }
+  }
+
+  /**
+   * Checks every existing lead against deterministic sticky placement and moves any lead whose current machine was
+   * removed, stopped taking agents, or has been unreachable for at least `moveAfterMs`. Never moves a lead back.
+   */
+  async checkFailover(): Promise<number> {
+    const list = this.machines();
+    if (list.length === 0) return 0;
+    const now = nowMs(this.hub.clock);
+    let moved = 0;
+    for (const lead of this.records.leadsList()) {
+      const project = store(this.hub).projectGet(lead.projectRef);
+      if (!project || project.archivedAt !== undefined) continue;
+      const current = threadMachineOf(lead);
+      const decision = placeLead(list, current, {
+        offlineSinceMs: this.offlineSinceOf(current),
+        nowMs: now,
+        moveAfterMs: this.moveAfterMs,
+      });
+      if (decision.kind !== "move") continue;
+      try {
+        if (await this.moveLead(lead.projectRef, decision.to, decision.reason)) moved += 1;
+      } catch (error) {
+        console.warn(`leads: move of ${project.title} to ${decision.to} failed:`, error);
+      }
+    }
+    return moved;
+  }
+
+  /** Called immediately when a machine is removed or its agents role is turned off. */
+  async onMachineUnavailable(machineId: MachineId): Promise<number> {
+    this.offlineSince.delete(machineId);
+    return this.checkFailover();
+  }
+
+  /**
+   * Moves `r`'s lead onto `targetMachine` under both the leads lock and the bot's chat sending lock so at most one
+   * lead ever holds a bot and any message sent mid-move is delivered and answered exactly once.
+   */
+  async moveLead(r: ProjectRef, targetMachine: MachineId, reason: "offline" | "removed" | "no_agents"): Promise<boolean> {
+    const releaseSend = await chat(this.hub).sending(r);
+    try {
+      return await this.locked(async () => {
+        const existing = this.records.leadGet(r);
+        if (!existing) return false;
+        const current = threadMachineOf(existing);
+        if (current === targetMachine) return false;
+        const project = store(this.hub).projectGet(r);
+        if (!project || project.archivedAt !== undefined) return false;
+        const refused = this.refusal(r, "moved", targetMachine);
+        if (refused) return false;
+
+        const oldThread = threadOf(existing);
+
+        // Prepare target checkout/folder before touching or orphaning the old thread so a prepare failure leaves
+        // the still-active lead intact if its machine comes back online.
+        let noRepo = repos.of(this.hub.db.conn, r).length === 0;
+        if (executors(this.hub).isConnected(targetMachine)) {
+          const prep = await prepareBotOnMachine(this.hub, r, targetMachine, { refreshFolder: true });
+          noRepo = prep.noRepo;
+        }
+
+        // Rescue any chat messages that were queued for the old offline machine so the old machine never replays them
+        // and the moved lead answers each one exactly once.
+        const rescuedIds = drainQueuedChatWrites(this.hub, oldThread);
+        for (const msgId of rescuedIds) {
+          const msg = chat(this.hub).byId(msgId);
+          if (msg) chat(this.hub).hold(msg);
+        }
+
+        const held = chat(this.hub).held(r);
+        const formatMsg = async (msg: ChatMessage): Promise<string> => {
+          const ids = (msg.attachments ?? []).map((a) => a.attachmentId);
+          const placed = ids.length > 0 ? await attachments.place(this.hub, ids, r, "chat", undefined, targetMachine).catch(() => []) : [];
+          const files = placed.length > 0 ? `\n\nAttached:\n${placed.join("\n")}` : "";
+          const atMs = parseMs(msg.createdAt) ?? nowMs(this.hub.clock);
+          const whenStr = stamp(ofPerson(this.hub.db, msg.person?.personId), atMs);
+          return forLead(prompts(this.hub.db).current(r), msg, undefined, files, writerName(this.hub.db, msg.person), whenStr);
+        };
+        let firstText: string | undefined;
+        if (held.length > 0) {
+          const parts: string[] = [];
+          for (const msg of held) parts.push(await formatMsg(msg));
+          firstText = parts.join("\n\n");
+        } else {
+          // If a human message was delivered right before the old machine crashed mid-turn, it isn't in the last
+          // turn-end transcript copy yet: forward unanswered human messages so the moved lead replies once.
+          const recent = this.chatRows(r);
+          const openIds = unanswered(recent);
+          if (openIds.size > 0) {
+            const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
+            const parts: string[] = [];
+            for (const msg of pending) parts.push(await formatMsg(msg));
+            firstText = parts.join("\n\n");
+          }
+        }
+
+        // If the old machine is still connected (e.g. agents role turned off or machine removed), stop its thread
+        // before launching on the target so at most one lead holds the bot at a time.
+        let stoppedOld = false;
+        if (executors(this.hub).isConnected(oldThread.machineId)) {
+          await executors(this.hub)
+            .call(oldThread.machineId, "stop", { op: "stop", sessionId: oldThread.threadId, removeWorktree: false }, 3_000)
+            .then(() => {
+              stoppedOld = true;
+            })
+            .catch((error) => {
+              if (reason === "removed") return;
+              if (error instanceof ExecutorError && (error.kind === "not_connected" || /timed out/i.test(error.message))) return;
+              return leadWiring(this.hub).ports.interrupt(oldThread).catch(() => undefined);
+            });
+        }
+
+        const quiet = firstText === undefined && link(this.hub).can(targetMachine, CAP_LAUNCH_AHEAD);
+        await this.launch(r, project, existing.sessionGeneration + 1, firstText, quiet, {
+          targetMachine,
+          move: true,
+          noRepo,
+        });
+
+        // Only record the displaced thread in `lead_orphans` AFTER target launch succeeds so a failed move never
+        // kills the still-active lead on reconnect. If the old machine reconnected mid-launch, stop it now.
+        if (reason !== "removed" && !stoppedOld) {
+          this.records.orphanAdd(oldThread.machineId, oldThread.threadId, r, nowMs(this.hub.clock));
+          if (executors(this.hub).isConnected(oldThread.machineId)) {
+            await executors(this.hub)
+              .call(oldThread.machineId, "stop", { op: "stop", sessionId: oldThread.threadId, removeWorktree: false }, 3_000)
+              .then(() => this.records.orphanDrop(oldThread.machineId, oldThread.threadId))
+              .catch(() => undefined);
+          }
+        }
+
+        // Mark all held messages delivered BEFORE releasing the sending lock so `sendHeld` never sends them a second time.
+        for (const msg of held) {
+          const delivered = chat(this.hub).setDelivery(msg, "turn");
+          chat(this.hub).release(delivered);
+        }
+
+        try {
+          chat(this.hub).activity(r, { kind: "lead", label: LEAD_MOVED_ACTIVITY });
+        } catch (error) {
+          console.warn("leads: move activity not recorded:", error);
+        }
+        return true;
+      });
+    } finally {
+      releaseSend();
     }
   }
 
@@ -221,7 +455,7 @@ export class Leads {
   private idle(r: ProjectRef): { lead: StoredLead; since?: number; gone?: true } | undefined {
     const lead = this.records.leadGet(r);
     if (!lead) return undefined;
-    const thread = store(this.hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread;
+    const thread = store(this.hub).threadGet(threadOf(lead))?.thread;
     if (!thread || (!thread.stale && leadState(thread, false) !== "idle")) return undefined;
     const since = parseMs(thread.lastProgressAt);
     return { lead, ...(since === undefined ? {} : { since }), ...(thread.stale ? { gone: true as const } : {}) };
@@ -234,7 +468,7 @@ export class Leads {
   private settled(r: ProjectRef): boolean {
     const lead = this.records.leadGet(r);
     if (!lead) return false;
-    return this.idle(r) !== undefined || store(this.hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread.status === "failed";
+    return this.idle(r) !== undefined || store(this.hub).threadGet(threadOf(lead))?.thread.status === "failed";
   }
 
   /** Whether the lead is idle and has been since before LEAD_FRESH_AFTER, or its thread is gone: its prompt cache is gone. */
@@ -268,14 +502,16 @@ export class Leads {
 
   /**
    * While no turn of the lead's runs (idle, or its last one failed: a turn Claude refused for its sign-in leaves its
-   * thread failed) and it would launch now on another Claude account than its session did (a key saved since).
+   * thread failed) and it would launch now on another account than its session did (a key saved since, or the owner's
+   * sign-in removed): Claude's, or its own provider's when it runs on Antigravity or OpenAI.
    */
   private accountMoved(r: ProjectRef): boolean {
     const lead = this.records.leadGet(r);
     if (!lead) return false;
     // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
-    const thread = { machineId: r.machineId, threadId: lead.threadId };
-    return this.settled(r) && !threadOffClaude(this.hub, thread) && leadMoved(this.hub.db, r, lead.threadId);
+    const thread = threadOf(lead);
+    if (!this.settled(r)) return false;
+    return threadOffClaude(this.hub, thread) ? modelLeadMoved(this.hub.db, thread.machineId, lead.threadId) : leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
   }
 
   /**
@@ -287,8 +523,8 @@ export class Leads {
   }
 
   /** What a lead's start hangs on besides the digest: whether it does its own work (no repo), and its bot's repos. */
-  private shapeOf(r: ProjectRef, project: ProjectSummary): string {
-    const ownWork = leadWiring(this.hub).ports.oneLeadMode(r.machineId) && (project.repos ?? []).length === 0;
+  private shapeOf(r: ProjectRef, project: ProjectSummary, runMachine = this.runMachineOf(r) ?? r.machineId): string {
+    const ownWork = leadWiring(this.hub).ports.oneLeadMode(runMachine) && (project.repos ?? []).length === 0;
     return JSON.stringify({ ownWork, repos: reposBlock(r, project.repos ?? []) ?? null });
   }
 
@@ -297,6 +533,7 @@ export class Leads {
   private aheadUnrun(r: ProjectRef): { lead: StoredLead; shape: string } | undefined {
     const lead = this.records.leadGet(r);
     if (!lead) return undefined;
+    const runMachine = threadMachineOf(lead);
     const started = this.hub.db.all<{ shape: string | null }>(
       `SELECT json_extract(data, '$.data.shape') AS shape FROM events
        WHERE type = 'lead.started' AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 ORDER BY seq DESC LIMIT 1`,
@@ -306,7 +543,7 @@ export class Leads {
     const ran = this.hub.db.all<{ n: number }>(
       `SELECT 1 AS n FROM events WHERE type IN ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted')
        AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 LIMIT 1`,
-      [r.machineId, lead.threadId],
+      [runMachine, lead.threadId],
     );
     return ran.length > 0 ? undefined : { lead, shape: started.shape };
   }
@@ -437,7 +674,7 @@ export class Leads {
         throw refused;
       }
       // A person's Restart lead stops the turn under way first; while its machine can't, it stays marked.
-      const ref = { machineId: r.machineId, threadId: lead.threadId };
+      const ref = threadOf(lead);
       const thread = store(this.hub).threadGet(ref)?.thread;
       if (lead.threadId !== stopped && thread && !thread.stale && (thread.status === "running" || thread.status === "waiting")) return { stop: ref };
     } else if (!this.settled(r)) return undefined;
@@ -612,11 +849,16 @@ export class Leads {
   }
 
   /** `ahead`: the node starts it with no turn and keeps the start text for its first message (`startAhead`). */
+  /** Why moving `r`'s lead onto `targetMachine` is refused right now, if at all. */
+  moveRefusal(r: ProjectRef, targetMachine?: MachineId): ToolError | undefined {
+    return this.refusal(r, "moved", targetMachine);
+  }
+
   /**
    * Why a launch of the project's lead is refused now: its bot is archived, its bots moved to fleetd cloud, or its login
    * is out of usage. A restart asks first, so a refused one never stops the turn under way.
    */
-  private refusal(r: ProjectRef, what = "started"): ToolError | undefined {
+  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, checkUsage = true): ToolError | undefined {
     const note = archivedNote(this.hub, r);
     if (note) return new ToolError("invalid", note.message, note.fix);
     const held = this.archived(r);
@@ -624,8 +866,9 @@ export class Leads {
     const wiring = leadWiring(this.hub);
     const moved = wiring.hooks.moved?.();
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
+    if (!checkUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
-    const paused = wiring.hooks.usageGate?.(r);
+    const paused = wiring.hooks.usageGate?.(r, runMachine);
     if (paused !== undefined) {
       return new ToolError(
         "invalid",
@@ -636,17 +879,42 @@ export class Leads {
     return undefined;
   }
 
-  private async launch(r: ProjectRef, project: ProjectSummary, sessionGeneration: number, first?: string, ahead = false): Promise<Lead> {
-    const refused = this.refusal(r);
-    if (refused) throw refused;
+  private async launch(
+    r: ProjectRef,
+    project: ProjectSummary,
+    sessionGeneration: number,
+    first?: string,
+    ahead = false,
+    opts: { targetMachine?: MachineId; move?: boolean; noRepo?: boolean } = {},
+  ): Promise<Lead> {
+    const earlyRefusal = this.refusal(r, "started", undefined, false);
+    if (earlyRefusal) throw earlyRefusal;
     const wiring = leadWiring(this.hub);
+    const existing = this.records.leadGet(r);
+    const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
+    const refused = this.refusal(r, "started", runMachine);
+    if (refused) throw refused;
+    let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
+    let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
+    if (
+      !opts.move &&
+      executors(this.hub).isConnected(runMachine) &&
+      runMachine !== r.machineId &&
+      !store(this.hub).checkoutGet(r, runMachine, "")
+    ) {
+      const prep = await prepareBotOnMachine(this.hub, r, runMachine, { refreshFolder: true });
+      nodeProjectId = prep.nodeProjectId;
+      workspaceRoot = prep.workspaceRoot;
+    }
+
     // Taken before the digest is read: every intent made before it is in the first message.
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
     // A new session's first state is clean: the old session's last wake is not this one's.
     const { text: digest, idleSince } = this.wakes.digestToSend(r, true);
-    const manual = wiring.ports.oneLeadMode(r.machineId);
-    const ownWork = manual && (project.repos ?? []).length === 0;
+    const manual = wiring.ports.oneLeadMode(runMachine);
+    const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
+    const ownWork = manual && noRepo;
     const store_ = profiles(this.hub);
     const served = await refreshServed(this.hub);
     const leadProfile = leadProfileOf(this.hub, r, served);
@@ -661,15 +929,38 @@ export class Leads {
       digest,
       Memory.of(this.hub).injected(r, true, youForLead(this.hub.db)),
       leadPeople(this.hub.db),
-      ownWork ? project.workspaceRoot : undefined,
+      ownWork ? workspaceRoot : undefined,
     );
-    let prompt = start.first;
-    const repos = reposBlock(r, project.repos ?? []);
-    if (repos !== undefined) prompt = `${prompt.trimEnd()}\n\n${repos}`;
-    const waiting = this.waitingOrders(r);
-    if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;
-    if (first !== undefined) prompt = `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
     const launchedMs = nowMs(this.hub.clock);
+    const clientRequestId = `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}`;
+    const expectedSessionId = uuidFrom(`session\n${runMachine}\n${clientRequestId}`);
+
+    let restored = false;
+    if (opts.move === true && executors(this.hub).isConnected(runMachine)) {
+      restored = await restoreLeadTranscript(this.hub, r, runMachine, expectedSessionId).catch((error) => {
+        console.warn(`leads: transcript restore for ${r.projectId} onto ${runMachine} failed:`, error);
+        return false;
+      });
+    }
+
+    let prompt: string;
+    if (restored) {
+      const moveNote = leadMovedPrompt({ noRepo });
+      prompt = first !== undefined ? withMoved(moveNote, first.trimEnd()) : moveNote;
+    } else {
+      prompt = start.first;
+      const repoLines = reposBlock(r, project.repos ?? []);
+      if (repoLines !== undefined) prompt = `${prompt.trimEnd()}\n\n${repoLines}`;
+      const waiting = this.waitingOrders(r);
+      if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;
+      if (opts.move === true) {
+        const tail = this.recentChat(r);
+        if (tail !== undefined) prompt = `${prompt.trimEnd()}\n\n${tail}`;
+        prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo })}`;
+      }
+      if (first !== undefined) prompt = `${prompt.trimEnd()}\n\n${first.trimEnd()}`;
+    }
+
     // Read before the launch: a change that lands meanwhile starts the next turn fresh again.
     let mcp: LeadMcpSet | undefined;
     try {
@@ -678,30 +969,32 @@ export class Leads {
       console.warn("the lead's MCP servers were not read:", error);
     }
     const threadId = await wiring.ports.launch(
-      r.machineId,
+      runMachine,
       {
-        projectId: r.projectId,
+        projectId: nodeProjectId,
         prompt,
         systemPrompt: start.system,
         profile: leadProfile.name,
         runtimeMode: manual || ownWork ? "approval-required" : "full-access",
         title: [...`fleetd lead: ${project.title}`].slice(0, 80).join(""),
         // The node's launch is idempotent on the id, so the id names this launch.
-        clientRequestId: `fleetd-lead:${r.machineId}/${r.projectId}:${sessionGeneration}:${launchedMs}`,
+        clientRequestId,
         ...(ahead ? { ahead: true as const } : {}),
+        ...(restored ? { restore: true as const } : {}),
       },
       ownWork ? "assistant" : "lead",
+      r,
     );
     this.wakes.idleSent(r, idleSince);
     if (mcp !== undefined) this.records.leadMcpPut(r, threadId, mcp);
     let textSha = "";
     try {
-      textSha = prompts(this.hub.db).pin(set, "lead", r, threadId, at, whole({ ...start, first: prompt }));
+      textSha = prompts(this.hub.db).pin(set, "lead", { machineId: runMachine, projectId: r.projectId }, threadId, at, whole({ ...start, first: prompt }));
     } catch (error) {
       // The lead runs either way; its wakes then follow the current texts.
       console.warn("lead prompts not pinned:", error);
     }
-    const lead: StoredLead = { projectRef: r, threadId, startedAt: at, sessionGeneration };
+    const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.records.leadPut(lead);
     // Its lane names the profile this session runs on, not a later pick.
     this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
@@ -722,7 +1015,15 @@ export class Leads {
       threadId,
       summary: `Lead of ${project.title} started (session ${sessionGeneration}${ahead ? ", ahead of its first message" : ""})`,
       // An ahead start's shape: its bot's first message starts it fresh if that changes before its first turn.
-      data: { sessionGeneration, profile: leadProfile.name, promptRef: set.get(startPrompt(ownWork)).ref, textSha, ...(ahead ? { ahead: true, shape: this.shapeOf(r, project) } : {}) },
+      data: {
+        sessionGeneration,
+        profile: leadProfile.name,
+        promptRef: set.get(startPrompt(ownWork)).ref,
+        textSha,
+        runMachine,
+        ...(restored ? { restored: true } : {}),
+        ...(ahead ? { ahead: true, shape: this.shapeOf(r, project, runMachine) } : {}),
+      },
     });
     return this.withState(lead);
   }

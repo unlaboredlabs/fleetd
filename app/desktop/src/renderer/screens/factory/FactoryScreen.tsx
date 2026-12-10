@@ -71,7 +71,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
     [projectRows],
   );
   const projectTitle = (ref: ProjectRef): string =>
-    projects.find((p) => p.machineId === ref.machineId && p.projectId === ref.projectId)?.title ?? `a bot on ${ref.machineId}`;
+    projects.find((p) => p.machineId === ref.machineId && p.projectId === ref.projectId)?.title ?? "a bot";
   const orderTitle = (id: string): string | undefined => orders?.[id]?.title;
 
   // Each new question is asked as of now (unless a test pins it); the frame holds, dimmed, until it is answered.

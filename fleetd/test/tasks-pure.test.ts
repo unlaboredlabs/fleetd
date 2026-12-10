@@ -49,6 +49,16 @@ describe("recovery", () => {
     expect([fresh.mode, dueIn(fresh)]).toEqual(["fresh", 0]);
     expect(decide(r, fresh, false, NOW, 0, 3).kind).toBe("escalate");
   });
+
+  test("a removed sign-in restarts fresh at once without using the budget; signed out again twice in a row escalates", () => {
+    const d = failed({ endCause: "failed", error: { class: "signed_out", message: "The Google sign-in this agent ran on was removed." } });
+    expect([d.kind, d.signature]).toEqual(["SignedOut", "SignedOut"]);
+    const first = resume(decide(d, undefined, false, NOW, 0.5, 3));
+    expect([first.mode, dueIn(first), first.count]).toEqual(["fresh", 0, 0]);
+    const second = resume(decide(d, first, false, NOW, 0.5, 3));
+    expect([second.count, second.streak]).toEqual([0, 2]);
+    expect(decide(d, second, false, NOW, 0.5, 3)).toEqual({ kind: "escalate", why: "The Google sign-in this agent ran on was removed, again in a fresh thread" });
+  });
 });
 
 describe("breaker", () => {

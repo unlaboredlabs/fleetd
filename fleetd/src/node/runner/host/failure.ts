@@ -61,8 +61,10 @@ const UNRECOGNIZED_MODEL = "[claude-code:unrecognized_model]";
 
 // The API's model_not_found, as claude shows it: "There's an issue with the selected model (x)."
 const SELECTED_MODEL = /issue with the selected model \(([^)\s]+)\)/i;
-const OVERLOADED = /\boverloaded\b|\bapi error:? 5\d\d\b/i;
-const NETWORK = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|connection (?:refused|reset|error)|socket hang up|request timed out|network error/i;
+// Antigravity's "Our servers are experiencing high traffic right now" and "There was a network issue connecting to the
+// server" (./acp.ts `gaveUp`) too.
+const OVERLOADED = /\boverloaded\b|\bapi error:? 5\d\d\b|experiencing high traffic/i;
+const NETWORK = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|connection (?:refused|reset|error)|socket hang up|request timed out|network (?:error|issue)/i;
 const CONTEXT_FULL = /prompt is too long|context (?:window|length)|maximum context|exceeds? the model's context/i;
 
 /** Undefined when the evidence shows no failure: a clean result, or an interrupt (`aborted_*`), which the runner

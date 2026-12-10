@@ -10,6 +10,7 @@ import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } 
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
+import { signedInAgain } from "../leads/signed_in.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
 import { renewSignins } from "../model_accounts/renew.ts";
@@ -176,17 +177,21 @@ async function bring(hub: Hub, secret: Held, machine: string, to: string): Promi
 /** Brings every secret to each agent machine that lacks one; quiet for a machine away or one nothing is missing on. */
 async function bringAll(hub: Hub): Promise<void> {
   const s = new ClaudeAccountStore(hub.db);
+  let brought = false;
   for (const m of store(hub).machinesList()) {
     if (m.agentsMac === true || !m.boxPubKey || !linked(hub, m.machineId)) continue;
     for (const secret of held(hub, s)) {
       if (secret.on.length === 0 || secret.on.some((x) => x.machineId === m.machineId) || !nodeCan(hub, m.machineId, secret.takes)) continue;
       try {
         await bring(hub, secret, m.machineId, m.boxPubKey);
+        brought = true;
       } catch (e) {
         console.warn(`${secret.what}: not on ${m.machineId} yet: ${(e as Error).message}`);
       }
     }
   }
+  // A sign-in or key now on a machine where work waited for one (its person's removed): that work goes on there.
+  if (brought) signedInAgain(hub);
 }
 
 const queue = new WeakMap<Hub, Promise<void>>();

@@ -196,7 +196,9 @@ export function hubWatch(hub: Hub): WatchPort {
     try {
       return (
         hub.db.conn
-          .query<{ n: number }, [string, string]>("SELECT 1 AS n FROM leads WHERE machine_id = ? AND thread_id = ? LIMIT 1")
+          .query<{ n: number }, [string, string]>(
+            "SELECT 1 AS n FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? LIMIT 1",
+          )
           .get(machineId, threadId) !== null
       );
     } catch {
@@ -205,6 +207,7 @@ export function hubWatch(hub: Hub): WatchPort {
   };
   const hasOpenApproval = (machineId: string, projectId: string, threadId: string, requestId: string): boolean => {
     try {
+      const bot = store(hub).botForNodeProject(machineId, projectId) ?? { machineId, projectId };
       return (
         hub.db.conn
           .query<{ n: number }, [string, string, string]>(
@@ -215,7 +218,7 @@ export function hubWatch(hub: Hub): WatchPort {
                AND COALESCE(json_extract(data, '$.permission.checker.verdict'), '') != 'block'
              LIMIT 1`,
           )
-          .get(projectKey({ machineId, projectId }), threadId, requestId) !== null
+          .get(projectKey(bot), threadId, requestId) !== null
       );
     } catch {
       return false;

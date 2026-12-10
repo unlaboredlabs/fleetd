@@ -17,7 +17,7 @@ test("prompt_get lists and shows; prompt_set saves, warns, resets; only admins e
   expect(await tools.call(hub, caller("operate"), "prompt_set", { id: "lead.voice", scope: "global", text: "Be brief." })).toMatchObject({
     error: { error: { code: "forbidden" } },
   });
-  const saved = (await tools.call(hub, caller("admin"), "prompt_set", { id: "lead.start", scope: "global", text: "Lead {{project}} {{nope}}" })) as {
+  const saved = (await tools.call(hub, caller("admin"), "prompt_set", { id: "lead.start", scope: "global", text: "Lead {{nope}}" })) as {
     output: { ref: string; warnings: { code: string }[] };
   };
   expect(saved.output.warnings.map((w) => w.code)).toContain("placeholder_unknown");

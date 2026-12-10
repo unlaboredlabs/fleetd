@@ -49,6 +49,7 @@ function withLead(r: ProjectRef) {
   start(t.hub);
   // The real port's account (leads/wiring.ts), recorded per thread as the executor's launch does.
   Object.assign(leadWiring(t.hub).ports, {
+    isOnline: () => true,
     launch: async (m: string, input: { prompt: string; projectId: string }) => {
       launches.push(input.prompt);
       const threadId = `lead-${launches.length}`;
@@ -114,3 +115,27 @@ test("a key saved after a bot was made reaches its lead's next turn in a fresh s
   expect(t.runsOn()).toBeUndefined();
 });
 
+test("a lead on its owner's Google sign-in moves to the workspace's Gemini key at its next turn once the sign-in is removed", async () => {
+  const t = withLead(PROJECT);
+  await t.say("hello");
+  expect(t.launches.length).toBe(1);
+  const thread = () => ({ machineId: PROJECT.machineId, threadId: t.lead().threadId });
+  // On Antigravity, on the owner's own Google sign-in, as the launch recorded it.
+  const onGemini = () => {
+    const now = isoMs(t.hub.clock.now());
+    store(t.hub).threadUpsert({
+      thread: { ...thread(), projectId: PROJECT.projectId, title: "lead", status: "idle", model: "gemini-4-argon", headline: "", latestMessageTail: "", lastProgressAt: now, stale: false, asOf: now } as never,
+    });
+  };
+  accounts(t.hub).setThreadAccountKey(PROJECT.machineId, t.lead().threadId, "google:p_bbbbbbbb");
+  onGemini();
+  await t.say("and this");
+  // Nothing moved: the same session.
+  expect(t.launches.length).toBe(1);
+  // The owner removed their sign-in and the workspace's Gemini key is saved where the bot runs.
+  accounts(t.hub).putGeminiKey({ sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "sha256:bb" } as never], updatedAt: isoMs(t.hub.clock.now()) });
+  onGemini();
+  await t.say("still there?");
+  expect(t.launches.length).toBe(2);
+  expect(t.launches[1]).toContain("still there?");
+});

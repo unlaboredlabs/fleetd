@@ -15,6 +15,7 @@ import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
+import { threadOf } from "../leads/stored.ts";
 import { leadWakes } from "../leads/seams.ts";
 import { prompts } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
@@ -118,7 +119,7 @@ function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
     }
     const lead = records.leadGet(r);
     if (!lead) throw invalid(`${target.workstreamId}'s bot has no lead running yet.`, "Start it with lead_start, then steer it.");
-    return { workstreamId: w.workstreamId, title: w.title, thread: { machineId: r.machineId, threadId: lead.threadId } };
+    return { workstreamId: w.workstreamId, title: w.title, thread: threadOf(lead) };
   }
   const task = TaskRecords.get(hub.db.conn, target.taskId)?.task;
   if (!task) throw notFound(`task ${target.taskId}`);

@@ -4,14 +4,15 @@ import type { Database } from "bun:sqlite";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import { workstreamsList } from "../orders/workstreams.ts";
 import type { HubDb } from "../store/db.ts";
-import { encodeWorkstream, type NewWorkstream, type StoredLead, type WorkstreamFilter } from "./stored.ts";
+import { encodeWorkstream, type NewWorkstream, type StoredLead, threadMachineOf, threadOf, type WorkstreamFilter } from "./stored.ts";
 
-export { encodeWorkstream, isClosed, type NewWorkstream, type StoredLead, type WorkstreamFilter } from "./stored.ts";
+export { encodeWorkstream, isClosed, type NewWorkstream, type StoredLead, threadMachineOf, threadOf, type WorkstreamFilter } from "./stored.ts";
 
 type LeadRow = {
   machine_id: string;
   project_id: string;
   thread_id: string;
+  thread_machine: string | null;
   started_at: string;
   last_wake_at: string | null;
   session_generation: number;
@@ -20,6 +21,7 @@ type LeadRow = {
 const leadOf = (row: LeadRow): StoredLead => ({
   projectRef: { machineId: row.machine_id, projectId: row.project_id },
   threadId: row.thread_id,
+  ...(row.thread_machine === null ? {} : { threadMachine: row.thread_machine }),
   startedAt: row.started_at,
   ...(row.last_wake_at === null ? {} : { lastWakeAt: row.last_wake_at }),
   sessionGeneration: row.session_generation,
@@ -43,9 +45,10 @@ export class LeadRecords {
   leadPut(lead: StoredLead): void {
     this.db.conn
       .query(
-        `INSERT INTO leads (machine_id, project_id, thread_id, started_at, last_wake_at, session_generation)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (machine_id, project_id) DO UPDATE SET thread_id = excluded.thread_id, started_at = excluded.started_at,
+        `INSERT INTO leads (machine_id, project_id, thread_id, thread_machine, started_at, last_wake_at, session_generation)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET thread_id = excluded.thread_id,
+           thread_machine = excluded.thread_machine, started_at = excluded.started_at,
            last_wake_at = excluded.last_wake_at, session_generation = excluded.session_generation,
            profile = CASE WHEN leads.thread_id = excluded.thread_id THEN leads.profile END,
            profile_launched = CASE WHEN leads.thread_id = excluded.thread_id THEN leads.profile_launched END,
@@ -55,10 +58,39 @@ export class LeadRecords {
         lead.projectRef.machineId,
         lead.projectRef.projectId,
         lead.threadId,
+        lead.threadMachine ?? null,
         lead.startedAt,
         lead.lastWakeAt ?? null,
         lead.sessionGeneration,
       );
+  }
+
+  /** Records a displaced lead thread so its machine stops it immediately on reconnect. */
+  orphanAdd(machineId: string, threadId: string, bot: ProjectRef, createdMs: number): void {
+    this.db.conn
+      .query(
+        `INSERT OR REPLACE INTO lead_orphans (machine_id, thread_id, bot_machine_id, bot_project_id, created_ms)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(machineId, threadId, bot.machineId, bot.projectId, createdMs);
+  }
+
+  /** Displaced lead threads waiting to be stopped on `machineId`. */
+  orphansOn(machineId: string): { machineId: string; threadId: string; bot: ProjectRef }[] {
+    return this.db
+      .all<{ machine_id: string; thread_id: string; bot_machine_id: string; bot_project_id: string }>(
+        "SELECT machine_id, thread_id, bot_machine_id, bot_project_id FROM lead_orphans WHERE machine_id = ? ORDER BY created_ms",
+        [machineId],
+      )
+      .map((r) => ({
+        machineId: r.machine_id,
+        threadId: r.thread_id,
+        bot: { machineId: r.bot_machine_id, projectId: r.bot_project_id },
+      }));
+  }
+
+  orphanDrop(machineId: string, threadId: string): void {
+    this.db.conn.query("DELETE FROM lead_orphans WHERE machine_id = ? AND thread_id = ?").run(machineId, threadId);
   }
 
   /** The profile the project's current lead session started on; undefined for one started before fleetd kept it. */

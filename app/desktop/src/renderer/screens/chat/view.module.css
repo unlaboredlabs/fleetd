@@ -434,6 +434,10 @@
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
+/* Yours mirror the lead's: Reply next to the bubble, the time past it. */
+.mine .aside {
+  flex-direction: row-reverse;
+}
 .line:hover > .aside,
 .line:focus-within > .aside {
   opacity: 1;

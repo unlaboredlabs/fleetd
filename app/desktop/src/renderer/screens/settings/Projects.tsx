@@ -175,14 +175,9 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
   const [looking, setLooking] = useState(false);
   const [checking, setChecking] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const gone = useData((d) => d.fresh && d.machines[project.machineId] === undefined);
-  const reading = settings === undefined && !gone;
-  const unknown = gone || settings === undefined || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its working copies yet.");
+  const reading = settings === undefined;
+  const unknown = settings === undefined || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its working copies yet.");
   const open = async () => {
-    if (gone) {
-      setDeleting({ ...ref, title: project.title, path: project.workspaceRoot, deleting: { unsaved: [], plain } });
-      return;
-    }
     setChecking(true);
     setBlocked(null);
     const fresh = await refresh().catch(() => undefined);
@@ -265,8 +260,7 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
               </button>
             </Revealed>
           )}
-          {gone ? <span>{`${project.machineId} was removed from this workspace: deleting only removes the bot from fleetd.`}</span> : null}
-          {!locked && unknown !== null ? <span>{`Delete opens once its machine lists its working copies: ${unknown}`}</span> : null}
+          {!locked && unknown !== null ? <span>{`Delete opens once its working copies are checked: ${unknown}`}</span> : null}
         </div>
         <Problem text={blocked} />
       </SettingsSection>

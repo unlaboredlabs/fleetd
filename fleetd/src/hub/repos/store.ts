@@ -8,7 +8,7 @@ import { nameFor } from "./names.ts";
 export { nameFor } from "./names.ts";
 
 /** The checkout's directory comes from the node's row of it in `projects`. */
-const COLUMNS = `n, name, checkout_machine_id, checkout_project_id, repo_key, base, machine_id, project_id,
+const COLUMNS = `n, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url, machine_id, project_id,
      (SELECT json_extract(p.data, '$.workspaceRoot') FROM projects p
       WHERE p.machine_id = repos.checkout_machine_id AND p.project_id = repos.checkout_project_id) AS path`;
 
@@ -19,6 +19,7 @@ type Row = {
   checkout_project_id: string;
   repo_key: string | null;
   base: string | null;
+  remote_url: string | null;
   machine_id: string;
   project_id: string;
   path: string | null;
@@ -78,21 +79,44 @@ export function own(db: Database, project: ProjectRef): ProjectRepo | undefined 
   return row ? repoOf(row) : undefined;
 }
 
+/** Cloneable remote URL stored for each repo of `project`, keyed by repo name (for fresh clones on move). */
+export function remotesOf(db: Database, project: ProjectRef): { name: string; repoKey?: string; remoteUrl?: string; base?: string; isOwn: boolean }[] {
+  return db
+    .query<Row, [string, string]>(`SELECT ${COLUMNS} FROM repos WHERE machine_id = ? AND project_id = ? ORDER BY n`)
+    .all(project.machineId, project.projectId)
+    .map((row) => ({
+      name: row.name,
+      ...(row.repo_key !== null ? { repoKey: row.repo_key } : {}),
+      ...(row.remote_url !== null ? { remoteUrl: row.remote_url } : {}),
+      ...(row.base !== null ? { base: row.base } : {}),
+      isOwn: row.checkout_machine_id === row.machine_id && row.checkout_project_id === row.project_id,
+    }));
+}
+
+/** Records a cloneable remote URL for the repo whose checkout is `checkout`. */
+export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: string): void {
+  db.query("UPDATE repos SET remote_url = ?3 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2").run(
+    checkout.machineId,
+    checkout.projectId,
+    remoteUrl,
+  );
+}
+
 /**
  * Makes sure the project has its own repo when its directory is a git repo, and that the repo's key and base (and
  * those of every project's repo in this checkout) are the ones its work is bound to (`work_projects`). The directory
  * is known to be a git repo when `gitRoot`, where the caller saw it, is given, or when the hub has the project cached
  * and its work is bound (it has an origin). Otherwise the project stays as it is. Returns the own repo.
  */
-export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string): ProjectRepo | undefined {
+export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string, remoteUrl?: string): ProjectRepo | undefined {
   const scope = scopeOf(db, project);
   const repoKey = scope?.repoKey ?? null;
   const base = scope?.base ?? null;
   if (own(db, project)) {
     db.query(
-      `UPDATE repos SET repo_key = ?3, base = ?4 WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2
-             AND (repo_key IS NOT ?3 OR base IS NOT ?4)`,
-    ).run(project.machineId, project.projectId, repoKey, base);
+      `UPDATE repos SET repo_key = ?3, base = ?4, remote_url = COALESCE(?5, remote_url) WHERE checkout_machine_id = ?1 AND checkout_project_id = ?2
+             AND (repo_key IS NOT ?3 OR base IS NOT ?4 OR (?5 IS NOT NULL AND remote_url IS NOT ?5))`,
+    ).run(project.machineId, project.projectId, repoKey, base, remoteUrl ?? null);
     return own(db, project);
   }
   let root: string;
@@ -108,9 +132,9 @@ export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string): 
   } else return undefined;
   const name = freeName(db, project, nameFor(repoKey ?? root));
   db.query(
-    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
-         VALUES (?1, ?2, ?3, ?1, ?2, ?4, ?5)`,
-  ).run(project.machineId, project.projectId, name, repoKey, base);
+    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url)
+         VALUES (?1, ?2, ?3, ?1, ?2, ?4, ?5, ?6)`,
+  ).run(project.machineId, project.projectId, name, repoKey, base, remoteUrl ?? null);
   return own(db, project);
 }
 
@@ -124,12 +148,20 @@ export function freeName(db: Database, project: ProjectRef, name: RepoName): Rep
   return candidate;
 }
 
-/** Adds a repo to the project, its files in `checkout`, its key and base those the checkout's work is bound to. */
-export function attach(db: Database, project: ProjectRef, name: RepoName, checkout: ProjectRef): ProjectRepo {
+/** Adds a repo to the project, its files in `checkout`, its key, base and remote URL those the checkout's work is bound to. */
+export function attach(db: Database, project: ProjectRef, name: RepoName, checkout: ProjectRef, remoteUrl?: string): ProjectRepo {
   const scope = scopeOf(db, checkout);
+  const existingRemote =
+    remoteUrl ??
+    db
+      .query<{ remote_url: string | null }, [string, string]>(
+        "SELECT remote_url FROM repos WHERE checkout_machine_id = ? AND checkout_project_id = ? AND remote_url IS NOT NULL LIMIT 1",
+      )
+      .get(checkout.machineId, checkout.projectId)?.remote_url ??
+    null;
   db.query(
-    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base, remote_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     project.machineId,
     project.projectId,
@@ -138,6 +170,7 @@ export function attach(db: Database, project: ProjectRef, name: RepoName, checko
     checkout.projectId,
     scope?.repoKey ?? null,
     scope?.base ?? null,
+    existingRemote,
   );
   return byName(db, project, name) as ProjectRepo;
 }

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Settings › Workspace › Usage: the hub's figures as the page writes them (the tiles, a row per person, the No one row,
 // a row per bot), the period asked for again when another is picked, on fleetd cloud the computer time and spend, and
-// the work that went on on the workspace's key when a person's plan hit its limit.
+// the work that went on on the workspace's key when a person's plan hit its limit or their sign-in was removed.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -102,18 +102,20 @@ it("on fleetd cloud, adds what time on fleetd's computers cost, per person and b
   expect(table("People")[1]).toEqual(["Maya ChenOwner", "235", "73", "100h", "113", "18", "$310"]);
 });
 
-it("lists the work that went on on the workspace's key when a plan hit its limit, with its bot and when; none, no list", async () => {
+it("lists the work that went on on the workspace's key when a plan hit its limit or a sign-in was removed, with its bot and when; none, no list", async () => {
   await render(false, {
     ...answer(false),
     keyFallbacks: [
       { at: "2026-11-26T09:00:00.000Z", person: { personId: "p_maya", name: "Maya Chen" }, projectRef: { machineId: "devbox", projectId: "storefront" }, provider: "claude", text: "Ran on the workspace key: Maya Chen's Claude plan hit its limit." },
       { at: "2026-11-20T12:00:00.000Z", person: { personId: "p_dan", name: "Dan Brooks" }, provider: "google", text: "Ran on the workspace key: Dan Brooks's Google plan hit its limit." },
+      { at: "2026-11-19T12:00:00.000Z", person: { personId: "p_dan", name: "Dan Brooks" }, provider: "google", text: "Ran on the workspace key: Dan Brooks's Google sign-in was removed.", why: "signed_out" },
     ],
   });
   const lines = [...host.querySelectorAll("ul[aria-label='Ran on the workspace key'] li")].map((li) => li.textContent);
   expect(lines).toEqual([
     "Maya Chen's Claude plan hit its limit.storefront · 3 hours ago",
     "Dan Brooks's Google plan hit its limit.6 days ago",
+    "Dan Brooks's Google sign-in was removed.7 days ago",
   ]);
   expect(host.textContent).toContain("Last 30 days");
   act(() => root.unmount());

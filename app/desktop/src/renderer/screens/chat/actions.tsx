@@ -10,6 +10,8 @@ export interface ReplyTarget {
   /** The bubble's place in its message (its `parts` index; 0 for a message of one bubble). */
   readonly part: number;
   readonly quote: string;
+  /** Your own message's, not the lead's. */
+  readonly mine?: boolean | undefined;
 }
 
 export interface BubbleActions {

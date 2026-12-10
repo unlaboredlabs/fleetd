@@ -218,8 +218,9 @@ export type SessionLaunch = {
  * team's Gemini key), `person` that person's own sign-in, kept on the node by `model_signin`. */
 export type ModelAccount = { provider: string; account: ClaudeAccount };
 
-/** SessionSummary.keyFallback. */
-export type KeyFallback = { provider: string; personId: PersonId; at: Timestamp };
+/** SessionSummary.keyFallback. `why`: `signed_out` when the person's sign-in was removed rather than their plan at its
+ * limit; absent: the limit. */
+export type KeyFallback = { provider: string; personId: PersonId; at: Timestamp; why?: "signed_out" };
 
 /** A person's or policy's answer to a tool permission prompt. */
 export type PermissionDecision = { behavior: "allow"; updatedInput?: unknown } | { behavior: "deny"; message: string };
@@ -252,8 +253,8 @@ export type SessionCall =
   /** That key, tried once against its endpoint's model list: answers `claude_account_tested`. */
   | { op: "openai_key_test" }
   | { op: "onepassword_token_reseal"; personId: PersonId; to: BoxPublicKey }
-  /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it (answers `loginUrl`, or `signedIn`
-   * when one is held already), or with `code` finishes it. Answers `model_signin`. */
+  /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it anew (answers `loginUrl`; an older node
+   * answered `signedIn` when one was held already), or with `code` finishes it. Answers `model_signin`. */
   | { op: "model_signin"; provider: string; personId: PersonId; code?: string }
   /** Sign in with Claude (node/actions/claude_signin.ts): starts `claude setup-token` for the person (answers
    * `loginUrl`), or with `code` finishes it and keeps the token it prints as their subscription (answers its
@@ -347,7 +348,19 @@ export type SessionCall =
    * node already holds is nothing to do (a call sent twice). Answers `done`. Only nodes listing CAP_SESSION_RESTORE
    * take it.
    */
-  | { op: "session_restore"; sessionId: ThreadId; offset: number; dataB64: string };
+  | { op: "session_restore"; sessionId: ThreadId; offset: number; dataB64: string }
+  /**
+   * A no-repo bot's folder as deterministic POSIX tar bytes (shared/folder_copy.ts): `sha256` matching the folder's
+   * current archive returns empty bytes (`more: false`) so unchanged folders skip transfer. Only nodes listing
+   * CAP_FOLDER_COPY take it.
+   */
+  | { op: "folder_copy"; projectId: ProjectId; offset?: number; sha256?: string }
+  /**
+   * Restores a no-repo bot's folder archive in pieces into `path`: `offset` 0 starts fresh, subsequent pieces append;
+   * when `more` is false, verifies `sha256` and extracts safely into `path` (stripping `stripPrefix` when given).
+   * Answers `done`. Only nodes listing CAP_FOLDER_RESTORE take it.
+   */
+  | { op: "folder_restore"; projectId: ProjectId; path: string; offset: number; sha256: string; dataB64: string; more: boolean; stripPrefix?: string };
 
 export type SessionCallOp = SessionCall["op"];
 
@@ -384,6 +397,9 @@ export type SessionCallFrame = { id: string; call: SessionCall };
 
 /** How a SessionError's message starts when the node won't resume the session. */
 export const RESUME_REFUSED = "the session can't resume: ";
+/** What a node's refusal says when the person's own sign-in a session ran on was removed and it may not go on on the
+ * workspace's key (`signed_out`): the hub then waits for a sign-in or the key rather than fail the task. */
+export const SIGNED_OUT_MARK = "sign-in this agent ran on was removed";
 /** How a relative `project_upsert`'s refusal starts when the folder is another project's. */
 export const FOLDER_TAKEN = "folder taken: ";
 /** How a `folder_make`'s refusal starts when the folder holds something. */
@@ -509,7 +525,8 @@ export type SessionOutput =
   | { kind: "claude_models"; models: ApiModel[]; error?: string }
   | { kind: "skills"; skills: RepoSkill[] }
   | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
-  | ({ kind: "session_copy" } & SessionCopy);
+  | ({ kind: "session_copy" } & SessionCopy)
+  | ({ kind: "folder_copy" } & FolderCopy);
 
 export type SessionOutputKind = SessionOutput["kind"];
 
@@ -523,6 +540,20 @@ export type SessionCopy = {
   sessionId: ThreadId;
   projectId: ProjectId;
   cwd: string;
+  offset: number;
+  size: number;
+  sha256: string;
+  dataB64: string;
+  more: boolean;
+};
+
+/**
+ * `folder_copy`'s answer: root-relative deterministic POSIX tar bytes of a no-repo bot's folder from `offset`, with
+ * whole-archive `size` and `sha256`. When the caller's `sha256` matches, `offset === size`, `dataB64 === ""`, and
+ * `more === false`.
+ */
+export type FolderCopy = {
+  projectId: ProjectId;
   offset: number;
   size: number;
   sha256: string;
@@ -564,6 +595,9 @@ export type FailureClass =
   /** The model declined to answer the turn (the API's stop reason `refusal`): the node drops that turn from the
    * session's conversation before its next turn, which the same request would be refused again in. */
   | "refused"
+  /** The person's own sign-in the session ran on is no longer on its machine, and the workspace's key isn't theirs to
+   * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
+  | "signed_out"
   | "other";
 
 export type RunFailure = {
