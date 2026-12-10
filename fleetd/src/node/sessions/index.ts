@@ -339,8 +339,9 @@ export function settingsOverlay(
     hooks: {
       PreToolUse: [
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
-        // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
-        ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
+        // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts). When maskHook is present,
+        // maskHook chains both mask-output and monitor-pace in one PreToolUse rewrite so they never collide.
+        ...(paceHook && !maskHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
         // Mask saved secrets in shell/Monitor output and block direct reads of env.sh before they reach the model (../mask_output.ts).
         ...(maskHook ? [{ matcher: "Bash|Monitor|Read|Grep|Glob", hooks: [{ type: "command", command: maskHook, timeout: 30 }] }] : []),
       ],
@@ -2631,19 +2632,24 @@ export class SessionService {
               try {
                 const db = new Database(dbPath);
                 try {
+                  db.run("PRAGMA secure_delete = ON");
                   const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'").all();
                   for (const { name } of tables) {
                     const cols = db.query<{ name: string; type: string }, []>(`PRAGMA table_info("${name.replaceAll('"', '""')}")`).all();
-                    const textCols = cols.filter((c) => !c.type || /text|char|clob|json/i.test(c.type)).map((c) => c.name);
-                    if (textCols.length === 0) continue;
+                    const scrubCols = cols.map((c) => c.name);
+                    if (scrubCols.length === 0) continue;
                     const qTable = `"${name.replaceAll('"', '""')}"`;
-                    const rows = db.query<Record<string, unknown>, []>(`SELECT rowid, ${textCols.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ")} FROM ${qTable}`).all();
+                    const rows = db.query<Record<string, unknown>, []>(`SELECT rowid, ${scrubCols.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ")} FROM ${qTable}`).all();
                     for (const r of rows) {
-                      for (const col of textCols) {
+                      for (const col of scrubCols) {
                         const v = r[col];
-                        if (typeof v !== "string" || !masker.finds(v)) continue;
-                        const masked = masker.text(v);
-                        if (masked !== v) db.query(`UPDATE ${qTable} SET "${col.replaceAll('"', '""')}" = ? WHERE rowid = ?`).run(masked, r.rowid as number);
+                        if (typeof v === "string" && masker.finds(v)) {
+                          const masked = masker.text(v);
+                          if (masked !== v) db.query(`UPDATE ${qTable} SET "${col.replaceAll('"', '""')}" = ? WHERE rowid = ?`).run(masked, r.rowid as number);
+                        } else if (v instanceof Uint8Array) {
+                          const copy = new Uint8Array(v);
+                          if (masker.maskBytesInPlace(copy)) db.query(`UPDATE ${qTable} SET "${col.replaceAll('"', '""')}" = ? WHERE rowid = ?`).run(copy, r.rowid as number);
+                        }
                       }
                     }
                   }

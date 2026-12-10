@@ -3,8 +3,9 @@
 //   `fleetd mask-output`, and denies Read/Grep/Glob on session env.sh / order-env / project-env files.
 // - Antigravity: `mask-shell.sh` wraps `/bin/bash` and pipes output through `fleetd mask-output`.
 // - ACP relays (`gemini_relay.ts`, `fx_relay.ts`): `loadSessionMasker` masks outbound model request bodies.
-import { writeSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 import { Masker } from "./mask.ts";
+import { PACE_COMMAND } from "./monitor_pace.ts";
 import { orderVarsForSpawn, projectEntries } from "./secrets/env.ts";
 
 export const MASK_HOOK_COMMAND = "mask-hook";
@@ -12,12 +13,64 @@ export const MASK_OUTPUT_COMMAND = "mask-output";
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
-/** Loads a session's saved secrets (project secrets + order vars) from disk into a Masker. */
-export function loadSessionMasker(nodeHome: string, projectId: string, orderId?: string): Masker {
+/** Parses `export NAME='...'` entries (including multi-line single-quoted values and `'\''` escapes) and any sourced
+ * `. '<path>'` order script from a session's `env.sh`, for hosted boxes where `project-env/*.json` and `box.key` are absent. */
+export function parseEnvScriptSecrets(file: string, seen = new Set<string>()): [string, string][] {
+  if (!file || seen.has(file) || !existsSync(file)) return [];
+  seen.add(file);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const out: [string, string][] = [];
+  let i = 0;
+  while (i < text.length) {
+    const lineEnd = text.indexOf("\n", i);
+    if (text.startsWith("export ", i)) {
+      const eq = text.indexOf("='", i + 7);
+      if (eq > i + 7 && (lineEnd < 0 || eq < lineEnd)) {
+        const name = text.slice(i + 7, eq);
+        let j = eq + 2;
+        let val = "";
+        while (j < text.length) {
+          if (text.startsWith("'\\''", j)) {
+            val += "'";
+            j += 4;
+          } else if (text[j] === "'") {
+            j += 1;
+            break;
+          } else {
+            val += text[j];
+            j += 1;
+          }
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && val) out.push([name, val]);
+        const nextNl = text.indexOf("\n", j);
+        i = nextNl < 0 ? text.length : nextNl + 1;
+        continue;
+      }
+    }
+    const line = lineEnd < 0 ? text.slice(i) : text.slice(i, lineEnd);
+    const sourced = /\.\s+'((?:[^']|'\\'')+)'/.exec(line);
+    if (sourced) {
+      const target = sourced[1]!.replaceAll("'\\''", "'");
+      out.push(...parseEnvScriptSecrets(target, seen));
+    }
+    i = lineEnd < 0 ? text.length : lineEnd + 1;
+  }
+  return out;
+}
+
+/** Loads a session's saved secrets (project secrets + order vars) from disk into a Masker. On hosted boxes where
+ * `project-env/*.json` and `box.key` are not mirrored, falls back to parsing `envFile` (`CLAUDE_ENV_FILE`). */
+export function loadSessionMasker(nodeHome: string, projectId: string, orderId?: string, envFile = process.env.CLAUDE_ENV_FILE): Masker {
   const secrets: [string, string][] = projectEntries(nodeHome, projectId)
     .filter((e) => e.secret)
     .map((e) => [e.name, e.value]);
   if (orderId) secrets.push(...orderVarsForSpawn(nodeHome, projectId, orderId).vars);
+  if (secrets.length === 0 && envFile) secrets.push(...parseEnvScriptSecrets(envFile));
   return new Masker(secrets);
 }
 
@@ -28,19 +81,20 @@ export const maskHookCommand = (fleetd: string[], nodeHome: string, projectId: s
   return `exec ${exe} ${MASK_HOOK_COMMAND} ${args} -- ${exe}`;
 };
 
-/** `command` with stdout+stderr redirected to `fleetd mask-output` via process substitution, so `cd` and shell state
- * carry between Bash calls and exit status is preserved. */
+/** `command` with stdout+stderr redirected to `fleetd mask-output` via a dedicated fd + process substitution, so `cd`
+ * carries between Bash calls, background jobs (`&`) return immediately, and exit status is preserved. */
 export const maskedCommand = (command: string, fleetd: string[], nodeHome: string, projectId: string, orderId?: string) => {
   const exe = fleetd.map(quote).join(" ");
   const args = [quote(nodeHome), quote(projectId), quote(orderId ?? "")].join(" ");
-  return `{\n${command}\n} > >(${exe} ${MASK_OUTPUT_COMMAND} ${args}) 2>&1; _fleetd_rc=$?; wait; (exit $_fleetd_rc)`;
+  return `exec 3> >(${exe} ${MASK_OUTPUT_COMMAND} ${args}); _fleetd_mp=$!; {\n${command}\n} >&3 2>&3 3>&-; _fleetd_rc=$?; exec 3>&-; wait $_fleetd_mp 2>/dev/null; (exit $_fleetd_rc)`;
 };
 
-/** `command` for a Monitor, piped through `fleetd mask-output` so lines stream out as they arrive. */
+/** `command` for a Monitor, piped through both `fleetd mask-output` and `fleetd monitor-pace` in one pipeline so
+ * masking and pacing never collide on `updatedInput`. */
 export const maskedMonitorCommand = (command: string, fleetd: string[], nodeHome: string, projectId: string, orderId?: string) => {
   const exe = fleetd.map(quote).join(" ");
   const args = [quote(nodeHome), quote(projectId), quote(orderId ?? "")].join(" ");
-  return `set -o pipefail 2>/dev/null\n{\n${command}\n} 2>&1 | ${exe} ${MASK_OUTPUT_COMMAND} ${args}`;
+  return `set -o pipefail 2>/dev/null\n{\n${command}\n} 2>&1 | ${exe} ${MASK_OUTPUT_COMMAND} ${args} | ${exe} ${PACE_COMMAND}`;
 };
 
 /** Shell wrapper script for Antigravity (`SHELL`) that pipes `/bin/bash "$@"` through `fleetd mask-output`. */

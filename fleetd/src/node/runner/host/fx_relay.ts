@@ -38,7 +38,12 @@ export function startKeyRelay(target: string, key: string, masker?: Masker): Key
       let body: RequestInit["body"] = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
       if (body && masker && !masker.empty) {
         const text = await request.text();
-        const masked = masker.text(text);
+        let masked: string;
+        try {
+          masked = JSON.stringify(masker.jsonValue(JSON.parse(text)));
+        } catch {
+          masked = masker.text(text);
+        }
         if (masked !== text) headers.delete("content-length");
         body = masked;
       }

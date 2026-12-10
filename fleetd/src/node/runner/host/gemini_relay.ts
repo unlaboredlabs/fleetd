@@ -72,7 +72,12 @@ export function startRelay(target: string, rename: (model: string) => string, ma
       let body: RequestInit["body"] = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
       if (body && masker && !masker.empty) {
         const text = await request.text();
-        const masked = masker.text(text);
+        let masked: string;
+        try {
+          masked = JSON.stringify(masker.jsonValue(JSON.parse(text)));
+        } catch {
+          masked = masker.text(text);
+        }
         if (masked !== text) headers.delete("content-length");
         body = masked;
       }
@@ -96,11 +101,15 @@ export function startRelay(target: string, rename: (model: string) => string, ma
  * the spec's model but serves one of its levels, a relay renaming it, with `env` pointed at it. Undefined otherwise, `env`
  * as it was.
  */
+const DEFAULT_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
+
 export async function geminiRelay(spec: AcpSpec, env: Record<string, string | undefined>, fetcher?: Fetcher, masker?: Masker): Promise<Relay | undefined> {
-  const endpoint = env[ENDPOINT_ENV];
+  const customEndpoint = env[ENDPOINT_ENV];
   const key = env[KEY_ENV];
-  if (spec.agent === "fx" || spec.authMethod !== "gemini-api-key" || !endpoint || !key || !spec.model) return undefined;
-  const served = await listModels(endpoint, key, fetcher);
+  if (spec.agent === "fx" || spec.authMethod !== "gemini-api-key" || !key || !spec.model) return undefined;
+  const endpoint = customEndpoint || (masker && !masker.empty ? DEFAULT_GEMINI_ENDPOINT : undefined);
+  if (!endpoint) return undefined;
+  const served = customEndpoint ? await listModels(customEndpoint, key, fetcher) : undefined;
   const rename = served !== undefined && servedModel(spec.model, spec.effort, served) !== undefined ? (model: string) => servedModel(model, spec.effort, served) ?? model : undefined;
   if (!rename && (!masker || masker.empty)) return undefined;
   const relay = startRelay(endpoint, rename ?? ((model) => model), masker);
