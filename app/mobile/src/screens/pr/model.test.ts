@@ -45,14 +45,14 @@ describe("a PR's one verdict on the phone", () => {
     expect(m.parts[1]).toEqual({ text: "Proven by a failing test", link: true });
   });
 
-  it("puts a stopped review on the chat card in amber, with the recommended choice as its button", () => {
+  it("puts a stopped review on the chat card in amber without prompting a choice button", () => {
     const f = cardFacts(row({ council: stuck }));
     expect(f.parts).toEqual([{ text: "All 9 checks passed" }, { text: "3 rounds", tone: "warning" }]);
-    expect(f.choice).toEqual(ROUND);
+    expect(f.choice).toBeUndefined();
   });
 
   it("never puts Merge as is on the card", () => {
-    expect(cardFacts(row({ council: { ...stuck, ask: { limit: "size", why: "", choices: [MERGE] } } })).choice).toBeUndefined();
+    expect(cardFacts(row({ council: { ...stuck, ask: { limit: "rounds", why: "", choices: [MERGE] } } })).choice).toBeUndefined();
   });
 
   it("reads a PR from a workspace without the verdict as before", () => {

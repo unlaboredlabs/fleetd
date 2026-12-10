@@ -34,11 +34,10 @@ export const choiceWords = (choice: Pick<PrCouncilChoice, "id" | "label">): stri
   choice.label !== "" ? choice.label : (CHOICE_WORDS[choice.id] ?? choice.id);
 
 /**
- * The one choice a chat card puts beside Open: the workspace's first, never one only a person may make (Merge as is),
- * which they make on the PR's page with the finding in front of them.
+ * Reviews never prompt the person with choice buttons on chat PR cards: the round limit goes to the lead,
+ * and Merge as is stays a person-only action on the PR page.
  */
-export const primaryChoice = (council: Pick<PrCouncil, "ask">): PrCouncilChoice | undefined =>
-  council.ask?.choices.find((c) => c.personOnly !== true && c.id !== "merge");
+export const primaryChoice = (_council: Pick<PrCouncil, "ask">): PrCouncilChoice | undefined => undefined;
 
 /** A model's chip's hover: its company and what it said. */
 const LANE_WORDS: Readonly<Partial<Record<string, string>>> = {

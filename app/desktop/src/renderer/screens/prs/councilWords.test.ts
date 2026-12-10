@@ -61,8 +61,8 @@ describe("a PR's review as one verdict", () => {
     expect(rowMeta(r).why).toBeUndefined();
   });
 
-  it("never puts Merge as is on a card, whatever order the workspace sends", () => {
-    expect(primaryChoice(STOPPED)?.id).toBe("round");
+  it("never puts a review choice button on a chat card", () => {
+    expect(primaryChoice(STOPPED)).toBeUndefined();
     expect(primaryChoice(council())).toBeUndefined();
   });
 

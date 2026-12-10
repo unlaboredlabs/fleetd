@@ -1940,7 +1940,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Pick split or round for a PR held at a review limit (merge is person-only).",
+   "description": "Grant one more round for a PR held at the round limit (merge is person-only).",
    "inputSchema": {
     "properties": {
      "repo": {

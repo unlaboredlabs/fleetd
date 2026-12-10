@@ -335,7 +335,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["wait_ci", "Wait for CI to finish, or a PR to merge, then carry on."],
       ["monitor", "Run a background command and wake on output, exit, or timeout."],
       ["review_read", "Read the review findings on its PRs."],
-      ["review_choose", "Choose split or one more round when a PR's review stops at a limit."],
+      ["review_choose", "Grant one more round when a PR's review stops at the round limit."],
       ["change_enqueue", "Put a PR on the merge train."],
     ],
   ],

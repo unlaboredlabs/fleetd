@@ -1,8 +1,7 @@
 // The merge train's review gate. Each time a Change enters `reviewing` the
 // train hands it over with its current patch id; the gate runs one reviewer (low-risk PRs) or a council of one model
-// per connected company (risky PRs, via panel.ts), merges findings deterministically (panel_rules.ts), enforces hard
-// limits (3 rounds, repeat must-fix after 2 fixes, size budget max(120, 50% of first diff)), holds at `needs-you`
-// until `review_choose`, sends follow-ups to the lead as tasks, and keeps notes folded off the writer.
+// per connected company (risky PRs, via panel.ts), merges findings deterministically (panel_rules.ts), enforces the
+// round limit (3 rounds), holds until `review_choose`, sends follow-ups to the lead as tasks, and keeps notes folded off the writer.
 import type { Database } from "bun:sqlite";
 import type { AiCompany, Change, ChangeReview, PrCouncil } from "../../shared/contracts.ts";
 import { autoModel, companyOf, COMPANIES } from "../../shared/ai_models.ts";
@@ -33,7 +32,8 @@ import {
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
 import { findingText, findingsText as listText, where } from "./finding_text.ts";
-import { HELD_PREFIX, heldLine, Panel, panelHead } from "./panel.ts";
+import { ROUND_LIMIT_PREFIX } from "../train/notes.ts";
+import { heldLine, Panel, panelHead } from "./panel.ts";
 import {
   attributionOf,
   blockedCompanies,
@@ -249,7 +249,7 @@ export class Reviews implements ReviewGate {
 
   private holdNote(change: Change, text: string): void {
     const now = this.train.records.get(change.changeId);
-    if (now?.state === "reviewing" && !now.lastError?.startsWith(BLOCKED) && !now.lastError?.startsWith(HELD_PREFIX)) {
+    if (now?.state === "reviewing" && !now.lastError?.startsWith(BLOCKED) && !now.lastError?.startsWith(ROUND_LIMIT_PREFIX)) {
       this.note(change.changeId, text);
     }
   }
@@ -831,7 +831,7 @@ export class Reviews implements ReviewGate {
   private gateFor(change: Change, patchId: string): [{ ready: boolean; waitingForHead: boolean; why: string }, ChangeReview[]] {
     const rec = getCouncil(this.db, change.changeId);
     if (rec?.needsYou !== undefined) {
-      return [{ ready: false, waitingForHead: true, why: `${HELD_PREFIX}${rec.needsYou.why}` }, []];
+      return [{ ready: false, waitingForHead: true, why: `${ROUND_LIMIT_PREFIX}${rec.needsYou.why}` }, []];
     }
     if (rec?.choice?.choice === "merge" && rec.choice.isPerson && rec.choice.patchId === patchId) {
       const reviews: ChangeReview[] = [{ taskId: "merge-as-is", prHeadSha: change.headSha, patchId, blocking: 0, nonBlocking: 0 }];
@@ -878,7 +878,7 @@ export class Reviews implements ReviewGate {
     return this.deltaRanges.get(`${change.changeId}\u0000${rounds[0]!.headSha}\u0000${change.headSha}`);
   }
 
-  /** Spawns the round's reviewer(s) for `patchId` (checking size budget first on fix rounds). */
+  /** Spawns the round's reviewer(s) for `patchId`. */
   private async spawnReviewer(change: Change, patchId: string): Promise<string | undefined> {
     const reviewedRow = this.db
       .query<{ pr_head_sha: string }, [string, string]>(
@@ -1110,7 +1110,7 @@ export class Reviews implements ReviewGate {
     // Needs-you holds the PR like a person's hold: no new reviews start until `review_choose` is called.
     const councilRec = getCouncil(this.db, change.changeId);
     if (councilRec?.needsYou !== undefined) {
-      const holdLine = `${HELD_PREFIX}${councilRec.needsYou.why}`;
+      const holdLine = `${ROUND_LIMIT_PREFIX}${councilRec.needsYou.why}`;
       const live = this.train.records.get(change.changeId);
       if (live && live.state === "reviewing" && live.lastError !== holdLine) {
         this.train.update(change.changeId, ["reviewing"], (c) => ({ ...c, lastError: holdLine }));
@@ -1535,7 +1535,7 @@ export class Reviews implements ReviewGate {
       this.nowMs(),
     );
     const council = this.refreshSnapshot(change, patchId, true, state);
-    const hold = `${HELD_PREFIX}${why}`;
+    const hold = `${ROUND_LIMIT_PREFIX}${why}`;
     this.train.update(change.changeId, ["reviewing"], (c) => ({ ...c, lastError: hold }));
 
     const copy = limitCopy("rounds", {
@@ -1543,7 +1543,7 @@ export class Reviews implements ReviewGate {
       openMust: council.findings.filter((f) => f.bucket === "must" && f.state === "open").length,
       customWhy: why,
     });
-    const leadText = `${copy.line} ${copy.ask.why} Held for a choice via \`review_choose\` (\`round\`, or \`merge\` by a person).`;
+    const leadText = `${copy.line} ${copy.ask.why} You may split the leftover into its own PR or grant one more round with \`review_choose\` (\`round\`; \`merge\` is person-only).`;
     try {
       await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, leadText));
     } catch (error) {

@@ -80,7 +80,7 @@ export function fillCtx(hub: Hub, ctx: RowCtx, repos: string[]): void {
  * Populates `ctx.councils` with each Change's unified `PrCouncil` object (from `review_councils` snapshot when
  * stored, else synthesized from recorded agent verdicts so older/pre-council PRs render in the same shape).
  */
-export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[], liveSizes?: ReadonlyMap<string, number>): void {
+export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
   for (const c of changes) {
     if (ctx.councils.has(c.changeId)) continue;
     const snap = readCouncilSnapshot(hub.db.conn, c.changeId);
