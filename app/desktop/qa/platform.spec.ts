@@ -1,9 +1,13 @@
-// What the DOM checks can't see: the macOS app menu, and an HTML artifact's sandbox (no network, no reach into the app).
+// What the DOM checks can't see: the macOS app menu, an HTML artifact's sandbox (no network, no reach into the app), and
+// a chat draft outliving what an update does to the window (a reload onto a renderer hot update, a restart).
 
 import { createSocket } from "node:dgram";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { expect, test } from "@playwright/test";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, type Page, test } from "@playwright/test";
 import { launch, show } from "./harness.ts";
 
 test.describe.configure({ mode: "parallel" });
@@ -115,5 +119,101 @@ test("an HTML artifact runs its scripts with no network and no reach into the ap
     await close();
     server.close();
     udp.close();
+  }
+});
+
+// An update reloads a window onto a renderer hot update, or restarts the app into a new build, once fleetd isn't in use
+// (main/in-use.ts), without asking about the chat composer's words: the page keeps them itself (chat/drafts.ts), so they
+// hold nothing (held.ts). Here they come back after both, in the real app: a reload, then a quit and a start again on
+// the same data, as a quiet restart does.
+test("a chat read scrolled back opens at the same line after a reload and after a restart, and holds no update back", async () => {
+  const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
+  const userData = mkdtempSync(path.join(tmpdir(), "fleetd-qa-place-"));
+  const list = '[aria-label="Conversation with the lead"]';
+  // The row at the list's top: its words, and how far down it the view's top is.
+  const atTop = (page: Page) =>
+    page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!(el instanceof HTMLElement)) return undefined;
+      const top = el.getBoundingClientRect().top;
+      const rows = [...el.querySelectorAll("[data-index]")].filter((r) => r.querySelector("[data-part]") !== null);
+      const row = rows.find((r) => r.getBoundingClientRect().bottom > top);
+      return row === undefined ? undefined : { words: row.textContent.slice(0, 80), down: Math.round(top - row.getBoundingClientRect().top), end: el.scrollHeight - el.scrollTop - el.clientHeight };
+    }, list);
+  try {
+    const first = await launch("typical", undefined, { realClock: true, userData });
+    let was: Awaited<ReturnType<typeof atTop>>;
+    try {
+      await first.settled();
+      await show(first.page, "shell", CHAT);
+      const scroller = first.page.locator(list);
+      await scroller.hover();
+      // Up from the end, mid-message: far from where the chat opens, and the top cuts a row.
+      for (let i = 0; i < 4; i++) await first.page.mouse.wheel(0, -333);
+      await expect.poll(async () => (await atTop(first.page))?.end ?? 0).toBeGreaterThan(100);
+      await first.page.waitForTimeout(300);
+      was = await atTop(first.page);
+      expect(was).toBeDefined();
+      // Scrolled back holds nothing: an update goes in at once.
+      expect(await first.page.evaluate(() => (globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.())).toBe(false);
+      // A renderer hot update's reload, as main's (renderer-hot-app.ts reloadUnlessHeld).
+      await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
+      await first.page.waitForEvent("load");
+      await show(first.page, "shell", CHAT);
+      await expect.poll(async () => (await atTop(first.page))?.words).toBe(was?.words);
+      expect(Math.abs(((await atTop(first.page))?.down ?? 0) - (was?.down ?? 0))).toBeLessThanOrEqual(2);
+    } finally {
+      await first.close();
+    }
+    // A restart into a new build: the app quits, and starts again on the same data, at the same line.
+    const again = await launch("typical", undefined, { realClock: true, userData });
+    try {
+      await again.settled();
+      await show(again.page, "shell", CHAT);
+      await expect.poll(async () => (await atTop(again.page))?.words).toBe(was?.words);
+      expect(Math.abs(((await atTop(again.page))?.down ?? 0) - (was?.down ?? 0))).toBeLessThanOrEqual(2);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test("a chat draft's words come back after a reload and after a restart, and hold no update back", async () => {
+  const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
+  const words = "Half a thought, typed before the update";
+  const userData = mkdtempSync(path.join(tmpdir(), "fleetd-qa-draft-"));
+  const composer = '[data-composer] textarea';
+  try {
+    const first = await launch("typical", undefined, { realClock: true, userData });
+    try {
+      await first.settled();
+      await show(first.page, "shell", CHAT);
+      const box = first.page.locator(composer);
+      await box.click();
+      await first.page.keyboard.type(words);
+      await expect(box).toHaveValue(words);
+      // The words are the page's to keep: nothing holds a reload or a restart for them.
+      expect(await first.page.evaluate(() => (globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.())).toBe(false);
+      // A renderer hot update's reload, as main's (renderer-hot-app.ts reloadUnlessHeld).
+      await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
+      await first.page.waitForEvent("load");
+      await show(first.page, "shell", CHAT);
+      await expect(first.page.locator(composer)).toHaveValue(words);
+    } finally {
+      await first.close();
+    }
+    // A restart into a new build: the app quits, and starts again on the same data.
+    const again = await launch("typical", undefined, { realClock: true, userData });
+    try {
+      await again.settled();
+      await show(again.page, "shell", CHAT);
+      await expect(again.page.locator(composer)).toHaveValue(words);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
   }
 });

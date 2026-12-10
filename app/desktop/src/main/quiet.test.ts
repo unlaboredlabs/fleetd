@@ -2,21 +2,24 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isQuiet, markRestart, windowsOf, QUIET_IDLE_S, RESTART_FRESH_MS, restartFailed, takeRestart } from "./quiet";
+import { RESTART_WAIT } from "./in-use";
+import { isQuiet, markRestart, windowsOf, RESTART_FRESH_MS, restartFailed, takeRestart } from "./quiet";
 
 const file = () => join(mkdtempSync(join(process.env["TMPDIR"] ?? tmpdir(), "quiet-")), "update-restart.json");
 
 describe("isQuiet", () => {
-  it("is quiet with no window shown, or one shown nobody has touched the computer near for a while", () => {
+  it("is quiet with no window shown, or one shown once the person left fleetd for another app a few seconds ago", () => {
     expect(isQuiet({ focused: false, shown: 0, others: 0, held: false }, 0)).toBe(true);
-    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S)).toBe(true);
-    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S - 1)).toBe(false);
+    // fleetd's own windows took no input since: typing in the other app doesn't count.
+    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, RESTART_WAIT.away)).toBe(true);
+    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, RESTART_WAIT.away - 1)).toBe(false);
   });
 
-  it("is quiet with fleetd in front once nobody has touched the keyboard or mouse for a while, never sooner", () => {
-    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, QUIET_IDLE_S)).toBe(true);
-    // Typing or dragging is input: the idle clock starts again.
-    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, QUIET_IDLE_S - 1)).toBe(false);
+  it("is quiet with fleetd in front once its windows took no input for a while, never sooner", () => {
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, RESTART_WAIT.focused)).toBe(true);
+    // Typing or dragging in fleetd is input: its clock starts again.
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, RESTART_WAIT.focused - 1)).toBe(false);
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, RESTART_WAIT.away)).toBe(false);
     expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, 0)).toBe(false);
     // In front with a draft's files or an open dialog: held, however long nobody is near.
     expect(isQuiet({ focused: true, shown: 1, others: 0, held: true }, 3600)).toBe(false);
@@ -57,12 +60,12 @@ describe("isQuiet", () => {
     expect(isQuiet({ ...windowsOf([app], [minimized], [app, minimized], false), held: false }, 0)).toBe(true);
   });
 
-  it("waits for nobody at the computer while a session window is on screen, the app's own window closed", () => {
+  it("waits for fleetd to go unused while a session window is on screen, the app's own window closed", () => {
     const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
     const session = win(true);
     const windows = windowsOf([], [session], [session], false);
     expect(isQuiet({ ...windows, held: false }, 0)).toBe(false);
-    expect(isQuiet({ ...windows, held: false }, QUIET_IDLE_S)).toBe(true);
+    expect(isQuiet({ ...windows, held: false }, RESTART_WAIT.away)).toBe(true);
   });
 });
 
