@@ -184,25 +184,35 @@ test("agy's give-up notice ends the turn Failed as a network failure, its text k
   expect(ended.outcome).toEqual({ Failed: { class: "network", message: "There was a network issue connecting to the server, please try again.", retries: 0 } });
   expect(of(run.events, "AssistantText").map((e) => e.AssistantText.text)).toEqual(["Reading the diff.\n⚠ There was a network issue connecting to the server, please try again.\n"]);
   expect((await run.turn("r2", "Continue where you left off.")).outcome).toEqual({ Completed: { text: "hello" } });
+  // A notice in words nothing classes, after a tool call: tried again as a dropped call is; one in the model's own words is its answer.
+  expect((await run.turn("r3", "notice The model stream was interrupted. Please try again.")).outcome).toEqual({ Failed: { class: "network", message: "The model stream was interrupted. Please try again.", retries: 0 } });
+  expect((await run.turn("r4", "notice Two tests are skipped on Windows.")).outcome).toEqual({ Completed: { text: "\n⚠ Two tests are skipped on Windows.\n" } });
   await run.end();
 });
 
-test("agy's give-up notices, only as a reply's last line: a network issue, a refused call by its status, a busy model", () => {
-  const failure = (reply: string) => {
-    const said = gaveUp(reply);
+test("agy's give-up notices: its known words as a reply's last line, else a reply that is all one notice saying something failed", () => {
+  const failure = (reply: string, last = reply) => {
+    const said = gaveUp(reply, last);
     return said && classify(evidence({ isError: true, text: said.text, apiErrorStatus: said.status }));
   };
-  expect(failure("Reading.\n⚠ There was a network issue connecting to the server, please try again.\n")).toMatchObject({ class: "network", message: "There was a network issue connecting to the server, please try again." });
-  // agy 1.5.14 against an endpoint answering 503 every time.
+  const network = "\n⚠ There was a network issue connecting to the server, please try again.\n";
+  expect(failure(`Reading.${network}`, network)).toMatchObject({ class: "network", message: "There was a network issue connecting to the server, please try again." });
+  // Its known words however they came in, the warning sign or not.
+  expect(failure("Reading.\nThere was a network issue connecting to the server, please try again.", "again.")?.class).toBe("network");
+  expect(failure("Our servers are experiencing high traffic right now, please try again in a minute.")?.class).toBe("overloaded");
+  // agy 1.5.14 against an endpoint answering 503 every time, then other statuses and words agy may use.
   const refused = "\n⚠ agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []\n";
   expect(failure(refused)).toMatchObject({ class: "overloaded", apiStatus: 503, message: "agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []" });
-  expect(failure("⚠ agent executor error: generating and executing: Error 429, Message: Resource exhausted., Status: RESOURCE_EXHAUSTED")?.class).toBe("rate_limit");
-  expect(failure("Our servers are experiencing high traffic right now, please try again in a minute.")?.class).toBe("overloaded");
-  // The model's own words, or the notice quoted before more text, end the turn as it is.
-  expect(gaveUp('The tool said "There was a network issue connecting to the server, please try again." so I retried, and it passed.')).toBeUndefined();
-  expect(gaveUp("⚠ There was a network issue connecting to the server, please try again.\nI retried and it worked.")).toBeUndefined();
-  expect(gaveUp("agent executor error: Error 503 is what the endpoint said")).toBeUndefined();
-  expect(gaveUp("hello")).toBeUndefined();
+  expect(failure("\n⚠ agent executor error: Error 429, Message: Resource exhausted., Status: RESOURCE_EXHAUSTED\n")?.class).toBe("rate_limit");
+  expect(failure("\n⚠ agent executor error: Error 400, Message: Invalid argument.\n")?.class).toBe("invalid_request");
+  expect(gaveUp("\n⚠ The connection to the model was lost. Please try again.\n", "\n⚠ The connection to the model was lost. Please try again.\n")).toEqual({ text: "The connection to the model was lost. Please try again." });
+  // The model's own words: a notice quoted, one followed by more text, a warning of its own, a line that isn't its own chunk.
+  expect(gaveUp('The tool said "There was a network issue connecting to the server, please try again." so I retried.', "retried.")).toBeUndefined();
+  expect(gaveUp("⚠ There was a network issue connecting to the server, please try again.\nI retried and it worked.", "it worked.")).toBeUndefined();
+  expect(gaveUp("\n⚠ Two tests are skipped on Windows.\n", "\n⚠ Two tests are skipped on Windows.\n")).toBeUndefined();
+  expect(gaveUp("All green.\n⚠ The CI job failed once, then passed.\n", "\n⚠ The CI job failed once, then passed.\n")).toBeUndefined();
+  expect(gaveUp("\n⚠ agent executor error: Error 503\n", "503\n")).toBeUndefined();
+  expect(gaveUp("hello", "hello")).toBeUndefined();
 });
 
 test("a served model for agy's at a level: the level, else the nearest below it, else above; none when agy's own is served", () => {

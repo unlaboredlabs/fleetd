@@ -119,6 +119,10 @@ test("a restart reports runs that ended meanwhile, late, by run id", () => {
   const completed = applied.transitions.find((t) => t.threadId === "s-a")!;
   const data = transitionEvent(completed, state.threads.get("s-a")!, MACHINE).data as Record<string, unknown>;
   expect([data.status, data.late, data.runId]).toEqual(["completed", true, "a2"]);
+  // A failure names the session's model, so its words name who couldn't be reached; a completion doesn't.
+  expect(data.model).toBeUndefined();
+  const died = transitionEvent(applied.transitions.find((t) => t.threadId === "s-d")!, state.threads.get("s-d")!, MACHINE).data as Record<string, unknown>;
+  expect(died.model).toBe("claude-haiku-5-5");
   // Every changed row is written back with its run, so the next restart diffs against it.
   const last = applied.threads.findLast((t) => t.summary.threadId === "s-a");
   expect([last?.lastRunId, last?.lastRunStatus]).toEqual(["a2", "completed"]);

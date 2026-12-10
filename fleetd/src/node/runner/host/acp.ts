@@ -52,27 +52,37 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
 
 /**
- * The words agy ends a turn with when it gave up on the model, past its own tries (some 2.5 minutes of them): a call
- * that got no answer (a dropped or reset connection, an endpoint that didn't answer), one the endpoint kept refusing
- * (`⚠ agent executor error: … Error 503, Message: …`), or a model that kept being busy. agy says it as the turn's last
- * line and answers the prompt `end_turn`, as if the work were done; fleetd ends the turn Failed in those words instead,
- * classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit), so the node tries the turn
- * again as it does Claude's.
+ * How agy ends a turn it gave up on the model in, past its own tries (some 2.5 minutes of them): a call that got no
+ * answer (a dropped or reset connection, an endpoint that didn't answer), one the endpoint kept refusing, or a model that
+ * kept being busy. It says why in a chunk of its own, one line between line breaks with a warning sign
+ * (`"\n⚠ There was a network issue connecting to the server, please try again.\n"`, `"\n⚠ agent executor error: … Error
+ * 503, Message: …\n"`), and answers the prompt `end_turn`, as if the work were done. fleetd ends the turn Failed in those
+ * words instead, classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit, a 400 a bad
+ * request), so the node tries a passing one again as it does Claude's.
  */
+const AGY_NOTICE = /^\n⚠\s*([^\n]+)\n$/u;
+/** agy 1.5's own words for it, which end a reply's last line as they are, the warning sign or not. */
 const AGY_GAVE_UP = [/^there was a network issue connecting to the server, please try again\.?$/i, /^our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
-/** agy's own failed turn, as it prints one: `⚠ ` first, only ever in agy's own words. */
-const AGY_FAILED = /^⚠\s*(agent executor error:.*)$/u;
+/** A notice in other words is agy's when it is the whole reply and says something failed. */
+const FAILED_WORDS = /\berror\b|\bfail|try again|network|connect|unavailable|timed? ?out|server|quota|exceeded|limit|overloaded|busy|traffic/i;
 
-/** agy's words for giving up, when `reply`'s last line is them, with the HTTP status they name. */
-export function gaveUp(reply: string): { text: string; status?: number } | undefined {
-  const last = reply.trimEnd().split("\n").pop()!.trim();
-  const failed = AGY_FAILED.exec(last)?.[1];
-  if (failed !== undefined) {
-    const status = Number(/\bError (\d{3})\b/.exec(failed)?.[1]);
-    return { text: failed, ...(status ? { status } : {}) };
-  }
-  const text = last.replace(/^\W+/u, "");
-  return AGY_GAVE_UP.some((r) => r.test(text)) ? { text } : undefined;
+/**
+ * agy's words for giving up, with the HTTP status they name, when the turn's reply ends with them: its known words as
+ * the reply's last line, or, in any words that say something failed, a reply that is all one chunk in a notice's shape
+ * (`last`, the turn's last chunk). The model's own text ends the turn as it is, a warning sign of its own included.
+ */
+export function gaveUp(reply: string, last = ""): { text: string; status?: number } | undefined {
+  const line = reply.trimEnd().split("\n").pop()!.trim().replace(/^\W+/u, "");
+  const notice = AGY_NOTICE.exec(last)?.[1]?.trim();
+  const text =
+    AGY_GAVE_UP.some((r) => r.test(line))
+      ? line
+      : notice !== undefined && reply.trim() === last.trim() && FAILED_WORDS.test(notice)
+        ? notice
+        : undefined;
+  if (text === undefined) return undefined;
+  const status = Number(/\bError:? (\d{3})\b/.exec(text)?.[1]);
+  return { text, ...(status ? { status } : {}) };
 }
 
 /** A glob as Claude's permission rules read one: `*` is any run of characters. */
@@ -236,6 +246,8 @@ export class AcpDriver {
   #thought = "";
   #thoughts = 0;
   #reply = "";
+  /** The running turn's last text chunk, as agy sent it: its give-up notice comes as one (`gaveUp`). */
+  #lastChunk = "";
   #woken: string | undefined;
   #minted = 0;
   #stderrTail = "";
@@ -554,6 +566,7 @@ export class AcpDriver {
     this.#cancelled = false;
     this.#runStderr = "";
     this.#reply = "";
+    this.#lastChunk = "";
     this.#limit = undefined;
     this.#limited = undefined;
     this.#sessionCostUsd = undefined;
@@ -665,9 +678,11 @@ export class AcpDriver {
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
   #replied(now: Now): RunOutcome {
-    const notice = this.#fx ? undefined : gaveUp(this.#reply);
+    const notice = this.#fx ? undefined : gaveUp(this.#reply, this.#lastChunk);
     if (notice === undefined) return { Completed: { text: this.#reply } };
-    return { Failed: this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
+    const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
+    // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
+    return { Failed: failure.class === "other" ? { ...failure, class: "network" } : failure };
   }
 
   #failure(e: FailureEvidence): RunFailure {
@@ -707,6 +722,7 @@ export class AcpDriver {
         this.#flushThought(now, out);
         if (!this.#text.id) this.#text = { id: `${runId}:m${++this.#text.n}`, text: "", n: this.#text.n };
         this.#text.text += text;
+        this.#lastChunk = text;
         out.events.push({ Delta: { message_id: this.#text.id, append: text } });
         return;
       }

@@ -8,7 +8,8 @@
 // set or prompt that comes while one is unanswered is logged as `{"overlap": <method>}`. On a Gemini key, the prompt
 // `call-model` asks the key's endpoint ($GOOGLE_GEMINI_BASE_URL) for the session's model as agy does, and says its answer.
 // `drop-once` ends its first turn as agy 1.5.14 does once its tries at a call that got no answer run out (its words as
-// the turn's last text, then `end_turn`), and every later turn as any other.
+// the turn's last text, then `end_turn`), and every later turn as any other; `notice <words>` ends its turn on a notice
+// in those words, after a tool call, as agy does.
 // `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
@@ -96,6 +97,13 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     dropped = true;
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reading the diff." } });
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ There was a network issue connecting to the server, please try again.\n" } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
+  if (text.startsWith("notice ")) {
+    const call = { toolCallId: "call-n", name: "view_file", kind: "read", title: "Read README.md", rawInput: { AbsolutePath: "README.md" } };
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reading." } });
+    update(sessionId, { sessionUpdate: "tool_call", status: "completed", ...call, rawOutput: { output: "readme" } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n⚠ ${text.slice(7)}\n` } });
     return void reply(id, { stopReason: "end_turn" });
   }
   if (text.includes("plan-limit:") && process.env.GEMINI_API_KEY !== "team-key") return void refuse(id, -32000, "You've hit your usage limit for Gemini 4 Argon.");
