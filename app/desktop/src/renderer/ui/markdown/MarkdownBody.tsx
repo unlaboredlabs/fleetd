@@ -254,6 +254,31 @@ const mentionCacheKey = (mentions: readonly MarkdownMention[] | undefined): stri
     ? ""
     : `\0${mentions.map((m) => `${m.kind}:${m.name}:${m.self ? "1" : "0"}:${m.href ?? ""}`).join("\0")}`;
 
+/**
+ * Plain-prose check: any block with none of Markdown's inline or block metacharacters, no URL/autolink, no entities,
+ * and no fleetd id refs renders identically to ReactMarkdown as `<p dir="auto">...</p>` without invoking micromark.
+ */
+const MD_SPECIAL = /[*_`[\]<>#|~\\!&:@\r\t]|(?:^|\n)[ ]*(?:[-+=]|\d+[.)]|[ ]{4})|[ ]{2,}\n|\n[ ]|www\./iu;
+
+const plainParagraph = (source: string, breaks: boolean): ReactElement | undefined => {
+  if (MD_SPECIAL.test(source)) return undefined;
+  const trimmed = source.trim();
+  if (trimmed === "" || trimmed.includes("\n\n")) return undefined;
+  const runs = splitRefs(trimmed);
+  if (runs.length !== 1 || typeof runs[0] !== "string") return undefined;
+  if (!breaks || !trimmed.includes("\n")) {
+    return <p dir="auto">{trimmed}</p>;
+  }
+  const lines = trimmed.split("\n");
+  const children: ReactNode[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) children.push(<br key={i} />);
+    const line = lines[i];
+    if (line !== undefined && line !== "") children.push(line);
+  }
+  return <p dir="auto">{children}</p>;
+};
+
 export function parsedBlock(source: string, blocks: boolean, breaks = false, mentions?: readonly MarkdownMention[]): ReactElement {
   const hasMentions = mentions !== undefined && mentions.length > 0;
   const key = `${blocks ? "1" : "0"}${breaks ? "1" : "0"}${mentionCacheKey(mentions)}${source}`;
@@ -263,19 +288,23 @@ export function parsedBlock(source: string, blocks: boolean, breaks = false, men
     parsed.set(key, hit);
     return hit;
   }
-  const plugins = hasMentions
-    ? breaks
-      ? [remarkGfm, softBreaks, mentionLinks(mentions), refLinks]
-      : [remarkGfm, mentionLinks(mentions), refLinks]
-    : breaks
-      ? REMARK_BREAKS
-      : REMARK;
-  const tree = ReactMarkdown({
-    children: source,
-    remarkPlugins: plugins,
-    components: componentsWithMentions(blocks, mentions),
-    skipHtml: true,
-  });
+  let tree: ReactElement | undefined;
+  if (!hasMentions) tree = plainParagraph(source, breaks);
+  if (tree === undefined) {
+    const plugins = hasMentions
+      ? breaks
+        ? [remarkGfm, softBreaks, mentionLinks(mentions), refLinks]
+        : [remarkGfm, mentionLinks(mentions), refLinks]
+      : breaks
+        ? REMARK_BREAKS
+        : REMARK;
+    tree = ReactMarkdown({
+      children: source,
+      remarkPlugins: plugins,
+      components: componentsWithMentions(blocks, mentions),
+      skipHtml: true,
+    });
+  }
   parsed.set(key, tree);
   if (parsed.size > PARSED_MAX) {
     const oldest = parsed.keys().next().value;

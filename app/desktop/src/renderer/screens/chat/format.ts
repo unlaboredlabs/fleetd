@@ -111,5 +111,19 @@ export function prLinks(md: string, href: (pr: PrKey) => string): string {
   return out + refs(md.slice(last));
 }
 
+const CLOCK_MAX = 2000;
+const clockCache = new Map<string, string>();
+
 /** "4:02 PM" (or "16:02", as the locale says it): a chat message's time (its day is the divider above it). */
-export const shortClock = (iso: string, timeZone?: string): string => clock(iso, timeZone);
+export const shortClock = (iso: string, timeZone?: string): string => {
+  const key = timeZone === undefined ? iso : `${iso}\0${timeZone}`;
+  const hit = clockCache.get(key);
+  if (hit !== undefined) return hit;
+  const out = clock(iso, timeZone);
+  clockCache.set(key, out);
+  if (clockCache.size > CLOCK_MAX) {
+    const oldest = clockCache.keys().next().value;
+    if (oldest !== undefined) clockCache.delete(oldest);
+  }
+  return out;
+};

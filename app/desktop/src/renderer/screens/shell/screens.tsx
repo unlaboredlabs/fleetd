@@ -1,8 +1,11 @@
 // The screen host: which component each route shows, so the router stays the one place routes meet screens.
-import { lazy, memo, Suspense, type ReactNode } from "react";
-import { preloadable, preloadWhenIdle } from "../../ui";
+import { lazy, memo, Suspense, useState, type ReactNode } from "react";
+import { cx, preloadable, preloadWhenIdle } from "../../ui";
+import { Boundary } from "../../src/Boundary";
 import { toHash, type Screen } from "./routes";
 import { ChatScreen } from "../chat";
+import type { ProjectRef } from "../chat/slots";
+import s from "./shell.module.css";
 // Small, and in the title row of both its tabs: not a chunk of its own.
 import { FactoryTabs } from "../factory/FactoryTabs";
 
@@ -55,6 +58,92 @@ export const screenPart = (screen: Screen): { key: string; words: string } => {
       return { key: `session:${screen.session}`, words: "the screen" };
   }
 };
+
+/**
+ * Keeps the most recently visited bots' chats mounted in isolated `contain: strict` slots with `visibility: hidden`
+ * so switching back to a warm bot flips visibility in one frame with its DOM, Chromium layout tree and scroll position
+ * untouched, while `active={false}` gates window-level chrome (title bar, commands, island, clocks). Bounded to
+ * `CHAT_POOL_MAX` entries and reset on hub switches to keep memory tight.
+ */
+const CHAT_POOL_MAX = 6;
+
+interface PooledChat {
+  readonly key: string;
+  readonly project: ProjectRef;
+  readonly message: string | null;
+}
+
+interface PoolState {
+  readonly hub: string;
+  /** Stable DOM order so switching bots never moves sibling nodes; only evicted slots are removed. */
+  readonly entries: readonly PooledChat[];
+  /** Most-recently-used keys (oldest at index 0). */
+  readonly lru: readonly string[];
+}
+
+export const ChatPool = memo(
+  function ChatPool({ hub, active }: { hub: string; active: Extract<Screen, { id: "project" }> | null }) {
+    const activeKey = active === null ? null : `${active.project.machineId}/${active.project.projectId}`;
+    const [pool, setPool] = useState<PoolState>(() => ({
+      hub,
+      entries: active === null || activeKey === null ? [] : [{ key: activeKey, project: active.project, message: active.message }],
+      lru: activeKey === null ? [] : [activeKey],
+    }));
+
+    if (pool.hub !== hub) {
+      setPool({
+        hub,
+        entries: active === null || activeKey === null ? [] : [{ key: activeKey, project: active.project, message: active.message }],
+        lru: activeKey === null ? [] : [activeKey],
+      });
+    } else if (active !== null && activeKey !== null) {
+      const existing = pool.entries.find((e) => e.key === activeKey);
+      const needsLru = pool.lru.at(-1) !== activeKey;
+      const needsMsg = existing !== undefined && existing.message !== active.message;
+      if (existing === undefined || needsLru || needsMsg) {
+        const nextLru = [...pool.lru.filter((k) => k !== activeKey), activeKey];
+        let nextEntries: readonly PooledChat[];
+        if (existing === undefined) {
+          let evicted: string | undefined;
+          if (nextLru.length > CHAT_POOL_MAX) {
+            evicted = nextLru.shift();
+          }
+          nextEntries = [...pool.entries.filter((e) => e.key !== evicted), { key: activeKey, project: active.project, message: active.message }];
+        } else if (needsMsg) {
+          nextEntries = pool.entries.map((e) => (e.key === activeKey ? { ...e, message: active.message } : e));
+        } else {
+          nextEntries = pool.entries;
+        }
+        setPool({ hub, entries: nextEntries, lru: nextLru });
+      }
+    }
+
+    return (
+      <>
+        {pool.entries.map((entry) => {
+          const isActive = entry.key === activeKey;
+          return (
+            <div key={`${pool.hub}:${entry.key}`} className={cx(s.chatSlot, !isActive && s.chatHidden)} aria-hidden={!isActive || undefined}>
+              <Boundary part="the chat">
+                <ChatScreen project={entry.project} active={isActive} {...(entry.message !== null ? { message: entry.message } : {})} />
+              </Boundary>
+            </div>
+          );
+        })}
+      </>
+    );
+  },
+  (a, b) => {
+    if (a.hub !== b.hub) return false;
+    if (a.active === b.active) return true;
+    if (a.active === null || b.active === null) return false;
+    return (
+      a.active.project.machineId === b.active.project.machineId &&
+      a.active.project.projectId === b.active.project.projectId &&
+      a.active.message === b.active.message
+    );
+  },
+);
 
 /**
  * The screen the route names. Drawn again only when the screen changes, not the panel's view beside it (a project's

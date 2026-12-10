@@ -7,7 +7,7 @@
 // centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
-import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, memo, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
@@ -148,7 +148,7 @@ export function useEnter(arrival: Arrival | undefined, step = 0): { className?: 
 /** One to three emoji and nothing else: shown large, without a bubble, as a messaging app does. */
 const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*\s*){1,3}$/u;
 
-function BubbleLine(props: {
+const BubbleLine = memo(function BubbleLine(props: {
   item: ChatItem;
   bubble: Bubble;
   first: boolean;
@@ -284,7 +284,7 @@ function BubbleLine(props: {
       </span>
     </div>
   );
-}
+});
 
 /**
  * The message of yours a lead bubble answers, quoted small above it, after its writer's first name where the hub gives
@@ -309,7 +309,7 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
   );
 }
 
-export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: { row: Extract<Row, { kind: "message" }>; project?: ProjectRef | undefined; mineLatest: boolean; afterRelay?: boolean | undefined; enter?: Arrival | undefined }) {
+export const MessageView = memo(function MessageView({ row: r, project, mineLatest, afterRelay, enter }: { row: Extract<Row, { kind: "message" }>; project?: ProjectRef | undefined; mineLatest: boolean; afterRelay?: boolean | undefined; enter?: Arrival | undefined }) {
   const i = r.item;
   const actions = useBubbleActions();
   const projectRef = project ?? actions?.project;
@@ -484,4 +484,4 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
       </div>
     </ImageViewerContext.Provider>
   );
-}
+});

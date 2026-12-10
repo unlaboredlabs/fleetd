@@ -57,8 +57,10 @@ it("no workspace: Delete account reads what goes, asks for the email typed back,
   await show({ at: "no-team", email: "lee@example.com", removed: "You were removed from acme." });
   actions.accountPreview.mockResolvedValueOnce({ ok: true, preview: { email: "lee@example.com", deletes: [], leaves: [], blocked: [] } });
   await press("Delete account…");
-  expect(actions.accountPreview).toHaveBeenCalledOnce();
-  expect(document.body.textContent).toContain("Your sign-in and its history are erased.");
+  await vi.waitFor(() => {
+    expect(actions.accountPreview).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain("Your sign-in and its history are erased.");
+  });
   const input = document.body.querySelector<HTMLInputElement>("input[type=email]");
   if (input === null) throw new Error("no email field");
   await act(async () => {

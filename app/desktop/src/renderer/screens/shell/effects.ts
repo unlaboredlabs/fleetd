@@ -198,11 +198,17 @@ export const useDockBadge = (): void => {
 export const useModHeld = (): boolean => {
   const [held, setHeld] = useState(false);
   useEffect(() => {
+    let cur = false;
+    const set = (next: boolean) => {
+      if (next === cur) return;
+      cur = next;
+      setHeld(next);
+    };
     const update = (event: KeyboardEvent) => {
       const mod = platform === "darwin" ? event.metaKey : event.ctrlKey;
-      setHeld(mod && !event.shiftKey && !event.altKey);
+      set(mod && !event.shiftKey && !event.altKey);
     };
-    const release = () => setHeld(false);
+    const release = () => set(false);
     window.addEventListener("keydown", update);
     window.addEventListener("keyup", update);
     window.addEventListener("blur", release);

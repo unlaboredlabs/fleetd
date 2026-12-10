@@ -1,6 +1,7 @@
 // Checklists, and an image or clip already on the hub (attachment_get, its preview read once the bubble is on screen). In the chat
 // an image opens large in the viewer when clicked, and saves or copies from its own button and menu (../picture.tsx); a
 // clip plays where it is.
+import { memo } from "react";
 import { Check, Circle } from "lucide-react";
 import type { AttachmentBlock, ChecklistBlock } from "../../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../../shared/transfer";
@@ -13,7 +14,7 @@ import { useOpenImage } from "../viewing";
 import { Picture } from "../picture";
 import b from "./blocks.module.css";
 
-export function Checklist({ list }: { list: ChecklistBlock }) {
+export const Checklist = memo(function Checklist({ list }: { list: ChecklistBlock }) {
   const done = list.items.filter((i) => i.done).length;
   return (
     <div className={b.card} data-block="checklist">
@@ -35,7 +36,7 @@ export function Checklist({ list }: { list: ChecklistBlock }) {
       </ul>
     </div>
   );
-}
+});
 
 /** The box an image block fits in: blocks.module.css .media's widest and .mediaItem's tallest. */
 const MEDIA_MAX = { width: 420, height: 320 } as const;
@@ -50,7 +51,7 @@ const waitBox = (media: AttachmentBlock) => {
   return { width: fit.width, height: "auto", maxWidth: "100%", aspectRatio: `${String(fit.width)} / ${String(fit.height)}` };
 };
 
-export function Media({ media, clip }: { media: AttachmentBlock; clip: boolean }) {
+export const Media = memo(function Media({ media, clip }: { media: AttachmentBlock; clip: boolean }) {
   const project = useBlockProject();
   const open = useOpenImage();
   const [seen, box] = useSeen();
@@ -91,4 +92,4 @@ export function Media({ media, clip }: { media: AttachmentBlock; clip: boolean }
       ) : null}
     </figure>
   );
-}
+});

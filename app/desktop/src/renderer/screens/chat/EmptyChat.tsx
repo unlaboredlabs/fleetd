@@ -5,7 +5,7 @@ import { Text } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { projectKey } from "../../src/data/store";
 import { runCommand } from "../palette";
-import { useDraft } from "./drafts";
+import { useDrafts } from "./drafts";
 import type { ProjectRef } from "./slots";
 import s from "./view.module.css";
 
@@ -23,7 +23,8 @@ export const NO_REPO_STARTERS = [
 ] as const;
 
 export function EmptyChat({ project, title, pictured }: { project: ProjectRef; title: string; pictured?: ProjectSummary | undefined }) {
-  const [, setDraft] = useDraft(projectKey(project));
+  const drafts = useDrafts();
+  const key = projectKey(project);
   const starters = (pictured?.repos?.length ?? 0) > 0 ? STARTERS : NO_REPO_STARTERS;
   return (
     <div className={s.empty} data-entry="empty">
@@ -39,7 +40,7 @@ export function EmptyChat({ project, title, pictured }: { project: ProjectRef; t
               type="button"
               className={s.starter}
               onClick={() => {
-                setDraft((d) => ({ ...d, text }));
+                drafts.set(key, (d) => ({ ...d, text }));
                 runCommand("composer.focus");
               }}
             >

@@ -164,16 +164,22 @@ export function cachedTokens(code: string, lang: CodeLang): Tokens | undefined {
   return hit;
 }
 
-/** Tokens for a block, or null when it is too big to highlight (render it plain). */
-export async function highlight(code: string, lang: CodeLang): Promise<Tokens | null> {
+const isAborted = (signal?: { readonly aborted: boolean }): boolean => signal?.aborted === true;
+
+/** Tokens for a block, or null when it is too big to highlight (render it plain) or cancelled before running. */
+export async function highlight(code: string, lang: CodeLang, signal?: { readonly aborted: boolean }): Promise<Tokens | null> {
   if (!canHighlight(code)) return null;
   const hit = cachedTokens(code, lang);
   if (hit) return hit;
+  if (isAborted(signal)) return null;
   const h = await highlighter();
+  if (isAborted(signal)) return null;
   await ensureLang(h, lang);
+  if (isAborted(signal)) return null;
   const mine = turn.then(nextTask);
   turn = mine;
   await mine;
+  if (isAborted(signal)) return null;
   const again = cachedTokens(code, lang);
   if (again) return again;
   const tokens = h.codeToTokensBase(code, { lang, theme: THEME, tokenizeMaxLineLength: MAX_LINE, tokenizeTimeLimit: 500 }).map(joinTokens);

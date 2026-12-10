@@ -30,6 +30,7 @@ import { AgentMenu, StateDot, useModelWord } from "./parts";
 import s from "./agents.module.css";
 
 const ALL = {} as const;
+const agentHeights = new Map<string | number, number>();
 
 export const isLine = (item: GroupLine | LiveAgent): item is GroupLine => "group" in item;
 
@@ -58,6 +59,16 @@ const keyOf = (item: Item): string => {
   if ("wait" in item) return `wait:${item.wait.id}`;
   if ("session" in item) return `session:${item.session.id}`;
   return isLine(item) ? item.group : item.id;
+};
+
+const heightTokenOf = (item: Item): unknown => {
+  if ("fold" in item) return item.label;
+  if ("other" in item) return `${item.row.title}|${item.row.meta}|${item.row.tag}`;
+  if ("note" in item) return item.note;
+  if ("screens" in item) return "screens";
+  if ("wait" in item) return item.wait;
+  if ("session" in item) return item.session;
+  return isLine(item) ? item.title : `${item.row.title}|${item.row.status}`;
 };
 
 /**
@@ -195,6 +206,8 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
           <VirtualList
             items={shown ?? []}
             getKey={(x) => keyOf(x.item)}
+            heights={agentHeights}
+            getHeightToken={(x) => heightTokenOf(x.item)}
             virtualizerRef={list}
             renderItem={({ item: a, leaving }) => {
               const row =

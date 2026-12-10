@@ -3,15 +3,14 @@
 // layer's call and land here even if the view has gone. The words also outlive the app (persistDrafts); files
 // don't, since an upload the hub never saw sent isn't worth keeping.
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { AttachmentMime, AttachmentRef, ChatMention } from "../../../shared/contracts";
+import { ATTACHMENT_MAX_BYTES, CHAT_TEXT_MAX, type AttachmentMime, type AttachmentRef, type ChatMention } from "../../../shared/contracts";
 import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
-import { ATTACHMENT_MAX_BYTES } from "../../../shared/contracts";
 import { sendFile, type Wait } from "../../../shared/transfer";
 import { TAKES } from "../../../shared/files";
 import { fmtBytes, looksText, MAX_ATTACHMENTS, mimeFor, TEXT_HEAD, thumbnail, toBase64 } from "./attachments";
@@ -48,7 +47,20 @@ type State = Readonly<Record<string, Draft>>;
 
 export interface Drafts {
   readonly store: StoreApi<State>;
+  /** Current draft for `key`, synchronously up to date even during fast uncontrolled typing. */
+  get(key: string): Draft;
   set(key: string, next: (now: Draft) => Draft): void;
+  /**
+   * Updates `key`'s typed text (and clears any stale error) without bumping the external-change revision: the
+   * composer's uncontrolled textarea already shows the text, so normal prose keystrokes avoid re-rendering React.
+   */
+  type(key: string, text: string, mentions?: readonly DraftMention[]): void;
+  /** Revision incremented only when `key`'s draft changes externally (send, recall, restore, mention, cross-tab sync). */
+  externalRev(key: string): number;
+  /** Subscribes to plain-prose text changes that bypassed the Zustand store; returns unsubscribe. */
+  onTextChange(fn: () => void): () => void;
+  /** Non-empty draft texts across all projects (including fast-path typed text), for persistence. */
+  allTexts(): Record<string, string>;
   /** Uploads each file (attachment_put); a refused one says why. */
   attach(key: string, files: readonly File[]): void;
   /** A file whose upload failed, uploaded again in its place. */
@@ -107,8 +119,16 @@ export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: A
   return sent.ok ? { ok: true, ref: { attachmentId: sent.attachmentId, name: file.name, mime, bytes: sent.bytes } } : sent;
 }
 
+const isSendableText = (text: string): boolean => {
+  const n = text.trim().length;
+  return n > 0 && n <= CHAT_TEXT_MAX;
+};
+
 export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Record<string, string>> = {}): Drafts {
   const store = createStore<State>(() => Object.fromEntries(Object.entries(saved).map(([k, text]) => [k, { text, attached: [] }])));
+  const extRevs = new Map<string, number>();
+  const liveTexts = new Map<string, string>();
+  const textListeners = new Set<() => void>();
   let nextLocal = 0;
   // Each file's upload under way, by its local id, with the file, for a message sent before it finished.
   const uploading = new Map<number, { readonly done: Promise<Upload | undefined>; readonly file: File }>();
@@ -120,11 +140,17 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
     };
     done.then(over, over);
   };
-  const set = (key: string, next: (now: Draft) => Draft) =>
+  const write = (key: string, next: (now: Draft) => Draft, external: boolean) =>
     store.setState((s) => {
-      const prev = s[key];
+      const base = s[key];
+      const live = liveTexts.get(key);
+      if (live !== undefined) liveTexts.delete(key);
+      const prev = live === undefined ? base : { ...(base ?? emptyDraft), text: live };
       const d = next(prev ?? emptyDraft);
-      if (d === prev) return s;
+      if (d === base && live === undefined) return s;
+      if (external && d.text !== (prev?.text ?? "")) {
+        extRevs.set(key, (extRevs.get(key) ?? 0) + 1);
+      }
       if (isEmpty(d)) {
         if (!(key in s)) return s;
         const { [key]: _dropped, ...rest } = s;
@@ -132,6 +158,64 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       }
       return { ...s, [key]: d };
     }, true);
+  const set = (key: string, next: (now: Draft) => Draft) => write(key, next, true);
+  const type = (key: string, text: string, mentions?: readonly DraftMention[]) => {
+    // Ultra-fast path for plain-prose typing: when no UI-visible composer flag (sendable, @, $, mentions, error)
+    // changed, keep text in liveTexts without touching Zustand or notifying React subscribers at all.
+    if (mentions === undefined) {
+      const stored = store.getState()[key];
+      if (
+        stored !== undefined &&
+        stored.error === undefined &&
+        (stored.mentions?.length ?? 0) === 0 &&
+        (stored.pendingMentions?.length ?? 0) === 0 &&
+        isSendableText(text) === isSendableText(stored.text) &&
+        text.includes("@") === stored.text.includes("@") &&
+        text.includes("$") === stored.text.includes("$")
+      ) {
+        const cur = liveTexts.get(key) ?? stored.text;
+        if (cur === text) return;
+        liveTexts.set(key, text);
+        for (const fn of textListeners) fn();
+        return;
+      }
+    }
+    write(
+      key,
+      (d) => {
+        const nextMentions = mentions === undefined ? d.mentions : mentions.length > 0 ? mentions : undefined;
+        if (d.text === text && d.error === undefined && d.mentions === nextMentions) return d;
+        const { error: _e, ...rest } = d;
+        return { ...rest, text, ...(nextMentions === undefined ? { mentions: undefined } : { mentions: nextMentions }) };
+      },
+      false,
+    );
+  };
+  const get = (key: string): Draft => {
+    const base = store.getState()[key];
+    const live = liveTexts.get(key);
+    if (live !== undefined) return { ...(base ?? emptyDraft), text: live };
+    return base ?? emptyDraft;
+  };
+  const externalRev = (key: string): number => extRevs.get(key) ?? 0;
+  const onTextChange = (fn: () => void): (() => void) => {
+    textListeners.add(fn);
+    return () => {
+      textListeners.delete(fn);
+    };
+  };
+  const allTexts = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const state = store.getState();
+    for (const [k, d] of Object.entries(state)) {
+      const t = liveTexts.get(k) ?? d.text;
+      if (t.trim() !== "") out[k] = t;
+    }
+    for (const [k, t] of liveTexts) {
+      if (!(k in out) && t.trim() !== "") out[k] = t;
+    }
+    return out;
+  };
   const settle = (key: string, local: number, upload: Upload | undefined, error?: string, file?: File) =>
     set(key, (d) => ({
       ...d,
@@ -146,7 +230,12 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
   };
   return {
     store,
+    get,
     set,
+    type,
+    externalRev,
+    onTextChange,
+    allTexts,
     restore: (key, text, files, mentions) =>
       set(key, (d) => {
         const room = Math.max(0, MAX_ATTACHMENTS - d.attached.length);
@@ -261,11 +350,12 @@ export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, str
 /** Keeps each project's words in `storage` as they change. Returns the flush, which writes a pending change now. */
 export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" | "removeItem">): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastChangeAt = 0;
   let last = "";
   const write = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    const texts = Object.fromEntries(Object.entries(drafts.store.getState()).flatMap(([k, d]) => (d.text.trim() === "" ? [] : [[k, d.text] as const])));
+    const texts = drafts.allTexts();
     const json = JSON.stringify(texts);
     if (json === last) return;
     last = json;
@@ -276,10 +366,24 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
       // Storage full or unavailable: the words still live for the window's life.
     }
   };
+  const onDue = () => {
+    timer = undefined;
+    const remaining = SAVE_AFTER_MS - (Date.now() - lastChangeAt);
+    if (remaining > 0) {
+      timer = setTimeout(onDue, remaining);
+      return;
+    }
+    write();
+  };
+  // Avoid clearTimeout/setTimeout churn on every keystroke: arm one timer and extend it once if typing continued.
+  const schedule = () => {
+    lastChangeAt = Date.now();
+    if (timer === undefined) timer = setTimeout(onDue, SAVE_AFTER_MS);
+  };
+  drafts.onTextChange(schedule);
   drafts.store.subscribe((next, prev) => {
-    if (timer !== undefined) return;
     if (Object.keys(next).length === Object.keys(prev).length && Object.entries(next).every(([k, d]) => prev[k]?.text === d.text)) return;
-    timer = setTimeout(write, SAVE_AFTER_MS);
+    schedule();
   });
   return () => {
     if (timer !== undefined) write();
@@ -339,4 +443,70 @@ export function useDraft(key: string): [Draft, (next: (now: Draft) => Draft) => 
   const draft = useStore(drafts.store, (s) => s[key] ?? emptyDraft);
   const set = useCallback((next: (now: Draft) => Draft) => drafts.set(key, next), [drafts, key]);
   return [draft, set, drafts];
+}
+
+/**
+ * The slice of a project's draft that affects the composer's rendered React tree. During plain prose typing (no `@`,
+ * no `$`, no mentions, no error, and sendability unchanged), every field stays identical so `ChatComposer` skips
+ * re-rendering completely while the native `<textarea>` handles keystrokes directly.
+ */
+export interface ComposerDraftView {
+  /** Live text when `@`, `$`, or structured mentions are active; empty string during plain-prose fast typing. */
+  readonly liveText: string;
+  readonly hasAt: boolean;
+  readonly hasDollar: boolean;
+  readonly sendable: boolean;
+  readonly attached: readonly Attached[];
+  readonly mentions: readonly DraftMention[] | undefined;
+  readonly pendingMentions: readonly ChatMention[] | undefined;
+  readonly error: string | undefined;
+  /** Bumps only when text changed outside typing (send, recall, restore, mention/skill pick, cross-tab sync). */
+  readonly rev: number;
+}
+
+export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: Draft) => Draft) => void, Drafts] {
+  const drafts = useDrafts();
+  const prev = useRef<{ key: string; view: ComposerDraftView } | null>(null);
+  const view = useStore(drafts.store, (s) => {
+    const d = s[key] ?? emptyDraft;
+    const text = d.text;
+    const hasAt = text.includes("@");
+    const hasDollar = text.includes("$");
+    const hasMentions = (d.mentions?.length ?? 0) > 0 || (d.pendingMentions?.length ?? 0) > 0;
+    const liveText = hasAt || hasDollar || hasMentions ? text : "";
+    const trimmedLen = text.trim().length;
+    const sendable = trimmedLen > 0 && trimmedLen <= CHAT_TEXT_MAX;
+    const rev = drafts.externalRev(key);
+    const cached = prev.current;
+    if (
+      cached !== null &&
+      cached.key === key &&
+      cached.view.liveText === liveText &&
+      cached.view.hasAt === hasAt &&
+      cached.view.hasDollar === hasDollar &&
+      cached.view.sendable === sendable &&
+      cached.view.attached === d.attached &&
+      cached.view.mentions === d.mentions &&
+      cached.view.pendingMentions === d.pendingMentions &&
+      cached.view.error === d.error &&
+      cached.view.rev === rev
+    ) {
+      return cached.view;
+    }
+    const next: ComposerDraftView = {
+      liveText,
+      hasAt,
+      hasDollar,
+      sendable,
+      attached: d.attached,
+      mentions: d.mentions,
+      pendingMentions: d.pendingMentions,
+      error: d.error,
+      rev,
+    };
+    prev.current = { key, view: next };
+    return next;
+  });
+  const set = useCallback((next: (now: Draft) => Draft) => drafts.set(key, next), [drafts, key]);
+  return [view, set, drafts];
 }
