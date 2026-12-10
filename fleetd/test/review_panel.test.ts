@@ -363,3 +363,35 @@ test("a late blocking verdict on a real carried rebase (including from another c
   expect(k.change(55).state).toBe("reviewing");
   expect(k.gh.pulls.get(55)!.merged).toBe(false);
 });
+
+test("carrying an approved round-2 PR with a dropped unchanged-line finding still merges", async () => {
+  const { k, verdict, reviews } = lab(["claude"]);
+  k.commitMain({ "a.ts": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n" });
+  k.pr(70, "fleetd/T70-a", { "a.ts": "l1\nl2\nl3\nl4X\nl5\nl6\nl7\nl8\nl9\nl10X\n" });
+  const c1 = await k.enqueue(70);
+  await verdict("T50", c1.headSha, [bug("a.ts", 4, { repro })]);
+  k.pr(70, "fleetd/T70-a", { "a.ts": "l1\nl2\nl3\nl4FIXED\nl5\nl6\nl7\nl8\nl9\nl10X\n" });
+  await k.settle();
+  const c2 = k.change(70);
+  const r2Task = [...k.host.tasks.keys()].at(-1)!;
+  k.db.conn
+    .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, 1, 0, ?)")
+    .run(
+      r2Task,
+      c2.headSha,
+      JSON.stringify({
+        taskId: r2Task,
+        prHeadSha: c2.headSha,
+        blocking: 1,
+        nonBlocking: 0,
+        summary: "ran",
+        findings: [bug("a.ts", 10, { repro })],
+        resolved: [{ id: "M1", status: "fixed", why: "fixed" }],
+      }),
+    );
+  await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId: r2Task, prHeadSha: c2.headSha, blocking: 1, nonBlocking: 0 } });
+  expect(k.change(70).state).toBe("ready");
+  k.commitMain({ "a.ts": "l1\nl2X\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n", "b.ts": "x\n" });
+  await k.settle();
+  expect(k.gh.pulls.get(70)!.merged).toBe(true);
+});

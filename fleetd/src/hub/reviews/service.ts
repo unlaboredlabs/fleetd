@@ -438,7 +438,7 @@ export class Reviews implements ReviewGate {
     return {
       round,
       connectedCompanies: connected,
-      ...(!isCarried && round >= 2 && changedSinceRound1 !== undefined ? { changedSinceRound1 } : {}),
+      ...(round >= 2 && changedSinceRound1 !== undefined ? { changedSinceRound1 } : {}),
       ...(earlierMustFixes.length > 0 ? { earlierMustFixes } : {}),
     };
   }
