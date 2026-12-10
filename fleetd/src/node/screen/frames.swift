@@ -787,7 +787,8 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
   var screen = (0, 0)
 
   func start() {
-    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
+    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
+      guard let self else { return }
       guard let content else { fail("macOS refused the screen's content: \(error?.localizedDescription ?? "no answer")") }
       let main = CGMainDisplayID()
       guard let display = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else { fail("no display") }
