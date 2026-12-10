@@ -295,8 +295,12 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
 
       <ListSection header="Bot" plain>
         <ListRow title="Who merges" value={mergesOf(p) === "people" ? "You" : "fleetd"} {...(live ? { onPress: () => navigation.navigate("WhoMerges", { key }) } : {})} />
-        {/* Only while lines wait for this person's OK: the rest of its memory is the desktop's. */}
-        {heldCount > 0 ? <ListRow title="Memory" value={heldValue(heldCount)} valueDot={t.warning} {...(live ? { onPress: () => navigation.navigate("Memory", { key }) } : {})} /> : null}
+        {/* Bot memory and recent memory changes (with Undo): always reachable here, with an amber count while held rules wait for an admin's OK. */}
+        <ListRow
+          title="Memory"
+          {...(heldCount > 0 ? { value: heldValue(heldCount), valueDot: t.warning } : {})}
+          {...(live ? { onPress: () => navigation.navigate("Memory", { key }) } : {})}
+        />
         {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
         <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
         {artifactsShown(state.hub) ? <ListRow title="Artifacts" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}

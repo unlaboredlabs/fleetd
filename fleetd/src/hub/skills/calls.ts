@@ -21,14 +21,14 @@ export function registerLeadCalls(hub: Hub): void {
 
 const invalid = (why: string) => new ToolError("invalid", `Invalid ${why}.`);
 
-/** The quiet chat line of a skill a lead installed: its name, and `source@commit`. */
+/** Records an installed skill as transient status + Activity. */
 function posted(hub: Hub, r: ProjectRef, kept: Kept, source: string, commit: string): void {
   const from = jsTake(`${source}@${commit.slice(0, 12)}`, 280) || "its source";
-  const version = kept.changed?.version ?? 1;
-  chat(hub).add(r, {
-    author: "system",
-    text: `Installed the skill ${kept.name} from ${from}`,
-    skillSaved: { name: kept.name, version, created: version === 1, why: `installed from ${from}`, installed: from },
+  chat(hub).activity(r, {
+    kind: "skill",
+    label: `Installed skill ${kept.name}`,
+    detail: `Installed the skill ${kept.name} from ${from}`,
+    skillName: kept.name,
   });
 }
 
@@ -80,10 +80,11 @@ function save(hub: Hub, caller: LeadCaller, call: LeadCall): Record<string, unkn
   const kept = skills.set("project", r, name, text, false, versions.agent(titleOf(hub, r), why, nowMs(hub.clock)));
   const version = kept.changed?.version ?? 1;
   changed(hub, r, [name], caller.by);
-  chat(hub).add(r, {
-    author: "system",
-    text: created ? `Saved a new skill, ${name}: ${why}` : `Updated the skill ${name}: ${why}`,
-    skillSaved: { name, version, created, why },
+  chat(hub).activity(r, {
+    kind: "skill",
+    label: created ? `Saved skill ${name}` : `Updated skill ${name}`,
+    detail: created ? `Saved a new skill, ${name}: ${why}` : `Updated the skill ${name}: ${why}`,
+    skillName: name,
   });
   const off = versions.uses(hub.db, r).get(name)?.off === true;
   return {

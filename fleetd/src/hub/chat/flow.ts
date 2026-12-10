@@ -41,7 +41,6 @@ import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
-import { mention } from "../people/mention.ts";
 import { writer as writerName } from "../people/store.ts";
 import { prompts } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
@@ -660,24 +659,6 @@ export async function showRequest(hub: Hub, id: string): Promise<void> {
 }
 
 /**
- * A project's max-agents change is one quiet line in its chat, its event's summary with the person who made it as a
- * mention; a fleet-wide change says nothing.
- */
-export async function capLine(hub: Hub, seq: number, data: unknown, summary: string): Promise<void> {
-  const { projectRef: p, by } = (data as { projectRef?: ProjectRef; by?: PersonRef } | undefined) ?? {};
-  if (typeof p?.machineId !== "string" || typeof p.projectId !== "string") return;
-  const r = { machineId: p.machineId, projectId: p.projectId };
-  const named = by === undefined ? "" : ` By ${by.name}.`;
-  const text = by !== undefined && summary.endsWith(named) ? `${summary.slice(0, -named.length)} By ${mention(by)}.` : summary;
-  try {
-    await ensure(hub, r);
-    chat(hub).add(r, { author: "system", text, source: `cap:${seq}` });
-  } catch (error) {
-    console.warn("chat: max agents line not added:", error);
-  }
-}
-
-/**
  * The start of the follower: takes the event cursor, then shows every open request and brings every chat item that
  * still reads open or approved in line with its request. Returns the cursor to follow from.
  */
@@ -800,18 +781,24 @@ async function stopAll(hub: Hub, caller: Caller, r: ProjectRef, reason: string |
   return { orders, agents: cancelled, ...stopLine(lead, cancelled, left, offTrain) };
 }
 
-/** `chat_stop`: the chat's Stop, the same stop as `project_stop`. The same clientRequestId returns the line it wrote and stops nothing again. */
+/** Recent `chat_stop` results by source (`stop:<keyId>:<clientRequestId>`), so retries are idempotent without chat rows. */
+const stopResults = (hub: Hub) => hub.area("chat_stops", () => new Map<string, { stopped: boolean; summary: string }>());
+
+/** `chat_stop`: the chat's Stop, the same stop as `project_stop`. The same clientRequestId returns the summary and stops nothing again. */
 export async function chatStop(hub: Hub, caller: Caller, input: ChatStopInput): Promise<ChatStopOutput> {
   const r = input.projectRef;
   stopCaller(caller, "chat_stop", r);
   const source = `stop:${caller.keyId}:${input.clientRequestId}`;
-  const stored = chat(hub).bySource(r, source);
-  if (stored) return { message: stored, stopped: stored.text.startsWith("Stopped") };
+  const seen = stopResults(hub);
+  const prior = seen.get(source);
+  if (prior) return { stopped: prior.stopped, summary: prior.summary };
   const done = await stopAll(hub, caller, r, undefined);
   await ensure(hub, r);
-  const { message } = chat(hub).add(r, { author: "system", text: done.text, source, endsWait: true });
+  if (seen.size > 500) seen.clear();
+  seen.set(source, { stopped: done.any, summary: done.text });
+  chat(hub).activity(r, { kind: "stop", label: done.text, endsWait: true });
   state(hub, r);
-  return { message, stopped: done.any };
+  return { stopped: done.any, summary: done.text };
 }
 
 /** `project_stop`: `stopAll`, with counts. The lead hears it; the lead and the chat stay. */
@@ -820,10 +807,10 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   stopCaller(caller, "project_stop", r);
   const done = await stopAll(hub, caller, r, input.reason);
   await ensure(hub, r);
-  // Like chat_stop's line, it ends the wait on the person's message: an interrupted turn is never asked again.
-  const { message } = chat(hub).add(r, { author: "system", text: done.text, endsWait: true });
+  // Like chat_stop, it ends the wait on the person's message: an interrupted turn is never asked again.
+  chat(hub).activity(r, { kind: "stop", label: done.text, endsWait: true });
   state(hub, r);
-  return { cancelled: done.agents, message, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
+  return { cancelled: done.agents, summary: done.text, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }
 
 /** A lead's reply is final: the blocks in it that didn't show, in one line with its next wake. */
@@ -994,7 +981,6 @@ const FOLLOWED: HubEventType[] = [
   "write.delivered",
   "request.opened",
   "request.updated",
-  "agents.cap",
 ];
 
 /** The events that end a lead's run. */
@@ -1004,8 +990,6 @@ const RUN_ENDS: HubEventType[] = ["thread.completed", "thread.failed", "thread.i
 async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
   const signal = hub.shutdown.signal;
   switch (event.type) {
-    case "agents.cap":
-      return capLine(hub, event.seq, event.data, event.summary);
     case "request.opened":
     case "request.updated": {
       const id = (event.data as { requestId?: unknown } | undefined)?.requestId;
@@ -1053,7 +1037,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
   // while a next turn already runs, which may still answer it.
   if (event.type === "thread.completed" && read && !leadWorking(hub, r)) {
     try {
-      unanswered(hub, r, thread, event.seq);
+      if (unanswered(hub, r, thread, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
     }

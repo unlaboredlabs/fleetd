@@ -12,6 +12,7 @@ import {
   applyHistory,
   emptyChat,
   heldChat,
+  isChatVisible,
   joinWindow,
   mergeMessages,
   mergeLive,
@@ -20,12 +21,14 @@ import {
   upsertSend,
   type CallResult,
   type Chat,
+  type ChatActivityEventData,
   type ChatHistoryOutput,
   type ChatMessage,
   type ChatMessageEventData,
   type ChatMessagePin,
   type ChatMessagePinsEventData,
   type ChatSend,
+  type TransientStatus,
   type FleetStatus,
   type HubError,
   type HubEvent,
@@ -154,6 +157,10 @@ export interface State {
    * ended without a reply ends the bot's wait in the reply's place too (wake.ts). Absent from a cache before it.
    */
   readonly turnEnded?: Readonly<Record<Key, number>> | undefined;
+  /** When a wait-ending activity (`chat.activity` with `endsWait: true`) last ended a wait (hub epoch ms). */
+  readonly waitEnded?: Readonly<Record<Key, number>> | undefined;
+  /** The latest live `chat.activity` event per chat, shown transiently under the lead's bubble. */
+  readonly chatActivity?: Readonly<Record<Key, TransientStatus>> | undefined;
   /** Why each blocked bot can't start, as Status last said it ("" with no reason); absent: not blocked. */
   readonly blocked?: Readonly<Record<Key, string>> | undefined;
   /** The blocked bots whose block is a usage pause, each with the machine Resume (usage_resume) lifts it on. */
@@ -491,11 +498,12 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
         // A hub that never updated itself sends null rather than leaving it out.
         hubUpdate: snap.update ?? undefined,
         chatStates,
+        chatActivity: undefined,
         turnSince: Object.fromEntries(Object.entries(s.turnSince).filter(([key]) => chatStates[key]?.leadWorking === true)),
       };
     }
     case "event":
-      return applyEvent(s, frame.event, frame.replayed === true);
+      return applyEvent(s, frame.event, frame.replayed === true, nowMs);
     case "chat_delta": {
       const key = keyOf(frame.delta.projectRef);
       const chat = s.chats[key];
@@ -561,7 +569,7 @@ const THREAD_ENDS = new Set(["thread.completed", "thread.failed", "thread.interr
 /** The turns kept per lead for "Worked for". */
 const SPANS_KEPT = 8;
 
-const applyEvent = (s: State, event: HubEvent, replayed: boolean): State => {
+const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number): State => {
   const status = MACHINE_STATUS[event.type];
   if (status !== undefined) {
     // Missed while the link was down: the snapshot before it says how the machine is now.
@@ -610,17 +618,41 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean): State => {
     const turnEnded = stopped ? { ...s.turnEnded, [key]: Date.parse(event.at) } : s.turnEnded;
     return { ...s, chatStates: { ...s.chatStates, [key]: state }, turnSince, turnWorked, turnEnded, turnSpans, turnLastEnd };
   }
+  if (event.type === "chat.activity") {
+    const data = event.data as ChatActivityEventData | undefined;
+    if (data?.projectRef === undefined) return s;
+    const key = keyOf(data.projectRef);
+    const parsed = Date.parse(event.at);
+    const hubNow = nowMs + (s.skewMs ?? 0);
+    const eventMs = Number.isNaN(parsed) ? hubNow : parsed;
+    const waitEnded = data.endsWait === true ? { ...s.waitEnded, [key]: Math.max(s.waitEnded?.[key] ?? 0, eventMs) } : s.waitEnded;
+    const stickyProblem = data.endsWait === true && (data.tone === "warning" || data.tone === "danger");
+    if ((replayed || hubNow - eventMs > 30_000) && !stickyProblem) {
+      return waitEnded === s.waitEnded ? s : { ...s, waitEnded };
+    }
+    const status: TransientStatus = {
+      seq: event.seq,
+      label: data.label,
+      ...(data.detail !== undefined ? { detail: data.detail } : {}),
+      ...(data.kind !== undefined ? { kind: data.kind } : {}),
+      ...(data.tone !== undefined ? { tone: data.tone } : {}),
+      ...(data.endsWait === true ? { endsWait: true as const } : {}),
+      eventMs,
+      receivedAtMs: nowMs,
+    };
+    return { ...s, chatActivity: { ...s.chatActivity, [key]: status }, ...(waitEnded === s.waitEnded ? {} : { waitEnded }) };
+  }
   if (event.type !== "chat.message") return s;
   const data = event.data as ChatMessageEventData | undefined;
   if (data?.projectRef === undefined) return s;
   const key = keyOf(data.projectRef);
   const known = s.chatStates[key];
   const message = data.message;
-  // A new message lifts its chat in the list at once, with its time: the hub says chat.waiting only when what its
-  // chat waits for changes.
+  // A new visible message lifts its chat in the list at once, with its time: hidden system lines and settled cards don't.
   const at = message?.createdAt ?? event.at;
+  const visible = message === undefined || isChatVisible(message);
   let base =
-    known === undefined || data.seq <= known.lastSeq
+    !visible || known === undefined || data.seq <= known.lastSeq
       ? s
       : { ...s, chatStates: { ...s.chatStates, [key]: { ...known, lastSeq: data.seq, lastMessageAt: known.lastMessageAt === undefined || at > known.lastMessageAt ? at : known.lastMessageAt } } };
   const chat = base.chats[key];

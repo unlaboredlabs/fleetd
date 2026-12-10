@@ -200,6 +200,20 @@ export const newSince = (now: LeadMcpSet, before: LeadMcpSet) =>
     .sort()
     .filter((name) => before.servers[name] !== now.servers[name]);
 
+/** Splits newly added MCP server names into working ones (status + Activity) and broken ones whose last Test failed (wake lead). */
+export function connectedSplit(
+  names: string[],
+  failed: ReadonlyMap<string, string> = new Map(),
+): { working: string[]; broken: { name: string; why: string }[] } {
+  const working: string[] = [];
+  const broken: { name: string; why: string }[] = [];
+  for (const name of names) {
+    if (failed.has(name)) broken.push({ name, why: (failed.get(name) ?? "").trim().replace(/[.!?]+$/u, "") });
+    else working.push(name);
+  }
+  return { working, broken };
+}
+
 /**
  * The chat's line for the MCP servers a fresh lead session gets that its last one didn't (`newSince`). One whose last
  * Test failed (`failed`, by name: why) is never said to be connected: the line says it isn't working, why, and where to

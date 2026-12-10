@@ -94,7 +94,7 @@ import { SetupChangedLine } from "./SetupChangedLine";
 import { heldLine } from "../botMemory";
 import { TURN_LINE_HEIGHT, TurnLine } from "./TurnLine";
 import { WakeRow, WakeSlot } from "./WakeRow";
-import { chatWakeIn, machineOfflineFor, staleAt } from "../wake";
+import { chatWakeIn, machineOfflineFor, staleAt, transientStatusIn } from "../wake";
 import { useNow } from "./time";
 import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
@@ -212,6 +212,19 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const lastWake = useRef<Wake | undefined>(undefined);
   if (waking !== undefined) lastWake.current = waking;
   const wake = slot.shown ? (waking ?? lastWake.current) : undefined;
+  // Live transient `chat.activity` status shown under the lead's bubble until done.
+  const rawStatus = state.chatActivity?.[chatKey];
+  const [expiredStatusSeq, setExpiredStatusSeq] = useState<number>();
+  const statusExpiry = rawStatus === undefined || (rawStatus.endsWait === true && (rawStatus.tone === "warning" || rawStatus.tone === "danger")) ? undefined : rawStatus.receivedAtMs + 4_500;
+  useEffect(() => {
+    if (rawStatus === undefined || statusExpiry === undefined) return;
+    const timer = setTimeout(() => setExpiredStatusSeq(rawStatus.seq), Math.max(0, statusExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [rawStatus, statusExpiry]);
+  const activityStatus =
+    win !== undefined || rawStatus === undefined || (statusExpiry !== undefined && expiredStatusSeq === rawStatus.seq)
+      ? undefined
+      : transientStatusIn(state, chatKey, rawStatus.receivedAtMs);
   const live = state.hub.phase === "live";
   // Stop while the lead works, as the desktop's: chat_stop stops its running step and the project's agents, and its
   // line in the chat says what stopped. One press at a time, each its own request: the hub answers a request sent
@@ -889,8 +902,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               ListHeaderComponent={
                 <View>
                   {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
-                  {/* A cloud bot waking: its bot in the reply's place, under the newest message, until its words show. */}
-                  {wake !== undefined ? <WakeRow chatKey={chatKey} wake={wake} title={title} picture={project} /> : slot.slot ? <WakeSlot /> : null}
+                  {/* A cloud bot waking or transient system status under the lead's bubble, until done. */}
+                  {wake !== undefined || activityStatus !== undefined ? (
+                    <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
+                  ) : slot.slot ? (
+                    <WakeSlot />
+                  ) : null}
                   {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
                   <View style={{ height: composerHeight + TURN_BAND }} />
                 </View>

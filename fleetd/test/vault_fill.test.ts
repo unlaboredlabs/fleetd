@@ -2,8 +2,10 @@
 // record; only usable items, only on their own sites, cards never; the value sealed to the hosting node; every fill
 // and refusal audited; rate limits.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { onSite, registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -74,6 +76,8 @@ test("a login fills on its site and subdomains, sealed to the hosting node; vaul
 });
 
 test("refused: off its site, over http, a card, an unknown session, another bot's session, another machine", async () => {
+  const wakes: Trigger[] = [];
+  leadWakes(k.hub).trigger = (_r, t) => void wakes.push(t);
   await shopLogin();
   await save({ kind: "card", label: "Visa", sealed: k.sealToHub({ number: "4242424242424242" }) });
   expect((await refused(fill({ item: "Shop", field: "password", page: "https://shop.example.evil.test/" }))).code).toBe("forbidden");
@@ -84,11 +88,15 @@ test("refused: off its site, over http, a card, an unknown session, another bot'
   // The team vault fills in any project's session, but only in a session of the calling project.
   expect((await refused(fill({ item: "Shop", field: "password", page: "https://shop.example/" }, { ...lead, projectRef: OTHER }))).code).toBe("not_found");
   expect((await refused(fill({ item: "Shop", field: "password", page: "https://shop.example/" }, { ...lead, via: "builder-1" }))).code).toBe("forbidden");
-  // Refusals are audited, never with a value; the third in ten minutes puts one quiet line in the chat.
+  // Refusals are audited, never with a value; the third in ten minutes records Activity and wakes the lead so it tells the person itself.
   const rows = audit();
   expect(rows.filter((r) => r.action === "fill_refused").length).toBeGreaterThanOrEqual(3);
-  const lines = chat(k.hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => m.text);
-  expect(lines.filter((t) => t.startsWith("An agent tried to fill")).length).toBe(1);
+  expect(chat(k.hub).page(PROJECT, undefined, undefined, 50).messages).toEqual([]);
+  const activity = events(k.hub)
+    .page(0, ["chat.activity"])
+    .events.map((e) => (e.data as { label: string }).label);
+  expect(activity.filter((t) => t.startsWith("An agent tried to fill")).length).toBe(1);
+  expect(wakes.filter((w) => w.kind === "line" && w.line === "event" && w.text.includes("tried repeatedly to fill")).length).toBe(1);
 });
 
 test("a locked vault refuses fills", async () => {

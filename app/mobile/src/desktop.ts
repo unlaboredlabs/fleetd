@@ -39,8 +39,10 @@ export type {
   ChatMentionsOutput,
   ChatMessagePin,
   ChatMessagePinsEventData,
+  ChatActivityEventData,
   ChatMessage,
   ChatMessageEventData,
+  MemoryChange,
   CommandApprovalItem,
   SecretRequestItem,
   SignInField,
@@ -218,6 +220,7 @@ export {
   SLOW_MS,
   START_STALE_MS,
   endedAt,
+  waitEndedAtOf,
   followUpUntil,
   FOLLOW_UP_MS,
   startOf,
@@ -238,6 +241,14 @@ export {
   type Wake,
   type WakeIn,
 } from "../../desktop/src/shared/wake";
+export {
+  activeTransientStatus,
+  isChatVisible,
+  latestLeadAt,
+  TRANSIENT_STATUS_MS,
+  transientStatusExpiryMs,
+  type TransientStatus,
+} from "../../desktop/src/shared/chatActivity";
 export { useSteady } from "../../desktop/src/shared/steady";
 export { MIN_SHOWN_MS, ownTurn, SHOW_AFTER_MS, useOwnTurn, useWakeHold } from "../../desktop/src/shared/wakeHold";
 export { activityLabel, mergeSteps, plainStep, stepLabel, type StepLabel } from "../../desktop/src/shared/steps";

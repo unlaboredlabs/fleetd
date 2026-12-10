@@ -4,6 +4,7 @@
 // lead's replies back; `history` reads what came before the chat into it once per project; `tools` serves the tools.
 import type { Database } from "bun:sqlite";
 import type {
+  ChatActivityEventData,
   ChatDelivery,
   ChatDelta,
   ChatItem,
@@ -23,6 +24,7 @@ import type {
   VaultImportCard,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { leadWakes } from "../api/leads.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -41,6 +43,8 @@ import {
   CHAT_OPEN_NUDGES_MAX,
   CHAT_PAGE_MAX,
   EVENT_MESSAGE_MAX,
+  isChatVisible,
+  isWaitingChatItem,
   itemOpen,
   jsTake,
   type NewMessage,
@@ -49,12 +53,46 @@ import {
   PENDING_MS,
   serialize,
   textOf,
+  visibleChatSql,
   waiters,
   waitingIn,
   waitsFor,
 } from "./rules.ts";
-import { mention } from "../people/mention.ts";
+import { personRemovedWake } from "./lead_text.ts";
 import { ownerOn } from "../people/store.ts";
+
+/** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
+function compactHiddenStub(m: ChatMessage): ChatMessage {
+  const base: ChatMessage = {
+    messageId: m.messageId,
+    projectRef: m.projectRef,
+    seq: m.seq,
+    author: m.author,
+    text: "",
+    attachments: [],
+    createdAt: m.createdAt,
+    state: m.state,
+    ...(m.updatedAt !== undefined ? { updatedAt: m.updatedAt } : {}),
+  };
+  if (m.item !== undefined) {
+    base.item =
+      m.item.kind === "command_approval"
+        ? { kind: "command_approval", requestId: m.item.requestId, machineId: m.item.machineId, state: m.item.state }
+        : { kind: "secret_request", requestId: m.item.requestId, name: m.item.name, sink: m.item.sink, text: "", state: m.item.state };
+  }
+  if (m.vaultImport !== undefined) {
+    base.vaultImport = { proposalId: m.vaultImport.proposalId, scope: m.vaultImport.scope, state: m.vaultImport.state, why: "", items: [] };
+  }
+  if (m.remembered !== undefined) {
+    base.remembered = {
+      scope: m.remembered.scope,
+      text: "",
+      ...(m.remembered.hold !== undefined ? { hold: m.remembered.hold } : {}),
+      ...(m.remembered.undone === true ? { undone: true } : {}),
+    };
+  }
+  return base;
+}
 
 /** How many of the latest lead and people's messages a question for one person may still wait in. */
 const WAIT_WINDOW = 100;
@@ -68,12 +106,22 @@ export {
   CHAT_OPEN_NUDGES_MAX,
   CHAT_PAGE_MAX,
   CHAT_TEXT_MAX,
+  isChatVisible,
+  isWaitingChatItem,
   jsTake,
   needsYou,
   type NewMessage,
   nudgeWaiting,
   serialize,
 } from "./rules.ts";
+
+/** One transient system activity recorded for Activity and shown briefly under the lead's bubble. */
+export type ChatActivityInput = Omit<ChatActivityEventData, "projectRef"> & {
+  /** Optional dedupe key per project so repeated retries/events for the same run emit at most once. */
+  source?: string;
+};
+
+const VISIBLE_SQL = visibleChatSql("data");
 
 const key = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 const numberOf = (id: string) => Number.parseInt(id.slice(1), 10) || 0;
@@ -121,6 +169,10 @@ export class Chat {
   private readonly states = new Map<string, StateParts>();
   /** Per project, its lead's status line as kept (`checklist`'s `status`), read once; null for none. */
   private readonly statuses = new Map<string, { line: string; atMs: number } | null>();
+  /** Per project, when the hub last ended a wait on the person's message without a lead reply (`endsWait`). */
+  private readonly waitEnded = new Map<string, number>();
+  /** Recent activity `source` dedupe keys (`<project>\0<source>`), bounded. */
+  private readonly seenActivity = new Set<string>();
 
   constructor(private readonly hub: Hub) {
     this.db = hub.db;
@@ -308,9 +360,44 @@ export class Chat {
     return { message, created };
   }
 
-  /** One author=system line, for fleetd's own events in a project's chat. */
-  systemLine(r: ProjectRef, text: string): ChatMessage {
-    return this.add(r, { author: "system", text }).message;
+  /** Records a system activity (transient status under the lead + Activity tab), never a persistent chat line. */
+  activity(r: ProjectRef, input: ChatActivityInput): void {
+    if (input.source !== undefined) {
+      const seenKey = `${key(r)}\0${input.source}`;
+      if (this.seenActivity.has(seenKey)) return;
+      this.seenActivity.add(seenKey);
+      if (this.seenActivity.size > 1_000) {
+        const oldest = this.seenActivity.values().next().value;
+        if (oldest !== undefined) this.seenActivity.delete(oldest);
+      }
+    }
+    const label = jsTake(input.label.trim().replace(/\s+/gu, " "), 400);
+    if (!label) return;
+    const detail = input.detail !== undefined ? jsTake(input.detail.trim(), 400) : undefined;
+    const data: ChatActivityEventData = {
+      projectRef: r,
+      label,
+      ...(detail ? { detail } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.tone !== undefined ? { tone: input.tone } : {}),
+      ...(input.endsWait === true ? { endsWait: true as const } : {}),
+      ...(input.memoryId !== undefined ? { memoryId: input.memoryId } : {}),
+      ...(input.setupId !== undefined ? { setupId: input.setupId } : {}),
+      ...(input.setupKind !== undefined ? { setupKind: input.setupKind } : {}),
+      ...(input.undone === true ? { undone: true as const } : {}),
+      ...(input.skillName !== undefined ? { skillName: jsTake(input.skillName, 120) } : {}),
+    };
+    const now = this.now();
+    if (input.endsWait === true) this.waitEnded.set(key(r), now);
+    events(this.hub).append({
+      at: isoMs(now),
+      type: "chat.activity",
+      machineId: r.machineId,
+      projectId: r.projectId,
+      summary: detail ? jsTake(`${label}: ${detail}`, 200) : jsTake(label, 200),
+      data,
+    });
+    if (input.endsWait === true) this.tellState(this.state(r, false));
   }
 
   /** An inline item (a secret to enter, a command to approve) as a lead message. */
@@ -690,6 +777,14 @@ export class Chat {
     const full = serialize(message);
     const who = { human: "You", lead: "The lead", agent: "An agent" }[message.author as string] ?? "fleetd";
     const title = this.title(r);
+    // When a large (> EVENT_MESSAGE_MAX) waiting card settles, omitting `message` would force live clients to refetch
+    // via chat_history — which hides settled cards and returns []. Emit a compact hidden stub so clients hide it live.
+    const embedded =
+      Buffer.byteLength(full) <= EVENT_MESSAGE_MAX
+        ? JSON.parse(full)
+        : !isChatVisible(message)
+          ? compactHiddenStub(message)
+          : undefined;
     events(this.hub).append({
       at: this.nowTs(),
       type: "chat.message",
@@ -702,12 +797,12 @@ export class Chat {
         seq: message.seq,
         author: message.author,
         state: message.state,
-        ...(Buffer.byteLength(full) <= EVENT_MESSAGE_MAX ? { message: JSON.parse(full) } : {}),
+        ...(embedded !== undefined ? { message: embedded } : {}),
       },
     });
   }
 
-  /** A page of the chat, oldest first, and whether more lies before and after it. */
+  /** A page of the chat's visible messages, oldest first, and whether more lies before and after it. */
   page(r: ProjectRef, before: number | undefined, after: number | undefined, limit: number) {
     const lim = Math.min(Math.max(limit, 1), CHAT_PAGE_MAX);
     const c = this.db.conn;
@@ -717,29 +812,34 @@ export class Chat {
       rows = c
         .query<{ seq: number; data: string }, [string, string, number, number, number]>(
           `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3
-           AND seq < ?4 ORDER BY seq ASC LIMIT ?5`,
+           AND seq < ?4 AND ${VISIBLE_SQL} ORDER BY seq ASC LIMIT ?5`,
         )
         .all(r.machineId, r.projectId, after, before ?? big, lim);
     } else {
       rows = c
         .query<{ seq: number; data: string }, [string, string, number, number]>(
           `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
-           ORDER BY seq DESC LIMIT ?4`,
+           AND ${VISIBLE_SQL} ORDER BY seq DESC LIMIT ?4`,
         )
         .all(r.machineId, r.projectId, before ?? big, lim)
         .reverse();
     }
-    const last = (
-      c
-        .query<{ last: number }, [string, string]>(
-          "SELECT COALESCE(MAX(seq), 0) AS last FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2",
-        )
-        .get(r.machineId, r.projectId) as { last: number }
-    ).last;
+    const exists = (sql: string, at: number) =>
+      !!(c.query<{ e: number }, [string, string, number]>(sql).get(r.machineId, r.projectId, at) as { e: number }).e;
     const first = rows[0]?.seq;
     const lastSeq = rows[rows.length - 1]?.seq;
-    const moreBefore = first !== undefined ? first > 1 : after !== undefined && after > 0 && last > 0;
-    const moreAfter = lastSeq !== undefined ? lastSeq < last : before !== undefined && before <= last;
+    const moreBefore =
+      first !== undefined
+        ? exists(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3 AND ${VISIBLE_SQL}) AS e`, first)
+        : after !== undefined && after > 0
+          ? exists(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq <= ?3 AND ${VISIBLE_SQL}) AS e`, after)
+          : false;
+    const moreAfter =
+      lastSeq !== undefined
+        ? exists(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND ${VISIBLE_SQL}) AS e`, lastSeq)
+        : before !== undefined
+          ? exists(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq >= ?3 AND ${VISIBLE_SQL}) AS e`, before)
+          : false;
     return { messages: rows.map((row) => parse(row.data)), moreBefore, moreAfter };
   }
 
@@ -784,19 +884,19 @@ export class Chat {
     );
   }
 
-  /** The message at `seq` with up to `before` messages before it and `after` after it, oldest first. */
+  /** The visible message at `seq` with up to `before` visible messages before it and `after` after it, oldest first. */
   around(r: ProjectRef, seq: number, before: number, after: number) {
     const c = this.db.conn;
     const read = (sql: string, limit: number) =>
       c.query<{ seq: number; data: string }, [string, string, number, number]>(sql).all(r.machineId, r.projectId, seq, limit);
     const rows = read(
-      `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq <= ?3
+      `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq <= ?3 AND ${VISIBLE_SQL}
        ORDER BY seq DESC LIMIT ?4`,
       before + 1,
     ).reverse();
     rows.push(
       ...read(
-        `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3
+        `SELECT seq, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND ${VISIBLE_SQL}
          ORDER BY seq ASC LIMIT ?4`,
         after,
       ),
@@ -804,11 +904,11 @@ export class Chat {
     const beyond = (sql: string, at: number) =>
       !!(c.query<{ e: number }, [string, string, number]>(sql).get(r.machineId, r.projectId, at) as { e: number }).e;
     const moreBefore = beyond(
-      "SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3) AS e",
+      `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3 AND ${VISIBLE_SQL}) AS e`,
       rows[0]?.seq ?? seq,
     );
     const moreAfter = beyond(
-      "SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3) AS e",
+      `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND ${VISIBLE_SQL}) AS e`,
       rows[rows.length - 1]?.seq ?? seq,
     );
     return { messages: rows.map((row) => parse(row.data)), moreBefore, moreAfter };
@@ -847,6 +947,7 @@ export class Chat {
     const waits = waitsFor(parts.waiting, (p) => this.onHub(p));
     const nudges = this.nudgesListed(r);
     const status = statusShown(this.statusOf(r), parts.humanMs);
+    const waitEnded = this.waitEnded.get(k);
     return {
       projectRef: r,
       needsYou: waits.needsYou,
@@ -859,6 +960,7 @@ export class Chat {
       ...(openItems.length > 0 ? { openItems } : {}),
       ...(nudges.length > 0 ? { nudges } : {}),
       ...(status ? { status: { line: status.line, at: isoMs(status.atMs) } } : {}),
+      ...(waitEnded !== undefined ? { waitEndedAt: isoMs(waitEnded) } : {}),
     } as ProjectChatState;
   }
 
@@ -934,7 +1036,16 @@ export class Chat {
         this.put(m);
         this.announce(m);
       }
-      this.systemLine(r, `${mention(from)} was removed from the workspace, so what waited on them waits on ${mention(to)} now.`);
+      this.activity(r, {
+        kind: "info",
+        label: `Reassigned ${from.name}'s waiting work to ${to.name}`,
+        detail: `${from.name} was removed from the workspace, so what waited on them waits on ${to.name} now.`,
+      });
+      leadWakes(this.hub).trigger(r, {
+        kind: "line",
+        line: "event",
+        text: personRemovedWake(from.name, to.name, waiting.length),
+      });
       changed.push(r);
     }
     return changed;
@@ -1019,6 +1130,7 @@ export class Chat {
       (state.openItems ?? []).map((i) => i.messageId),
       (state.nudges ?? []).map((n) => n.messageId),
       state.status?.line ?? null,
+      state.waitEndedAt ?? null,
     ]);
     const k = key(state.projectRef);
     const before = this.said.get(k);

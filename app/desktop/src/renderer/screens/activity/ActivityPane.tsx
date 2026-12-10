@@ -7,6 +7,7 @@
 // from the data layer's events (hooks.ts), so nothing here polls.
 import {
   Ban,
+  Bookmark,
   ChevronDown,
   ChevronRight,
   CircleCheck,
@@ -17,25 +18,31 @@ import {
   GitMerge,
   GitPullRequestArrow,
   Hand,
+  Info,
   KeyRound,
   ListFilter,
   ListPlus,
+  Lock,
   MessageSquareText,
   Play,
+  Plug,
   Scale,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   TriangleAlert,
   Undo2,
   MessageSquare,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
-import { useData } from "../../src/data/react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import type { ChatMessage, MemoryChange } from "../../../shared/contracts";
+import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectNotLive } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
-import { Button, Dot, EmptyState, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text, Tooltip, Truncate, VirtualList, cx } from "../../ui";
+import { Button, Dot, EmptyState, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text, toast, Tooltip, Truncate, VirtualList, cx } from "../../ui";
 import { shortClock } from "../chat/format";
+import { RefreshedBody } from "../chat/Remembered";
 import { useNow } from "../live/clock";
 import { CallError } from "../../src/data/queries";
 import { panelRoute, toHash, type PanelView, type ProjectKey } from "../shell/routes";
@@ -70,6 +77,11 @@ const ICON: Readonly<Record<Icon, LucideIcon>> = {
   cap: Gauge,
   dm: MessageSquare,
   noWake: Ban,
+  memory: Bookmark,
+  setup: SlidersHorizontal,
+  connection: Plug,
+  vault: Lock,
+  activity: Info,
 };
 
 const TONE: Readonly<Record<Tone, string>> = {
@@ -104,10 +116,55 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   const filter = dmsServed || !chosen.has(DMS) ? chosen : ALL;
   const onDms = filter.has(DMS);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedMemory, setExpandedMemory] = useState<ReadonlySet<string>>(() => new Set());
+  const [undoneLocal, setUndoneLocal] = useState<ReadonlySet<string>>(() => new Set());
   // What the person had seen before this opened: the divider stays there while they read.
   const [seenAtOpen] = useState(() => activitySeenOf(key));
   // DMs reads its own log: the feed rests meanwhile.
   const feed = useActivityFeed(project, filter, !onDms);
+  const hasMemoryUndo = useMemo(() => feed.lines?.some((l) => l.undo?.kind === "memory") === true, [feed.lines]);
+  const memoryRead = useToolQuery(
+    "memory_get",
+    { projectRef: { machineId: project.machineId, projectId: project.projectId } },
+    { enabled: fresh && !onDms && hasMemoryUndo },
+  );
+  const memoryById = useMemo(() => {
+    const map = new Map<string, MemoryChange>();
+    for (const c of memoryRead.data?.changes ?? []) map.set(c.messageId, c);
+    return map;
+  }, [memoryRead.data?.changes]);
+  const undoneIds = useMemo(() => {
+    const ids = new Set<string>(undoneLocal);
+    for (const l of feed.lines ?? []) {
+      if (l.undoes !== undefined) ids.add(l.undoes);
+    }
+    for (const c of memoryRead.data?.changes ?? []) {
+      if (c.remembered?.undone === true) ids.add(c.messageId);
+      else if (c.memoryRefreshed !== undefined) {
+        const total = c.memoryRefreshed.total ?? c.memoryRefreshed.items.length;
+        const undone = c.memoryRefreshed.undone ?? c.memoryRefreshed.items.filter((i) => i.undone === true).length;
+        if (total > 0 && undone >= total) ids.add(c.messageId);
+      }
+    }
+    return ids;
+  }, [feed.lines, undoneLocal, memoryRead.data?.changes]);
+  const markUndone = useCallback(
+    (id: string) => {
+      setUndoneLocal((prev) => (prev.has(id) ? prev : new Set([...prev, id])));
+      void memoryRead.refetch();
+    },
+    [memoryRead],
+  );
+  const toggleMemory = useCallback(
+    (id: string) =>
+      setExpandedMemory((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }),
+    [],
+  );
   const nowMs = useNow(true, 60_000);
   const newest = feed.lines?.[0]?.seq;
   useEffect(() => {
@@ -204,7 +261,19 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
           <VirtualList
             items={items}
             getKey={(item) => item.key}
-            renderItem={(item) => <ItemView item={item} project={project} feed={feed} onToggle={toggleRun} />}
+            renderItem={(item) => (
+              <ItemView
+                item={item}
+                project={project}
+                feed={feed}
+                onToggle={toggleRun}
+                undoneIds={undoneIds}
+                memoryById={memoryById}
+                expandedMemory={expandedMemory}
+                onToggleMemory={toggleMemory}
+                onUndone={markUndone}
+              />
+            )}
             estimateSize={30}
             aria-label="Activity"
           />
@@ -219,11 +288,21 @@ function ItemView({
   project,
   feed,
   onToggle,
+  undoneIds,
+  memoryById,
+  expandedMemory,
+  onToggleMemory,
+  onUndone,
 }: {
   item: Item;
   project: ProjectKey;
   feed: ReturnType<typeof useActivityFeed>;
   onToggle: (key: string) => void;
+  undoneIds: ReadonlySet<string>;
+  memoryById: ReadonlyMap<string, MemoryChange>;
+  expandedMemory: ReadonlySet<string>;
+  onToggleMemory: (id: string) => void;
+  onUndone: (id: string) => void;
 }) {
   switch (item.t) {
     case "day":
@@ -242,8 +321,22 @@ function ItemView({
           </Text>
         </div>
       );
-    case "line":
-      return <LineRow line={item.line} project={project} child={item.child === true} />;
+    case "line": {
+      const undo = item.line.undo;
+      const change = undo?.kind === "memory" ? memoryById.get(undo.id) : undefined;
+      return (
+        <LineRow
+          line={item.line}
+          project={project}
+          child={item.child === true}
+          undone={item.line.undone === true || (undo !== undefined && undoneIds.has(undo.id))}
+          memoryChange={change}
+          memoryOpen={undo !== undefined && expandedMemory.has(undo.id)}
+          onToggleMemory={onToggleMemory}
+          onUndone={onUndone}
+        />
+      );
+    }
     case "run":
       return <RunRow item={item} onToggle={onToggle} />;
     case "end":
@@ -261,8 +354,60 @@ function Mark({ icon, tone }: { icon: Icon; tone: Tone }) {
   );
 }
 
-/** One event: icon, what happened, the detail, its time. A link when it names an agent or a PR. */
-const LineRow = memo(function LineRow({ line, project, child }: { line: Line; project: ProjectKey; child: boolean }) {
+const syntheticMessage = (change: MemoryChange): ChatMessage => ({
+  messageId: change.messageId,
+  projectRef: change.projectRef,
+  seq: 0,
+  author: "system",
+  text: change.text,
+  createdAt: change.createdAt,
+  state: "final",
+  ...(change.remembered !== undefined ? { remembered: change.remembered } : {}),
+  ...(change.memoryRefreshed !== undefined ? { memoryRefreshed: change.memoryRefreshed } : {}),
+});
+
+/** One event: icon, what happened, the detail, optional Undo (memory/setup), and its time. A link when it names an agent or a PR. */
+const LineRow = memo(function LineRow({
+  line,
+  project,
+  child,
+  undone,
+  memoryChange,
+  memoryOpen,
+  onToggleMemory,
+  onUndone,
+}: {
+  line: Line;
+  project: ProjectKey;
+  child: boolean;
+  undone: boolean;
+  memoryChange?: MemoryChange | undefined;
+  memoryOpen: boolean;
+  onToggleMemory: (id: string) => void;
+  onUndone: (id: string) => void;
+}) {
+  const layer = useDataLayer();
+  const [busy, setBusy] = useState(false);
+  const undo = line.undo;
+  const expandableRefreshed = undo?.kind === "memory" && undo.refreshed === true && memoryChange?.memoryRefreshed !== undefined;
+  const runUndo = () => {
+    if (undo === undefined || busy) return;
+    setBusy(true);
+    const ref = { machineId: project.machineId, projectId: project.projectId };
+    const call =
+      undo.kind === "memory"
+        ? layer.call("memory_undo", { projectRef: ref, messageId: undo.id })
+        : layer.call("project_setup_undo", { projectRef: ref, messageId: undo.id });
+    void call.then((out) => {
+      setBusy(false);
+      if (out.ok) {
+        onUndone(undo.id);
+      } else {
+        const description = out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message;
+        toast({ title: "Couldn’t undo", description, tone: "warning", key: `undo:${undo.id}` });
+      }
+    });
+  };
   const body = (
     <>
       <Mark icon={line.icon} tone={line.tone} />
@@ -278,6 +423,32 @@ const LineRow = memo(function LineRow({ line, project, child }: { line: Line; pr
           </Truncate>
         </span>
       )}
+      {expandableRefreshed ? (
+        <Button
+          variant="link"
+          size="sm"
+          className={s.undoBtn}
+          aria-expanded={memoryOpen}
+          onClick={() => onToggleMemory(undo.id)}
+        >
+          {memoryOpen ? "Hide" : "Changes"}
+        </Button>
+      ) : null}
+      {undo !== undefined ? (
+        undone ? (
+          <Text size="xs" tone="faint" className={s.undone}>
+            Undone
+          </Text>
+        ) : (
+          <Button variant="link" size="sm" className={s.undoBtn} disabled={busy} onClick={runUndo}>
+            {busy ? "Undoing…" : undo.kind === "memory" && undo.refreshed === true ? "Undo all" : "Undo"}
+          </Button>
+        )
+      ) : line.undone === true ? (
+        <Text size="xs" tone="faint" className={s.undone}>
+          Undone
+        </Text>
+      ) : null}
       <Text size="xs" tone="faint" tabular>
         {shortClock(line.at)}
       </Text>
@@ -285,14 +456,29 @@ const LineRow = memo(function LineRow({ line, project, child }: { line: Line; pr
   );
   const className = cx(s.row, child && s.child);
   // Its ids, if a person wants them, are in the tooltip: never in the row's words.
-  return line.link === undefined ? (
-    <div className={className} title={line.ids} data-event={line.seq}>
-      {body}
+  if (line.link !== undefined) {
+    return (
+      <a className={cx(className, s.link)} href={toHash(panelRoute(project, line.link))} title={line.ids} data-event={line.seq}>
+        {body}
+      </a>
+    );
+  }
+  return (
+    <div data-event={line.seq}>
+      <div className={className} title={line.ids}>
+        {body}
+      </div>
+      {expandableRefreshed && memoryOpen && memoryChange.memoryRefreshed !== undefined ? (
+        <div className={s.memoryDetail}>
+          <RefreshedBody
+            project={{ machineId: project.machineId, projectId: project.projectId }}
+            message={syntheticMessage(memoryChange)}
+            refreshed={memoryChange.memoryRefreshed}
+            onUndone={() => onUndone(undo.id)}
+          />
+        </div>
+      ) : null}
     </div>
-  ) : (
-    <a className={cx(className, s.link)} href={toHash(panelRoute(project, line.link))} title={line.ids} data-event={line.seq}>
-      {body}
-    </a>
   );
 });
 

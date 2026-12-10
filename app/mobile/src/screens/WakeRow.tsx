@@ -32,6 +32,7 @@ import {
   wakeWords,
   workingLine,
   type StepLabel,
+  type TransientStatus,
   type Wake,
 } from "../desktop";
 import { useHub } from "../hubContext";
@@ -56,7 +57,61 @@ export function WakeSlot() {
   );
 }
 
-export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake: Wake; title: string; picture: Pictured | undefined }) {
+export function WakeRow({
+  chatKey,
+  wake,
+  status,
+  title,
+  picture,
+}: {
+  chatKey: Key;
+  wake?: Wake | undefined;
+  status?: TransientStatus | undefined;
+  title: string;
+  picture: Pictured | undefined;
+}) {
+  if (wake === undefined && status !== undefined) {
+    return <ActivityStatusRow status={status} title={title} picture={picture} />;
+  }
+  if (wake === undefined) return null;
+  return <WokenRow chatKey={chatKey} wake={wake} status={status} title={title} picture={picture} />;
+}
+
+/** Transient `chat.activity` status under the lead's bubble while the lead is idle or after a wait-ending event. */
+function ActivityStatusRow({ status, title, picture }: { status: TransientStatus; title: string; picture: Pictured | undefined }) {
+  const t = useTheme();
+  const reduce = useReduceMotion();
+  const pose = status.tone === "danger" ? "error" : "idle";
+  const color = status.tone === "danger" ? t.danger : status.tone === "warning" ? t.warning : t.secondary;
+  return (
+    <Animated.View entering={FadeIn.duration(reduce ? 0 : 280)}>
+      <View style={styles.row} accessibilityRole="text" accessibilityLabel={status.label}>
+        <Avatar name={title} size={BOT_SIZE} picture={picture} bot={pose} />
+        <View style={styles.words}>
+          <Animated.View key={`activity:${String(status.seq)}`} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+            <Text style={[type.subhead, { color }]} numberOfLines={2}>
+              {status.label}
+            </Text>
+          </Animated.View>
+        </View>
+      </View>
+    </Animated.View>
+  );
+}
+
+function WokenRow({
+  chatKey,
+  wake,
+  status,
+  title,
+  picture,
+}: {
+  chatKey: Key;
+  wake: Wake;
+  status?: TransientStatus | undefined;
+  title: string;
+  picture: Pictured | undefined;
+}) {
   const t = useTheme();
   const reduce = useReduceMotion();
   const [stirred, setStirred] = useState(false);
@@ -89,18 +144,26 @@ export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake:
   const paused = state.usagePaused?.[chatKey];
   const said = reason ?? workingLine(wake, doing, since, now);
   const atStep = working && reason === undefined && said !== undefined;
+  const activityLabelNow = atStep && status !== undefined && status.endsWait !== true ? status.label : undefined;
   const [open, setOpen] = useState(false);
   // "Writing… 42 words" counts on in place: its line swaps only for the next step, never for each word.
-  const key = said === undefined ? "" : said.count === undefined || atStep ? lineKey(wake, said.words) : "slow";
+  const key =
+    activityLabelNow !== undefined
+      ? `activity:${String(status?.seq)}`
+      : said === undefined
+        ? ""
+        : said.count === undefined || atStep
+          ? lineKey(wake, said.words)
+          : "slow";
   return (
     <Animated.View entering={FadeIn.duration(reduce ? 0 : 360)}>
-      <View style={styles.row} accessibilityRole="text" accessibilityLabel={said?.words ?? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking")}>
+      <View style={styles.row} accessibilityRole="text" accessibilityLabel={activityLabelNow ?? said?.words ?? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking")}>
         <Avatar name={title} size={BOT_SIZE} picture={picture} bot={wakePose(wake, stirred)} />
         <View style={styles.words}>
           {said === undefined ? null : atStep ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${plainStep(said.words)}. The lead’s steps this turn`}
+              accessibilityLabel={`${activityLabelNow ?? plainStep(said.words)}. The lead’s steps this turn`}
               accessibilityState={{ expanded: open }}
               hitSlop={space.sm}
               onPress={() => {
@@ -111,7 +174,7 @@ export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake:
             >
               <Animated.View key={key} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
                 <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={1}>
-                  <Runs text={said.words} />
+                  {activityLabelNow !== undefined ? activityLabelNow : <Runs text={said.words} />}
                 </Text>
               </Animated.View>
               {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{` · ${said.count}`}</Text>}

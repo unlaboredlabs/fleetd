@@ -15,7 +15,7 @@ import { shortClock } from "./format";
 import { isBotRelay, isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
 import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
-import { useChatWake } from "./wake";
+import { useChatWake, useTransientStatus } from "./wake";
 import { WakeRow } from "./WakeRow";
 import { MessageView, useEnter } from "./Bubble";
 import { ChatShotsContext } from "./viewing";
@@ -496,12 +496,15 @@ export function ChatList(props: {
   const streamed = writing && (last.item.text !== "" || last.item.attachments.length > 0);
   const key = projectKey(props.project);
   const waits = useChatWake(key, writing) !== undefined && !streamed;
+  const status = useTransientStatus(key);
   const answered = useData((st) => answeredIn(st.chats[key]?.messages));
   const wake = useWakeHold(waits, answered || streamed);
+  const hasWake = wake.slot || status !== undefined;
+  const wakeShown = wake.shown || status !== undefined;
   const shown = useMemo((): readonly Row[] => {
     const cut = writing && !streamed ? rows.slice(0, -1) : rows;
-    return wake.slot ? [...cut, WAKE[Number(writing) * 2 + Number(wake.shown)] as Row] : cut;
-  }, [rows, writing, streamed, wake.slot, wake.shown]);
+    return hasWake ? [...cut, WAKE[Number(writing) * 2 + Number(wakeShown)] as Row] : cut;
+  }, [rows, writing, streamed, hasWake, wakeShown]);
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a
   // streamed word re-renders no other message.
   const pictures = useCallback(() => chatShots(rowsNow.current.flatMap(rowItems).flatMap((r) => (r.kind === "message" ? [r.item] : []))), []);

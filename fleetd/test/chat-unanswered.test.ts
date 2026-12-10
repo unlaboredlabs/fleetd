@@ -65,19 +65,21 @@ test("a turn answering a person that ends with only (quiet) asks the lead once; 
   await ends();
   expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('The person\'s message "retry" has no reply') }]);
   expect(lines()).toEqual(["human: retry"]);
-  // The asked turn says nothing either: the person reads why there is no answer, and the lead isn't asked again.
+  const activities = () => events(hub).page(0).events.filter((e) => e.type === "chat.activity").map((e) => e.data as { label: string; endsWait?: true });
+  // The asked turn says nothing either: chat.activity reports it and ends the wait, with no persistent system row in chat.
   lead("\n(quiet)\n");
   await ends();
   expect(wakes.length).toBe(1);
-  expect(lines()).toEqual(["human: retry", `system: ${NO_REPLY_LINE}`]);
-  // Flagged, so the apps' bot in the reply's place knows the wait is over (no other line of fleetd's ends it).
-  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)?.endsWait).toBe(true);
+  expect(lines()).toEqual(["human: retry"]);
+  expect(activities()).toEqual([expect.objectContaining({ label: NO_REPLY_LINE, endsWait: true })]);
+  expect(chat(hub).state(PROJECT, false).waitEndedAt).toBeDefined();
   // Later turns (wakes) say nothing about it again.
   await ends();
   lead("(quiet)");
   await ends();
   expect(wakes.length).toBe(1);
-  expect(lines()).toEqual(["human: retry", `system: ${NO_REPLY_LINE}`]);
+  expect(lines()).toEqual(["human: retry"]);
+  expect(activities()).toHaveLength(1);
   done();
 });
 
@@ -168,9 +170,11 @@ test("an unanswered wake whose flush lands while the next turn is already runnin
   await flush();
   expect(sends).toHaveLength(1);
   expect(sends[0]).toContain('The person\'s message "check status" has no reply');
-  // If the asked turn ends (quiet) too, now the plain no-reply line is posted.
+  // If the asked turn ends (quiet) too, now the transient status / Activity event is emitted with endsWait.
   endTurn();
-  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)?.text).toBe(NO_REPLY_LINE);
+  const acts = events(hub).page(0).events.filter((e) => e.type === "chat.activity");
+  expect(acts.at(-1)?.data).toMatchObject({ label: NO_REPLY_LINE, endsWait: true });
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => m.author)).toEqual(["human"]);
   done();
 });
 

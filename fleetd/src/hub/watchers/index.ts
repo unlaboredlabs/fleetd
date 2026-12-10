@@ -13,7 +13,9 @@
 // the runs' sessions. A session still going after RUN_LIMIT_MS is stopped and its run failed.
 import type { Automation, AutomationRun, HubEvent, KnownWatchKind, ProjectRef, ThreadRef, WatchKind } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { leadWakes } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
+import { watcherFindingWake } from "../chat/lead_text.ts";
 import { forLead, isRefusal } from "../claude_accounts/index.ts";
 import { executors } from "../executor/index.ts";
 import { launch, type LaunchInput, type LaunchOptions } from "../executor/sessions.ts";
@@ -392,8 +394,11 @@ export class Watchers {
     }
     if (isCheckIn(a.watch)) return this.offer(a, run, text, cost);
     const line = verdict(text);
-    const posted = line === undefined ? undefined : chat(this.hub).systemLine(a.projectRef, `${a.name}: ${line}`);
-    const out = this.end(run, "done", { ...(line === undefined || posted === undefined ? {} : { said: line, messageId: posted.messageId }), ...cost });
+    if (line !== undefined) {
+      chat(this.hub).activity(a.projectRef, { kind: "automation", label: `${a.name}: ${line}` });
+      leadWakes(this.hub).trigger(a.projectRef, { kind: "line", line: "event", text: watcherFindingWake(a.name, line) });
+    }
+    const out = this.end(run, "done", { ...(line === undefined ? {} : { said: line }), ...cost });
     this.firstDay(a, out);
     return out;
   }
@@ -427,7 +432,7 @@ export class Watchers {
     const runs = this.hub.db
       .all<{ data: string }>("SELECT data FROM automation_runs WHERE automation_id = ? AND at_ms < ?", [a.automationId, made + DAY_MS])
       .map((x) => JSON.parse(x.data) as AutomationRun);
-    chat(this.hub).systemLine(a.projectRef, firstDayLine(a.name, usage(runs, made)));
+    chat(this.hub).activity(a.projectRef, { kind: "automation", label: firstDayLine(a.name, usage(runs, made)) });
   }
 
   /**

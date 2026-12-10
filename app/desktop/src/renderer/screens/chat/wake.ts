@@ -5,8 +5,9 @@
 // landed yet is held here, one record for every chat and bot, so the row in the reply's place, the typing bubble, the
 // island and the bot in every list agree.
 import { useEffect, useMemo, useState } from "react";
+import { activeTransientStatus, latestLeadAt, transientStatusExpiryMs, type TransientStatus } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectLeadAtWork } from "../../src/data/selectors";
@@ -78,6 +79,7 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   // When the lead last stopped: the hub's word, kept in every state it sends, or a stop seen here.
   const idleAt = useData((s) => s.chatStates[key]?.leadIdleAt);
   const ended = useData((s) => endedAt(s.chatStates[key]?.leadIdleAt, s.chatTurnEnds?.[key]));
+  const waitEndedAt = useData((s) => waitEndedAtOf(s.chatStates[key]?.waitEndedAt, s.chatWaitEnds?.[key]));
   const leadWaiting = useData((s) => leadWaitingOf(s, key));
   const skew = useData((s) => s.live.skewMs ?? 0);
   const machineOffline = useData((s) => s.machines[refOf(key).machineId]?.status === "offline");
@@ -95,7 +97,7 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
     return () => clearTimeout(timer);
   }, [waiting, working, asked, skew]);
   // A quiet turn on your message: the hub asks the lead again, due until FOLLOW_UP_MS on the hub's clock.
-  const followUpBy = useData((s) => followUpUntil(s.chats[key]?.messages, asked, ended));
+  const followUpBy = useData((s) => followUpUntil(s.chats[key]?.messages, asked, ended, waitEndedAt));
   const [followUpOver, setFollowUpOver] = useState<number>();
   useEffect(() => {
     if (followUpBy === undefined || working) return;
@@ -106,9 +108,26 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const isCold = cold.see(key, working, activity, landed);
   const stale = asked !== undefined && staleAt === asked;
   return useMemo(
-    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, followUp, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
-    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, followUp, idleAt, held, blocked, blockedWhy, stale, offline],
+    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, waitEndedAt, followUp, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
+    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, waitEndedAt, followUp, idleAt, held, blocked, blockedWhy, stale, offline],
   );
+}
+
+/** The live transient `chat.activity` status for `key` while it is active; clears automatically once expired or superseded. */
+export function useTransientStatus(key: ProjectKey): TransientStatus | undefined {
+  const status = useData((s) => s.chatActivity?.[key]);
+  const working = useData((s) => s.fresh && s.chatStates[key]?.leadWorking === true);
+  const askedMs = useData((s) => askedAt(s.chats[key]?.messages));
+  const latestLeadMs = useData((s) => latestLeadAt(s.chats[key]?.messages));
+  const [expiredSeq, setExpiredSeq] = useState<number>();
+  const expiry = transientStatusExpiryMs(status);
+  useEffect(() => {
+    if (status === undefined || expiry === undefined) return;
+    const timer = setTimeout(() => setExpiredSeq(status.seq), Math.max(0, expiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [status, expiry]);
+  if (status === undefined || (expiry !== undefined && expiredSeq === status.seq)) return undefined;
+  return activeTransientStatus(status, { nowMs: status.receivedAtMs, working, askedMs, latestLeadMs });
 }
 
 /** The hub's clock, ticking each second while `on`: a slow start's count and Try again's countdown. */

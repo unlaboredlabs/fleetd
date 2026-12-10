@@ -2760,6 +2760,11 @@
           "type": "string"
         },
         {
+          "const": "chat.activity",
+          "description": "A transient system activity in a project's chat (memory change, setup change, connection, restart, stop, lead error): shown briefly under the lead's bubble and kept in Activity; `data` is `chat::ChatActivityEventData`.",
+          "type": "string"
+        },
+        {
           "const": "chat.message",
           "description": "A project's chat got a message, or one of its messages finished streaming or had an inline item change state;\n`data` is `chat::ChatMessageEventData`.",
           "type": "string"
@@ -3790,6 +3795,10 @@
         "status": {
           "$ref": "#/$defs/ChatStatusLine",
           "description": "Where things stand, in the lead's own short line (`checklist`'s `status`): what the sidebar and the phone's chat list show\nunder the bot's name. Absent: none written, a person wrote since, or an older hub."
+        },
+        "waitEndedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the wait on the person's newest message ended without a lead reply (Stop, a failed turn, or a quiet turn that didn't answer). Absent when none ended a wait."
         }
       },
       "required": [

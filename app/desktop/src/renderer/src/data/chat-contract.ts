@@ -2,6 +2,8 @@
 
 export type {
   AttachmentRef,
+  ChatActivityEventData,
+  ChatActivityKind,
   ChatDelta,
   ChatHistoryInput,
   ChatHistoryOutput,
@@ -20,10 +22,11 @@ export type {
   ChatStopInput,
   ChatStopOutput,
   KnownChatAuthor,
+  MemoryChange,
   ProjectChatState,
 } from "../../../shared/contracts";
 
-export const CHAT_EVENTS = { message: "chat.message", waiting: "chat.waiting", mention: "chat.mention" } as const;
+export const CHAT_EVENTS = { message: "chat.message", waiting: "chat.waiting", mention: "chat.mention", activity: "chat.activity" } as const;
 
 // chat_stop stops the lead's turn and every agent of the project (project_stop's stop). `stopped` is false when
 // nothing was running; `message` is the chat line saying what stopped ("Stopped the lead and 2 agents."), which also

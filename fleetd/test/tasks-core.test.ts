@@ -169,9 +169,10 @@ test("a person stops an agent from its panel: cancelled at once, its slot free, 
   const out = await k.ok(key("operate", { human: true, person: { personId: "p_aaaaaaaa", name: "Ada" } }), "task_stop", { taskId: "T1" });
   expect(out.task.state).toBe("cancelled");
   expect(checklistRead(k.hub.db, P).items.map((i) => i.state)).toEqual(["todo", "doing", "done"]);
-  expect(chat(k.hub).page(P, undefined, undefined, 50).messages.at(-1)).toMatchObject({
-    author: "system",
-    text: "[Ada](person:p_aaaaaaaa) stopped “Stuck” after 1m 12s. Its item in the plan is back under To do.",
+  expect(chat(k.hub).page(P, undefined, undefined, 50).messages).toEqual([]);
+  expect(typesOf(k, "chat.activity").at(-1)?.data).toMatchObject({
+    kind: "agent",
+    label: "Ada stopped “Stuck” after 1m 12s. Its item in the plan is back under To do.",
   });
   expect(out.task.result?.tail).toBe("Stopped by the human.");
   expect(k.t.get("T1")?.state).toBe("cancelled");
@@ -181,7 +182,7 @@ test("a person stops an agent from its panel: cancelled at once, its slot free, 
     {
       kind: "line",
       line: "human",
-      text: "- T1 stopped by the human: Stuck; its slot is free. Its checklist item 1 went back to todo. The chat already says so: don't repeat it. Start it again only if they ask.",
+      text: "- T1 stopped by the human: Stuck; its slot is free. Its checklist item 1 went back to todo. Activity records it; reply (quiet) unless something else needs them. Start it again only if they ask.",
     },
   ]);
   // Again: it is already stopped, and the lead hears it once.

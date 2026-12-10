@@ -7,11 +7,13 @@ import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
+import { leadWakes } from "../api/leads.ts";
 import { approvals } from "../approvals/index.ts";
 import { purchases } from "../approvals/purchases.ts";
 import { get as browserSession } from "../browser/store.ts";
 import { runsOn } from "../browser/live.ts";
 import { chat } from "../chat/index.ts";
+import { vaultRefusalWake } from "../chat/lead_text.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../lead_calls/index.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { storeCall } from "./agent_store.ts";
@@ -203,14 +205,15 @@ export class Fills {
     return { value, sites: row.meta.sites ?? [] };
   }
 
-  /** The third refusal of one session within ten minutes: one quiet line in the project's chat, not an ask. */
+  /** The third refusal of one session within ten minutes: transient status + Activity and wake the lead with the facts. */
   private refusalLine(r: ProjectRef, sessionId: string, label: string | undefined, site: string): void {
     const v = vault(this.hub);
     if (v.audit.refusalsIn(sessionId, this.hub.clock.now()) !== REFUSALS_LINE) return;
     try {
-      chat(this.hub).systemLine(r, `An agent tried to fill ${label ?? "a vault item"} on ${site}; refused`);
+      chat(this.hub).activity(r, { kind: "vault", tone: "warning", label: `An agent tried to fill ${label ?? "a vault item"} on ${site}; refused` });
+      leadWakes(this.hub).trigger(r, { kind: "line", line: "event", text: vaultRefusalWake(label, site) });
     } catch (e) {
-      console.warn("vault: the refusal line wasn't posted:", e);
+      console.warn("vault: the refusal status wasn't posted:", e);
     }
   }
 

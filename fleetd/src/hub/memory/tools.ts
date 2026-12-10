@@ -17,6 +17,7 @@ import { settingsPath } from "../../shared/settings_path.ts";
 import { mayChangeBot } from "../api/bot_admin.ts";
 import { nowMs } from "../store/time.ts";
 import { changed } from "./calls.ts";
+import { getMemoryChange, listProjectMemoryChanges, listUserMemoryChanges, updateMemoryChange } from "./changes_store.ts";
 import { activePeople, isIndexLine, linesOf, Memory, projectTarget, type Target, type You, youTarget, userTarget } from "./index.ts";
 import { authors, held, personRef, taught } from "./lines.ts";
 import { registerImportAndRefresh } from "./import.ts";
@@ -172,7 +173,8 @@ export function register(tools: Registry): void {
     const yours = { user, ...(userFiles.length ? { userFiles } : {}), ...(tidied ? { tidied } : {}), ...(tidyRun ? { tidyRun } : {}) };
     const r = input.projectRef;
     if (!r) {
-      return { ...yours, caps: memory.caps, next: "memory_get with projectRef adds that bot's MEMORY.md and topic files." };
+      const changes = own ? listUserMemoryChanges(hub.db, own.person) : [];
+      return { ...yours, changes, caps: memory.caps, next: "memory_get with projectRef adds that bot's MEMORY.md and topic files." };
     }
     knownProject(hub, caller, r, "read");
     const files = [undefined, ...memory.topics(r)].map((topic) => {
@@ -181,9 +183,11 @@ export function register(tools: Registry): void {
       return taughtBy.length > 0 ? { ...file, authors: taughtBy } : file;
     });
     const waiting = held(hub, r);
+    const changes = listProjectMemoryChanges(hub.db, r, caller.person?.personId);
     return {
       ...yours,
       files,
+      changes,
       ...(waiting.length > 0 ? { held: waiting } : {}),
       projectChars: memory.projectChars(r),
       projectCap: memory.caps.project,
@@ -247,7 +251,9 @@ export function register(tools: Registry): void {
     const name = (caller.person && personRef(hub.db, caller.person.personId)?.name) ?? caller.name;
     const topic = item.topic === undefined ? {} : { topic: item.topic };
     if (!input.keep) {
-      chat(hub).setRemembered(message, { ...item, hold: "dropped" }, `Not kept by ${name}: ${item.text}`);
+      const dropped = `Not kept by ${name}: ${item.text}`;
+      chat(hub).setRemembered(message, { ...item, hold: "dropped" }, dropped);
+      chat(hub).activity(r, { kind: "memory", label: dropped, memoryId: message.messageId });
       state(hub, r);
       // Memory is as it was, but its waiting list is shorter: an open Instructions & memory reads it again.
       changed(hub, r, item.topic, caller.name);
@@ -266,6 +272,7 @@ export function register(tools: Registry): void {
     changed(hub, r, item.topic, caller.name);
     const said = item.forgotten === true ? `Forgot, kept by ${name}: ${item.text}` : `Remembered, kept by ${name}: ${item.text}`;
     chat(hub).setRemembered(message, { ...item, hold: "kept" }, said);
+    chat(hub).activity(r, { kind: "memory", label: said, memoryId: message.messageId });
     // No longer waiting on the admins.
     state(hub, r);
     return { ok: true };
@@ -273,27 +280,71 @@ export function register(tools: Registry): void {
 
   tools.add("memory_undo", (hub, caller, input) => {
     requireHuman(caller, "memory_undo");
-    // A tidy's line only its person's Memory page shows: theirs to undo, whatever their grants on its machine.
+    const emitUndone = (r: ProjectRef, kind: "memory" | "memory_refreshed", memoryId: string, label: string) => {
+      if (store(hub).projectGet(r)) {
+        chat(hub).activity(r, { kind, memoryId, undone: true, label });
+      }
+    };
+    // A tidy's line on its person's Memory page: theirs to undo, whatever their grants on its machine.
     const page = pageLine(hub, input.messageId);
     if (page) {
       if (caller.person?.personId !== page.person) throw theirs(hub, page.person);
       const { line, person } = page;
-      return undoRefreshed(hub, caller, line, line.memoryRefreshed as MemoryRefreshed, input.item, (now) =>
-        setPageLine(hub, person, { ...line, memoryRefreshed: now }),
-      );
+      const stored = getMemoryChange(hub.db, line.messageId)?.change;
+      return undoRefreshed(hub, caller, line, line.memoryRefreshed as MemoryRefreshed, input.item, (now) => {
+        setPageLine(hub, person, { ...line, memoryRefreshed: now });
+        if (stored) updateMemoryChange(hub.db, line.messageId, { ...stored, memoryRefreshed: now });
+        emitUndone(line.projectRef, "memory_refreshed", line.messageId, `Undid: ${line.text}`);
+      });
     }
     const r = input.projectRef;
     requireRole(caller, "operate", r.machineId);
-    const notFound = () => new ToolError("not_found", `No remembered line ${input.messageId} in this chat.`);
+    const notFound = () => new ToolError("not_found", `No remembered change ${input.messageId} in this bot.`);
+    // Check memory_changes (new activity-backed changes) first, then fall back to legacy chat_messages.
+    const stored = getMemoryChange(hub.db, input.messageId)?.change;
+    if (stored) {
+      if (stored.projectRef.machineId !== r.machineId || stored.projectRef.projectId !== r.projectId) throw notFound();
+      if (stored.memoryRefreshed) {
+        const synthetic = {
+          messageId: stored.messageId,
+          projectRef: stored.projectRef,
+          seq: 0,
+          author: "system",
+          text: stored.text,
+          createdAt: stored.createdAt,
+          state: "final",
+          memoryRefreshed: stored.memoryRefreshed,
+        } as ChatMessage;
+        return undoRefreshed(hub, caller, synthetic, stored.memoryRefreshed, input.item, (now) => {
+          updateMemoryChange(hub.db, stored.messageId, { ...stored, memoryRefreshed: now });
+          emitUndone(r, "memory_refreshed", stored.messageId, `Undid: ${stored.text}`);
+        });
+      }
+      const item = stored.remembered;
+      if (!item) throw notFound();
+      if (item.undone === true) return { ok: true, next: "Already undone." };
+      mayUndo(hub, caller, item);
+      Memory.of(hub).undo(r, item);
+      changed(hub, item.scope === "project" ? r : undefined, item.topic, caller.name);
+      updateMemoryChange(hub.db, stored.messageId, { ...stored, remembered: { ...item, undone: true } });
+      emitUndone(r, "memory", stored.messageId, item.forgotten === true ? `Restored: ${item.text}` : `Undid: ${item.text}`);
+      return { ok: true };
+    }
     const message = chat(hub).byId(input.messageId);
     if (!message || message.projectRef.machineId !== r.machineId || message.projectRef.projectId !== r.projectId) throw notFound();
-    if (message.memoryRefreshed) return undoRefreshed(hub, caller, message, message.memoryRefreshed, input.item);
+    if (message.memoryRefreshed) {
+      return undoRefreshed(hub, caller, message, message.memoryRefreshed, input.item, (now) => {
+        chat(hub).setMemoryRefreshed(message, now);
+        emitUndone(r, "memory_refreshed", message.messageId, `Undid: ${message.text}`);
+      });
+    }
     const item = message.remembered;
     if (!item) throw notFound();
     if (item.undone === true) return { ok: true, next: "Already undone." };
     // A held line isn't in memory: its Undo only takes the ask back.
     if (item.hold === "waiting") {
       chat(hub).setRemembered(message, { ...item, hold: "dropped", undone: true });
+      emitUndone(r, "memory", message.messageId, `Cancelled: ${item.text}`);
       state(hub, r);
       changed(hub, r, item.topic, caller.name);
       return { ok: true };
@@ -303,6 +354,7 @@ export function register(tools: Registry): void {
     Memory.of(hub).undo(r, item);
     changed(hub, item.scope === "project" ? r : undefined, item.topic, caller.name);
     chat(hub).setRemembered(message, { ...item, undone: true });
+    emitUndone(r, "memory", message.messageId, item.forgotten === true ? `Restored: ${item.text}` : `Undid: ${item.text}`);
     return { ok: true };
   });
 }

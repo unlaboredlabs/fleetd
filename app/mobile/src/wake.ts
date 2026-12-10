@@ -5,7 +5,26 @@
 // Status's blocked reason); whether this turn began with a start and has no reply yet is held
 // here, one record for the app, so the thread's row, the turn line and every list's bot agree. Pure, so it is
 // unit-tested.
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake, type WakeIn } from "./desktop";
+import {
+  activeTransientStatus,
+  askedAt,
+  chatWake,
+  ColdTurns,
+  endedAt,
+  followUpUntil,
+  heldWords,
+  latestLeadAt,
+  leadWaitingFor,
+  replied,
+  START_STALE_MS,
+  startOf,
+  waitEndedAtOf,
+  waitingFor,
+  wakeOf,
+  type TransientStatus,
+  type Wake,
+  type WakeIn,
+} from "./desktop";
 import type { Key, State } from "./store";
 import { leadActivityOf, leadActivitySinceOf } from "./turn";
 
@@ -24,7 +43,7 @@ export const wakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now
  */
 export const chatWakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => chatWake(waitIn(s, key, writing, nowMs));
 
-type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "moved" | "leadActivitySince" | "machines">>;
+type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "waitEnded" | "chatActivity" | "skewMs" | "hub" | "blocked" | "moved" | "leadActivitySince" | "machines">>;
 
 /**
  * Whether `key`'s bot waits for its machine, offline: not while its lead moved to fleetd's computers (Status's
@@ -48,8 +67,9 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
   const leadWaiting = newest?.author === "human" ? leadWaitingFor(newest, s.chats?.[key]?.leadWaiting?.[newest.messageId]) : undefined;
   const stale = asked !== undefined && nowMs + (s.skewMs ?? 0) - asked >= START_STALE_MS;
   const ended = endedAt(chat?.leadIdleAt, s.turnEnded?.[key]);
+  const waitEndedAt = waitEndedAtOf(chat?.waitEndedAt, s.waitEnded?.[key]);
   // A quiet turn on your message: the hub asks the lead again, due until FOLLOW_UP_MS on the hub's clock.
-  const followUpBy = followUpUntil(messages, asked, ended);
+  const followUpBy = followUpUntil(messages, asked, ended, waitEndedAt);
   return {
     asleep: chat?.leadAsleep === true,
     working,
@@ -62,6 +82,7 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
     // When the lead last stopped: the hub's word (the chat state's leadIdleAt, which a snapshot and the cache keep), or a
     // stop seen here.
     endedAt: ended,
+    waitEndedAt,
     followUp: followUpBy !== undefined && nowMs + (s.skewMs ?? 0) < followUpBy,
     idleKnown: chat?.leadIdleAt !== undefined,
     held: heldWords({ leadWaiting }),
@@ -77,7 +98,7 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
  * When the wait in `key`'s chat for its lead to start goes stale (this device's epoch ms): the parent that draws the
  * thread draws again then, as nothing else may change. Undefined when no such wait runs.
  */
-export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chats" | "sends" | "skewMs" | "turnEnded">>, key: Key, nowMs = Date.now()): number | undefined => {
+export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chats" | "sends" | "skewMs" | "turnEnded" | "waitEnded">>, key: Key, nowMs = Date.now()): number | undefined => {
   const chat = s.chatStates[key];
   if (chat?.leadWorking === true || (s.sends?.[key]?.length ?? 0) > 0) return undefined;
   const messages = s.chats?.[key]?.messages;
@@ -85,9 +106,23 @@ export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chat
   if (asked === undefined || !waitingFor(messages, false)) return undefined;
   const skew = s.skewMs ?? 0;
   // The hub's ask again after a quiet turn on it stops being due first (FOLLOW_UP_MS): drawn again then too.
-  const followUpBy = followUpUntil(messages, asked, endedAt(chat?.leadIdleAt, s.turnEnded?.[key]));
+  const waitEndedAt = waitEndedAtOf(chat?.waitEndedAt, s.waitEnded?.[key]);
+  const followUpBy = followUpUntil(messages, asked, endedAt(chat?.leadIdleAt, s.turnEnded?.[key]), waitEndedAt);
   const stale = asked + START_STALE_MS - skew;
   return followUpBy !== undefined && followUpBy - skew > nowMs ? Math.min(followUpBy - skew, stale) : stale;
+};
+
+/** The active transient `chat.activity` status for `key` at `nowMs`, or undefined once expired or superseded. */
+export const transientStatusIn = (s: Partial<Pick<State, "chatStates" | "chats" | "chatActivity">>, key: Key, nowMs = Date.now()): TransientStatus | undefined => {
+  const status = s.chatActivity?.[key];
+  if (status === undefined) return undefined;
+  const messages = s.chats?.[key]?.messages;
+  return activeTransientStatus(status, {
+    nowMs,
+    working: s.chatStates?.[key]?.leadWorking === true,
+    askedMs: askedAt(messages),
+    latestLeadMs: latestLeadAt(messages),
+  });
 };
 
 /** What a bot in a list shows of it (botStateOf's `asleep` and `start`). */

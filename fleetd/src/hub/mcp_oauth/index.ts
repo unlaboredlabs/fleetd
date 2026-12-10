@@ -8,6 +8,9 @@ import { createHash } from "node:crypto";
 import type { McpOauth, McpScope, McpServer, ProjectRef } from "../../shared/contracts.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
+import { leadWakes } from "../api/leads.ts";
+import { chat } from "../chat/index.ts";
+import { brokenConnectionWake } from "../chat/lead_text.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { mcpServers, OAUTH_HEADER, scopeKey, secretScope, transportOf, valuesOf } from "../mcp_servers/index.ts";
 import { sameTransport } from "../mcp_servers/rules.ts";
@@ -174,22 +177,23 @@ export function removed(hub: Hub, scope: McpScope, name: string): void {
   });
 }
 
-/** What the chat area sets: a system line in a project's chat (chat `system_line`). */
-export type OauthHooks = { say(r: ProjectRef, text: string): void };
-export const oauthHooks = (hub: Hub) =>
-  hub.area<OauthHooks>("mcp_oauth_hooks", () => ({
-    say: (r, text) => console.warn(`mcp_oauth: no chat in this build; a line for ${r.machineId}/${r.projectId} not said: ${text}`),
-  }));
-
-/** A line in the chat of the server's bot, or of every bot for the team's (D592). */
-function say(hub: Hub, row: Row, text: string): void {
+/** Activity status (and a lead wake when broken) for the server's bot, or every bot for the team's (D592). */
+function say(hub: Hub, row: Row, label: string, detail?: string, broken?: string): void {
   const own = projectOfRow(row);
   const bots = own ? [own] : store(hub).projectsList().map((p) => ({ machineId: p.machineId, projectId: p.projectId }));
   for (const r of bots) {
     try {
-      oauthHooks(hub).say(r, text);
+      chat(hub).activity(r, {
+        kind: "connection",
+        ...(broken !== undefined ? { tone: "warning" as const } : {}),
+        label,
+        ...(detail !== undefined ? { detail } : {}),
+      });
+      if (broken !== undefined) {
+        leadWakes(hub).trigger(r, { kind: "line", line: "event", text: brokenConnectionWake(row.name, broken, reconnectAt(row)) });
+      }
     } catch (e) {
-      console.warn(`an MCP sign-in line was not said in the chat (${row.name}):`, e);
+      console.warn(`an MCP sign-in status was not posted (${row.name}):`, e);
     }
   }
 }
@@ -508,7 +512,9 @@ async function signOut(hub: Hub, row: Row, problem: string): Promise<void> {
   say(
     hub,
     row,
-    `${row.name} is signed out: ${problem} ${row.scope.kind === "global" ? "No bot can" : "Its bot can't"} use it until you sign in again on it in ${reconnectAt(row)}.`,
+    `${row.name} signed out`,
+    `${problem} ${row.scope.kind === "global" ? "No bot can" : "Its bot can't"} use it until you sign in again on it in ${reconnectAt(row)}.`,
+    problem,
   );
   try {
     await erase(hub, row);
@@ -556,7 +562,7 @@ export async function renew(hub: Hub, row: Row): Promise<Renewed> {
       show(hub, row, (o) => {
         o.problem = problem;
       });
-      say(hub, row, `${row.name} isn't working: ${problem} the lead can't use it until then.`);
+      say(hub, row, `${row.name} isn't working`, `${problem} The lead can't use it until then.`, problem);
     }
     return "later";
   }
@@ -569,7 +575,7 @@ export async function renew(hub: Hub, row: Row): Promise<Renewed> {
     o.expiresAt = expires !== undefined ? isoMs(expires) : undefined;
     o.problem = undefined;
   });
-  if (told) say(hub, row, `${row.name} works again: the lead can use it.`);
+  if (told) say(hub, row, `${row.name} works again`, "The lead can use it.");
   try {
     await push(hub, row);
   } catch (e) {

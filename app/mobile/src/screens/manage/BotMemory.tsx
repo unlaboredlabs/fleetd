@@ -8,6 +8,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { botMemoryClient, FOLD, folded, HELD_FOLD, heldDetail, type BotFile, type BotLine, type BotMemory as Read, type HeldShape } from "../../botMemory";
+import type { MemoryChange } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { refOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
@@ -68,11 +69,26 @@ export function BotMemory({ route }: ChatInfoProps<"Memory">) {
     read();
   };
 
+  const undo = async (change: MemoryChange) => {
+    haptics.tap();
+    setBusy(change.messageId);
+    setProblem(undefined);
+    const r = await client.undo(change.projectRef, change.messageId);
+    if (!r.ok) {
+      haptics.warning();
+      setProblem(errorWords(r.error));
+    }
+    setBusy(null);
+    read();
+  };
+
   const held = mem?.held ?? [];
+  const changes = mem?.changes ?? [];
   const files = mem?.files ?? [];
   const core = files.find((f) => f.topic === undefined);
   const topics = files.filter((f) => f.topic !== undefined && f.lines.length > 0);
   const heldFold = folded(held, HELD_FOLD, opened.has("held"));
+  const changesFold = folded(changes, 5, opened.has("changes"));
   const coreFold = folded(core?.lines ?? [], FOLD, opened.has("core"));
   return (
     <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" refreshControl={<RefreshControl refreshing={reading && mem !== undefined} onRefresh={read} />}>
@@ -121,6 +137,16 @@ export function BotMemory({ route }: ChatInfoProps<"Memory">) {
           ) : null}
         </>
       )}
+      {changes.length > 0 ? (
+        <ListSection header="Recent changes" footer="Undo takes a change back.">
+          {[
+            ...changesFold.shown.map((c) => <ChangeRow key={c.messageId} change={c} busy={busy} onUndo={() => void undo(c)} />),
+            ...(changesFold.more > 0 || opened.has("changes")
+              ? [<More key="changes-more" words={opened.has("changes") ? "Show Fewer" : `Show ${String(changesFold.more)} More`} onPress={() => toggle("changes")} />]
+              : []),
+          ]}
+        </ListSection>
+      ) : null}
     </ScrollView>
   );
 }
@@ -187,6 +213,42 @@ function Held({ held: h, locked, busy, onAnswer }: { held: HeldShape; locked: bo
           <Button label="Don't Keep" kind="plain" size="small" disabled={busy !== null} onPress={() => onAnswer(false)} />
         </View>
       )}
+    </View>
+  );
+}
+
+function isChangeUndone(c: MemoryChange): boolean {
+  if (c.remembered !== undefined) return c.remembered.undone === true || c.remembered.hold === "dropped";
+  if (c.memoryRefreshed !== undefined) {
+    const total = c.memoryRefreshed.total ?? c.memoryRefreshed.items.length;
+    const undone = c.memoryRefreshed.undone ?? c.memoryRefreshed.items.filter((i) => i.undone === true).length;
+    return total > 0 && undone >= total;
+  }
+  return false;
+}
+
+function ChangeRow({ change, busy, onUndo }: { change: MemoryChange; busy: string | null; onUndo: () => void }) {
+  const t = useTheme();
+  const undone = isChangeUndone(change);
+  return (
+    <View style={styles.row}>
+      <Text style={[type.body, { color: undone ? t.secondary : t.label }]} numberOfLines={3}>
+        {change.text}
+      </Text>
+      <View style={styles.actions}>
+        {undone ? (
+          <Text style={[type.footnote, { color: t.tertiary }]}>Undone</Text>
+        ) : (
+          <Button
+            label={change.memoryRefreshed !== undefined ? "Undo All" : "Undo"}
+            kind="plain"
+            size="small"
+            busy={busy === change.messageId}
+            disabled={busy !== null}
+            onPress={onUndo}
+          />
+        )}
+      </View>
     </View>
   );
 }

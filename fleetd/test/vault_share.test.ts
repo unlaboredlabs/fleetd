@@ -6,10 +6,11 @@ import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { registerLeadCalls as registerRequestCalls } from "../src/hub/approvals/lead_calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
-import type { ChatMessage, ProjectRef } from "../src/shared/contracts.ts";
+import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
@@ -39,7 +40,12 @@ const save = (input: Record<string, unknown>) =>
   k.call<{ item: { itemId: string } }>(k.ownerDevice, "vault_save", { kind: "env", scope: "project", ...input }).then((o) => o.item.itemId);
 const sync = () => deliveries(k.hub).reconcile(M);
 const file = (r: ProjectRef) => Object.fromEntries(k.node.projectFiles.get(r.projectId) ?? []);
-const lines = (r: ProjectRef) => chat(k.hub).page(r, undefined, undefined, 50).messages.filter((m: ChatMessage) => m.setupChanged !== undefined);
+const lines = (r: ProjectRef) =>
+  events(k.hub)
+    .page(0, ["chat.activity"])
+    .events.filter((e) => e.machineId === r.machineId && e.projectId === r.projectId)
+    .map((e) => e.data as ChatActivityEventData)
+    .filter((d) => d.setupId !== undefined);
 const refused = async (p: Promise<unknown>) => {
   try {
     await p;
@@ -92,10 +98,11 @@ test("a lead unshares, shares with all, and is refused another bot's variable, i
   await save({ ...PROJECT, envName: "TOKEN", sealed: k.sealToHub({ value: VALUE }) });
   await save({ ...OTHER, envName: "BLOG_ONLY", sealed: k.sealToHub({ value: VALUE }) });
   expect(await share({ name: "TOKEN", all: true })).toMatchObject({ usedBy: "all" });
-  expect(lines(PROJECT).map((m) => m.text)).toEqual(["Shared TOKEN with all bots"]);
+  expect(chat(k.hub).page(PROJECT, undefined, undefined, 50).messages).toEqual([]);
+  expect(lines(PROJECT).map((d) => d.label)).toEqual(["Shared TOKEN with all bots"]);
   // Out of all, a named bot leaves it; every other bot keeps it by name.
   expect(await share({ name: "TOKEN", bots: ["Blog"], unshare: true })).toMatchObject({ usedBy: [DOCS] });
-  expect(lines(OTHER).map((m) => m.text)).toEqual(["Shop stopped sharing TOKEN with this bot"]);
+  expect(lines(OTHER).map((d) => d.label)).toEqual(["Shop stopped sharing TOKEN with this bot"]);
   expect(await share({ name: "TOKEN", bots: ["p3"], unshare: true })).toMatchObject({ usedBy: [] });
 
   expect((await refused(share({ name: "BLOG_ONLY", bots: ["Docs"] }))).code).toBe("not_found");

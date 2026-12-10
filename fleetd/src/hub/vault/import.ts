@@ -165,6 +165,10 @@ export async function importItems(hub: Hub, v: Viewer, input: ImportInput): Prom
     if (message) chat(hub).setVaultImport(message, shown as never);
     const r = { machineId: proposal.row.machine_id, projectId: proposal.row.project_id };
     const what = state === "dismissed" ? "dismissed the import" : `imported ${imported ?? 0} of ${proposal.card.items.length} items into the vault`;
+    chat(hub).activity(r, {
+      kind: "vault",
+      label: state === "dismissed" ? "1Password import dismissed" : `Imported ${imported ?? 0} of ${proposal.card.items.length} items into the vault`,
+    });
     leadWakes(hub).trigger(r, { kind: "line", line: "request", text: `The person ${what} (${card.proposalId}).` });
   };
   if (input.dismiss === true) {

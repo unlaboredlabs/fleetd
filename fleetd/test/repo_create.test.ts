@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls, type LeadResultFrame } from "../src/hub/lead_calls/index.ts";
 import { clones } from "../src/hub/projects/add.ts";
@@ -13,7 +14,7 @@ import { addingGh } from "../src/hub/projects/discover.ts";
 import { checkCreate, createRequest } from "../src/hub/projects/repo_create_rules.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import { TrainGitHub } from "../src/hub/train/github.ts";
-import type { ChatMessage } from "../src/shared/contracts.ts";
+import type { ChatActivityEventData } from "../src/shared/contracts.ts";
 import { node, settle } from "./project-kit.ts";
 import { AT, kit } from "./work-kit.ts";
 
@@ -64,7 +65,12 @@ async function rig(replies: Replies, signedOut = false) {
   registerLeadCalls(k.hub);
   const send = (threadId: string, call: Record<string, unknown>) =>
     leadCalls(k.hub).answer("devbox", { id: "c1", cwd: "/home/me/notes", call: call as never, threadId });
-  const lines = () => chat(k.hub).page(NOTES, undefined, undefined, 50).messages.filter((m: ChatMessage) => m.setupChanged !== undefined);
+  const lines = () =>
+    events(k.hub)
+      .page(0, ["chat.activity"])
+      .events.filter((e) => e.machineId === NOTES.machineId && e.projectId === NOTES.projectId)
+      .map((e) => e.data as ChatActivityEventData)
+      .filter((d) => d.setupId !== undefined);
   const names = () => repos.of(k.hub.db.conn, NOTES).map((r) => r.name);
   const posts = () => ran.filter((a) => a[3] === "POST");
   return { ...k, send, lines, names, posts, wakes };
@@ -89,7 +95,8 @@ test("a lead makes a private repo with the workspace's gh login, and the bot hol
   await settle();
   await settle();
   expect(k.names()).toEqual(["email-client"]);
-  expect(k.lines().map((m) => m.text)).toEqual(["Added the repo email-client"]);
+  expect(chat(k.hub).page(NOTES, undefined, undefined, 50).messages).toEqual([]);
+  expect(k.lines().map((d) => d.label)).toEqual(["Added the repo email-client"]);
 }, 15_000);
 
 test("only a lead makes a repo, and only with a name and private said", async () => {

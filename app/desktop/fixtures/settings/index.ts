@@ -10,6 +10,7 @@ import { asText, clone, isObject, type JsonObject, type JsonValue } from "../kit
 import { PROJECTS, PromptHub, type RegistryEntry } from "./promptHub.ts";
 import { AI_MODELS, answerAiPicks, profilesList } from "./profiles.ts";
 import { skills } from "./skills.ts";
+import { MEMORY_REFRESHED } from "../lead/index.ts";
 
 const registry = (
   JSON.parse(fs.readFileSync(new URL("../../src/renderer/screens/settings/fixture/registry.json", import.meta.url), "utf8")) as {
@@ -117,7 +118,36 @@ function memory(f: Fixture) {
           { text: "Release on Tuesdays without waiting for the checker." },
         ].map((h, i) => ({ messageId: `m${String(60 + i)}`, at, ...h }))
       : [];
-    f.answer("memory_get", { projectRef: ref(p) }, { user, files, ...(held.length > 0 ? { held } : {}), projectChars: chars, projectCap: 32000 });
+    const changes = own
+      ? [
+          {
+            messageId: "m41",
+            projectRef: ref(p),
+            createdAt: at,
+            text: "Remembered: No AI slop: plain words, no filler, no hype.",
+            remembered: { scope: "user", text: "No AI slop: plain words, no filler, no hype." },
+          },
+          {
+            messageId: "m33",
+            projectRef: ref(p),
+            createdAt: at,
+            text: "Remembered: No npm here: use pnpm.",
+            remembered: { scope: "project", text: "No npm here: use pnpm." },
+          },
+          {
+            messageId: "m30",
+            projectRef: ref(p),
+            createdAt: "2026-10-19T05:18:00.000Z",
+            text: "Memory refreshed: +3 ~1 −2",
+            memoryRefreshed: MEMORY_REFRESHED,
+          },
+        ]
+      : [];
+    f.answer(
+      "memory_get",
+      { projectRef: ref(p) },
+      { user, files, ...(held.length > 0 ? { held } : {}), ...(changes.length > 0 ? { changes } : {}), projectChars: chars, projectCap: 32000 },
+    );
   }
   f.answer("memory_set", undefined, { file: user });
   f.answer("memory_undo", undefined, { ok: true });

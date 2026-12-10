@@ -52,7 +52,20 @@ const PROJECT_PAGE = `SELECT seq, data FROM (
          SELECT seq, data FROM events
           WHERE machine_id = $machine AND json_extract(data, '$.projectId') = $project
             AND seq < COALESCE($before, 9223372036854775807)
-            AND ($types IS NULL OR type IN (SELECT value FROM json_each($types)))
+            AND ($types IS NULL
+              OR type IN (SELECT value FROM json_each($types))
+              OR ($legacy_sys AND type = 'chat.message'
+                  AND json_extract(data, '$.data.author') = 'system'
+                  AND COALESCE(json_extract(data, '$.data.message.remembered.hold'), '') != 'waiting'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM events e2
+                     WHERE e2.type = 'chat.activity'
+                       AND e2.machine_id = events.machine_id
+                       AND json_extract(e2.data, '$.projectId') = json_extract(events.data, '$.projectId')
+                       AND json_extract(e2.data, '$.data.memoryId') = json_extract(events.data, '$.data.messageId')
+                       AND (COALESCE(json_extract(e2.data, '$.data.undone'), 0) != 1
+                            OR json_extract(events.data, '$.data.message.remembered.hold') IS NOT NULL)
+                  )))
           ORDER BY seq DESC LIMIT $limit)
        UNION ALL
        SELECT seq, data FROM (
@@ -224,9 +237,11 @@ export class EventLog {
     hubWide: boolean,
     limit: number,
   ): { events: HubEvent[]; more: boolean } {
+    const legacySys = types !== undefined && types.includes("chat.activity") && !types.includes("chat.message");
     const rows = this.db.all<Row>(PROJECT_PAGE, {
       before: before ?? null,
       types: types ? JSON.stringify(types) : null,
+      legacy_sys: legacySys ? 1 : 0,
       machine: project.machineId,
       project: project.projectId,
       hub_wide: hubWide ? 1 : 0,

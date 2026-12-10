@@ -118,7 +118,17 @@ test("removing a person hands what waited on them to the owner, and forgets thei
   expect(chat(hub).bySource(r, `item:${request.requestId}`)?.for).toEqual(sam);
   expect(chat(hub).page(r, undefined, undefined, 50).messages.find((m) => m.messageId === question.messageId)?.for).toEqual(sam);
   expect(chat(hub).state(r, false)).toMatchObject({ needsYou: true, needsYouFor: [sam.personId], openItems: [{ for: sam.personId }] });
-  expect(chat(hub).page(r, undefined, undefined, 50).messages.at(-1)?.text).toBe(`[Dana Park](person:${dana.personId}) was removed from the workspace, so what waited on them waits on [${sam.name}](person:${sam.personId}) now.`);
+  // No persistent system line is added to chat; Activity records the reassignment instead.
+  expect(chat(hub).page(r, undefined, undefined, 50).messages.filter((m) => m.author === "system")).toEqual([]);
+  const activity = events(hub)
+    .page(0, ["chat.activity"])
+    .events.map((e) => e.data as { label: string; detail?: string });
+  expect(activity).toContainEqual(
+    expect.objectContaining({
+      label: `Reassigned Dana Park's waiting work to ${sam.name}`,
+      detail: `Dana Park was removed from the workspace, so what waited on them waits on ${sam.name} now.`,
+    }),
+  );
   expect(accounts(hub).subscription(dana.personId)).toBeUndefined();
   // A new card of her order goes to the owner too.
   const later = approvals(hub).create({

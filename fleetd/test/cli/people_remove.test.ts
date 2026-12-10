@@ -8,6 +8,7 @@ import { chat } from "../../src/hub/chat/index.ts";
 import { accounts } from "../../src/hub/claude_accounts/tools.ts";
 import { people } from "../../src/hub/people/store.ts";
 import { HubDb } from "../../src/hub/store/db.ts";
+import { events } from "../../src/hub/store/events.ts";
 import { tempHome } from "../helpers.ts";
 
 test("people remove hands what waited on them to the owner and forgets their subscription, as the app does", async () => {
@@ -29,7 +30,9 @@ test("people remove hands what waited on them to the owner and forgets their sub
     const after = open();
     const messages = chat(after).page(r, undefined, undefined, 50).messages;
     expect(messages.find((m) => m.messageId === question.messageId)?.for).toEqual({ personId: owner.personId, name: owner.name });
-    expect(messages.at(-1)?.text).toBe(`[Dana Park](person:${dana.personId}) was removed from the workspace, so what waited on them waits on [${owner.name}](person:${owner.personId}) now.`);
+    expect(messages.filter((m) => m.author === "system")).toEqual([]);
+    const acts = events(after).page(0).events.filter((e) => e.type === "chat.activity");
+    expect(acts.at(-1)?.data).toMatchObject({ kind: "info", label: expect.stringContaining("Dana Park") });
     expect(accounts(after).subscription(dana.personId)).toBeUndefined();
     expect(people(after).get(dana.personId)?.removedAt).toBeDefined();
     // Gone already: said, not removed twice.
