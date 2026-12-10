@@ -337,24 +337,17 @@ export class Leads {
         if (current === targetMachine) return false;
         const project = store(this.hub).projectGet(r);
         if (!project || project.archivedAt !== undefined) return false;
-        const refused = this.refusal(r, "moved");
+        const refused = this.refusal(r, "moved", targetMachine);
         if (refused) return false;
 
         const oldThread = threadOf(existing);
-        // Record the displaced thread so if the old machine comes back online it stops it immediately.
-        // Removed machines are revoked and won't reconnect, so skip persisting an orphan row for them.
-        if (reason !== "removed") {
-          this.records.orphanAdd(oldThread.machineId, oldThread.threadId, r, nowMs(this.hub.clock));
-        }
-        if (executors(this.hub).isConnected(oldThread.machineId)) {
-          await executors(this.hub)
-            .call(oldThread.machineId, "stop", { op: "stop", sessionId: oldThread.threadId, removeWorktree: false }, 3_000)
-            .then(() => this.records.orphanDrop(oldThread.machineId, oldThread.threadId))
-            .catch((error) => {
-              if (reason === "removed") return;
-              if (error instanceof ExecutorError && (error.kind === "not_connected" || /timed out/i.test(error.message))) return;
-              return leadWiring(this.hub).ports.interrupt(oldThread).catch(() => undefined);
-            });
+
+        // Prepare target checkout/folder before touching or orphaning the old thread so a prepare failure leaves
+        // the still-active lead intact if its machine comes back online.
+        let noRepo = repos.of(this.hub.db.conn, r).length === 0;
+        if (executors(this.hub).isConnected(targetMachine)) {
+          const prep = await prepareBotOnMachine(this.hub, r, targetMachine, { refreshFolder: true });
+          noRepo = prep.noRepo;
         }
 
         // Rescue any chat messages that were queued for the old offline machine so the old machine never replays them
@@ -363,13 +356,6 @@ export class Leads {
         for (const msgId of rescuedIds) {
           const msg = chat(this.hub).byId(msgId);
           if (msg) chat(this.hub).hold(msg);
-        }
-
-        // Prepare target checkout/folder before placing attachments or launching.
-        let noRepo = repos.of(this.hub.db.conn, r).length === 0;
-        if (executors(this.hub).isConnected(targetMachine)) {
-          const prep = await prepareBotOnMachine(this.hub, r, targetMachine, { refreshFolder: true });
-          noRepo = prep.noRepo;
         }
 
         const held = chat(this.hub).held(r);
@@ -399,12 +385,40 @@ export class Leads {
           }
         }
 
+        // If the old machine is still connected (e.g. agents role turned off or machine removed), stop its thread
+        // before launching on the target so at most one lead holds the bot at a time.
+        let stoppedOld = false;
+        if (executors(this.hub).isConnected(oldThread.machineId)) {
+          await executors(this.hub)
+            .call(oldThread.machineId, "stop", { op: "stop", sessionId: oldThread.threadId, removeWorktree: false }, 3_000)
+            .then(() => {
+              stoppedOld = true;
+            })
+            .catch((error) => {
+              if (reason === "removed") return;
+              if (error instanceof ExecutorError && (error.kind === "not_connected" || /timed out/i.test(error.message))) return;
+              return leadWiring(this.hub).ports.interrupt(oldThread).catch(() => undefined);
+            });
+        }
+
         const quiet = firstText === undefined && link(this.hub).can(targetMachine, CAP_LAUNCH_AHEAD);
         await this.launch(r, project, existing.sessionGeneration + 1, firstText, quiet, {
           targetMachine,
           move: true,
           noRepo,
         });
+
+        // Only record the displaced thread in `lead_orphans` AFTER target launch succeeds so a failed move never
+        // kills the still-active lead on reconnect. If the old machine reconnected mid-launch, stop it now.
+        if (reason !== "removed" && !stoppedOld) {
+          this.records.orphanAdd(oldThread.machineId, oldThread.threadId, r, nowMs(this.hub.clock));
+          if (executors(this.hub).isConnected(oldThread.machineId)) {
+            await executors(this.hub)
+              .call(oldThread.machineId, "stop", { op: "stop", sessionId: oldThread.threadId, removeWorktree: false }, 3_000)
+              .then(() => this.records.orphanDrop(oldThread.machineId, oldThread.threadId))
+              .catch(() => undefined);
+          }
+        }
 
         // Mark all held messages delivered BEFORE releasing the sending lock so `sendHeld` never sends them a second time.
         for (const msg of held) {
@@ -832,11 +846,16 @@ export class Leads {
   }
 
   /** `ahead`: the node starts it with no turn and keeps the start text for its first message (`startAhead`). */
+  /** Why moving `r`'s lead onto `targetMachine` is refused right now, if at all. */
+  moveRefusal(r: ProjectRef, targetMachine?: MachineId): ToolError | undefined {
+    return this.refusal(r, "moved", targetMachine);
+  }
+
   /**
    * Why a launch of the project's lead is refused now: its bot is archived, its bots moved to fleetd cloud, or its login
    * is out of usage. A restart asks first, so a refused one never stops the turn under way.
    */
-  private refusal(r: ProjectRef, what = "started"): ToolError | undefined {
+  private refusal(r: ProjectRef, what = "started", runMachine?: MachineId, checkUsage = true): ToolError | undefined {
     const note = archivedNote(this.hub, r);
     if (note) return new ToolError("invalid", note.message, note.fix);
     const held = this.archived(r);
@@ -844,8 +863,9 @@ export class Leads {
     const wiring = leadWiring(this.hub);
     const moved = wiring.hooks.moved?.();
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
+    if (!checkUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
-    const paused = wiring.hooks.usageGate?.(r);
+    const paused = wiring.hooks.usageGate?.(r, runMachine);
     if (paused !== undefined) {
       return new ToolError(
         "invalid",
@@ -864,11 +884,13 @@ export class Leads {
     ahead = false,
     opts: { targetMachine?: MachineId; move?: boolean; noRepo?: boolean } = {},
   ): Promise<Lead> {
-    const refused = this.refusal(r);
-    if (refused) throw refused;
+    const earlyRefusal = this.refusal(r, "started", undefined, false);
+    if (earlyRefusal) throw earlyRefusal;
     const wiring = leadWiring(this.hub);
     const existing = this.records.leadGet(r);
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
+    const refused = this.refusal(r, "started", runMachine);
+    if (refused) throw refused;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
     let workspaceRoot = store(this.hub).workspaceRootOn(r, runMachine) ?? project.workspaceRoot;
     if (

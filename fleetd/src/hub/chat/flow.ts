@@ -454,7 +454,7 @@ type Gone = { message: ChatMessage; waiting?: string };
  * step for it; an idle or starting lead takes it as any message. A message that starts the lead ends its first
  * message, so the lead's first turn answers it instead of an empty chat.
  */
-async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean): Promise<Gone> {
+async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false): Promise<Gone> {
   // One at a time: a message whose send started the lead was still held when lead.started sent the held ones.
   const release = await chat(hub).sending(r);
   try {
@@ -475,15 +475,23 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean): 
         if (decision.kind === "wait" && decision.reason === "no_machine") {
           return { message, waiting: "No machine is online, so your message waits and goes in once a machine is online." };
         }
-        if (decision.kind === "move") {
+        if (decision.kind === "move" && !triedMove) {
           // Release sending lock briefly so moveLead can acquire it and deliver this held message atomically.
           release();
-          const moved = await area.moveLead(r, decision.to, decision.reason).catch(() => false);
+          let moveError: unknown;
+          const moved = await area.moveLead(r, decision.to, decision.reason).catch((error) => {
+            moveError = error;
+            return false;
+          });
           if (moved) {
             const updated = chat(hub).byId(message.messageId) ?? message;
             if (!chat(hub).isHeld(updated)) return { message: updated };
+            return go(hub, r, updated, now, true);
           }
-          return go(hub, r, message, now);
+          if (moveError !== undefined) return { message, waiting: notSentYet(moveError) };
+          const refused = area.moveRefusal(r, decision.to);
+          if (refused !== undefined) return { message, waiting: waitingReason(refused) };
+          return { message, waiting: "Waiting to move this bot's lead to another machine; your message goes in once it is ready." };
         }
       }
     }

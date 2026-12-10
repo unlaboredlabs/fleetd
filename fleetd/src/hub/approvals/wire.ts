@@ -89,6 +89,20 @@ export function linkNodes(hub: Hub): ApprovalNodes {
 }
 
 export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<McpServer[]>): ApprovalHub {
+  const runTarget = (project: ProjectRef): { machineId: string; projectId: string; workspaceRoot?: string } => {
+    const lead = hub.db.conn
+      .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+      .get(project.machineId, project.projectId);
+    const machineId = lead?.m ?? project.machineId;
+    const checkout = store(hub).checkoutGet(project, machineId, "");
+    const workspaceRoot =
+      checkout?.workspaceRoot ?? store(hub).workspaceRootOn(project, machineId) ?? store(hub).projectGet(project)?.workspaceRoot;
+    return {
+      machineId,
+      projectId: checkout?.nodeProjectId ?? project.projectId,
+      ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+    };
+  };
   return {
     async boxKey(machineId) {
       const machine = store(hub).machineGet(machineId);
@@ -96,19 +110,13 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
       return machine.boxPubKey ?? null;
     },
     async workspaceRoot(project) {
-      const lead = hub.db.conn
-        .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
-        .get(project.machineId, project.projectId);
-      if (lead) {
-        const active = store(hub).workspaceRootOn(project, lead.m);
-        if (active) return active;
-      }
-      return store(hub).projectGet(project)?.workspaceRoot;
+      return runTarget(project).workspaceRoot;
     },
     async wakeRequest(request: HumanRequest) {
       leadWakes(hub).trigger(request.projectRef, { kind: "line", line: "request", text: wakeLine(request) });
     },
     mcpServers,
+    runTarget,
     resolveBot(runMachineId, nodeProjectId, threadId) {
       const byLead = hub.db.conn
         .query<{ machine_id: string; project_id: string }, [string, string]>(

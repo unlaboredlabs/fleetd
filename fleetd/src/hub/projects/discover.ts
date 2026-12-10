@@ -151,11 +151,17 @@ export async function repoClone(hub: Hub, m: MachineId, addId: string, url: stri
   return facts;
 }
 
-/** The node project whose directory is `workspaceRoot` on `m`, as the hub has the machine's projects cached. */
+/** The node project whose directory is `workspaceRoot` on `m`, as the hub has the machine's projects or checkouts cached. */
 export function projectAt(hub: Hub, m: MachineId, workspaceRoot: string): ProjectId | undefined {
-  return store(hub)
+  const direct = store(hub)
     .projectsList(m)
     .find((p) => p.workspaceRoot === workspaceRoot)?.projectId;
+  if (direct !== undefined) return direct;
+  return hub.db.conn
+    .query<{ node_project_id: string }, [string, string]>(
+      "SELECT node_project_id FROM project_checkouts WHERE run_machine_id = ? AND workspace_root = ? ORDER BY updated_ms DESC LIMIT 1",
+    )
+    .get(m, workspaceRoot)?.node_project_id;
 }
 
 // ---- The machine a project goes to.

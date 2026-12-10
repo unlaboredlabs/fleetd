@@ -413,7 +413,7 @@ export async function attachCheckout(
   });
   repo.path ??= path;
   if (m !== r.machineId) {
-    store(hub).checkoutUpsert(r, m, repo.name, checkout.projectId, path);
+    store(hub).checkoutUpsert(r, m, checkout.projectId, path, repo.name);
   }
   const sourceProjectId =
     m === r.machineId ? r.projectId : store(hub).checkoutGet(r, m, "")?.nodeProjectId;

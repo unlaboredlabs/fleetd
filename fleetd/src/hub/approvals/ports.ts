@@ -233,6 +233,8 @@ export interface ApprovalHub {
   resolveBot?(runMachineId: string, nodeProjectId: string, threadId: string): ProjectRef;
   /** The machine where `project`'s `threadId` currently runs (may differ from `project.machineId` after a lead move). */
   threadMachine?(project: ProjectRef, threadId: string): string;
+  /** The execution machine, node project id, and workspace root where `project`'s lead currently runs. */
+  runTarget?(project: ProjectRef): { machineId: string; projectId: string; workspaceRoot?: string } | undefined;
 }
 
 /** The event log approvals appends to and follows (src/hub/store/events.ts). */

@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { answerPrompt, onThreadEvent } from "../src/hub/approvals/permissions.ts";
+import { runsOn as browserRunsOn } from "../src/hub/browser/live.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { found } from "../src/hub/executor/sessions.ts";
@@ -14,17 +15,34 @@ import { wire as wireLeads } from "../src/hub/leads/wiring.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
 import { eligibleLeadMachines, LEAD_MOVE_AFTER_MS, placeLead, type LeadMachine } from "../src/hub/leads/placement.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
 import { threadMachineOf } from "../src/hub/leads/records.ts";
+import { signedOut } from "../src/hub/leads/signed_in.ts";
+import { failedStarts } from "../src/hub/leads/start_retry.ts";
 import { readFolderCopy, readTranscriptCopy, stopOrphans, syncAfterTurn } from "../src/hub/leads/sync.ts";
 import { link } from "../src/hub/link/index.ts";
 import { register as registerMachineSetup } from "../src/hub/machine_setup/tools.ts";
 import { projectHooks } from "../src/hub/project_lead/hooks.ts";
 import { setApprovals } from "../src/hub/project_lead/checker.ts";
+import { launch as checkerLaunch, reviewOf } from "../src/hub/project_lead/checker_turn.ts";
 import { clones } from "../src/hub/projects/add.ts";
+import { repoSkills } from "../src/hub/skills/tools.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { packTar } from "../src/shared/folder_copy.ts";
-import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_LAUNCH_AHEAD, CAP_REPOS, CAP_SESSION_COPY, CAP_SESSION_RESTORE } from "../src/shared/node_link.ts";
+import {
+  CAP_FOLDER_COPY,
+  CAP_FOLDER_MAKE,
+  CAP_FOLDER_RESTORE,
+  CAP_ISOLATED,
+  CAP_LAUNCH_AHEAD,
+  CAP_REPOS,
+  CAP_SESSION_COPY,
+  CAP_SESSION_RESTORE,
+  CAP_SKILLS,
+} from "../src/shared/node_link.ts";
 import type { SessionCall, SessionReplyFrame } from "../src/shared/sessions.ts";
 import { AT, key, kit } from "./work-kit.ts";
 
@@ -99,7 +117,7 @@ describe("pure lead placement", () => {
 });
 
 describe("hub cross-machine failover, turn-end sync, mid-move single answer, and machine removal", () => {
-  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE];
+  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_SKILLS];
 
   async function setupTwoNodes() {
     const k = kit();
@@ -177,6 +195,12 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
             restoredFolders.set(call.path, new Uint8Array(Buffer.from(call.dataB64, "base64")));
             return { ok: { kind: "done" } };
           }
+          case "skills_list":
+            return { ok: { kind: "skills", skills: [{ name: "deploy", origin: "repo_claude", description: "Deploy", path: ".claude/skills/deploy/SKILL.md" }] } as never };
+          case "list_files":
+            return { ok: { kind: "files", paths: ["notes.md"], truncated: false } };
+          case "default_branch":
+            return { ok: { kind: "default_branch", branch: "main" } };
           default:
             return { ok: { kind: "done" } };
         }
@@ -191,6 +215,7 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
         restoredFolders,
         disconnect() {
           ex.detach(id);
+          (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.delete(id);
           store(k.hub).machineSetStatus(id, "offline", AT);
           leads(k.hub).noteMachineOffline(id, k.clock.now());
         },
@@ -354,6 +379,78 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(k.beta.calls.some((c) => c.op === "answer" && c.sessionId === leadRow2.threadId && c.requestId === "perm-visit-2")).toBe(true);
       expect(app.listQuiet({ states: ["open"], kind: "approval" })).toHaveLength(0);
 
+      // Gated run, approval checker, tasks/slots, browser, skills, project_files, and signed-out/start-retry all route to beta while alpha is offline.
+      const betaCheckout = store(k.hub).checkoutGet(bot, "beta", "")!;
+      const gated = await app.gatedRun(bot, { argv: ["ls"], class: "irreversible", reason: "check", timeoutSec: 30 });
+      expect(gated.text).toContain("on beta in");
+      expect(gated.text).toContain(betaCheckout.workspaceRoot);
+      const gatedCalls: Array<{ m: string; input: Record<string, unknown> }> = [];
+      app.deps.nodes.runGated = async (m, input) => {
+        gatedCalls.push({ m, input });
+        return { exitCode: 0, outputTail: "ok", timedOut: false };
+      };
+      const gatedApproved = app.changeFrom(gated.requestId, "open", (row) => {
+        row.state = "approved";
+        row.answeredAt = AT;
+        row.answeredBy = "human:admin";
+      });
+      await app.runApproved(gatedApproved);
+      expect(gatedCalls).toHaveLength(1);
+      expect(gatedCalls[0]!.m).toBe("beta");
+      expect(gatedCalls[0]!.input.cwd).toBe(betaCheckout.workspaceRoot);
+      expect(gatedCalls[0]!.input.projectId).toBe(betaCheckout.nodeProjectId);
+
+      // Checker launch checks beta's CAP_ISOLATED (not offline alpha's).
+      const checkedLaunch = checkerLaunch(
+        k.hub,
+        bot,
+        undefined,
+        { mode: "checker", model: "claude-sonnet-4-6", effort: "low" } as never,
+        reviewOf(
+          { tool: "WebFetch", summary: "fetch", input: { url: "https://example.com" } },
+          { person: { name: null }, personMessages: [], standing: [], reads: [], allowedSites: [], today: "2026-10-19" },
+        ),
+      );
+      expect(typeof checkedLaunch).toBe("object");
+      if (typeof checkedLaunch !== "string") expect(checkedLaunch.input.projectId).toBe(betaCheckout.nodeProjectId);
+
+      // Tasks defaultBranch finds moved checkout via project_checkouts, and slots acquire/bind/observe on beta even when alpha disables agents.
+      expect(await hubTaskPorts(k.hub).defaultBranch("beta", betaCheckout.workspaceRoot)).toBe("main");
+      slots(k.hub).setRunsAgents("alpha", false);
+      expect(slots(k.hub).acquire({ holder: "T99", projectRef: bot, machineId: "beta", priority: "work" })).toEqual({ granted: true });
+      slots(k.hub).bind("T99", { machineId: "beta", threadId: "th-t99" });
+      expect(slots(k.hub).agents(bot).running).toBe(1);
+      slots(k.hub).observe("beta", "th-t99", false);
+      expect(slots(k.hub).agents(bot).running).toBe(0);
+      slots(k.hub).release("T99");
+      slots(k.hub).setRunsAgents("alpha", true);
+
+      // Browser runsOn, repoSkills, project_files, and failedStarts/signedOut all follow beta.
+      expect(browserRunsOn(k.hub, { sessionId: "scr-1", projectRef: bot, threadId: leadRow2.threadId } as never)).toBe("beta");
+      expect(await repoSkills(k.hub, bot)).toEqual([expect.objectContaining({ name: "deploy" })]);
+      const filesOut = await k.ok(admin, "project_files", { machineId: bot.machineId, projectId: bot.projectId, query: "notes" });
+      expect(filesOut.paths).toEqual(["notes.md"]);
+      events(k.hub).append({
+        at: AT,
+        type: "thread.failed",
+        machineId: "beta",
+        projectId: betaCheckout.nodeProjectId,
+        threadId: leadRow2.threadId,
+        summary: "failed",
+        data: { error: { class: "auth", message: "Not logged in · Please run /login" } },
+      });
+      expect(signedOut(k.hub, leadRow2)).toBe(true);
+      events(k.hub).append({
+        at: AT,
+        type: "thread.failed",
+        machineId: "beta",
+        projectId: betaCheckout.nodeProjectId,
+        threadId: leadRow2.threadId,
+        summary: "failed",
+        data: { error: { class: "sandbox", message: "sandbox did not start" } },
+      });
+      expect(failedStarts(k.hub, leadRow2)?.n).toBe(1);
+
       // Passing status + Activity recorded; NO fixed system chat message about the move (D1113).
       const moveEvents = events(k.hub).page(0, ["chat.activity"]).events;
       expect(moveEvents.some((e) => (e.data as { label?: string }).label === LEAD_MOVED_ACTIVITY)).toBe(true);
@@ -385,6 +482,46 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(status.row).toMatchObject({ state: "blocked", blockedReason: "No machine is online" });
     } finally {
       found.toolRules = prevToolRules;
+      k.hub.shutdown.abort();
+    }
+  });
+
+  test("failed or refused moveLead never loops chat_send and never orphans the still-active lead", async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    try {
+      const added = await k.ok(admin, "project_add", { create: true, title: "SafeMove", gitInit: false });
+      const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+      const started = await leads(k.hub).start(bot);
+
+      // alpha goes offline past 2 min, but usageGate refuses beta -> chat_send returns waiting once (no recursion loop).
+      k.alpha.disconnect();
+      k.clock.ms += LEAD_MOVE_AFTER_MS + 1_000;
+      const gateCalls: Array<string | undefined> = [];
+      leadWiring(k.hub).hooks.usageGate = (_r, runMachine) => {
+        gateCalls.push(runMachine);
+        return runMachine === "beta" ? "usage limit on beta" : undefined;
+      };
+      const heldRes = await k.ok(admin, "chat_send", { projectRef: bot, text: "hello while refused", clientRequestId: "refused-1" });
+      expect(heldRes.leadWaiting).toContain("usage limit on beta");
+      expect(gateCalls.length).toBeLessThanOrEqual(3);
+      // Usage pause on alpha alone does NOT refuse moving to healthy beta.
+      leadWiring(k.hub).hooks.usageGate = (_r, runMachine) => (runMachine === "alpha" ? "usage limit on alpha" : undefined);
+      expect(leads(k.hub).moveRefusal(bot, "beta")).toBeUndefined();
+
+      // If launching on beta fails mid-move, alpha's still-active lead is NOT recorded in lead_orphans.
+      leadWiring(k.hub).hooks.usageGate = undefined;
+      const prevLaunch = leadWiring(k.hub).ports.launch;
+      leadWiring(k.hub).ports.launch = async () => {
+        throw new Error("simulated beta launch failure");
+      };
+      await expect(leads(k.hub).moveLead(bot, "beta", "offline")).rejects.toThrow("simulated beta launch failure");
+      leadWiring(k.hub).ports.launch = prevLaunch;
+      expect(leads(k.hub).records.orphansOn("alpha")).toEqual([]);
+      k.alpha.calls.length = 0;
+      await k.alpha.reconnect();
+      expect(k.alpha.calls.some((c) => c.op === "stop" && c.sessionId === started.threadId)).toBe(false);
+    } finally {
       k.hub.shutdown.abort();
     }
   });

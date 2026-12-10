@@ -729,7 +729,13 @@ export class Tasks {
       if (handoff === undefined) return { now: task };
     }
     // On a Claude account (never an off-Claude `google:`/`openai:` key or the machine's own login): a hosted box may take it.
-    const request: SlotRequest = { holder: task.taskId, projectRef: r, priority: priorityOf(task.kind), hostable: account !== undefined && !account.includes(":") };
+    const request: SlotRequest = {
+      holder: task.taskId,
+      projectRef: r,
+      ...(machine !== r.machineId ? { machineId: machine } : {}),
+      priority: priorityOf(task.kind),
+      hostable: account !== undefined && !account.includes(":"),
+    };
     // A machine at its agent limit queues the task until a slot frees.
     let next: StoredTask = { ...stored, task: { ...task } };
     const grant: Grant = slots(this.hub).acquire(request);

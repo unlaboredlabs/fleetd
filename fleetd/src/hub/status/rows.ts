@@ -94,7 +94,7 @@ export type StatusInputs = {
   mainCiNote(repo: string): string | undefined;
   usageGate(machineId: string, account: string | undefined): string | undefined;
   agentsRunning(r: ProjectRef): number;
-  leadAccountKey(r: ProjectRef): string | undefined;
+  leadAccountKey(r: ProjectRef, runMachine?: string): string | undefined;
   /** Whether the project's lead runs on fleetd's computers while its machine is away (fleetd cloud's lead failover). */
   leadMoved(r: ProjectRef): boolean;
   /** Each project's 7-day merges, by `machine/project`, caught up first. */
@@ -110,7 +110,7 @@ export const statusInputs = (hub: Hub) =>
     mainCiNote: () => undefined,
     usageGate: () => undefined,
     agentsRunning: () => 0,
-    leadAccountKey: (r) => leadAccountKey(h.db, r),
+    leadAccountKey: (r, runMachine) => leadAccountKey(h.db, r, runMachine),
     // A self-hosted workspace has no failover: its leads run on their machines.
     leadMoved: () => false,
     weeks: () => new Map(),
@@ -154,7 +154,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     const mname = machine?.name ?? runMachineId;
     const repos = allRepos.filter(([, p]) => p === pk).map(([repo]) => repo);
     // The usage layer's pause, else a window claude rejected.
-    const gate = inputs.usageGate(runMachineId, inputs.leadAccountKey(r));
+    const gate = inputs.usageGate(runMachineId, inputs.leadAccountKey(r, runMachineId));
     const usagePaused = gate?.startsWith("usage: ") ? gate.slice(7) : gate;
     // A window claude rejected, until it resets: an older node keeps reporting it after.
     let usageHit: number | null | undefined;

@@ -50,8 +50,17 @@ export function registerLeadCalls(hub: Hub): void {
  */
 function heldBy(hub: Hub, machineId: string, threadId: string, sessionId: string): HostedCaller | undefined {
   const s = get(hub, sessionId);
-  if (!s || s.threadId !== threadId || s.projectRef.machineId !== machineId) return undefined;
+  if (!s || s.threadId !== threadId) return undefined;
   if (s.state !== "live" && s.state !== "uploading") return undefined;
+  const sameMachine =
+    s.projectRef.machineId === machineId ||
+    hub.db.conn
+      .query("SELECT 1 FROM leads WHERE machine_id = ? AND project_id = ? AND coalesce(thread_machine, machine_id) = ? LIMIT 1")
+      .get(s.projectRef.machineId, s.projectRef.projectId, machineId) !== null ||
+    hub.db.conn
+      .query("SELECT 1 FROM threads WHERE machine_id = ? AND thread_id = ? LIMIT 1")
+      .get(machineId, threadId) !== null;
+  if (!sameMachine) return undefined;
   return { projectRef: s.projectRef, agent: s.taskId === undefined ? { kind: "lead" } : { kind: "task", taskId: s.taskId }, threadId };
 }
 
