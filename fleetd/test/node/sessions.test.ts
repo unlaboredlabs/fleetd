@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { toThreadSummary } from "../../src/hub/executor/shell_mapper.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
@@ -187,4 +188,20 @@ test("ANTHROPIC_DEFAULT_HAIKU_MODEL follows the session's own Claude model in en
   const settings = JSON.parse(readFileSync(join(home.dir, "node", "sessions", "s-helper", "settings.json"), "utf8")) as { env: Record<string, string> };
   expect(spawnedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-sonnet-5-5");
   expect(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-sonnet-5-5");
+});
+
+test("a command the agent runs on past its turn is named in its summary till it exits, apart from its Monitors, and the hub's summary carries it", async () => {
+  await ok("launch", { sessionId: "s-bg", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "background: run the benchmark", runId: "rb1", role: "worker" });
+  await until("the turn that left its command running", () => summary("s-bg")?.latestRun?.id === "rb1" && summary("s-bg")?.latestRun?.status === "completed");
+  const until1 = summary("s-bg")?.backgroundUntil;
+  expect(until1 !== undefined && Date.parse(until1) > Date.now()).toBe(true);
+  expect(summary("s-bg")?.watchingUntil).toBeUndefined();
+  const thread = toThreadSummary("devbox", summary("s-bg")!, undefined, new Date().toISOString());
+  expect(thread.backgroundUntil).toBe(until1);
+  expect(Object.keys(thread)).toContain("backgroundUntil");
+  // Its exit comes: nothing of it is left to wake the agent.
+  await ok("send", { sessionId: "s-bg", runId: "rb2", text: "background-exit: it finished" });
+  await until("the turn after its exit", () => summary("s-bg")?.latestRun?.id === "rb2" && summary("s-bg")?.latestRun?.status === "completed");
+  expect(summary("s-bg")?.backgroundUntil).toBeUndefined();
+  expect(toThreadSummary("devbox", summary("s-bg")!, undefined, new Date().toISOString()).backgroundUntil).toBeUndefined();
 });
