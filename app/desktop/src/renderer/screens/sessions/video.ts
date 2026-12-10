@@ -54,13 +54,20 @@ export function useVideo(
   const decoded = useRef(-1);
   const linkRef = useRef<number | undefined>(undefined);
   const underRef = useRef(under);
-  useEffect(() => {
-    underRef.current = under;
-  }, [under]);
   // The newest picture drawn, by its frame's seq, for the session it was drawn for.
   const [drawn, setDrawn] = useState<{ sessionId: string; seq: number } | undefined>(undefined);
   // The newest picture's seq on the canvas, H.264's or a JPEG's: an older one that decodes late isn't drawn over it.
   const onCanvas = useRef(-1);
+  useEffect(() => {
+    underRef.current = under;
+    if (onCanvas.current > (under ?? 0)) {
+      setDrawn((prev) =>
+        prev !== undefined && prev.sessionId === sessionId && prev.seq > (under ?? 0)
+          ? prev
+          : { sessionId, seq: onCanvas.current },
+      );
+    }
+  }, [sessionId, under]);
   const resetDecoder = useCallback(() => {
     if (decoder.current?.state !== "closed") decoder.current?.close();
     decoder.current = null;
@@ -69,13 +76,13 @@ export function useVideo(
     onCanvas.current = -1;
     setDrawn(undefined);
   }, []);
-  // A node that linked again (restarted, or the next server that took the screen over) counts its frames from the
-  // start: its stream is decoded afresh, as another session's is.
-  const link = video?.link;
+  // Reset the decoder when switching sessions or unmounting; link changes (node relink or WebRTC takeover)
+  // are handled inline in `decodeFrame` / `onScreenFrame` so a metadata-triggered store update for the same
+  // link never tears down a live decoder.
   useEffect(() => {
-    linkRef.current = link;
+    linkRef.current = undefined;
     return resetDecoder;
-  }, [sessionId, link, resetDecoder]);
+  }, [sessionId, resetDecoder]);
   // A JPEG newer than the canvas's picture, drawn into it once decoded (off the page's main work): only while the
   // canvas shows (its H.264 drew) or something takes its pictures (a 3D frame), never for a hidden canvas nobody
   // reads. JPEG and H.264 frames share one count, so while H.264 shows, the JPEG beneath is older than the canvas's
@@ -110,8 +117,9 @@ export function useVideo(
     (frame: BrowserFrame) => {
       if (typeof VideoDecoder === "undefined" || frame.h264B64 === undefined) return;
       if (frame.link !== linkRef.current) {
+        const hadLink = linkRef.current !== undefined;
         linkRef.current = frame.link;
-        resetDecoder();
+        if (hadLink) resetDecoder();
       }
       if (frame.seq <= decoded.current) return;
       decoded.current = frame.seq;
@@ -167,13 +175,24 @@ export function useVideo(
   useEffect(() => {
     if (!on) return undefined;
     return layer.onScreenFrame((hubFrame) => {
-      if (hubFrame.frame.sessionId === sessionId) decodeFrame(hubFrame.frame);
+      if (hubFrame.frame.sessionId !== sessionId) return;
+      // If the node relinked (or switched to/from WebRTC) starting with a JPEG before H.264, reset the old canvas now.
+      if (linkRef.current !== undefined && hubFrame.frame.link !== linkRef.current) {
+        linkRef.current = hubFrame.frame.link;
+        resetDecoder();
+      }
+      if (hubFrame.frame.jpegB64 !== undefined) underRef.current = hubFrame.frame.seq;
+      decodeFrame(hubFrame.frame);
     });
-  }, [layer, sessionId, on, decodeFrame]);
+  }, [layer, sessionId, on, decodeFrame, resetDecoder]);
 
   // Catch-up path: any frames buffered in the store before the direct listener attached (or pushed directly in tests).
   useEffect(() => {
     if (video === undefined || typeof VideoDecoder === "undefined") return;
+    if (linkRef.current !== undefined && video.link !== linkRef.current) {
+      linkRef.current = video.link;
+      resetDecoder();
+    }
     const { fresh, lost } = unread(video.frames, video.dropped, decoded.current);
     if (fresh.length === 0) return;
     if (lost) {
@@ -181,6 +200,6 @@ export function useVideo(
       again();
     }
     for (const frame of fresh) decodeFrame(frame);
-  }, [video, again, decodeFrame]);
+  }, [video, again, decodeFrame, resetDecoder]);
   return { surface, on: shows };
 }

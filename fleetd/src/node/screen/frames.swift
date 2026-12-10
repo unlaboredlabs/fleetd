@@ -115,7 +115,19 @@ final class Wants {
 }
 
 let wants = Wants()
-var onCommand: () -> Void = {}
+let commandLock = NSLock()
+var _onCommand: () -> Void = {}
+func setOnCommand(_ fn: @escaping () -> Void) {
+  commandLock.lock()
+  _onCommand = fn
+  commandLock.unlock()
+}
+func fireOnCommand() {
+  commandLock.lock()
+  let fn = _onCommand
+  commandLock.unlock()
+  fn()
+}
 /// A person's input (`touch`, `keyboard`, `button`), on the thread that reads stdin, so it goes in the order it came.
 var onInput: (_ words: [Substring]) -> Void = { _ in }
 if CommandLine.arguments.dropFirst().first != "camera" {
@@ -130,7 +142,7 @@ func readCommands() {
       continue
     }
     wants.command(trimmed)
-    onCommand()
+    fireOnCommand()
   }
   exit(0)
 }
@@ -298,7 +310,7 @@ final class Encoder {
       self.preparing = nil
       self.stateLock.unlock()
       wants.command("key")
-      onCommand()
+      fireOnCommand()
     }
   }
 
@@ -440,8 +452,16 @@ func jpegDueNow() -> Bool {
   return jpegOwed && Date().timeIntervalSince(clock) - lastJpeg >= 1.0 / JPEG_FPS - 0.002
 }
 
-/// How long until a frame is due again.
-func untilDue() -> Double { max(0, lastSent + 1.0 / wants.fps - Date().timeIntervalSince(clock)) }
+/// How long until a frame is due again: uses `JPEG_FPS` while VideoToolbox warms up, with a small floor so `later()`
+/// never busy-loops if an encode fails transiently.
+func untilDue(for screen: (Int, Int)) -> Double {
+  sending.lock()
+  let now = Date().timeIntervalSince(clock)
+  let warming = wants.h264 && !encoder.isReady(for: screen)
+  let due = warming ? lastJpeg + 1.0 / JPEG_FPS : lastSent + 1.0 / wants.fps
+  sending.unlock()
+  return max(0.005, due - now)
+}
 
 // MARK: an iOS simulator's framebuffer
 
@@ -554,7 +574,7 @@ func simulator(set: String, udid: String) -> Never {
   var lastLook = -1.0
   var lastTold = ""
   let wake = DispatchSemaphore(value: 0)
-  onCommand = { wake.signal() }
+  setOnCommand { wake.signal() }
   while true {
     // Four times a second the displays again: a replaced framebuffer, a turned UI. Between, only their seeds.
     let now = Date().timeIntervalSince(clock)
@@ -782,9 +802,24 @@ func xcodeDeveloperDir() -> String {
 // MARK: the Mac's main display
 
 final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
+  private let framesQueue = DispatchQueue(label: "frames")
+  private let lock = NSLock()
   var stream: SCStream?
-  var last: CVPixelBuffer?
-  var screen = (0, 0)
+  private var _last: CVPixelBuffer?
+  private var _screen = (0, 0)
+
+  private func snapshot() -> (CVPixelBuffer, (Int, Int))? {
+    lock.lock(); defer { lock.unlock() }
+    guard let px = _last else { return nil }
+    return (px, _screen)
+  }
+
+  func onCommand() {
+    framesQueue.async { [weak self] in
+      guard let self, let (px, screen) = self.snapshot() else { return }
+      _ = send(px, screen: screen, changed: false)
+    }
+  }
 
   func start() {
     SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
@@ -793,7 +828,9 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
       let main = CGMainDisplayID()
       guard let display = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else { fail("no display") }
       // Frames at the display's points: CGEvent's coordinates.
-      self.screen = (display.width, display.height)
+      self.lock.lock()
+      self._screen = (display.width, display.height)
+      self.lock.unlock()
       // Start warming up VideoToolbox in parallel with ScreenCaptureKit startup.
       encoder.warm(fitted(display.width, display.height, wants.side))
       let config = SCStreamConfiguration()
@@ -803,16 +840,9 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
       config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
       config.showsCursor = true
       config.queueDepth = 4
-      let framesQueue = DispatchQueue(label: "frames")
-      onCommand = { [weak self] in
-        framesQueue.async {
-          guard let self, let px = self.last else { return }
-          _ = send(px, screen: self.screen, changed: false)
-        }
-      }
       let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
       do {
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: framesQueue)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.framesQueue)
       } catch { fail("no stream output: \(error.localizedDescription)") }
       stream.startCapture { error in if let error { fail("the screen is not captured: \(error.localizedDescription)") } }
       self.stream = stream
@@ -825,15 +855,18 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
       let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
       let pixels = CMSampleBufferGetImageBuffer(sample)
     else { return }
-    last = pixels
-    if !send(pixels, screen: screen) { later(pixels) }
+    lock.lock()
+    _last = pixels
+    let screen = _screen
+    lock.unlock()
+    if !send(pixels, screen: screen) { later(pixels, screen: screen) }
   }
 
   /// A frame that wasn't due goes when it is, unless a newer one came meanwhile: the screen's last change always shows.
-  func later(_ pixels: CVPixelBuffer) {
-    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue()) {
-      guard self.last === pixels else { return }
-      if !send(pixels, screen: self.screen) { self.later(pixels) }
+  func later(_ pixels: CVPixelBuffer, screen: (Int, Int)) {
+    framesQueue.asyncAfter(deadline: .now() + untilDue(for: screen)) { [weak self] in
+      guard let self, let (cur, curScreen) = self.snapshot(), cur === pixels else { return }
+      if !send(pixels, screen: curScreen) { self.later(pixels, screen: curScreen) }
     }
   }
 
@@ -975,9 +1008,10 @@ final class Phone: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
   /// A frame that wasn't due goes when it is, unless a newer one came meanwhile: the screen's last change always shows.
   func later(_ pixels: CVPixelBuffer) {
-    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue()) {
+    let screen = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue(for: screen)) {
       guard self.last === pixels else { return }
-      if !send(pixels, screen: (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))) { self.later(pixels) }
+      if !send(pixels, screen: screen) { self.later(pixels) }
     }
   }
 }
@@ -997,8 +1031,8 @@ func phone(udid: String, name: String?) -> Never {
   default: fail("macOS doesn't let fleetd capture the iPhone's screen: turn on fleetd-frames in System Settings › Privacy & Security › Camera")
   }
   let captured = Phone(device: device)
-  onCommand = {
-    guard wants.stillWaiting, let p = captured.last else { return }
+  setOnCommand {
+    guard let p = captured.last else { return }
     DispatchQueue.global().async { send(p, screen: (CVPixelBufferGetWidth(p), CVPixelBufferGetHeight(p)), changed: false) }
   }
   captured.start()
@@ -1011,10 +1045,9 @@ case "sim" where args.count == 4:
   simulator(set: args[2], udid: args[3])
 case "screen":
   let display = Display()
-  // A still asked for on a screen that isn't changing: the newest frame again.
-  onCommand = {
-    guard wants.stillWaiting, let p = display.last else { return }
-    DispatchQueue.global().async { send(p, screen: display.screen) }
+  // A still or keyframe asked for on a screen that isn't changing: the newest frame again.
+  setOnCommand {
+    display.onCommand()
   }
   display.start()
   dispatchMain()

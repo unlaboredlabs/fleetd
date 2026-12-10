@@ -5,7 +5,10 @@ import { afterEach, expect, test } from "bun:test";
 import { RTCPeerConnection } from "werift";
 import { type BrowserFrame, type BrowserInput } from "../../src/shared/contracts.ts";
 import type { BrowserRtcReport, BrowserWatchFrame } from "../../src/shared/screens_wire.ts";
+import { Pacer } from "../../src/node/browser/fit.ts";
+import { Pump } from "../../src/node/device/live.ts";
 import { Peers } from "../../src/node/rtc/index.ts";
+import { attachBytes, materializeBase64, rawBytesOf, toBrowserFrame } from "../../src/node/screen/live.ts";
 
 type Got = { head: Record<string, unknown>; data: Buffer };
 
@@ -95,4 +98,30 @@ test("input reaches the screen only while a person has control, and only from a 
   b.input.send(JSON.stringify({ t: "input", input: tap }));
   await Bun.sleep(100);
   expect(h.inputs).toHaveLength(2);
+});
+
+test("H.264 and JPEG frames with relay:false keep their raw bytes through toBrowserFrame onto WebRTC and JSON fallback", async () => {
+  const h = harness();
+  h.peers.fromHub({ sessionId: "s1", on: true, video: true, relay: false });
+  const a = await app(h);
+  const payload = new Uint8Array(1000).fill(7);
+  const pump = new Pump("s1", () => "agent", (f) => {
+    h.peers.frame(toBrowserFrame(f));
+  }, 5000, false);
+  pump.offer({ seq: 1, jpeg: new Uint8Array(0), width: 800, height: 600, atMs: 0, video: { data: payload, key: true } });
+  await until(() => a.got.length > 0);
+  expect(a.got[0]!.head.bytes).toBe(1000);
+  expect(a.got[0]!.data.length).toBe(1000);
+  expect(a.got[0]!.data[0]).toBe(7);
+
+  // Wrapping preserves WeakMap raw bytes for JSON fallback materialization and Pacer sizing too.
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const rawFrame = attachBytes(frame(2, { jpegB64: "" }), jpegBytes);
+  const wrapped = toBrowserFrame(rawFrame);
+  expect(rawBytesOf(wrapped)).toBe(jpegBytes);
+  const pacer = new Pacer();
+  await pacer.fit(1000, wrapped);
+  expect(pacer.wait(1000)).toBeGreaterThanOrEqual(0);
+  materializeBase64(wrapped);
+  expect(wrapped.jpegB64).toBe(Buffer.from(jpegBytes).toString("base64"));
 });

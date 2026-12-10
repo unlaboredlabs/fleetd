@@ -8,7 +8,7 @@ import { jpegSize, Pacer } from "./fit.ts";
 import { refusal as guardRefusal, type GuardSession } from "./guard.ts";
 import { hostOf } from "./logins.ts";
 import { Scrub } from "../mask.ts";
-import { attachBytes, rawBytesOf, type Encoded, type Input, type LiveEncoding, type MakeEncoder } from "../screen/live.ts";
+import { attachBytes, carryBytes, rawBytesOf, type Encoded, type Input, type LiveEncoding, type MakeEncoder } from "../screen/live.ts";
 import * as perf from "../screen/perf.ts";
 import type { Recording, Steps } from "./recording.ts";
 
@@ -461,7 +461,7 @@ export class Session implements GuardSession {
     if (!watcher) this.encoder?.stop();
     if (watcher && this.last) {
       // As things are now: a still page sends no new frame, so the newest says who drives and where it is.
-      this.offer({ ...this.last, control: this.controlNow, ...this.frameUrl() });
+      this.offer(carryBytes({ ...this.last, control: this.controlNow, ...this.frameUrl() }, this.last));
     }
   }
 
@@ -484,7 +484,7 @@ export class Session implements GuardSession {
     if (!this.watcher || !last) return;
     this.encoder?.key();
     this.seq += 1;
-    this.last = { ...last, seq: this.seq, control: this.controlNow, ...this.frameUrl() };
+    this.last = carryBytes({ ...last, seq: this.seq, control: this.controlNow, ...this.frameUrl() }, last);
     this.sendNewest();
   }
 

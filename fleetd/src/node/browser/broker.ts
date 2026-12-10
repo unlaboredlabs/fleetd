@@ -43,6 +43,7 @@ import { deliver as deliverSecureInput, fillApproved, request as requestSecureIn
 import { Session, type DownloadList, type SessionState } from "./session.ts";
 import { endWords, type Fetched, SAVE_END_MS, type SaveOutcome, SessionSignins, type SigninsCall, startWords } from "./signins.ts";
 import { SAVE_EVERY_MS } from "../../shared/signins.ts";
+import { toBrowserFrame } from "../screen/live.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { MakeEncoder } from "../screen/live.ts";
 
@@ -973,7 +974,7 @@ export class BrowserBroker {
       kbps: frame.kbps,
       video: frame.video === true,
       relay: frame.relay,
-      send: (f) => this.host.send({ t: "browser_frame", ...f }),
+      send: (f) => this.host.send(toBrowserFrame(f)),
     });
   }
 

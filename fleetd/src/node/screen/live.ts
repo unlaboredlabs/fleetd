@@ -39,6 +39,18 @@ export function attachBytes<T extends object>(frame: T, data: Uint8Array): T {
 /** The raw binary payload attached to `frame`, if its producer attached it. */
 export const rawBytesOf = (frame: object): Uint8Array | undefined => rawPayloads.get(frame);
 
+/** Copies any attached raw binary payload from `from` onto `to` and returns `to`. */
+export function carryBytes<T extends object>(to: T, from: object): T {
+  const raw = rawPayloads.get(from);
+  if (raw !== undefined) rawPayloads.set(to, raw);
+  return to;
+}
+
+/** Wraps a `BrowserFrame` as a node-to-hub `{ t: "browser_frame", ...frame }` message while preserving its attached raw bytes. */
+export function toBrowserFrame<T extends object>(frame: T): { t: "browser_frame" } & T {
+  return carryBytes({ t: "browser_frame", ...frame }, frame);
+}
+
 /** Fills `h264B64` / `jpegB64` from the attached raw payload when a producer left it empty for a direct-only peer
  * (`relay: false`) and the frame now needs to cross the JSON socket. */
 export function materializeBase64(frame: { h264B64?: string; jpegB64?: string }): void {

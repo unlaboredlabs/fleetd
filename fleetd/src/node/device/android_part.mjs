@@ -344,12 +344,13 @@ const listener = net.createServer((sock) => {
       if (type === 3) control?.write(body);
       else if (type === 4) void stop();
       else if (type === 5 && cfg.packets) {
-        const wantH264 = body[0] === 1;
+        const wantH264Only = body[0] === 1;
         const wantKey = body[1] === 1;
-        wantJpeg = !wantH264;
+        const wasWantJpeg = wantJpeg;
+        wantJpeg = !wantH264Only;
         if (wantJpeg) {
           startJpegDecoder();
-          requestKeyframe();
+          if (wantKey || !wasWantJpeg) requestKeyframe();
         } else {
           stopJpegDecoder();
           if (wantKey) requestKeyframe();

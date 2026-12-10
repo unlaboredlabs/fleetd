@@ -25,7 +25,7 @@ import type { BrowserAction, BrowserControl, BrowserFrame, BrowserInput } from "
 import { Pacer } from "../browser/fit.ts";
 import type { Meta, Recording, Steps } from "../browser/recording.ts";
 import { Scrub } from "../mask.ts";
-import { attachBytes, capBy, type Encoded, fpsFor, HARDWARE_FPS, type Input, kbpsFor, type LiveEncoding, type MakeEncoder, MAX_KBPS, Pace, type StreamFrame, type StreamRun } from "../screen/live.ts";
+import { attachBytes, capBy, carryBytes, type Encoded, fpsFor, HARDWARE_FPS, type Input, kbpsFor, type LiveEncoding, type MakeEncoder, MAX_KBPS, Pace, type StreamFrame, type StreamRun } from "../screen/live.ts";
 import { Nv12 } from "../screen/nv12.ts";
 import * as perf from "../screen/perf.ts";
 import type { BrowserRtcFrame } from "../../shared/screens_wire.ts";
@@ -285,7 +285,7 @@ export class Session {
     if (control === "human") this.logStep("takeover", { by }, true);
     else if (before === "human") this.logStep("handback", { by }, true);
     // The watcher's next frame says who drives now.
-    if (this.last) this.last = { ...this.last, control };
+    if (this.last) this.last = carryBytes({ ...this.last, control }, this.last);
     this.sendLive(true);
   }
 
@@ -319,7 +319,7 @@ export class Session {
       this.tellStream();
       return this.streaming.still();
     }
-    if (this.last) this.last = { ...this.last, control: this.controlNow };
+    if (this.last) this.last = carryBytes({ ...this.last, control: this.controlNow }, this.last);
     this.sendLive(true);
     void this.startStream();
   }
@@ -347,7 +347,7 @@ export class Session {
     if (this.picture) return this.picture.key();
     if (this.streaming) return this.streaming.still();
     this.liveEncoder()?.key();
-    if (this.last) this.last = { ...this.last, seq: ++this.liveSeq, control: this.controlNow };
+    if (this.last) this.last = carryBytes({ ...this.last, seq: ++this.liveSeq, control: this.controlNow }, this.last);
     this.sendLive(true);
   }
 
