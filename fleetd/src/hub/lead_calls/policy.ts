@@ -52,6 +52,7 @@ export const NODE_OPS: readonly string[] = [
   "mac_where",
   "mac_send",
   "mcp_oauth_renew",
+  "github_token_renew",
 ];
 /** The calls that start an agent. */
 export const SPAWN_OPS: readonly string[] = ["task_spawn"];

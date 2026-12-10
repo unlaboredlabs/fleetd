@@ -46,6 +46,7 @@ import * as duplicates from "./duplicates.ts";
 import { Lock, Notify } from "./lock.ts";
 import { type BranchPrError, holdsPr, ORIGIN_TIMEOUT_SEC, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT_MS, shortRemote, taskPrUrl } from "./pr.ts";
 import { decideAnnounceOnly, isAnnounceOnly, MAX_ANNOUNCE_CONTINUES } from "./announce.ts";
+import { decideUnarmedWait, isUnarmedWait, MAX_UNARMED_WAIT_CONTINUES } from "./waiting.ts";
 import { openCiWaits } from "./ci_wait.ts";
 import {
   hubTaskPorts,
@@ -238,6 +239,8 @@ export class Tasks {
   private readonly continuing = new Map<TaskId, [string, number]>();
   /** Consecutive announce-only (zero-tool-call) turns continued automatically per task. */
   private readonly announceContinues = new Map<TaskId, number>();
+  /** Consecutive turns per task continued because they ended saying the agent waits, with nothing armed to wake it. */
+  private readonly waitContinues = new Map<TaskId, number>();
   /** Tasks a run's end ended whose claude the node is still stopping. */
   private readonly stopping = new Set<TaskId>();
   /** Projects whose repo and base a spawn is reading from their root. */
@@ -1691,6 +1694,20 @@ export class Tasks {
           return;
         }
         this.announceContinues.delete(task.taskId);
+        // It says it waits on a job that nothing armed will wake it for: it is told so at once, never left still.
+        if (await this.isUnarmedWaitTurn(task, threadRef)) {
+          const decision = decideUnarmedWait(this.waitContinues.get(task.taskId) ?? 0);
+          if (decision.action === "continue") {
+            this.waitContinues.set(task.taskId, decision.count);
+            console.info(`unarmed wait continued (${task.taskId}, ${decision.count}/${MAX_UNARMED_WAIT_CONTINUES})`);
+            this.tryStart({ task: { ...task, attempt: task.attempt + 1 }, pendingMessage: decision.message }, true);
+            return;
+          }
+          this.waitContinues.delete(task.taskId);
+          await this.finish(stored, "done", decision.note, endCauseOf(event) ?? "completed", undefined);
+          return;
+        }
+        this.waitContinues.delete(task.taskId);
         await this.finish(stored, "done", undefined, endCauseOf(event) ?? "completed", undefined);
         return;
       case "thread.usage_limited": {
@@ -1732,6 +1749,19 @@ export class Tasks {
       hasArmedWait,
       hasPrOrBranchChange,
     });
+  }
+
+  /** Whether the turn's last words say the agent waits on a job while nothing armed would wake it (./waiting.ts). */
+  private async isUnarmedWaitTurn(task: Task, threadRef: ThreadRef): Promise<boolean> {
+    const thread = this.tryDb(() => store(this.hub).threadGet(threadRef))?.thread;
+    const text = thread?.latestMessageTail ?? "";
+    const watchingUntil = thread?.watchingUntil;
+    const hasArmedWait = Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso());
+    const base = { text, closedOrder: this.closedOrder(task) !== undefined, hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId), hasArmedWait };
+    // The thread's steps are read only for a turn that says it waits with nothing else armed.
+    if (!isUnarmedWait({ ...base, backgroundRunning: false })) return false;
+    const backgroundRunning = this.ports.backgroundRunning ? await this.bounded(this.ports.backgroundRunning(threadRef, this.now())) : undefined;
+    return isUnarmedWait({ ...base, backgroundRunning });
   }
 
   /**

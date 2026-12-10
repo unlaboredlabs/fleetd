@@ -1,25 +1,26 @@
 // A quiet moment: when the app may restart into a downloaded update without anyone noticing, and nothing asks first.
 // That is when no other window of its own is shown (a session window aside: it comes back), no page holds what a
-// restart would lose (an open dialog, a field typed into, a chat draft's files, a screen taken over:
-// renderer/src/held.ts, as the web page asks before it switches builds; a session window's page is asked too), and
-// either no window is shown at all or nobody has touched the keyboard or mouse for QUIET_IDLE_S, fleetd in front or
-// not: updates go in as soon as they can, and a person away from fleetd's window for 2 minutes gets a few seconds'
-// restart over a wait for good. Never mid-typing or mid-drag: either is input. The app that comes back reopens as it
-// was: its window at the same place and route, in front if it was (else shown without taking the focus, or minimized,
-// or not open), and its session windows on their sessions, by update-restart.json, written just before the restart.
-// A draft's words are kept by the page itself.
+// restart would lose (an open dialog or sheet, a field typed into, a chat draft's files, a screen
+// taken over: renderer/src/held.ts, as the web page asks before it switches builds; a session window's page is asked
+// too), and either no window is shown at all or fleetd itself is not in use (in-use.ts): no input to its windows for
+// RESTART_WAIT's seconds, the longer while one is in front. Typing in another app doesn't hold it: only fleetd's own
+// windows' input counts. Never mid-typing or mid-drag in fleetd: either is input. The app that comes back reopens as it
+// was: its window at the same place and route, in front if it was (else shown without taking the focus, or
+// minimized, or not open), and its session windows on their sessions, by update-restart.json, written just before the
+// restart. A draft's words and where a chat was read from are kept by the page itself (chat/drafts.ts, chat/keptPlace.ts
+// write them as the page goes).
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";
+import { notInUse, RESTART_WAIT } from "./in-use";
 import type { SessionBack } from "./sessionWindow";
 
-/** How long the computer has had no input before a shown window may restart under the person. */
-export const QUIET_IDLE_S = 120;
 /** A restart marker older than this is left over from an earlier run: the next start ignores it. */
 export const RESTART_FRESH_MS = 10 * 60 * 1000;
 
 export interface Windows {
-  /** A fleetd window has the focus: no longer a reason to wait (QUIET_IDLE_S still is), only how it comes back. */
+  /** A fleetd window has the focus: an update waits longer for fleetd to go unused (RESTART_WAIT), and it comes back in
+   * front. */
   readonly focused: boolean;
   /** The app's own windows and its session windows shown (visible and not minimized): the idle rule applies. */
   readonly shown: number;
@@ -44,9 +45,9 @@ export const windowsOf = (main: readonly Win[], sessions: readonly Win[], all: r
   others: all.filter((w) => !main.includes(w) && !sessions.includes(w) && w.isVisible()).length,
 });
 
-/** Now is a quiet moment, by the windows and the seconds since the last input. */
-export const isQuiet = (w: Windows, idleSeconds: number): boolean =>
-  !w.held && w.others === 0 && (w.shown === 0 || idleSeconds >= QUIET_IDLE_S);
+/** Now is a quiet moment, by the windows and the seconds since fleetd's windows last took input (in-use.ts OwnUse). */
+export const isQuiet = (w: Windows, ownIdleSeconds: number): boolean =>
+  !w.held && w.others === 0 && (w.shown === 0 || notInUse(w.focused, ownIdleSeconds, RESTART_WAIT));
 
 /** What the app was showing when it restarted itself into `version`. */
 export interface Restart {

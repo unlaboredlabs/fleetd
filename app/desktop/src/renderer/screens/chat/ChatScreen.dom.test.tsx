@@ -10,7 +10,9 @@ import { AT, live, project, snapshot, type liveLane } from "../../src/data/fixtu
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { projectKey } from "../../src/data/store";
+import { selectChat } from "../../src/data/selectors";
 import { ChatScreen } from "./ChatScreen";
+import { writePlaces } from "./keptPlace";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // Settings, which the chat's controls link to, reads the platform as it loads.
@@ -129,4 +131,70 @@ it("opens the machine from the blocked pill while its machine is offline, for an
   await mount({ state: "blocked", blockedReason: "devbox is offline" }, undefined, { machine: "offline", hubInfo: { admin: false } });
   expect(line()).toBe("Blocked: devbox is offline");
   expect(host.querySelector("[data-attention] button")).toBeNull();
+});
+
+it("takes a chat's place kept across a restart only from the live chat, not the cached page shown while the hub connects", async () => {
+  const key = projectKey(project);
+  writePlaces(window.localStorage, new Set([key]), new Map([[key, { id: "m3", top: 7 }]]), Date.now());
+  const kept = () => window.localStorage.getItem("fleetd.chatPlaces.v1");
+  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  const message = (seq: number) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author: "human", state: "final", text: `message ${String(seq)}`, createdAt: AT });
+  const cached = {
+    version: 1,
+    hub: "devbox:4710",
+    asOf: AT,
+    projects: [{ ...project, title: "storefront", workspaceRoot: "/srv/storefront", lastActivityAt: AT, threads: { running: 0, waiting: 0, idle: 0, failed: 0 } }],
+    chatStates: [{ projectRef: project, lastSeq: 60, leadWorking: false, needsYou: false }],
+    // hub-cache.json keeps the newest page only: the kept message, far back, isn't in it.
+    chats: [{ key, messages: [message(59), message(60)], hasOlder: true }],
+    sends: {},
+  };
+  const hub: HubApi = {
+    call: (tool, input) => {
+      calls.push([tool, input]);
+      const output =
+        tool === "chat_history"
+          ? {
+              // Around the kept message for the jump; else the newest page.
+              ...((input as { around?: string }).around === undefined
+                ? { messages: [message(59), message(60)], moreBefore: true, moreAfter: false }
+                : { messages: [message(3), message(4)], moreBefore: true, moreAfter: true }),
+              state: { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 60 },
+            }
+          : {};
+      return Promise.resolve({ ok: true, output } as never);
+    },
+    subscribe: (l) => ((send = l), () => undefined),
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+    cache: { read: () => Promise.resolve(JSON.stringify(cached)), write: () => Promise.resolve() },
+  };
+  const layer = createDataLayer(hub, () => Date.parse(AT));
+  layer.start();
+  layer.chat.open(key);
+  root = createRoot(host);
+  act(() => {
+    root?.render(
+      <DataProvider layer={layer}>
+        <TooltipProvider>
+          <AppFrame topBar={<TopBar />}>
+            <ChatScreen project={project} />
+          </AppFrame>
+        </TooltipProvider>
+      </DataProvider>,
+    );
+  });
+  act(() => send({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } }));
+  for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
+  // The cached page shows, and the place waits for the live chat.
+  expect(selectChat(key)(layer.store.getState())).toMatchObject({ held: true });
+  expect(kept()).not.toBeNull();
+  act(() => {
+    send(live());
+    send(snapshot(1));
+  });
+  for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
+  expect(kept()).toBeNull();
+  expect(calls.filter(([tool]) => tool === "chat_history").map(([, input]) => (input as { around?: string }).around)).toContain("m3");
 });

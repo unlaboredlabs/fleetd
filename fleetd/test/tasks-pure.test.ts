@@ -39,6 +39,19 @@ describe("recovery", () => {
     });
   });
 
+  test("a model's API failing names who serves the run's model: Gemini, OpenAI or Claude", () => {
+    const text = (model: string | undefined, error: Record<string, unknown>) => failed({ endCause: "failed", error, ...(model ? { model } : {}) }).text;
+    const network = { class: "network", message: "There was a network issue connecting to the server, please try again." };
+    expect(text("gemini-4-neon", network)).toBe("Gemini couldn't be reached");
+    expect(text("gpt-6.1-sol", network)).toBe("OpenAI couldn't be reached");
+    expect(text("claude-opus-5-5", network)).toBe("Claude couldn't be reached");
+    expect(text(undefined, network)).toBe("Claude couldn't be reached");
+    const refused = { class: "overloaded", message: "agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE" };
+    expect(text("gemini-4-neon", refused)).toBe("Gemini's API failed");
+    expect(text("gemini-4-neon", { class: "rate_limit", message: "Error 429" })).toBe("Gemini's rate limit was reached");
+    expect(text("claude-opus-5-5", { class: "overloaded", message: "API Error: 529 Overloaded" })).toBe("Claude was overloaded");
+  });
+
   test("a full context compacts, then restarts fresh; a refused resume restarts fresh once", () => {
     const full = failed({ endCause: "context_full" });
     const first = resume(decide(full, undefined, false, NOW, 0, 3));

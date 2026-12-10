@@ -1,6 +1,6 @@
 // Renderer hot updates: a page-only change reaches a running app without a full update. Each release build publishes
-// its page alone beside the update feed (renderer.json, signed, and the archive it names; build-release.yml's
-// desktop-renderer jobs). On each update check the app reads it, and a bundle that is newer than the app, built beside
+// its page alone beside the update feed (renderer.json, signed, and the archive it names; desktop-renderer.yml, its
+// own workflow). On each update check the app reads it, and a bundle that is newer than the app, built beside
 // the same main and preload (contractOf) and not pulled from the rollout is downloaded, checked against its signature
 // and unpacked (renderer-store.ts). From then on app://fleetd/ serves it: new windows and reloads load it, and a
 // window already open keeps working, since its page's files stay served (every bundle of this run, then the built-in
@@ -10,6 +10,7 @@
 // window running it whose page dies or doesn't load, or (on trial) whose page logs an error, sends every window back
 // to the built-in page, and the bundle is never applied here again; so does a bundle that went TRIAL_LAUNCHES
 // launches without coming up. The rollout's pull (rollout.json) sends the windows back too.
+import { notInUse, RELOAD_WAIT } from "./in-use";
 import { assetType, APP_ORIGIN, originOf } from "./origin";
 import { pulled } from "./update-stage";
 import { refusal, type Bundle, type RendererStore, type Running } from "./renderer-store";
@@ -17,8 +18,6 @@ import { parsePayload, type Payload } from "./renderer-bundle";
 
 /** A page that finished loading and stayed up this long ends its bundle's trial. */
 export const TRIAL_STABLE_MS = 60_000;
-/** No keyboard or mouse input this long, with fleetd in front or not: a quiet moment to reload a window. */
-export const QUIET_IDLE_S = 120;
 
 export interface HotDeps {
   readonly store: RendererStore;
@@ -42,10 +41,12 @@ export interface WindowNow {
 
 /**
  * Whether a window can reload onto the new page now: one nobody sees (hidden, minimized, or a closed window's) at once;
- * one on screen once nobody used the computer for QUIET_IDLE_S, fleetd in front too, as the app's own update installs
- * (quiet.ts). Never mid-typing or mid-drag, and a page holding unsent work is asked first (reloadUnlessHeld).
+ * one on screen once fleetd is not in use (in-use.ts): no input to its windows for RELOAD_WAIT's seconds, the longer
+ * while one of them (`focused`) is in front. Typing in another app doesn't hold it; never mid-typing or mid-drag in
+ * fleetd, and a page holding what a reload would lose is asked first (reloadUnlessHeld).
  */
-export const quietNow = (win: WindowNow, idleSeconds: number): boolean => !win.visible || win.minimized || idleSeconds >= QUIET_IDLE_S;
+export const quietNow = (win: WindowNow, focused: boolean, ownIdleSeconds: number): boolean =>
+  !win.visible || win.minimized || notInUse(focused, ownIdleSeconds, RELOAD_WAIT);
 
 /** What main asks a page before reloading it: true or false from its held.ts, null when the page has no such hook. */
 export const HELD_QUESTION = "typeof globalThis.fleetdHeldOnReload === 'function' ? globalThis.fleetdHeldOnReload() === true : null";

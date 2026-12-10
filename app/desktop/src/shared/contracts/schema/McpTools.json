@@ -879,10 +879,10 @@
       "type": "object"
     },
     "AppBuild": {
-      "description": "The phone app a device runs, as it says each time it links to the workspace (`app_build_report`), so the person, the lead and agents can tell which build and update it has, and whether it still takes updates.",
+      "description": "The app a device runs, as it says each time it links to the workspace (`app_build_report`), so the person, the lead and agents can tell which build and update it has, and whether it still takes updates. The desktop app says it again once its windows run a renderer hot update.",
       "properties": {
         "build": {
-          "description": "The build number (CFBundleVersion, versionCode).",
+          "description": "The build number (CFBundleVersion, versionCode); the desktop app's whole version, its build metadata too.",
           "maxLength": 32,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
@@ -903,7 +903,7 @@
           "type": "string"
         },
         "platform": {
-          "$ref": "#/$defs/PushPlatform"
+          "$ref": "#/$defs/AppBuildPlatform"
         },
         "reportedAt": {
           "$ref": "defs.json#/$defs/Timestamp",
@@ -917,7 +917,7 @@
           "type": "string"
         },
         "update": {
-          "description": "The over-the-air update it runs, or \"embedded\" for the build's own.",
+          "description": "The over-the-air update it runs (the desktop app's: its renderer hot update's version), or \"embedded\" for the build's own.",
           "maxLength": 64,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
@@ -937,6 +937,17 @@
         "version"
       ],
       "type": "object"
+    },
+    "AppBuildPlatform": {
+      "description": "The app a device runs: the phone app's (\"ios\", \"android\") or the desktop app's (\"mac\", \"linux\", \"windows\").",
+      "enum": [
+        "ios",
+        "android",
+        "mac",
+        "linux",
+        "windows"
+      ],
+      "type": "string"
     },
     "AppBuildReportInput": {
       "properties": {

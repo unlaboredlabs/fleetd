@@ -27,6 +27,7 @@ import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
 import { EmptyChat } from "./EmptyChat";
 import { foldRuns } from "./systemLines";
+import { pageStorage, takePlace } from "./keptPlace";
 import { arrivalsOf, chatRows, heldLabel, isMine, keepRows, rowIndexOf, type Arrivals, type Row } from "./model";
 import { ChatComposer } from "./Composer";
 import { stopFailed } from "./composerModel";
@@ -112,7 +113,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
    * Show: a message brought into view (again on each press). From the waiting line, what the lead waits on, with its
    * bubble and when, for the mark.
    */
-  const [shown, setShown] = useState<{ id: string; n: number; part?: string | undefined; at?: number }>();
+  const [shown, setShown] = useState<{ id: string; n: number; part?: string | undefined; at?: number; top?: number }>();
   const needsYou = useData(selectNeedsYou(projectKey(project)));
   const view = data.view;
   const asOf = useAsOfWords(view?.asOf);
@@ -347,6 +348,22 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     }
   }, [layer, key, toEnd]);
   useGoTo(project, useCallback((id: string) => goTo(id, false), [goTo]));
+  // Back where the reader was before a reload or an update's restart (keptPlace.ts), once the chat is read: the same
+  // line at the top, read around it when it is far back. A link to a message opens there instead.
+  const placeTaken = useRef(false);
+  // The live chat, not hub-cache.json's newest page shown while the hub connects: a place far back reads around it.
+  const viewRead = view !== undefined && !view.held;
+  useEffect(() => {
+    if (!active || !viewRead || placeTaken.current) return;
+    placeTaken.current = true;
+    const storage = pageStorage();
+    const kept = storage === undefined ? undefined : takePlace(storage, key, Date.now());
+    if (kept === undefined || message !== undefined) return;
+    void layer.chat.jump(key, kept.id).then((error) => {
+      // Gone or out of reach: the chat stays at its end.
+      if (error === undefined) setShown((p) => (p === undefined ? { id: kept.id, n: 1, top: kept.top } : p));
+    });
+  }, [active, viewRead, layer, key, message]);
   const windowActions = useMemo(() => ({ onLoadNewer: () => layer.chat.pageWindow(key, false), onLatest: toEnd }), [layer, key, toEnd]);
   const openPins = () => {
     const only = pins.length === 1 ? pins[0] : undefined;
@@ -608,6 +625,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               openAt={openAt}
               openSeq={shown?.n}
               openPart={shown?.part}
+              openTop={shown?.top}
               visitSeq={visitSeq}
               sent={sent}
               replied={replied}

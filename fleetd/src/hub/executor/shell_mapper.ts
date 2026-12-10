@@ -533,6 +533,8 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
   if (run) data.runId = run;
   if (t.late) data.late = true;
   if (s.lastError && t.kind !== "completed") data.error = { class: s.lastError.class, message: jsPrefix(s.lastError.message, 500) };
+  // The session's model, so a death's words name who couldn't be reached (tasks/recovery.ts `apiWords`).
+  if (s.lastError && t.kind !== "completed" && s.model !== undefined) data.model = s.model;
   if (s.usageLimitResetAt !== undefined) data.usageLimitResetAt = s.usageLimitResetAt;
   // Why the run ended: what tells a node going away from a person stopping it.
   if (s.endCause !== undefined && t.kind !== "started" && t.kind !== "waiting") {
