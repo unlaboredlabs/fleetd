@@ -923,6 +923,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           <EdgeEffect
             side="top"
             tail={EDGE_TAIL}
+            bleedLeft={stripLeft}
+            bleedRight={stripRight}
             style={[styles.topEdge, { height: top }]}
             fallback={<LinearGradient pointerEvents="none" colors={topFade.colors} locations={topFade.locations} style={[styles.topFade, { height: topFade.height }]} />}
           >
@@ -978,6 +980,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           <EdgeEffect
             side="bottom"
             tail={BOTTOM_EDGE_TAIL}
+            bleedLeft={stripLeft}
+            bleedRight={stripRight}
             fallback={
               Platform.OS === "ios" ? (
                 <LinearGradient pointerEvents="none" colors={bottomFade.colors} locations={bottomFade.locations} style={[styles.bottomFade, { height: bottomFade.height }]} />

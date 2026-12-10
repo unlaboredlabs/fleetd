@@ -1,12 +1,18 @@
-// Eased tint-fade stops paired with the native progressive blur over the chat's top islands and
-// bottom composer (Chat.tsx, ui/EdgeEffect.tsx): strongest behind the status bar / outer screen
-// edge so icons and capsules stay crisp, easing smoothly to clear past the capsules with no solid
-// band and no hard cutoff. Pure, so it is unit-tested.
+// Eased tint-fade stops and full-width backdrop bleed offsets for the chat's top islands and
+// bottom composer (Chat.tsx, ui/EdgeEffect.tsx). On iOS 26+, FleetdEdgeEffect renders UIKit's
+// native UIScrollEdgeEffect (.soft) progressive blur without stacking a second fade layer; the
+// eased tint stops serve older iOS (< 26) and Android. Pure, so it is unit-tested.
 
-/** Extra points the progressive blur and fade feather past the top islands into the thread. */
+/** Extra points the progressive blur and fade reach past the top islands into the thread. */
 export const EDGE_TAIL = 20;
-/** Extra points the progressive blur and fade feather above the floating bottom composer. */
+/** Extra points the progressive blur and fade reach above the floating bottom composer. */
 export const BOTTOM_EDGE_TAIL = 16;
+
+/** Negative horizontal insets that bleed an edge backdrop full-width across side strips / safe areas. */
+export const edgeBackdropBleed = (bleedLeft: number, bleedRight: number): { readonly left: number; readonly right: number } => ({
+  left: bleedLeft > 0 ? -bleedLeft : 0,
+  right: bleedRight > 0 ? -bleedRight : 0,
+});
 
 export interface EdgeFade {
   readonly height: number;
