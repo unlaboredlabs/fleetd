@@ -233,3 +233,28 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(blob.length).toBe(origLen);
   expect(blob.toString("latin1")).not.toContain(shortSec);
 });
+
+test("repeated masking, regex metacharacters, multibyte held lengths, and .and() keep caches consistent", () => {
+  const regexMeta = "sec.*[a-z]+(foo|bar)$^\\?";
+  const m = new Masker([
+    ["EMOJI", "😀😀"], // 8 UTF-8 bytes, 4 UTF-16 code units
+    ["ASCII", "abcdefg"], // 7 UTF-8 bytes, 7 UTF-16 code units
+    ["REGEX", regexMeta],
+  ]);
+  // Exercise across the lazy quick-filter threshold and held prefix index.
+  for (let i = 0; i < 6; i++) {
+    expect(m.text("clean output with no secrets")).toBe("clean output with no secrets");
+    expect(m.finds("clean output with no secrets")).toBe(false);
+    expect(m.text(`val=${regexMeta}`)).toBe("val=***REGEX***");
+    expect(m.finds(`val=${regexMeta}`)).toBe(true);
+  }
+  // `held()` uses UTF-16 length (not UTF-8 byte length) so a 5-char prefix of ASCII is held even beside 8-byte EMOJI.
+  expect(m.held("pre abcde")).toBe(5);
+  expect(m.held("pre 😀")).toBe(2);
+
+  // Adding another masker via `.and()` invalidates both the quick-filter and held prefix caches.
+  m.and(Masker.thorough([["ADDED", "extra<tag>&value"]]));
+  expect(m.text("see extra&lt;tag&gt;&amp;value here")).toBe("see ***ADDED*** here");
+  expect(m.finds("see extra&lt;tag&gt;&amp;value here")).toBe(true);
+  expect(m.held("tail extra<tag")).toBe("extra<tag".length);
+});
