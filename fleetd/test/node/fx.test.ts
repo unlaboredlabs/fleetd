@@ -5,6 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fx from "../../src/node/runner/fx.ts";
+import { marker } from "../../src/node/runner/host.ts";
 import { AcpDriver, fenced, type AcpSpec } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -56,7 +57,7 @@ class Run {
     const saved = { ...process.env };
     Object.assign(process.env, { [ACP_ENV]: join(run.dir, "acp.json"), FX_LOG: join(run.dir, "log.jsonl"), ...env });
     try {
-      run.session = await startSession(process.execPath, [FAKE], "s1", `s1.${n}`, (e) => run.events.push(e));
+      run.session = await startSession(process.execPath, [FAKE], "s1", marker(`fx-${n}`), (e) => run.events.push(e));
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

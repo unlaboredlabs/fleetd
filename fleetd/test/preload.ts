@@ -26,7 +26,13 @@ mock.module("../src/hub/doctor/index.ts", () => ({
 class NoSync extends sqlite.Database {
   constructor(...args: ConstructorParameters<typeof sqlite.Database>) {
     super(...args);
-    this.run("PRAGMA synchronous = OFF");
+    super.run("PRAGMA synchronous = OFF");
+  }
+  override run(sql: string, ...params: unknown[]) {
+    // HubDb sets PRAGMA synchronous = NORMAL in its constructor; ignore synchronous changes in tests so WAL checkpoints
+    // and migrations never fsync on disk.
+    if (/^\s*PRAGMA\s+synchronous\s*=/i.test(sql)) return { changes: 0, lastInsertRowid: 0 };
+    return super.run(sql, ...(params as []));
   }
 }
 mock.module("bun:sqlite", () => ({ ...sqlite, Database: NoSync, default: NoSync }));

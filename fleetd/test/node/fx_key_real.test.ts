@@ -5,6 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fx from "../../src/node/runner/fx.ts";
+import { marker } from "../../src/node/runner/host.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
 
@@ -61,7 +62,8 @@ test.skipIf(!runs)("the real fx answers on the workspace's key through the host'
   Object.assign(process.env, { [ACP_ENV]: join(root, "acp.json"), ...fx.spawnEnv({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? root }, { kind: "key", key: KEY }, home) });
   let session: Awaited<ReturnType<typeof startSession>>;
   try {
-    session = await startSession(real!, fx.args("gpt-5"), "s1", "s1.1", (e) => events.push(e));
+    // Unique marker so parallel session tests' orphan sweeps never match and SIGKILL each other's subprocesses.
+    session = await startSession(real!, fx.args("gpt-5"), "s1", marker("fx-real"), (e) => events.push(e));
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

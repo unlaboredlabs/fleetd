@@ -1,6 +1,6 @@
 // The budgets of the reads the apps make most: the snapshot each connection opens with, and the reads the app makes
 // again on every agent, order and change event (agents, orders, status, requests), on a seeded workspace
-// (hub_seed.ts). Each read's warm call stays within its statement count and its time, and no statement it runs walks
+// (hub_seed.ts). Each read's warm call stays within its statement count, and no statement it runs walks
 // a whole big table: the event log, the chats, the tasks, the Changes. A read that starts scanning one is fast on a
 // test's small seed and slow on a team's year of them, so the plans are what catch it here, not the clock.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -21,19 +21,20 @@ import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
 const BIG = ["events", "chat_messages", "tasks", "changes", "workstreams", "requests", "agent_messages"];
 
 /**
- * Each hot read: its input, its warm call's statement budget (about 1.3 times today's on this seed, so a new statement
- * per order or per agent fails it) and its p50 budget in ms, many times today's few, against a slow machine.
+ * Each hot read: its input and its warm call's statement budget (about 1.3 times today's on this seed, so a new
+ * statement per order or per agent fails it). Wall-clock latency is measured in bench/hub-load.ts on the full seed,
+ * not here, because a few-ms query on a small seed fails wall-clock thresholds under CPU contention.
  */
-const HOT: { tool: string; input: (s: Fill) => Record<string, unknown>; queries: number; ms: number }[] = [
-  { tool: "fleetd_status", input: () => ({}), queries: 100, ms: 40 },
-  { tool: "hub_info", input: () => ({}), queries: 140, ms: 40 },
-  { tool: "status_get", input: () => ({}), queries: 10, ms: 40 },
-  { tool: "agents_list", input: () => ({}), queries: 130, ms: 40 },
-  { tool: "orders_board", input: () => ({}), queries: 160, ms: 60 },
-  { tool: "order_get", input: (s) => ({ workstreamId: s.order }), queries: 40, ms: 40 },
-  { tool: "requests_list", input: () => ({}), queries: 35, ms: 40 },
-  { tool: "memory_get", input: (s) => ({ projectRef: s.bot }), queries: 16, ms: 40 },
-  { tool: "chat_history", input: (s) => ({ projectRef: s.bot, limit: 50 }), queries: 24, ms: 40 },
+const HOT: { tool: string; input: (s: Fill) => Record<string, unknown>; queries: number }[] = [
+  { tool: "fleetd_status", input: () => ({}), queries: 100 },
+  { tool: "hub_info", input: () => ({}), queries: 140 },
+  { tool: "status_get", input: () => ({}), queries: 10 },
+  { tool: "agents_list", input: () => ({}), queries: 130 },
+  { tool: "orders_board", input: () => ({}), queries: 160 },
+  { tool: "order_get", input: (s) => ({ workstreamId: s.order }), queries: 40 },
+  { tool: "requests_list", input: () => ({}), queries: 35 },
+  { tool: "memory_get", input: (s) => ({ projectRef: s.bot }), queries: 16 },
+  { tool: "chat_history", input: (s) => ({ projectRef: s.bot, limit: 50 }), queries: 24 },
 ];
 
 type Fill = { bot: ProjectRef; order: string };
@@ -98,17 +99,9 @@ describe("hot reads", () => {
       const first = await tools.call(seeded.hub, owner, hot.tool, input);
       expect("output" in first ? "ok" : JSON.stringify(first)).toBe("ok");
       const warm = await countSql(() => tools.call(seeded.hub, owner, hot.tool, input));
-      const ms: number[] = [];
-      for (let i = 0; i < 5; i++) {
-        const t0 = performance.now();
-        await tools.call(seeded.hub, owner, hot.tool, input);
-        ms.push(performance.now() - t0);
-      }
-      const p50 = ms.sort((a, b) => a - b)[2]!;
-      if (process.env.HOT_READS_PRINT) console.log(hot.tool, warm.queries, "queries", p50.toFixed(2), "ms", fullScans(warm.bySql));
+      if (process.env.HOT_READS_PRINT) console.log(hot.tool, warm.queries, "queries", fullScans(warm.bySql));
       expect(fullScans(warm.bySql)).toEqual([]);
       expect(warm.queries).toBeLessThanOrEqual(hot.queries);
-      expect(p50).toBeLessThan(hot.ms);
     });
   }
 

@@ -3,15 +3,15 @@ import { Hub } from "../src/hub/api/hub.ts";
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { PersonRef, ProjectRef, ProjectSummary, Role, Workstream } from "../src/shared/contracts.ts";
+import { memoryHubDb } from "./helpers.ts";
 
 export const AT = "2026-10-17T10:00:00.000Z";
 
 export function kit(now = Date.parse(AT)) {
   const clock = { ms: now, now: () => clock.ms };
-  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), clock);
+  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, memoryHubDb(), clock);
   const tools = new Registry();
   registerAll(tools);
   const call = async (caller: Caller, tool: string, input: unknown) => tools.call(hub, caller, tool, input);

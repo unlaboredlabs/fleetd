@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
+import { marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -244,7 +245,7 @@ rl.on("line", async (line) => {
       else process.env[ACP_ENV] = prevAcp;
     });
 
-    const session = await startSession(process.execPath, ["run", agentScript], "sess-acp-mon", "marker-acp-mon", (ev) => {
+    const session = await startSession(process.execPath, ["run", agentScript], "sess-acp-mon", marker("acp-mon"), (ev) => {
       events.push(ev);
       if (typeof ev === "object" && "RunEnded" in ev) {
         endedRuns++;

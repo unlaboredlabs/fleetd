@@ -93,6 +93,9 @@ const REPO_DIRS: Partial<Record<SkillOrigin, string>> = { repo_agents: ".agents/
 /** Who installs a skill: a person from any source, fetched with the hub's git; a lead from a remote source only. */
 export type Installer = "person" | "lead";
 
+/** How this hub fetches remote skill sources (tests replace it so they never spawn git or resolve DNS). */
+export const skillFetcher = (hub: Hub) => hub.area<{ fetch: typeof fetch }>("skills_fetch", () => ({ fetch }));
+
 /** Fetches `given` and keeps its skills (or `want`) in the scope, pinned to the commit fetched. */
 export async function installFrom(
   hub: Hub,
@@ -111,7 +114,7 @@ export async function installFrom(
       `Give owner/repo or a GitHub URL; a person can install a local one in ${botSettingsPath(undefined, "Instructions & memory", "Skills")}.`,
     );
   }
-  const fetched = await fetch(source);
+  const fetched = await skillFetcher(hub).fetch(source);
   try {
     const found = find(fetched.tree, source, want ?? source.skill);
     const at = isoMs(nowMs(hub.clock));
@@ -228,7 +231,7 @@ export function register(tools: Registry): void {
     const pin = kept.install;
     if (!pin) throw new ToolError("invalid", `${input.name} was written here, not installed: it has no source to update from.`);
     const source = sourceOf(pin);
-    const fetched = await fetch(source);
+    const fetched = await skillFetcher(hub).fetch(source);
     try {
       if (fetched.commit === pin.commit) {
         const now = skills.get(input.scope, r, input.name);

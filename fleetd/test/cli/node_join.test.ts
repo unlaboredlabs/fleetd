@@ -1,45 +1,80 @@
-// `fleetd node join --enroll-only` with the code `fleetd pair --worker` mints, against a hub on
-// a scratch home: it enrolls and exits 0, and `node run` then refuses nothing a joined node needs.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+// `fleetd node join --enroll-only` with a worker enroll code, against a hub on
+// a scratch home: it enrolls and exits 0, and re-running with the spent code leaves node.json enrolled.
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Fleet } from "./fleet.ts";
+import type { Hub } from "../../src/hub/api/hub.ts";
+import { serve, stop } from "../../src/hub/http/index.ts";
+import { build } from "../../src/hub/serve/index.ts";
+import { nodeCommand } from "../../src/cli/node.ts";
+import { hubHome, tempHome } from "../helpers.ts";
 
-let fleet: Fleet;
-beforeAll(async () => {
-  fleet = new Fleet("node-join", { tools: true });
-  await fleet.startHub();
+let hub: Hub;
+let server: ReturnType<typeof serve>;
+let hubUrl = "";
+let home: ReturnType<typeof hubHome>;
+
+beforeAll(() => {
+  home = hubHome();
+  const built = build(home.dir, { host: "127.0.0.1", port: 0 });
+  hub = built.hub;
+  server = serve(hub, built.tools, 0);
+  hubUrl = `http://127.0.0.1:${server.port}`;
 });
-afterAll(() => fleet?.stop());
+
+afterAll(async () => {
+  if (server) await stop(server);
+  hub?.shutdown.abort();
+  hub?.db.close();
+  home?.done();
+});
+
+async function runNodeJoin(argv: string[]): Promise<{ code: number; stderr: string }> {
+  let stderr = "";
+  const spy = spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stderr.write);
+  try {
+    const code = await nodeCommand(argv);
+    return { code, stderr };
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 // Run again from the shell's history with its spent code, a join wrote enrolled: false before the workspace refused it,
 // and left a working machine un-enrolled: `node run` then said it had never joined.
 test("a join run again with a spent code keeps the machine joined", async () => {
-  const minted = await fleet.run(["pair", "--worker", "builder-2"]);
-  const code = /fle_[a-z2-7]{52}/.exec(minted.stdout)![0];
-  const node = join(fleet.home, "node-twice");
-  const argv = ["node", "join", "--workspace", fleet.hubUrl, "--token", code, "--machine", "builder-2", "--home", node, "--enroll-only"];
-  expect((await fleet.run(argv)).code).toBe(0);
-  const before = readFileSync(join(node, "node.json"), "utf8");
-  const again = await fleet.run(argv);
-  expect(again.code).not.toBe(0);
-  expect(again.stderr).toContain("already used");
-  expect(again.stderr).toContain(`nothing changed here: builder-2 is still joined to ${fleet.hubUrl}`);
-  expect(readFileSync(join(node, "node.json"), "utf8")).toBe(before);
-  expect(JSON.parse(before).enrolled).toBe(true);
+  const { token: code } = hub.auth.nodes.createEnrollToken("builder-2", "test");
+  const scratch = tempHome();
+  try {
+    const node = join(scratch.dir, "node-twice");
+    const argv = ["join", "--workspace", hubUrl, "--token", code, "--machine", "builder-2", "--home", node, "--enroll-only"];
+    expect((await runNodeJoin(argv)).code).toBe(0);
+    const before = readFileSync(join(node, "node.json"), "utf8");
+    const again = await runNodeJoin(argv);
+    expect(again.code).not.toBe(0);
+    expect(again.stderr).toContain("already used");
+    expect(again.stderr).toContain(`nothing changed here: builder-2 is still joined to ${hubUrl}`);
+    expect(readFileSync(join(node, "node.json"), "utf8")).toBe(before);
+    expect(JSON.parse(before).enrolled).toBe(true);
+  } finally {
+    scratch.done();
+  }
 });
 
 // `--mac` reaches the join (it was once dropped, so the agents' Mac joined as a plain runner): off a Mac it refuses
 // before writing anything, with may_join's words. On the Mac it writes `agentsMac` and `mac.enabled`.
 test.skipIf(process.platform === "darwin")("node join --mac off a Mac refuses and writes no config", async () => {
-  const fleet = new Fleet("node-join-mac", { tools: true });
+  const scratch = tempHome();
   try {
-    const node = join(fleet.home, "node");
-    const joined = await fleet.run(["node", "join", "--hub", "http://127.0.0.1:9", "--token", "fle_x", "--machine", "mac-1", "--mac", "--home", node]);
+    const node = join(scratch.dir, "node");
+    const joined = await runNodeJoin(["join", "--hub", "http://127.0.0.1:9", "--token", "fle_x", "--machine", "mac-1", "--mac", "--home", node]);
     expect(joined.code).toBe(1);
     expect(joined.stderr).toContain("--mac is for the agents' Mac");
     expect(existsSync(join(node, "node.json"))).toBe(false);
   } finally {
-    await fleet.stop();
+    scratch.done();
   }
 });
