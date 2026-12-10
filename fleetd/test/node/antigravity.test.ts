@@ -6,7 +6,8 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
-import { type AcpSpec } from "../../src/node/runner/host/acp.ts";
+import { type AcpSpec, gaveUp } from "../../src/node/runner/host/acp.ts";
+import { classify, evidence } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { servedModel } from "../../src/node/runner/host/gemini_relay.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
@@ -175,6 +176,33 @@ test("an endpoint that serves agy's own model id, or doesn't list its models, ge
   const ended = await run.turn("r1", "call-model");
   expect(JSON.stringify(ended.outcome)).toContain("127.0.0.1:9");
   await run.end();
+});
+
+test("agy's give-up notice ends the turn Failed as a network failure, its text kept; the next turn completes", async () => {
+  const run = await Run.fresh({}, { GEMINI_API_KEY: "team-key" });
+  const ended = await run.turn("r1", "drop-once");
+  expect(ended.outcome).toEqual({ Failed: { class: "network", message: "There was a network issue connecting to the server, please try again.", retries: 0 } });
+  expect(of(run.events, "AssistantText").map((e) => e.AssistantText.text)).toEqual(["Reading the diff.\n⚠ There was a network issue connecting to the server, please try again.\n"]);
+  expect((await run.turn("r2", "Continue where you left off.")).outcome).toEqual({ Completed: { text: "hello" } });
+  await run.end();
+});
+
+test("agy's give-up notices, only as a reply's last line: a network issue, a refused call by its status, a busy model", () => {
+  const failure = (reply: string) => {
+    const said = gaveUp(reply);
+    return said && classify(evidence({ isError: true, text: said.text, apiErrorStatus: said.status }));
+  };
+  expect(failure("Reading.\n⚠ There was a network issue connecting to the server, please try again.\n")).toMatchObject({ class: "network", message: "There was a network issue connecting to the server, please try again." });
+  // agy 1.5.14 against an endpoint answering 503 every time.
+  const refused = "\n⚠ agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []\n";
+  expect(failure(refused)).toMatchObject({ class: "overloaded", apiStatus: 503, message: "agent executor error: generating and executing: Error 503, Message: The model is overloaded., Status: UNAVAILABLE, Details: []" });
+  expect(failure("⚠ agent executor error: generating and executing: Error 429, Message: Resource exhausted., Status: RESOURCE_EXHAUSTED")?.class).toBe("rate_limit");
+  expect(failure("Our servers are experiencing high traffic right now, please try again in a minute.")?.class).toBe("overloaded");
+  // The model's own words, or the notice quoted before more text, end the turn as it is.
+  expect(gaveUp('The tool said "There was a network issue connecting to the server, please try again." so I retried, and it passed.')).toBeUndefined();
+  expect(gaveUp("⚠ There was a network issue connecting to the server, please try again.\nI retried and it worked.")).toBeUndefined();
+  expect(gaveUp("agent executor error: Error 503 is what the endpoint said")).toBeUndefined();
+  expect(gaveUp("hello")).toBeUndefined();
 });
 
 test("a served model for agy's at a level: the level, else the nearest below it, else above; none when agy's own is served", () => {

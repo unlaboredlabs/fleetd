@@ -1424,7 +1424,7 @@ function ItemView({
     const retry = item.state === "failed" || item.state === "unanswered";
     const replied = replyOf(item.text);
     const words = replied?.body ?? item.text;
-    const quotedId = item.message?.replyTo?.messageId;
+    const quotedId = item.message?.replyTo?.messageId ?? item.replyTo?.messageId;
     const quotedWho = quotedId === undefined ? title : actions.whoWrote(quotedId);
     return (
       <View style={[styles.me, gap]}>

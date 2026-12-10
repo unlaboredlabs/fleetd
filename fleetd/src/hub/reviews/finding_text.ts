@@ -47,6 +47,11 @@ export function findingsText(findings: ReviewFinding[], by?: (f: ReviewFinding) 
   return parts.join("\n\n");
 }
 
+/** A batch of findings formatted with their prompt ids (`F1: ...`), for one round checker. */
+export function checkFindingsText(items: readonly { id: string; finding: ReviewFinding }[]): string {
+  return items.map((item) => `${item.id}: ${findingText(item.finding, undefined).replace(/^-\s*/, "")}`).join("\n");
+}
+
 /** A verdict in words: its findings when it listed them, then its summary. An older verdict is its summary alone. */
 export function verdictText(v: { summary: string; findings?: ReviewFinding[] }): string {
   if (v.findings === undefined || v.findings.length === 0) return v.summary;

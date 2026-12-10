@@ -293,7 +293,7 @@ test("advanceCouncil: single-company blocker triggers a cross-company check when
   expect(check.lane).toBe("check");
   expect(check.company).toBe("google");
   expect(check.model).toBe("gemini-4-neon");
-  expect(check.title).toContain("Checking a finding (Google Antigravity)");
+  expect(check.title).toBe("Checking 1 finding on #23");
 
   // Check upholds it => settled and blocking.
   panel.answered("T53", 1, "Confirmed: missing signature verification allows forged tokens.");
@@ -313,12 +313,12 @@ test("council with 1 connected company spawns member + breaker and uses breaker 
     ["google", "google", "gemini-4-neon"],
     ["breaker", "google", "gemini-4-neon"],
   ]);
-  // Google finds unproved blocker, breaker finds nothing => proof step spawns a breaker ("Proving a finding..."), never fails for want of a 2nd company.
+  // Google finds unproved blocker, breaker finds nothing => proof step spawns a breaker ("Proving 1 finding on #24"), never fails for want of a 2nd company.
   one.bindVerdict("T50", c1.patchId!, c1.headSha, [bug("src/auth/session.ts", 1)], { company: "google", model: "gemini-4-neon" });
   one.bindVerdict("T51", c1.patchId!, c1.headSha, [], { company: "google", model: "gemini-4-neon" });
   await one.panel.advanceCouncil(c1, c1.patchId!);
   expect(one.spawns.length).toBe(3);
-  expect(one.spawns[2]!.title).toStartWith("Proving a finding");
+  expect(one.spawns[2]!.title).toBe("Proving 1 finding on #24");
   one.panel.answered("T52", 1, "Reproduced session fixation", repro);
   expect(one.panel.stateCouncil(c1.changeId, c1.patchId!)?.blocks).toBe(true);
 

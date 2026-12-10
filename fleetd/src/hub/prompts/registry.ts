@@ -349,10 +349,10 @@ export const ENTRIES: RegistryEntry[] = [
     kind: "start",
     group: "reviews_and_checks",
     audience: "task",
-    title: "Check one finding",
-    sentWhen: "for a single-company blocking finding with no failing test, run on another connected company's model",
+    title: "Check round findings",
+    sentWhen: "once per review round for single-company blocking findings with no failing test, run on another connected company's model",
     default: dReviewCheck,
-    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed; finding!=the finding, its place, claim and evidence",
+    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed; finding!=the findings to check, each with its id, place, claim and evidence",
     rules: [
       { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
       { id: "read-only", label: "changes no files", needle: "do not change, commit or push", enforced: "prompt" },
