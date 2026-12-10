@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import { startupCleanups } from "../../src/node/index.ts";
 import { deliverSecret } from "../../src/node/secrets/index.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -87,6 +88,8 @@ test("vault variables reach shell commands via CLAUDE_ENV_FILE without leaking i
 
   const rg = spawnSync("rg", ["-l", "--no-config", "-e", PROJECT_SECRET, "-e", ORDER_SECRET, "-e", BOT_ANTHROPIC_KEY, nodeHome], { encoding: "utf8" });
   if (rg.error === undefined) expect(rg.stdout).toBe("");
+  // Restarting a node after sessions/.ignore is written must not fail with ENOTDIR during startup cleanups.
+  expect(() => startupCleanups(nodeHome)).not.toThrow();
 
   // Claude's own process keeps the workspace login/endpoint and never sees the bot's variables.
   const projectProc = envOf("s-project");
