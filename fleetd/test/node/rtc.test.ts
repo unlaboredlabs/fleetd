@@ -148,3 +148,17 @@ test("cached H.264 keyframe is sent only to a newly opened peer, never replayed 
 
   h.peers.closeAll();
 });
+
+test("new peer on a moving screen does not receive a stale cached keyframe followed by an unreferenced delta", async () => {
+  const h = harness();
+  h.peers.fromHub({ sessionId: "s1", on: true, video: true, relay: false });
+  h.peers.frame(attachBytes(frame(10, { jpegB64: undefined, h264B64: "", key: true }), new Uint8Array([0, 0, 0, 1, 0x65, 9])));
+  h.peers.frame(attachBytes(frame(11, { jpegB64: undefined, h264B64: "", key: false }), new Uint8Array([0, 0, 0, 1, 0x41, 1])));
+  const p1 = await app(h);
+  // Delta 12 arrives before a fresh keyframe: peer must wait for a real keyframe (seq 13).
+  h.peers.frame(attachBytes(frame(12, { jpegB64: undefined, h264B64: "", key: false }), new Uint8Array([0, 0, 0, 1, 0x41, 2])));
+  h.peers.frame(attachBytes(frame(13, { jpegB64: undefined, h264B64: "", key: true }), new Uint8Array([0, 0, 0, 1, 0x65, 3])));
+  await until(() => p1.got.length === 1);
+  expect(p1.got.map((g) => g.head.seq)).toEqual([13]);
+  h.peers.closeAll();
+});

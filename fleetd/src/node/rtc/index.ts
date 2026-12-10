@@ -200,7 +200,6 @@ export class Peers {
   private readonly watches = new Map<string, BrowserWatchFrame>();
   /** Each session's newest frame, the whole picture a new peer starts at when it's a JPEG. */
   private readonly newest = new Map<string, BrowserFrame>();
-  private readonly newestKey = new Map<string, BrowserFrame>();
   private readonly told = new Map<string, { kbps: number | undefined; at: number }>();
   /** Who drives each session as the hub last said it (`browser_control`), until its screen's next frame. */
   private readonly toldControl = new Map<string, string>();
@@ -218,7 +217,6 @@ export class Peers {
       this.watches.delete(id);
       this.told.delete(id);
       this.newest.delete(id);
-      this.newestKey.delete(id);
       this.toldControl.delete(id);
       return frame;
     }
@@ -234,10 +232,6 @@ export class Peers {
     // Every kind's frames pass here: the second's measures go on the next of each screen's (../screen/perf.ts).
     stamp(frame, performance.now(), this.seams.machine === null ? undefined : (this.seams.machine ?? machineNow));
     this.newest.set(id, frame);
-    if (frame.h264B64 !== undefined && frame.key === true) {
-      const raw = rawBytesOf(frame);
-      this.newestKey.set(id, raw ? attachBytes({ ...frame }, Uint8Array.from(raw)) : frame);
-    }
     this.toldControl.delete(id);
     let open = false;
     for (const p of this.peers.values()) {
@@ -279,18 +273,15 @@ export class Peers {
     }
   }
 
-  /** A peer's channels are open: it starts at the newest JPEG or cached H.264 keyframe (for this peer alone), and asks the screen for a fresh keyframe. */
+  /** A peer's channels are open: it starts at the newest JPEG or newest H.264 keyframe (only if no delta followed it), and asks the screen for a fresh keyframe. */
   opened(peer: Peer): void {
     const newest = this.newest.get(peer.sessionId);
     if (newest?.jpegB64 !== undefined) peer.offer(newest);
-    else {
-      const key = this.newestKey.get(peer.sessionId);
-      if (key) {
-        const ctrl = this.toldControl.get(peer.sessionId);
-        const raw = rawBytesOf(key);
-        const frame = ctrl !== undefined && ctrl !== key.control ? { ...key, control: ctrl } : key;
-        peer.offer(raw ? attachBytes(frame, raw) : frame);
-      }
+    else if (newest?.h264B64 !== undefined && newest.key === true) {
+      const ctrl = this.toldControl.get(peer.sessionId);
+      const raw = rawBytesOf(newest);
+      const f = ctrl !== undefined && ctrl !== newest.control ? { ...newest, control: ctrl } : newest;
+      peer.offer(raw ? attachBytes(f, raw) : f);
     }
     this.key(peer.sessionId, true);
   }
