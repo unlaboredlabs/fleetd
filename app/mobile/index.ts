@@ -1,5 +1,6 @@
+// Side-effect import first so openPerf's `js` mark runs at bundle start even under Metro inlineRequires.
+import './src/openPerf';
 import { perfMark } from './src/openPerf';
-perfMark('start');
 import { registerRootComponent } from 'expo';
 
 // First: Android starts the app headless for a notification and runs the task this defines (notifications.ts).
@@ -9,6 +10,7 @@ import './src/appearance';
 import App from './App';
 
 setUpNotifications();
+perfMark('start');
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);
 // It also ensures that whether you load the app in Expo Go or in a native build,
 // the environment is set up appropriately

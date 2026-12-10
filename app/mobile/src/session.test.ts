@@ -287,4 +287,51 @@ describe("Session", () => {
     expect(session.pendingMentions(reqId)).toBeUndefined();
     session.stop();
   });
+
+  it("routes continuation chat_delta frames to subscribeStream without notifying general store listeners", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", page([message(1, "Hi")]));
+    await flush();
+
+    let storeNotifies = 0;
+    let streamNotifies = 0;
+    const offStore = session.subscribe(() => {
+      storeNotifies += 1;
+    });
+    const offStream = session.subscribeStream(KEY, "msg2", () => {
+      streamNotifies += 1;
+    });
+
+    // First delta creates the streaming message and notifies general subscribers once.
+    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 0, append: "Hello" });
+    expect(storeNotifies).toBe(1);
+    expect(session.streamText(KEY, "msg2")).toBe("Hello");
+
+    // Continuation deltas update state + coalesced stream listeners without triggering full store notifications.
+    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 5, append: " world" });
+    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 11, append: "!" });
+    expect(storeNotifies).toBe(1);
+    expect(session.streamText(KEY, "msg2")).toBe("Hello world!");
+    vi.advanceTimersByTime(20);
+    expect(streamNotifies).toBe(1);
+
+    offStream();
+    offStore();
+    session.stop();
+  });
+
+  it("skips redundant chat_history calls when switching back to an already-loaded live chat", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", page([message(1, "Loaded")]));
+    await flush();
+    const before = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
+
+    session.leaveChat(KEY);
+    session.openChat(KEY);
+    const after = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
+    expect(after).toBe(before);
+    session.stop();
+  });
 });

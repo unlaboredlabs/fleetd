@@ -7,12 +7,12 @@
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import type { AttachmentRef } from "../desktop";
 import { emptyDraft, expired, sendSlot, settled, type DraftFile, type DraftReply, type FileDone } from "../drafts";
-import { useDraft } from "../draftsStore";
+import { changeDraftQuiet, useDraft } from "../draftsStore";
 import {
   adjustMentions,
   caretAfterEdit,
@@ -62,7 +62,7 @@ let nextId = Date.now();
 /** Each picked file's upload as it settles, by its id: a message sent before it is up waits on it. */
 const uploads = new Map<number, Promise<FileDone>>();
 
-export function Composer({
+export const Composer = memo(function Composer({
   chatKey,
   onSend,
   upload,
@@ -99,26 +99,70 @@ export function Composer({
   const t = useTheme();
   const reduce = useReduceMotion();
   const [draft, onDraft] = useDraft(chatKey);
-  const { text, files, reply } = draft;
+  const { files, reply } = draft;
   const mentions = draft.mentions ?? [];
-  const [caret, setCaret] = useState(text.length);
+  // Uncontrolled prose fast path: live text and caret live in refs during plain typing so each character causes zero
+  // React re-renders; React updates only on empty<->non-empty send transitions, `@` mentions, or external draft changes.
+  const textRef = useRef(draft.text);
+  const caretRef = useRef(draft.text.length);
+  const lastDraftText = useRef(draft.text);
+  const lastChatKey = useRef(chatKey);
+  const [hasText, setHasText] = useState(() => draft.text.trim() !== "");
+  const [mentionState, setMentionState] = useState<{ readonly text: string; readonly caret: number } | null>(() =>
+    draft.text.includes("@") || mentions.length > 0 ? { text: draft.text, caret: draft.text.length } : null,
+  );
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+
+  useEffect(() => {
+    if (lastChatKey.current !== chatKey || lastDraftText.current !== draft.text) {
+      lastChatKey.current = chatKey;
+      lastDraftText.current = draft.text;
+      if (textRef.current !== draft.text) {
+        textRef.current = draft.text;
+        caretRef.current = draft.text.length;
+        if (draft.text === "") input.current?.clear();
+        else input.current?.setNativeProps({ text: draft.text });
+        setHasText(draft.text.trim() !== "");
+        setMentionState(draft.text.includes("@") || (draft.mentions?.length ?? 0) > 0 ? { text: draft.text, caret: draft.text.length } : null);
+      }
+    }
+  }, [chatKey, draft.text, draft.mentions]);
+
   const setText = (next: string) => {
-    const nextCaret = caretAfterEdit(text, next, caret);
-    setCaret(nextCaret);
-    onDraft((d) => {
-      const nextMentions = adjustMentions(d.text, next, d.mentions ?? []);
-      const { mentions: _, ...rest } = d;
-      return nextMentions.length > 0 ? { ...rest, text: next, mentions: nextMentions } : { ...rest, text: next };
-    });
+    const prev = textRef.current;
+    const nextCaret = caretAfterEdit(prev, next, caretRef.current);
+    textRef.current = next;
+    caretRef.current = nextCaret;
+    const nonEmpty = next.trim() !== "";
+    if (nonEmpty !== hasText) setHasText(nonEmpty);
+    const trackMentions = next.includes("@") || mentions.length > 0;
+    if (trackMentions) {
+      const nextMentions = adjustMentions(prev, next, mentions);
+      setMentionState({ text: next, caret: nextCaret });
+      if (nextMentions.length !== mentions.length || mentions.some((m, i) => m !== nextMentions[i])) {
+        lastDraftText.current = next;
+        onDraft((d) => {
+          const { mentions: _, ...rest } = d;
+          return nextMentions.length > 0 ? { ...rest, text: next, mentions: nextMentions } : { ...rest, text: next };
+        });
+      } else {
+        changeDraftQuiet(chatKey, (d) => ({ ...d, text: next }));
+      }
+    } else {
+      if (mentionState !== null) setMentionState(null);
+      changeDraftQuiet(chatKey, (d) => ({ ...d, text: next }));
+    }
   };
   const setFiles = (change: (now: readonly DraftFile[]) => readonly DraftFile[]) => onDraft((d) => ({ ...d, files: change(d.files) }));
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
-  const slot = sendSlot(draft, onStop !== undefined);
+  const slot = sendSlot({ ...draft, text: hasText ? "x" : "" }, onStop !== undefined);
   const ready = slot === "send";
   const stop = slot === "stop";
 
-  const trigger = useMemo(() => mentionTrigger(text, caret, mentions), [text, caret, mentions]);
+  const trigger = useMemo(
+    () => (mentionState === null ? null : mentionTrigger(mentionState.text, mentionState.caret, mentions)),
+    [mentionState, mentions],
+  );
   useEffect(() => {
     if (dismissedAt !== null && trigger?.start !== dismissedAt) setDismissedAt(null);
   }, [dismissedAt, trigger?.start]);
@@ -132,8 +176,13 @@ export function Composer({
 
   const pickMention = (option: MentionOption) => {
     if (trigger === null) return;
-    const next = insertMention(text, trigger, option, mentions);
-    setCaret(next.caret);
+    const next = insertMention(textRef.current, trigger, option, mentions);
+    textRef.current = next.text;
+    caretRef.current = next.caret;
+    lastDraftText.current = next.text;
+    input.current?.setNativeProps({ text: next.text });
+    setHasText(next.text.trim() !== "");
+    setMentionState({ text: next.text, caret: next.caret });
     setDismissedAt(null);
     onDraft((d) => ({ ...d, text: next.text, mentions: next.mentions }));
     requestAnimationFrame(() => input.current?.focus());
@@ -141,8 +190,15 @@ export function Composer({
 
   const dropMention = (key: string) => {
     haptics.tap();
-    const next = removeMention(text, mentions, key);
-    setCaret((c) => Math.min(c, next.text.length));
+    const next = removeMention(textRef.current, mentions, key);
+    const nextCaret = Math.min(caretRef.current, next.text.length);
+    textRef.current = next.text;
+    caretRef.current = nextCaret;
+    lastDraftText.current = next.text;
+    if (next.text === "") input.current?.clear();
+    else input.current?.setNativeProps({ text: next.text });
+    setHasText(next.text.trim() !== "");
+    setMentionState(next.text.includes("@") || next.mentions.length > 0 ? { text: next.text, caret: nextCaret } : null);
     onDraft((d) => {
       const { mentions: _, ...rest } = d;
       return next.mentions.length > 0 ? { ...rest, text: next.text, mentions: next.mentions } : { ...rest, text: next.text };
@@ -174,18 +230,24 @@ export function Composer({
 
   const send = () => {
     if (!ready) return;
+    const liveText = textRef.current;
     // An upload the hub has deleted since (a draft left overnight) asks to be attached again, as one it refused.
-    const fresh = expired(draft, Date.now());
-    if (fresh !== draft) onDraft((d) => expired(d, Date.now()));
+    const fresh = expired({ ...draft, text: liveText }, Date.now());
+    if (fresh !== draft && fresh.files !== draft.files) onDraft((d) => expired({ ...d, text: liveText }, Date.now()));
     const go = () => {
       haptics.tap();
       const sent = fresh.files.filter((f) => f.error === undefined);
       const sentMentions = uniqueMentions(fresh.mentions ?? []);
       // A file still going up doesn't hold the message: it shows as sending and goes once all are up.
       const up = sent.flatMap((f) => (f.ref === undefined ? [] : [f.ref]));
-      if (up.length < sent.length) onSend(text, up, fresh.reply, { count: sent.length, files: whenUp(text, sent, fresh.reply, fresh.mentions) }, sentMentions);
-      else onSend(text, up, fresh.reply, undefined, sentMentions);
-      setCaret(0);
+      if (up.length < sent.length) onSend(liveText, up, fresh.reply, { count: sent.length, files: whenUp(liveText, sent, fresh.reply, fresh.mentions) }, sentMentions);
+      else onSend(liveText, up, fresh.reply, undefined, sentMentions);
+      textRef.current = "";
+      caretRef.current = 0;
+      lastDraftText.current = "";
+      input.current?.clear();
+      setHasText(false);
+      setMentionState(null);
       setDismissedAt(null);
       onDraft(() => emptyDraft);
     };
@@ -344,9 +406,15 @@ export function Composer({
                   ref={input}
                   style={[type.body, styles.input, { color: t.label }]}
                   selectionColor={t.accent}
-                  value={text}
+                  defaultValue={draft.text}
                   onChangeText={setText}
-                  onSelectionChange={(e) => setCaret(e.nativeEvent.selection.end)}
+                  onSelectionChange={(e) => {
+                    const end = e.nativeEvent.selection.end;
+                    caretRef.current = end;
+                    if (textRef.current.includes("@")) {
+                      setMentionState((prev) => (prev?.text === textRef.current && prev.caret === end ? prev : { text: textRef.current, caret: end }));
+                    }
+                  }}
                   placeholder={placeholder}
                   placeholderTextColor={t.secondary}
                   multiline
@@ -375,7 +443,7 @@ export function Composer({
       </View>
     </View>
   );
-}
+});
 
 /** A chosen `@` mention in the composer: its bot or person icon, `@Name`, and a tap to remove it. */
 function MentionChip({ mention, option, onRemove }: { mention: DraftMention; option: MentionOption | undefined; onRemove: () => void }) {

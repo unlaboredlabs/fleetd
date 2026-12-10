@@ -70,8 +70,9 @@ export function NotifyAsk() {
         close();
       });
   };
+  if (!shown) return null;
   return (
-    <Modal visible={shown} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
       <SheetRoom style={[styles.sheet, { backgroundColor: t.bg, paddingBottom: insets.bottom + space.lg }]}>
         <View style={styles.middle}>
           <Being state="needs" size={88} color="blue" />
