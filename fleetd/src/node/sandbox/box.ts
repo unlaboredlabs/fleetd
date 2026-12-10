@@ -319,8 +319,8 @@ export class Box {
     if ("tailnetDns" in target) return this.#tailnetDns(target.tailnetDns);
     if (!("tcp" in target)) return undefined;
     const relay = this.#relays.get(relayKey(target.tcp, target.addr));
-    if (relay) return connect({ host: relay.to.host, port: relay.to.port });
-    if (target.addr === undefined && this.#tcp.has(target.tcp)) return connect({ host: "127.0.0.1", port: target.tcp });
+    if (relay) return connect({ host: relay.to.host, port: relay.to.port, noDelay: true });
+    if (target.addr === undefined && this.#tcp.has(target.tcp)) return connect({ host: "127.0.0.1", port: target.tcp, noDelay: true });
     return undefined;
   }
 
