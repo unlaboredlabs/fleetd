@@ -77,6 +77,7 @@ class Wire {
     private readonly socket: Duplex,
     rest: Buffer,
   ) {
+    (socket as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
     if (rest.length) queueMicrotask(() => this.data(rest));
     socket.on("data", (chunk: Buffer) => this.data(chunk));
     socket.on("error", (e) => this.close(e));
