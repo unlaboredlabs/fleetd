@@ -102,8 +102,10 @@ export async function startAndDialRtc(
     ready.reject(new Error("box-android-rtc closed before ready"));
     if (!open) return;
     open = false;
+    sock.destroy();
     events.closed();
   };
+  sock.on("end", onEnd);
   sock.on("close", onEnd);
   sock.on("error", onEnd);
 
@@ -137,6 +139,9 @@ export async function startAndDialRtc(
     },
     stop: () => {
       send(4, Buffer.alloc(0));
+      open = false;
+      sock.end();
+      sock.destroy();
     },
     want: (h264, key) => {
       send(5, Buffer.from([h264 ? 1 : 0, key ? 1 : 0]));
