@@ -304,10 +304,45 @@ export function list(db: HubDb, r: ProjectRef, taskId: string | undefined, befor
     .all(r.machineId, r.projectId, taskId ?? null, before === undefined ? null : (messageN(before) ?? null), limit + 1)
     .map((row) => row.n);
   const more = ns.length > limit;
-  const messages = ns.slice(0, limit).flatMap((n) => {
-    const got = get(db, n);
-    return got ? [got.message] : [];
-  });
+  const pageNs = ns.slice(0, limit);
+  if (pageNs.length === 0) return { messages: [], more, total };
+  const placeholders = pageNs.map(() => "?").join(", ");
+  const heads = c
+    .query<{ n: number; machine_id: string; project_id: string; from_task: string; from_title: string; text: string; sent_ms: number; to_bot: number }, number[]>(
+      `SELECT n, machine_id, project_id, from_task, from_title, text, sent_ms, to_bot FROM agent_messages WHERE n IN (${placeholders})`,
+    )
+    .all(...pageNs);
+  const byN = new Map(heads.map((h) => [h.n, h]));
+  const toRows = c
+    .query<{ message_n: number; task_id: string; title: string | null; outcome: string; at_ms: number | null; detail: string | null }, number[]>(
+      `SELECT message_n, task_id, title, outcome, at_ms, detail FROM agent_message_to WHERE message_n IN (${placeholders}) ORDER BY message_n, pos`,
+    )
+    .all(...pageNs);
+  const toByN = new Map<number, AgentMessageRecipient[]>();
+  for (const row of toRows) {
+    let arr = toByN.get(row.message_n);
+    if (!arr) toByN.set(row.message_n, (arr = []));
+    arr.push({
+      taskId: row.task_id,
+      ...(row.title !== null ? { title: row.title } : {}),
+      outcome: row.outcome as AgentMessageOutcome,
+      ...(row.at_ms !== null ? { at: isoMs(row.at_ms) } : {}),
+      ...(row.detail !== null ? { detail: row.detail } : {}),
+    });
+  }
+  const messages: AgentMessage[] = [];
+  for (const n of pageNs) {
+    const head = byN.get(n);
+    if (!head) continue;
+    messages.push({
+      id: `M${n}`,
+      from: { taskId: head.from_task, title: head.from_title },
+      text: head.text,
+      sentAt: isoMs(head.sent_ms),
+      to: toByN.get(n) ?? [],
+      ...(head.to_bot === 1 ? { toBot: true } : {}),
+    });
+  }
   return { messages, more, total };
 }
 

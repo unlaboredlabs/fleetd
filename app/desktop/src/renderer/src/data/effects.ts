@@ -69,12 +69,34 @@ const WORK_PREFIXES = ["work.", "task.", "change."];
 
 const startsWithAny = (type: string, prefixes: readonly string[]): boolean => prefixes.some((p) => type.startsWith(p));
 
+/** Project scope when the event names a bot, so bot-scoped tabs never refetch for other bots' events. */
+const projectWhere = (event: HubEvent): Readonly<Record<string, string>> | undefined =>
+  event.machineId !== undefined && event.projectId !== undefined ? { machineId: event.machineId, projectId: event.projectId } : undefined;
+
+/** True when a `chat.message` event may carry a file/artifact (or omitted its message body so we can't tell). */
+const messageMayHaveFile = (event: HubEvent): boolean => {
+  const d: unknown = event.data;
+  if (typeof d !== "object" || d === null) return true;
+  const rec = d as Record<string, unknown>;
+  const msg = rec["message"];
+  if (typeof msg !== "object" || msg === null) return true;
+  const m = msg as Record<string, unknown>;
+  if (m["artifact"] !== undefined) return true;
+  const atts = m["attachments"];
+  if (Array.isArray(atts) && atts.length > 0) return true;
+  const parts = m["parts"];
+  if (Array.isArray(parts) && parts.length > 0) return true;
+  return false;
+};
+
 /** `machines`: the ones the store knows; a known machine's status change is patched in place, no resync. */
 export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unknown>> = {}): EventEffects => {
   const type = event.type;
   const out: Invalidation[] = [];
   const orders = ordersNamed(event);
   const shapesOrders = startsWithAny(type, ORDER_PREFIXES) || ORDER_TYPES.has(type);
+  const pWhere = projectWhere(event);
+  const forProject = (tool: ToolName): Invalidation => (pWhere === undefined ? { tool } : { tool, where: pWhere });
 
   // The inline secret and approval items read their state from requests_list: H2 announces every change only as
   // request.opened / request.updated, never as a chat.message for the item.
@@ -83,10 +105,13 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
     out.push({ tool: "orders_board" });
     for (const id of orders) out.push({ tool: "order_get", where: { workstreamId: id } });
   }
-  // Only the PR screen on view has these reads mounted, so this refetches one list, one PR and its visible pages.
-  if (startsWithAny(type, PR_PREFIXES)) out.push({ tool: "pr_list" }, { tool: "pr_get" });
+  // Only the PR screen on view has these reads mounted; scope `pr_list` to the event's bot so other bots' bursts don't refetch it.
+  if (startsWithAny(type, PR_PREFIXES)) {
+    out.push(forProject("pr_list"));
+    if (!type.startsWith("task.")) out.push({ tool: "pr_get" });
+  }
   if (startsWithAny(type, PR_DIFF_PREFIXES)) out.push({ tool: "pr_files" }, { tool: "pr_diff" });
-  if (startsWithAny(type, TRAIN_PREFIXES)) out.push({ tool: "changes_list" });
+  if (startsWithAny(type, TRAIN_PREFIXES)) out.push(forProject("changes_list"));
   // Status's per-project rows read the same facts as the status doc.
   if (shapesOrders || STATUS_TYPES.has(type) || startsWithAny(type, STATUS_PREFIXES)) out.push({ tool: "status_get" });
   // A usage pause where Settings shows it (AI's Claude row, People, a machine's page): gone once Resume lifts it.
@@ -107,26 +132,26 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   const taskId = type.startsWith("task.") ? dataField(event, "taskId") : undefined;
   if (taskId !== undefined) out.push({ tool: "task_get", where: { taskId } });
   const projectScoped = startsWithAny(type, ["workstream.", "lead.", "thread."]) || type === "project.settings";
-  if (projectScoped && event.machineId !== undefined && event.projectId !== undefined) {
-    out.push({ tool: "project_get", where: { machineId: event.machineId, projectId: event.projectId } });
+  if (projectScoped && pWhere !== undefined) {
+    out.push({ tool: "project_get", where: pWhere });
     // Its picture, read again only when it has one (project_avatar_set).
-    if (type === "project.settings") out.push({ tool: "project_avatar_get", where: { machineId: event.machineId, projectId: event.projectId } });
+    if (type === "project.settings") out.push({ tool: "project_avatar_get", where: pWhere });
   }
   if (type === "prompt.changed" || type === "prompt.default_changed") {
     out.push({ tool: "prompt_get" }, { tool: "session_prompt_get" });
   }
-  if (type === "memory.changed") out.push({ tool: "memory_get" });
+  if (type === "memory.changed") out.push(forProject("memory_get"));
   // An agent's DM to others, and its receipts as each recipient reads it or is woken: the DM log, its count, the cards.
-  if (type === "agent.messaged" || type === "agent.message_updated" || type.startsWith("steer.")) out.push({ tool: "agent_messages" });
-  if (type.startsWith("automation.")) out.push({ tool: "automation_list" }, { tool: "automation_runs" });
+  if (type === "agent.messaged" || type === "agent.message_updated" || type.startsWith("steer.")) out.push(forProject("agent_messages"));
+  if (type.startsWith("automation.")) out.push(forProject("automation_list"), { tool: "automation_runs" });
   // The nightly memory refresh's row: a refresh starting, ending or skipped, its project's switch, the hub's hour, and
   // what a running refresh changed.
   if (type === "memory.refresh" || type === "project.settings" || type === "memory.changed" || type === "decision.recorded") {
-    out.push({ tool: "automation_list" });
+    out.push(forProject("automation_list"));
   }
   // Only the open panel's project has its checklist mounted.
-  if (type === "checklist.changed") out.push({ tool: "checklist_get" });
-  if (type === "skills.changed") out.push({ tool: "skills_list" });
+  if (type === "checklist.changed") out.push(forProject("checklist_get"));
+  if (type === "skills.changed") out.push(forProject("skills_list"));
   // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's Restart lead goes once its lead
   // started again (ai_picks_get's leadRestarting). Older apps' profile lists follow the same changes.
   if (type === "ai_picks.changed" || type === "lead.started") out.push({ tool: "ai_picks_get" });
@@ -140,9 +165,9 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // An MCP server's sign-in started, finished, failed or ended, or the server was removed: Integrations reads again.
   if (type === "mcp.oauth") out.push({ tool: "mcp_servers_get" });
   // A name published again is a new version: the list, and the open artifact's list of versions.
-  if (type === "artifacts.changed") out.push({ tool: "artifacts_list" }, { tool: "artifact_get" });
-  // A message may carry a file, which the open Artifacts tab lists.
-  if (type === "chat.message") out.push({ tool: "artifacts_list" });
+  if (type === "artifacts.changed") out.push(forProject("artifacts_list"), forProject("artifact_get"));
+  // A message may carry a file, which the open Artifacts tab lists; plain text messages without attachments skip the refetch.
+  if (type === "chat.message" && messageMayHaveFile(event)) out.push(forProject("artifacts_list"));
   // Someone invited, joined, renamed, given a role or removed: the Hub group's lists, and whether this person still
   // administers (the sidebar's entry).
   // Setup's People step reads it too.
@@ -156,14 +181,14 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // You pinned or unpinned a chat on another device: this sidebar follows (the hub sends it to your devices only).
   if (type === "chat.pins") out.push({ tool: "chat_pins_get" });
   // Someone pinned or unpinned a message of a bot's chat: its capsule and Pinned list follow, in every app.
-  if (type === "chat.message_pins") out.push({ tool: "chat_message_pins" });
+  if (type === "chat.message_pins") out.push(forProject("chat_message_pins"));
   // You changed your sections of chats on another device: the same.
   if (type === "chat.sections") out.push({ tool: "chat_sections_get" });
   // A device paired: Your devices shows it, and Pair a phone notices it.
   if (type === "key.paired") out.push({ tool: "people_list" });
   // A session started, changed hands, ended or its recording landed: the Sessions view's list reads it again. A
   // recording, once read, never changes.
-  if (type === "browser.session" || type === "screen.wait") out.push({ tool: "browser_sessions" });
+  if (type === "browser.session" || type === "screen.wait") out.push(forProject("browser_sessions"));
   // The sidebar's Screens row: one hub-wide count.
   if (type === "browser.session") out.push({ tool: "screens_count" });
   // The hub's setup steps read their status from the doctor's checks.
@@ -174,7 +199,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if (type.startsWith("machine.") || type === "browser.session") out.push({ tool: "machine_roles" });
   // The hub's attention policy is a global decision. Only the open Decisions tab has its list mounted, so this
   // refetches one read.
-  if (type === "decision.recorded" || type === "decision.retired") out.push({ tool: "fleetd_status" }, { tool: "decisions_list" });
+  if (type === "decision.recorded" || type === "decision.retired") out.push({ tool: "fleetd_status" }, forProject("decisions_list"));
 
   const newMachine = type.startsWith("machine.") && (event.machineId === undefined || !(event.machineId in machines));
   // A repo removed from a project (project.settings) can bring its checkout back as a project of its own.
@@ -185,12 +210,14 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   return { invalidate: out, resync };
 };
 
-/** Whether a query's input matches an invalidation's `where`, at its top level or inside its `scope`. */
+/** Whether a query's input matches an invalidation's `where`, at its top level, inside `scope`, or inside `projectRef`. */
 export const matches = (input: unknown, where: Invalidation["where"]): boolean => {
   if (where === undefined) return true;
   if (typeof input !== "object" || input === null) return false;
   const fields = input as Readonly<Record<string, unknown>>;
   const scope: unknown = fields["scope"];
   const scoped = typeof scope === "object" && scope !== null ? (scope as Readonly<Record<string, unknown>>) : {};
-  return Object.entries(where).every(([k, v]) => fields[k] === v || scoped[k] === v);
+  const projectRef: unknown = fields["projectRef"];
+  const ref = typeof projectRef === "object" && projectRef !== null ? (projectRef as Readonly<Record<string, unknown>>) : {};
+  return Object.entries(where).every(([k, v]) => fields[k] === v || scoped[k] === v || ref[k] === v);
 };

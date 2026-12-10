@@ -82,14 +82,59 @@ export function register(tools: Registry): void {
     // Any project's asks read (D310), an archived one's too.
     const all = asksFrom(hub.db.conn, r);
     const truncated = all.length > ASKS_MAX;
-    const asks = all.slice(0, ASKS_MAX).map((a) => {
+    const shownAsks = all.slice(0, ASKS_MAX);
+    // Batch workstreams, merged status, and target project titles instead of 3 queries per ask.
+    const orderIds = new Set<string>();
+    for (const a of shownAsks) {
+      if (allows(caller, "read", a.to.machineId)) for (const id of a.orders) orderIds.add(id);
+    }
+    const workstreamById = new Map<string, ReturnType<typeof workstreamGet>>();
+    const orderNs = [...orderIds]
+      .map((id) => Number.parseInt(id.slice(1), 10))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    for (let i = 0; i < orderNs.length; i += 500) {
+      const chunk = orderNs.slice(i, i + 500);
+      const ph = chunk.map(() => "?").join(", ");
+      for (const row of hub.db.conn
+        .query<{ n: number; data: string }, number[]>(`SELECT n, data FROM workstreams WHERE n IN (${ph})`)
+        .all(...chunk)) {
+        try {
+          workstreamById.set(`W${row.n}`, JSON.parse(row.data) as NonNullable<ReturnType<typeof workstreamGet>>);
+        } catch {}
+      }
+    }
+    const mergedKeys = new Set<string>();
+    const allOrderIdList = [...orderIds];
+    for (let i = 0; i < allOrderIdList.length; i += 500) {
+      const chunk = allOrderIdList.slice(i, i + 500);
+      const ph = chunk.map(() => "?").join(", ");
+      for (const row of hub.db.conn
+        .query<{ m: string; p: string; w: string }, string[]>(
+          `SELECT DISTINCT machine_id AS m, project_id AS p, json_extract(data, '$.workstreamId') AS w
+             FROM changes WHERE state = 'merged' AND json_extract(data, '$.workstreamId') IN (${ph})`,
+        )
+        .all(...chunk)) {
+        if (row.w) mergedKeys.add(`${row.m}\u0000${row.p}\u0000${row.w}`);
+      }
+    }
+    const titleCache = new Map<string, string>();
+    const cachedTitle = (to: ProjectRef) => {
+      const k = `${to.machineId}\u0000${to.projectId}`;
+      let t = titleCache.get(k);
+      if (t === undefined) {
+        t = projectTitle(hub, to);
+        titleCache.set(k, t);
+      }
+      return t;
+    };
+    const asks = shownAsks.map((a) => {
       // An ask may go to a project on another machine: the caller reads its title and orders only with read there.
       const shown = allows(caller, "read", a.to.machineId);
       const orders = shown
         ? a.orders.flatMap((id) => {
-            const w = workstreamGet(hub.db.conn, id);
+            const w = workstreamById.get(id);
             if (!w || !allows(caller, "read", w.projectRef.machineId)) return [];
-            const merged = anyMerged(hub, w.projectRef, w.workstreamId);
+            const merged = mergedKeys.has(`${w.projectRef.machineId}\u0000${w.projectRef.projectId}\u0000${w.workstreamId}`);
             return [
               {
                 workstreamId: w.workstreamId,
@@ -101,7 +146,7 @@ export function register(tools: Registry): void {
             ];
           })
         : [];
-      return { toTitle: shown ? projectTitle(hub, a.to) : a.to.projectId, handle: a.handle, to: a.to, text: a.text, at: isoMs(a.atMs), orders };
+      return { toTitle: shown ? cachedTitle(a.to) : a.to.projectId, handle: a.handle, to: a.to, text: a.text, at: isoMs(a.atMs), orders };
     });
     const next =
       asks.length === 0

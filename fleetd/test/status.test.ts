@@ -76,3 +76,17 @@ test("the areas the workspace starts give a row its running agents, a red main, 
   hub.shutdown.abort();
   await Bun.sleep(10);
 });
+
+test("status_get reuses cached rows across high-frequency non-status events and refreshes on status-relevant events", () => {
+  const { hub, r } = setup();
+  const first = statusRows(hub);
+  events(hub).append({ at: isoMs(NOW + 1_000), type: "thread.progress", machineId: "devbox", projectId: "app", summary: "working", data: {} });
+  events(hub).append({ at: isoMs(NOW + 2_000), type: "agent.messaged", machineId: "devbox", projectId: "app", summary: "dm", data: {} });
+  events(hub).append({ at: isoMs(NOW + 3_000), type: "chat.activity", machineId: "devbox", projectId: "app", summary: "note", data: {} });
+  expect(statusRows(hub)).toBe(first);
+  events(hub).append({ at: isoMs(NOW + 4_000), type: "task.started", machineId: "devbox", projectId: "app", summary: "started", data: {} });
+  const after = statusRows(hub);
+  expect(after).not.toBe(first);
+  expect(after.some((x) => x.projectRef.projectId === r.projectId)).toBe(true);
+  hub.shutdown.abort();
+});

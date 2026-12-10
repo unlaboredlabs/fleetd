@@ -21,8 +21,8 @@ const SLOTS_EVERY = 4;
 const MACHINES_EVERY = 20;
 /** How soon a change goes out after the frame before it: the changes of a burst share one frame. */
 export const SOON_MS = 50;
-/** The events that start or end a lane on the board. */
-const BOARD_EVENT = /^(task|lead|thread)\./;
+/** The events that start or end a lane on the board (not `thread.progress`, which `activity.watch` handles per lane). */
+const BOARD_EVENT = /^(?:task\.|lead\.|thread\.(?:started|completed|failed|interrupted|usage_limited))/;
 
 const threadKey = (r: ThreadRef) => `${r.machineId}\u0000${r.threadId}`;
 

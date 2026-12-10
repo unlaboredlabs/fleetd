@@ -118,6 +118,31 @@ export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: stri
   );
 }
 
+/** The project's own repoId only, skipping the projects subquery. */
+export function ownId(db: Database, project: ProjectRef): RepoId | undefined {
+  const row = db
+    .query<{ n: number }, [string, string]>(
+      `SELECT n FROM repos WHERE machine_id = ?1 AND project_id = ?2
+         AND checkout_machine_id = ?1 AND checkout_project_id = ?2`,
+    )
+    .get(project.machineId, project.projectId);
+  return row ? (`R${row.n}` as RepoId) : undefined;
+}
+
+/** Every project's own repoId, keyed by `machineId\0projectId`, in one query. */
+export function ownIds(db: Database): Map<string, RepoId> {
+  const out = new Map<string, RepoId>();
+  for (const row of db
+    .query<{ machine_id: string; project_id: string; n: number }, []>(
+      `SELECT machine_id, project_id, n FROM repos
+         WHERE machine_id = checkout_machine_id AND project_id = checkout_project_id`,
+    )
+    .all()) {
+    out.set(`${row.machine_id}\u0000${row.project_id}`, `R${row.n}` as RepoId);
+  }
+  return out;
+}
+
 /**
  * Makes sure the project has its own repo when its directory is a git repo, and that the repo's key and base (and
  * those of every project's repo in this checkout) are the ones its work is bound to (`work_projects`). The directory

@@ -3,11 +3,11 @@
 // day's median (the hub's, over every PR, not just the listed ones) joins into a line, so a CI change shows as a step,
 // and the period's median is the quiet rule labelled at the right. Under it, the slowest jobs, each with its median, p90 and the period before's median. The pointer only
 // has to be nearest a dot, and the arrow keys walk the dots in time order.
-import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { CiJob, CiTile, MetricsDay, MetricsMerge, RepoCoverage } from "../../../../shared/contracts";
 import { Segmented, Text, Truncate, cx } from "../../../ui";
 import { dayLabel, dayX, delta, fmtMs, mergeName, minuteTicks, plural, repoName } from "../model";
-import { BOTTOM, LEFT, PLOT_H, TOP, gutterFor, useWidth, type CardLine, type Hover } from "./parts";
+import { BOTTOM, LEFT, PLOT_H, TOP, dotsPath, gutterFor, useWidth, type CardLine, type Hover } from "./parts";
 import s from "../Factory.module.css";
 
 const REACH = 24;
@@ -48,7 +48,7 @@ export interface CiChartProps {
   readonly onHover: (h: Hover | undefined) => void;
 }
 
-export function CiChart({ merges, days: dayList, tile, jobs, coverage, onHover }: CiChartProps) {
+export const CiChart = memo(function CiChart({ merges, days: dayList, tile, jobs, coverage, onHover }: CiChartProps) {
   const days = useMemo(() => dayList.map((d) => d.day), [dayList]);
   const [by, setBy] = useState<CiMeasure>("wall");
   const box = useRef<HTMLDivElement>(null);
@@ -83,6 +83,12 @@ export function CiChart({ merges, days: dayList, tile, jobs, coverage, onHover }
     path += `${cmd}${(LEFT + (at + 0.5) * slot).toFixed(1)} ${y(p.ms).toFixed(1)}`;
   });
   const multiRepo = new Set(jobs.map((j) => j.repo)).size > 1;
+  const dotPts: [number, number][] = [];
+  for (const m of dots) {
+    dotPts.push([LEFT + dayX(m.mergedAt, index) * slot, baseline - (Math.min(valueOf(m, by) ?? 0, top) / top) * PLOT_H]);
+  }
+  const allDotsPath = dotsPath(dotPts, 3);
+  const activeDot = active === undefined ? undefined : dots[active];
 
   const show = (i: number, at?: { x: number; y: number }) => {
     const m = dots[i];
@@ -183,15 +189,15 @@ export function CiChart({ merges, days: dayList, tile, jobs, coverage, onHover }
                 {dayLabel(t.day)}
               </text>
             ))}
-            {dots.map((m, i) => (
+            {allDotsPath !== "" ? <path className={cx(s.dotSoft)} d={allDotsPath} /> : null}
+            {activeDot !== undefined ? (
               <circle
-                key={`${m.repo}#${m.prNumber ?? m.sha ?? i}`}
-                className={cx(s.dotSoft, active === i && s.dotActive)}
-                cx={x(m.mergedAt)}
-                cy={y(valueOf(m, by) ?? 0)}
-                r={active === i ? 4 : 3}
+                className={cx(s.dotSoft, s.dotActive)}
+                cx={x(activeDot.mergedAt)}
+                cy={y(valueOf(activeDot, by) ?? 0)}
+                r={4}
               />
-            ))}
+            ) : null}
             {medianMs !== undefined ? (
               <g>
                 <line className={cx(s.median)} x1={LEFT} x2={LEFT + plotW} y1={y(medianMs)} y2={y(medianMs)} />
@@ -211,7 +217,7 @@ export function CiChart({ merges, days: dayList, tile, jobs, coverage, onHover }
       {jobs.length > 0 ? <SlowestJobs jobs={jobs} multiRepo={multiRepo} /> : null}
     </section>
   );
-}
+});
 
 /** Shown under the chart. */
 const JOBS_SHOWN = 5;

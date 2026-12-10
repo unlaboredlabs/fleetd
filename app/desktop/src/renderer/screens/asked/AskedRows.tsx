@@ -5,7 +5,7 @@
 // its chat. No fleetd ids. Read from the hub's project_asks for this project (#649), again whenever the order board
 // changes, since the same events move both.
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { callKey } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
 import { PROJECT_TOOLS } from "../projects/model";
@@ -24,10 +24,14 @@ export const useAskedWork = (project: ProjectKey, enabled = true) => {
   const client = useQueryClient();
   const input = useMemo(() => ({ project: { machineId: project.machineId, projectId: project.projectId } }), [project.machineId, project.projectId]);
   const query = useToolQuery(PROJECT_TOOLS.asks, input, { enabled });
-  // An order opening, merging or closing moves the board and this read alike: read again when the board does.
+  // An order opening, merging or closing moves the board and this read alike: read again only when the board updates after mount.
   const board = useToolQuery("orders_board", BOARD).dataUpdatedAt;
+  const lastBoard = useRef(board);
   useEffect(() => {
-    if (board > 0) void client.invalidateQueries({ queryKey: callKey(PROJECT_TOOLS.asks, input), exact: true });
+    if (board > 0 && board !== lastBoard.current) {
+      lastBoard.current = board;
+      void client.invalidateQueries({ queryKey: callKey(PROJECT_TOOLS.asks, input), exact: true });
+    }
   }, [client, input, board]);
   return query;
 };

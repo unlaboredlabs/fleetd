@@ -608,10 +608,15 @@ export async function readPiece(
 export function ofChat(hub: Hub, project: ProjectRef): ChatFile[] {
   const rows = hub.db.conn
     .query<{ n: number; name: string; mime: string; bytes: number; created_ms: number }, [string, string, string, number]>(
-      `SELECT a.n, a.name, a.mime, a.bytes, a.created_ms FROM attachments a
-       LEFT JOIN workstreams w ON w.n = CAST(substr(a.workstream_id, 2) AS INTEGER)
-       WHERE a.project = ?1 OR (w.machine_id = ?2 AND w.project_id = ?3)
-       ORDER BY a.created_ms DESC, a.n DESC LIMIT ?4`,
+      `SELECT n, name, mime, bytes, created_ms FROM (
+         SELECT n, name, mime, bytes, created_ms FROM attachments
+         WHERE project = ?1
+         UNION
+         SELECT a.n, a.name, a.mime, a.bytes, a.created_ms FROM attachments a
+         JOIN workstreams w ON w.n = CAST(substr(a.workstream_id, 2) AS INTEGER)
+         WHERE a.workstream_id IS NOT NULL AND w.machine_id = ?2 AND w.project_id = ?3
+       )
+       ORDER BY created_ms DESC, n DESC LIMIT ?4`,
     )
     .all(projectKey(project), project.machineId, project.projectId, CHAT_FILES_LISTED);
   return rows.flatMap((r) => {
