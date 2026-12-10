@@ -274,7 +274,9 @@ export const openingChat = (latest: readonly ChatMessage[] | undefined): Chat =>
  * takes its messages from the events as they come (up to 2000 of them), so one held for each chat ever opened made the
  * app slower and bigger the longer it ran; one opened again reads its newest page, as on its first opening.
  */
-export const CHATS_KEPT = 3;
+export const CHATS_KEPT = 8;
+/** Background chats trimmed past this many messages on switch so switching across many chats stays warm without memory bloat. */
+const BG_CHAT_KEEP = 120;
 
 /** A chat opened: held, after the others, which past CHATS_KEPT go from the one opened longest ago. */
 const keepOpened = (s: State, key: Key): State => {
@@ -282,7 +284,21 @@ const keepOpened = (s: State, key: Key): State => {
   if (order.at(-1) === key && s.chats[key] !== undefined) return s;
   const kept = [...order.filter((k) => k !== key), key].slice(-CHATS_KEPT);
   const chats: Record<Key, Chat> = {};
-  for (const k of kept) chats[k] = k === key ? (s.chats[key] ?? openingChat(s.latest[key])) : s.chats[k]!;
+  for (const k of kept) {
+    if (k === key) {
+      chats[k] = s.chats[key] ?? openingChat(s.latest[key]);
+    } else {
+      const prev = s.chats[k]!;
+      if (prev.messages.length > BG_CHAT_KEEP) {
+        const messages = prev.messages.slice(-BG_CHAT_KEEP);
+        const oldestSeq = messages[0]?.seq ?? 0;
+        const missing = prev.missing.some((seq) => seq < oldestSeq) ? prev.missing.filter((seq) => seq >= oldestSeq) : prev.missing;
+        chats[k] = { ...prev, messages, missing, hasOlder: true };
+      } else {
+        chats[k] = prev;
+      }
+    }
+  }
   const gone = order.filter((k) => !kept.includes(k));
   if (gone.length === 0) return { ...s, chats };
   const drop = <T>(map: Readonly<Record<Key, T>>): Readonly<Record<Key, T>> => (gone.some((k) => k in map) ? Object.fromEntries(Object.entries(map).filter(([k]) => !gone.includes(k))) : map);
@@ -491,6 +507,10 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
     case "snapshot": {
       const snap = frame.snapshot;
       const chatStates = Object.fromEntries((snap.chats ?? []).map((c) => [keyOf(c.projectRef), c]));
+      const chats =
+        frame.replay !== true && Object.values(s.chats).some((c) => c.loaded)
+          ? Object.fromEntries(Object.entries(s.chats).map(([k, c]) => [k, c.loaded ? (heldChat(c) ?? emptyChat) : c]))
+          : s.chats;
       return {
         ...s,
         projects: Object.fromEntries(snap.projects.map((p) => [keyOf(p), p])),
@@ -498,6 +518,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
         // A hub that never updated itself sends null rather than leaving it out.
         hubUpdate: snap.update ?? undefined,
         chatStates,
+        chats,
         chatActivity: undefined,
         turnSince: Object.fromEntries(Object.entries(s.turnSince).filter(([key]) => chatStates[key]?.leadWorking === true)),
       };
@@ -507,7 +528,27 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
     case "chat_delta": {
       const key = keyOf(frame.delta.projectRef);
       const chat = s.chats[key];
-      return chat === undefined ? s : withChat(s, key, applyDelta(chat, frame.delta, nowMs));
+      if (chat === undefined) return s;
+      const d = frame.delta;
+      const msgs = chat.messages;
+      let message: ChatMessage | undefined;
+      for (let i = msgs.length - 1; i >= Math.max(0, msgs.length - 4); i--) {
+        if (msgs[i]!.messageId === d.messageId) {
+          message = msgs[i];
+          break;
+        }
+      }
+      if (message === undefined && chat.streams[d.messageId] === undefined) {
+        return withChat(s, key, applyDelta(chat, d, nowMs));
+      }
+      if (message !== undefined && message.state !== "streaming") return s;
+      const prev = chat.streams[d.messageId];
+      const text = prev?.text ?? message?.text ?? "";
+      if (d.offset > text.length) return withChat(s, key, { ...chat, gap: true });
+      if (d.offset + d.append.length <= text.length) return s;
+      const next = text + d.append.slice(text.length - d.offset);
+      const at = prev?.at ?? new Date(nowMs).toISOString();
+      return withChat(s, key, { ...chat, streams: { ...chat.streams, [d.messageId]: { text: next, at } } });
     }
     case "live": {
       // A full frame names every lane in scope (the others are gone); a delta only those that changed.

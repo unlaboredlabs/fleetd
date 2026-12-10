@@ -865,12 +865,16 @@ export type AppErrorReportOutput = {
   kept: number;
 };
 
+/** The app a device runs: the phone app's ("ios", "android") or the desktop app's ("mac", "linux", "windows"). */
+export type AppBuildPlatform = "ios" | "android" | "mac" | "linux" | "windows";
+
 /**
- * The phone app a device runs, as it says each time it links to the workspace (`app_build_report`), so the person,
- * the lead and agents can tell which build and update it has, and whether it still takes updates.
+ * The app a device runs, as it says each time it links to the workspace (`app_build_report`), so the person, the lead
+ * and agents can tell which build and update it has, and whether it still takes updates. The desktop app says it again
+ * once its windows run a renderer hot update.
  */
 export type AppBuild = {
-  /** The build number (CFBundleVersion, versionCode). */
+  /** The build number (CFBundleVersion, versionCode); the desktop app's whole version, its build metadata too. */
   build: string;
   /** The update channel it asks for ("edge" for TestFlight, "stable" for the App Store). */
   channel?: string;
@@ -879,12 +883,12 @@ export type AppBuild = {
    * updates reach only the runtime they were made for, so this build takes no more until a newer build is installed.
    */
   newestRuntime?: string;
-  platform: PushPlatform;
+  platform: AppBuildPlatform;
   /** When the workspace heard it; set by the workspace, never sent. */
   reportedAt?: Timestamp;
   /** The native runtime version (fingerprint) of the build, which an over-the-air update must match. */
   runtime?: string;
-  /** The over-the-air update it runs, or "embedded" for the build's own. */
+  /** The over-the-air update it runs (the desktop app's: its renderer hot update's version), or "embedded" for the build's own. */
   update?: string;
   /** The app's version ("0.9.198"). */
   version: string;

@@ -23,20 +23,23 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardController, KeyboardProvider } from "react-native-keyboard-controller";
+import { runOnJS, useFrameCallback, useSharedValue } from "react-native-reanimated";
 import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
-import { perfMark } from "./src/openPerf";
+import { registerFirstScreen } from "./src/firstScreen";
+import { perfMark, perfOn, recordUiFrames, startJsFrameMeter } from "./src/openPerf";
 import { watchUpdates } from "./src/appUpdateWatch";
 import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
 import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
+import { builtCloudConfig } from "./src/cloud/config";
 import { cloudDomain, WORKSPACE_DELETED } from "./src/desktop";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
-import { HubContext, HubStoreContext, SessionContext, type ChatsParams, type HubContextValue, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
+import { HubMetaContext, HubStoreContext, SessionContext, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
 import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
@@ -44,27 +47,9 @@ import { DEVICE } from "./src/device";
 import { pinStoreFor, sectionStoreFor } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
-import { Chat, chatOptions } from "./src/screens/Chat";
 import { Chats, searchBar } from "./src/screens/Chats";
-import { cloud, ReviewSignIn, type OnSignedIn } from "./src/screens/Cloud";
-import { Pair, Scan, Welcome } from "./src/screens/Connect";
+import type { OnSignedIn } from "./src/screens/Cloud";
 import { backTo, infoOptions, manageScreens, newChatOptions, pushed, sheet } from "./src/screens/manage";
-import { Devices } from "./src/screens/Devices";
-import { About, Licence } from "./src/screens/Licences";
-import { Billing } from "./src/screens/Billing";
-import { AgentConnector, ConnectorConnection } from "./src/screens/AgentConnector";
-import { Claude } from "./src/screens/Claude";
-import { Google } from "./src/screens/Google";
-import { OpenAI } from "./src/screens/OpenAI";
-import { Screen } from "./src/screens/Screen";
-import { ScreenList } from "./src/screens/ScreenList";
-import { Phone } from "./src/screens/Phone";
-import { Settings } from "./src/screens/Settings";
-import { Vault } from "./src/screens/vault/Vault";
-import { VaultEdit } from "./src/screens/vault/VaultEdit";
-import { VaultImport } from "./src/screens/vault/VaultImport";
-import { VaultItem } from "./src/screens/vault/VaultItem";
-import { VaultMove } from "./src/screens/vault/VaultMove";
 import { parseShortcutLink, type ShortcutLink } from "./src/shortcutLink";
 import { openPreview } from "./src/preview";
 import { Session } from "./src/session";
@@ -79,7 +64,11 @@ import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered } from "./src/ui/Covered";
 import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
-import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
+import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
+
+const cloud = builtCloudConfig();
+const chatScreenOptions = (t: Palette): NativeStackNavigationOptions =>
+  Platform.OS === "ios" ? { headerShown: false } : { headerBackButtonDisplayMode: "minimal", headerTintColor: t.label, headerTitleAlign: "center", headerStyle: { backgroundColor: t.bg } };
 
 const nav = createNavigationContainerRef<RootParams>();
 // An error nothing caught is kept before the app goes on (or ends): it reaches the workspace with the next link.
@@ -100,12 +89,18 @@ const firstScreen = (): void => {
   perfMark("splash");
   splashUp = false;
   SplashScreen.hide();
-  // The keyboard readied for the first field a person taps, now that the chats show: as the app started it held up iOS's
-  // main thread a third of a second, and the chats with it (KeyboardProvider's preload, off below).
-  KeyboardController.preload();
   // The bots start moving now: drawn as the first screen was, they held up its frame (beingLife.ts).
   appShown();
+  // Pre-warm Chat module off the boot critical path so the first tap into any chat has zero require() stall, and
+  // preload the keyboard after the first interactive frames so it never stalls the UI thread right as splash hides.
+  setTimeout(() => {
+    void require("./src/screens/Chat");
+  }, 350);
+  setTimeout(() => {
+    KeyboardController.preload();
+  }, 900);
 };
+registerFirstScreen(firstScreen);
 setTimeout(firstScreen, SPLASH_MOST_MS);
 
 /** Where a Shortcuts action opens the app, left by it (modules/shortcut-link): iOS opens no scheme of ours for one. */
@@ -135,27 +130,46 @@ const useOpenedLink = (): [string | null, () => void] => {
 
 export default function App() {
   const t = useTheme();
-  // The hub shown; undefined while secure storage is read.
-  const [paired, setPaired] = useState<KeptHub | null | undefined>(undefined);
-  // Every hub this phone keeps a key for, and who is signed in to fleetd cloud.
-  const [hubs, setHubs] = useState<readonly KeptHub[]>([]);
+  // Read the active paired hub synchronously on launch so Hub boots and dials on frame 1 without waiting for
+  // secondary keychain reads (`hubs`, `account`). Falls back to async loadPaired() when sync SecureStore isn't available.
+  const [paired, setPaired] = useState<KeptHub | null | undefined>(() => {
+    const sync = loadPairedSync();
+    if (sync !== undefined) perfMark("vault");
+    return sync;
+  });
+  // Every hub this phone keeps a key for, and who is signed in to fleetd cloud (loaded off the boot critical path).
+  const [hubs, setHubs] = useState<readonly KeptHub[]>(() => (paired === undefined || paired === null ? [] : [paired]));
   const [account, setAccount] = useState<SavedAccount | null>(null);
   const [note, setNote] = useState<string | undefined>(undefined);
   // A new over-the-air update runs as the app comes back after a while away (src/appUpdate.ts).
   useEffect(watchUpdates, []);
   // Whether this build still takes updates, or a newer one waits in TestFlight (src/appBuild.ts).
   useEffect(watchNewBuild, []);
-  // Storage that can't be read pairs again, rather than leave a blank screen.
+  // Hydrate full hub list & cloud account (and paired if sync read wasn't available).
   useEffect(() => {
     void (async () => {
-      // Side by side: each is a read of its own from secure storage, and the chats wait on all three.
-      const [shown, kept, saved] = await Promise.all([loadPaired().catch(() => null), loadHubs(null).catch(() => null), loadAccount().catch(() => null)]);
+      const needPaired = paired === undefined;
+      const [shownRaw, kept, saved] = await Promise.all([
+        needPaired ? loadPaired().catch(() => null) : Promise.resolve(paired),
+        loadHubs(null).catch(() => null),
+        loadAccount().catch(() => null),
+      ]);
+      const shown: KeptHub | null = shownRaw;
       const list = kept === null ? (shown === null ? [] : [shown]) : withShown(kept, shown);
       setAccount(saved);
-      perfMark("vault");
       setHubs(list);
-      setPaired(shown === null ? null : (list.find((h) => h.hub === shown.hub) ?? shown));
+      if (needPaired) {
+        perfMark("vault");
+        setPaired(shown === null ? null : (list.find((h) => h.hub === shown.hub) ?? shown));
+      } else if (shown !== null) {
+        const enriched = list.find((h) => h.hub === shown.hub);
+        if (enriched !== undefined && (enriched.cloud !== shown.cloud || enriched.invited !== shown.invited || enriched.hubName !== shown.hubName)) {
+          setPaired(enriched);
+        }
+      }
     })();
+    // Only once on launch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   /** Shows `next` (null: none, the first screen), `list` the hubs kept; a hub shown gets a notification key pair of its own. */
   const show = useCallback(async (next: KeptHub | null, list: readonly KeptHub[]) => {
@@ -327,6 +341,7 @@ export default function App() {
         </Caught>
         {/* A sign-in's workspace picker, on the first screen or from Settings alike. */}
         <WorkspacePickerSheet />
+        {perfOn ? <PerfFrameProbe /> : null}
       </View>
     </SafeAreaProvider>
     </KeyboardProvider>
@@ -349,6 +364,8 @@ const PairStack = createNativeStackNavigator<PairParams>();
 function Pairing({ note, onPaired, onSignedIn }: { note: string | undefined; onPaired: (p: KeptHub) => Promise<void>; onSignedIn: OnSignedIn }) {
   const t = useTheme();
   const stripBars = useStripBars(t.grouped);
+  const { Pair, Scan, Welcome } = require("./src/screens/Connect") as typeof import("./src/screens/Connect");
+  const { ReviewSignIn } = require("./src/screens/Cloud") as typeof import("./src/screens/Cloud");
   return (
     <PairStack.Navigator screenLayout={stripRoom} screenListeners={{ transitionEnd: firstScreen }} screenOptions={{ headerTintColor: t.label, headerTitleStyle: { color: t.label }, headerShadowVisible: false, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.grouped } }), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
       <PairStack.Screen name="Welcome" options={{ headerShown: false, contentStyle: { backgroundColor: t.bg } }}>
@@ -433,10 +450,17 @@ interface HubProps {
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
   const session = useMemo(() => {
     const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews });
+    // Start dialling immediately in parallel with React's first render and native view mounting.
+    made.start();
     perfMark("session");
     return made;
-  }, [paired]);
-  const state = useSyncExternalStore(session.subscribe, session.getState);
+  }, [paired.hub, paired.key]);
+  // Narrow selectors so Hub itself NEVER re-renders on chat_delta, live, latest, orders, etc.
+  const leftOut = useSyncExternalStore(session.subscribe, () => session.getState().leftOut);
+  const refused = useSyncExternalStore(session.subscribe, () => {
+    const h = session.getState().hub;
+    return h.phase === "refused" ? h.message : undefined;
+  });
   const store = useMemo((): HubStore => ({ subscribe: session.subscribe, getState: session.getState }), [session]);
   const t = useTheme();
   const theme = useMemo(() => navigationTheme(t), [t]);
@@ -461,9 +485,15 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   });
   useEffect(() => {
     tryPending();
-    return nav.addListener("state", tryPending);
-  }, [tryPending]);
-  useEffect(tryPending, [state.requests, state.requestsRead, tryPending]);
+    const offNav = nav.addListener("state", tryPending);
+    const offSession = session.subscribe(() => {
+      if (pending.current !== null || approvals.current) tryPending();
+    });
+    return () => {
+      offNav();
+      offSession();
+    };
+  }, [session, tryPending]);
   useEffect(() => {
     if (opened === null) return;
     if (opened.t === "chat") pending.current = { t: "chat", key: opened.key };
@@ -474,7 +504,6 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   }, [opened, onOpened, tryPending, session]);
 
   useEffect(() => {
-    session.start();
     // Only from behind: Control Center, a system alert or Face ID make the app inactive a moment, and its link lives.
     let was = AppState.currentState;
     const sub = AppState.addEventListener("change", (s) => {
@@ -518,8 +547,8 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   // Signing out of the hub shown: its key is revoked on purpose, so the hub refusing it is no news to say.
   const leaving = useRef(false);
   // The screens' hub: a cloud team paired with a code is a team to them once its hub_info says so.
-  const shown = useMemo(() => shownHub(paired, state.leftOut), [paired, state.leftOut]);
-  const value = useMemo((): HubContextValue => {
+  const shown = useMemo(() => shownHub(paired, leftOut), [paired, leftOut]);
+  const meta = useMemo((): HubMeta => {
     const signOut = () =>
       void session.signOut().then((r) => {
         if (r.ok) return onForget();
@@ -580,11 +609,11 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       );
     // Deleted, the cloud revoked every key of the account already: its workspaces only leave this phone, as at sign-out.
     const noWorkspace = { message: `None of your fleetd workspaces is on this ${DEVICE}.`, fix: "Sign in again, then delete the account." };
-    const previewCloudAccount: HubContextValue["previewCloudAccount"] = () => {
+    const previewCloudAccount: HubMeta["previewCloudAccount"] = () => {
       const on = askedOn(paired, hubs);
       return on === null ? Promise.resolve({ ok: false, failure: noWorkspace }) : accountPreview(on);
     };
-    const deleteCloudAccount: HubContextValue["deleteCloudAccount"] = async (email) => {
+    const deleteCloudAccount: HubMeta["deleteCloudAccount"] = async (email) => {
       const on = askedOn(paired, hubs);
       if (on === null) return noWorkspace;
       const out = await deleteAccount(on, email);
@@ -593,12 +622,10 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       await onSignedOut(hubs.filter((h) => h.cloud !== true));
       return null;
     };
-    return { session, state, paired: shown, disconnect, forget: forgetHub, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount };
-  }, [session, state, paired, shown, hubs, account, onForget, onShow, onSignedIn, onSignedOut]);
+    return { session, paired: shown, disconnect, forget: forgetHub, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount };
+  }, [session, paired, shown, hubs, account, onForget, onShow, onSignedIn, onSignedOut]);
 
-  // The screens, drawn again only for what they read themselves (the state through useHub, the navigation's own): not
-  // with every change to the state this reads, several a second on a busy workspace, each drawing every screen in the
-  // stack, those covered too.
+  // The screens, drawn again only for what they read themselves (through useHubSelect/useHub, the navigation's own).
   const screens = useMemo(
     () => (
       <NavigationContainer ref={nav} theme={theme} {...(reopened === undefined ? {} : { initialState: reopened })}>
@@ -609,7 +636,6 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   );
 
   // A refused key is the one link state that asks something of the person: iOS's own alert, over whatever shows.
-  const refused = state.hub.phase === "refused" ? state.hub.message : undefined;
   useEffect(() => {
     onRefused(refused === undefined || refused === WORKSPACE_DELETED ? null : paired.hub);
     return () => onRefused(null);
@@ -638,12 +664,12 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
 
   return (
     <SessionContext.Provider value={session}>
-      <HubContext.Provider value={value}>
+      <HubMetaContext.Provider value={meta}>
         <HubStoreContext.Provider value={store}>
           {screens}
           <NotifyAsk />
         </HubStoreContext.Provider>
-      </HubContext.Provider>
+      </HubMetaContext.Provider>
     </SessionContext.Provider>
   );
 }
@@ -708,18 +734,18 @@ function Root() {
                   straight on Home has nothing behind it to swipe back to. */}
               <RootStack.Screen
                 name="Chat"
-                component={Chat}
+                getComponent={() => (require("./src/screens/Chat") as typeof import("./src/screens/Chat")).Chat}
                 layout={coveredRoom}
                 getId={({ params }) => params.key}
                 options={({ route, navigation }) => ({
-                  ...chatOptions(t),
+                  ...chatScreenOptions(t),
                   ...infoOptions(t, () => nav.navigate("ChatInfo", { screen: "Info", params: { key: route.params.key } })),
                   ...(wide ? { animation: "none" as const, ...(besideList(navigation.getState().routes, route.key) ? { gestureEnabled: false, headerBackVisible: false } : {}) } : {}),
                 })}
               />
-              <RootStack.Screen name="Screen" component={Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
-              <RootStack.Screen name="ScreenList" component={ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
-              <RootStack.Screen name="Phone" component={Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />
+              <RootStack.Screen name="Screen" getComponent={() => (require("./src/screens/Screen") as typeof import("./src/screens/Screen")).Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
+              <RootStack.Screen name="ScreenList" getComponent={() => (require("./src/screens/ScreenList") as typeof import("./src/screens/ScreenList")).ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
+              <RootStack.Screen name="Phone" getComponent={() => (require("./src/screens/Phone") as typeof import("./src/screens/Phone")).Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />
               {manageScreens(RootStack, t)}
             </RootStack.Navigator>
             </PaneSide.Provider>
@@ -839,21 +865,21 @@ function SettingsScreens() {
   return (
     <SettingsStack.Navigator screenLayout={stripRoom} screenOptions={{ ...largeTitle(t), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
       {/* Settings is a document (List.tsx plain sections): on the page's own ground, not the grouped one. */}
-      <SettingsStack.Screen name="Settings" component={Settings} options={{ ...backTo(t, () => root.goBack()), contentStyle: { backgroundColor: t.bg }, ...documentBars }} />
-      <SettingsStack.Screen name="Devices" component={Devices} options={{ ...pushed(t, "Devices"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Billing" component={Billing} options={large("Billing")} />
-      <SettingsStack.Screen name="AgentConnector" component={AgentConnector} options={large("Agent connector")} />
-      <SettingsStack.Screen name="ConnectorConnection" component={ConnectorConnection} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
-      <SettingsStack.Screen name="Claude" component={Claude} options={{ ...pushed(t, "Anthropic"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Google" component={Google} options={{ ...pushed(t, "Google"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="OpenAI" component={OpenAI} options={{ ...pushed(t, "OpenAI"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Vault" component={Vault} options={large("Vault")} />
-      <SettingsStack.Screen name="About" component={About} options={{ ...pushed(t, "About"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Licence" component={Licence} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
-      <SettingsStack.Screen name="VaultItem" component={VaultItem} options={{ ...pushed(t, ""), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="VaultEdit" component={VaultEdit} layout={sheetRoom} options={{ ...sheet(t, ""), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="VaultImport" component={VaultImport} layout={sheetRoom} options={{ ...sheet(t, "Import from 1Password"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="VaultMove" component={VaultMove} layout={sheetRoom} options={{ ...sheet(t, ""), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="Settings" getComponent={() => (require("./src/screens/Settings") as typeof import("./src/screens/Settings")).Settings} options={{ ...backTo(t, () => root.goBack()), contentStyle: { backgroundColor: t.bg }, ...documentBars }} />
+      <SettingsStack.Screen name="Devices" getComponent={() => (require("./src/screens/Devices") as typeof import("./src/screens/Devices")).Devices} options={{ ...pushed(t, "Devices"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="Billing" getComponent={() => (require("./src/screens/Billing") as typeof import("./src/screens/Billing")).Billing} options={large("Billing")} />
+      <SettingsStack.Screen name="AgentConnector" getComponent={() => (require("./src/screens/AgentConnector") as typeof import("./src/screens/AgentConnector")).AgentConnector} options={large("Agent connector")} />
+      <SettingsStack.Screen name="ConnectorConnection" getComponent={() => (require("./src/screens/AgentConnector") as typeof import("./src/screens/AgentConnector")).ConnectorConnection} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
+      <SettingsStack.Screen name="Claude" getComponent={() => (require("./src/screens/Claude") as typeof import("./src/screens/Claude")).Claude} options={{ ...pushed(t, "Anthropic"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="Google" getComponent={() => (require("./src/screens/Google") as typeof import("./src/screens/Google")).Google} options={{ ...pushed(t, "Google"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="OpenAI" getComponent={() => (require("./src/screens/OpenAI") as typeof import("./src/screens/OpenAI")).OpenAI} options={{ ...pushed(t, "OpenAI"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="Vault" getComponent={() => (require("./src/screens/vault/Vault") as typeof import("./src/screens/vault/Vault")).Vault} options={large("Vault")} />
+      <SettingsStack.Screen name="About" getComponent={() => (require("./src/screens/Licences") as typeof import("./src/screens/Licences")).About} options={{ ...pushed(t, "About"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="Licence" getComponent={() => (require("./src/screens/Licences") as typeof import("./src/screens/Licences")).Licence} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
+      <SettingsStack.Screen name="VaultItem" getComponent={() => (require("./src/screens/vault/VaultItem") as typeof import("./src/screens/vault/VaultItem")).VaultItem} options={{ ...pushed(t, ""), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="VaultEdit" getComponent={() => (require("./src/screens/vault/VaultEdit") as typeof import("./src/screens/vault/VaultEdit")).VaultEdit} layout={sheetRoom} options={{ ...sheet(t, ""), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="VaultImport" getComponent={() => (require("./src/screens/vault/VaultImport") as typeof import("./src/screens/vault/VaultImport")).VaultImport} layout={sheetRoom} options={{ ...sheet(t, "Import from 1Password"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="VaultMove" getComponent={() => (require("./src/screens/vault/VaultMove") as typeof import("./src/screens/vault/VaultMove")).VaultMove} layout={sheetRoom} options={{ ...sheet(t, ""), headerLargeTitleEnabled: false }} />
     </SettingsStack.Navigator>
   );
 }
@@ -864,3 +890,27 @@ const styles = StyleSheet.create({
   panes: { flex: 1, flexDirection: "row" },
   list: { borderRightWidth: StyleSheet.hairlineWidth },
 });
+
+/** Mounted only when EXPO_PUBLIC_FLEETD_PERF=1: records native UI-thread and JS-thread frame intervals into open-perf.json. */
+function PerfFrameProbe() {
+  useEffect(startJsFrameMeter, []);
+  const acc = useSharedValue({ span: 0, n: 0, d20: 0, d33: 0, max: 0, stall: 0 });
+  useFrameCallback((info) => {
+    const dt = info.timeSincePreviousFrame;
+    if (dt === null || dt <= 0 || dt >= 2000) return;
+    const s = acc.value;
+    const span = s.span + dt;
+    const n = s.n + 1;
+    const d20 = s.d20 + (dt > 20 ? 1 : 0);
+    const d33 = s.d33 + (dt > 33.34 ? 1 : 0);
+    const max = dt > s.max ? dt : s.max;
+    const stall = s.stall + (dt > 16.7 ? dt - 16.7 : 0);
+    if (span >= 500) {
+      runOnJS(recordUiFrames)(span, n, d20, d33, max, stall);
+      acc.value = { span: 0, n: 0, d20: 0, d33: 0, max: 0, stall: 0 };
+    } else {
+      acc.value = { span, n, d20, d33, max, stall };
+    }
+  }, true);
+  return null;
+}

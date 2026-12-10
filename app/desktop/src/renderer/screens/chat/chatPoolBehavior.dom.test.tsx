@@ -9,6 +9,8 @@ import { AT, live, project as baseProject, snapshot } from "../../src/data/fixtu
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, hubKey } from "../../src/data/react";
 import { markSeen } from "../../src/data/seen";
+import { heldOnReload } from "../../src/held";
+import { placesNow } from "./keptPlace";
 import { projectKey } from "../../src/data/store";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
@@ -421,4 +423,60 @@ it("does not trigger Top's IntersectionObserver to load older history while Chat
   render(true);
   await flush(2);
   expect(onLoadOlder).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't hold a reload for a chat open far back, and keeps its place for the page that comes back instead", async () => {
+  const rows: readonly Row[] = [
+    {
+      kind: "message",
+      key: "m1",
+      item: { id: "m1", author: "lead", kind: "message", state: "sent", text: "hello", at: AT, attachments: [] },
+      run: false,
+      end: true,
+      head: true,
+      history: false,
+    },
+  ];
+  const layer = createDataLayer({
+    call: () => Promise.resolve({ ok: true, output: {} } as never),
+    subscribe: () => () => undefined,
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+  });
+  const back = { onLoadNewer: () => undefined, onLatest: () => undefined };
+  root = createRoot(host);
+  const render = (window: typeof back | undefined, active = true) =>
+    act(() => {
+      root?.render(
+        <DataProvider layer={layer}>
+          <TooltipProvider>
+            <ChatList rows={rows} project={botA} onLoadOlder={() => undefined} window={window} active={active} />
+          </TooltipProvider>
+        </DataProvider>,
+      );
+    });
+
+  render(undefined);
+  await flush(2);
+  expect(heldOnReload()).toBe(false);
+  expect(placesNow().size).toBe(0);
+  render(back);
+  await flush(2);
+  // An update goes in at once: what the page keeps is the reader's place, the message at the view's top.
+  expect(heldOnReload()).toBe(false);
+  expect(placesNow()).toEqual(new Map([[projectKey(botA), { id: "m1", top: 0 }]]));
+  // Back at the end (Latest): nothing to keep, the chat opens at its end.
+  render(undefined);
+  await flush(2);
+  expect(placesNow().size).toBe(0);
+  // A pooled chat that isn't shown keeps no place, nor one gone from the page.
+  render(back, false);
+  await flush(2);
+  expect(placesNow().size).toBe(0);
+  render(back);
+  await flush(2);
+  act(() => root?.unmount());
+  root = undefined;
+  expect(placesNow().size).toBe(0);
 });

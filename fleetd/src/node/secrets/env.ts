@@ -367,11 +367,16 @@ export function ordersHolding(home: string, projectId: string, name: string): st
     .sort();
 }
 
+/** The order's script (`<order>.sh`): its variables as `export` lines, rewritten whenever one changes. */
+export function orderScriptPath(home: string, projectId: string, orderId: string): string | undefined {
+  return orderFile(home, projectId, orderId)?.replace(/\.json$/, ".sh");
+}
+
 /** A session of the order's `CLAUDE_ENV_FILE`: one line that sources the order's script as it is at each command. */
 export function orderEnvFile(home: string, projectId: string, orderId: string): string | undefined {
-  const path = orderFile(home, projectId, orderId);
+  const path = orderScriptPath(home, projectId, orderId);
   if (!path) return undefined;
-  const at = shellQuote(path.replace(/\.json$/, ".sh"));
+  const at = shellQuote(path);
   return `if [ -r ${at} ]; then . ${at}; fi\n`;
 }
 

@@ -10,41 +10,54 @@ import { hubPinStore, hubSectionStore, noPrefs, parsePrefs, reducePrefs, type Hu
 import { saveMuted } from "./vault";
 
 let prefs: Prefs = noPrefs;
+let loaded = false;
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 const file = (): File => new File(Paths.document, "chats.json");
 
-const load = (): void => {
+const ensureLoaded = (): Prefs => {
+  if (loaded) return prefs;
+  loaded = true;
   try {
     const f = file();
     if (f.exists) prefs = parsePrefs(JSON.parse(f.textSync()) as unknown);
   } catch {
     prefs = noPrefs;
   }
+  return prefs;
 };
-load();
+
+/** Snapshot read without subscribing (for one-shot reads like readAtOpen). */
+export const getPrefs = (): Prefs => ensureLoaded();
 
 export const dispatchPrefs = (action: PrefsAction): void => {
-  const next = reducePrefs(prefs, action);
-  if (next === prefs) return;
-  const muted = next.muted !== prefs.muted;
+  const cur = ensureLoaded();
+  const next = reducePrefs(cur, action);
+  if (next === cur) return;
+  const muted = next.muted !== cur.muted;
   prefs = next;
   for (const l of listeners) l();
   if (muted) void saveMuted(prefs.muted).catch(() => undefined);
-  void file()
-    .write(JSON.stringify(prefs))
-    .catch(() => undefined);
+  if (writeTimer !== null) clearTimeout(writeTimer);
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    void file()
+      .write(JSON.stringify(prefs))
+      .catch(() => undefined);
+  }, 150);
 };
 
 const subscribe = (l: () => void) => {
+  ensureLoaded();
   listeners.add(l);
   return () => listeners.delete(l);
 };
 
-export const usePrefs = (): Prefs => useSyncExternalStore(subscribe, () => prefs);
+export const usePrefs = (): Prefs => useSyncExternalStore(subscribe, ensureLoaded);
 
 /** Each change of the prefs, with them before and after: notifications.ts clears a chat read here. */
 export const onPrefs = (listener: (now: Prefs, was: Prefs) => void): (() => void) => {
-  let was = prefs;
+  let was = ensureLoaded();
   return subscribe(() => {
     const now = prefs;
     listener(now, was);
@@ -53,7 +66,7 @@ export const onPrefs = (listener: (now: Prefs, was: Prefs) => void): (() => void
 };
 
 /** A hub's session's copy of its pinned chats (pins.ts): the prefs' own, so the list follows it. */
-export const pinStoreFor = (hub: HubOrigin): PinStore => hubPinStore(() => prefs, dispatchPrefs, hub);
+export const pinStoreFor = (hub: HubOrigin): PinStore => hubPinStore(ensureLoaded, dispatchPrefs, hub);
 
 /** A hub's session's copy of the person's sections (sections.ts): the prefs' own, so the list follows it. */
-export const sectionStoreFor = (hub: HubOrigin): SectionStore => hubSectionStore(() => prefs, dispatchPrefs, hub);
+export const sectionStoreFor = (hub: HubOrigin): SectionStore => hubSectionStore(ensureLoaded, dispatchPrefs, hub);

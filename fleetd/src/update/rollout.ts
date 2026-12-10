@@ -30,6 +30,9 @@ export type RolloutBuild = {
   sha256: Record<string, string>;
   /** The desktop app it ships (an earlier build's when this one didn't change the app). */
   appVersion?: string;
+  /** The commits of its own range that changed the app (.github/release/rollout.ts `appCommits`): the desktop app's
+   * renderer hot updates of those commits go out ahead of it, and go with its pull. Hubs don't read it. */
+  appCommits?: string[];
   /** What's new since the build before, in plain words, one line per merged change. */
   notes?: string[];
   /** The first ring's throwaway workspace updated to it and passed its self-check (first-ring.yml); the name is from

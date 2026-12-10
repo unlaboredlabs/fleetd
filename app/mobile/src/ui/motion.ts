@@ -9,7 +9,7 @@
 // - loops (the state glyph's grain and ring) step on the desktop's 120 ms beat, one beat for the whole app, rather than glide
 // With Reduce Motion nothing moves: what arrives fades in place (a bubble 200 ms, your send 140 ms), and loops stand still. iOS's own transitions (a
 // pushed screen, a sheet) stay iOS's.
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { AccessibilityInfo } from "react-native";
 import { cancelAnimation, Easing, FadeOut, LinearTransition, makeMutable, withDelay, withRepeat, withSpring, withTiming, type EntryAnimationsValues, type ExitAnimationsValues, type SharedValue } from "react-native-reanimated";
 import { GLIDE, type Spring } from "../glide";
@@ -45,16 +45,29 @@ const rise = { row: 3 } as const;
 /** A reply's bubbles enter a step apart, up to this many: a long one doesn't keep you waiting for its last. */
 const MAX_STEP = 5;
 
-/** The phone's Reduce Motion, followed while the app runs. */
-export const useReduceMotion = (): boolean => {
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    void AccessibilityInfo.isReduceMotionEnabled().then(setOn);
-    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", setOn);
-    return () => sub.remove();
-  }, []);
-  return on;
+/** One shared Reduce Motion store for the whole app (replaces per-component native bridge calls & listeners). */
+let reduceMotion = false;
+const reduceListeners = new Set<() => void>();
+let reduceWatching = false;
+const subscribeReduce = (listener: () => void): (() => void) => {
+  if (!reduceWatching) {
+    reduceWatching = true;
+    const set = (on: boolean) => {
+      if (reduceMotion === on) return;
+      reduceMotion = on;
+      for (const l of reduceListeners) l();
+    };
+    void AccessibilityInfo.isReduceMotionEnabled().then(set);
+    AccessibilityInfo.addEventListener("reduceMotionChanged", set);
+  }
+  reduceListeners.add(listener);
+  return () => {
+    reduceListeners.delete(listener);
+  };
 };
+
+/** The phone's Reduce Motion, followed while the app runs. */
+export const useReduceMotion = (): boolean => useSyncExternalStore(subscribeReduce, () => reduceMotion);
 
 const riseIn = (by: number, duration: number, delay: number) => (_: EntryAnimationsValues) => {
   "worklet";

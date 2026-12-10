@@ -5,7 +5,7 @@
 // build, main's only, scoped there to what the push changed: half an hour on a Mac each merge would hold every edge
 // build, and it compiles nothing else.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const WORKFLOWS = join(import.meta.dir, "../../.github/workflows");
@@ -23,8 +23,8 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
   // Nothing publishes past a CI that failed or hasn't ended.
   expect(release.jobs.publish.needs).toContain("ci");
   expect(release.jobs.publish.if).toContain("!contains(needs.*.result, 'failure')");
-  expect(release.jobs["desktop-renderer-publish"].needs).toContain("ci");
-  expect(release.jobs["desktop-renderer-publish"].if).toContain("(needs.ci.result == 'success' || needs.ci.result == 'skipped')");
+  // The renderer hot update isn't edge's: desktop-renderer.yml publishes it (below).
+  expect(Object.keys(release.jobs).filter((j) => j.startsWith("desktop-renderer"))).toEqual([]);
   // A CI re-run that passes builds that run's commit, only while it is still main's newest (github.sha, for a
   // workflow_run): an older one would take the waiting place of the newer commit's build. A first pass's commit is
   // already building from its push.
@@ -50,15 +50,16 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
   expect(build).not.toContain("$GITHUB_SHA");
 });
 
-/** build-release.yml's plan step run on a repo of two commits, `one` then `two`, with edge's release.json holding
- * `held` (a stand-in curl answers it, `heldBuild` its build number) and origin holding the build tags `tags` (none
- * when origin can't be reached): its outputs, and the step's exit status and output as `status` and `log`. */
+/** build-release.yml's plan step run on a repo of two commits, `one` then `two` (`two` changing `changed`, nothing
+ * by default), with edge's release.json holding `held` (a stand-in curl answers it, `heldBuild` its build number) and
+ * origin holding the build tags `tags` (none when origin can't be reached): its outputs, and the step's exit status and
+ * output as `status` and `log`. */
 function plan(
   release: "one" | "two",
   held: "one" | "two" | undefined,
   event = "workflow_run",
   forceApp = "false",
-  { tags = [], heldBuild = "2026.11.23.1" }: { tags?: string[] | null; heldBuild?: string } = {},
+  { tags = [], heldBuild = "2026.11.23.1", changed }: { tags?: string[] | null; heldBuild?: string; changed?: string } = {},
 ): Record<string, string> {
   const step = (yaml("build-release.yml").jobs.plan.steps as { id?: string; run: string }[]).find((s) => s.id === "plan")!;
   const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-edge-plan-${Math.random().toString(36).slice(2)}`;
@@ -72,6 +73,11 @@ function plan(
   run(["git", "add", "-A"]);
   run(["git", "commit", "-q", "-m", "one"]);
   const one = run(["git", "rev-parse", "HEAD"]);
+  if (changed !== undefined) {
+    mkdirSync(join(dir, changed, ".."), { recursive: true });
+    writeFileSync(join(dir, changed), "changed\n");
+    run(["git", "add", "-A"]);
+  }
   run(["git", "commit", "-q", "--allow-empty", "-m", "two"]);
   const two = run(["git", "rev-parse", "HEAD"]);
   const sha = { one, two };
@@ -118,6 +124,19 @@ test("a run for a commit edge already holds, or an older one, builds and publish
   expect(yaml("build-release.yml").jobs.publish.if).toContain("needs.plan.outputs.skip != 'true'");
 });
 
+test("edge builds the Mac app only when app/desktop changed since the app edge carries", () => {
+  // The phone app, or the icons' sources (rendered into app/desktop/build), alone: no Mac app.
+  for (const changed of ["app/mobile/src/App.tsx", "app/icon/mac.svg", "fleetd/src/hub/index.ts"]) {
+    expect(plan("two", "one", "push", "false", { changed })).toMatchObject({ skip: "false", "build-app": "false" });
+  }
+  // The app, its lockfile, or the hub's contracts it carries (src/shared/contracts).
+  for (const changed of ["app/desktop/src/renderer/App.tsx", "app/desktop/pnpm-lock.yaml", "app/desktop/src/shared/contracts/contracts.ts"]) {
+    expect(plan("two", "one", "push", "false", { changed })).toMatchObject({ skip: "false", "build-app": "true" });
+  }
+  // Rebuild the app by hand builds it all the same.
+  expect(plan("two", "one", "workflow_dispatch", "true", { changed: "app/mobile/src/App.tsx" })).toMatchObject({ "build-app": "true" });
+});
+
 /** publish.sh run for build 0.9.12 of `two` (a CLI build in dist/), on a repo whose origin has build-0.9.12 at `tagged`
  * (none when undefined), against a stand-in gh that logs each call and holds no release: its status, output and gh's
  * calls. */
@@ -135,9 +154,14 @@ function publishAs(tagged: "one" | "two" | undefined): { status: number; log: st
   run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
   if (tagged !== undefined) run(["git", "push", "-q", "origin", `${{ one, two }[tagged]}:refs/tags/build-0.9.12`]);
   Bun.write(join(dir, "dist/fleetd-bun-linux-x64"), "cli\n");
-  // gh: every call logged; no release exists, so each read fails as GitHub's does.
-  Bun.write(join(dir, "bin/gh"), `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\ncase "$2" in download|view) exit 1;; esac\n`);
-  Bun.spawnSync(["chmod", "+x", join(dir, "bin/gh")]);
+  // gh: every call logged; no release exists, so each read fails as GitHub's does, and a release's asset list is empty.
+  // bun (rollout.ts) logged beside it.
+  writeFileSync(
+    join(dir, "bin/gh"),
+    `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\ncase "$*" in *--json*) exit 0;; esac\ncase "$2" in download|view) exit 1;; esac\n`,
+  );
+  writeFileSync(join(dir, "bin/bun"), `#!/bin/sh\necho "bun $(basename "$1") $2" >> "${dir}/gh.log"\n`);
+  Bun.spawnSync(["chmod", "+x", join(dir, "bin/gh"), join(dir, "bin/bun")]);
   const ran = Bun.spawnSync(["bash", join(import.meta.dir, "../../.github/release/publish.sh")], {
     cwd: dir,
     env: { ...env, CHANNEL: "edge", VERSION: "0.9.12+20261127.6c77787", BUILD: "0.9.12", APP_BUILT: "false", CLI_PUBLISH: "true", RELEASE_SHA: two, GH_TOKEN: "x" },
@@ -158,6 +182,19 @@ test("a publish never puts a build into another commit's build-<number> release"
     const own = publishAs(tagged);
     expect(own.log).not.toContain("is already");
     expect(own.calls).toContainEqual(expect.stringMatching(/^release upload build-0\.9\.12 /));
+  }
+});
+
+test("a publish lists the build, and so moves the desktop feeds, as soon as its own release is up", () => {
+  const { status, calls, log } = publishAs(undefined);
+  expect(status, log).toBe(0);
+  const at = (re: RegExp) => calls.findIndex((c) => re.test(c));
+  const add = at(/^bun rollout\.ts add$/);
+  // After the build's own release has its files: rollout.ts add names them.
+  expect(add).toBeGreaterThan(at(/^release upload build-0\.9\.12 /));
+  // Before the edge copy, the old pins' pruning and the nightly copy, none of which the desktop app reads.
+  for (const later of [/^release upload edge /, /^release view edge --json assets/, /^release upload nightly /]) {
+    expect(at(later)).toBeGreaterThan(add);
   }
 });
 

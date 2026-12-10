@@ -224,11 +224,25 @@ export interface ChatRow extends Row {
  * Whether two rows draw the same, every field the same: the list makes its rows anew with each change to the state, and
  * a row that is the same draws nothing again (Chats.tsx).
  */
-export const sameChatRow = (a: ChatRow, b: ChatRow): boolean => {
-  if (a === b) return true;
-  const keys = Object.keys(a) as Array<keyof ChatRow>;
-  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
-};
+export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
+  a === b ||
+  (a.key === b.key &&
+    a.project === b.project &&
+    a.archived === b.archived &&
+    a.want === b.want &&
+    a.waiting === b.waiting &&
+    a.status === b.status &&
+    a.working === b.working &&
+    a.approvals === b.approvals &&
+    a.preview === b.preview &&
+    a.running === b.running &&
+    a.empty === b.empty &&
+    a.at === b.at &&
+    a.pinned === b.pinned &&
+    a.muted === b.muted &&
+    a.unread === b.unread &&
+    a.markedUnread === b.markedUnread &&
+    a.lastSeq === b.lastSeq);
 
 /** A chat that waits on you floats above the rest, pinned ones too: answering it is what the phone is for. */
 const waitingFirst = (a: Row, b: Row): number => Number(b.want !== undefined) - Number(a.want !== undefined);

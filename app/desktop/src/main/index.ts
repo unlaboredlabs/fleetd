@@ -43,6 +43,7 @@ import { revealWhenReady } from "./reveal";
 import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
 import { onHotPage, rendererHot } from "./renderer-hot-app";
+import { OwnUse } from "./in-use";
 import { isQuiet, markRestart, restartFailed, takeRestart, windowsOf, type Restart } from "./quiet";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
@@ -285,8 +286,17 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
 
 void app.whenReady().then(() => {
   if (!primary) return;
+  // fleetd's own use (in-use.ts): input to any of its windows, and their focus coming or going. Updates wait on it, not
+  // on the computer's idle time, so typing in another app doesn't hold one back.
+  const ownUse = new OwnUse(Date.now());
+  const touched = () => ownUse.touched(Date.now());
+  app.on("browser-window-created", (_event, win) => {
+    win.on("focus", touched).on("blur", touched);
+    win.webContents.on("input-event", touched);
+  });
+  const inUse = () => ({ focused: BrowserWindow.getFocusedWindow() !== null, idleSeconds: ownUse.idleSeconds(Date.now()) });
   // A newer page the app took on its own (renderer-hot.ts), served before the built-in one; none in dev and test builds.
-  const hot = rendererHot(appLog);
+  const hot = rendererHot(appLog, inUse);
   lockSession(join(import.meta.dirname, "../renderer"), hot?.hot);
   // Every window has spellcheck off; this keeps the session from setting up (and fetching) dictionaries anyway.
   session.defaultSession.setSpellCheckerEnabled(false);
@@ -330,8 +340,9 @@ void app.whenReady().then(() => {
     now: async () => {
       const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
       const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-      const windows = windowsOf(main, sessionWindows.windows(), all, BrowserWindow.getFocusedWindow() !== null);
-      const idle = powerMonitor.getSystemIdleTime();
+      const use = inUse();
+      const windows = windowsOf(main, sessionWindows.windows(), all, use.focused);
+      const idle = use.idleSeconds;
       // The pages are asked only once the rest is quiet.
       if (!isQuiet({ ...windows, held: false }, idle)) return false;
       // A session window's page too: it holds only as any page does (a screen taken over, words typed), as it comes back.

@@ -75,17 +75,18 @@ async function launchElectron(options: Parameters<typeof electron.launch>[0], at
 }
 
 // `fixture` is required for the app; only the self-test's stand-in window runs without one.
-// `realClock` skips the fixture's fixed clock (see Screen.realClock).
+// `realClock` skips the fixture's fixed clock (see Screen.realClock). `userData`: the app's data directory, kept after
+// close (the caller removes it), for a test that starts the app again on what the last run left.
 export async function launch(
   fixture: FixtureName | undefined,
   main = appMain,
-  { realClock = false, trace = false } = {},
+  { realClock = false, trace = false, userData: kept }: { realClock?: boolean; trace?: boolean; userData?: string } = {},
 ): Promise<Launched> {
   if (!existsSync(main)) throw new Error(`${main} is missing: run \`pnpm qa:build\` in app/desktop first.`);
   const meta = fixture === undefined ? {} : fixtureMeta(path.join(fixturesDir, `${fixture}.json`));
   const now = realClock ? undefined : meta.now;
   const settleMs = meta.settleMs ?? 0;
-  const userData = mkdtempSync(path.join(tmpdir(), "fleetd-qa-"));
+  const userData = kept ?? mkdtempSync(path.join(tmpdir(), "fleetd-qa-"));
   // Only what Electron needs: never the user's fleetd home, credentials or the agent's own session variables.
   const env: Record<string, string> = {
     ...(fixture === undefined ? {} : { FLEETD_FIXTURE: fixture, FLEETD_FIXTURE_DIR: fixturesDir }),
@@ -181,7 +182,7 @@ export async function launch(
       const stuck = new Promise<boolean>((done) => (timer = setTimeout(() => done(true), 15_000)));
       if (await Promise.race([app.close().then(() => false, () => false), stuck])) app.process().kill("SIGKILL");
       clearTimeout(timer);
-      rmSync(userData, { recursive: true, force: true });
+      if (kept === undefined) rmSync(userData, { recursive: true, force: true });
     },
   };
 }

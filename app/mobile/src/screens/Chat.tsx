@@ -21,7 +21,7 @@ import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
 import { KeyboardChatScrollView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { KeyboardDock } from "../ui/KeyboardDock";
@@ -29,9 +29,9 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { botNamed, chatItems, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
-import { useHub, useSession, type RootParams } from "../hubContext";
+import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { botNamed, chatItems, emptyChat, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
 import { onHome, type Strip } from "../split";
@@ -41,7 +41,7 @@ import { linkStatus } from "../link";
 import { chatStatus } from "../chatStatus";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
-import { dispatchPrefs, usePrefs } from "../prefsStore";
+import { dispatchPrefs, getPrefs } from "../prefsStore";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
 import { chatScreens } from "../screen";
@@ -95,6 +95,8 @@ import { TURN_LINE_HEIGHT, TurnLine } from "./TurnLine";
 import { WakeRow, WakeSlot } from "./WakeRow";
 import { chatWakeIn, machineOfflineFor, staleAt, transientStatusIn } from "../wake";
 import { useNow } from "./time";
+import { leadActivityOf, leadActivitySinceOf } from "../turn";
+import { markFirstScreenPainted } from "../firstScreen";
 import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
 
@@ -123,8 +125,8 @@ const STRIP_TITLE_DRIFT = 10;
 
 /** Scrolled up further than this from the newest, the button down shows. */
 const AWAY = 280;
-/** How many rows a thread draws first (FlatList's own default). */
-const INITIAL_ROWS = 10;
+/** How many rows a thread draws first: one viewport of bubbles so opening a chat avoids offscreen initial mounts. */
+const INITIAL_ROWS = 8;
 
 /**
  * What a chat's thread does that its rows need: replies, the image viewer, jumping to a message, who wrote one. The
@@ -157,8 +159,7 @@ interface ThreadActions {
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
   const t = useTheme();
   const reduce = useReduceMotion();
-  const { state, session } = useHub();
-  const prefs = usePrefs();
+  const { session } = useHubMeta();
   const chatKey = route.params.key;
   // Opened again after the app was closed: drawn where it was scrolled to from its first frame (cache.ts OpenChat).
   const [reopened] = useState(route.params.at);
@@ -167,34 +168,73 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const beside = useBeside();
   const wide = beside !== null;
   const besideList = beside !== null && onHome(navigation.getState().routes, navigation.getState().routes.findIndex((r) => r.key === route.key));
-  const project = state.projects?.[chatKey];
-  const chatState = state.chatStates[chatKey];
-  const chat = state.chats[chatKey] ?? openingChat(state.latest[chatKey]);
-  const olderError = state.olderErrors[chatKey];
-  const sends = state.sends[chatKey];
+
+  // Narrow selector: Chat ONLY re-renders when THIS chat's own data or hub connection changes, never on other bots/orders/requests.
+  // Returns ONLY primitives or stable store references (never freshly allocated objects) so useSyncExternalStore snapshots are idempotent.
+  const slice = useHubSelect(
+    (state) => {
+      const proj = state.projects?.[chatKey];
+      const chatRaw = state.chats[chatKey];
+      return {
+        hub: state.hub,
+        me: state.me,
+        projectsLoaded: state.projects !== undefined,
+        project: proj,
+        chatState: state.chatStates[chatKey],
+        chatRaw,
+        latest: chatRaw === undefined ? state.latest[chatKey] : undefined,
+        olderError: state.olderErrors[chatKey],
+        sends: state.sends[chatKey],
+        opening: state.windows[chatKey],
+        pins: state.messagePins[chatKey],
+        worked: state.turnWorked[chatKey],
+        screens: state.screens[chatKey],
+        chatActivity: state.chatActivity?.[chatKey],
+        leadActivity: leadActivityOf(state, chatKey),
+        leadActivitySince: leadActivitySinceOf(state, chatKey),
+        skewMs: state.skewMs,
+        machineOffline: proj !== undefined && machineOfflineFor(state, chatKey),
+        blocked: state.blocked?.[chatKey],
+        moved: state.moved?.[chatKey],
+        turnEnded: state.turnEnded?.[chatKey],
+        waitEnded: state.waitEnded?.[chatKey],
+      };
+    },
+    shallowEqual,
+  );
+  const hub = slice?.hub ?? session.state.hub;
+  const me = slice?.me;
+  const project = slice?.project;
+  const chatState = slice?.chatState;
+  const chatRaw = slice?.chatRaw;
+  const latest = slice?.latest;
+  const chat = useMemo(() => chatRaw ?? openingChat(latest), [chatRaw, latest]);
+  const olderError = slice?.olderError;
+  const sends = slice?.sends;
   // Opened at a message far back (a search hit, a pin): the page around it, until it joins the chat (chatView.ts FarWindow). Your
   // sends on their way are at the newest end, which it isn't.
   // A window still reading the page around its message isn't drawn: the chat stays as it was until the page comes.
-  const opening = state.windows[chatKey];
+  const opening = slice?.opening;
   const win = shownWindow(opening);
   const items = useMemo(() => (win === undefined ? chatItems(chat, sends ?? []) : chatItems(windowChat(win), [])), [chat, sends, win]);
   // A window closed from here (back to the newest, a send, a jump), as against one that joined the chat as it was read on.
   const closing = useRef(false);
-  const closeWindow = () => {
+  const closeWindow = useCallback(() => {
     closing.current = true;
     session.closeWindow(chatKey);
-  };
-  const pins = state.messagePins[chatKey];
+  }, [session, chatKey]);
+  const pins = slice?.pins;
   const capsule = useMemo(() => capsuleOf(pins), [pins]);
   const pinned = useMemo(() => new Set((pins ?? []).map((p) => p.messageId)), [pins]);
-  const canPin = findPinsShown(state.hub);
+  const canPin = findPinsShown(hub);
   const [pinsOpen, setPinsOpen] = useState(false);
   const working = chatState?.leadWorking === true;
   // Your message waiting on a reply, its lead's reply streaming or not.
   const newest = items.at(-1);
   const writing = newest?.state === "streaming";
   // A wait for the lead's start turns stale on the clock, with nothing else changing: drawn again then (wake.ts staleAt).
-  const staleBy = staleAt(state, chatKey);
+  const liveState = session.state;
+  const staleBy = staleAt(liveState, chatKey);
   const [, setStaleTick] = useState(0);
   useEffect(() => {
     if (staleBy === undefined) return;
@@ -204,17 +244,17 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // While your message waits on a reply, the bot in the reply's place (shared/wakeHold.ts): its slot comes with your
   // message, the bot in it a moment on, and the reply takes its place, its first streamed words included. The lead's own
   // turns show nothing here (chatWakeIn).
-  const waking = chatWakeIn(state, chatKey, writing);
+  const waking = chatWakeIn(liveState, chatKey, writing);
   const streamed = writing && newest !== undefined && partBubbles(newest).length > 0;
-  const slot = useWakeHold(win === undefined && waking !== undefined && !streamed, streamed || replied(state.chats[chatKey]?.messages));
+  const slot = useWakeHold(win === undefined && waking !== undefined && !streamed, streamed || replied(chatRaw?.messages));
   // Held on past the wait's end (MIN_SHOWN_MS), the bot is drawn as it last was.
   const lastWake = useRef<Wake | undefined>(undefined);
   if (waking !== undefined) lastWake.current = waking;
   const wake = slot.shown ? (waking ?? lastWake.current) : undefined;
   // Live transient `chat.activity` status (or persisted wait-ending failure notice) shown under the lead's bubble until done.
   const rawStatus = useMemo(
-    () => pickTransientStatus(state.chatActivity?.[chatKey], state.chatStates[chatKey]?.waitEndedNotice),
-    [state.chatActivity, state.chatStates, chatKey],
+    () => pickTransientStatus(slice?.chatActivity, chatState?.waitEndedNotice),
+    [slice?.chatActivity, chatState?.waitEndedNotice],
   );
   const [expiredStatusSeq, setExpiredStatusSeq] = useState<number>();
   const statusExpiry = transientStatusExpiryMs(rawStatus);
@@ -226,8 +266,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const activityStatus =
     win !== undefined || rawStatus === undefined || (statusExpiry !== undefined && expiredStatusSeq === rawStatus.seq)
       ? undefined
-      : transientStatusIn(state, chatKey, rawStatus.receivedAtMs);
-  const live = state.hub.phase === "live";
+      : transientStatusIn(session.getState(), chatKey, rawStatus.receivedAtMs);
+  const live = hub.phase === "live";
   // Stop while the lead works, as the desktop's: chat_stop stops its running step and the project's agents, and its
   // line in the chat says what stopped. One press at a time, each its own request: the hub answers a request sent
   // again (the link dropped) with the line it already wrote, stopping nothing twice. The composer has it only on your
@@ -251,14 +291,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const titleStop = stoppable ? stop : undefined;
   // What was read when the chat opened: the unread bar stays there while it's open, as chat apps' does.
   // What was unread is what had come by then: a reply that comes while you look isn't.
-  const [readAtOpen] = useState(() => prefs.read[chatKey]);
+  const [readAtOpen] = useState(() => getPrefs().read[chatKey]);
   const lastAtOpen = useRef<number | undefined>(undefined);
   if (lastAtOpen.current === undefined && chatState !== undefined) lastAtOpen.current = chatState.lastSeq;
   const unreadFrom = readAtOpen !== undefined && (lastAtOpen.current ?? 0) > readAtOpen ? readAtOpen : undefined;
-  const worked = state.turnWorked[chatKey];
-  const me = state.me;
+  const worked = slice?.worked;
   // A screen has a card only while it asks for you, where it asked (screen.ts inChat); not in a window far back, which doesn't reach the newest.
-  const screens = state.screens[chatKey];
+  const screens = slice?.screens;
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens)), [screens, win]);
   const rows = useMemo(() => withScreens(threadRows(items, worked, unreadFrom, {}, me), screenTimes, chat.hasOlder), [items, worked, unreadFrom, me, screenTimes, chat.hasOlder]);
   const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
@@ -315,7 +354,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
 
   // Removed elsewhere (the desktop app, another phone) while open: back to the list, as nothing is left to show. A tick
   // later, never in the commit that removed it.
-  const gone = state.projects !== undefined && project === undefined;
+  const gone = slice?.projectsLoaded === true && project === undefined;
   useEffect(() => {
     if (!gone) return;
     const timer = setTimeout(() => {
@@ -324,14 +363,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return () => clearTimeout(timer);
   }, [gone, navigation]);
 
-  const link = linkStatus(state.hub);
+  const link = linkStatus(hub);
   // "Connecting…", "Updating…" while the hub restarts for an update, or nothing for a restart's first seconds (hubWord.ts).
   const linkWord = useHubWord().word;
   // Bots aren't tied to a machine, so no "on <machine>" subtitle at rest.
   const quiet = undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
-  const machineOffline = project !== undefined && machineOfflineFor(state, chatKey);
-  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, state.me), quiet });
+  const machineOffline = slice?.machineOffline === true;
+  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, me), quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
   const openInfo = useCallback(() => navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } }), [navigation, chatKey]);
@@ -372,14 +411,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const toNewest = () => list.current?.scrollToOffset({ offset: newestEnd(), animated: !reduce });
   // Back to the newest from anywhere: from a window far back, the chat's own newest end comes in its place, at once.
   const backToNewest = () => {
-    if (state.windows[chatKey] === undefined) return toNewest();
+    if (opening === undefined) return toNewest();
     closeWindow();
     setAwayFrom(null);
     setHeldAt(null);
     requestAnimationFrame(() => list.current?.scrollToOffset({ offset: newestEnd(), animated: false }));
   };
 
-  const newestSeq = items.reduce((n, i) => Math.max(n, i.message?.seq ?? 0), 0);
+  const newestSeq = useMemo(() => items.reduce((n, i) => Math.max(n, i.message?.seq ?? 0), 0), [items]);
   // Scrolled away from the newest end at all: the seq it was at. The rows hold still there (holdFrom), so a reply lands
   // under the view, and the button down shows to count it, however close to the end the reader is.
   const [heldAt, setHeldAt] = useState<number | null>(() => (reopened !== undefined && reopened.offset > AT_NEWEST ? newestSeq : null));
@@ -415,6 +454,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
+    if (newestFirst.length > 0) markFirstScreenPainted();
     if (perfOn) chatDrawn(drawn.current, chatKey, chat, newestFirst.length, sends?.length ?? 0);
   };
   // Set by a send until the thread reaches the newest end, or the reader takes it with a drag.
@@ -589,7 +629,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       if (target !== undefined) setLit(target);
       else if (unreadFrom !== undefined) setAwayFrom(unreadFrom);
     }, 50);
-  });
+  }, [messageId, requestId, tap, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce]);
   // Never hidden for long, wherever it got to.
   useEffect(() => {
     if (!moving) return;
@@ -648,18 +688,26 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       void pending.files.then((all) => (all === undefined ? session.discard(chatKey, id) : session.release(chatKey, id, all)));
     };
     // A reply from further up goes in under the view, held still there, and the button down shows to go to it.
-    if (sendStays(out.replyTo !== undefined, heldAt !== null || awayFrom !== null || state.windows[chatKey] !== undefined)) {
+    if (sendStays(out.replyTo !== undefined, heldAt !== null || awayFrom !== null || opening !== undefined)) {
       setAwayFrom((a) => a ?? heldAt ?? heldFrom);
       setSentFrom(chatState?.lastSeq ?? newestSeq);
       go();
       return;
     }
+    const wasHeld = hold !== undefined;
+    const far = opening !== undefined;
     setAwayFrom(null);
     setHeldAt(null);
     following.current = true;
     // It goes at the newest end: a window far back makes way for it.
-    const far = state.windows[chatKey] !== undefined;
     if (far) closeWindow();
+    // Already at the newest end with no hold active: dispatch synchronously for instant bubble appearance and zero frame lag.
+    if (!wasHeld && !far) {
+      go();
+      if (scrolled.current.y - newestEnd() > AT_NEWEST) toNewest();
+      else following.current = false;
+      return;
+    }
     // In a frame, once the hold above is off: on, the list would keep its place as your message went in under it.
     requestAnimationFrame(() => {
       go();
@@ -689,7 +737,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     closeWindow();
     haptics.warning();
     Alert.alert("The message didn't open", farFailure(opening));
-  });
+  }, [opening, newestFirst, reduce, closeWindow]);
 
   const actions = useMemo(
     (): ThreadActions => ({
@@ -801,11 +849,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
 
   // Bots and teammates who can be `@mentioned` in this chat, read when the hub serves `chat_mentions` and refreshed
   // if the workspace's project list changes or the link comes back.
-  const canMention = mentionsSupported(state.hub);
-  const projectListKey = useMemo(() => Object.keys(state.projects ?? {}).sort().join(","), [state.projects]);
+  const canMention = mentionsSupported(hub);
+  const projectsRef = useHubSelect((s) => s.projects);
   const mentionablesRead = useRead(
     () => (canMention ? session.mentions(chatKey) : Promise.resolve(undefined)),
-    [session, canMention, chatKey, projectListKey],
+    [session, canMention, chatKey, projectsRef],
   );
   const mentionables = useMemo(
     () => (mentionablesRead.value?.ok === true ? mentionOptionsOf(mentionablesRead.value.output) : NO_MENTIONABLES),
@@ -814,7 +862,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
 
   // The chat's reports, read once a lead's message links one, for its cards (LinkedReports), and again as one changes.
   const linksReports = useMemo(() => items.some((i) => i.author !== "human" && i.text.includes("artifact:")), [items]);
-  const readsReports = linksReports && project !== undefined && artifactsShown(state.hub);
+  const readsReports = linksReports && project !== undefined && artifactsShown(hub);
   const reports = useRead(
     () => (readsReports ? listArtifacts(session, project) : Promise.resolve(undefined)),
     [session, readsReports, project?.machineId, project?.projectId],
@@ -837,17 +885,64 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // An artifact link in a message opens it as its card does.
   const openLink = useCallback(
     (url: string) => {
-      const to = linkTarget(url, chatKey, state.projects);
+      const to = linkTarget(url, chatKey, session.getState().projects);
       if (to !== undefined) actions.openArtifact(to.name, to.version, to.key);
       return to !== undefined;
     },
-    [actions, chatKey, state.projects],
+    [actions, chatKey, session],
   );
   const loading = !chat.loaded && chat.cached !== true;
   // A window's page that didn't come is said where the older ones would be, as theirs.
   const pageError = win === undefined ? olderError : opening?.error?.end === "around" ? undefined : opening?.error?.error;
   const topFade = useMemo(() => topEdgeFade(t.thread, top, insets.top), [t.thread, top, insets.top]);
   const bottomFade = useMemo(() => bottomEdgeFade(t.thread, composerHeight), [t.thread, composerHeight]);
+  const renderScroll = useCallback((props: Parameters<typeof KeyboardChatScrollView>[0]) => <KeyboardChatScrollView {...props} inverted offset={lift} />, [lift]);
+  const onComposerSend = useCallback(
+    (text: string, files: readonly AttachmentRef[], reply: DraftReply | undefined, pending?: PendingFiles, mentions?: readonly DraftMention[]) =>
+      now.current.send(text, files, reply, pending, mentions),
+    [],
+  );
+  const onComposerUpload = useCallback(
+    (bytes: Uint8Array, name: string, mime: NonNullable<ReturnType<typeof import("../upload").mimeOf>>, progress: (done: number) => void) =>
+      upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress),
+    [session],
+  );
+  const listHeader = useMemo(
+    () => (
+      <View>
+        {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
+        {/* A cloud bot waking or transient system status under the lead's bubble, until done. */}
+        {wake !== undefined || activityStatus !== undefined ? (
+          <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
+        ) : slot.slot ? (
+          <WakeSlot />
+        ) : null}
+        {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
+        <View style={{ height: composerHeight + TURN_BAND }} />
+      </View>
+    ),
+    [win?.hasNewer, t.secondary, wake, activityStatus, chatKey, title, project, slot.slot, composerHeight],
+  );
+  const listFooter = useMemo(
+    () => (
+      <View style={{ paddingTop: top + space.sm }}>
+        {loading && items.length === 0 ? (
+          <SkeletonThread />
+        ) : (win === undefined ? chat.loadingOlder : win.loadingOlder) ? (
+          <ActivityIndicator style={styles.older} color={t.secondary} />
+        ) : pageError !== undefined ? (
+          // Where the older messages would be: why they didn't come, and a tap reads them again.
+          <Pressable accessibilityRole="button" accessibilityHint="Reads them again" onPress={() => void (win === undefined ? session.loadOlder(chatKey) : session.pageWindow(chatKey, opening?.error?.end === "newer" ? "newer" : "older"))} style={styles.older}>
+            <Text style={[type.footnote, styles.olderError, { color: t.secondary }]}>
+              {`${win === undefined ? "Older messages" : "Messages"} didn't load. ${pageError.message} `}
+              <Text style={{ color: t.accent }}>Try Again</Text>
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+    ),
+    [top, loading, items.length, win, chat.loadingOlder, t.secondary, t.accent, pageError, session, chatKey, opening?.error?.end],
+  );
   return (
     <View style={[styles.fill, { backgroundColor: t.thread }]}>
       <View style={[styles.fill, { marginLeft: stripLeft, marginRight: stripRight }]}>
@@ -866,13 +961,17 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               viewabilityConfig={viewability}
               // Upside down, iOS's own status-bar tap would go to the newest end: StatusBarTap takes it instead.
               scrollsToTop={false}
-              renderScrollComponent={(props) => <KeyboardChatScrollView {...props} inverted offset={lift} />}
-              data={loading && items.length === 0 ? [] : newestFirst}
+              renderScrollComponent={renderScroll}
+              data={loading && items.length === 0 ? EMPTY_ROWS : newestFirst}
               // Opened again where it was left: there from its first frame, with every row down to the newest drawn.
               {...(reopened === undefined ? {} : { contentOffset: { x: 0, y: reopened.offset }, initialNumToRender: Math.max(INITIAL_ROWS, reopened.rows + 2) })}
               // Opened with unread messages: down to their bar drawn, and there from its first frame.
               {...(reopened !== undefined ? {} : { initialNumToRender: firstRows, ...(landAt === null ? {} : { contentOffset: { x: 0, y: landAt } }) })}
-              keyExtractor={(r) => r.id}
+              windowSize={5}
+              maxToRenderPerBatch={6}
+              updateCellsBatchingPeriod={40}
+              removeClippedSubviews={Platform.OS !== "ios"}
+              keyExtractor={rowId}
               contentContainerStyle={styles.list}
               contentInsetAdjustmentBehavior="never"
               automaticallyAdjustKeyboardInsets={false}
@@ -899,40 +998,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onEndReached={() => void (win === undefined ? session.loadOlder(chatKey) : session.pageWindow(chatKey, "older"))}
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
-              // Upside down too: the newest end, over the composer. No screen is pinned here: the bar's mark says which
-              // are live and opens their pictures (ScreenCards.tsx).
-              ListHeaderComponent={
-                <View>
-                  {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
-                  {/* A cloud bot waking or transient system status under the lead's bubble, until done. */}
-                  {wake !== undefined || activityStatus !== undefined ? (
-                    <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
-                  ) : slot.slot ? (
-                    <WakeSlot />
-                  ) : null}
-                  {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
-                  <View style={{ height: composerHeight + TURN_BAND }} />
-                </View>
-              }
-              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} code={(project?.repos?.length ?? 0) > 0} onPick={(s) => send(s)} /> })}
+              ListHeaderComponent={listHeader}
+              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} code={(project?.repos?.length ?? 0) > 0} onPick={(s) => now.current.send(s)} /> })}
               // The list is upside down: its footer is the top, under the clear header.
-              ListFooterComponent={
-                <View style={{ paddingTop: top + space.sm }}>
-                  {loading && items.length === 0 ? (
-                    <SkeletonThread />
-                  ) : (win === undefined ? chat.loadingOlder : win.loadingOlder) ? (
-                    <ActivityIndicator style={styles.older} color={t.secondary} />
-                  ) : pageError !== undefined ? (
-                    // Where the older messages would be: why they didn't come, and a tap reads them again.
-                    <Pressable accessibilityRole="button" accessibilityHint="Reads them again" onPress={() => void (win === undefined ? session.loadOlder(chatKey) : session.pageWindow(chatKey, opening?.error?.end === "newer" ? "newer" : "older"))} style={styles.older}>
-                      <Text style={[type.footnote, styles.olderError, { color: t.secondary }]}>
-                        {`${win === undefined ? "Older messages" : "Messages"} didn't load. ${pageError.message} `}
-                        <Text style={{ color: t.accent }}>Try Again</Text>
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              }
+              ListFooterComponent={listFooter}
               renderItem={renderRow}
             />
            </ReportsList.Provider>
@@ -1009,8 +1078,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             <Composer
               chatKey={chatKey}
-              onSend={(text, files, reply, pending, mentions) => send(text, files, reply, pending, mentions)}
-              upload={(bytes, name, mime, progress) => upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress)}
+              onSend={onComposerSend}
+              upload={onComposerUpload}
               bottomInset={insets.bottom}
               onStop={own && stoppable ? stop : undefined}
               onHeight={setComposerHeight}
@@ -1048,6 +1117,8 @@ const TURN_BAND = TURN_LINE_HEIGHT + space.sm;
 const NO_PINS: readonly ChatMessagePin[] = [];
 const NO_MENTIONABLES: readonly MentionOption[] = [];
 const NO_BOT_MENTIONS: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>> = [];
+const EMPTY_ROWS: readonly ThreadRow[] = [];
+const rowId = (r: ThreadRow): string => r.id;
 /** How long a sheet takes to go down, before the thread under it moves. */
 const SHEET_GONE_MS = 350;
 
@@ -1214,21 +1285,25 @@ interface RowProps {
 const sameProps = (a: RowProps, b: RowProps): boolean =>
   a.chatKey === b.chatKey && a.title === b.title && a.me === b.me && a.canAnswer === b.canAnswer && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
 
-const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
+/** Time header row: the only row that subscribes to the minute clock ("Today" -> "Yesterday"). */
+function TimeRow({ at }: { at: string }) {
   const t = useTheme();
   const now = useNow();
+  return (
+    <View style={styles.timeRow} accessibilityRole="header">
+      {/* Just the time, centred and quiet: no capsule or rule around it. */}
+      <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
+        {timeLine(at, now)}
+      </Text>
+    </View>
+  );
+}
+
+const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
+  const t = useTheme();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
   const [motion] = useState(() => (enter !== undefined && Date.now() - enter.at < ENTER_MS ? enter : undefined));
-  if (row.t === "time") {
-    return (
-      <View style={styles.timeRow} accessibilityRole="header">
-        {/* Just the time, centred and quiet: no capsule or rule around it. */}
-        <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
-          {timeLine(row.at, now)}
-        </Text>
-      </View>
-    );
-  }
+  if (row.t === "time") return <TimeRow at={row.at} />;
   if (row.t === "unread") {
     return (
       <View ref={mark} style={[styles.unreadBar, { backgroundColor: t.fillQuiet }]} accessibilityRole="header">
@@ -1237,33 +1312,42 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
     );
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
+  const litStyle = lit ? [styles.litRow, { backgroundColor: t.accentSoft }] : undefined;
   if (row.side === "them" && isBotRelay(row.item)) {
     const messageId = row.item.message?.messageId;
     const more = messageId === undefined ? undefined : moreActions(actions, messageId, pinned);
     const files = attachmentBubbles(row.item);
-    const when = fullTime(row.item.at, now);
+    const when = fullTime(row.item.at);
     const who = agentName(row.item.message);
-    const said = { who, at: bubbleTime(row.item.at, now) };
+    const said = { who, at: bubbleTime(row.item.at) };
     const media =
       files.length === 0
         ? null
         : files.map((b, i) => (
             <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={more} />
           ));
+    const relay = (
+      <BotRelayRow
+        item={row.item}
+        afterRelay={row.afterRelay === true}
+        relays={row.relays}
+        lit={lit}
+        more={more}
+        onSelectText={actions.selectText}
+        onOpenArtifact={(name, version) => actions.openArtifact(name, version)}
+        media={media}
+      />
+    );
+    if (motion === undefined) {
+      return (
+        <View onLayout={onLayout} style={litStyle}>
+          {relay}
+        </View>
+      );
+    }
     return (
-      <Animated.View
-        {...(motion === undefined ? {} : { entering: bubbleIn(false, motion.step, reduce) })}
-        onLayout={onLayout}
-        style={[lit && { backgroundColor: t.accentSoft }, styles.litRow]}
-      >
-        <BotRelayRow
-          item={row.item}
-          afterRelay={row.afterRelay === true}
-          more={more}
-          onSelectText={actions.selectText}
-          onOpenArtifact={(name, version) => actions.openArtifact(name, version)}
-          media={media}
-        />
+      <Animated.View entering={bubbleIn(false, motion.step, reduce)} onLayout={onLayout} style={litStyle}>
+        {relay}
       </Animated.View>
     );
   }
@@ -1272,7 +1356,7 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
     row.side === "center" ? (
       item
     ) : (
-      <Revealed mine={row.side === "me"} time={bubbleTime(row.item.at, now)} worked={row.worked}>
+      <Revealed mine={row.side === "me"} time={bubbleTime(row.item.at)} worked={row.worked}>
         {item}
       </Revealed>
     );
@@ -1281,12 +1365,8 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
   const otherPerson = row.first && row.side === "them" ? otherPersonOf(row.item, me) : undefined;
   const sender = row.first && row.side === "them" && otherPerson === undefined ? senderOf(row.item) : undefined;
   const senderOrigin = row.item.author === "agent" ? row.item.message?.mentionFrom : undefined;
-  return (
-    <Animated.View
-      {...(motion === undefined ? {} : { entering: bubbleIn(row.side === "me", motion.step, reduce) })}
-      onLayout={onLayout}
-      style={[lit && { backgroundColor: t.accentSoft }, styles.litRow]}
-    >
+  const content = (
+    <>
       {otherPerson !== undefined ? (
         <SenderLine way="person" name={otherPerson.name} personId={otherPerson.personId} />
       ) : sender === undefined ? null : (
@@ -1297,6 +1377,19 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
         />
       )}
       {body}
+    </>
+  );
+  if (motion === undefined) {
+    if (onLayout === undefined && litStyle === undefined && otherPerson === undefined && sender === undefined) return body;
+    return (
+      <View onLayout={onLayout} style={litStyle}>
+        {content}
+      </View>
+    );
+  }
+  return (
+    <Animated.View entering={bubbleIn(row.side === "me", motion.step, reduce)} onLayout={onLayout} style={litStyle}>
+      {content}
     </Animated.View>
   );
 }, sameProps);
@@ -1325,16 +1418,25 @@ function placeOf(row: HostInstance): { y: number; length: number; visible: numbe
 
 /** An approval asked in the chat: its card while it's open, then a line saying how it went. */
 function InlineApproval({ chatKey, item }: { chatKey: Key; item: CommandApprovalItem }) {
-  // The hub's state, which a row reads only here: the rest of the thread doesn't draw again with it.
-  const { state, session } = useHub();
-  const open = item.state === "open" ? state.requests?.find((r) => r.requestId === item.requestId) : undefined;
+  const session = useSession();
+  const slice = useHubSelect(
+    (s) => ({
+      open: item.state === "open" ? s.requests?.find((r) => r.requestId === item.requestId) : undefined,
+      decided: s.decided[item.requestId],
+      project: s.projects?.[chatKey],
+      answering: s.answering[item.requestId] === true,
+      error: s.answerErrors[item.requestId],
+    }),
+    shallowEqual,
+  );
+  const open = slice?.open;
   // Its card was on screen in this row: the line that takes its place is news, said as it shows.
   const hadCard = useRef(false);
   useEffect(() => {
     if (open !== undefined) hadCard.current = true;
   }, [open]);
-  if (open === undefined) return <ApprovalOutcomeLine item={item} decided={state.decided[item.requestId]} justAnswered={hadCard.current} />;
-  const project = state.projects?.[chatKey];
+  if (open === undefined) return <ApprovalOutcomeLine item={item} decided={slice?.decided} justAnswered={hadCard.current} />;
+  const project = slice?.project;
   return (
     <View style={[styles.card, styles.groupGap]}>
       <ApprovalCard
@@ -1342,11 +1444,42 @@ function InlineApproval({ chatKey, item }: { chatKey: Key; item: CommandApproval
         request={open}
         projectTitle={project?.title}
         picture={project}
-        answering={state.answering[open.requestId] === true}
-        error={state.answerErrors[open.requestId]}
+        answering={slice?.answering === true}
+        error={slice?.error}
         onAnswer={(d) => session.answer(open.requestId, d)}
       />
     </View>
+  );
+}
+
+/** O(1) live streaming bubble: subscribes directly to Session's rAF-coalesced stream channel so incoming tokens never re-render Chat or FlatList. */
+function StreamingBubble({
+  chatKey,
+  messageId,
+  initialText,
+  holdsBlocks,
+  mentioned,
+  mentions,
+  onMentionPress,
+}: {
+  chatKey: Key;
+  messageId: string;
+  initialText: string;
+  holdsBlocks: boolean;
+  mentioned: boolean;
+  mentions: readonly BubbleMention[] | undefined;
+  onMentionPress: (mention: BubbleMention) => void;
+}) {
+  const t = useTheme();
+  const session = useSession();
+  const subscribe = useCallback((listener: () => void) => session.subscribeStream(chatKey, messageId, listener), [session, chatKey, messageId]);
+  const raw = useSyncExternalStore(subscribe, () => session.streamText(chatKey, messageId) ?? initialText);
+  const text = unmarked(raw);
+  if (text.trim() === "") return null;
+  return (
+    <Bubble side="them" mentioned={mentioned}>
+      <Markdown text={text} ink={t.label} fit={false} streaming holdsBlocks={holdsBlocks} mentions={mentions} onMentionPress={onMentionPress} />
+    </Bubble>
   );
 }
 
@@ -1372,10 +1505,8 @@ function ItemView({
   pinned: boolean;
 }) {
   const t = useTheme();
-  const now = useNow();
   const session = useSession();
   const gap = first ? styles.groupGap : styles.tightGap;
-  const when = fullTime(item.at, now);
   const inline = item.message?.item;
   if (inline?.kind === "command_approval") return <InlineApproval chatKey={chatKey} item={inline} />;
   if (inline?.kind === "secret_request" && inline.secureInput?.signIn !== undefined) {
@@ -1402,12 +1533,11 @@ function ItemView({
       <ImportCard card={vaultImport} />
     );
   const published = item.message?.artifact;
-  if (published !== undefined) return <ArtifactCard published={published} when={bubbleTime(item.at, now)} onPress={() => actions.openArtifact(published.name, published.version)} />;
+  if (published !== undefined) return <ArtifactCard published={published} when={bubbleTime(item.at)} onPress={() => actions.openArtifact(published.name, published.version)} />;
   if (side === "center") return <Event text={item.text} />;
 
   const messageId = item.message?.messageId;
   const who = item.author === "human" ? (item.message?.person !== undefined && me !== undefined && item.message.person.personId !== me ? item.message.person.name : "You") : item.author === "agent" ? agentName(item.message) : title;
-  const said = { who, at: bubbleTime(item.at, now) };
   const files = attachmentBubbles(item);
   const msgMentions = item.message?.mentions ?? (item.clientRequestId === undefined ? undefined : session.pendingMentions(item.clientRequestId));
   const bubbleMentions = bubbleMentionsOf(msgMentions, me);
@@ -1419,6 +1549,8 @@ function ItemView({
   };
 
   if (side === "me") {
+    const when = fullTime(item.at);
+    const said = { who, at: bubbleTime(item.at) };
     const note = sendNote(item);
     const via = viaNote(item);
     const retry = item.state === "failed" || item.state === "unanswered";
@@ -1488,14 +1620,39 @@ function ItemView({
     );
   }
 
-  const parts = partBubbles(item);
   const streaming = item.state === "streaming";
-  // Nothing written yet: the turn line over the composer says what the lead does.
-  if (parts.length === 0 && files.length === 0 && streaming) return null;
-  const more = messageId === undefined || streaming ? undefined : moreActions(actions, messageId, pinned);
+  if (streaming) {
+    const streamView = (
+      <StreamingBubble
+        chatKey={chatKey}
+        messageId={item.id}
+        initialText={item.text}
+        holdsBlocks={item.author !== "human"}
+        mentioned={mentioned}
+        mentions={bubbleMentions}
+        onMentionPress={onMentionPress}
+      />
+    );
+    if (files.length === 0) return <View style={[styles.them, gap]}>{streamView}</View>;
+    const when = fullTime(item.at);
+    const said = { who, at: bubbleTime(item.at) };
+    return (
+      <View style={[styles.them, gap]}>
+        {streamView}
+        {files.map((b, i) => (
+          <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={undefined} />
+        ))}
+      </View>
+    );
+  }
+
+  const when = fullTime(item.at);
+  const said = { who, at: bubbleTime(item.at) };
+  const parts = partBubbles(item);
+  const more = messageId === undefined ? undefined : moreActions(actions, messageId, pinned);
   const shown = parts.map(({ bubble: b, part }, i) => {
         // The person's message this bubble answers, over its first bubble: only where the hub kept one.
-        const answers = streaming || (i > 0 && parts[i - 1]?.part === part) ? undefined : answersOf(item.message, part);
+        const answers = i > 0 && parts[i - 1]?.part === part ? undefined : answersOf(item.message, part);
         return (
           <BubbleView
             key={i}
@@ -1503,9 +1660,9 @@ function ItemView({
             canAnswer={canAnswer}
             chatKey={chatKey}
             actions={actions}
-            target={messageId === undefined || streaming ? undefined : { id: messageId, part: i, who }}
+            target={messageId === undefined ? undefined : { id: messageId, part: i, who }}
             more={more}
-            fit={!streaming}
+            fit
             when={when}
             said={said}
             answers={answers}
@@ -1520,7 +1677,7 @@ function ItemView({
     <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={more} />
   ));
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
-  const linked = streaming || item.author === "human" ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
+  const linked = item.author === "human" || !item.text.includes("artifact:") ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
     <View style={[styles.them, gap]}>
       {shown}
@@ -1542,8 +1699,11 @@ function ItemView({
  */
 function SenderLine({ way, name, personId, onPress }: { way: "from" | "to" | "person"; name: string; personId?: string; onPress?: (() => void) | undefined }) {
   const t = useTheme();
-  // The hub's state, read only by this line: the rest of the thread doesn't draw again with it.
-  const { state } = useHub();
+  const bot = useHubSelect((s) => {
+    if (way === "person" || s.projects === undefined) return undefined;
+    const bots = Object.values(s.projects);
+    return bots.find((p) => p.title === name) ?? botNamed(name, bots);
+  });
   if (way === "person") {
     return (
       <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={name}>
@@ -1554,8 +1714,6 @@ function SenderLine({ way, name, personId, onPress }: { way: "from" | "to" | "pe
       </View>
     );
   }
-  const bots = state.projects === undefined ? [] : Object.values(state.projects);
-  const bot = bots.find((p) => p.title === name) ?? botNamed(name, bots);
   const words = way === "from" ? "Message from" : "Message to";
   const content = (
     <>
@@ -1585,7 +1743,7 @@ function SenderLine({ way, name, personId, onPress }: { way: "from" | "to" | "pe
 /** Quiet line under a bubble that `@mentioned` another bot: "Sent to [bot] Shop", tappable to open that bot's chat. */
 function SentToBots({ bots, align, onOpen }: { bots: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>>; align: "left" | "right"; onOpen: (key: Key) => void }) {
   const t = useTheme();
-  const { state } = useHub();
+  const projects = useHubSelect((s) => s.projects);
   return (
     <View style={[styles.mentionMeta, align === "right" ? styles.mentionMetaRight : styles.mentionMetaLeft]}>
       <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.3}>
@@ -1593,7 +1751,7 @@ function SentToBots({ bots, align, onOpen }: { bots: ReadonlyArray<Extract<ChatM
       </Text>
       {bots.map((b, i) => {
         const target = keyOf(b);
-        const proj = state.projects?.[target];
+        const proj = projects?.[target];
         return (
           <Pressable
             key={target}
@@ -1622,9 +1780,8 @@ function SentToBots({ bots, align, onOpen }: { bots: ReadonlyArray<Extract<ChatM
 /** Quiet line under a cross-bot `@mention` copy in the mentioned bot's chat: "Mentioned in [bot] Origin". */
 function MentionOriginLine({ origin, align, onOpen }: { origin: ChatMentionOrigin; align: "left" | "right"; onOpen: (key: Key, messageId?: string) => void }) {
   const t = useTheme();
-  const { state } = useHub();
   const target = keyOf(origin);
-  const proj = state.projects?.[target];
+  const proj = useHubSelect((s) => s.projects?.[target]);
   return (
     <Pressable
       accessibilityRole="button"
@@ -1840,7 +1997,7 @@ function MediaView({
       title={when}
       radius={BUBBLE_RADIUS}
       align={mine ? "right" : "left"}
-      preview={view(true)}
+      preview={() => view(true)}
       accessibilityLabel={bubbleLabel(said.who, bubble.kind === "image" ? `Photo, ${bubble.name}` : `File, ${bubble.name}`, said.at)}
     >
       {view(false)}

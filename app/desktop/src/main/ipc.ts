@@ -32,6 +32,7 @@ import type { SessionWindows } from "./sessionWindow";
 import type { Updates } from "./updater";
 import { desktopPlatform, ErrorReports, reportOf, routeHub } from "../shared/errorReport";
 import type { RendererHot } from "./renderer-hot";
+import { buildPlatform, BuildReports, desktopBuild } from "./buildReport";
 
 /** Only our own top-level page may call main: not a subframe, not a local file, not a page navigated elsewhere. */
 const trustedSender = (event: IpcMainInvokeEvent): boolean => {
@@ -340,6 +341,16 @@ export const registerIpc = (
       // A window's error names the page's build: a renderer hot update's, when the windows load one.
       const page = entry.source === "window" ? (frame.renderer?.version() ?? null) : null;
       reports.add(reportOf({ ...entry, window: { width, height }, fatal }, page === null ? build : { ...build, build: page }, Date.now()), routeHub(entry.route));
+    });
+    // Each workspace hears the build this app runs on each link, and the renderer hot update its windows run once a
+    // page loads one (buildReport.ts), so when each build arrived here is known, not only once it logs an error.
+    const builds = new BuildReports(
+      (id, app) => call(id)("app_build_report", { app }),
+      () => desktopBuild({ platform: buildPlatform(process.platform), version: app.getVersion(), page: frame.renderer?.version() ?? null }),
+    );
+    hubs.onLive((id) => builds.linked(id));
+    app.on("browser-window-created", (_event, win) => {
+      win.webContents.on("did-finish-load", () => builds.loaded(hubs.live()));
     });
   }
   handle(IPC.updatesState, () => frame.updates.state());

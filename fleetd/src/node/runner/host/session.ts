@@ -15,6 +15,7 @@
 // Latency: each stdout chunk is mapped as soon as it is read; the text deltas of one message read in one chunk go out
 // as one Delta, and a delta is never held back waiting for more.
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { nowIso } from "../../util.ts";
 import { dedupe, signal, type Proc } from "../procs.ts";
@@ -31,7 +32,17 @@ import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reap
 import { ACP_ENV } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
 import { fxKeyRelay } from "./fx_relay.ts";
-import { HostMonitors, MONITOR_SOCK_ENV } from "./monitor.ts";
+import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
+import {
+  gitHead,
+  inspectUnpushed,
+  isWriterSession,
+  MAX_UNPUSHED_RESUMES,
+  MAX_UNPUSHED_SESSION,
+  runningCheckMonitor,
+  syntheticMonitorItem,
+  unpushedWakeMessage,
+} from "./unpushed.ts";
 
 export { ACP_ENV };
 
@@ -96,6 +107,9 @@ export type Driver = {
   /** Undefined when the agent no longer waits for the answer. */
   answer(requestId: string, decision: PermissionDecision, by: DecidedBy | undefined, now: Now): Out | undefined;
   hasOpenRun(): boolean;
+  /** ACP: when a turn the agent woke into by itself ends unless it says more (epoch ms), and that end, due by `now`. */
+  quietAt?(): number | undefined;
+  quiet?(now: Now): Out | undefined;
   /** What a shutdown writes before it closes stdin. */
   interrupt(): unknown[];
   stopping(): void;
@@ -148,6 +162,8 @@ function acpDriver(sessionId: string, spec: AcpSpec): Driver {
     withdraw: (runId) => acp.withdraw(runId),
     answer: (requestId, decision, by, now) => acp.answer(requestId, decision, by, now),
     hasOpenRun: () => acp.hasOpenRun(),
+    quietAt: () => acp.quietAt(),
+    quiet: (now) => acp.quiet(now),
     interrupt: () => acp.interrupt(),
     stopping: () => acp.stopping(),
     stderr: (line) => acp.stderr(line),
@@ -173,10 +189,11 @@ export async function startSession(program: string, given: string[], sessionId: 
   // commands inherit.
   const keyRelay = fxKeyRelay(spec, env);
   let live: Live | undefined;
+  const cwd = spec?.cwd ?? process.cwd();
   const monitors = new HostMonitors({
     env,
     marker,
-    cwd: spec?.cwd ?? process.cwd(),
+    cwd,
     onWake: (text) => live?.wakeFromMonitor(text),
     onAllEnded: () => live?.monitorsEnded(),
   });
@@ -200,7 +217,7 @@ export async function startSession(program: string, given: string[], sessionId: 
       reject(error);
     });
   });
-  live = new Live(sessionId, child, marker, driver, monitors, onEvent);
+  live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent);
   return live.handle();
 }
 
@@ -208,6 +225,8 @@ class Live {
   readonly pid: number;
   #phase: Phase = "running";
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends the turn the agent woke into by itself once it goes quiet (Driver `quietAt`). */
+  #quietTimer: ReturnType<typeof setTimeout> | undefined;
   /** Everything any sweep of this session found, killed again at the exit. */
   #swept: Proc[] = [];
   #queue: RunnerEvent[] = [];
@@ -218,7 +237,15 @@ class Live {
   #err = new Lines();
   #ended = 0;
   #endedWaiter: (() => void) | undefined;
+  readonly #spawnId = randomUUID().slice(0, 8);
   #monitorSeq = 0;
+  readonly #writer: boolean;
+  readonly #sessionStartHead: string | undefined;
+  #claudeWatches = new Map<string, number>();
+  #askedLeadInRun = false;
+  #lastUnpushedHead: string | undefined;
+  #unpushedHeadCount = 0;
+  #unpushedTotal = 0;
 
   constructor(
     readonly sessionId: string,
@@ -226,9 +253,13 @@ class Live {
     readonly marker: string,
     readonly mapper: Driver,
     readonly monitors: HostMonitors,
+    readonly cwd: string,
+    env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,
   ) {
     this.pid = child.pid!;
+    this.#writer = isWriterSession(cwd, env);
+    this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
     track(this.pid);
     child.on("error", (e) => warn(`claude: ${e.message}`));
     child.stdin!.on("error", () => {});
@@ -259,7 +290,20 @@ class Live {
         this.mapper.stderr(line);
       }
     }
+    this.#armQuiet();
     this.#deliver();
+  }
+
+  /** Arms the end of a turn the agent woke into by itself for when it is due, again on each line the agent sends. */
+  #armQuiet(): void {
+    clearTimeout(this.#quietTimer);
+    const at = this.mapper.quietAt?.();
+    if (at === undefined || this.#phase !== "running") return;
+    this.#quietTimer = setTimeout(() => {
+      const out = this.mapper.quiet?.(systemNow());
+      if (out) this.#take(out);
+      this.#deliver();
+    }, Math.max(0, at - Date.now()));
   }
 
   /** Writes a driver's lines and queues its events. */
@@ -296,7 +340,7 @@ class Live {
 
   wakeFromMonitor(text: string): void {
     if (this.#phase !== "running") return;
-    this.#command({ Send: { run_id: `${this.sessionId}-monitor-${++this.#monitorSeq}`, text, mode: "plain" } });
+    this.#command({ Send: { run_id: `${this.sessionId}-monitor-${this.#spawnId}-${++this.#monitorSeq}`, text, mode: "plain" } });
   }
 
   monitorsEnded(): void {
@@ -373,9 +417,145 @@ class Live {
         }
       } else {
         this.#flushDelta();
+        this.#observeEvent(event);
+        if (typeof event === "object" && "RunEnded" in event) {
+          this.#handleRunEnded(event);
+          continue;
+        }
         this.#queue.push(event);
       }
     }
+  }
+
+  #observeEvent(event: RunnerEvent): void {
+    if (typeof event !== "object" || event === null) return;
+    if ("RunStarted" in event) {
+      this.#askedLeadInRun = false;
+      return;
+    }
+    if ("WatchEnded" in event) {
+      if (event.WatchEnded.tool_use_id !== "*") this.#claudeWatches.delete(event.WatchEnded.tool_use_id);
+      return;
+    }
+    if ("Item" in event) {
+      const item = event.Item;
+      if (item.status !== "completed") return;
+      if (item.kind.type === "tool") {
+        if (item.kind.toolName === "mcp__fleetd__ask_lead" || item.kind.toolName === "ask_lead") {
+          this.#askedLeadInRun = true;
+        } else if (item.kind.toolName === "Monitor") {
+          const input = (item.kind.input ?? {}) as { timeout_ms?: unknown };
+          const ms =
+            typeof input.timeout_ms === "number" && Number.isFinite(input.timeout_ms) && input.timeout_ms >= 0
+              ? Math.min(Math.round(input.timeout_ms), MONITOR_MAX_MS)
+              : MONITOR_DEFAULT_MS;
+          this.#claudeWatches.set(item.id, Date.now() + ms + 60_000);
+        }
+      } else if (item.kind.type === "command" && item.kind.background) {
+        this.#claudeWatches.set(item.id, Date.now() + MONITOR_MAX_MS + 60_000);
+      }
+    }
+  }
+
+  #hasActiveWatch(nowMs: number): boolean {
+    for (const [id, until] of this.#claudeWatches) {
+      if (until <= nowMs) this.#claudeWatches.delete(id);
+    }
+    return this.monitors.hasActive() || this.#claudeWatches.size > 0;
+  }
+
+  /** Prevents a writer from ending a turn with a running background pre-push check or unpushed local commits and no
+   * armed wake: either arms a host monitor on the running check, or resumes the writer immediately to push first. */
+  #handleRunEnded(event: Extract<RunnerEvent, { RunEnded: unknown }>): void {
+    const body = event.RunEnded;
+    const completed = typeof body.outcome === "object" && "Completed" in body.outcome;
+    const untold = body.untold_watches?.length ?? 0;
+    const askedLead = this.#askedLeadInRun;
+    this.#askedLeadInRun = false;
+
+    if (
+      !this.#writer ||
+      this.#phase !== "running" ||
+      !completed ||
+      untold > 0 ||
+      this.mapper.hasOpenRun() ||
+      this.#hasActiveWatch(Date.now())
+    ) {
+      this.#queue.push(event);
+      return;
+    }
+
+    const found = inspectUnpushed({
+      cwd: this.cwd,
+      sessionStartHead: this.#sessionStartHead,
+      sessionPid: this.pid,
+      marker: this.marker,
+    });
+    if (!found) {
+      this.#queue.push(event);
+      return;
+    }
+
+    if (found.kind === "running_check") {
+      if (this.#unpushedTotal >= MAX_UNPUSHED_SESSION) {
+        this.#queue.push(event);
+        return;
+      }
+      this.#unpushedTotal++;
+      const { command, description, wakeNote } = runningCheckMonitor(found);
+      const armed = this.monitors.arm(
+        { command, description, timeout_ms: MONITOR_MAX_MS, cwd: found.topLevel },
+        { wakeNote },
+      );
+      if (armed.ok) {
+        this.#queue.push(
+          syntheticMonitorItem(
+            armed.id,
+            body.run_id,
+            description,
+            command,
+            MONITOR_MAX_MS,
+            "Auto-armed by fleetd for the running background pre-push check.",
+          ),
+        );
+      }
+      this.#queue.push(event);
+      return;
+    }
+
+    if (askedLead) {
+      this.#queue.push(event);
+      return;
+    }
+    if (found.headSha !== this.#lastUnpushedHead) {
+      this.#lastUnpushedHead = found.headSha;
+      this.#unpushedHeadCount = 0;
+    }
+    if (this.#unpushedHeadCount >= MAX_UNPUSHED_RESUMES || this.#unpushedTotal >= MAX_UNPUSHED_SESSION) {
+      this.#queue.push(event);
+      return;
+    }
+    this.#unpushedHeadCount++;
+    this.#unpushedTotal++;
+
+    const seq = ++this.#monitorSeq;
+    const watchId = `fleetd-unpushed-${this.#spawnId}-${seq}`;
+    const wakeText = unpushedWakeMessage(found);
+    // Keep SessionService.#stopIdle from closing the process (especially Claude) before RunStarted arrives.
+    this.#queue.push(
+      syntheticMonitorItem(
+        watchId,
+        body.run_id,
+        "unpushed commits",
+        "git status",
+        60_000,
+        "Resuming writer to push local commits.",
+      ),
+    );
+    this.#queue.push(event);
+    this.#queue.push({ WatchEnded: { tool_use_id: watchId } });
+    const runId = `${this.sessionId}-unpushed-${this.#spawnId}-${seq}`;
+    this.#take(this.mapper.send(runId, wakeText, "plain"));
   }
 
   #flushDelta(): void {
@@ -395,6 +575,7 @@ class Live {
     // Bun has collected the status; from here the pid is no longer claude's.
     untrack(this.pid);
     clearTimeout(this.#timer);
+    clearTimeout(this.#quietTimer);
     // Whatever the session started dies with it, which also releases any pipe a descendant held.
     this.#swept = dedupe([...this.#swept, ...sweep(this.pid, this.marker)]);
     signal(this.#swept, "SIGKILL");

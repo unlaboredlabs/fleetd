@@ -25,7 +25,7 @@
 // - The team's tailnet (its Tailscale gateway, which the hub runs) is in every box while it is on, from the box's
 //   start, before its repo comes in (../sandbox/tailnet_box.ts): Claude's endpoint, a git host or an MCP server there
 //   is reached as the box reaches the internet. Nothing of this machine's own network is relayed into a box.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CLAUDE_PATH, logWords, ProviderError, type ProviderId, type Size } from "../../sandbox/providers/index.ts";
 import { Stages } from "../../shared/stages.ts";
@@ -164,6 +164,17 @@ function watch(l: Live, paths: string[], sent?: Map<string, number>): void {
       said = error !== undefined;
     },
   });
+}
+
+/**
+ * Sends the session's box the files it is kept up to date with now, rather than at `watch`'s next look (up to
+ * `REFRESH.everyMs` on): an agent's `git` in the box that asked for its order's GitHub token reads it at once
+ * (node/order_token.ts). Nothing for a session with no box.
+ */
+export async function mirrorNow(session: string): Promise<void> {
+  const l = live.get(session);
+  if (!l?.refresher || !l.record.mirrored) return;
+  await mirror(l.box, l.record.mirrored.filter((p) => statSync(p, { throwIfNoEntry: false })?.isFile()));
 }
 
 /** The files a session's box is kept up to date with, for tests. */

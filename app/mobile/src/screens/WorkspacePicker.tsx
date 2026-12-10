@@ -60,9 +60,10 @@ const subscribe = (on: () => void) => {
 /** The sheet, mounted once at the app's root: shown while a sign-in asks. */
 export function WorkspacePickerSheet() {
   const ask = useSyncExternalStore(subscribe, () => asked);
+  if (ask === null) return null;
   return (
-    <Modal visible={ask !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => ask?.answer(undefined)}>
-      {ask === null ? null : <Picker key={ask.email + ask.list.map((w) => w.hub).join(" ")} ask={ask} />}
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={() => ask.answer(undefined)}>
+      <Picker key={ask.email + ask.list.map((w) => w.hub).join(" ")} ask={ask} />
     </Modal>
   );
 }

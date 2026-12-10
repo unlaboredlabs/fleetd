@@ -30,8 +30,9 @@ Each workspace is in a fixed stage, worked out from a random id it creates for i
 build they run, and nothing is sent from your workspace. The phone app's updates go through stages of their own (see
 [Over-the-air updates](/docs/mobile#updates)).
 
-The desktop app takes each build as soon as the throwaway workspace passed it, every app at once, without waiting for
-the cloud or the stages. It guards itself instead: if a new version's window crashes twice in its first 10 minutes, or
+The desktop app takes each build as soon as it is published, every app at once, without waiting for the throwaway
+workspace, the cloud or the stages: the build has already launched the app and updated it from a local feed before it
+goes out. It guards itself instead: if a new version's window crashes twice in its first 10 minutes, or
 it twice fails to open one, the app goes back to the version before and never takes that one again (see
 [Updating & uninstall](/docs/updating-and-uninstall#app)).
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, isBotRelay, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
+import { answersOf, bubbles, isBotRelay, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -149,5 +149,25 @@ describe("bot relays", () => {
     ]);
     const items = rows.filter((r) => r.t === "item");
     expect(items.map((r) => r.afterRelay === true)).toEqual([false, true, false]);
+  });
+
+  it("shows texts back to back with the same bot, sent or received, as one run; anything between breaks it", () => {
+    const from = (id: string, bot: string, m: number) => said(id, `2026-12-07T10:0${String(m)}:00Z`, "agent", { by: bot, lead: { handle } });
+    const to = (id: string, bot: string, m: number) => said(id, `2026-12-07T10:0${String(m)}:00Z`, "agent", { by: "lead", lead: { handle, to: bot } });
+    const rows = threadRows([
+      from("a", "Engineering", 0),
+      to("b", "Engineering", 1),
+      to("c", "Engineering", 2),
+      to("d", "Design", 3),
+      from("e", "Engineering", 4),
+      said("f", "2026-12-07T10:05:00Z", "lead"),
+      from("g", "Engineering", 6),
+      from("h", "Engineering", 7),
+    ]);
+    const runs = (list: readonly ThreadRow[]) =>
+      list.flatMap((r) => (r.t === "item" ? [`${r.item.id}${r.relays === undefined ? "" : `:${r.relays.key}${r.relays.head ? "*" : ""}`}`] : r.t === "screen" ? [r.id] : []));
+    expect(runs(rows)).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g:g*", "h:g"]);
+    // A screen card landing between two of them breaks their run too.
+    expect(runs(withScreens(rows, [{ id: "S", at: "2026-12-07T10:06:30Z" }], false))).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g", "screen:S", "h"]);
   });
 });
