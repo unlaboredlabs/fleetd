@@ -5982,6 +5982,10 @@
         "asOf": {
           "$ref": "#/$defs/Timestamp"
         },
+        "backgroundUntil": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Until when a command its agent runs in the background may still wake it with its exit; absent when none runs, and from older nodes."
+        },
         "effort": {
           "description": "As reported by the runner; not narrowed to Effort because it may report other levels.",
           "type": "string"

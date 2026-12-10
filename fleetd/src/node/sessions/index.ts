@@ -891,6 +891,11 @@ export class SessionService {
         delete c.row.summary.watchingUntil;
         delete c.row.summary.watching;
       }
+      // Its commands in the background are told apart: an agent that ends its turn saying it waits while one runs is
+      // woken by its exit, so the hub, or the cloud reading the summary alone, doesn't tell it nothing will wake it.
+      const background = Math.max(...(c.row.local.monitors ?? []).filter((m) => m.command && !m.ended).map((m) => m.untilMs));
+      if (Number.isFinite(background)) c.row.summary.backgroundUntil = new Date(background).toISOString();
+      else delete c.row.summary.backgroundUntil;
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));

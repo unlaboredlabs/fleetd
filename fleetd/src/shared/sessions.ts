@@ -702,6 +702,9 @@ export type SessionSummary = {
   watchingUntil?: Timestamp;
   /** What those Monitors watch: each one's description (`a Monitor` for one with none); absent with none. */
   watching?: string[];
+  /** Until when a command the agent runs in the background may still wake it with its exit: the latest of the
+   * deadlines of those not yet exited; absent with none (a node that lists CAP_BACKGROUND_UNTIL says so). */
+  backgroundUntil?: Timestamp;
   /** Its computer is off with no start under way (a hosted session): the next run starts it first. Absent: awake. */
   asleep?: true;
   createdAt: Timestamp;

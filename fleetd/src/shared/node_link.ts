@@ -64,6 +64,9 @@ export const CAP_MCP_SERVERS = "mcp_servers";
 /** The node relays a tailnet MCP server through the hub's Tailscale route when its machine isn't on the tailnet, and
  * takes `node_action` tailnet for it. */
 export const CAP_MCP_TAILNET = "mcp_tailnet";
+/** The node's session summaries carry `backgroundUntil` (its agent's commands in the background not yet exited), so
+ * one without it has none. */
+export const CAP_BACKGROUND_UNTIL = "background_until";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";

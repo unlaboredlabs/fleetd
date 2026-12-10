@@ -15,7 +15,8 @@
 // each turn first asks that endpoint, as claude asks the API: a 529 fails the turn Overloaded, as claude does once its
 // own retries give up, and a 401 fails it as a refused key; Sends meanwhile queue behind it. SIGTERM (its scope stopped with the machine's whole session) kills the scripts
 // of the Monitors it armed: claude queues each one's notice, then exits before any turn takes it. One with
-// `background-ms=<n>:` ends its turn on a command it runs in the background, which exits n ms later.
+// `background-ms=<n>:` ends its turn on a command it runs in the background, which exits n ms later. One with
+// `background:` runs one that goes on until a later Send's `background-exit:` ends it (its notice, then that turn).
 import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -56,6 +57,8 @@ const queued: { run: string; text: string }[] = [];
 // turn, as claude is, until it exits.
 let declined = false;
 const armed: string[] = [];
+// The commands `background:` left running.
+const background: string[] = [];
 let woke: Timer | undefined;
 const answer = (run: string, text: string) => {
   emit({ AssistantText: { message_id: `msg-${run}`, text: `ok: ${text}` } });
@@ -176,6 +179,16 @@ Bun.listen({
           // `background-ms=<n>:` runs a command in the background (claude's `run_in_background`) and ends the turn with no
           // Monitor on it, as the agent's "I'll push when the check passes"; n ms later the command exits, claude queues
           // its notice and runs a turn of its own for it (run `woke-<run>`), unless it was shut down first.
+          if (text.includes("background-exit:")) for (const tool of background.splice(0)) emit({ WatchEnded: { tool_use_id: tool } });
+          if (text.includes("background:")) {
+            const at = new Date().toISOString();
+            const tool = `bg-${run_id}`;
+            const kind = { type: "command", command: "bun bench.ts", output: "Command running in background with ID: b2", outputOmitted: false, exitCode: 0, background: true };
+            emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Run the benchmark", startedAt: at, completedAt: at, updatedAt: at, kind } });
+            background.push(tool);
+            answer(run_id, "Waiting for the benchmark to finish.");
+            continue;
+          }
           const backgroundMs = /background-ms=(\d+):/.exec(text)?.[1];
           if (backgroundMs !== undefined) {
             const at = new Date().toISOString();

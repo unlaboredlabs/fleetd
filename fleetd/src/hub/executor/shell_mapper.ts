@@ -46,6 +46,8 @@ export type Summary = {
   watchingUntil?: string;
   /** What they watch (the node's `watching`). */
   watching?: string[];
+  /** Until when a command its agent runs in the background may still wake it (the node's `backgroundUntil`). */
+  backgroundUntil?: string;
   /** Its computer is off with no start under way (the node's `asleep`). */
   asleep?: boolean;
   stale: boolean;
@@ -73,6 +75,7 @@ function ordered(s: Summary): Summary {
   if (s.effort !== undefined) out.effort = s.effort;
   if (s.watchingUntil !== undefined) out.watchingUntil = s.watchingUntil;
   if (s.watching !== undefined) out.watching = s.watching;
+  if (s.backgroundUntil !== undefined) out.backgroundUntil = s.backgroundUntil;
   if (s.asleep === true) out.asleep = true;
   out.stale = s.stale;
   out.asOf = s.asOf;
@@ -264,6 +267,7 @@ export function toThreadSummary(machineId: string, s: SessionSummary, prev: Summ
     effort: s.effort,
     ...(s.watchingUntil !== undefined ? { watchingUntil: normalizeIso(s.watchingUntil) } : {}),
     ...(s.watchingUntil !== undefined && s.watching !== undefined ? { watching: s.watching } : {}),
+    ...(s.backgroundUntil !== undefined ? { backgroundUntil: normalizeIso(s.backgroundUntil) } : {}),
     ...(s.asleep === true ? { asleep: true } : {}),
     stale: false,
     asOf: now,

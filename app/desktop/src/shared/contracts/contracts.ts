@@ -11112,6 +11112,8 @@ export type ThreadSummary = {
   asOf: Timestamp;
   /** Its computer is off with no start under way (a hosted session); the next run starts it first. Absent: awake. */
   asleep?: boolean;
+  /** Until when a command its agent runs in the background may still wake it with its exit; absent when none runs, and from older nodes. */
+  backgroundUntil?: Timestamp;
   /** As reported by the runner; not narrowed to Effort because it may report other levels. */
   effort?: string;
   /** Why its latest run ended; absent while it runs and from older nodes. */
