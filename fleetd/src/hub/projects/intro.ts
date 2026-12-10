@@ -25,12 +25,20 @@ export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promis
   try {
     const project = store(hub).projectGet(r);
     if (project === undefined) return;
-    if (!again) chat(hub).systemLine(r, mergesLine(project.merges));
+    if (!again) {
+      chat(hub).activity(r, {
+        kind: "info",
+        label: project.merges === "fleetd" ? "fleetd merges PRs" : "You merge PRs on GitHub",
+        detail: mergesLine(project.merges),
+      });
+    }
     // A bot whose repo is still being cloned in (New bot and Get started make the bot first): it reads it once it's in.
     if ((project.repos ?? []).length === 0) return;
     const text = prompts(hub.db).current(r).render("lead.intro", { project: project.title });
     const out = await leads(hub).autoStart(r, text);
-    if (out.kind === "held" && !again) chat(hub).systemLine(r, waitingLine(project.title));
+    if (out.kind === "held" && !again) {
+      chat(hub).activity(r, { kind: "lead", label: "Waiting to start intro", detail: waitingLine(project.title) });
+    }
   } catch (error) {
     console.warn(`the intro of ${r.machineId}/${r.projectId} was not started:`, error);
   }

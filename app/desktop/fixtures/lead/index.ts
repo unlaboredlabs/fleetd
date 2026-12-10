@@ -65,6 +65,50 @@ function setupChanged(f: Fixture): Fixture {
   const state = setChatState(f, STOREFRONT, { needsYou: false, leadWorking: false, lastSeq: 5, lastMessageAt: t(500) });
   for (const { input } of f.answers("chat_history")) if (obj(input?.["projectRef"])["projectId"] === STOREFRONT.projectId) f.drop("chat_history", input);
   f.answer("chat_history", { projectRef: STOREFRONT }, { messages, moreBefore: false, moreAfter: false, state });
+  if (f.state.phase === "live") {
+    const feats = f.state.features ?? [];
+    if (!feats.includes("chat_activity")) f.state = { ...f.state, features: [...feats, "chat_activity"] };
+  }
+  f.drop("events_list");
+  f.answer("events_list", { projectRef: STOREFRONT }, {
+    events: [
+      {
+        seq: 103,
+        at: t(520),
+        type: "chat.activity",
+        machineId: STOREFRONT.machineId,
+        projectId: STOREFRONT.projectId,
+        summary: "Set the variables API_BASE, STRIPE_PUBLISHABLE_KEY, STRIPE_WEBHOOK_SECRET, SENTRY_DSN and FEATURE_FLAGS_URL for the bot's agents",
+        data: {
+          projectRef: STOREFRONT,
+          kind: "setup",
+          label: "Set the variables API_BASE, STRIPE_PUBLISHABLE_KEY, STRIPE_WEBHOOK_SECRET, SENTRY_DSN and FEATURE_FLAGS_URL for the bot's agents",
+          setupId: "m4",
+          setupKind: "env",
+          undone: true,
+        },
+      },
+      {
+        seq: 102,
+        at: t(530),
+        type: "chat.activity",
+        machineId: STOREFRONT.machineId,
+        projectId: STOREFRONT.projectId,
+        summary: "Renamed the bot to Storefront",
+        data: { projectRef: STOREFRONT, kind: "setup", label: "Renamed the bot to Storefront", setupId: "m3", setupKind: "title" },
+      },
+      {
+        seq: 101,
+        at: t(540),
+        type: "chat.activity",
+        machineId: STOREFRONT.machineId,
+        projectId: STOREFRONT.projectId,
+        summary: "Added the repo api",
+        data: { projectRef: STOREFRONT, kind: "setup", label: "Added the repo api", setupId: "m2", setupKind: "repo_added" },
+      },
+    ],
+    more: false,
+  });
   f.answer("project_setup_undo", undefined, { ok: true });
   return f;
 }

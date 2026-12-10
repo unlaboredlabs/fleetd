@@ -1,7 +1,7 @@
 // A bot's memory as the phone's bot Memory screen reads it, the same model as the desktop's Instructions & memory:
 // each line of its files with who taught it (a person's name, or the lead for its own), and the changes held for an
 // admin's OK on top, which an owner or admin keeps or not (memory_get with projectRef, memory_hold_answer).
-import type { HubError } from "./desktop";
+import type { HubError, MemoryChange } from "./desktop";
 
 type PersonShape = { readonly personId: string; readonly name: string };
 type AuthorShape = { readonly text: string; readonly by?: PersonShape };
@@ -19,7 +19,7 @@ export type HeldShape = {
 
 export type BotLine = { readonly text: string; readonly by?: string };
 export type BotFile = { readonly topic?: string; readonly lines: readonly BotLine[] };
-export type BotMemory = { readonly files: readonly BotFile[]; readonly held: readonly HeldShape[] };
+export type BotMemory = { readonly files: readonly BotFile[]; readonly held: readonly HeldShape[]; readonly changes: readonly MemoryChange[] };
 
 type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError };
 type Raw = (tool: string, input: unknown) => Promise<{ readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: HubError }>;
@@ -77,9 +77,10 @@ export const heldValue = (n: number): string | undefined => (n > 0 ? `${String(n
 export type BotMemoryClient = {
   read(ref: Ref): Promise<Result<BotMemory>>;
   answer(ref: Ref, messageId: string, keep: boolean): Promise<Result<null>>;
+  undo(ref: Ref, messageId: string): Promise<Result<null>>;
 };
 
-type GetOutput = { files?: FileShape[]; held?: HeldShape[] };
+type GetOutput = { files?: FileShape[]; held?: HeldShape[]; changes?: MemoryChange[] };
 
 export const botMemoryClient = (hub: { readonly call: unknown }): BotMemoryClient => {
   // The calls' types come with fleetd-contracts; read through their shape until the app's are generated.
@@ -89,10 +90,21 @@ export const botMemoryClient = (hub: { readonly call: unknown }): BotMemoryClien
       const r = await call("memory_get", { projectRef: ref });
       if (!r.ok) return r;
       const g = r.output as GetOutput;
-      return { ok: true, value: { files: (g.files ?? []).map((f) => ({ ...(f.topic === undefined ? {} : { topic: f.topic }), lines: botLines(f) })), held: g.held ?? [] } };
+      return {
+        ok: true,
+        value: {
+          files: (g.files ?? []).map((f) => ({ ...(f.topic === undefined ? {} : { topic: f.topic }), lines: botLines(f) })),
+          held: g.held ?? [],
+          changes: g.changes ?? [],
+        },
+      };
     },
     answer: async (ref, messageId, keep) => {
       const r = await call("memory_hold_answer", { projectRef: ref, messageId, keep });
+      return r.ok ? { ok: true, value: null } : r;
+    },
+    undo: async (ref, messageId) => {
+      const r = await call("memory_undo", { projectRef: ref, messageId });
       return r.ok ? { ok: true, value: null } : r;
     },
   };

@@ -22,6 +22,34 @@ group("describe", () => {
     const stored = describe(ev("request.updated", today("09:05"), { requestId: "R4", kind: "secret", state: "stored" }, "R4 stored: secret STRIPE_KEY"));
     expect(stored).toMatchObject({ text: "Secret stored", detail: "STRIPE_KEY" });
   });
+
+  it("describes chat.activity events and legacy system chat.message events while keeping Undo metadata", () => {
+    const mem = describe(
+      ev("chat.activity", today("09:10"), { projectRef: project, kind: "memory", label: "Remembered: Use pnpm.", memoryId: "m12" }),
+    );
+    expect(mem).toMatchObject({ kind: "other", text: "Remembered: Use pnpm.", undo: { kind: "memory", id: "m12" } });
+
+    const setup = describe(
+      ev("chat.activity", today("09:12"), { projectRef: project, kind: "setup", label: "Added the repo api", setupId: "m13", setupKind: "repo_added" }),
+    );
+    expect(setup).toMatchObject({ kind: "other", text: "Added the repo api", undo: { kind: "setup", id: "m13", setupKind: "repo_added" } });
+
+    const undone = describe(
+      ev("chat.activity", today("09:13"), { projectRef: project, kind: "setup", label: "Undid: Added the repo api", setupId: "m13", undone: true }),
+    );
+    expect(undone).toMatchObject({ kind: "other", text: "Undid: Added the repo api", undoes: "m13" });
+
+    const legacy = describe(
+      ev("chat.message", today("09:00"), {
+        messageId: "m2",
+        projectRef: project,
+        author: "system",
+        text: "Remembered: Use pnpm.",
+        remembered: { scope: "project", text: "Use pnpm." },
+      }),
+    );
+    expect(legacy).toMatchObject({ kind: "other", text: "Remembered: Use pnpm.", undo: { kind: "memory", id: "m2" } });
+  });
 });
 
 group("filters", () => {
@@ -33,6 +61,16 @@ group("filters", () => {
     expect(inFeed({ ...started, projectId: "other" }, project, new Set())).toBe(false);
     expect(inFeed({ ...started, machineId: "laptop" }, project, new Set())).toBe(false);
     expect(inFeed(ev("chat.message", today("10:00")), project, new Set())).toBe(false);
+    expect(inFeed(ev("chat.activity", today("10:00"), { projectRef: project, kind: "memory", label: "Remembered: Use pnpm." }), project, new Set())).toBe(true);
+    expect(inFeed(ev("chat.message", today("10:00"), { author: "system", text: "The lead restarted on devbox." }), project, new Set())).toBe(true);
+    // Held memory rules waiting on admin OK live in chat, not Activity.
+    expect(
+      inFeed(
+        ev("chat.message", today("10:00"), { author: "system", text: "Needs admin OK", remembered: { scope: "project", text: "x", hold: "waiting" } }),
+        project,
+        new Set(),
+      ),
+    ).toBe(false);
     const { machineId: _m, projectId: _p, ...paired } = ev("key.paired", today("10:00"), { deviceName: "phone" });
     expect(inFeed(paired, project, new Set())).toBe(true);
     expect(inFeed(paired, project, new Set<ActivityKind>(["agents"]))).toBe(false);

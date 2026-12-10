@@ -16,6 +16,7 @@ import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import { getMemoryChange, putMemoryChange } from "./changes_store.ts";
 import { activePeople, Memory } from "./index.ts";
 import { ended, held, type Launcher, launchOptions, nightDue, nodeAccounts, outcome, refreshPorts, RUN_LIMIT_MS, schedule } from "./refresh.ts";
 import { refreshedSummary } from "./refresh_rules.ts";
@@ -280,22 +281,20 @@ export function finish(hub: Hub, person: PersonId, completed: boolean): void {
   const trigger = t.trigger ?? "schedule";
   const after: Snapshot = Memory.of(hub).snapshot(person);
   if (items.length > 0) {
-    // Their own bot's chat shows the line; else (a bot they share, one erased while it ran) only their Memory page does.
+    // Store the tidy summary outside chat; emit transient status + Activity on their own bot when they have one.
     const only = activePeople(hub.db).length === 1;
     const own = store(hub).projectGet(t.host) !== undefined && ownBot(hub, person, t.host, only);
     const text = refreshedSummary(items);
-    let id: string;
-    if (own) {
-      id = chat(hub).add(t.host, { author: "system", text, memoryRefreshed: listed(items) }).message.messageId;
-      delete t.line;
-    } else {
-      id = reserveMessageId(hub.db);
-      const at = isoMs(hub.clock.now());
-      t.line = { messageId: id, projectRef: t.host, seq: 0, author: "system", text, createdAt: at, state: "final", memoryRefreshed: listed(items) } as ChatMessage;
-    }
+    const id = reserveMessageId(hub.db);
+    const now = hub.clock.now();
+    const at = isoMs(now);
+    const refreshed = listed(items);
+    t.line = { messageId: id, projectRef: t.host, seq: 0, author: "system", text, createdAt: at, state: "final", memoryRefreshed: refreshed } as ChatMessage;
+    putMemoryChange(hub.db, { messageId: id, projectRef: t.host, createdAt: at, text, memoryRefreshed: refreshed }, now, person);
     putLineItems(hub.db, t.host, id, items);
     // Undo all restores the files exactly only when the tidy alone wrote them meanwhile; else it goes item by item.
     if (t.outside !== true) putLineSnapshot(hub.db, id, { person, before: t.before ?? {}, after });
+    if (own) chat(hub).activity(t.host, { kind: "memory_refreshed", label: text, memoryId: id });
     t.messageId = id;
   }
   if (completed && t.readTo !== undefined) {
@@ -310,11 +309,25 @@ export function finish(hub: Hub, person: PersonId, completed: boolean): void {
   putTidy(hub.db, person, t);
 }
 
-/** `person`'s last tidy's line, for the top of their Memory page: a chat's, or the page's own. */
+/** `person`'s last tidy's line, for the top of their Memory page: stored on tidy, memory_changes, or legacy chat. */
 export function lastTidied(hub: Hub, person: PersonId): ChatMessage | undefined {
   const t = getTidy(hub.db, person);
   if (t.messageId === undefined) return undefined;
-  return t.line?.messageId === t.messageId ? t.line : chat(hub).byId(t.messageId);
+  if (t.line?.messageId === t.messageId) return t.line;
+  const stored = getMemoryChange(hub.db, t.messageId)?.change;
+  if (stored?.memoryRefreshed) {
+    return {
+      messageId: stored.messageId,
+      projectRef: stored.projectRef,
+      seq: 0,
+      author: "system",
+      text: stored.text,
+      createdAt: stored.createdAt,
+      state: "final",
+      memoryRefreshed: stored.memoryRefreshed,
+    } as ChatMessage;
+  }
+  return chat(hub).byId(t.messageId);
 }
 
 /** The line only `person`'s Memory page shows, by its id; undefined for any other. */

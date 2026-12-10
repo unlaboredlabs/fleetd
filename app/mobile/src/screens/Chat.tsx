@@ -30,7 +30,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { botNamed, chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { botNamed, chatItems, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
@@ -94,7 +94,7 @@ import { SetupChangedLine } from "./SetupChangedLine";
 import { heldLine } from "../botMemory";
 import { TURN_LINE_HEIGHT, TurnLine } from "./TurnLine";
 import { WakeRow, WakeSlot } from "./WakeRow";
-import { chatWakeIn, machineOfflineFor, staleAt } from "../wake";
+import { chatWakeIn, machineOfflineFor, staleAt, transientStatusIn } from "../wake";
 import { useNow } from "./time";
 import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
@@ -212,6 +212,22 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const lastWake = useRef<Wake | undefined>(undefined);
   if (waking !== undefined) lastWake.current = waking;
   const wake = slot.shown ? (waking ?? lastWake.current) : undefined;
+  // Live transient `chat.activity` status (or persisted wait-ending failure notice) shown under the lead's bubble until done.
+  const rawStatus = useMemo(
+    () => pickTransientStatus(state.chatActivity?.[chatKey], state.chatStates[chatKey]?.waitEndedNotice),
+    [state.chatActivity, state.chatStates, chatKey],
+  );
+  const [expiredStatusSeq, setExpiredStatusSeq] = useState<number>();
+  const statusExpiry = transientStatusExpiryMs(rawStatus);
+  useEffect(() => {
+    if (rawStatus === undefined || statusExpiry === undefined) return;
+    const timer = setTimeout(() => setExpiredStatusSeq(rawStatus.seq), Math.max(0, statusExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [rawStatus, statusExpiry]);
+  const activityStatus =
+    win !== undefined || rawStatus === undefined || (statusExpiry !== undefined && expiredStatusSeq === rawStatus.seq)
+      ? undefined
+      : transientStatusIn(state, chatKey, rawStatus.receivedAtMs);
   const live = state.hub.phase === "live";
   // Stop while the lead works, as the desktop's: chat_stop stops its running step and the project's agents, and its
   // line in the chat says what stopped. One press at a time, each its own request: the hub answers a request sent
@@ -889,8 +905,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               ListHeaderComponent={
                 <View>
                   {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
-                  {/* A cloud bot waking: its bot in the reply's place, under the newest message, until its words show. */}
-                  {wake !== undefined ? <WakeRow chatKey={chatKey} wake={wake} title={title} picture={project} /> : slot.slot ? <WakeSlot /> : null}
+                  {/* A cloud bot waking or transient system status under the lead's bubble, until done. */}
+                  {wake !== undefined || activityStatus !== undefined ? (
+                    <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
+                  ) : slot.slot ? (
+                    <WakeSlot />
+                  ) : null}
                   {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
                   <View style={{ height: composerHeight + TURN_BAND }} />
                 </View>

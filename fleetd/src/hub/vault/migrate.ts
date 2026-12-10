@@ -296,7 +296,7 @@ export async function migrateCards(hub: Hub): Promise<number> {
       }
       hub.db.conn.query("UPDATE project_settings SET card_ref = ? WHERE machine_id = ? AND project_id = ? AND card_ref = ?").run(`vault:${itemId}`, r.machineId, r.projectId, row.card_ref);
       const label = vault(hub).store.get(itemId)?.label ?? "Your card";
-      chat(hub).systemLine(r, `Your card ${label} is now in fleetd's vault.`);
+      chat(hub).activity(r, { kind: "vault", label: `Your card ${label} is now in fleetd's vault.` });
       n++;
     } catch (e) {
       console.warn(`vault: ${r.projectId}'s card not moved in yet: ${(e as Error).message}`);

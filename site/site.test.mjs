@@ -1,0 +1,150 @@
+// Unit tests for site/build.mjs (dedicated small Vercel output directory) and site/mobile-updates.mjs (R2 OTA upload
+// planner). Run by .github/site-check.mjs via `node --test site/site.test.mjs`.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { assemble, includeEntry } from "./build.mjs";
+import { assetContentType, MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+const dirs = [];
+const tempDir = (prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("site/build.mjs omits R2-served showcase media, scripts, api/ and updates/, keeps fallback media and does not mutate source home.html", () => {
+  const siteDir = tempDir("site-src-");
+  const outDir = path.join(siteDir, "dist");
+  const sourceHome = '<img src="/showcase-a-dark.jpg"><img src="/showcase-b-dark.jpg"><script>var fleetdMedia={};</script>';
+  fs.writeFileSync(path.join(siteDir, "home.html"), sourceHome);
+  fs.writeFileSync(path.join(siteDir, "404.html"), "404");
+  fs.writeFileSync(path.join(siteDir, "install.sh"), "#!/bin/sh\n");
+  fs.writeFileSync(path.join(siteDir, "README.md"), "docs");
+  fs.writeFileSync(path.join(siteDir, "vercel.json"), "{}");
+  fs.writeFileSync(path.join(siteDir, ".stale-terms"), "old");
+  fs.writeFileSync(path.join(siteDir, "media.mjs"), "// script");
+  fs.writeFileSync(path.join(siteDir, "build.mjs"), "// script");
+  fs.writeFileSync(path.join(siteDir, "site.test.mjs"), "// test");
+  fs.writeFileSync(path.join(siteDir, "showcase-a-dark.jpg"), "a-jpg");
+  fs.writeFileSync(path.join(siteDir, "showcase-a-dark.webm"), "a-webm");
+  fs.writeFileSync(path.join(siteDir, "showcase-b-dark.jpg"), "b-jpg");
+  fs.mkdirSync(path.join(siteDir, ".well-known"));
+  fs.writeFileSync(path.join(siteDir, ".well-known", "security.txt"), "Contact: security@fleetd.sh\n");
+  fs.mkdirSync(path.join(siteDir, "api"));
+  fs.writeFileSync(path.join(siteDir, "api", "download-mac.mjs"), "export function GET() {}");
+  fs.mkdirSync(path.join(siteDir, "updates", "edge"), { recursive: true });
+  fs.writeFileSync(path.join(siteDir, "updates", "edge", "served.txt"), "edge");
+  fs.mkdirSync(path.join(siteDir, "docs"));
+  fs.writeFileSync(path.join(siteDir, "docs", "index.html"), "docs");
+
+  const urls = new Map([
+    ["showcase-a-dark.jpg", "https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg"],
+    ["showcase-a-dark.webm", "https://media.unlabored.net/showcase-a-dark.2222222222222222.webm"],
+  ]);
+  const res = assemble({ siteDir, outDir, urls });
+
+  assert.ok(res.count > 0);
+  // Source home.html stays untouched.
+  assert.equal(fs.readFileSync(path.join(siteDir, "home.html"), "utf8"), sourceHome);
+  // Rewritten dist/home.html points showcase-a at R2 and leaves showcase-b local.
+  const builtHome = fs.readFileSync(path.join(outDir, "home.html"), "utf8");
+  assert.ok(builtHome.includes("https://media.unlabored.net/showcase-a-dark.1111111111111111.jpg"));
+  assert.ok(builtHome.includes("https://media.unlabored.net/showcase-a-dark.2222222222222222.webm"));
+  assert.ok(builtHome.includes('src="/showcase-b-dark.jpg"'));
+  // R2-served media are omitted from dist/, while un-uploaded fallback media stay.
+  assert.equal(fs.existsSync(path.join(outDir, "showcase-a-dark.jpg")), false);
+  assert.equal(fs.existsSync(path.join(outDir, "showcase-a-dark.webm")), false);
+  assert.equal(fs.existsSync(path.join(outDir, "showcase-b-dark.jpg")), true);
+  // Site pages, installer, .well-known and built docs are included.
+  assert.equal(fs.existsSync(path.join(outDir, "404.html")), true);
+  assert.equal(fs.existsSync(path.join(outDir, "install.sh")), true);
+  assert.equal(fs.existsSync(path.join(outDir, ".well-known", "security.txt")), true);
+  assert.equal(fs.existsSync(path.join(outDir, "docs", "index.html")), true);
+  // Repo/build/server/OTA entries stay out of dist/.
+  for (const excluded of ["README.md", "vercel.json", ".stale-terms", "media.mjs", "build.mjs", "site.test.mjs", "api", "updates", "dist"]) {
+    assert.equal(fs.existsSync(path.join(outDir, excluded)), false);
+    assert.equal(includeEntry(excluded, new Set()), false);
+  }
+});
+
+test("site/mobile-updates.mjs plans deduplicated immutable assets, no-store manifests/texts, and prunes only stale manifests", () => {
+  const dir = tempDir("ota-dir-");
+  fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "stage10", "rt1"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "rt1"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "back", "rt1"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "assets", "old.bundle"), "old");
+  fs.writeFileSync(path.join(dir, "assets", "new.bundle"), "new");
+  fs.writeFileSync(path.join(dir, "assets", "icon.png"), "png");
+  fs.writeFileSync(path.join(dir, "stage10", "rt1", "ios"), "manifest-10");
+  fs.writeFileSync(path.join(dir, "rt1", "ios"), "manifest-all");
+  fs.writeFileSync(path.join(dir, "back", "rt1", "ios"), "back-copy");
+  fs.writeFileSync(path.join(dir, "served.txt"), "stage10 ios rt1 u1\n");
+
+  const held = new Set([
+    "updates/edge/assets/old.bundle",
+    "updates/edge/assets/older-still-kept.bundle",
+    "updates/edge/rt0/ios",
+    "updates/edge/stage10/rt0/ios",
+    "updates/edge/rt1/ios",
+    "updates/stable/rt0/ios",
+  ]);
+  const plan = planUpload("edge", dir, held);
+
+  assert.equal(plan.skippedAssets, 1);
+  assert.deepEqual(
+    plan.assets.map((a) => [a.key, a.contentType, a.cacheControl]),
+    [
+      ["updates/edge/assets/icon.png", "image/png", "public, max-age=31536000, immutable"],
+      ["updates/edge/assets/new.bundle", "application/javascript", "public, max-age=31536000, immutable"],
+    ],
+  );
+  assert.deepEqual(
+    plan.manifests.map((m) => [m.key, m.contentType, m.cacheControl]),
+    [
+      ["updates/edge/rt1/ios", MANIFEST_TYPE, "no-store"],
+      ["updates/edge/stage10/rt1/ios", MANIFEST_TYPE, "no-store"],
+    ],
+  );
+  assert.deepEqual(
+    plan.texts.map((t) => [t.key, t.contentType, t.cacheControl]),
+    [["updates/edge/served.txt", "text/plain; charset=utf-8", "no-store"]],
+  );
+  // Stale manifests for edge are removed; assets and other channels are untouched; back/ is never uploaded.
+  assert.deepEqual(plan.stale, ["updates/edge/rt0/ios", "updates/edge/stage10/rt0/ios"]);
+  assert.equal(assetContentType("assets/a.ttf"), "font/ttf");
+  assert.equal(assetContentType("assets/a.bin"), "application/octet-stream");
+});
+
+test("site/mobile-updates.mjs --require-r2 exits non-zero when R2 env vars are missing so rollout never advances mobile-updates.tar.gz without R2", () => {
+  const dir = tempDir("ota-env-");
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.R2_ACCOUNT_ID;
+  delete cleanEnv.R2_ACCESS_KEY_ID;
+  delete cleanEnv.R2_SECRET_ACCESS_KEY;
+
+  const strict = spawnSync(process.execPath, [path.join(HERE, "mobile-updates.mjs"), "upload", "edge", dir, "--require-r2"], {
+    env: cleanEnv,
+    encoding: "utf8",
+  });
+  assert.equal(strict.status, 1);
+  assert.match(strict.stderr, /R2_ACCOUNT_ID/);
+
+  const optional = spawnSync(process.execPath, [path.join(HERE, "mobile-updates.mjs"), "upload", "edge", dir], {
+    env: cleanEnv,
+    encoding: "utf8",
+  });
+  assert.equal(optional.status, 0);
+  assert.match(optional.stdout, /skipped/);
+});

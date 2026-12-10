@@ -70,29 +70,31 @@ function endedBefore(hub: Hub, r: ProjectRef, threadId: string, seq: number): nu
 
 /**
  * At a completed turn of the project's lead (`thread`, ended by event `seq`), its replies landed: the person's last
- * message, when the turn left it with no reply, is asked for once, then said in the chat to have none.
+ * message, when the turn left it with no reply, is asked for once, then reported as a status/Activity event ending the
+ * wait. Returns true when it ended the wait (caller updates chat state).
  */
-export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): void {
+export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): boolean {
   leadWiring(hub).hooks.unansweredOk ??= (p) => stillUnanswered(hub, p);
   const c = chat(hub);
   const k = `${r.machineId}/${r.projectId}`;
   const m = c.lastHuman(r);
   if (!m || c.isHeld(m) || c.sinceHuman(r).length > 0 || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
     asked(hub).delete(k);
-    return;
+    return false;
   }
   const prev = asked(hub).get(k);
   if (prev?.messageId === m.messageId && !prev.deferred) {
     // The ask is still debouncing and hasn't reached the lead yet: let it flush before giving up.
-    if (leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.line === "unanswered")) return;
+    if (leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.line === "unanswered")) return false;
     asked(hub).delete(k);
-    c.add(r, { author: "system", text: NO_REPLY_LINE, source: `unanswered:${m.messageId}`, endsWait: true });
-    return;
+    c.activity(r, { kind: "lead", tone: "warning", label: NO_REPLY_LINE, endsWait: true, source: `unanswered:${m.messageId}` });
+    return true;
   }
   if (!(prev?.messageId === m.messageId && prev.deferred)) {
     const before = endedBefore(hub, r, thread.threadId, seq);
-    if (before !== undefined && (parseMs(m.createdAt) ?? 0) <= before) return;
+    if (before !== undefined && (parseMs(m.createdAt) ?? 0) <= before) return false;
   }
   asked(hub).set(k, { messageId: m.messageId });
   leads(hub).wakes.trigger(r, { kind: "line", line: "unanswered", text: askLine(m.text) });
+  return false;
 }

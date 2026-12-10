@@ -15,7 +15,7 @@ import type { ProjectRef } from "./slots";
 import { InlineText } from "./text";
 import s from "./view.module.css";
 
-export function RememberedUndo({ project, message }: { project: ProjectRef; message: ChatMessage }) {
+export function RememberedUndo({ project, message, onUndone }: { project: ProjectRef; message: ChatMessage; onUndone?: () => void }) {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -35,7 +35,8 @@ export function RememberedUndo({ project, message }: { project: ProjectRef; mess
     setFailed(null);
     void layer.call("memory_undo", { projectRef: project, messageId: message.messageId }).then((out) => {
       setBusy(false);
-      if (!out.ok) setFailed(out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
+      if (out.ok) onUndone?.();
+      else setFailed(out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
     });
   };
   return (
@@ -87,7 +88,7 @@ export function tidied(text: string, refreshed: MemoryRefreshed): string {
   return `Memory tidied: ${parts.join(", ")}`;
 }
 
-function useUndo(project: ProjectRef, message: ChatMessage) {
+function useUndo(project: ProjectRef, message: ChatMessage, onUndone?: (item?: number) => void) {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -97,7 +98,8 @@ function useUndo(project: ProjectRef, message: ChatMessage) {
     const input = item === undefined ? { projectRef: project, messageId: message.messageId } : { projectRef: project, messageId: message.messageId, item };
     void layer.call("memory_undo", input).then((out) => {
       setBusy(false);
-      if (!out.ok) setFailed(out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
+      if (out.ok) onUndone?.(item);
+      else setFailed(out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
     });
   };
   return { busy, failed, undo };
@@ -135,8 +137,20 @@ function Change({ item, busy, onUndo }: { item: RememberedItem; busy: boolean; o
  * A "Memory refreshed" line: how many entries it added, updated and removed, with Undo all while two or more can be
  * undone, or any the line doesn't list. It opens to each change it lists, with its Undo, then how many more it made.
  */
-export function RefreshedChanges({ project, message, refreshed, at }: { project: ProjectRef; message: ChatMessage; refreshed: MemoryRefreshed; at: string }) {
-  const { busy, failed, undo } = useUndo(project, message);
+export function RefreshedChanges({
+  project,
+  message,
+  refreshed,
+  at,
+  onUndone,
+}: {
+  project: ProjectRef;
+  message: ChatMessage;
+  refreshed: MemoryRefreshed;
+  at: string;
+  onUndone?: () => void;
+}) {
+  const { busy, failed, undo } = useUndo(project, message, onUndone);
   const [shown, setShown] = useState(false);
   const total = refreshed.total ?? refreshed.items.length;
   const unlisted = total - refreshed.items.length;
@@ -190,8 +204,18 @@ export function RefreshedChanges({ project, message, refreshed, at }: { project:
  * A "Memory tidied" line, opened: Undo all while two or more can be undone, or any the line doesn't list, then each
  * change it lists, with its Undo, then how many more it made.
  */
-export function RefreshedBody({ project, message, refreshed }: { project: ProjectRef; message: ChatMessage; refreshed: MemoryRefreshed }) {
-  const { busy, failed, undo } = useUndo(project, message);
+export function RefreshedBody({
+  project,
+  message,
+  refreshed,
+  onUndone,
+}: {
+  project: ProjectRef;
+  message: ChatMessage;
+  refreshed: MemoryRefreshed;
+  onUndone?: (item?: number) => void;
+}) {
+  const { busy, failed, undo } = useUndo(project, message, onUndone);
   const total = refreshed.total ?? refreshed.items.length;
   const unlisted = total - refreshed.items.length;
   const listedOpen = refreshed.items.filter((i) => !i.undone).length;

@@ -241,7 +241,7 @@ export function registerImportAndRefresh(tools: Registry): void {
       ...(why === undefined ? {} : { why }),
       next:
         why === undefined
-          ? "Refreshing: a line in the chat lists what it changed, with Undo; nothing changed posts nothing."
+          ? "Refreshing: changes pass briefly as a status and stay in Settings › Memory and Activity with Undo; nothing changed posts nothing."
           : "Nothing started; the nightly pass goes on as before.",
     };
   });

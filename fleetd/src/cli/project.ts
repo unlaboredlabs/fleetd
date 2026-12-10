@@ -309,7 +309,7 @@ async function stop(client: McpClient, out: Out, v: Parsed) {
     projectRef: { machineId: machine, projectId: s(project, "/projectId") },
     clientRequestId: clientRequestId(),
   });
-  out.success(`${title}: ${s(body, "/message/text")}`);
+  out.success(`${title}: ${s(body, "/summary") || s(body, "/message/text")}`);
 }
 
 const find = (client: McpClient, v: Parsed) => findTarget(client, v.positionals[0]);

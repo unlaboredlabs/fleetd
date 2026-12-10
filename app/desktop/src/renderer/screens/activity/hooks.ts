@@ -6,7 +6,7 @@ import { useData, useDataLayer, useToolPages } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import type { ProjectKey } from "../shell/routes";
 import { useDmsServed } from "../dms/hooks";
-import { DM_EVENT, hubWideFor, inFeed, linesOf, typesFor, type KindFilter, type Line } from "./model";
+import { ACTIVITY_EVENT, DM_EVENT, hubWideFor, inFeed, linesOf, typesFor, type KindFilter, type Line } from "./model";
 import { useActivitySeen } from "./seen";
 
 /** Events per page: about two screens of rows. */
@@ -56,16 +56,17 @@ export interface ActivityFeed {
 
 /** `project`'s activity under `filter`: the pages read so far, with what streamed in since above them. */
 export function useActivityFeed(project: ProjectKey, filter: KindFilter, enabled = true): ActivityFeed {
-  // A hub from before DMs isn't asked for their events.
+  // Hubs before DMs or chat_activity reject unknown event types in events_list.
   const dms = useDmsServed();
+  const chatActivityServed = useData((s) => s.features.includes("chat_activity"));
   const input = useMemo(
     () => ({
       projectRef: { machineId: project.machineId, projectId: project.projectId },
-      types: typesFor(filter).filter((t) => dms || t !== DM_EVENT),
+      types: typesFor(filter).filter((t) => (dms || t !== DM_EVENT) && (chatActivityServed || t !== ACTIVITY_EVENT)),
       hubWide: hubWideFor(filter),
       limit: PAGE,
     }),
-    [project.machineId, project.projectId, filter, dms],
+    [project.machineId, project.projectId, filter, dms, chatActivityServed],
   );
   const pages = useToolPages("events_list", input, olderThan, { enabled });
   const streamed = useStreamed(project);

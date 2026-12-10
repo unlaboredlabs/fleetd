@@ -1,0 +1,108 @@
+// Pure chat visibility & transient activity status rules shared by desktop, web, and mobile.
+// Chat keeps only messages (human, lead, agent/relay) and items waiting on the person (open approval cards,
+// open sign-in/secret forms, open 1Password import cards, and held memory rules waiting for an admin's OK).
+// Every other system line passes as a transient status under the lead's bubble and lives in Activity.
+import type { ChatActivityKind, ChatMessage, ChatWaitNotice } from "./contracts";
+
+/** How long a quiet transient status (e.g. "Remembered: …", "Stopped the lead.") stays visible before clearing. */
+export const TRANSIENT_STATUS_MS = 4_500;
+
+/** A live `chat.activity` event shown transiently under the lead's bubble. */
+export interface TransientStatus {
+  readonly seq: number;
+  readonly label: string;
+  readonly detail?: string | undefined;
+  readonly kind?: ChatActivityKind | undefined;
+  readonly tone?: "quiet" | "warning" | "danger" | undefined;
+  readonly endsWait?: true | undefined;
+  /** Event timestamp on the hub's clock (epoch ms). */
+  readonly eventMs: number;
+  /** Local wall-clock timestamp when the event arrived live in this client (epoch ms). */
+  readonly receivedAtMs: number;
+}
+
+/** Whether a chat message belongs in the chat view: only messages and what currently waits on the person. */
+export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
+  if (m.item !== undefined) return m.item.state === "open";
+  if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
+  if (m.author === "system") return m.remembered?.hold === "waiting";
+  return true;
+}
+
+const ms = (at: string | undefined): number | undefined => {
+  if (at === undefined) return undefined;
+  const t = Date.parse(at);
+  return Number.isNaN(t) ? undefined : t;
+};
+
+/** Timestamp (hub epoch ms) of the newest visible final lead message in `messages`, or undefined. */
+export function latestLeadAt(messages: readonly Pick<ChatMessage, "author" | "state" | "createdAt" | "item" | "vaultImport" | "remembered">[] | undefined): number | undefined {
+  if (messages === undefined) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m === undefined) continue;
+    if (m.author === "lead" && m.state === "final" && m.item === undefined && m.vaultImport === undefined) {
+      return ms(m.createdAt);
+    }
+  }
+  return undefined;
+}
+
+/** Problem statuses where the lead cannot run stay visible in the status slot until the person sends again or the lead works. */
+export const isStickyStatus = (s: Pick<TransientStatus, "endsWait" | "tone">): boolean =>
+  s.endsWait === true && (s.tone === "warning" || s.tone === "danger");
+
+/** When a transient status automatically expires on the local clock (epoch ms), or undefined if sticky. */
+export const transientStatusExpiryMs = (s: TransientStatus | undefined): number | undefined =>
+  s === undefined || isStickyStatus(s) ? undefined : s.receivedAtMs + TRANSIENT_STATUS_MS;
+
+/** Projects a hub-persisted `ProjectChatState.waitEndedNotice` into a sticky `TransientStatus`. */
+export function noticeStatusOf(notice: ChatWaitNotice | undefined): TransientStatus | undefined {
+  if (notice === undefined) return undefined;
+  const eventMs = ms(notice.at);
+  if (eventMs === undefined) return undefined;
+  return {
+    seq: 0,
+    label: notice.label,
+    kind: "lead",
+    tone: notice.tone,
+    endsWait: true,
+    eventMs,
+    receivedAtMs: eventMs,
+  };
+}
+
+/** Chooses the newest transient status between a live `chat.activity` event and a persisted `waitEndedNotice`. */
+export function pickTransientStatus(live: TransientStatus | undefined, persisted: ChatWaitNotice | undefined): TransientStatus | undefined {
+  const fallback = noticeStatusOf(persisted);
+  if (live === undefined) return fallback;
+  if (fallback === undefined) return live;
+  return live.eventMs >= fallback.eventMs ? live : fallback;
+}
+
+/**
+ * Returns `status` while it should currently show under the lead's bubble, or undefined once superseded or expired.
+ */
+export function activeTransientStatus(
+  status: TransientStatus | undefined,
+  opts: {
+    readonly nowMs: number;
+    readonly working?: boolean | undefined;
+    readonly sending?: boolean | undefined;
+    readonly askedMs?: number | undefined;
+    readonly latestLeadMs?: number | undefined;
+  },
+): TransientStatus | undefined {
+  if (status === undefined) return undefined;
+  // An in-flight send or newer message from the person supersedes any earlier status.
+  if (opts.sending === true) return undefined;
+  if (opts.askedMs !== undefined && opts.askedMs > status.eventMs) return undefined;
+  if (isStickyStatus(status)) {
+    if (opts.working === true) return undefined;
+    if (opts.latestLeadMs !== undefined && opts.latestLeadMs > status.eventMs) return undefined;
+    return status;
+  }
+  // A newer lead reply supersedes quiet statuses from before it.
+  if (opts.latestLeadMs !== undefined && opts.latestLeadMs > status.eventMs) return undefined;
+  return opts.nowMs - status.receivedAtMs < TRANSIENT_STATUS_MS ? status : undefined;
+}

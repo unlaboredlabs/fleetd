@@ -68,7 +68,9 @@ jobs:
           ACTION: ${{ inputs.action }}
           BUILD: ${{ inputs.build }}
           ROLLOUT_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
-          SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: bun .github/release/rollout.ts "$ACTION" "$BUILD"
 
   ticker:
@@ -91,7 +93,9 @@ jobs:
       - name: Tick while a build is moving
         env:
           GH_TOKEN: ${{ github.token }}
-          SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           end=$(( $(date +%s) + 340 * 60 ))
           while :; do

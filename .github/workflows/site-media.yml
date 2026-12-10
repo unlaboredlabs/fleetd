@@ -1,14 +1,16 @@
 name: Site media
 
 # Puts the landing page's clips and posters (site/showcase-*) the fleetd-media R2 bucket doesn't hold yet, under
-# content-hashed names, then asks Vercel for a fresh deploy of main, whose build points the page at them
-# (site/media.mjs, site/README.md, Media). Skips, and passes, while the R2 secrets aren't set.
+# content-hashed names, asks Vercel for a fresh deploy of main if production still serves any from Vercel
+# (site/media.mjs, site/README.md, Media), and syncs the phone app's over-the-air update channels from GitHub releases
+# to R2 (site/mobile-updates.mjs). Skips, and passes, while the R2 secrets aren't set.
 on:
   push:
     branches: [main]
     paths:
       - site/showcase-*
       - site/media.mjs
+      - site/mobile-updates.mjs
       - .github/workflows/site-media.yml
   workflow_dispatch:
 
@@ -35,3 +37,9 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+      - name: Sync phone app updates to R2
+        run: node site/mobile-updates.mjs sync
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

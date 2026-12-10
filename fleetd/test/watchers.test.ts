@@ -2,6 +2,7 @@
 // one line in the chat only when something is off. GitHub, the sessions and their answers are fakes on a fake clock.
 import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { automations, type NewAutomation } from "../src/hub/automations/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -52,7 +53,9 @@ function setup(answers: Record<string, unknown> = {}) {
     },
   };
   watchers(t.hub).port = ports;
-  return { ...t, launched, stopped, said, asked, github };
+  const wakes: Trigger[] = [];
+  leadWakes(t.hub).trigger = (_r, trigger) => void wakes.push(trigger);
+  return { ...t, launched, stopped, said, asked, github, wakes };
 }
 
 /** Main's CI on acme/shop: its head with one failed and one passed check. */
@@ -98,8 +101,8 @@ const orders = (hub: Hub) => hub.db.all<{ n: number }>("SELECT n FROM workstream
 const ended = (hub: Hub, threadId: string, type: "thread.completed" | "thread.failed" = "thread.completed") =>
   events(hub).append({ at: isoMs(hub.clock.now()), type, machineId: PROJECT.machineId, threadId, summary: "ended", data: { threadId } });
 
-test("a look that finds a failed check posts one line with its evidence, opens no order and keeps its cost", async () => {
-  const { hub, launched, said } = setup(failing());
+test("a look that finds a failed check records Activity and wakes the lead with its evidence, opens no order and keeps its cost", async () => {
+  const { hub, launched, said, wakes } = setup(failing());
   const [a] = automations(hub).create(watcher(watch("main_ci")));
   watchers(hub).start();
   const run = await automations(hub).run(a.automationId, { kind: "manual", by: "human" });
@@ -124,10 +127,19 @@ test("a look that finds a failed check posts one line with its evidence, opens n
   expect(done.costUsd).toBe(0.0123);
   expect(done.workstreamId).toBeUndefined();
   expect(orders(hub)).toBe(0);
-  expect(chatLines(hub)).toEqual([`Main's CI: ${done.said}`]);
-  // Its run links that line, so its row opens it in the chat.
-  const line = hub.db.all<{ n: number }>("SELECT n FROM chat_messages ORDER BY seq DESC LIMIT 1")[0]!.n;
-  expect(done.messageId).toBe(`m${line}`);
+  // No persistent system line is added to chat; Activity records it and the lead is woken with the facts so it writes in its own words.
+  expect(chatLines(hub)).toEqual([]);
+  expect(events(hub).page(0, ["chat.activity"]).events.map((e) => (e.data as { kind?: string; label: string }))).toEqual([
+    expect.objectContaining({ kind: "automation", label: `Main's CI: ${done.said}` }),
+  ]);
+  expect(wakes).toEqual([
+    {
+      kind: "line",
+      line: "event",
+      text: expect.stringContaining(`Watcher "Main's CI" found something: ${done.said}`),
+    },
+  ]);
+  expect(done.messageId).toBeUndefined();
   // Its end is an automation.run event, so the apps read the row and its runs again.
   const ran = events(hub).page(0, ["automation.run"]).events;
   expect(ran.at(-1)?.data).toMatchObject({ runId: done.runId, state: "done", automationId: a.automationId });

@@ -47,15 +47,64 @@ export const THREAD_END_TYPES_SQL = "type IN ('thread.completed', 'thread.failed
 
 const withSeq = (event: NewEvent, seq: number): HubEvent => ({ ...event, seq });
 
-/** `EventLog.projectPage`'s query: each half walks `events_by_project` newest first and stops at the limit. */
-const PROJECT_PAGE = `SELECT seq, data FROM (
-         SELECT seq, data FROM events
-          WHERE machine_id = $machine AND json_extract(data, '$.projectId') = $project
-            AND seq < COALESCE($before, 9223372036854775807)
-            AND ($types IS NULL OR type IN (SELECT value FROM json_each($types)))
-          ORDER BY seq DESC LIMIT $limit)
+/**
+ * `EventLog.projectPage`'s query: each half walks `events_by_project` newest first and stops at the limit.
+ * When `$legacy_sys` is set (`chat.activity` requested without `chat.message`), pre-migration `author: "system"`
+ * `chat.message` events are included; ones whose `data.message` was omitted (> 1800 B) hydrate from `chat_messages`
+ * by primary key `n` so Activity shows full text and Undo, and > 1800 B waiting held rules stay filtered out.
+ */
+const PROJECT_PAGE = `SELECT seq, data, msg_data FROM (
+         SELECT events.seq AS seq, events.data AS data,
+                CASE WHEN $legacy_sys AND events.type = 'chat.message'
+                          AND json_extract(events.data, '$.data.author') = 'system'
+                          AND json_extract(events.data, '$.data.message') IS NULL
+                     THEN cm.data ELSE NULL END AS msg_data
+           FROM events
+           LEFT JOIN chat_messages cm
+             ON $legacy_sys
+            AND events.type = 'chat.message'
+            AND json_extract(events.data, '$.data.author') = 'system'
+            AND json_extract(events.data, '$.data.message') IS NULL
+            AND cm.n = CASE WHEN json_extract(events.data, '$.data.messageId') GLOB 'm[0-9]*'
+                            THEN CAST(SUBSTR(json_extract(events.data, '$.data.messageId'), 2) AS INTEGER) END
+            AND cm.machine_id = events.machine_id
+            AND cm.project_id = json_extract(events.data, '$.projectId')
+          WHERE events.machine_id = $machine AND json_extract(events.data, '$.projectId') = $project
+            AND events.seq < COALESCE($before, 9223372036854775807)
+            AND ($types IS NULL
+              OR events.type IN (SELECT value FROM json_each($types))
+              OR ($legacy_sys AND events.type = 'chat.message'
+                  AND json_extract(events.data, '$.data.author') = 'system'
+                  AND COALESCE(
+                        json_extract(events.data, '$.data.message.remembered.hold'),
+                        json_extract(cm.data, '$.remembered.hold'),
+                        ''
+                      ) != 'waiting'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM events e2
+                     WHERE e2.type = 'chat.activity'
+                       AND e2.machine_id = events.machine_id
+                       AND json_extract(e2.data, '$.projectId') = json_extract(events.data, '$.projectId')
+                       AND (
+                         (json_extract(e2.data, '$.data.memoryId') = json_extract(events.data, '$.data.messageId')
+                           AND (COALESCE(json_extract(e2.data, '$.data.undone'), 0) != 1
+                                OR COALESCE(
+                                     json_extract(events.data, '$.data.message.remembered.hold'),
+                                     json_extract(cm.data, '$.remembered.hold')
+                                   ) IS NOT NULL))
+                         OR (COALESCE(
+                               json_extract(events.data, '$.data.message.remembered.hold'),
+                               json_extract(cm.data, '$.remembered.hold')
+                             ) = 'dropped'
+                             AND json_extract(e2.data, '$.data.label') = COALESCE(
+                                   json_extract(events.data, '$.data.message.text'),
+                                   json_extract(cm.data, '$.text')
+                                 ))
+                       )
+                  )))
+          ORDER BY events.seq DESC LIMIT $limit)
        UNION ALL
-       SELECT seq, data FROM (
+       SELECT seq, data, NULL AS msg_data FROM (
          SELECT seq, data FROM events
           WHERE $hub_wide AND machine_id IS NULL AND json_extract(data, '$.projectId') IS NULL
             AND seq < COALESCE($before, 9223372036854775807)
@@ -77,6 +126,7 @@ const TYPE_PAGE_SQL = `SELECT seq, data FROM events
        ORDER BY seq LIMIT $limit`;
 
 type Row = { seq: number; data: string };
+type ProjectRow = Row & { msg_data: string | null };
 
 /** `EventLog.appendedMs`'s query: the project's events newest first (`events_by_project`), the thread's of the types. */
 const THREAD_LAST = `SELECT created_ms FROM events
@@ -224,16 +274,29 @@ export class EventLog {
     hubWide: boolean,
     limit: number,
   ): { events: HubEvent[]; more: boolean } {
-    const rows = this.db.all<Row>(PROJECT_PAGE, {
+    const legacySys = types !== undefined && types.includes("chat.activity") && !types.includes("chat.message");
+    const rows = this.db.all<ProjectRow>(PROJECT_PAGE, {
       before: before ?? null,
       types: types ? JSON.stringify(types) : null,
+      legacy_sys: legacySys ? 1 : 0,
       machine: project.machineId,
       project: project.projectId,
       hub_wide: hubWide ? 1 : 0,
       limit: limit + 1,
     });
     return {
-      events: rows.slice(0, limit).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq)),
+      events: rows.slice(0, limit).map((r) => {
+        const ev = withSeq(JSON.parse(r.data) as NewEvent, r.seq);
+        if (r.msg_data !== null && ev.type === "chat.message" && ev.data !== undefined && typeof ev.data === "object" && !Array.isArray(ev.data)) {
+          const d = ev.data as Record<string, unknown>;
+          if (d["message"] === undefined) {
+            try {
+              return { ...ev, data: { ...d, message: JSON.parse(r.msg_data) } };
+            } catch {}
+          }
+        }
+        return ev;
+      }),
       more: rows.length > limit,
     };
   }

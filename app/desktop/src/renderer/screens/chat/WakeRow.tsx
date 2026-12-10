@@ -10,6 +10,7 @@
 // out as the next rises in. A failed try slumps, with one plain reason and a Try again that counts down to the start's
 // own retry and goes at once when pressed; a press that starts nothing says why beside it.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { TransientStatus } from "../../../shared/chatActivity";
 import type { StepLabel } from "../../../shared/steps";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
@@ -22,7 +23,7 @@ import { usePicture } from "../projects/ProjectAvatar";
 import { activityWords, useStepWords } from "../../src/stepWords";
 import { leadTurnSince } from "./activity";
 import type { ProjectRef } from "./slots";
-import { useChatWake, useHubNow } from "./wake";
+import { useChatWake, useHubNow, useTransientStatus } from "./wake";
 import s from "./wake.module.css";
 
 /** The size of the bot in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
@@ -35,8 +36,13 @@ const BOT_SIZE = 36;
 export function WakeRow({ project, writing, shown }: { project: ProjectRef; writing: boolean; shown: boolean }) {
   const key = projectKey(project);
   const live = useChatWake(key, writing);
+  const status = useTransientStatus(key);
   const [last, setLast] = useState(live);
   if (live !== undefined && live !== last) setLast(live);
+  // A transient system activity when the lead is idle (or just ended a wait) reuses the exact same row under the lead's bubble.
+  if (live === undefined && status !== undefined) {
+    return <ActivityStatus project={project} status={status} />;
+  }
   const wake = live ?? last;
   if (!shown || wake === undefined)
     return (
@@ -44,10 +50,29 @@ export function WakeRow({ project, writing, shown }: { project: ProjectRef; writ
         <span className={s.bot} />
       </div>
     );
-  return <Woken project={project} wake={wake} />;
+  return <Woken project={project} wake={wake} status={status} />;
 }
 
-function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
+/** Transient status from a live `chat.activity` event, shown under the lead's bubble until done. */
+function ActivityStatus({ project, status }: { project: ProjectRef; status: TransientStatus }) {
+  const key = projectKey(project);
+  const summary = useData((d) => d.projects[key]);
+  const picture = usePicture(summary);
+  const pose = status.tone === "danger" ? "error" : "idle";
+  const toneClass = status.tone === "danger" ? s.statusDanger : status.tone === "warning" ? s.statusWarning : undefined;
+  return (
+    <div className={s.row} data-wake="activity" data-glide="row" role="status" aria-label={status.label} title={status.detail}>
+      <span className={s.bot}>
+        <Avatar name={summary?.title ?? ""} size={BOT_SIZE} src={picture} bot={pose} color={summary?.avatarColor} shape={summary?.avatarShape} />
+      </span>
+      <span className={toneClass === undefined ? s.reason : `${s.reason} ${toneClass}`}>
+        <Swap id={`activity:${String(status.seq)}`}>{status.label}</Swap>
+      </span>
+    </div>
+  );
+}
+
+function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; status?: TransientStatus | undefined }) {
   const key = projectKey(project);
   const summary = useData((d) => d.projects[key]);
   const picture = usePicture(summary);
@@ -67,8 +92,11 @@ function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
   const plain = wake.phase === "held" || wake.phase === "unstarted";
   // The step at work: its words give way to the next, the time beside them counts on.
   const step = working && wakeWords(wake, now) === undefined;
+  const activityLabel = step && status !== undefined && status.endsWait !== true ? status.label : undefined;
   const words =
-    said === undefined ? undefined : step ? (
+    activityLabel !== undefined ? (
+      <Swap id={`activity:${String(status?.seq)}`}>{activityLabel}</Swap>
+    ) : said === undefined ? undefined : step ? (
       <Swap id={lineKey(wake, said.words)}>
         <StepText text={said.words} />
       </Swap>
@@ -80,7 +108,7 @@ function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
     );
   // A live status for what it does, never its clock: a ticking count read out every second drowns everything else.
   return (
-    <div className={s.row} data-wake={wake.phase} data-glide="row" role="status" aria-label={said === undefined ? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking") : plainWords(said.words)}>
+    <div className={s.row} data-wake={wake.phase} data-glide="row" role="status" aria-label={activityLabel ?? (said === undefined ? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking") : plainWords(said.words))}>
       <span className={s.bot}>
         <Avatar name={summary?.title ?? ""} size={BOT_SIZE} src={picture} bot={wakePose(wake, stirred)} color={summary?.avatarColor} shape={summary?.avatarShape} />
       </span>

@@ -9,6 +9,8 @@ import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
 import { registerLeadCalls as checklistCalls } from "../checklist/calls.ts";
 import { chat } from "../chat/index.ts";
+import { state as chatStateUpdate } from "../chat/flow.ts";
+import { mcpDownWake } from "../chat/lead_text.ts";
 import { latestRun } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
@@ -72,9 +74,14 @@ function follow(hub: Hub, types: HubEventType[], fn: (e: import("../../shared/co
 export function mcpSkipped(hub: Hub, thread: { machineId: string; threadId: string }, change: McpStartChange, at: string | undefined): void {
   const lead = leads(hub).records.leadsList().find((l) => l.projectRef.machineId === thread.machineId && l.threadId === thread.threadId);
   if (!lead) return;
-  const start = `${thread.threadId}:${at ?? ""}`;
-  if (change.down.length > 0) chat(hub).add(lead.projectRef, { author: "system", text: skippedLine(change.down), source: `mcp_down:${start}` });
-  if (change.back.length > 0) chat(hub).add(lead.projectRef, { author: "system", text: backLine(change.back), source: `mcp_back:${start}` });
+  void at;
+  if (change.down.length > 0) {
+    chat(hub).activity(lead.projectRef, { kind: "connection", tone: "warning", label: skippedLine(change.down) });
+    leadWakes(hub).trigger(lead.projectRef, { kind: "line", line: "event", text: mcpDownWake(change.down) });
+  }
+  if (change.back.length > 0) {
+    chat(hub).activity(lead.projectRef, { kind: "connection", label: backLine(change.back) });
+  }
 }
 
 /** Ends the project's live work if the cache no longer has the project; a no-op otherwise (removals.rs `reconcile`). */
@@ -232,7 +239,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       const before = restarts.get(key);
       restarts.set(key, { ask, n: before?.ask === ask ? before.n + 1 : 1 });
       const waits = area.startedQuiet(now) === true;
-      chat(hub).add(r, { author: "system", text: carries || waits ? FROZEN_LINE : FROZEN_CARRIES_LINE, source: `lead_restarted:${run}` });
+      chat(hub).activity(r, { kind: "lead", label: carries || waits ? FROZEN_LINE : FROZEN_CARRIES_LINE, source: `lead_restarted:${run}` });
     } catch (error) {
       console.warn(`leads: the frozen lead of ${r.machineId}/${r.projectId} not started again:`, error);
     }
@@ -248,7 +255,14 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       if (!failed) return;
       const thread = area.records.leadGet(failed.project)?.threadId;
       const account = thread ? accounts(hub).threadAccount(failed.project.machineId, thread) : undefined;
-      chat(hub).add(failed.project, { author: "system", text: failedLine(failed.message, account?.kind === "hub"), source: `lead_failed:${failed.runId ?? e.seq}`, endsWait: true });
+      chat(hub).activity(failed.project, {
+        kind: "lead",
+        tone: "danger",
+        label: failedLine(failed.message, account?.kind === "hub"),
+        endsWait: true,
+        source: `lead_failed:${failed.runId ?? e.seq}`,
+      });
+      chatStateUpdate(hub, failed.project);
       return;
     }
     const key = `${found.project.machineId}/${found.project.projectId}`;
@@ -257,64 +271,71 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       restarts.delete(key);
       return switchLead(found.project);
     }
-    // Its claude never started: the person reads why, and the lead is started again by itself once its provider is
+    // Its claude never started: status + Activity say why, and the lead is started again by itself once its provider is
     // offered again, the person's message (which the node keeps) first; not at once, which would fail the same way
     // while the provider is set aside.
     if (found.end.kind === "not_started") {
       const lead = area.records.leadGet(found.project);
       const n = lead ? (failedStarts(hub, lead)?.n ?? 1) : 1;
-      chat(hub).add(found.project, { author: "system", text: notStartedLine(found.end.message, n), source: `lead_start:${found.end.runId ?? e.seq}` });
+      const runId = typeof (e.data as { runId?: unknown } | undefined)?.runId === "string" ? (e.data as { runId: string }).runId : String(e.seq);
+      chat(hub).activity(found.project, { kind: "lead", tone: "warning", label: notStartedLine(found.end.message, n), source: `lead_start:${runId}` });
       if (lead) retryLater(found.project, lead, e.seq);
       return;
     }
-    // Claude refused its sign-in: the person reads where to reconnect it, and the lead carries on once they do
+    // Claude refused its sign-in: status + Activity say where to reconnect it, and the lead carries on once they do
     // (./signed_in.ts). No wake, which would be refused the same way.
     if (found.end.kind === "signed_out") {
+      const runId = typeof (e.data as { runId?: unknown } | undefined)?.runId === "string" ? (e.data as { runId: string }).runId : String(e.seq);
       const thread = area.records.leadGet(found.project)?.threadId;
       // Another provider's account (`openai:hub`): its node's words and where that one is set up again, never Claude's.
       const other = /^([a-z]+):(.+)$/.exec((thread ? accounts(hub).threadAccountKey(found.project.machineId, thread) : undefined) ?? "");
       const provider = other ? providerFor(other[1]) : undefined;
       const theirs = other ? accountFromKey(other[2] ?? "") : undefined;
       if (provider && theirs) {
-        chat(hub).add(found.project, { author: "system", text: modelSignedOutLine(provider.words, theirs, found.end.why), source: `lead_auth:${found.end.runId ?? e.seq}` });
+        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: modelSignedOutLine(provider.words, theirs, found.end.why), endsWait: true, source: `lead_auth:${runId}` });
+        chatStateUpdate(hub, found.project);
         return;
       }
       // Another provider on the machine's own sign-in: its words too.
       const model = thread ? store(hub).threadGet({ machineId: found.project.machineId, threadId: thread })?.thread.model : undefined;
       const off = providerOf(model);
       if (off) {
-        chat(hub).add(found.project, { author: "system", text: machineSignedOutLine(off.title, found.end.why), source: `lead_auth:${found.end.runId ?? e.seq}` });
+        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: machineSignedOutLine(off.title, found.end.why), endsWait: true, source: `lead_auth:${runId}` });
+        chatStateUpdate(hub, found.project);
         return;
       }
       const account = thread ? accounts(hub).threadAccount(found.project.machineId, thread) : undefined;
       const loginFile = account ? undefined : executors(hub).cachedRunner(found.project.machineId)?.loginFile;
-      chat(hub).add(found.project, { author: "system", text: signedOutLine(account, found.project.machineId, loginFile), source: `lead_auth:${found.end.runId ?? e.seq}` });
+      chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: signedOutLine(account, found.project.machineId, loginFile), endsWait: true, source: `lead_auth:${runId}` });
+      chatStateUpdate(hub, found.project);
       return;
     }
     // The model declined the turn: its node dropped it from the lead's conversation (runner/host/refused.ts), and the
     // person's next message is answered. No wake, which would be declined the same way.
     if (found.end.kind === "declined") {
-      chat(hub).add(found.project, { author: "system", text: DECLINED_LINE, source: `lead_declined:${found.end.runId ?? e.seq}` });
+      const runId = typeof (e.data as { runId?: unknown } | undefined)?.runId === "string" ? (e.data as { runId: string }).runId : String(e.seq);
+      chat(hub).activity(found.project, { kind: "lead", tone: "warning", label: DECLINED_LINE, endsWait: true, source: `lead_declined:${runId}` });
+      chatStateUpdate(hub, found.project);
       return;
     }
     if (found.end.kind === "own") {
       const carries = !carriedOn.has(key);
-      // A turn the stall watchdog stopped: the chat says so, once per run, never "working" with nothing (the cloud's
-      // leads/follow.ts the same).
+      // A turn the stall watchdog stopped: status + Activity say so, once per run, never "working" with nothing.
       const stalled = e.data as { reason?: unknown; runId?: unknown } | undefined;
       if (e.type === "thread.failed" && stalled?.reason === "stalled") {
         const run = typeof stalled.runId === "string" ? stalled.runId : String(e.seq);
         const r = found.project;
         // Started again STALL_RESTARTS_MAX times in a row for the same message of the person's, and stalled each time:
-        // its machine is the trouble. Nothing more starts by itself, and the chat says so, and what to do.
+        // its machine is the trouble. Nothing more starts by itself, and status + Activity say so.
         const ask = area.waitingAsk(r) ?? "";
         const before = restarts.get(key);
         if (before?.ask === ask && before.n >= STALL_RESTARTS_MAX) {
           const machine = store(hub).machineGet(r.machineId)?.name ?? r.machineId;
-          chat(hub).add(r, { author: "system", text: stuckLine(machine), source: `lead_stuck:${run}` });
+          chat(hub).activity(r, { kind: "lead", tone: "danger", label: stuckLine(machine), endsWait: true, source: `lead_stuck:${run}` });
+          chatStateUpdate(hub, r);
           return;
         }
-        chat(hub).add(r, { author: "system", text: stalledLine(carries), source: `lead_stalled:${run}` });
+        chat(hub).activity(r, { kind: "lead", tone: "warning", label: stalledLine(carries), source: `lead_stalled:${run}` });
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));

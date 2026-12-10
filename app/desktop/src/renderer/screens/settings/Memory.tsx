@@ -8,7 +8,7 @@
 // memory_set, a human key's write.
 import { ChevronDown, ChevronRight, MessageSquareText, Pencil, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import type { MemoryFile, MemoryHeld, MemoryNote, MemorySetInput, ProjectRef } from "../../../shared/contracts";
+import type { ChatMessage, MemoryChange, MemoryFile, MemoryHeld, MemoryNote, MemorySetInput, ProjectRef } from "../../../shared/contracts";
 import { Button, ContextMenu, ContextMenuItem, cx, Field, Input, Text, Textarea, toast, Tooltip } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { projectRefOf, scopeKey, type Draft, type Scope } from "./editor";
@@ -26,7 +26,7 @@ import {
   type CapState,
   type MemoryLine,
 } from "./memoryModel";
-import { RefreshedChanges } from "../chat/Remembered";
+import { RefreshedBody, RefreshedChanges, RememberedUndo, tidied } from "../chat/Remembered";
 import { useBotLocked } from "./botAdmin";
 import { ListDetail } from "./ListDetail";
 import { DangerButton, GroupNote, scopeName, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
@@ -142,6 +142,10 @@ export function Memory({ project }: { project: Scope | null }) {
           </SettingsList>
         </SettingsSection>
       ) : null}
+      {(() => {
+        const projectChanges = (d?.changes ?? []).filter((c) => c.remembered?.scope !== "user");
+        return ref && projectChanges.length > 0 ? <RecentChanges changes={projectChanges} onUndone={() => refetch(["memory_get"])} /> : null;
+      })()}
       <ListDetail
         back="Instructions & memory"
         onBack={() => setOpened(null)}
@@ -205,7 +209,13 @@ export function YourMemory() {
       ) : null}
       {tidy?.memoryRefreshed ? (
         <SettingsSection bare data={{ "data-memory-tidied": "" }}>
-          <RefreshedChanges project={tidy.projectRef} message={tidy} refreshed={tidy.memoryRefreshed} at={when(tidy.createdAt)} />
+          <RefreshedChanges
+            project={tidy.projectRef}
+            message={tidy}
+            refreshed={tidy.memoryRefreshed}
+            at={when(tidy.createdAt)}
+            onUndone={() => refetch(["memory_get"])}
+          />
         </SettingsSection>
       ) : null}
       <MemoryGroup
@@ -240,6 +250,10 @@ export function YourMemory() {
           </SettingsList>
         </SettingsSection>
       ) : null}
+      {(() => {
+        const rest = (read.data?.changes ?? []).filter((c) => c.messageId !== tidy?.messageId && (c.remembered?.scope === "user" || c.memoryRefreshed !== undefined));
+        return rest.length > 0 ? <RecentChanges changes={rest} onUndone={() => refetch(["memory_get"])} /> : null;
+      })()}
       <ListDetail
         back="Memory"
         onBack={() => setOpened(null)}
@@ -740,7 +754,83 @@ function Disclosure({ open, label, onToggle }: { open: boolean; label: string; o
   );
 }
 
-/** Where an entry came from: the lead's "Remembered: …" line in a project's chat, and when. */
+/** Recent memory changes shown before folding under "Show N more". */
+const CHANGES_FOLD = 5;
+
+const changeMessage = (c: MemoryChange): ChatMessage => ({
+  messageId: c.messageId,
+  projectRef: c.projectRef,
+  seq: 0,
+  author: "system",
+  text: c.text,
+  createdAt: c.createdAt,
+  state: "final",
+  ...(c.remembered !== undefined ? { remembered: c.remembered } : {}),
+  ...(c.memoryRefreshed !== undefined ? { memoryRefreshed: c.memoryRefreshed } : {}),
+});
+
+/** One refreshed-memory row in Recent changes: left-aligned with a disclosure chevron and full per-item Undo body. */
+function RefreshedChangeRow({ change, onUndone }: { change: MemoryChange; onUndone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const refreshed = change.memoryRefreshed;
+  if (refreshed === undefined) return null;
+  const label = tidied(change.text, refreshed);
+  return (
+    <>
+      <div className={m.cardBody}>
+        <Disclosure open={open} label={label} onToggle={() => setOpen((o) => !o)} />
+        <div className={m.entryText}>
+          <Text size="sm">{label}</Text>
+          <Text size="xs" tone="quiet">
+            {when(change.createdAt)}
+          </Text>
+        </div>
+      </div>
+      {open ? <RefreshedBody project={change.projectRef} message={changeMessage(change)} refreshed={refreshed} onUndone={onUndone} /> : null}
+    </>
+  );
+}
+
+/** Recent remembered, forgotten, and refreshed memory changes with Undo right in Settings > Memory. */
+function RecentChanges({ changes, onUndone }: { changes: ReadonlyArray<MemoryChange>; onUndone: () => void }) {
+  const [all, setAll] = useState(false);
+  const folds = changes.length > CHANGES_FOLD + 2;
+  const shown = folds && !all ? changes.slice(0, CHANGES_FOLD) : changes;
+  return (
+    <SettingsSection title="Recent changes" hint="What the lead remembered, forgot, or tidied. Undo takes a change back." data={{ "data-memory-changes": "" }}>
+      <ul className={m.entries} aria-label="Recent memory changes">
+        {shown.map((c) => (
+          <li key={c.messageId} className={m.card} data-memory-change={c.messageId}>
+            {c.memoryRefreshed !== undefined ? (
+              <RefreshedChangeRow change={c} onUndone={onUndone} />
+            ) : (
+              <div className={m.cardBody}>
+                <div className={m.entryText}>
+                  <Text size="sm">{c.text}</Text>
+                  <Text size="xs" tone="quiet">
+                    {when(c.createdAt)}
+                  </Text>
+                </div>
+                <div className={m.heldActions}>
+                  <RememberedUndo project={c.projectRef} message={changeMessage(c)} onUndone={onUndone} />
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+        {folds ? (
+          <li className={m.more}>
+            <Button variant="link" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>
+              {all ? "Show fewer" : `Show ${String(changes.length - CHANGES_FOLD)} more`}
+            </Button>
+          </li>
+        ) : null}
+      </ul>
+    </SettingsSection>
+  );
+}
+
+/** Where an entry came from: when and which bot remembered it, opening its Activity tab. */
 function Source({ note }: { note: MemoryNote }) {
   const projects = useProjects();
   const words = `Remembered by the lead · ${when(note.at)} in ${scopeName({ kind: "project", ref: note.projectRef }, projects)}`;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import type { LeadCaller } from "../src/hub/leads/seams.ts";
 import { Skills } from "../src/hub/skills/index.ts";
@@ -50,14 +51,22 @@ test("a person's skill: set, versions, revert, off, delete; a secret is refused"
   done();
 });
 
-test("a lead saves its bot's skill with a chat line; a task may not", async () => {
+test("a lead saves its bot's skill as chat activity; a task may not", async () => {
   const { hub, done } = testHub();
   registerLeadCalls(hub);
   const lead: LeadCaller = { projectRef: PROJECT, by: "lead:lab-a/p1", agent: { kind: "lead" } };
   const save = leadCalls(hub).handler("skill_save");
   const out = await save?.(lead, { op: "skill_save", name: "triage", text: md("triage"), why: "how we sort bugs" });
   expect(out).toMatchObject({ name: "triage", version: 1, created: true });
-  expect(chat(hub).page(PROJECT, undefined, undefined, 5).messages.map((m) => m.text)).toEqual(["Saved a new skill, triage: how we sort bugs"]);
+  expect(chat(hub).page(PROJECT, undefined, undefined, 5).messages).toEqual([]);
+  expect(events(hub).page(0, ["chat.activity"]).events.map((e) => e.data)).toEqual([
+    expect.objectContaining({
+      kind: "skill",
+      skillName: "triage",
+      label: "Saved skill triage",
+      detail: "Saved a new skill, triage: how we sort bugs",
+    }),
+  ]);
   expect(() => save?.({ ...lead, agent: { kind: "task", taskId: "T1" } }, { op: "skill_save", name: "triage", text: md("triage"), why: "x" })).toThrow(
     "Only the bot's lead saves its skills.",
   );

@@ -6,10 +6,11 @@ import type { ChatMessage, Lead, Profile, ProjectRef, ProjectSummary, ThreadRef,
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
+import { brokenConnectionWake } from "../chat/lead_text.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
 import { threadOffClaude } from "../executor/sessions.ts";
 import { Memory, youForLead } from "../memory/index.ts";
-import { connectedLine, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
+import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople } from "../people/store.ts";
 import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
 import { profiles, runsOnLabel } from "../projects/profiles.ts";
@@ -490,13 +491,27 @@ export class Leads {
       const lead = await this.launch(r, project, existing.sessionGeneration + 1, text);
       if (changed) {
         const names = newSince(changed.now, changed.before);
-        // One whose last Test failed is said to be not working, never connected.
-        const line = connectedLine(names, mcpServers(this.hub).failedFor(r));
-        if (line !== undefined) {
+        // Working connections pass as a transient status + Activity; broken ones also wake the lead with the facts.
+        const { working, broken } = connectedSplit(names, mcpServers(this.hub).failedFor(r));
+        if (working.length > 0) {
           try {
-            chat(this.hub).systemLine(r, line);
+            const label = working.length === 1 ? `Connected ${working[0]}` : `Connected ${working.join(", ")}`;
+            chat(this.hub).activity(r, { kind: "connection", label });
           } catch (error) {
-            console.warn("the lead's new MCP servers were not said in the chat:", error);
+            console.warn("the lead's new MCP servers were not recorded:", error);
+          }
+        }
+        for (const b of broken) {
+          try {
+            chat(this.hub).activity(r, {
+              kind: "connection",
+              tone: "warning",
+              label: `${b.name} isn't working`,
+              detail: b.why ? `Its last Test failed (${b.why}). Fix it in Connections and pass Test again.` : "Its last Test failed. Fix it in Connections and pass Test again.",
+            });
+            this.wakes.trigger(r, { kind: "line", line: "event", text: brokenConnectionWake(b.name, b.why || "its last Test failed") });
+          } catch (error) {
+            console.warn("the lead's broken MCP server was not reported:", error);
           }
         }
       }
@@ -688,13 +703,13 @@ export class Leads {
     this.records.leadPut(lead);
     // Its lane names the profile this session runs on, not a later pick.
     this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
-    // A new model is said in the chat, in one quiet line; a fresh session on the same one is not.
+    // A new model is recorded as transient status + Activity; a fresh session on the same one is not.
     if (before !== undefined && runsOn(before) !== runsOn(launched)) {
       try {
         const { model, effort, fast } = store_.chosen(leadProfile.name);
-        chat(this.hub).systemLine(r, `The lead restarted on ${runsOnLabel({ model, effort, fast })}.`);
+        chat(this.hub).activity(r, { kind: "lead", label: `Restarted on ${runsOnLabel({ model, effort, fast })}` });
       } catch (error) {
-        console.warn("the lead's new profile was not said in the chat:", error);
+        console.warn("the lead's new profile was not recorded:", error);
       }
     }
     events(this.hub).append({

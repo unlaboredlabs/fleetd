@@ -4,7 +4,7 @@
 // changes are kept for its one line at the end. A bot's line records who taught it (lines.ts), and a change whose call
 // says it loosens (effect `loosens`), taught by someone who isn't an admin, waits for an admin's OK instead
 // (hold_rules.ts); the nightly refresh's, when its own call says so.
-import type { MemoryScope, PersonId, PersonRef, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
+import type { MemoryChange, MemoryScope, PersonId, PersonRef, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { aboutFor } from "../chat/about.ts";
@@ -18,8 +18,9 @@ import { isoMs, nowMs } from "../store/time.ts";
 import { FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, Memory, nameOf, projectTarget, type RememberCall, userTarget, type You, youOf } from "./index.ts";
 import { holdsForAdmin, MEMORY_EFFECTS, type MemoryEffect } from "./hold_rules.ts";
 import { anyAdmin, heldLines, isAdmin, taught } from "./lines.ts";
+import { putMemoryChange } from "./changes_store.ts";
 import { record, refreshYou } from "./refresh_store.ts";
-import { recordTidy } from "./tidy_store.ts";
+import { recordTidy, reserveMessageId } from "./tidy_store.ts";
 
 export const OPS = ["remember", "forget", "memory_read"] as const;
 
@@ -191,7 +192,7 @@ export function hold(hub: Hub, r: ProjectRef, item: RememberedItem, by: PersonRe
   return { file, held: true, next };
 }
 
-/** The chat line that says what was remembered or forgotten and offers Undo, and the event for Settings > Memory. */
+/** Records a remembered/forgotten change outside chat, emits transient status + Activity, and signals Settings > Memory. */
 function remembered(hub: Hub, r: ProjectRef, caller: LeadCaller, item: RememberedItem): void {
   changed(hub, item.scope === "project" ? r : undefined, item.topic, caller.by);
   if (caller.agent.kind === "memory_refresh") {
@@ -206,7 +207,11 @@ function remembered(hub: Hub, r: ProjectRef, caller: LeadCaller, item: Remembere
         ? `Forgot${where}: ${item.text} (${item.reason})`
         : `Forgot${where}: ${item.text}`
       : `Remembered${where}: ${item.text}`;
-  chat(hub).add(r, { author: "system", text, remembered: item });
+  const id = reserveMessageId(hub.db);
+  const now = nowMs(hub.clock);
+  const entry: MemoryChange = { messageId: id, projectRef: r, createdAt: isoMs(now), text, remembered: item };
+  putMemoryChange(hub.db, entry, now, item.scope === "user" ? item.person : undefined);
+  chat(hub).activity(r, { kind: "memory", label: text, memoryId: id });
 }
 
 /** `memory.changed`, which tells the app to read the memory again. `project` undefined for `user.md`. */

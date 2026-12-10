@@ -6,14 +6,16 @@ import type { FailureClass } from "./sessions.ts";
 // CLIProxyAPI: a model no enabled credential offers, or every credential signed out.
 const UNKNOWN_PROVIDER = /unknown provider for model\s+["']?([^\s"'\\,}]+)/i;
 const NO_ACCOUNT = /no available account|no auth available|auth_unavailable/i;
+// CLIProxyAPI's auth_unavailable carries the model in "(providers=claude, model=claude-opus-5-5; …)".
+const NO_ACCOUNT_MODEL = /\bmodel=["']?([^\s"'\\,;)]+)/i;
 // CLIProxyAPI: every credential for the model is cooling down; it says when in reset_seconds.
 export const COOLDOWN = /model_cooldown|are cooling down/i;
 // "All credentials for model claude-opus-5-5 are cooling down", in its JSON body or as claude shows it.
 export const COOLDOWN_MODEL = /credentials for model\s+["']?([^\s"'\\,}]+)["']?\s+are cooling down/i;
 const RESET_SECONDS = /"reset_seconds"\s*:\s*(\d+)/;
-const RATE = /rate[ _-]?limit|\[429\]|\b(?:api error|status|error)\W{0,3}429\b/i;
+const RATE = /rate[ _-]?limit|too many requests|\[429\]|\b(?:api error|status|error|http)\W{0,3}429\b/i;
 // claude 2.1.312 calls the 5-hour window the "5-hour limit" where it said "session limit".
-const USAGE = /usage limit|hit your (?:(?:usage|5-hour|weekly|session|opus) )?limit|(?:5-hour|weekly|session|opus) limit reached|out of extra usage/i;
+const USAGE = /usage limit|(?:hit|reached) your (?:(?:usage|5-hour|weekly|session|opus) )?limit|(?:5-hour|weekly|session|opus) limit reached|out of (?:extra )?usage/i;
 // The CLI's "Claude AI usage limit reached|<epoch seconds>".
 const PIPE_EPOCH = /limit reached\|(\d{10})\b/i;
 // A proxy's "(reset after 1h2m3s)".
@@ -25,7 +27,7 @@ const RESETS_CLOCK = /\bresets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(
 export type TextLimit = {
   /** usage_limit, rate_limit or pool_exhausted. */
   class: FailureClass;
-  /** Epoch ms to continue at; absent when the text says none and for pool_exhausted, which waits for a person. */
+  /** Epoch ms to continue at; absent when the text says none. */
   resetMs?: number;
   /** The model a gateway named. */
   model?: string;
@@ -44,14 +46,28 @@ export function textLimit(text: string, atMs: number): TextLimit | undefined {
 export function gatewayLimit(text: string, atMs: number): TextLimit | undefined {
   const model = gatewayModel(text);
   if (model !== undefined) return { class: "pool_exhausted", model };
-  if (NO_ACCOUNT.test(text)) return { class: "pool_exhausted" };
   // A cooldown with its reset_seconds is the account's quota; one without (claude shows only "All credentials for
   // model X are cooling down (last error: rate_limit_error …)", now and then with "(reset after 4m15s)") is the proxy
   // resting its credentials after a 429, usually for a few minutes: a rate limit, until the reset when it names one.
-  if (!COOLDOWN.test(text)) return undefined;
-  const reset = resetMs(text, undefined, atMs);
-  const quota = RESET_SECONDS.test(text) && reset !== undefined;
-  return some<TextLimit>({ class: quota ? "usage_limit" : "rate_limit", resetMs: reset, model: COOLDOWN_MODEL.exec(text)?.[1] });
+  if (COOLDOWN.test(text)) {
+    const reset = resetMs(text, undefined, atMs);
+    const quota = RESET_SECONDS.test(text) && reset !== undefined;
+    return some<TextLimit>({
+      class: quota ? "usage_limit" : "rate_limit",
+      resetMs: reset,
+      model: COOLDOWN_MODEL.exec(text)?.[1] ?? NO_ACCOUNT_MODEL.exec(text)?.[1],
+    });
+  }
+  if (NO_ACCOUNT.test(text)) {
+    // CLIProxyAPI answers 503 auth_unavailable ("no auth available (…; last upstream error: rate_limit_error: …)")
+    // when every credential hit an upstream rate or usage limit; classify it as that limit, not a missing account.
+    const upstream = textLimit(text, atMs);
+    if (upstream) return some<TextLimit>({ ...upstream, model: NO_ACCOUNT_MODEL.exec(text)?.[1] });
+    // Keep `model` unset on plain auth_unavailable pool_exhausted: only "unknown provider for model X" names a
+    // model the gateway refuses to serve.
+    return some<TextLimit>({ class: "pool_exhausted", resetMs: resetMs(text, undefined, atMs) });
+  }
+  return undefined;
 }
 
 export function some<T extends Record<string, unknown>>(o: T): T {

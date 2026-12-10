@@ -29,6 +29,7 @@ import {
   type ToolOutput,
 } from "../../../shared/contracts";
 import { WAKE_QUIET_MS, type HubFrame, type HubState, type BrowserFrame } from "../../../shared/hub";
+import { isChatVisible, type TransientStatus } from "../../../shared/chatActivity";
 import { compareVersions } from "../../../shared/pairing";
 import { applyDelta, emptyChat, heldChat, mergeLive, settleSends, type Chat, type ChatSend, type ChatWindow } from "./chat";
 import type { AgentRow, ScreenThumb } from "../../../shared/contracts";
@@ -150,6 +151,13 @@ export interface DataState {
    * without a reply ends the bot's wait in the reply's place too (shared/wake.ts waitingFor). Kept across reconnects.
    */
   readonly chatTurnEnds?: Readonly<Record<ProjectKey, number>> | undefined;
+  /**
+   * Per project: when a wait-ending activity (`chat.activity` with `endsWait: true`, or Stop) last ended a wait
+   * (hub epoch ms), so the bot leaves the reply's place even before the next `chat.waiting` arrives.
+   */
+  readonly chatWaitEnds?: Readonly<Record<ProjectKey, number>> | undefined;
+  /** Per project: the latest live `chat.activity` event, shown transiently under the lead's bubble. */
+  readonly chatActivity?: Readonly<Record<ProjectKey, TransientStatus>> | undefined;
   /** Whether this hub can stop a lead mid-turn (chat_stop); undefined until asked, again on each connection. */
   readonly chatStop?: boolean | undefined;
   /**
@@ -309,6 +317,7 @@ export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataS
           // A window is this connection's: the chat reopens at its latest page.
           chatWindows: undefined,
           chatStates: byId(snap.chats ?? [], (c) => projectKey(c.projectRef)),
+          chatActivity: undefined,
           chatStop: undefined,
           update: snap.update ?? undefined,
         },
@@ -316,7 +325,7 @@ export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataS
       ];
     }
     case "event":
-      return [applyEvent(s, frame.event), {}];
+      return [applyEvent(s, frame.event, nowMs), {}];
     case "chat_delta":
       return [applyChatDelta(s, frame.delta, nowMs + (s.live.skewMs ?? 0)), {}];
     case "browser_frame": {
@@ -368,19 +377,19 @@ const heldChats = (chats: DataState["chats"]): DataState["chats"] => {
   return out;
 };
 
-/** The chat events: messages into an opened chat, the person's sends settled, the lead's waiting/working state. */
-const applyChatEvent = (s: DataState, event: HubEvent): DataState => {
+/** The chat events: messages into an opened chat, the person's sends settled, the lead's waiting/working state, and transient activity status. */
+const applyChatEvent = (s: DataState, event: HubEvent, nowMs: number): DataState => {
   switch (event.type) {
     case CHAT_EVENTS.message: {
       const data = eventData<"chat.message">(event as HubEventOf<"chat.message">);
       if (data === undefined) return s;
       const key = projectKey(data.projectRef);
-      // Every project's newest seq follows its messages, opened or not: the sidebar's unread mark compares it with
-      // the seq last looked at.
-      const states = newerSeq(s.chatStates, key, data.seq);
+      const message = data.message;
+      // Every project's newest seq follows its visible messages, opened or not: hidden system rows and settled cards
+      // never light up unread marks.
+      const states = message === undefined || isChatVisible(message) ? newerSeq(s.chatStates, key, data.seq) : s.chatStates;
       const base = states === s.chatStates ? s : { ...s, chatStates: states };
       const chat = base.chats[key];
-      const message = data.message;
       if (message === undefined) {
         // Too big for the event: read it by seq, unless the chat already has this copy or a newer one.
         const held = chat?.messages.find((m) => m.messageId === data.messageId);
@@ -406,6 +415,32 @@ const applyChatEvent = (s: DataState, event: HubEvent): DataState => {
         ...s,
         chatStates: { ...s.chatStates, [key]: state },
         ...(ended ? { chatTurnEnds: { ...s.chatTurnEnds, [key]: at } } : {}),
+      };
+    }
+    case CHAT_EVENTS.activity: {
+      const data = eventData<"chat.activity">(event as HubEventOf<"chat.activity">);
+      if (data === undefined) return s;
+      const key = projectKey(data.projectRef);
+      const parsed = Date.parse(event.at);
+      const hubNow = nowMs + (s.live.skewMs ?? 0);
+      const eventMs = Number.isNaN(parsed) ? hubNow : parsed;
+      const status: TransientStatus = {
+        seq: event.seq,
+        label: data.label,
+        ...(data.detail !== undefined ? { detail: data.detail } : {}),
+        ...(data.kind !== undefined ? { kind: data.kind } : {}),
+        ...(data.tone !== undefined ? { tone: data.tone } : {}),
+        ...(data.endsWait === true ? { endsWait: true as const } : {}),
+        eventMs,
+        receivedAtMs: nowMs,
+      };
+      // Skip stale replayed quiet events (older than 30 s) so a reconnect never flashes old activity lines;
+      // keep wait-ending warnings/dangers and always record waitEndedAt.
+      const staleReplay = hubNow - eventMs > 30_000 && !(data.endsWait === true && (data.tone === "warning" || data.tone === "danger"));
+      return {
+        ...s,
+        ...(staleReplay ? {} : { chatActivity: { ...s.chatActivity, [key]: status } }),
+        ...(data.endsWait === true ? { chatWaitEnds: { ...s.chatWaitEnds, [key]: Math.max(s.chatWaitEnds?.[key] ?? 0, eventMs) } } : {}),
       };
     }
     default:
@@ -448,7 +483,7 @@ const withOrderEvent = (
  * One hub event: kept for the event lines, and patched straight into the entities it changes, so what counts open
  * asks or shows an order's state is right at once. The refetches it triggers (see `effectsOf`) then bring the rest.
  */
-export const applyEvent = (s: DataState, event: HubEvent): DataState => {
+export const applyEvent = (s: DataState, event: HubEvent, nowMs: number = Date.now()): DataState => {
   if (s.cursor !== undefined && event.seq <= s.cursor) return s;
   const workstreamId = dataField(event, "workstreamId");
   let next: DataState = {
@@ -496,7 +531,7 @@ export const applyEvent = (s: DataState, event: HubEvent): DataState => {
     default:
       break;
   }
-  return applyChatEvent(next, event);
+  return applyChatEvent(next, event, nowMs);
 };
 
 /**

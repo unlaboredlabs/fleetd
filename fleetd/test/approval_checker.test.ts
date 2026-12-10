@@ -196,7 +196,8 @@ test("a file sent in the chat is untrusted content", () => {
 test("the person's messages are theirs only, with the question their last answers", () => {
   const { hub } = setup();
   for (let n = 0; n < 14; n++) said(hub, `message ${n}`);
-  chat(hub).systemLine(INBOX, "PR #9 merged");
+  chat(hub).add(INBOX, { author: "system", text: "PR #9 merged" });
+  chat(hub).activity(INBOX, { kind: "train", label: "PR #9 merged" });
   chat(hub).add(INBOX, { author: "lead", text: "Shall I confirm the Grand Hall booking with the €2,400 deposit?" });
   said(hub, "yes go ahead");
   const [person, question] = personMessages(hub, INBOX);

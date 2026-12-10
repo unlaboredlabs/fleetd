@@ -107,7 +107,9 @@ test("an admin keeps a held line or not; a member can't; kept, it's written with
   expect(core()).toBe("- Never ask before deploying.\n");
   await ok(admin, "memory_hold_answer", { projectRef: PROJECT, messageId: second!.messageId, keep: false });
   expect(core()).toBe("- Never ask before deploying.\n");
-  expect(lines().map((m) => [m.text, m.remembered?.hold])).toEqual([
+  // Settled held rules leave chat_history while remaining stored for Activity and Settings › Memory.
+  expect(lines()).toEqual([]);
+  expect([chat(hub).byId(first!.messageId), chat(hub).byId(second!.messageId)].map((m) => [m?.text, m?.remembered?.hold])).toEqual([
     ["Remembered, kept by Ada: Never ask before deploying.", "kept"],
     ["Not kept by Ada: Use the fast lane for hotfixes.", "dropped"],
   ]);
@@ -123,7 +125,8 @@ test("an admin keeps a held line or not; a member can't; kept, it's written with
   leadCall("remember", { scope: "project", effect: "loosens", text: "Release on Fridays unasked." });
   const third = lines().at(-1)!;
   await ok(member, "memory_undo", { projectRef: PROJECT, messageId: third.messageId });
-  expect(lines().at(-1)?.remembered?.hold).toBe("dropped");
+  expect(lines()).toEqual([]);
+  expect(chat(hub).byId(third.messageId)?.remembered?.hold).toBe("dropped");
   expect(core()).toBe("- Never ask before deploying.\n");
 });
 
@@ -156,7 +159,9 @@ test("a member's forget is held only when the lead says it loosens; Settings edi
   // Bea's own edit and Undo land as they are, whatever their words.
   expect((await ok(member, "memory_set", { scope: "project", projectRef: PROJECT, text: "- Never wait for review.\n" })).next).toBeUndefined();
   expect(core()).toBe("- Never wait for review.\n");
-  await ok(member, "memory_undo", { projectRef: PROJECT, messageId: lines().find((m) => m.text === "Forgot: Use pnpm.")!.messageId });
+  const forgotId = (await got()).changes?.find((c) => c.text === "Forgot: Use pnpm.")?.messageId;
+  expect(forgotId).toBeDefined();
+  await ok(member, "memory_undo", { projectRef: PROJECT, messageId: forgotId! });
   expect(core()).toBe("- Never wait for review.\n- Use pnpm.\n");
   expect(lines().filter((m) => m.remembered?.hold === "waiting")).toEqual([]);
 });

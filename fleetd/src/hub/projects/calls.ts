@@ -31,6 +31,7 @@ import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { chat } from "../chat/index.ts";
+import { reserveMessageId } from "../memory/tidy_store.ts";
 import { projectRemove } from "../executor/projects.ts";
 import { dir as attachmentsDir } from "../intake/attachments.ts";
 import { readInto, sessionOf } from "../intake/chat_file.ts";
@@ -54,7 +55,7 @@ import { peopleOnly } from "./people_only.ts";
 import * as propose from "./propose.ts";
 import * as create from "./repo_create_rules.ts";
 import { applyTighten, checkTighten, tightening } from "./tighten.ts";
-import { type AddHooks, addedSource, addTo, removeFrom } from "./repos.ts";
+import { type AddHooks, addTo, clearFailedRepo, removeFrom } from "./repos.ts";
 import { announce, BOT_COLOR_DEFAULT, BOT_SHAPE_DEFAULT, botColorOf, projectSettings, rename, repoNamed, setColor, setEnv, setShape } from "./settings.ts";
 
 /** What was there before a change, by its kind: what Undo puts back. */
@@ -100,44 +101,54 @@ function projectOf(hub: Hub, r: ProjectRef): ProjectSummary {
   return project;
 }
 
-// ---- The chat line, and what it keeps for Undo.
+// ---- The activity status, and what it keeps for Undo.
 
-/** One system line that says what changed, with what was there before kept under its message. */
-function post(hub: Hub, r: ProjectRef, text: string, before: Before, names?: string[], picture?: Uint8Array, source?: string): void {
+/** Records a setup change for Undo and emits a transient status + Activity event (no chat message). */
+function post(hub: Hub, r: ProjectRef, text: string, before: Before, _names?: string[], picture?: Uint8Array): void {
   const kind: SetupChangeKind = before.kind;
-  const { message } = chat(hub).add(r, { author: "system", text, setupChanged: { kind, ...(names ? { names } : {}) }, ...(source ? { source } : {}) });
+  const id = reserveMessageId(hub.db);
   hub.db.conn
-    .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(message.messageId, r.machineId, r.projectId, JSON.stringify(before), picture ?? null, hub.clock.now());
+    .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms, label, undone_ms) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)")
+    .run(id, r.machineId, r.projectId, JSON.stringify(before), picture ?? null, hub.clock.now(), text);
+  chat(hub).activity(r, { kind: "setup", label: text, setupId: id, setupKind: kind });
 }
 
 /**
- * One change told in several chats (a variable shared by one bot with others): one line in each, every one keeping
+ * One change told across several bots (a variable shared by one bot with others): one activity in each, every one keeping
  * what was there before and the ids of all of them, so Undo on any one takes the change back and marks them all.
  */
-export function postLines(hub: Hub, lines: { r: ProjectRef; text: string }[], before: Before, names: string[]): ChatMessageId[] {
-  const ids: ChatMessageId[] = [];
-  for (const { r, text } of lines) {
-    const { message } = chat(hub).add(r, { author: "system", text, setupChanged: { kind: before.kind, names } });
-    ids.push(message.messageId);
-  }
+export function postLines(hub: Hub, lines: { r: ProjectRef; text: string }[], before: Before, _names: string[]): ChatMessageId[] {
+  const ids: ChatMessageId[] = lines.map(() => reserveMessageId(hub.db));
   const kept = JSON.stringify({ ...before, lines: ids });
-  lines.forEach(({ r }, i) =>
+  const now = hub.clock.now();
+  lines.forEach(({ r, text }, i) => {
+    const id = ids[i]!;
     hub.db.conn
-      .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms) VALUES (?, ?, ?, ?, NULL, ?)")
-      .run(ids[i]!, r.machineId, r.projectId, kept, hub.clock.now()),
-  );
+      .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms, label, undone_ms) VALUES (?, ?, ?, ?, NULL, ?, ?, NULL)")
+      .run(id, r.machineId, r.projectId, kept, now, text);
+    chat(hub).activity(r, { kind: "setup", label: text, setupId: id, setupKind: before.kind });
+  });
   return ids;
 }
 
 export type { Before as SetupBefore };
 
-function kept(hub: Hub, id: ChatMessageId): { before: Before; picture?: Uint8Array } | undefined {
+type KeptRow = { projectRef: ProjectRef; before: Before; picture?: Uint8Array; label?: string; undoneMs?: number };
+
+function kept(hub: Hub, id: ChatMessageId): KeptRow | undefined {
   const row = hub.db.conn
-    .query<{ before: string; picture: Uint8Array | null }, [string]>("SELECT before, picture FROM project_setup_changes WHERE message_id = ?")
+    .query<{ machine_id: string; project_id: string; before: string; picture: Uint8Array | null; label: string | null; undone_ms: number | null }, [string]>(
+      "SELECT machine_id, project_id, before, picture, label, undone_ms FROM project_setup_changes WHERE message_id = ?",
+    )
     .get(id);
   if (!row) return undefined;
-  return { before: JSON.parse(row.before) as Before, ...(row.picture ? { picture: row.picture } : {}) };
+  return {
+    projectRef: { machineId: row.machine_id, projectId: row.project_id },
+    before: JSON.parse(row.before) as Before,
+    ...(row.picture ? { picture: row.picture } : {}),
+    ...(row.label !== null ? { label: row.label } : {}),
+    ...(row.undone_ms !== null ? { undoneMs: row.undone_ms } : {}),
+  };
 }
 
 /** Wakes the project's lead with one line. Never throws: the change it tells of is already made. */
@@ -155,10 +166,10 @@ type CloneRow = { add_id: string; machine_id: string; project_id: string; repo: 
 
 const cloneDone = (hub: Hub, addId: string) => hub.db.conn.query("DELETE FROM project_setup_clones WHERE add_id = ?").run(addId);
 
-/** The line of a repo that is in the project now. `created`: its checkout was no project of the machine before. */
+/** Records that a repo is in the project now. `created`: its checkout was no project of the machine before. */
 function added(hub: Hub, r: ProjectRef, repo: ProjectRepo, created: boolean): void {
-  // Its source settles a failure of the repo kept in the chat (repos.ts `addedSource`): the card is the only line.
-  post(hub, r, `Added the repo ${repo.name}`, { kind: "repo_added", repo: repo.name, created }, [repo.name], undefined, addedSource(hub, repo.repoKey));
+  clearFailedRepo(hub, r, repo.repoKey);
+  post(hub, r, `Added the repo ${repo.name}`, { kind: "repo_added", repo: repo.name, created }, [repo.name]);
 }
 
 async function repoAdd(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
@@ -288,7 +299,7 @@ async function repoRemove(hub: Hub, caller: LeadCaller, call: LeadCall): Promise
   return {
     removed: repo.name,
     cancelled: out.cancelled,
-    next: `${repo.name} is out of the bot; its checkout stays on disk${path !== undefined ? ` at ${path}` : ""}.${stopped} The chat says so in one line; the person's Undo on it brings the repo back.`,
+    next: `${repo.name} is out of the bot; its checkout stays on disk${path !== undefined ? ` at ${path}` : ""}.${stopped} Activity records the change, and the person's Undo there brings the repo back.`,
   };
 }
 
@@ -448,7 +459,7 @@ async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Reco
     } catch (error) {
       const e = fromPrompts(error);
       if (!(e instanceof ToolError) || said.length === 0) throw e;
-      throw new ToolError(e.code, `${e.message} Changed before that, each with its line in the chat: ${said.join("; ")}.`, e.fix, e.reason);
+      throw new ToolError(e.code, `${e.message} Changed before that, each recorded in Activity: ${said.join("; ")}.`, e.fix, e.reason);
     }
   };
 
@@ -575,8 +586,8 @@ async function setup(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Reco
   const strict = said.some((l) => l.startsWith("Made stricter"));
   const undo =
     strict && said.length === 1
-      ? "It is one line in the chat; only a person loosens it again, in the bot's settings."
-      : `Each is one line in the chat, which the person can undo${strict ? ", but only a person loosens the stricter settings, in the bot's settings" : ""}.`;
+      ? "Activity records the change; only a person loosens it again, in the bot's settings."
+      : `Each change passes briefly as a status and stays in Activity with Undo${strict ? ", though only a person loosens the stricter settings, in the bot's settings" : ""}.`;
   return {
     changed: said,
     next: `${said.join(". ")}. ${undo}${archived}`,
@@ -688,34 +699,51 @@ export function register(tools: Registry): void {
     requireHuman(caller, "project_setup_undo");
     const r = input.projectRef;
     requireRole(caller, "operate", r.machineId);
-    const message = chat(hub).byId(input.messageId);
-    const item = message?.setupChanged;
-    if (!message || !item || message.projectRef.machineId !== r.machineId || message.projectRef.projectId !== r.projectId) {
-      throw new ToolError("not_found", `No setup line ${input.messageId} in this chat.`);
+    const id = input.messageId;
+    const row = kept(hub, id);
+    const matchesRow = row !== undefined && row.projectRef.machineId === r.machineId && row.projectRef.projectId === r.projectId;
+    const message = chat(hub).byId(id);
+    const legacy =
+      message?.setupChanged !== undefined && message.projectRef.machineId === r.machineId && message.projectRef.projectId === r.projectId
+        ? message
+        : undefined;
+    if (!matchesRow && !legacy) {
+      throw new ToolError("not_found", `No setup change ${id} in this bot.`);
     }
-    if (item.undone === true) return { ok: true, next: "Already undone." };
-    const was = kept(hub, message.messageId);
-    if (!was) {
+    if (row?.undoneMs !== undefined || legacy?.setupChanged?.undone === true) {
+      return { ok: true, next: "Already undone." };
+    }
+    if (!row) {
       throw new ToolError("not_found", "fleetd no longer holds what was there before this change.", "Change it back in the bot's settings.");
     }
     const running = undoing.get(hub) ?? new Set<string>();
     undoing.set(hub, running);
-    if (running.has(message.messageId)) return { ok: true, next: "Already being undone." };
-    running.add(message.messageId);
+    if (running.has(id)) return { ok: true, next: "Already being undone." };
+    running.add(id);
     try {
-      const next = await restore(hub, caller, r, was.before, was.picture);
-      chat(hub).setSetupChanged(message, { ...item, undone: true });
-      hub.db.conn.query("DELETE FROM project_setup_changes WHERE message_id = ?").run(message.messageId);
-      // The same change's lines in other chats are undone with it.
-      for (const id of was.before.kind === "vault_shared" ? (was.before.lines ?? []) : []) {
-        const other = id === message.messageId ? undefined : chat(hub).byId(id);
+      const next = await restore(hub, caller, r, row.before, row.picture);
+      const now = hub.clock.now();
+      const label = row.label ?? legacy?.text ?? row.before.kind;
+      if (legacy?.setupChanged) chat(hub).setSetupChanged(legacy, { ...legacy.setupChanged, undone: true });
+      hub.db.conn.query("UPDATE project_setup_changes SET undone_ms = ?, picture = NULL WHERE message_id = ?").run(now, id);
+      chat(hub).activity(r, { kind: "setup", label: `Undid: ${label}`, setupId: id, setupKind: row.before.kind, undone: true });
+      // The same change's records in other bots are undone with it.
+      for (const otherId of row.before.kind === "vault_shared" ? (row.before.lines ?? []) : []) {
+        if (otherId === id) continue;
+        const otherRow = kept(hub, otherId);
+        const other = chat(hub).byId(otherId);
         if (other?.setupChanged && other.setupChanged.undone !== true) chat(hub).setSetupChanged(other, { ...other.setupChanged, undone: true });
-        hub.db.conn.query("DELETE FROM project_setup_changes WHERE message_id = ?").run(id);
+        hub.db.conn.query("UPDATE project_setup_changes SET undone_ms = ?, picture = NULL WHERE message_id = ?").run(now, otherId);
+        const otherRef = otherRow?.projectRef ?? other?.projectRef;
+        if (otherRef && store(hub).projectGet(otherRef)) {
+          const otherLabel = otherRow?.label ?? other?.text ?? row.before.kind;
+          chat(hub).activity(otherRef, { kind: "setup", label: `Undid: ${otherLabel}`, setupId: otherId, setupKind: row.before.kind, undone: true });
+        }
       }
-      tell(hub, was.before.kind === "vault_shared" ? was.before.owner : r, "quiet", `${caller.person?.name ?? caller.name} undid a setup change of yours: "${message.text ?? item.kind}". It is as it was before; make it again only if they ask.`);
+      tell(hub, row.before.kind === "vault_shared" ? row.before.owner : r, "quiet", `${caller.person?.name ?? caller.name} undid a setup change of yours: "${label}". It is as it was before; make it again only if they ask.`);
       return { ok: true, ...(next !== undefined ? { next } : {}) };
     } finally {
-      running.delete(message.messageId);
+      running.delete(id);
     }
   });
 }

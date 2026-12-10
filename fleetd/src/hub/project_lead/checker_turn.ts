@@ -41,9 +41,9 @@ export const READS = 60;
  */
 export function autoApproved(hub: Hub, r: ProjectRef, action: Action, by: AutoApprovedBy, reason?: string): AutoApproved {
   const text = autoApprovedText(action, by, reason);
-  const posted = text !== undefined ? chat(hub).systemLine(r, text) : undefined;
+  if (text !== undefined) chat(hub).activity(r, { kind: "approval", label: text });
   const at = hub.clock.now();
-  const entry = autoApprovedEntry(action, by, reason, at, posted?.messageId);
+  const entry = autoApprovedEntry(action, by, reason, at);
   hub.db.conn
     .query("INSERT INTO project_auto_approved (machine_id, project_id, at_ms, data) VALUES (?, ?, ?, ?)")
     .run(r.machineId, r.projectId, at, JSON.stringify(entry));

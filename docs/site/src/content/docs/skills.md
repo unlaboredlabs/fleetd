@@ -52,9 +52,9 @@ Owners and admins add workspace-wide skills under **Settings › Workspace › E
 
 ## Skills the bot learns {#learned}
 
-When the lead works out a task it will do again, or you correct how it does something, it saves a skill. Each save posts one line in the chat, such as "Saved a new skill, weekly-invoices".
+When the lead works out a task it will do again, or you correct how it does something, it saves a skill. Each save passes briefly as a status and is logged in **Activity**, such as "Saved a new skill, weekly-invoices".
 
-Click the skill's name to open it beside the chat:
+Open the bot's **Instructions & memory** to manage its skills:
 
 - **Edit** it; the lead's next session uses your version.
 - **History** lists every version. **Restore** puts an older one back.

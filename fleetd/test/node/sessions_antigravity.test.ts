@@ -12,6 +12,7 @@ import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 const home = tempHome();
 const repo = join(home.dir, "repo");
 const started = join(home.dir, "agy-start.json");
+const agyLog = join(home.dir, "agy.log");
 const signin = join(home.dir, "agy-signed-in");
 let service: SessionService;
 setDefaultTimeout(60_000);
@@ -20,7 +21,7 @@ const config = (): SessionConfig => ({
   home: join(home.dir, "node"),
   claudeEnv: join(home.dir, "claude.env"),
   // The machine's own Google credentials, which no session takes; and where the stand-in writes what it got.
-  baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", GOOGLE_API_KEY: "machine-key", AGY_START: started, AGY_SIGNIN: signin },
+  baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", GOOGLE_API_KEY: "machine-key", AGY_START: started, AGY_LOG: agyLog, AGY_SIGNIN: signin },
   claudeBin: "/bin/true",
   fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
   retryScheduleMs: [50, 50, 50],
@@ -146,5 +147,97 @@ test("a Gemini key or endpoint in the machine's own environment never runs work 
     rmSync(join(home.dir, "claude.env"), { force: true });
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
     rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("a run queued behind a waiting permission is preserved when the session dies or the watchdog interrupts it, and not after a person's Stop", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  const prompts = () =>
+    readFileSync(agyLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((m) => m.method === "session/prompt")
+      .map((m) => m.params?.prompt?.[0]?.text as string);
+  try {
+    // 1. Session dies (SIGTERM to our test's fake agy) while run 1 waits on a permission and run 2 is queued behind it.
+    writeFileSync(agyLog, "");
+    await ok("launch", {
+      sessionId: "q-die",
+      projectId: "p1",
+      runtimeMode: "approval-required",
+      workspace: { type: "root" },
+      prompt: "cmd echo first",
+      runId: "r1",
+      role: "lead",
+      profile: "gemini",
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    await until("waiting permission on q-die", () => summary("q-die")?.status === "waiting" && summary("q-die")?.pendingPermission?.requestId);
+    const sent2 = await ok("send", { sessionId: "q-die", runId: "r2", text: "sign in again is broken" });
+    expect(sent2).toMatchObject({ kind: "sent", queued: true });
+    const pid = service.store.session("q-die")?.local.pid;
+    expect(typeof pid).toBe("number");
+    process.kill(pid!, "SIGTERM");
+    await until("q-die exits waiting", () => summary("q-die")?.status === "failed" && !summary("q-die")?.pendingPermission);
+    expect(service.store.session("q-die")?.local.unsent).toEqual(["sign in again is broken"]);
+
+    // Recovery wake respawns agy and delivers the queued message ahead of the cut-off wake.
+    await ok("send", { sessionId: "q-die", runId: "r3", text: "Your last turn was cut off. Carry on." });
+    await until("q-die recovery completes", () => summary("q-die")?.latestRun?.id === "r3" && summary("q-die")?.latestRun?.status === "completed");
+    expect(service.store.session("q-die")?.local.unsent).toBeUndefined();
+    expect(prompts().at(-1)).toContain("sign in again is broken");
+    expect(prompts().at(-1)).toContain("Your last turn was cut off. Carry on.");
+
+    // 2. Watchdog interrupt cancels the waiting run and withdraws the queued run without leaving a dangling queued run, preserving its text.
+    writeFileSync(agyLog, "");
+    await ok("launch", {
+      sessionId: "q-wd",
+      projectId: "p1",
+      runtimeMode: "approval-required",
+      workspace: { type: "root" },
+      prompt: "cmd echo second",
+      runId: "w1",
+      role: "lead",
+      profile: "gemini",
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    await until("waiting permission on q-wd", () => summary("q-wd")?.status === "waiting" && summary("q-wd")?.pendingPermission?.requestId);
+    expect(await ok("send", { sessionId: "q-wd", runId: "w2", text: "queued during watchdog stall" })).toMatchObject({ kind: "sent", queued: true });
+    await ok("interrupt", { sessionId: "q-wd", runId: "w1", reason: "watchdog" });
+    await until("q-wd interrupted cleanly", () => summary("q-wd")?.status === "interrupted" && !summary("q-wd")?.activeRunId && !summary("q-wd")?.pendingPermission);
+    expect(service.store.session("q-wd")?.local.unsent).toEqual(["queued during watchdog stall"]);
+    await ok("send", { sessionId: "q-wd", runId: "w3", text: "Carry on after stall." });
+    await until("q-wd recovery completes", () => summary("q-wd")?.latestRun?.id === "w3" && summary("q-wd")?.latestRun?.status === "completed");
+    expect(prompts().at(-1)).toContain("queued during watchdog stall");
+    expect(prompts().at(-1)).toContain("Carry on after stall.");
+
+    // 3. Explicit person Stop does not replay the queued message on the next turn.
+    writeFileSync(agyLog, "");
+    await ok("launch", {
+      sessionId: "q-stop",
+      projectId: "p1",
+      runtimeMode: "approval-required",
+      workspace: { type: "root" },
+      prompt: "cmd echo third",
+      runId: "p1",
+      role: "lead",
+      profile: "gemini",
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    await until("waiting permission on q-stop", () => summary("q-stop")?.status === "waiting" && summary("q-stop")?.pendingPermission?.requestId);
+    expect(await ok("send", { sessionId: "q-stop", runId: "p2", text: "withdrawn explicitly" })).toMatchObject({ kind: "sent", queued: true });
+    expect(await ok("withdraw", { sessionId: "q-stop", runId: "p2" })).toEqual({ kind: "withdrawn", cancelled: true });
+    expect(await ok("send", { sessionId: "q-stop", runId: "p3", text: "drop on person stop" })).toMatchObject({ kind: "sent", queued: true });
+    await ok("interrupt", { sessionId: "q-stop", reason: "stopped by the person" });
+    await until("q-stop interrupted cleanly", () => summary("q-stop")?.status === "interrupted" && !summary("q-stop")?.activeRunId);
+    expect(service.store.session("q-stop")?.local.unsent).toBeUndefined();
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(agyLog, { force: true });
   }
 });

@@ -2,7 +2,7 @@
 // entries with where each was remembered and who taught it, and the whole file after an entry is edited, deleted or put back. The file
 // stays the truth: every change is the file's new text, for memory_set.
 import type { MemoryAuthor, MemoryFile, MemoryNote } from "../../../shared/contracts";
-import { toHash } from "../shell/routes";
+import { panelRoute, toHash } from "../shell/routes";
 
 /** `user.md`, `MEMORY.md` or `<topic>.md`, as the files are named on the hub. */
 export const fileName = (f: Pick<MemoryFile, "scope" | "topic">): string => (f.topic ? `${f.topic}.md` : f.scope === "user" ? "user.md" : "MEMORY.md");
@@ -31,8 +31,8 @@ export function projectCapState(files: ReadonlyArray<MemoryFile>, edited: { read
   return { chars: total, cap, line: `${n(total)} of ${n(cap)} characters across this bot`, over: total > cap };
 }
 
-/** The chat line that said "Remembered: …", which a note links to. */
-export const noteHref = (note: MemoryNote): string => toHash({ id: "project", project: note.projectRef, message: note.messageId });
+/** Where the memory change lives in history: the bot's Activity tab. */
+export const noteHref = (note: MemoryNote): string => toHash(panelRoute(note.projectRef, { tab: "activity" }));
 
 /** One line of a file as the page lists it. */
 export interface MemoryLine {

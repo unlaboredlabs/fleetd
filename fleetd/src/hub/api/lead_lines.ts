@@ -27,7 +27,9 @@ export type LineKind =
   /** Work a project asked another project for opened, closed, merged or failed (hub/project_lead/bridge.rs). */
   | "factory"
   /** A GitHub issue whose order is open was closed before anything of it landed (hub/issues). */
-  | "issue";
+  | "issue"
+  /** A notable workspace or watcher event the person should hear about; the lead writes the message in its own words. */
+  | "event";
 
 /** Why a lead wakes: a person's order, or a line the area that raises it renders itself. */
 export type Trigger =
