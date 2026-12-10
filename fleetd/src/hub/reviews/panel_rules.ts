@@ -971,13 +971,18 @@ export function mergeCouncil(
     if (targetIdx === undefined) continue;
     const child = candidates[i]!;
     const target = candidates[targetIdx]!;
+    const targetProof = primaryProofOf(target);
     mergedAway.add(i);
     if (target.earlier === undefined && child.earlier !== undefined) target.earlier = child.earlier;
     for (const lane of child.foundBy) if (!target.foundBy.includes(lane)) target.foundBy.push(lane);
     for (const mem of child.members) {
       if (!target.members.some((m) => m.taskId === mem.taskId)) target.members.push(mem);
     }
-    for (const co of child.companies) if (!target.companies.includes(co)) target.companies.push(co);
+    // Only add the duplicate's company vote when the target was upheld as a blocker (or had no proof yet);
+    // merging two refuted/non-blocking/out-of-scope duplicates from different companies must never trigger "two".
+    if (targetProof === undefined || isUpheldBlocker(targetProof)) {
+      for (const co of child.companies) if (!target.companies.includes(co)) target.companies.push(co);
+    }
     for (const ref of child.refs) {
       if (!target.refs.some((r) => r.taskId === ref.taskId && r.n === ref.n)) target.refs.push(ref);
     }

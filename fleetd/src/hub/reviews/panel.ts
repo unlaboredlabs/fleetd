@@ -24,7 +24,7 @@ import type { ReviewSpawn, TaskView, TrainHost } from "../train/host.ts";
 import { globRegex, matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
 import type { PromptSetLike } from "../train/prompts.ts";
 import type { Train } from "../train/service.ts";
-import type { LimitStop } from "./endings.ts";
+import { limitStop, type LimitStop } from "./endings.ts";
 import { checkFindingsText, findingText } from "./finding_text.ts";
 import * as panelRules from "./panel_rules.ts";
 import {
@@ -1375,6 +1375,19 @@ export class Panel {
       .get(changeId, patchId)?.pr_head_sha;
   }
 
+  /** Returns the retry timestamp if an ended proof task was stopped by a usage/rate limit, else undefined. */
+  private proofLimitUntil(checkTask: string): number | undefined {
+    const known = this.limitedUntil.get(checkTask);
+    if (known !== undefined) return known;
+    const role = this.db
+      .query<{ role: string }, [string]>("SELECT role FROM review_tasks WHERE task_id = ?1")
+      .get(checkTask)?.role;
+    const tail = this.g.host.task(checkTask)?.resultTail ?? "";
+    const stop = limitStop(tail, this.g.train.nowMs());
+    if (role !== "panel_limited" && stop === undefined) return undefined;
+    return stop?.resetMs ?? 0;
+  }
+
   /**
    * Starts ONE checker agent (or breaker when only one company is connected) for all pending single-company
    * blockers of a round, returning per-finding verdicts by id and merging duplicates.
@@ -1395,9 +1408,21 @@ export class Panel {
         .get(m.taskId, m.n);
       if (existing) {
         if (existing.outcome === null && existing.check_task !== null && !this.live(existing.check_task) && !this.bound(existing.check_task, patchId)) {
-          this.answer(m.taskId, m.n, "refuted", "its proof step ended without an answer");
+          const until = this.proofLimitUntil(existing.check_task);
+          if (until !== undefined) {
+            if (this.g.train.nowMs() < until) continue;
+            // Usage limit has reset: drop the stale unanswered row so a fresh checker retries the batch.
+            this.db
+              .query("DELETE FROM review_checks WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL AND check_task = ?3")
+              .run(m.taskId, m.n, existing.check_task);
+            this.checkMeta.delete(`${m.taskId}#${m.n}`);
+          } else {
+            this.answer(m.taskId, m.n, "refuted", "its proof step ended without an answer");
+            continue;
+          }
+        } else {
+          continue;
         }
-        continue;
       }
       const need: ProofNeed = m.needsProof ?? {
         kind: "check",
@@ -1480,9 +1505,20 @@ export class Panel {
         .get(m.taskId, m.n);
       if (existing) {
         if (existing.outcome === null && existing.check_task !== null && !this.live(existing.check_task) && !this.bound(existing.check_task, patchId)) {
-          this.answer(m.taskId, m.n, "refuted", "its check ended without an answer");
+          const until = this.proofLimitUntil(existing.check_task);
+          if (until !== undefined) {
+            if (this.g.train.nowMs() < until) continue;
+            this.db
+              .query("DELETE FROM review_checks WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL AND check_task = ?3")
+              .run(m.taskId, m.n, existing.check_task);
+            this.checkMeta.delete(`${m.taskId}#${m.n}`);
+          } else {
+            this.answer(m.taskId, m.n, "refuted", "its check ended without an answer");
+            continue;
+          }
+        } else {
+          continue;
         }
-        continue;
       }
       const checkId = `F${inserted.length + 1}`;
       const ok = this.hasCheckBatchMeta()
@@ -1653,7 +1689,8 @@ export class Panel {
   /**
    * A lane task ended without a verdict: one a usage or rate limit stopped starts again once it has reset, and is no
    * try; else `advance` / `advanceCouncil` starts it again or holds the PR. A proof task ending without a verdict
-   * refutes every unanswered finding in its batch so the round settles.
+   * refutes every unanswered finding in its batch ONLY when not stopped by a usage limit — a usage-limited proof
+   * leaves its findings unresolved and retries after the reset so real must-fixes are never dropped.
    */
   ended(change: Change, patchId: string, taskId: string, lane: CouncilLane, limit: LimitStop | undefined): void {
     const proofRows = this.db
@@ -1662,9 +1699,24 @@ export class Panel {
       )
       .all(taskId);
     if (lane === "check" || proofRows.length > 0) {
+      if (limit) {
+        this.db.query("UPDATE review_tasks SET role = 'panel_limited' WHERE task_id = ?1 AND role = 'panel'").run(taskId);
+        const limited = this.db
+          .query<{ c: number }, [string, string, string]>(
+            "SELECT COUNT(*) AS c FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'panel_limited' AND lane = ?3",
+          )
+          .get(change.changeId, patchId, lane)?.c ?? 1;
+        const at = limit.resetMs ?? this.g.train.nowMs() + checkAfterMs(Math.max(limited - 1, 0));
+        this.limitedUntil.set(taskId, at);
+        this.g.note(
+          change.changeId,
+          `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}, and the PR waits for it`,
+        );
+        return;
+      }
       for (const row of proofRows) {
         if (row.outcome === null) {
-          this.answer(row.task_id, row.n, "refuted", limit ? "a usage limit stopped its check" : "its check ended without an answer");
+          this.answer(row.task_id, row.n, "refuted", "its check ended without an answer");
         }
       }
       return;

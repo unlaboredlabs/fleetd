@@ -1411,3 +1411,205 @@ test("when a round's batched checker ends without a verdict, all findings in its
   await env.k.settle();
   expect(env.k.change(32).state).toBe("merged");
 });
+
+test("cross-company refuted, non-blocking, or out-of-scope duplicates linked by duplicateOf never become blocking must-fixes", () => {
+  const google: LaneVerdict = {
+    taskId: "T10",
+    lane: "google",
+    company: "google",
+    model: "gemini-4-neon",
+    findings: [
+      f("src/a.ts", 1, "Bug alpha"),
+      f("src/c.ts", 10, "Minor style issue"),
+      f("src/e.ts", 20, "Legacy helper bug"),
+    ],
+  };
+  const openai: LaneVerdict = {
+    taskId: "T11",
+    lane: "openai",
+    company: "openai",
+    model: "gpt-6.2-sol",
+    findings: [
+      f("src/b.ts", 50, "Bug alpha seen elsewhere"),
+      f("src/d.ts", 60, "Same minor style issue"),
+      f("src/f.ts", 70, "Same legacy helper bug"),
+    ],
+  };
+  const merged = mergeCouncil(
+    [google, openai],
+    [
+      // Both refuted and linked via duplicateOf -> MUST NOT become "two" must-fix!
+      { taskId: "T10", n: 1, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "refuted", blocking: false, why: "false positive" },
+      { taskId: "T11", n: 1, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "refuted", blocking: false, duplicateOf: "T10#1", why: "same" },
+      // Both upheld non-blocking and linked via duplicateOf -> single note, never blocks!
+      { taskId: "T10", n: 2, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, why: "style nit" },
+      { taskId: "T11", n: 2, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, duplicateOf: "T10#2", why: "same nit" },
+      // Both upheld outOfScope and linked via duplicateOf -> single follow-up, never blocks!
+      { taskId: "T10", n: 3, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, outOfScope: true, why: "outside brief" },
+      { taskId: "T11", n: 3, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, outOfScope: true, duplicateOf: "T10#3", why: "same outside brief" },
+    ],
+    { connectedCompanies: 3 },
+  );
+  expect(forWriter(merged)).toEqual([]);
+  expect(merged.some((m) => m.counts)).toBe(false);
+  expect(merged.map((m) => [m.id, m.bucket, m.why, m.duplicateIds])).toEqual([
+    ["T10#1", "followup", "unproven", ["T11#1"]],
+    ["T10#2", "note", "non_blocking", ["T11#2"]],
+    ["T10#3", "followup", "out_of_scope", ["T11#3"]],
+  ]);
+});
+
+test("two-company workspace where both companies raise unproved blockers plans two cross-company checkers so every upheld blocker reaches the writer", async () => {
+  const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  const models = [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")];
+
+  // Pure planChecks check: Claude's finding goes to Google; Google's two findings go to Claude.
+  const pending = needsProof(
+    mergeCouncil(
+      [
+        { taskId: "T1", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [f("src/auth/a.ts", 1, "Claude finding")] },
+        {
+          taskId: "T2",
+          lane: "google",
+          company: "google",
+          model: "gemini-4-neon",
+          findings: [f("src/auth/b.ts", 10, "Google finding one"), f("src/auth/c.ts", 20, "Google finding two")],
+        },
+      ],
+      [],
+      { connectedCompanies: 2 },
+    ),
+  );
+  const batches = planChecks(pending, models);
+  expect(batches.length).toBe(2);
+  expect(batches.map((b) => [b.kind, b.member.company, b.items.map((i) => `${i.id}=${i.checkId}`)])).toEqual([
+    ["check", "google", ["T1#1=F1"]],
+    ["check", "claude", ["T2#1=F1", "T2#2=F2"]],
+  ]);
+
+  // End-to-end: both checkers uphold their cross-company blockers -> both reach the writer!
+  const env = lab({ models });
+  env.k.pr(33, "fleetd/T33-a", { "src/auth/login.ts": "export const login = () => true;\n" });
+  const c1 = await env.k.enqueue(33);
+  await env.report("T50", c1.headSha, [f("src/auth/login.ts", 1, "Claude auth bug")], { company: "claude", model: "claude-opus-5-5" });
+  await env.report(
+    "T51",
+    c1.headSha,
+    [f("src/auth/session.ts", 10, "Google session bug"), f("src/auth/csrf.ts", 20, "Google false positive")],
+    { company: "google", model: "gemini-4-neon" },
+  );
+  expect(env.k.host.spawns.length).toBe(4);
+  expect(env.k.host.spawns[2]).toMatchObject({ lane: "check", company: "google", title: "Checking 1 finding on #33" });
+  expect(env.k.host.spawns[3]).toMatchObject({ lane: "check", company: "claude", title: "Checking 2 findings on #33" });
+
+  await env.report("T52", c1.headSha, [], {
+    company: "google",
+    model: "gemini-4-neon",
+    summary: "Confirmed Claude's finding.",
+    checks: [{ id: "F1", verdict: "upheld", blocking: true, evidence: "login.ts:1 bypasses password check" }],
+  });
+  await env.report("T53", c1.headSha, [], {
+    company: "claude",
+    model: "claude-opus-5-5",
+    summary: "F1 upheld, F2 refuted.",
+    checks: [
+      { id: "F1", verdict: "upheld", blocking: true, evidence: "session.ts:10 reuses cookie" },
+      { id: "F2", verdict: "refuted", blocking: false, evidence: "CSRF middleware already runs" },
+    ],
+  });
+  expect(env.k.host.sends.length).toBe(1);
+  expect(env.k.host.sends[0]![1]).toContain("Claude auth bug");
+  expect(env.k.host.sends[0]![1]).toContain("Google session bug");
+  expect(env.k.host.sends[0]![1]).not.toContain("Google false positive");
+});
+
+test("a checker or breaker stopped by a usage limit never refutes its findings and retries after the reset", async () => {
+  const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  const LIMITED =
+    "[invalid_request] API Error: Request rejected (429) · All credentials are cooling down (last error: rate_limit_error) (reset after 4m15s)";
+
+  // 1. Cross-company check stopped by a usage limit -> stays unresolved, waits for reset, retries, upholds -> reaches writer!
+  const two = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")],
+  });
+  two.k.pr(34, "fleetd/T34-a", { "src/a.ts": "export const a = 1;\n" });
+  const c1 = await two.k.enqueue(34);
+  await two.report(
+    "T50",
+    c1.headSha,
+    [f("src/a.ts", 1, "Real bug must not slip past rate limit"), f("src/a.ts", 20, "Second real bug")],
+    { company: "claude", model: "claude-opus-5-5" },
+  );
+  expect(two.k.host.spawns.length).toBe(2);
+  expect(two.k.host.spawns[1]!.title).toBe("Checking 2 findings on #34");
+
+  // Checker T51 hits a usage limit: findings MUST stay unresolved (not refuted), PR stays reviewing, no merge!
+  two.k.host.tasks.set("T51", { ...two.k.host.tasks.get("T51")!, state: "failed", resultTail: LIMITED });
+  await two.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+  expect(two.k.change(34).state).toBe("reviewing");
+  expect(two.k.host.spawns.length).toBe(2);
+
+  // Before the reset time (4m < 4m15s): still waiting, no retry and no refutation!
+  two.k.clock.ms += 4 * 60_000;
+  await two.k.train.step(REPO);
+  expect(two.k.change(34).state).toBe("reviewing");
+  expect(two.k.host.spawns.length).toBe(2);
+
+  // After the reset time (+30s -> 4m30s > 4m15s): a fresh checker T52 spawns for both findings!
+  two.k.clock.ms += 30_000;
+  await two.k.train.step(REPO);
+  expect(two.k.host.spawns.length).toBe(3);
+  expect(two.k.host.spawns[2]!.title).toBe("Checking 2 findings on #34");
+
+  // T52 upholds F1 and refutes F2 -> F1 reaches the writer!
+  await two.report("T52", c1.headSha, [], {
+    company: "google",
+    model: "gemini-4-neon",
+    summary: "F1 upheld, F2 refuted.",
+    checks: [
+      { id: "F1", verdict: "upheld", blocking: true, evidence: "confirmed after reset" },
+      { id: "F2", verdict: "refuted", blocking: false, evidence: "guarded" },
+    ],
+  });
+  expect(two.k.host.sends.length).toBe(1);
+  expect(two.k.host.sends[0]![1]).toContain("Real bug must not slip past rate limit");
+  expect(two.k.host.sends[0]![1]).not.toContain("Second real bug");
+
+  // 2. Single-company breaker proof stopped by a usage limit -> also waits and retries after reset!
+  const one = lab({ models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5")] });
+  one.k.pr(35, "fleetd/T35-a", { "src/b.ts": "export const b = 1;\n" });
+  const c2 = await one.k.enqueue(35);
+  await one.report("T50", c2.headSha, [f("src/b.ts", 1, "Breaker bug")], { company: "claude", model: "claude-opus-5-5" });
+  expect(one.k.host.spawns.length).toBe(2);
+  expect(one.k.host.spawns[1]!.title).toBe("Proving 1 finding on #35");
+  one.k.host.tasks.set("T51", { ...one.k.host.tasks.get("T51")!, state: "failed", resultTail: LIMITED });
+  await one.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+  expect(one.k.change(35).state).toBe("reviewing");
+  one.k.clock.ms += 4 * 60_000;
+  await one.k.train.step(REPO);
+  expect(one.k.host.spawns.length).toBe(2);
+  one.k.clock.ms += 30_000;
+  await one.k.train.step(REPO);
+  expect(one.k.host.spawns.length).toBe(3);
+  expect(one.k.host.spawns[2]!.title).toBe("Proving 1 finding on #35");
+  await one.report("T52", c2.headSha, [], {
+    company: "claude",
+    model: "claude-opus-5-5",
+    summary: "Reproduced after reset.",
+    checks: [{ id: "F1", verdict: "upheld", blocking: true, evidence: "reproduced", repro: REPRO }],
+  });
+  expect(one.k.host.sends.length).toBe(1);
+  expect(one.k.host.sends[0]![1]).toContain("Breaker bug");
+});

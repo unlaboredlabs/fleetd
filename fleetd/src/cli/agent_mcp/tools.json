@@ -1670,10 +1670,11 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Record your review verdict once before finishing: findings, resolved (round 2+ fixed/open by must-fix id), checks (checker per-id upheld/refuted verdicts), and summary.",
+   "description": "Record your review verdict: findings, resolved, checks, summary.",
    "inputSchema": {
     "properties": {
      "blocking": {
+      "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer"
      },
@@ -1684,12 +1685,17 @@
          "type": "boolean"
         },
         "duplicateOf": {
+         "maxLength": 40,
+         "minLength": 1,
          "type": "string"
         },
         "evidence": {
+         "maxLength": 4000,
          "type": "string"
         },
         "id": {
+         "maxLength": 40,
+         "minLength": 1,
          "type": "string"
         },
         "outOfScope": {
@@ -1698,12 +1704,15 @@
         "repro": {
          "properties": {
           "command": {
+           "maxLength": 2000,
            "type": "string"
           },
           "output": {
+           "maxLength": 4000,
            "type": "string"
           },
           "test": {
+           "maxLength": 8000,
            "type": "string"
           }
          },
@@ -1727,6 +1736,7 @@
        ],
        "type": "object"
       },
+      "maxItems": 50,
       "type": "array"
      },
      "nonBlocking": {
@@ -3923,6 +3933,51 @@
     "range": "expected an integer between 0 and 9007199254740991"
    },
    "/summary": {
+    "expected": "a string"
+   },
+   "/checks/*": {
+    "expected": "struct ReviewCheckVerdict",
+    "fields": [
+     "id",
+     "verdict",
+     "blocking",
+     "evidence",
+     "duplicateOf",
+     "outOfScope",
+     "repro"
+    ]
+   },
+   "/checks/*/id": {
+    "expected": "a string"
+   },
+   "/checks/*/verdict": {
+    "variants": [
+     "upheld",
+     "refuted"
+    ],
+    "expected": "string or map"
+   },
+   "/checks/*/evidence": {
+    "expected": "a string"
+   },
+   "/checks/*/duplicateOf": {
+    "expected": "a string"
+   },
+   "/checks/*/repro": {
+    "expected": "struct ReviewRepro",
+    "fields": [
+     "command",
+     "output",
+     "test"
+    ]
+   },
+   "/checks/*/repro/command": {
+    "expected": "a string"
+   },
+   "/checks/*/repro/output": {
+    "expected": "a string"
+   },
+   "/checks/*/repro/test": {
     "expected": "a string"
    },
    "/findings/*": {

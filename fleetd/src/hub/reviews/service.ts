@@ -643,10 +643,20 @@ export class Reviews implements ReviewGate {
         .get(m.taskId, m.n);
       if (existing) {
         if (existing.outcome === null && existing.check_task !== null && !this.live(existing.check_task) && !this.isBound(existing.check_task, patchId)) {
-          this.answerProof(m.taskId, m.n, "refuted", "its proof task ended without an answer");
-          settledAny = true;
+          const until = this.proofLimitUntil(existing.check_task);
+          if (until !== undefined) {
+            if (this.nowMs() < until) continue;
+            this.db
+              .query("DELETE FROM review_checks WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL AND check_task = ?3")
+              .run(m.taskId, m.n, existing.check_task);
+          } else {
+            this.answerProof(m.taskId, m.n, "refuted", "its proof task ended without an answer");
+            settledAny = true;
+            continue;
+          }
+        } else {
+          continue;
         }
-        continue;
       }
       fresh.push(m);
     }
@@ -728,6 +738,17 @@ export class Reviews implements ReviewGate {
 
   private isBound(taskId: string, patchId: string): boolean {
     return this.db.query("SELECT 1 FROM review_bindings WHERE task_id = ?1 AND patch_id = ?2 LIMIT 1").get(taskId, patchId) !== null;
+  }
+
+  private proofLimitUntil(checkTask: string): number | undefined {
+    const known = this.limitedUntil.get(checkTask);
+    if (known !== undefined) return known;
+    const role = this.db
+      .query<{ role: string }, [string]>("SELECT role FROM review_tasks WHERE task_id = ?1")
+      .get(checkTask)?.role;
+    const stop = limitStop(this.finalText(checkTask), this.nowMs());
+    if (role !== "panel_limited" && stop === undefined) return undefined;
+    return stop?.resetMs ?? 0;
   }
 
   private answerProof(
@@ -1757,21 +1778,36 @@ export class Reviews implements ReviewGate {
     if (!round) return;
     const bound = this.db.query("SELECT 1 FROM review_bindings WHERE task_id = ?1 LIMIT 1").get(taskId) !== null;
 
-    // If a proof task (breaker or check) ended without reporting a verdict, refute every unanswered finding in its batch!
+    // If a proof task (breaker or check) ended without reporting a verdict:
+    // - when stopped by a usage or rate limit, keep findings unresolved and retry after the reset (never drop must-fixes)
+    // - otherwise refute every unanswered finding in its batch so the round settles.
     const proofRows = this.db
       .query<{ task_id: string; n: number; outcome: string | null }, [string]>(
         "SELECT task_id, n, outcome FROM review_checks WHERE check_task = ?1",
       )
       .all(taskId);
     if (proofRows.length > 0) {
+      const change = this.train.records.get(round.changeId);
       if (!bound) {
         const limit = limitStop(this.finalText(taskId), this.nowMs());
-        const reason = limit ? "a usage limit stopped its proof check" : "its proof check ended without an answer";
-        for (const proofRow of proofRows) {
-          if (proofRow.outcome === null) this.answerProof(proofRow.task_id, proofRow.n, "refuted", reason);
+        if (limit) {
+          if (change) {
+            this.panel.ended(change, round.patchId, taskId, round.lane, limit);
+          } else {
+            this.db.query("UPDATE review_tasks SET role = 'panel_limited' WHERE task_id = ?1 AND role = 'panel'").run(taskId);
+          }
+          const limited = this.db
+            .query<{ c: number }, [string, string, string]>(
+              "SELECT COUNT(*) AS c FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'panel_limited' AND lane = ?3",
+            )
+            .get(round.changeId, round.patchId, round.lane)?.c ?? 1;
+          this.limitedUntil.set(taskId, limit.resetMs ?? this.nowMs() + checkAfterMs(Math.max(limited - 1, 0)));
+        } else {
+          for (const proofRow of proofRows) {
+            if (proofRow.outcome === null) this.answerProof(proofRow.task_id, proofRow.n, "refuted", "its proof check ended without an answer");
+          }
         }
       }
-      const change = this.train.records.get(round.changeId);
       if (change && change.patchId === round.patchId) await this.advanceAndSettle(change, round.patchId);
       return;
     }
