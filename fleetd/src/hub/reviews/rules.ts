@@ -52,11 +52,11 @@ export function reviewPrompt(
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
   if (reviewed !== undefined && reviewed !== change.headSha) {
     parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
-    if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
-      parts.push(
-        `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\`:\n${opts.earlierMustFixes.trim()}`,
-      );
-    }
+  }
+  if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
+    parts.push(
+      `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\`:\n${opts.earlierMustFixes.trim()}`,
+    );
   }
   return parts.join("\n\n");
 }

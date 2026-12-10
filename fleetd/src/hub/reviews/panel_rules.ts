@@ -815,24 +815,26 @@ export function mergeCouncil(
   }
   const connectedCompanies = Math.max(opts.connectedCompanies ?? seenCompanies.size, 1);
 
-  // Collect round 2+ explicit fixed/open answers keyed by stable must-fix id.
+  // Collect explicit fixed/open answers keyed by stable must-fix id (rounds 2+, or lead-resolved round 1).
+  const normalizeMustFixId = (id: string) => id.trim().toUpperCase();
   const answersById = new Map<string, EarlierAnswer[]>();
   for (const v of sorted) {
     if (!v.resolved || v.resolved.length === 0) continue;
     const company = verdictCompany(v);
     const member: FoundBy = { lane: v.lane, company, ...(v.model !== undefined ? { model: v.model } : {}), taskId: v.taskId };
     for (const answer of v.resolved) {
-      let list = answersById.get(answer.id);
+      const id = normalizeMustFixId(answer.id);
+      let list = answersById.get(id);
       if (!list) {
         list = [];
-        answersById.set(answer.id, list);
+        answersById.set(id, list);
       }
       list.push({ verdict: v, company, member, answer });
     }
   }
 
-  const earlierStates: EarlierState[] = (round >= 2 ? (opts.earlierMustFixes ?? []) : []).map((em) => {
-    const answers = em.id !== undefined ? (answersById.get(em.id) ?? []) : [];
+  const earlierStates: EarlierState[] = (opts.earlierMustFixes ?? []).map((em) => {
+    const answers = em.id !== undefined ? (answersById.get(normalizeMustFixId(em.id)) ?? []) : [];
     const openAnswers = answers.filter((a) => a.answer.status === "open");
     const fixedAnswers = answers.filter((a) => a.answer.status === "fixed");
     const explicitOpen = openAnswers.length > 0;
@@ -842,7 +844,7 @@ export function mergeCouncil(
   });
 
   const matchEarlierForFinding = (v: LaneVerdict, finding: ReviewFinding): EarlierState | undefined => {
-    if (round < 2 || finding.severity !== "blocking" || earlierStates.length === 0) return undefined;
+    if (finding.severity !== "blocking" || earlierStates.length === 0) return undefined;
     const near = (em: EarlierMustFix): boolean => {
       if (em.path !== undefined && em.line !== undefined && finding.path !== undefined && finding.line !== undefined) {
         return samePlace(em, finding);
