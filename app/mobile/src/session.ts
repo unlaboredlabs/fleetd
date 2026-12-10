@@ -127,7 +127,15 @@ export class Session {
   #streamFlush: number | ReturnType<typeof setTimeout> | null = null;
   #streamFlushIsRaf = false;
   readonly #mentionsCache = new Map<Key, Promise<Typed<"chat_mentions">>>();
-  readonly #loadingLatest = new Set<Key>();
+  /** Incremented on every snapshot so warm-chat skips re-fetch once after reconnect/resync. */
+  #snapshotGen = 0;
+  readonly #loadingLatest = new Map<Key, number>();
+  readonly #loadedGen = new Map<Key, number>();
+  readonly #pinsGen = new Map<Key, number>();
+  readonly #pinsReq = new Map<Key, number>();
+  readonly #screensGen = new Map<Key, number>();
+  readonly #screensReq = new Map<Key, number>();
+  readonly #readingMissing = new Set<Key>();
   #cacheDirty = false;
   readonly #eventListeners = new Set<(event: HubEvent) => void>();
   readonly #frameListeners = new Set<(frame: BrowserFrame) => void>();
@@ -383,14 +391,21 @@ export class Session {
     this.#push?.onScreen?.(key);
     this.#client.chat(key === null ? null : refOf(key));
     if (key === null) return;
-    const alreadyLoaded = this.#state.chats[key]?.loaded === true;
+    const chat = this.#state.chats[key];
+    const alreadyLoaded =
+      chat?.loaded === true &&
+      chat.cached !== true &&
+      chat.gap !== true &&
+      chat.error === undefined &&
+      this.#loadedGen.get(key) === this.#snapshotGen;
     this.#dispatch({ t: "chat_open", key });
     // Avoid firing guaranteed-offline RPCs on cold start before the socket is live (snapshot loads it as soon as live).
     if (this.#state.hub.phase !== "live") return;
-    // A chat already loaded on this live connection is kept up to date by live events: skip redundant history/screens/pins RPCs.
+    // A chat already loaded on this snapshot generation is kept up to date by live events; still recover any background missing seqs or post-snapshot pins/screens.
     if (!alreadyLoaded) void this.#loadLatest(key);
-    if (this.#state.screens[key] === undefined) void this.readScreens(key);
-    if (this.#state.messagePins[key] === undefined) void this.readMessagePins(key);
+    else if (chat.missing.length > 0) void this.#readMissing(key);
+    if (this.#state.screens[key] === undefined || this.#screensGen.get(key) !== this.#snapshotGen) void this.readScreens(key);
+    if (this.#state.messagePins[key] === undefined || this.#pinsGen.get(key) !== this.#snapshotGen) void this.readMessagePins(key);
   }
 
   /** The chat followed now: on screen, on top. */
@@ -464,14 +479,27 @@ export class Session {
   async readMessagePins(key: Key): Promise<void> {
     const hub = this.#state.hub;
     if (hub.phase !== "live" || hub.features?.includes(FIND_PINS) !== true) return;
+    const gen = this.#snapshotGen;
+    const req = (this.#pinsReq.get(key) ?? 0) + 1;
+    this.#pinsReq.set(key, req);
     const r = await this.#client.call("chat_message_pins", { projectRef: refOf(key) });
-    if (r.ok) this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    if (this.#stopped || this.#pinsReq.get(key) !== req) return;
+    if (r.ok) {
+      if (gen === this.#snapshotGen) this.#pinsGen.set(key, gen);
+      this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    }
   }
 
   /** A message pinned or unpinned, for everyone in the chat: the hub's list after it, shown at once. */
   async pinMessage(key: Key, messageId: string, pinned: boolean): Promise<Typed<"chat_message_pin">> {
+    const gen = this.#snapshotGen;
+    const req = (this.#pinsReq.get(key) ?? 0) + 1;
+    this.#pinsReq.set(key, req);
     const r = await this.#client.call("chat_message_pin", { projectRef: refOf(key), messageId, pinned });
-    if (r.ok) this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    if (r.ok && !this.#stopped && this.#pinsReq.get(key) === req) {
+      if (gen === this.#snapshotGen) this.#pinsGen.set(key, gen);
+      this.#dispatch({ t: "message_pins", key, pins: r.output.pins });
+    }
     return r;
   }
 
@@ -729,8 +757,15 @@ export class Session {
 
   /** A chat's screens, read again: as it opens, its live view opens, and one of them changes. */
   async readScreens(key: Key): Promise<void> {
+    const gen = this.#snapshotGen;
+    const req = (this.#screensReq.get(key) ?? 0) + 1;
+    this.#screensReq.set(key, req);
     const r = await this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE });
-    if (r.ok) this.#dispatch({ t: "screens", key, sessions: r.output.sessions });
+    if (this.#stopped || this.#screensReq.get(key) !== req) return;
+    if (r.ok) {
+      if (gen === this.#snapshotGen) this.#screensGen.set(key, gen);
+      this.#dispatch({ t: "screens", key, sessions: r.output.sessions });
+    }
   }
 
   /** Watch one screen's frames (null stops), which go to each onFrame listener. */
@@ -858,17 +893,24 @@ export class Session {
   }
 
   async #loadLatest(key: Key): Promise<void> {
-    if (this.#loadingLatest.has(key)) return;
-    this.#loadingLatest.add(key);
+    const gen = this.#snapshotGen;
+    if (this.#loadingLatest.get(key) === gen) return;
+    this.#loadingLatest.set(key, gen);
     try {
       void this.#readStatus();
       const asked = perfOn ? Date.now() : 0;
       const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
       if (perfOn) perfMark("call", { key, ms: Date.now() - asked, ok: r.ok, bytes: r.ok ? JSON.stringify(r.output).length : 0, messages: r.ok ? r.output.messages.length : 0 });
-      if (r.ok) this.#dispatch({ t: "history", key, page: r.output, direction: "latest" });
-      else if (r.error.code !== "offline") this.#dispatch({ t: "history_failed", key, error: r.error, direction: "latest" });
+      if (this.#stopped || gen !== this.#snapshotGen) return;
+      if (r.ok) {
+        this.#loadedGen.set(key, gen);
+        this.#dispatch({ t: "history", key, page: r.output, direction: "latest" });
+        if ((this.#state.chats[key]?.missing.length ?? 0) > 0) void this.#readMissing(key);
+      } else if (r.error.code !== "offline") {
+        this.#dispatch({ t: "history_failed", key, error: r.error, direction: "latest" });
+      }
     } finally {
-      this.#loadingLatest.delete(key);
+      if (this.#loadingLatest.get(key) === gen) this.#loadingLatest.delete(key);
     }
   }
 
@@ -931,12 +973,19 @@ export class Session {
       if (this.#stopped || !this.#wantsWarm(key)) return;
       // Its screens with it, so each card is in its place from the first frame too, rather than coming in among the
       // messages on screen.
+      const gen = this.#snapshotGen;
+      const wantScreens = this.#state.screens[key] === undefined;
+      const req = wantScreens ? (this.#screensReq.get(key) ?? 0) + 1 : 0;
+      if (wantScreens) this.#screensReq.set(key, req);
       const [r, screens] = await Promise.all([
         this.#client.call("chat_history", { projectRef: refOf(key), limit: WARM }),
-        this.#state.screens[key] === undefined ? this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE }) : undefined,
+        wantScreens ? this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE }) : undefined,
       ]);
       if (this.#stopped) return;
-      if (screens?.ok === true) this.#dispatch({ t: "screens", key, sessions: screens.output.sessions });
+      if (screens?.ok === true && this.#screensReq.get(key) === req) {
+        if (gen === this.#snapshotGen) this.#screensGen.set(key, gen);
+        this.#dispatch({ t: "screens", key, sessions: screens.output.sessions });
+      }
       // Not had (the link down): asked again as the list shows it again.
       if (!r.ok) return;
       this.#warmed.add(key);
@@ -1003,10 +1052,23 @@ export class Session {
 
   /** Messages an event named but didn't carry, read one by one. */
   async #readMissing(key: Key): Promise<void> {
-    for (const seq of this.#state.chats[key]?.missing ?? []) {
-      const r = await this.#client.call("chat_history", { projectRef: refOf(key), after: seq - 1, limit: 1 });
-      if (!r.ok) return;
-      this.#setChat(key, (chat) => mergeMessages(chat, r.output.messages));
+    if (this.#readingMissing.has(key)) return;
+    this.#readingMissing.add(key);
+    try {
+      while (!this.#stopped) {
+        const seqs = this.#state.chats[key]?.missing ?? [];
+        if (seqs.length === 0) return;
+        let fetched = false;
+        for (const seq of seqs) {
+          const r = await this.#client.call("chat_history", { projectRef: refOf(key), after: seq - 1, limit: 1 });
+          if (this.#stopped || !r.ok) return;
+          if (r.output.messages.some((m) => m.seq === seq)) fetched = true;
+          this.#setChat(key, (chat) => mergeMessages(chat, r.output.messages));
+        }
+        if (!fetched) return;
+      }
+    } finally {
+      this.#readingMissing.delete(key);
     }
   }
 
@@ -1067,18 +1129,23 @@ export class Session {
       return;
     }
     const before = this.#state.chats[this.#open ?? ""];
-    if (frame.t === "state" && frame.state.phase !== "live" && this.#state.hub.phase === "live") this.#resumable = before?.loaded === true ? this.#open : null;
+    if (frame.t === "state" && frame.state.phase !== "live" && this.#state.hub.phase === "live") {
+      this.#resumable = before?.loaded === true && before.gap !== true && before.missing.length === 0 ? this.#open : null;
+    }
     const wasLive = this.#state.hub.phase === "live";
     this.#dispatch({ t: "frame", frame, nowMs: this.#now() });
     if (frame.t === "state") this.#onState(frame.state, wasLive);
     if (perfOn && frame.t === "state" && frame.state.phase === "live" && !wasLive) perfMark("live");
     if (frame.t === "snapshot") {
       this.#mentionsCache.clear();
+      this.#snapshotGen += 1;
       // Prioritize the open (or about-to-reopen) chat's latest page first so cold-start-with-chat-open isn't queued behind 30-bot background reads.
       const active = this.#open ?? this.#reopen?.key ?? null;
       let openPage: Promise<void> | undefined;
-      if (active !== null && frame.replay === true && this.#resumable === active) this.#dispatch({ t: "resume", key: active });
-      else if (active !== null) openPage = this.#loadLatest(active);
+      if (active !== null && frame.replay === true && this.#resumable === active) {
+        this.#dispatch({ t: "resume", key: active });
+        this.#loadedGen.set(active, this.#snapshotGen);
+      } else if (active !== null) openPage = this.#loadLatest(active);
       this.#resumable = null;
       void this.#readRequests();
       if (active !== null) void this.readMessagePins(active);
@@ -1097,7 +1164,9 @@ export class Session {
         // cold start opens before the link is up, when its read can't go.
         const looked = Object.keys(this.#state.screens);
         if (active !== null && !looked.includes(active)) looked.push(active);
-        for (const key of looked) void this.readScreens(key);
+        for (const key of looked) {
+          if (this.#screensGen.get(key) !== this.#snapshotGen) void this.readScreens(key);
+        }
       };
       if (openPage === undefined) background();
       else void openPage.finally(background);
@@ -1117,8 +1186,14 @@ export class Session {
       if (effects.pins) void this.#pins.read();
       if (effects.sections) void this.#sections.read();
       if (effects.info) void this.#readInfo();
-      if (effects.messagePins !== undefined && (effects.messagePins === this.#open || this.#state.messagePins[effects.messagePins] !== undefined)) void this.readMessagePins(effects.messagePins);
-      if (effects.screens !== undefined && (effects.screens === this.#open || this.#state.screens[effects.screens] !== undefined)) void this.readScreens(effects.screens);
+      if (effects.messagePins !== undefined && (effects.messagePins === this.#open || this.#state.messagePins[effects.messagePins] !== undefined)) {
+        this.#pinsGen.delete(effects.messagePins);
+        void this.readMessagePins(effects.messagePins);
+      }
+      if (effects.screens !== undefined && (effects.screens === this.#open || this.#state.screens[effects.screens] !== undefined)) {
+        this.#screensGen.delete(effects.screens);
+        void this.readScreens(effects.screens);
+      }
     }
     const open = this.#open === null ? undefined : this.#state.chats[this.#open];
     if (this.#open !== null && open !== undefined && open !== before) {

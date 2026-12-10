@@ -289,10 +289,14 @@ const keepOpened = (s: State, key: Key): State => {
       chats[k] = s.chats[key] ?? openingChat(s.latest[key]);
     } else {
       const prev = s.chats[k]!;
-      chats[k] =
-        prev.messages.length > BG_CHAT_KEEP
-          ? { ...prev, messages: prev.messages.slice(-BG_CHAT_KEEP), hasOlder: true }
-          : prev;
+      if (prev.messages.length > BG_CHAT_KEEP) {
+        const messages = prev.messages.slice(-BG_CHAT_KEEP);
+        const oldestSeq = messages[0]?.seq ?? 0;
+        const missing = prev.missing.some((seq) => seq < oldestSeq) ? prev.missing.filter((seq) => seq >= oldestSeq) : prev.missing;
+        chats[k] = { ...prev, messages, missing, hasOlder: true };
+      } else {
+        chats[k] = prev;
+      }
     }
   }
   const gone = order.filter((k) => !kept.includes(k));
@@ -503,6 +507,10 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
     case "snapshot": {
       const snap = frame.snapshot;
       const chatStates = Object.fromEntries((snap.chats ?? []).map((c) => [keyOf(c.projectRef), c]));
+      const chats =
+        frame.replay !== true && Object.values(s.chats).some((c) => c.loaded)
+          ? Object.fromEntries(Object.entries(s.chats).map(([k, c]) => [k, c.loaded ? (heldChat(c) ?? emptyChat) : c]))
+          : s.chats;
       return {
         ...s,
         projects: Object.fromEntries(snap.projects.map((p) => [keyOf(p), p])),
@@ -510,6 +518,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
         // A hub that never updated itself sends null rather than leaving it out.
         hubUpdate: snap.update ?? undefined,
         chatStates,
+        chats,
         chatActivity: undefined,
         turnSince: Object.fromEntries(Object.entries(s.turnSince).filter(([key]) => chatStates[key]?.leadWorking === true)),
       };

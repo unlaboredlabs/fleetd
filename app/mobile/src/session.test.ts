@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chatItems, type ChatMessage, type HumanRequest } from "./desktop";
+import { chatItems, type ChatMessage, type ChatMessagePin, type HumanRequest } from "./desktop";
 import { fakeHub } from "./hub/fake";
 import { lists } from "./lists";
+import { FIND_PINS } from "./messagePins";
 import { Session, type SessionOptions } from "./session";
 
 const REF = { machineId: "m1", projectId: "inbox" };
 const KEY = "m1/inbox";
+const SHOP_KEY = "m1/shop";
 const AT = "2026-10-28T10:00:00Z";
 
 const project = (projectId: string, title: string) => ({
@@ -332,6 +334,124 @@ describe("Session", () => {
     session.openChat(KEY);
     const after = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
     expect(after).toBe(before);
+    session.stop();
+  });
+
+  it("fetches large background messages (missing seqs) when switching back to a warm chat", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", page([message(1, "a"), message(2, "b")]));
+    await flush();
+
+    // Switch to another bot; inbox stays warm in state.chats.
+    session.openChat(SHOP_KEY);
+    hub.answer("chat_history", page([]));
+    await flush();
+
+    // A large message arrives for inbox while shop is open (payload omitted -> recorded in missing).
+    hub.link.frame({ t: "event", seq: 2, type: "chat.message", at: AT, data: { projectRef: REF, messageId: "msg3", seq: 3, author: "lead", state: "final" } });
+    expect(session.state.chats[KEY]?.missing).toEqual([3]);
+
+    // Switching back to inbox fetches the missing seq by chat_history and folds it in.
+    session.openChat(KEY);
+    const missingCall = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").at(-1);
+    expect(missingCall?.input).toMatchObject({ projectRef: REF, after: 2, limit: 1 });
+    hub.answer("chat_history", page([message(3, "c")]));
+    await flush();
+    expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["a", "b", "c"]);
+    expect(session.state.chats[KEY]?.missing).toEqual([]);
+    session.stop();
+  });
+
+  it("reloads a warm chat on reopen if a background delta gap failed to recover", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", page([message(1, "a")]));
+    await flush();
+
+    session.openChat(SHOP_KEY);
+    hub.answer("chat_history", page([]));
+    await flush();
+
+    // Gap on background chat triggers a latest read; simulate it failing transiently.
+    hub.link.frame({ t: "chat_delta", projectRef: REF, messageId: "msg2", seq: 2, offset: 10, append: "tail" });
+    expect(session.state.chats[KEY]?.gap).toBe(true);
+    hub.fail("chat_history", "unavailable", "busy");
+    await flush();
+    expect(session.state.chats[KEY]?.gap).toBe(true);
+
+    const before = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
+    session.openChat(KEY);
+    const after = hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
+    expect(after).toBe(before + 1);
+    hub.answer("chat_history", page([message(1, "a"), message(2, "full tail")]));
+    await flush();
+    expect(session.state.chats[KEY]?.gap).toBe(false);
+    expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["a", "full tail"]);
+    session.stop();
+  });
+
+  it("refreshes message pins on warm chats after reconnect or resync while skipping redundant reads on the same live link", async () => {
+    const pin = (messageId: string, text: string): ChatMessagePin => ({
+      messageId,
+      seq: 1,
+      author: "lead",
+      text,
+      createdAt: AT,
+      pinnedAt: AT,
+      pinnedBy: { personId: "p1", name: "Ada" },
+    });
+    const hub = fakeHub();
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, now: () => Date.parse(AT) });
+    session.start();
+    hub.ready([FIND_PINS]);
+    hub.link.frame(snapshot);
+
+    // Open inbox: reads history and pins once.
+    session.openChat(KEY);
+    hub.answer("chat_history", page([message(1, "a")]));
+    hub.answer("chat_message_pins", { pins: [pin("msg1", "first pin")] });
+    await flush();
+    expect(session.state.messagePins[KEY]?.map((p) => p.messageId)).toEqual(["msg1"]);
+
+    // Switch to shop and back on the same live link: skips redundant pin read for inbox.
+    const pinsBefore = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
+    session.openChat(SHOP_KEY);
+    hub.answer("chat_history", page([]));
+    hub.answer("chat_message_pins", { pins: [] });
+    await flush();
+    session.openChat(KEY);
+    const pinsAfterWarm = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox").length;
+    expect(pinsAfterWarm).toBe(pinsBefore);
+
+    // Switch to shop, disconnect, and reconnect: snapshot refreshes shop, not inbox.
+    session.openChat(SHOP_KEY);
+    hub.link.close(1006);
+    vi.advanceTimersByTime(1000);
+    hub.ready([FIND_PINS]);
+    hub.link.frame(snapshot);
+    await flush();
+
+    // Switching back to inbox must refresh pins (and history) after the new snapshot.
+    session.openChat(KEY);
+    const inboxPinsCalls = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox");
+    expect(inboxPinsCalls).toHaveLength(1);
+    hub.answer("chat_message_pins", { pins: [pin("msg2", "updated pin")] });
+    hub.answer("chat_history", page([message(1, "a"), message(2, "b")]));
+    await flush();
+    expect(session.state.messagePins[KEY]?.map((p) => p.messageId)).toEqual(["msg2"]);
+
+    // Resync (fresh snapshot without disconnect) while away also refreshes inbox on reopen.
+    session.openChat(SHOP_KEY);
+    session.refresh();
+    hub.link.frame(snapshot);
+    await flush();
+    session.openChat(KEY);
+    const resyncPinsCalls = hub.sentOf("call").filter((c) => c.tool === "chat_message_pins" && (c.input as { projectRef?: { projectId?: string } }).projectRef?.projectId === "inbox");
+    expect(resyncPinsCalls).toHaveLength(2);
+    hub.answer("chat_message_pins", { pins: [pin("msg3", "resynced pin")] });
+    await flush();
+    expect(session.state.messagePins[KEY]?.map((p) => p.messageId)).toEqual(["msg3"]);
     session.stop();
   });
 });
