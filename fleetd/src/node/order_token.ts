@@ -1,13 +1,14 @@
-// An agent's `git` and `gh` take its order's GitHub token as the node holds it at each call. The hub renews an order's
-// `GH_TOKEN` while its agents run (hub/github_app/sessions.ts): an App token lasts an hour, and one handed at a launch
-// GitHub gave none for is a placeholder until the hub gets one. The node writes each new one to the order's script
-// (secrets/env.ts), which a Claude or Antigravity session's shell sources before each command. fx runs its commands
-// under `zsh -f`, which reads no such script, so its commands kept the token of its spawn: once that ended, every push
-// and `gh` call was refused for the rest of the session. A `git` and a `gh` wrapper first on every order's session's
-// PATH read the order's token now, whatever harness runs the command. One that is a placeholder because the workspace
-// has no token for the order yet asks it for one now (`fleetd github-token renew`, the hub's `github_token_renew`)
-// before a call that reaches GitHub, rather than leave the agent until the hub's next sweep; and what is still a
-// placeholder is said plainly, rather than GitHub's "Invalid username or token".
+// An agent's `git` and `gh` take its order's GitHub token as the node holds it at each call, and ask for one when the
+// order has none. An agent launched while GitHub gave the workspace no token for its order holds a placeholder
+// (hub/github_app/sessions.ts `waitForToken`), and the hub's sweep tries again only every 5 minutes: an Antigravity
+// writer pushed four times on that placeholder over nine minutes, each refused with GitHub's "Invalid username or
+// token", until a sweep got a token. Now a call that reaches GitHub on that placeholder first asks the workspace for
+// the order's token (`fleetd github-token renew`, the hub's `github_token_renew`, which hands it to the machine before
+// it answers) and goes out with it; what is still a placeholder is said plainly. The node writes each token to the
+// order's script (secrets/env.ts), which a Claude or Antigravity session's shell sources before each command; fx runs
+// its commands under `zsh -f`, which reads no such script, so its commands kept the token of their spawn for the whole
+// session. The wrappers, first on every order's session's PATH, read the order's script at each call, whatever harness
+// runs the command.
 import { join } from "node:path";
 import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../shared/github_placeholders.ts";
 import type { Node } from "./api.ts";
