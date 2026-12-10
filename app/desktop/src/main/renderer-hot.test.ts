@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { pack, sha256, signManifest, type Manifest, type Payload } from "./renderer-bundle";
+import { RELOAD_WAIT } from "./in-use";
 import { HELD_QUESTION, heldBy, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
 import { RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
 
@@ -200,12 +201,23 @@ describe("renderer hot updates", () => {
 });
 
 describe("a quiet moment", () => {
-  it("is at once for a window nobody sees, and for one on screen after 2 minutes without input, fleetd in front too", () => {
-    expect(quietNow({ visible: false, minimized: false }, 0)).toBe(true);
-    expect(quietNow({ visible: true, minimized: true }, 0)).toBe(true);
-    expect(quietNow({ visible: true, minimized: false }, 30)).toBe(false);
-    expect(quietNow({ visible: true, minimized: false }, 119)).toBe(false);
-    expect(quietNow({ visible: true, minimized: false }, 120)).toBe(true);
+  const shown = { visible: true, minimized: false };
+  it("is at once for a window nobody sees, whatever the person does in fleetd", () => {
+    expect(quietNow({ visible: false, minimized: false }, true, 0)).toBe(true);
+    expect(quietNow({ visible: true, minimized: true }, true, 0)).toBe(true);
+  });
+
+  it("is soon after the person left fleetd for another app, however much they type there", () => {
+    // Only fleetd's own input counts: another app's typing never reaches these seconds.
+    expect(quietNow(shown, false, RELOAD_WAIT.away - 1)).toBe(false);
+    expect(quietNow(shown, false, RELOAD_WAIT.away)).toBe(true);
+  });
+
+  it("waits longer while fleetd is in front, for no input to it, and never mid-typing in it", () => {
+    expect(quietNow(shown, true, 0)).toBe(false);
+    expect(quietNow(shown, true, RELOAD_WAIT.away)).toBe(false);
+    expect(quietNow(shown, true, RELOAD_WAIT.focused - 1)).toBe(false);
+    expect(quietNow(shown, true, RELOAD_WAIT.focused)).toBe(true);
   });
 });
 

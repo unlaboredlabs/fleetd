@@ -77,6 +77,9 @@ const ENDPOINT_NAME: Record<AiCompany, string> = {
   openai: "OpenAI",
 };
 
+/** Who serves `model`, as a card names them when it can't be reached: "Claude", "Gemini" or "OpenAI". */
+export const endpointNameOf = (model: string): string => ENDPOINT_NAME[companyOf(model)] ?? "Claude";
+
 /**
  * Whether `served` (the model IDs a provider or proxy's `/models` endpoint listed) serves `model`.
  * - Google: exact id, or `<id>-<level>` which `gemini_relay` rewrites to at launch.

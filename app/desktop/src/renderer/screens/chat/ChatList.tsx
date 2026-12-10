@@ -25,7 +25,9 @@ import type * as Keys from "./keys";
 import { useBubbleActions } from "./actions";
 import { markOf, useShown } from "./shown";
 import { EventBody, FoldLine, SystemLine } from "./SystemLine";
-import { eventLabel } from "./systemLines";
+import { eventLabel, relayRun } from "./systemLines";
+import { RelayGroup } from "./RelayGroup";
+import { keepPlace } from "./keptPlace";
 // The vault's import card draws from Settings' vault parts: a chunk of its own, asked for at once on the desktop and
 // once the chat has shown on the web (a card is rare; its place is busy the moment it takes to come).
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
@@ -254,8 +256,12 @@ const RowView = memo(function RowView(props: {
       return <Inline item={r.item} enter={props.enter} />;
     case "message":
       return <MessageView row={r} project={project} mineLatest={props.mineLatest} afterRelay={props.afterRelay} enter={props.enter} />;
-    case "fold":
+    case "fold": {
+      const bot = relayRun(r);
+      if (bot !== undefined)
+        return <RelayGroup row={r} name={bot} afterRelay={props.afterRelay === true} render={(m) => <MessageView row={m} project={project} mineLatest={false} afterRelay enter={undefined} />} />;
       return <FoldLine row={r} project={project} render={(m) => (m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
+    }
     case "wake":
       return <WakeRow project={project} writing={r.writing} shown={r.shown} />;
     case "screen":
@@ -367,6 +373,9 @@ export const ChatList = memo(function ChatList(props: {
   openSeq?: number | undefined;
   /** The bubble in it to bring into view (Show's mark), by its key: a message can be taller than the view. */
   openPart?: string | undefined;
+  /** Where `openAt`'s row goes instead of the middle: its top this far above the view's top, px (a place kept across a
+   * reload, keptPlace.ts). */
+  openTop?: number | undefined;
   /** Bumped when a pooled chat becomes active again (or receives a new target message) so initial placement re-runs. */
   visitSeq?: number;
   /** Bumped when the reader sends: back to the end. */
@@ -391,7 +400,7 @@ export const ChatList = memo(function ChatList(props: {
   /** Where the reader is: the newest message in view, by id, or undefined at the end (Esc from search goes back there). */
   placeRef?: { current: (() => string | undefined) | undefined } | undefined;
 }) {
-  const { rows, openAt, openSeq, openPart, visitSeq = 0, sent, entering, active = true } = props;
+  const { rows, openAt, openSeq, openPart, openTop, visitSeq = 0, sent, entering, active = true } = props;
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const mineLatest = useMemo(() => rows.findLast(isMineRow)?.key, [rows]);
   useGlide(virtualizer, rows);
@@ -465,6 +474,12 @@ export const ChatList = memo(function ChatList(props: {
       }
       // Where you stopped reading goes at the top, with what's new under it.
       else if (openKey === "new") v.scrollToIndex(at, { align: "start" });
+      // A place kept across a reload: the same line at the top, its row's start read again as the rows above measure.
+      else if (openTop !== undefined) {
+        const row = v.measurementsCache[at];
+        if (row === undefined) v.scrollToIndex(at, { align: "start" });
+        else v.scrollToOffset(row.start + openTop);
+      }
       else {
         // A bubble in it goes in the middle itself (the top, if it is taller than the view): a message's middle can
         // be a screen away from it. Until its row has mounted, the row goes there, and then the bubble, a frame on.
@@ -496,7 +511,7 @@ export const ChatList = memo(function ChatList(props: {
       el.removeEventListener("pointerdown", release);
       el.removeEventListener("keydown", release);
     };
-  }, [openKey, openSeq, openPart, sent, visitSeq, active]);
+  }, [openKey, openSeq, openPart, openTop, sent, visitSeq, active]);
 
   // An older page keeps the place. TanStack keeps the row at the scroll offset where it was, but at the very top that
   // row is the top line, or the day's line under it, both still first once the page lands below them: the view would
@@ -527,6 +542,10 @@ export const ChatList = memo(function ChatList(props: {
     setAwayFrom((from) => (isAway ? (from ?? newestKey(rowsNow.current)) : undefined));
   }, []);
   const inWindow = props.window;
+  const windowNow = useRef(inWindow);
+  useLayoutEffect(() => {
+    windowNow.current = inWindow;
+  });
   // A reply sent from up the chat stays there, until the reader is back at the end; one sent at the end goes to it.
   const { replied } = props;
   const away = awayFrom !== undefined || inWindow !== undefined;
@@ -568,6 +587,24 @@ export const ChatList = memo(function ChatList(props: {
       placeRef.current = undefined;
     };
   });
+  // Its place, for a reload or an update's restart to open at again (keptPlace.ts): the message at the view's top and how
+  // far down it the top is, while it is scrolled back from its end or open far back; nothing at its end.
+  const placeKey = projectKey(props.project);
+  useEffect(() => {
+    if (!active) return undefined;
+    return keepPlace(placeKey, () => {
+      const v = virtualizer.current;
+      const el = v?.scrollElement;
+      if (!v || !el || (windowNow.current === undefined && el.scrollHeight - el.scrollTop - el.clientHeight <= 24)) return undefined;
+      const top = el.scrollTop;
+      for (const i of v.getVirtualItems()) {
+        const row = rowsNow.current[i.index];
+        const first = row === undefined ? undefined : rowItems(row)[0];
+        if (first !== undefined && i.end > top) return { id: first.item.id, top: top - i.start };
+      }
+      return undefined;
+    });
+  }, [active, placeKey]);
   const latestButton = (
     // A press keeps the cursor in the box: it would otherwise go to the button, which then goes.
     <Button variant="secondary" onMouseDown={(e) => e.preventDefault()} onClick={toLatest}>
@@ -641,7 +678,7 @@ export const ChatList = memo(function ChatList(props: {
           onFocus={(e) => chatKeys?.onChatFocus(e)}
           renderItem={(r, index) => {
             const prev = index > 0 ? shown[index - 1] : undefined;
-            const afterRelay = prev?.kind === "message" && isBotRelay(prev.item, prev.history);
+            const afterRelay = prev !== undefined && (prev.kind === "message" ? isBotRelay(prev.item, prev.history) : prev.kind === "fold" && relayRun(prev) !== undefined);
             return (
               <RowView
                 row={r}

@@ -70,6 +70,9 @@ export class HubService {
   #stopped = false;
   /** The address and key the connection uses, for a call outside /app (a cloud team's invites by email). */
   #paired: { readonly url: string; readonly key: string } | null = null;
+  /** Called each time the link becomes live (a first link, a reconnect, a re-pair). */
+  readonly #onLive = new Set<() => void>();
+  #live = false;
 
   constructor(mode: HubMode) {
     this.id = mode.id;
@@ -333,8 +336,18 @@ export class HubService {
     if (this.#started) client.start();
   }
 
+  /** `listener` is called each time the link becomes live: a first link, a reconnect, a re-pair. */
+  onLive(listener: () => void): void {
+    this.#onLive.add(listener);
+  }
+
   #broadcast(frame: HubFrame): void {
     this.#hold(frame);
+    if (frame.t === "state") {
+      const live = frame.state.phase === "live";
+      if (live && !this.#live) for (const listener of this.#onLive) listener();
+      this.#live = live;
+    }
     for (const contents of this.#subscribers) {
       if (frame.t === "snapshot") this.#awaitingSnapshot.delete(contents);
       else if ((frame.t === "event" || frame.t === "live") && this.#awaitingSnapshot.has(contents)) continue;

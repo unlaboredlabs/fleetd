@@ -2,11 +2,12 @@
 // each shows folded, as a short centred label that says only what it is ("Remembered", "Repo added"), and opens to its
 // content when pressed (SystemLine.tsx). A run of them with nothing between folds into one centred line of labels, one
 // per kind ("Remembered · Repo added · 2 setup changes"), so they never stack into a column of labels. A text between
-// this bot's lead and another's renders as a compact BotRelay row (BotRelay.tsx), never folded into a system run.
+// this bot's lead and another's renders as a compact BotRelay row (BotRelay.tsx), never folded into a system run; texts
+// back to back with the same bot, either way, fold into one line of their own ("3 messages with Shop", RelayGroup.tsx).
 import type { ChatMessage } from "../../src/data/chat-contract";
 import type { ChatItem as InlineItem } from "../../../shared/contracts";
 import { approvalOutcome, secretOutcome } from "../inline/request";
-import type { Row } from "./model";
+import { isBotRelay, type Row } from "./model";
 
 export type SystemKind = "request" | "remembered" | "forgot" | "held" | "setup" | "skill" | "memory" | "kept";
 
@@ -89,10 +90,34 @@ function partOf(kind: SystemKind, labels: readonly SystemLabel[]): string {
   }
 }
 
-/** The rows with each run of two or more folding lines as one fold row, keyed by its first line so it stays open as the run grows. */
+/** The other bot a lead-to-lead text is with, sent or received (FromLabel.tsx fromOf's name); undefined for any other row. */
+export function relayWith(row: Row): string | undefined {
+  if (row.kind !== "message" || !isBotRelay(row.item, row.history)) return undefined;
+  const lead = row.item.message?.lead;
+  return lead?.to ?? row.item.message?.by ?? "another bot";
+}
+
+/** A folded run's bot, when it is texts with one bot (and not lines that aren't messages). */
+export function relayRun(row: Extract<Row, { kind: "fold" }>): string | undefined {
+  const first = row.rows[0];
+  return first === undefined ? undefined : relayWith(first);
+}
+
+/** What a row folds with: lines that aren't messages with each other, a bot's texts with that bot's next ones. */
+const runOf = (row: Row): string | undefined => {
+  if (systemLabelOf(row) !== undefined) return "system";
+  const bot = relayWith(row);
+  return bot === undefined ? undefined : `relay:${bot}`;
+};
+
+/**
+ * The rows with each run of two or more folding lines as one fold row, keyed by its first line so it stays open as the
+ * run grows: lines that aren't messages, and texts back to back with the same bot. Anything else between breaks a run.
+ */
 export function foldRuns(rows: readonly Row[]): Row[] {
   const out: Row[] = [];
   let run: Row[] = [];
+  let runKind: string | undefined;
   const flush = () => {
     const [first] = run;
     if (first === undefined) return;
@@ -101,10 +126,11 @@ export function foldRuns(rows: readonly Row[]): Row[] {
     run = [];
   };
   for (const row of rows) {
-    if (systemLabelOf(row) === undefined) {
-      flush();
-      out.push(row);
-    } else run.push(row);
+    const kind = runOf(row);
+    if (kind !== runKind) flush();
+    runKind = kind;
+    if (kind === undefined) out.push(row);
+    else run.push(row);
   }
   flush();
   return out;
