@@ -1,13 +1,14 @@
 // A text between two bots' leads (project_message), shown the same quiet way whether sent or received: just the
 // centred quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop"), clearly apart from speech bubbles
 // addressed to you. Tapping expands it in place to the full formatted message in a soft quiet block; tapping again
-// collapses it back to the label.
+// collapses it back to the label. Texts back to back with the same bot show as one line, "3 messages with [avatar] Shop",
+// that opens to every text, each one open (chatView.ts relayRuns); tapping it again folds them back to the one line.
 import * as Clipboard from "expo-clipboard";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { bubble as metrics } from "../bubble";
-import { fullTime, senderOf } from "../chatView";
+import { fullTime, senderOf, type RelayRun } from "../chatView";
 import { botNamed, type ChatItem } from "../desktop";
 import { useHub } from "../hubContext";
 import { space, type, useTheme } from "../theme";
@@ -29,18 +30,45 @@ const RELAY_RADIUS = 10;
 /** Expanded state that survives inverted-list recycling while the app runs. */
 const opened = new Set<string>();
 
+/**
+ * Runs of texts open, by their first text's row: every row of the run draws by it (the run's line on its first, each
+ * text on its own row), so a tap on the line shows them all.
+ */
+const runsOpen = new Set<string>();
+const runListeners = new Set<() => void>();
+const onRuns = (l: () => void) => {
+  runListeners.add(l);
+  return () => void runListeners.delete(l);
+};
+const setRunOpen = (run: RelayRun, open: boolean) => {
+  if (open) {
+    runsOpen.add(run.key);
+    // Its texts mount open: tapped to read them, the person shouldn't tap each again.
+    for (const id of run.ids) opened.add(id);
+  } else runsOpen.delete(run.key);
+  for (const l of runListeners) l();
+};
+const useRunOpen = (run: RelayRun | undefined): boolean => useSyncExternalStore(onRuns, () => run !== undefined && runsOpen.has(run.key));
+
+/** The label's words before the bot's name; `count`, a run's: "3 messages with". */
+const relayWords = (way: "from" | "to", count?: number): string =>
+  count !== undefined ? `${String(count)} messages with` : way === "to" ? "Message to" : "Message from";
+
 /** The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions. */
 export function BotRelayLabel({
   way,
   name,
   bot,
+  count,
 }: {
   way: "from" | "to";
   name: string;
   bot?: Pictured | undefined;
+  /** A run of texts with the bot: "3 messages with [avatar] Name". */
+  count?: number | undefined;
 }) {
   const t = useTheme();
-  const words = way === "to" ? "Message to" : "Message from";
+  const words = relayWords(way, count);
   return (
     <View style={styles.label}>
       <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
@@ -54,14 +82,7 @@ export function BotRelayLabel({
   );
 }
 
-export function BotRelayRow({
-  item,
-  afterRelay,
-  more,
-  onSelectText,
-  onOpenArtifact,
-  media,
-}: {
+interface RelayProps {
   item: ChatItem;
   /** True when the message right before this one was also a bot-to-bot relay, so consecutive labels stack cleanly. */
   afterRelay: boolean;
@@ -71,7 +92,62 @@ export function BotRelayRow({
   onOpenArtifact: (name: string, version: number | undefined) => void;
   /** Any image or file attachments, shown once expanded. */
   media?: ReactNode;
-}) {
+}
+
+/**
+ * A text with another bot, or one of a run of them (`relays`): the run's first row draws its one line, and each row its
+ * text once the line is opened. `lit`: the chat went to this text (a search, a link), which opens its run.
+ */
+export function BotRelayRow({ relays, lit, ...text }: RelayProps & { relays?: RelayRun | undefined; lit?: boolean | undefined }) {
+  const open = useRunOpen(relays);
+  // Once per time it is lit: folded again while still lit, it stays folded.
+  const litOnce = useRef(false);
+  useEffect(() => {
+    if (lit !== true) {
+      litOnce.current = false;
+      return;
+    }
+    if (litOnce.current || relays === undefined) return;
+    litOnce.current = true;
+    if (!open) setRunOpen(relays, true);
+  }, [lit, relays, open]);
+  if (relays === undefined) return <RelayText {...text} />;
+  if (!relays.head) return open ? <RelayText {...text} afterRelay /> : null;
+  return (
+    <>
+      <RelayRunLine run={relays} open={open} afterRelay={text.afterRelay} />
+      {open ? <RelayText {...text} afterRelay /> : null}
+    </>
+  );
+}
+
+/** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
+function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean; afterRelay: boolean }) {
+  const { state } = useHub();
+  const bots = state.projects === undefined ? [] : Object.values(state.projects);
+  const bot = bots.find((p) => p.title === run.bot) ?? botNamed(run.bot, bots);
+  const count = run.ids.length;
+  return (
+    <View style={[styles.unit, afterRelay ? styles.afterRelay : styles.rowGap]}>
+      <Pressable
+        onPress={() => {
+          haptics.tap();
+          setRunOpen(run, !open);
+        }}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`${relayWords("from", count)} ${run.bot}`}
+        accessibilityHint={open ? "Hides the messages" : "Shows the messages"}
+        accessibilityState={{ expanded: open }}
+        style={({ pressed }) => [styles.labelButton, pressed && { opacity: PRESSED_OPACITY }]}
+      >
+        <BotRelayLabel way="from" name={run.bot} bot={bot} count={count} />
+      </Pressable>
+    </View>
+  );
+}
+
+function RelayText({ item, afterRelay, more, onSelectText, onOpenArtifact, media }: RelayProps) {
   const t = useTheme();
   const now = useNow();
   const reduce = useReduceMotion();
@@ -89,7 +165,7 @@ export function BotRelayRow({
   };
 
   const when = fullTime(item.at, now);
-  const heading = `${sender.way === "to" ? "Message to" : "Message from"} ${sender.name}`;
+  const heading = `${relayWords(sender.way)} ${sender.name}`;
 
   const menu: MenuItem[] = [
     ...(item.text.trim() === ""
