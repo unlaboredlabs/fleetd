@@ -20,7 +20,7 @@
 // guards holds only against the agent's own driver (../place/box_emulator.ts says what does not).
 import type { BrowserAction, BrowserControl, BrowserControlTo, BrowserInput, BrowserSessionState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import type { BrowserCallFrame, BrowserControlFrame, BrowserInputFrame, BrowserWatchFrame, SessionEndFrame } from "../../shared/screens_wire.ts";
+import type { BrowserCallFrame, BrowserControlFrame, BrowserInputFrame, BrowserRtcFrame, BrowserWatchFrame, SessionEndFrame } from "../../shared/screens_wire.ts";
 import type { ThreadItem } from "../../shared/sessions.ts";
 import { jpegSize } from "../browser/fit.ts";
 import { type Meta, type Recording, type RecordingStore, report, Steps } from "../browser/recording.ts";
@@ -47,6 +47,7 @@ import {
 import { deviceInput, Pump } from "./live.ts";
 import { type Frame, messages } from "./scrcpy_wire.ts";
 import { toBrowserFrame } from "../screen/live.ts";
+import { type RtcPartLink, startAndDialRtc } from "./box_rtc_link.ts";
 
 /** A session no step touched this long ends (DeviceHost `idleMinutes`, else 30). */
 const IDLE_MINUTES = 30;
@@ -121,7 +122,9 @@ type Open = {
   recording: Recording;
   scrub: Scrub;
   touched: number;
-  link?: PartLink;
+  link?: Pick<PartLink, "open" | "control" | "stop" | "want" | "drop">;
+  rtcLink?: RtcPartLink;
+  lastWatch?: BrowserWatchFrame;
   newest?: Frame;
   newestH264?: Frame;
   size?: [number, number];
@@ -364,16 +367,38 @@ export class AndroidSessions {
         // Before the dial answered, `link` isn't this connection's yet: the dial's own caller hears of it.
         if (entry.over || this.lettingGo || link === undefined || entry.link !== link) return;
         entry.link = undefined;
+        entry.rtcLink = undefined;
         void this.redial(entry);
       },
     };
-    let link: PartLink | undefined;
-    link = await dialPart(entry.box, entry.part, events, ms);
+    let link: Pick<PartLink, "open" | "control" | "stop" | "want" | "drop"> | undefined;
+    let rtcLink: RtcPartLink | undefined;
+    try {
+      rtcLink = await startAndDialRtc(
+        entry.box,
+        entry.part,
+        entry.id,
+        {
+          ...events,
+          rtc: (r) => this.host.send({ t: "browser_rtc", ...r, sessionId: entry.id }),
+        },
+        ms,
+      );
+      link = rtcLink;
+    } catch {
+      link = await dialPart(entry.box, entry.part, events, ms);
+    }
     if (entry.over || this.lettingGo) return void link.drop();
     // Closed as it opened (its `closed` came before `link` was this one's): dialled again, as any drop is.
     if (!link.open) return void this.redial(entry);
     entry.link = link;
+    entry.rtcLink = rtcLink;
     entry.linkedAt = Date.now();
+    if (rtcLink) {
+      rtcLink.record(entry.recording.video !== undefined);
+      if (entry.control === "human") rtcLink.controlTo("human");
+      if (entry.lastWatch) rtcLink.watch(entry.lastWatch);
+    }
     link.want(this.h264Only(entry), entry.pump !== undefined);
   }
 
@@ -534,11 +559,15 @@ export class AndroidSessions {
     const entry = this.byId(frame.sessionId);
     if (!entry) return;
     if (!frame.on) {
+      entry.lastWatch = undefined;
       entry.pump?.stop();
       entry.pump = undefined;
+      entry.rtcLink?.watch(null);
       entry.link?.want(this.h264Only(entry), false);
       return;
     }
+    entry.lastWatch = frame;
+    entry.rtcLink?.watch(frame);
     const wantVideo = frame.video === true;
     const switched = entry.wantVideo !== wantVideo;
     entry.wantVideo = wantVideo;
@@ -548,10 +577,31 @@ export class AndroidSessions {
       if (switched || frame.key) entry.link?.want(this.h264Only(entry), frame.key === true || wantVideo);
       return;
     }
-    entry.pump = new Pump(entry.id, () => entry.control, (f) => this.host.send(toBrowserFrame(f)), frame.kbps, frame.relay);
+    entry.pump = new Pump(
+      entry.id,
+      () => entry.control,
+      (f) => {
+        if (entry.rtcLink && entry.pump?.relay === false) return;
+        this.host.send(toBrowserFrame(f));
+      },
+      frame.kbps,
+      frame.relay,
+    );
     entry.link?.want(this.h264Only(entry), true);
     const initial = wantVideo && entry.hasH264 ? entry.newestH264 : entry.newest;
     if (initial) entry.pump.offer(initial);
+  }
+
+  /** An app's screen peer (`browser_rtc`): answered in the box by `box-android-rtc` when available. */
+  rtc(frame: BrowserRtcFrame): void {
+    const entry = this.byId(frame.sessionId);
+    if (entry?.rtcLink) {
+      entry.rtcLink.rtc({ peer: frame.peer, offer: frame.offer, input: frame.input });
+      return;
+    }
+    if (frame.offer !== undefined) {
+      this.host.send({ t: "browser_rtc", sessionId: frame.sessionId, peer: frame.peer, error: "this screen takes no peer here", closed: true });
+    }
   }
 
   /** A person's input, while they have control: one finger, a scroll, a key or text, to the part. */
@@ -577,6 +627,7 @@ export class AndroidSessions {
     const before = entry.control;
     const next: BrowserControl = to === "human" ? "human" : before === "human" ? "handing_back" : before;
     entry.pressed = false;
+    entry.rtcLink?.controlTo(to);
     if (next !== before) {
       entry.control = next;
       void controlIn(entry.agent, entry.thread, next === "human").catch((e: Error) => console.warn(`device ${entry.id}: control file not written: ${e.message}`));

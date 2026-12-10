@@ -99,7 +99,7 @@ export class Guest {
   async serve(): Promise<void> {
     mkdirSync(this.o.dir, { recursive: true, mode: 0o700 });
     this.#adopt();
-    const server = createServer({ allowHalfOpen: false }, (socket) => this.#link(socket));
+    const server = createServer({ allowHalfOpen: false, noDelay: true }, (socket) => this.#link(socket));
     this.#server = server;
     const listen = () =>
       new Promise<void>((resolve, reject) => {
@@ -290,7 +290,7 @@ export class Guest {
     if (this.#listeners.has(key)) return target;
     // Never removes what is at the path: in a box whose node home is shared with the host, that file is the node's.
     if ("unix" in target && existsSync(target.unix)) throw new Error(`${target.unix} exists already`);
-    const server = createServer({ allowHalfOpen: true, pauseOnConnect: true }, (socket) => this.#carry(socket, target));
+    const server = createServer({ allowHalfOpen: true, pauseOnConnect: true, noDelay: true }, (socket) => this.#carry(socket, target));
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       if ("unix" in target) server.listen(target.unix, () => resolve());
@@ -552,7 +552,7 @@ function dial(mux: Mux, channel: number, to: { host?: unknown; port?: unknown } 
     mux.control({ op: "dial", channel, error: "a dial needs a host and a port" });
     return undefined;
   }
-  const socket = connect({ host, port: port as number, allowHalfOpen: true });
+  const socket = connect({ host, port: port as number, allowHalfOpen: true, noDelay: true });
   let said = false;
   const say = (error?: string) => {
     if (said) return;
