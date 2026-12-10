@@ -4,9 +4,9 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { people } from "../src/hub/people/store.ts";
-import { HubDb } from "../src/hub/store/db.ts";
 import type { Grant } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
+import { memoryHubDb } from "./helpers.ts";
 
 export class ManualClock {
   constructor(public ms: number) {}
@@ -22,7 +22,7 @@ export function testHub(opts: { home?: string; url?: string; host?: string } = {
   const clock = new ManualClock(1_792_000_000_000);
   const hub = new Hub(
     { home: opts.home ?? "", listen: { host: opts.host ?? "127.0.0.1", port: 4790 }, ...(opts.url ? { url: opts.url } : {}) },
-    HubDb.memory(),
+    memoryHubDb(),
     clock,
   );
   people(hub).ensureOwner();

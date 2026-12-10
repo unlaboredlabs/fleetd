@@ -1,12 +1,15 @@
-// The metrics tests' shared hub and fixtures: a fresh hub at NOW, orders W1
+// The metrics tests' shared hub and fixtures: a fresh in-memory hub at NOW, orders W1
 // and W2 on devbox/web, Changes on acme/web, the event log, the projector run by hand and metrics_get as a caller.
+import { Hub } from "../src/hub/api/hub.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { step } from "../src/hub/metrics/project.ts";
 import * as store from "../src/hub/metrics/store.ts";
 import { events } from "../src/hub/store/events.ts";
-import type { HubEventType, MetricsGetOutput } from "../src/shared/contracts.ts";
-import { testHub } from "./hub-helpers.ts";
+import { store as hubStore } from "../src/hub/store/hub_store.ts";
+import type { HubEventType, MetricsGetOutput, ProjectSummary } from "../src/shared/contracts.ts";
+import { memoryHubDb } from "./helpers.ts";
+import { PROJECT } from "./hub-helpers.ts";
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -14,6 +17,9 @@ export const MIN = 60_000;
 export const NOW = "2026-10-25T12:00:00.000Z";
 export const REPO = "github.com/acme/web";
 export const ms = (t: string) => Date.parse(t);
+
+const registry = new Registry();
+registerAll(registry);
 
 let cleanup: (() => void) | undefined;
 /** Closes the hub the test made: each file's `afterEach`. */
@@ -23,9 +29,26 @@ export function done() {
 }
 
 export function hub() {
-  const t = testHub(ms(NOW));
-  cleanup = t.done;
-  return t;
+  const at = ms(NOW);
+  const clock = { ms: at, now: () => clock.ms };
+  // In-memory hub: metrics tests touch only SQLite, so they avoid disk migration overhead and spawning read workers.
+  const h = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, memoryHubDb(), clock);
+  hubStore(h).projectsUpsertMany(PROJECT.machineId, [
+    {
+      machineId: PROJECT.machineId,
+      projectId: PROJECT.projectId,
+      title: "Shop",
+      workspaceRoot: "/srv/shop",
+      lastActivityAt: new Date(at).toISOString(),
+      threads: { failed: 0, idle: 0, running: 0, waiting: 0 },
+    } as unknown as ProjectSummary,
+  ]);
+  const close = () => {
+    h.shutdown.abort();
+    h.db.close();
+  };
+  cleanup = close;
+  return { hub: h, clock, done: close };
 }
 export type H = ReturnType<typeof hub>["hub"];
 
@@ -103,9 +126,7 @@ export function projectFrom(h: H, cursor: number): number {
 export const rows = (h: H) => store.merges(h.db.conn, 0, Number.MAX_SAFE_INTEGER);
 
 export async function get(h: H, who: Caller, input: unknown): Promise<MetricsGetOutput> {
-  const r = new Registry();
-  registerAll(r);
-  const out = await r.call(h, who, "metrics_get", input);
+  const out = await registry.call(h, who, "metrics_get", input);
   if ("output" in out) return out.output as MetricsGetOutput;
   throw out.error.kind === "tool" ? out.error.error : new Error(JSON.stringify(out.error));
 }

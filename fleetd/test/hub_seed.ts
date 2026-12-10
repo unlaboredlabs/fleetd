@@ -3,6 +3,8 @@
 // requests, agents' messages, and an event log of hundreds of thousands. Rows go in through the hub's own writers
 // where they are cheap enough (chat, requests, changes), and by SQL in the shapes those writers leave otherwise.
 // Never the live hub's home: the caller gives a fresh one.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { chat } from "../src/hub/chat/index.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
 import { people } from "../src/hub/people/store.ts";
@@ -11,6 +13,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { ChangeRecords } from "../src/hub/train/records.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
 import type { ChatAuthor, ProjectRef } from "../src/shared/contracts.ts";
+import { seedHubDb } from "./helpers.ts";
 
 export type SeedSize = {
   bots: number;
@@ -54,6 +57,7 @@ export type Seeded = { hub: Hub; home: string; bots: ProjectRef[]; ownerPersonId
  * (`hub.db.close()`). `nowMs` is the newest row's time.
  */
 export function seed(home: string, size: SeedSize = BUSY, nowMs = Date.now()): Seeded {
+  if (!existsSync(join(home, "hub.sqlite"))) seedHubDb(home);
   const { hub } = build(home, { host: "127.0.0.1", port: 0 });
   const conn = hub.db.conn;
   conn.run("PRAGMA synchronous = OFF");
@@ -213,41 +217,45 @@ export function seed(home: string, size: SeedSize = BUSY, nowMs = Date.now()): S
   said("orders and tasks");
   // PRs on the train: one per task, on three repos the bots share, nearly all merged long ago.
   const changes = new ChangeRecords(hub.db);
-  for (const [i, t] of taskIds.entries()) {
-    const pr = Number(t.taskId.slice(1));
-    const repoN = (Number(t.r.projectId.slice(4)) % 3) + 1;
-    changes.create({
-      changeId: "X0",
-      branch: `fleetd/${t.taskId}`,
-      createdAt: iso(nowMs - DAY),
-      updatedAt: iso(nowMs - DAY),
-      headSha: "0123456789abcdef0123456789abcdef01234567",
-      prNumber: pr,
-      prUrl: `https://github.com/acme/repo-${repoN - 1}/pull/${pr}`,
-      projectRef: t.r,
-      repo: `acme/repo-${repoN - 1}`,
-      reviews: [],
-      state: i < taskIds.length - 300 || rand() < 0.9 ? "merged" : "queued",
-      taskId: t.taskId,
-      workstreamId: t.workstreamId,
-    } as never);
-  }
+  hub.db.transaction(() => {
+    for (const [i, t] of taskIds.entries()) {
+      const pr = Number(t.taskId.slice(1));
+      const repoN = (Number(t.r.projectId.slice(4)) % 3) + 1;
+      changes.create({
+        changeId: "X0",
+        branch: `fleetd/${t.taskId}`,
+        createdAt: iso(nowMs - DAY),
+        updatedAt: iso(nowMs - DAY),
+        headSha: "0123456789abcdef0123456789abcdef01234567",
+        prNumber: pr,
+        prUrl: `https://github.com/acme/repo-${repoN - 1}/pull/${pr}`,
+        projectRef: t.r,
+        repo: `acme/repo-${repoN - 1}`,
+        reviews: [],
+        state: i < taskIds.length - 300 || rand() < 0.9 ? "merged" : "queued",
+        taskId: t.taskId,
+        workstreamId: t.workstreamId,
+      } as never);
+    }
+  });
 
   said("changes");
   // Requests: mostly settled questions, a few open.
   const requests = new Requests(hub.db);
-  for (let i = 0; i < 2000; i++) {
-    const r = bots[i % size.bots] as ProjectRef;
-    requests.create({
-      projectRef: r,
-      kind: "approval",
-      text: text(rand, 25),
-      gated: { argv: ["gh", "pr", "merge", String(i)], class: "irreversible", reason: text(rand, 12), timeoutSec: 600 },
-      at: iso(start + i * 3_600_000),
-      atMs: start + i * 3_600_000,
-    } as never);
-  }
-  conn.run("UPDATE requests SET state = 'ran', data = json_set(data, '$.state', 'ran') WHERE n % 20 != 0");
+  hub.db.transaction(() => {
+    for (let i = 0; i < 2000; i++) {
+      const r = bots[i % size.bots] as ProjectRef;
+      requests.create({
+        projectRef: r,
+        kind: "approval",
+        text: text(rand, 25),
+        gated: { argv: ["gh", "pr", "merge", String(i)], class: "irreversible", reason: text(rand, 12), timeoutSec: 600 },
+        at: iso(start + i * 3_600_000),
+        atMs: start + i * 3_600_000,
+      } as never);
+    }
+    conn.run("UPDATE requests SET state = 'ran', data = json_set(data, '$.state', 'ran') WHERE n % 20 != 0");
+  });
 
   said("requests");
   // Agents' messages to each other, with their receipts.
@@ -269,26 +277,28 @@ export function seed(home: string, size: SeedSize = BUSY, nowMs = Date.now()): S
   // Long chats, through the chat's own writer: the person, the lead's replies, the odd system line.
   const c = chat(hub);
   const endRun = conn.query("INSERT INTO events (created_ms, type, machine_id, data) VALUES (?, 'thread.completed', ?, ?)");
-  for (const r of bots) {
-    for (let i = 0; i < size.chat; i++) {
-      const roll = rand();
-      const author: ChatAuthor = roll < 0.4 ? "human" : roll < 0.95 ? "lead" : "system";
-      const words = author === "lead" ? 40 + Math.floor(rand() * 200) : 5 + Math.floor(rand() * 40);
-      const createdMs = nowMs - (size.chat - i) * 300_000;
-      c.add(r, {
-        author,
-        text: text(rand, words),
-        createdMs,
-        ...(author === "human" ? { person: { personId: ownerPersonId, name: "Owner" }, delivery: "queued" } : {}),
-      } as never);
-      // The lead's run ends after its reply, as a real lead's does.
-      if (author === "lead") {
-        const threadId = `lead-${r.projectId}`;
-        const at = new Date(createdMs + 1000).toISOString();
-        endRun.run(createdMs + 1000, MACHINE, JSON.stringify({ at, type: "thread.completed", machineId: MACHINE, projectId: r.projectId, threadId, summary: "lead run ended", data: {} }));
+  hub.db.transaction(() => {
+    for (const r of bots) {
+      for (let i = 0; i < size.chat; i++) {
+        const roll = rand();
+        const author: ChatAuthor = roll < 0.4 ? "human" : roll < 0.95 ? "lead" : "system";
+        const words = author === "lead" ? 40 + Math.floor(rand() * 200) : 5 + Math.floor(rand() * 40);
+        const createdMs = nowMs - (size.chat - i) * 300_000;
+        c.add(r, {
+          author,
+          text: text(rand, words),
+          createdMs,
+          ...(author === "human" ? { person: { personId: ownerPersonId, name: "Owner" }, delivery: "queued" } : {}),
+        } as never);
+        // The lead's run ends after its reply, as a real lead's does.
+        if (author === "lead") {
+          const threadId = `lead-${r.projectId}`;
+          const at = new Date(createdMs + 1000).toISOString();
+          endRun.run(createdMs + 1000, MACHINE, JSON.stringify({ at, type: "thread.completed", machineId: MACHINE, projectId: r.projectId, threadId, summary: "lead run ended", data: {} }));
+        }
       }
     }
-  }
+  });
 
   said("chat");
   // The event log: mostly agents' thread events, then tasks', orders', chat and the rest, spread over 30 days.
