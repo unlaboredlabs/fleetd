@@ -88,6 +88,8 @@ final class Wants {
   var panel: String? { read { $0._panel } }
   /// Whether a still waits, without taking it (send takes it).
   var stillWaiting: Bool { read { $0._still } }
+  /// Whether an H.264 keyframe waits, without taking it (encode takes it once VideoToolbox is ready).
+  var keyWaiting: Bool { read { $0._key } }
   /// Whether the next H.264 frame must be a keyframe, once.
   func takeKey() -> Bool { lock.lock(); defer { lock.unlock() }; let k = _key; _key = false; return k }
   func takeStill() -> Bool { lock.lock(); defer { lock.unlock() }; let s = _still; _still = false; return s }
@@ -236,6 +238,13 @@ final class Encoder {
   private var kbps = 0
   private var scaler: VTPixelTransferSession?
   private var pool: CVPixelBufferPool?
+
+  /// Whether VideoToolbox is already prepared for `screen`'s fitted size.
+  func isReady(for screen: (Int, Int)) -> Bool {
+    let want = fitted(screen.0, screen.1, wants.side)
+    stateLock.lock(); defer { stateLock.unlock() }
+    return session != nil && pool != nil && size == want
+  }
 
   /// Starts preparing a VideoToolbox session for `want` in the background if not already ready or preparing.
   func warm(_ want: (Int, Int)) {
@@ -387,7 +396,8 @@ func send(_ pixels: CVPixelBuffer, screen: (Int, Int), turn: CGImagePropertyOrie
   let h264 = wants.h264
   let pictures = !h264 || wants.jpeg
   let still = wants.stillWaiting
-  let videoDue = h264 && (changed || still) && now - lastSent >= 1.0 / wants.fps - 0.002
+  let keyReady = h264 && wants.keyWaiting && encoder.isReady(for: screen)
+  let videoDue = h264 && (changed || still || keyReady) && (keyReady || now - lastSent >= 1.0 / wants.fps - 0.002)
   let jpegDue = still || (pictures && (changed || jpegOwed) && now - lastJpeg >= (h264 ? 1.0 / JPEG_FPS : 1.0 / wants.fps) - 0.002)
   if changed && pictures && !jpegDue { jpegOwed = true }
   // A still is a new watcher's first picture: emit it immediately before VideoToolbox so the viewer sees a frame right away.
@@ -580,7 +590,7 @@ func simulator(set: String, udid: String) -> Never {
       if told != lastTold { lastTold = told; tell(told) }
       let seed = IOSurfaceGetSeed(s)
       // A change that isn't due yet waits for its time: seen only once it is sent, so the last one always goes.
-      if seed != shownSeed || wants.stillWaiting || jpegDueNow() {
+      if seed != shownSeed || wants.stillWaiting || (wants.h264 && wants.keyWaiting && encoder.isReady(for: screen)) || jpegDueNow() {
         var pixels: Unmanaged<CVPixelBuffer>?
         if CVPixelBufferCreateWithIOSurface(nil, s, nil, &pixels) == kCVReturnSuccess, let px = pixels?.takeRetainedValue(),
           send(px, screen: screen, turn: turn, changed: seed != shownSeed)
@@ -792,9 +802,16 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
       config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
       config.showsCursor = true
       config.queueDepth = 4
+      let framesQueue = DispatchQueue(label: "frames")
+      onCommand = { [weak self] in
+        framesQueue.async {
+          guard let self, let px = self.last else { return }
+          _ = send(px, screen: self.screen, changed: false)
+        }
+      }
       let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
       do {
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "frames"))
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: framesQueue)
       } catch { fail("no stream output: \(error.localizedDescription)") }
       stream.startCapture { error in if let error { fail("the screen is not captured: \(error.localizedDescription)") } }
       self.stream = stream
