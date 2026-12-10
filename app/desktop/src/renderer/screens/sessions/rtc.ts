@@ -280,7 +280,7 @@ function gathered(pc: RTCPeerConnection, ms: number): Promise<void> {
     const onCandidate = (e: Event) => {
       const c = (e as RTCPeerConnectionIceEvent).candidate;
       if (c === null) return done();
-      const s = c.candidate ?? "";
+      const s = c.candidate;
       if (!sawSrflx && (c.type === "srflx" || s.includes(" typ srflx"))) {
         sawSrflx = true;
         if (early !== undefined) clearTimeout(early);

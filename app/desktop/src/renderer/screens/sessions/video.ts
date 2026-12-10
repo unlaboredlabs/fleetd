@@ -54,7 +54,9 @@ export function useVideo(
   const decoded = useRef(-1);
   const linkRef = useRef<number | undefined>(undefined);
   const underRef = useRef(under);
-  underRef.current = under;
+  useEffect(() => {
+    underRef.current = under;
+  }, [under]);
   // The newest picture drawn, by its frame's seq, for the session it was drawn for.
   const [drawn, setDrawn] = useState<{ sessionId: string; seq: number } | undefined>(undefined);
   // The newest picture's seq on the canvas, H.264's or a JPEG's: an older one that decodes late isn't drawn over it.
