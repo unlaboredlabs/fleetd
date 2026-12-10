@@ -126,13 +126,13 @@ export function liveLane(laneId: string, status: LaneStatus, parts: ReturnType<L
 export const hhmm = (iso: string) => (iso.length >= 16 ? iso.slice(11, 16) : iso);
 
 /**
- * Why a parked task waits and until when. Only a proxy with no account waits for a person (usage_resume); a limit
- * that named no reset is tried again by fleetd itself.
+ * Why a parked task waits and until when. A limit without a login's own reset (including pool_exhausted) is tried
+ * again by fleetd itself.
  */
 export function parkedReason(p: UsageParked): string {
-  const what = p.proxy === true ? "rate-limited by your proxy" : "usage limit";
+  const what =
+    p.class === "pool_exhausted" ? "proxy has no account" : p.proxy === true ? "rate-limited by your proxy" : "usage limit";
   if (p.resumeAt !== undefined) return `${what}: resumes ${hhmm(p.resumeAt)}`;
-  if (p.class === "pool_exhausted") return "usage limit: resumes on usage_resume";
   if (p.checkAt !== undefined) return `${what}: checking again at ${hhmm(p.checkAt)}`;
   return `${what}: checking again shortly`;
 }

@@ -1,7 +1,7 @@
 // Classifies a failed run from what claude said, structured fields first and text second.
 // The limit text rules (gateway texts and reset parsing included) are shared/limit_text.ts, so the node decides once.
 import { constants } from "node:os";
-import { COOLDOWN, COOLDOWN_MODEL, gatewayLimit, gatewayModel, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
+import { gatewayLimit, gatewayModel, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
 import type { FailureClass, RunFailure } from "../../../shared/sessions.ts";
 import type { ExitInfo, RateLimit } from "./events.ts";
 
@@ -72,9 +72,9 @@ export function classify(e: FailureEvidence): RunFailure | undefined {
   const failed = e.isError || e.assistantError !== undefined || e.startupFailureReason !== undefined || e.exit !== undefined || e.refusal !== undefined;
   if (!failed) return undefined;
   const stderr = e.exit && !e.stderr ? e.exit.stderr_tail : e.stderr;
-  const [cls, reset] = decide(e, stderr);
+  const [cls, reset, gwModel] = decide(e, stderr);
   const message = loudMessage(e.text, stderr, e.exit);
-  const model = cls === "invalid_request" ? refusedModel(e, stderr) : gatewayModelOf(cls, message);
+  const model = cls === "invalid_request" ? refusedModel(e, stderr) : gwModel;
   return some({
     class: cls,
     message,
@@ -92,14 +92,7 @@ function refusedModel(e: FailureEvidence, stderr: string): string | undefined {
   return stderr.includes(UNRECOGNIZED_MODEL) ? gatewayModel(e.text) : undefined;
 }
 
-/** The model a gateway named in the failure: the one it has no account for, or the one whose credentials cool down. */
-function gatewayModelOf(cls: FailureClass, message: string): string | undefined {
-  if (cls === "pool_exhausted") return gatewayModel(message);
-  if ((cls === "usage_limit" || cls === "rate_limit") && COOLDOWN.test(message)) return COOLDOWN_MODEL.exec(message)?.[1];
-  return undefined;
-}
-
-function decide(e: FailureEvidence, stderr: string): [FailureClass, number | undefined] {
+function decide(e: FailureEvidence, stderr: string): [FailureClass, number | undefined, string?] {
   const now = e.nowMs;
   const error = e.assistantError;
   const status = e.apiErrorStatus;
@@ -113,9 +106,9 @@ function decide(e: FailureEvidence, stderr: string): [FailureClass, number | und
   if (limit) {
     // claude tags every model name it doesn't know, gateway aliases and models newer than the pin included, so the
     // tag alone decides nothing. It only turns the gateway's "unknown provider for model X" from a drained pool into
-    // a bad model name, which neither claude nor the gateway knows; a cooldown naming its model stays a limit.
-    if (limit.class === "pool_exhausted" && limit.model !== undefined && stderr.includes(UNRECOGNIZED_MODEL)) return ["invalid_request", undefined];
-    return [limit.class, limit.resetMs];
+    // a bad model name, which neither claude nor the gateway knows; a cooldown or auth_unavailable stays a limit.
+    if (limit.class === "pool_exhausted" && gatewayModel(text) !== undefined && stderr.includes(UNRECOGNIZED_MODEL)) return ["invalid_request", undefined];
+    return [limit.class, limit.resetMs, limit.model];
   }
   if ((error !== undefined && AUTH_ERRORS.includes(error)) || status === 401) return ["auth", undefined];
   const limited = error === "rate_limit" || status === 429;
