@@ -444,9 +444,12 @@ test("served model filtering matches proxy level suffixes and dated snapshots, d
   expect(resolveRunsOn({ kind: "write", model: "antigravity/gemini-4-carbon" }, agents, offered, undefined, served)).toMatchObject({
     model: "antigravity/gemini-4-carbon",
   });
-  // A bot pinned to an unserved model is refused even when spawn_agent omits `model`.
+  // A bot pinned to an unserved model is refused even when spawn_agent omits `model` or spawns a review.
   const pinnedArgon = { model: "gemini-4-argon", fast: false, effort: "high" as const };
   expect(() => resolveRunsOn({ kind: "write" }, pinnedArgon, offered, undefined, served)).toThrow(
+    /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
+  );
+  expect(() => resolveRunsOn({ kind: "review" }, pinnedArgon, offered, undefined, served)).toThrow(
     /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
   );
 });
@@ -502,6 +505,17 @@ test("a model the Gemini proxy stops serving disappears from pickers and leadMod
     ),
   ).rejects.toThrow(/Not spawned: Gemini 4 Argon is not served by this workspace's Gemini endpoint/);
   expect(tasks(t.hub).list({ projectRef: PROJECT, limit: 50 })).toEqual([]);
+
+  // Review spawns also refuse an unserved reviewProfile or an unserved pinned Agents pick.
+  const argonProfile = profiles(t.hub).create({ name: "gemini-4-argon-high", model: "gemini-4-argon", effort: "high", default: false }, "2026-11-08T10:00:00.000Z").name;
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "review", reviewProfile: argonProfile })).toThrow(
+    /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
+  );
+  picks(t.hub).set(PROJECT, "agents", { model: "gemini-4-argon", reasoning: "high" });
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "review" })).toThrow(
+    /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
+  );
+  picks(t.hub).set(PROJECT, "agents", undefined);
 
   // A served model passes spawnProfile.
   expect(spawnProfile(t.hub, PROJECT, { kind: "read", model: "gemini-4-neon" })).toBe("gemini-4-neon-high");

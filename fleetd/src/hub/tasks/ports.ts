@@ -477,17 +477,25 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
  */
 /** The profile a spawn runs on (`resolveRunsOn`), made when no profile has its model and level yet. */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
-  if (ask.kind === "review" && ask.reviewProfile !== undefined) return ask.reviewProfile;
   const served = cachedServed(hub);
   const models = offered(hub, served);
+  const offersSuffix = () => {
+    const names = models.filter((m) => m.refused === undefined && m.fast !== true).map((m) => `\`${m.id}\``);
+    return names.length > 0 ? `; it offers ${names.join(", ")}` : "";
+  };
+  if (ask.kind === "review" && ask.reviewProfile !== undefined) {
+    const reviewProfile = profiles(hub).byName(ask.reviewProfile);
+    if (reviewProfile !== undefined) {
+      const why = unservedReason(reviewProfile.model, served);
+      if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
+    }
+    return ask.reviewProfile;
+  }
   const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
   const legacyProfile = legacy !== undefined ? profiles(hub).byName(legacy) : undefined;
   if (legacyProfile !== undefined) {
     const why = unservedReason(legacyProfile.model, served);
-    if (why !== undefined) {
-      const names = models.filter((m) => m.refused === undefined && m.fast !== true).map((m) => `\`${m.id}\``);
-      throw new Error(names.length > 0 ? `${why}; it offers ${names.join(", ")}` : why);
-    }
+    if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return legacyProfile.name;
   }
   const on = resolveRunsOn(ask, runsOn(hub, r, "agents", served), models, agentsGuide(hub, r), served);

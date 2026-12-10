@@ -25,10 +25,14 @@ export function resolveRunsOn(
   guide?: string,
   served?: ServedModels,
 ): RunsOn {
-  if (ask.kind === "review") return agents;
   const choices = offered.filter((m) => m.refused === undefined && m.fast !== true);
   const names = choices.map((m) => `\`${m.id}\``);
   const offersSuffix = names.length > 0 ? `; it offers ${names.join(", ")}` : "";
+  if (ask.kind === "review") {
+    const whyUnserved = unservedReason(agents.model, served);
+    if (whyUnserved !== undefined) throw new Error(`${whyUnserved}${offersSuffix}`);
+    return agents;
+  }
   if (ask.model === undefined) {
     const trimmed = guide?.trim() ?? "";
     if (trimmed !== "" && choices.length > 1) {
