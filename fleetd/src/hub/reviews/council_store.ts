@@ -78,6 +78,31 @@ export function getCouncil(db: Database, changeId: string): CouncilRecord | unde
   }
 }
 
+/** Reads persisted `PrCouncil` snapshots for many Change ids in one query. */
+export function readCouncilSnapshots(db: Database, changeIds: readonly string[]): Map<string, PrCouncil> {
+  const out = new Map<string, PrCouncil>();
+  const uniq = [...new Set(changeIds)];
+  if (uniq.length === 0) return out;
+  try {
+    for (let i = 0; i < uniq.length; i += 500) {
+      const chunk = uniq.slice(i, i + 500);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = db
+        .query<{ change_id: string; snapshot: string | null }, string[]>(
+          `SELECT change_id, snapshot FROM review_councils WHERE change_id IN (${placeholders}) AND snapshot IS NOT NULL`,
+        )
+        .all(...chunk);
+      for (const r of rows) {
+        const snap = stripSize(parseJson<PrCouncil>(r.snapshot));
+        if (snap !== undefined) out.set(r.change_id, snap);
+      }
+    }
+  } catch {
+    // Table missing on a very old test DB: fall back cleanly.
+  }
+  return out;
+}
+
 /** Reads the cached `PrCouncil` snapshot for a Change (used by `pr_list`, `pr_get`, and seeded lab hubs). */
 export function readCouncilSnapshot(db: Database, changeId: string): PrCouncil | undefined {
   return getCouncil(db, changeId)?.snapshot;

@@ -43,6 +43,7 @@ import { broker, screenHooks } from "./browser/index.ts";
 import { router as screens } from "./device/router.ts";
 import { sandboxesOf } from "./sandbox/hosted.ts";
 import { keepTokens, useGithubTokens } from "./repos/github.ts";
+import { CAP_AGENTS_MAC } from "../shared/node_link.ts";
 import { CAP_RUNNER, RUNNER_NAME } from "../shared/sandbox.ts";
 import { router as sessionRoute } from "./session_route/index.ts";
 import { ANSWER_WAIT_MS, HEALTH_WAIT_SECS, markAnswered, markUp } from "../update/finish.ts";
@@ -330,11 +331,93 @@ export async function join_(args: JoinArgs): Promise<number> {
       return 1;
     }
   }
-  const code = await runNodeProcess(home, config, args.token, !!args.enrollOnly);
+  const code = args.enrollOnly ? await enrollNode(home, config, args.token) : await runNodeProcess(home, config, args.token, false);
   if (code !== 0 && joined !== undefined && stillEnrolled(home)) {
     process.stderr.write(`fleetd: nothing changed here: ${joined.machineId} is still joined to ${joined.hub}, and fleetd node run (or its service) keeps it linked\n`);
   }
   return code;
+}
+
+/** Enrolls `home` with `enrollToken` and exits once accepted, without starting sessions, browser setup, systemd scope
+ * probes, power watchers, or the lead socket that `node run` owns. */
+async function enrollNode(home: string, config: NodeConfig, enrollToken: string): Promise<number> {
+  const identity = loadOrCreateIdentity(home);
+  const boxKey = loadOrCreateBoxKey(home);
+  const shutdown = new AbortController();
+  let onSignalled: () => void = () => {};
+  const signalled = new Promise<"signalled">((resolve) => {
+    onSignalled = () => resolve("signalled");
+  });
+  const stop = () => {
+    shutdown.abort();
+    onSignalled();
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  let accepted = false;
+  let onAccepted: () => void = () => {};
+  const acceptedP = new Promise<"accepted">((resolve) => {
+    onAccepted = () => resolve("accepted");
+  });
+  const caps = isAgentsMac(config) ? [CAP_AGENTS_MAC] : [];
+  try {
+    const linked = runNode({
+      settings: { hub: config.hub, machineId: config.machineId, name: config.name, nodeVersion: VERSION },
+      identity,
+      boxPubKey: boxKey.publicKey(),
+      machineFingerprint: machineFingerprint(),
+      enrollToken,
+      joinWithinMs: JOIN_WAIT_MS,
+      onEnrolled: (machineId) => {
+        const renamed = machineId !== config.machineId && isMachineId(machineId);
+        const name = renamed && config.name === config.machineId ? machineId : config.name;
+        try {
+          writeConfig(home, { ...config, ...(renamed ? { machineId, name } : {}), enrolled: true });
+        } catch (error) {
+          console.warn(`cannot mark the node enrolled in its config: ${String(error)}`);
+        }
+        const as = renamed ? ` as ${machineId}` : "";
+        console.log(`${new Date().toISOString()} INFO enrolled with the workspace${as}; later starts use \`fleetd node run\``);
+        accepted = true;
+        shutdown.abort();
+        onAccepted();
+      },
+      capabilities: () => caps,
+      heartbeat: async () => ({}),
+      attach: () => () => {},
+      handle: () => {},
+      signal: shutdown.signal,
+    });
+    // Welcomed is enrolled: return at once instead of waiting on the link's close handshake (rejoin.ts).
+    // On SIGINT/SIGTERM before enrollment, exit promptly with non-zero so callers never treat it as enrolled.
+    const outcome = await Promise.race([linked, acceptedP, signalled]);
+    if (accepted || outcome === "accepted") {
+      void linked.catch(() => {});
+      return 0;
+    }
+    if (outcome === "signalled") {
+      void linked.catch(() => {});
+      return 1;
+    }
+    const refused = outcome;
+    if (refused) {
+      process.stderr.write(`fleetd: ${refused.removed ? removedLine(config) : refused.message}\n`);
+      if ((refused.removed || (isAgentsMac(config) && refused.unknown)) && markRemoved(home)) return 0;
+      if (refused.deleted && markRemoved(home, true)) {
+        process.stderr.write(`fleetd: ${deletedLine(config.hub)}\n`);
+        return 0;
+      }
+      return 1;
+    }
+    return 1;
+  } catch (error) {
+    process.stderr.write(`fleetd: the link to the workspace failed: ${String((error as Error)?.message ?? error)}\n`);
+    return 1;
+  } finally {
+    shutdown.abort();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
 }
 
 /** The hub removed this machine: node.json says so and isn't enrolled any more, so nothing dials the hub as that

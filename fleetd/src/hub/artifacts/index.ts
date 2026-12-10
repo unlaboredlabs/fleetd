@@ -31,7 +31,7 @@ export const formatOfPath = (path: string): ArtifactFormat => (/\.html?$/i.test(
 /** Whitespace runs as one space, at most `cap` characters. */
 const clip = (s: string, cap: number) => [...s.split(/\s+/u).filter(Boolean).join(" ")].slice(0, cap).join("");
 
-const COLUMNS = "version, title, format, by_name, at_ms, length(CAST(content AS BLOB)) AS bytes";
+const COLUMNS = "version, title, format, by_name, at_ms, COALESCE(bytes, length(CAST(content AS BLOB))) AS bytes";
 
 type VersionRow = { version: number; title: string; format: string; by_name: string; at_ms: number; bytes: number };
 
@@ -56,10 +56,11 @@ function keep(c: Database, r: ProjectRef, name: string, v: NewVersion): number {
       .get(r.machineId, r.projectId, name) as { v: number | null }
   ).v;
   const version = (last ?? 0) + 1;
+  const bytes = Buffer.byteLength(v.content, "utf8");
   c.query(
-    `INSERT INTO artifact_versions (machine_id, project_id, name, version, title, format, by_name, content, at_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(r.machineId, r.projectId, name, version, clip(v.title, 120), v.format, clip(v.by, 200), v.content, v.atMs);
+    `INSERT INTO artifact_versions (machine_id, project_id, name, version, title, format, by_name, content, at_ms, bytes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(r.machineId, r.projectId, name, version, clip(v.title, 120), v.format, clip(v.by, 200), v.content, v.atMs, bytes);
   c.query("DELETE FROM artifact_versions WHERE machine_id = ? AND project_id = ? AND name = ? AND version <= ?").run(
     r.machineId,
     r.projectId,

@@ -5,7 +5,7 @@
 // its chat. No fleetd ids. Read from the hub's project_asks for this project (#649), again whenever the order board
 // changes, since the same events move both.
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { callKey } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
 import { PROJECT_TOOLS } from "../projects/model";
@@ -24,11 +24,22 @@ export const useAskedWork = (project: ProjectKey, enabled = true) => {
   const client = useQueryClient();
   const input = useMemo(() => ({ project: { machineId: project.machineId, projectId: project.projectId } }), [project.machineId, project.projectId]);
   const query = useToolQuery(PROJECT_TOOLS.asks, input, { enabled });
-  // An order opening, merging or closing moves the board and this read alike: read again when the board does.
+  // An order opening, merging or closing moves the board and this read alike: refresh whenever the board moved since
+  // `project_asks` was last read (including while this tab was unmounted) or updates while open, without refiring on
+  // a remount when the board hasn't changed.
   const board = useToolQuery("orders_board", BOARD).dataUpdatedAt;
+  const lastSeen = useRef<{ key: string; board: number }>({ key: "", board: 0 });
   useEffect(() => {
-    if (board > 0) void client.invalidateQueries({ queryKey: callKey(PROJECT_TOOLS.asks, input), exact: true });
-  }, [client, input, board]);
+    if (!enabled || board <= 0) return;
+    const key = `${project.machineId}/${project.projectId}`;
+    const prev = lastSeen.current.key === key ? lastSeen.current.board : 0;
+    if (prev === board) return;
+    lastSeen.current = { key, board };
+    const stale = query.dataUpdatedAt > 0 && board > query.dataUpdatedAt;
+    if (stale || prev > 0) {
+      void client.invalidateQueries({ queryKey: callKey(PROJECT_TOOLS.asks, input), exact: true });
+    }
+  }, [client, input, project.machineId, project.projectId, enabled, board, query.dataUpdatedAt]);
   return query;
 };
 

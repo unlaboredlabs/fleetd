@@ -19,7 +19,7 @@
 // what the files it hasn't seen reach runs: the change's own new edits since the pass, and its files that main's new
 // commits touched too (since).
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const FLEETD = resolve(import.meta.dir, "..");
@@ -58,36 +58,40 @@ export function scopePaths(repo = REPO): string[] {
     .filter(Boolean);
 }
 
-/** What's at a path, if anything (a path through a file, as .git/info/exclude in a worktree, is nothing). */
-function stat(p: string) {
-  try {
-    return statSync(p, { throwIfNoEntry: false });
-  } catch {
-    return undefined;
-  }
-}
-const isFile = (p: string) => stat(p)?.isFile() === true;
-const isDir = (p: string) => stat(p)?.isDirectory() === true;
+/** Folders never walked when indexing a repo's files. */
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist"]);
 
-/** Every file under a folder, node_modules and dot folders left out (and not walked: app/desktop's are big). */
-const listed = new Map<string, string[]>();
-function filesIn(dir: string): string[] {
-  let files = listed.get(dir);
-  if (files === undefined) {
-    files = [];
+type RepoIndex = { files: Set<string>; dirs: Map<string, string[]> };
+
+/** Every file and folder under `repo` that reaches `scopes`, walked once with readdirSync so path probes are in-memory
+ * lookups instead of hundreds of thousands of statSync syscalls. */
+function indexRepo(repo: string, scopes: readonly string[]): RepoIndex {
+  const files = new Set<string>();
+  const dirs = new Map<string, string[]>();
+  const prefix = `${repo}/`;
+  const relevant = (rel: string) => scopes.some((s) => rel === s || rel.startsWith(`${s}/`) || s.startsWith(`${rel}/`));
+  const walk = (dir: string): string[] => {
+    const underDir: string[] = [];
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const at = join(dir, e.name);
-      if (e.isFile()) files.push(at);
-      else if (e.isDirectory() && e.name !== "node_modules" && !e.name.startsWith(".")) files.push(...filesIn(at));
+      const rel = at.slice(prefix.length);
+      if (e.isFile()) {
+        files.add(at);
+        underDir.push(at);
+      } else if (e.isDirectory() && !SKIP_DIRS.has(e.name) && (dir === repo || !e.name.startsWith(".")) && relevant(rel)) {
+        underDir.push(...walk(at));
+      }
     }
-    listed.set(dir, files);
-  }
-  return files;
+    dirs.set(dir, underDir);
+    return underDir;
+  };
+  walk(repo);
+  return { files, dirs };
 }
 
-/** The files a source names: its imports, and its strings that are a file's or a folder's path (a folder: its files),
- * from its own folder, fleetd/ or the repo's root. */
-function named(file: string, repo: string): string[] {
+/** The files a source names within `inScope`: its imports, and its strings that are a file's or a folder's path
+ * (a folder: its files), from its own folder, fleetd/ or the repo's root. */
+function named(file: string, repo: string, index: RepoIndex, inScope: (rel: string) => boolean): string[] {
   const fleetd = join(repo, "fleetd");
   // Comments left out: a doc comment's `.github/workflows` is prose. Only a block comment that starts its line: a
   // "src/**/*.ts" in a string isn't one.
@@ -95,16 +99,31 @@ function named(file: string, repo: string): string[] {
     .replace(/^\s*\/\*[\s\S]*?\*\//gm, "")
     .replace(/(^|\s)\/\/.*$/gm, "$1");
   const out = new Set<string>();
+  const prefix = `${repo}/`;
   for (const [, spec] of text.matchAll(/["'`]([\w@+./-]*[./][\w@+./-]*)["'`]/g)) {
     if (!spec || /^[./]+$/.test(spec)) continue;
     for (const from of [dirname(file), fleetd, repo]) {
       const at = resolve(from, spec);
-      if (!at.startsWith(`${repo}/`) || at.split("/").includes("node_modules")) continue;
-      const hit = [at, `${at}.ts`, `${at}.tsx`, join(at, "index.ts")].find(isFile);
-      if (hit) out.add(hit);
-      // A folder that holds the source itself isn't one it reads by name: "B1/.." in a test under fleetd/test would
-      // otherwise name every fixture there, and a fixture read by a name built at run time must run every test.
-      else if (isDir(at) && at !== fleetd && !file.startsWith(`${at}/`) && !at.endsWith("/.git")) for (const f of filesIn(at)) out.add(f);
+      if (!at.startsWith(prefix)) continue;
+      const hit = index.files.has(at)
+        ? at
+        : index.files.has(`${at}.ts`)
+          ? `${at}.ts`
+          : index.files.has(`${at}.tsx`)
+            ? `${at}.tsx`
+            : index.files.has(join(at, "index.ts"))
+              ? join(at, "index.ts")
+              : undefined;
+      if (hit) {
+        if (inScope(hit.slice(prefix.length))) out.add(hit);
+      } else {
+        // A folder that holds the source itself isn't one it reads by name: "B1/.." in a test under fleetd/test would
+        // otherwise name every fixture there, and a fixture read by a name built at run time must run every test.
+        const sub = index.dirs.get(at);
+        if (sub && at !== fleetd && !file.startsWith(`${at}/`)) {
+          for (const f of sub) if (inScope(f.slice(prefix.length))) out.add(f);
+        }
+      }
     }
   }
   out.delete(file);
@@ -112,13 +131,18 @@ function named(file: string, repo: string): string[] {
 }
 
 /** The fleetd tests, and each file they reach by the files that name it: walked from the tests down, each file read
- * once, and once a run. */
+ * once, and once a run. Only files inside `.github/fleetd-scope.sh` are walked, so a script that names `app/desktop`
+ * doesn't pull in out-of-scope app trees. */
 const graphs = new Map<string, { tests: string[]; namedBy: Map<string, Set<string>>; seen: Set<string> }>();
 function graph(repo: string) {
   const known = graphs.get(repo);
   if (known) return known;
   const fleetd = join(repo, "fleetd");
-  const tests = [...new Bun.Glob("test/**/*.test.ts").scanSync(fleetd)].map((t) => join(fleetd, t));
+  const scopes = scopePaths(repo);
+  const index = indexRepo(repo, scopes);
+  const inScope = under(scopes);
+  const testPrefix = `${fleetd}/test/`;
+  const tests = [...index.files].filter((f) => f.startsWith(testPrefix) && f.endsWith(".test.ts"));
   const namedBy = new Map<string, Set<string>>();
   const seen = new Set<string>();
   for (const queue = [...tests]; queue.length > 0; ) {
@@ -126,7 +150,7 @@ function graph(repo: string) {
     if (seen.has(at)) continue;
     seen.add(at);
     if (!CODE.test(at)) continue;
-    for (const to of named(at, repo)) {
+    for (const to of named(at, repo, index, inScope)) {
       if (!namedBy.has(to)) namedBy.set(to, new Set());
       namedBy.get(to)!.add(at);
       if (!seen.has(to)) queue.push(to);

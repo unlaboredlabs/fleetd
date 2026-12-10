@@ -192,8 +192,13 @@ function aProject(r: ProjectRef): void {
  * The project with what the hub keeps of it, whatever its stored row says: its repos from `repos`, and from
  * `project_settings` who made it, its archive, its bot's color and shape, who merges its PRs and how.
  */
-function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
-  const r = { machineId: stored.machineId, projectId: stored.projectId };
+function hydrateProject(
+  stored: ProjectSummary,
+  held: ReturnType<typeof repos.of>,
+  kept: ReturnType<typeof projectSettings.kept>,
+  picture: string | undefined,
+  pickedIcon: ReturnType<typeof icon.of>,
+): ProjectSummary {
   const {
     repos: _repos,
     createdBy: _createdBy,
@@ -209,22 +214,39 @@ function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
     ...project
   } = stored;
   const out: ProjectSummary = project;
-  const held = repos.of(conn, r);
   if (held.length > 0) out.repos = held;
-  const kept = projectSettings.kept(conn, r) ?? {};
-  if (kept.createdBy) out.createdBy = kept.createdBy;
-  if (kept.archivedAt !== undefined) out.archivedAt = kept.archivedAt;
-  if (kept.avatarColor !== undefined) out.avatarColor = kept.avatarColor;
-  if (kept.avatarShape !== undefined) out.avatarShape = kept.avatarShape;
+  const k = kept ?? {};
+  if (k.createdBy) out.createdBy = k.createdBy;
+  if (k.archivedAt !== undefined) out.archivedAt = k.archivedAt;
+  if (k.avatarColor !== undefined) out.avatarColor = k.avatarColor;
+  if (k.avatarShape !== undefined) out.avatarShape = k.avatarShape;
   // Its issues-as-orders switch, shown once it has a repo on GitHub to watch.
-  if (held.some((x) => x.repoKey?.startsWith("github.com/"))) out.issueOrders = kept.issueOrdersOff !== true;
+  if (held.some((x) => x.repoKey?.startsWith("github.com/"))) out.issueOrders = k.issueOrdersOff !== true;
   // A project with no row of its own is new: people merge its PRs.
-  out.merges = kept.merges ?? "people";
-  if (kept.mergeMode !== undefined) out.mergeMode = kept.mergeMode;
-  const picture = avatar.of(conn, r);
+  out.merges = k.merges ?? "people";
+  if (k.mergeMode !== undefined) out.mergeMode = k.mergeMode;
   if (picture !== undefined) out.avatar = picture;
-  out.icon = icon.of(conn, r);
+  out.icon = pickedIcon;
   return out;
+}
+
+function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
+  const r = { machineId: stored.machineId, projectId: stored.projectId };
+  return hydrateProject(stored, repos.of(conn, r), projectSettings.kept(conn, r), avatar.of(conn, r), icon.of(conn, r));
+}
+
+function withReposMany(conn: Database, list: ProjectSummary[]): ProjectSummary[] {
+  if (list.length === 0) return [];
+  if (list.length === 1) return [withRepos(conn, list[0]!)];
+  const allRepos = repos.allByProject(conn);
+  const allKept = projectSettings.keptAll(conn);
+  const allAvatars = avatar.all(conn);
+  const allIcons = icon.all(conn);
+  return list.map((stored) => {
+    const r = { machineId: stored.machineId, projectId: stored.projectId };
+    const key = `${r.machineId}\0${r.projectId}`;
+    return hydrateProject(stored, allRepos.get(key) ?? [], allKept.get(key), allAvatars.get(key), allIcons.get(key) ?? icon.derived(r));
+  });
 }
 
 /** What a node's report keeps in the `projects` row: the hub's own fields are served from its tables. */
@@ -519,15 +541,18 @@ export class HubStore {
 
   private projects(machineId: MachineId | undefined, query: string | undefined, shown: boolean): ProjectSummary[] {
     const like = query ? `%${escapeLike(query)}%` : null;
-    return this.decodeAll<ProjectSummary>(
-      `SELECT data FROM projects
-       WHERE ($machine IS NULL OR machine_id = $machine) AND ($query IS NULL OR search LIKE $query ESCAPE '\\')
-         AND NOT ($shown AND EXISTS (SELECT 1 FROM repos r WHERE r.checkout_machine_id = projects.machine_id
-           AND r.checkout_project_id = projects.project_id
-           AND NOT (r.machine_id = projects.machine_id AND r.project_id = projects.project_id)))
-       ORDER BY last_activity_at DESC`,
-      { machine: machineId ?? null, query: like, shown: shown ? 1 : 0 },
-    ).map((p) => withRepos(this.conn, p));
+    return withReposMany(
+      this.conn,
+      this.decodeAll<ProjectSummary>(
+        `SELECT data FROM projects
+         WHERE ($machine IS NULL OR machine_id = $machine) AND ($query IS NULL OR search LIKE $query ESCAPE '\\')
+           AND NOT ($shown AND EXISTS (SELECT 1 FROM repos r WHERE r.checkout_machine_id = projects.machine_id
+             AND r.checkout_project_id = projects.project_id
+             AND NOT (r.machine_id = projects.machine_id AND r.project_id = projects.project_id)))
+         ORDER BY last_activity_at DESC`,
+        { machine: machineId ?? null, query: like, shown: shown ? 1 : 0 },
+      ),
+    );
   }
 
   projectGet(r: ProjectRef): ProjectSummary | undefined {

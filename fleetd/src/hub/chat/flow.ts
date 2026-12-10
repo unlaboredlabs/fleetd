@@ -173,7 +173,21 @@ export const leadIdleAt = (hub: Hub, r: ProjectRef): string | undefined => {
 };
 
 /** The project's chat state, as the lead's thread says it now. */
-export const chatState = (hub: Hub, r: ProjectRef): ProjectChatState => chat(hub).state(r, leadWorking(hub, r), leadAsleep(hub, r), leadIdleAt(hub, r));
+export const chatState = (hub: Hub, r: ProjectRef): ProjectChatState => {
+  const thread = leadThread(hub, r);
+  const working = thread !== undefined && midTurn(hub, thread);
+  const asleep = thread !== undefined && !working && store(hub).threadGet(thread)?.thread.asleep === true;
+  const idleAt =
+    thread === undefined
+      ? IDLE_SINCE_EVER
+      : working
+        ? undefined
+        : (() => {
+            const ms = leadEnds(hub).of(r, thread);
+            return ms === undefined ? IDLE_SINCE_EVER : isoMs(ms);
+          })();
+  return chat(hub).state(r, working, asleep, idleAt);
+};
 
 /** The project's chat state, announced as `chat.waiting` when it changed. */
 export function state(hub: Hub, r: ProjectRef): ProjectChatState {

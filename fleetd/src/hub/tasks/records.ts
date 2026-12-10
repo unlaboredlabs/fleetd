@@ -11,7 +11,7 @@ export type StoredTask = {
   pendingMessage?: string;
 };
 
-export type TaskFilter = { projectRef?: ProjectRef; state?: TaskState; workstreamId?: WorkstreamId; limit: number };
+export type TaskFilter = { projectRef?: ProjectRef; state?: TaskState; workstreamId?: WorkstreamId; endedSince?: string; limit: number };
 
 export const ENDED_STATES: readonly TaskState[] = ["done", "failed", "cancelled"];
 
@@ -40,7 +40,13 @@ export function listSql(filter: TaskFilter): [string, SQLQueryBindings[]] {
     sql += " AND workstream_id = ?";
     args.push(filter.workstreamId);
   }
-  sql += " ORDER BY n DESC LIMIT ?";
+  if (filter.endedSince !== undefined) {
+    sql += " AND ended_at >= ?";
+    args.push(filter.endedSince);
+    sql += " ORDER BY ended_at DESC, n DESC LIMIT ?";
+  } else {
+    sql += " ORDER BY n DESC LIMIT ?";
+  }
   args.push(filter.limit);
   return [sql, args];
 }
@@ -52,10 +58,28 @@ export function listSql(filter: TaskFilter): [string, SQLQueryBindings[]] {
 function decode(db: Database, data: string): Task {
   const task = JSON.parse(data) as Task;
   if (task.repoId === undefined) {
-    const own = repos.own(db, task.projectRef);
-    if (own) task.repoId = own.repoId;
+    const own = repos.ownId(db, task.projectRef);
+    if (own) task.repoId = own;
   }
   return task;
+}
+
+/** Decodes a batch of task rows, resolving missing `repoId` with at most one repos query instead of one per row. */
+function decodeMany(db: Database, rows: readonly { data: string }[], singleProject?: ProjectRef): Task[] {
+  const tasks = rows.map((r) => JSON.parse(r.data) as Task);
+  const missing = tasks.filter((t) => t.repoId === undefined);
+  if (missing.length === 0) return tasks;
+  if (singleProject) {
+    const own = repos.ownId(db, singleProject);
+    if (own) for (const t of missing) t.repoId = own;
+    return tasks;
+  }
+  const byProject = repos.ownIds(db);
+  for (const t of missing) {
+    const own = byProject.get(`${t.projectRef.machineId}\u0000${t.projectRef.projectId}`);
+    if (own) t.repoId = own;
+  }
+  return tasks;
 }
 
 type Row = { data: string; pending_message: string | null };
@@ -149,7 +173,7 @@ export const TaskRecords = {
 
   /** The tasks whose PR lookup is pending, oldest first. */
   prLookups(db: Database): Task[] {
-    return db.query<Row, []>("SELECT data, pending_message FROM tasks WHERE pr_lookup = 1 ORDER BY n").all().map((r) => storedOf(db, r).task);
+    return decodeMany(db, db.query<{ data: string }, []>("SELECT data FROM tasks WHERE pr_lookup = 1 ORDER BY n").all());
   },
 
   /** The task that runs in the thread, or ran in it before a fresh restart (`previousThreads`). */
@@ -210,7 +234,9 @@ export const TaskRecords = {
 
   /** Oldest first, every project. */
   queued(db: Database): StoredTask[] {
-    return db.query<Row, []>("SELECT data, pending_message FROM tasks WHERE state = 'queued' ORDER BY n").all().map((r) => storedOf(db, r));
+    const rows = db.query<Row, []>("SELECT data, pending_message FROM tasks WHERE state = 'queued' ORDER BY n").all();
+    const tasks = decodeMany(db, rows);
+    return rows.map((r, i) => ({ task: tasks[i]!, ...(r.pending_message !== null ? { pendingMessage: r.pending_message } : {}) }));
   },
 
   /**
@@ -218,13 +244,14 @@ export const TaskRecords = {
    * on, oldest first; with whether the person was already told it is kept.
    */
   unswept(db: Database, before: string): [Task, boolean][] {
-    return db
+    const rows = db
       .query<{ data: string; worktree: string | null }, [string]>(
         `SELECT data, worktree FROM tasks WHERE state IN ('done', 'failed', 'cancelled') AND thread_id IS NOT NULL
                AND ended_at < ?1 AND (worktree IS NULL OR worktree = 'flagged') ORDER BY n`,
       )
-      .all(before)
-      .map((row) => [decode(db, row.data), row.worktree !== null]);
+      .all(before);
+    const tasks = decodeMany(db, rows);
+    return rows.map((row, i) => [tasks[i]!, row.worktree !== null]);
   },
 
   /**
@@ -255,26 +282,61 @@ export const TaskRecords = {
 
   /** The running tasks on a machine, oldest first. */
   runningOn(db: Database, machineId: string): Task[] {
-    return db
-      .query<{ data: string }, [string]>("SELECT data FROM tasks WHERE machine_id = ?1 AND state = 'running' ORDER BY n")
-      .all(machineId)
-      .map((r) => decode(db, r.data));
+    return decodeMany(
+      db,
+      db.query<{ data: string }, [string]>("SELECT data FROM tasks WHERE machine_id = ?1 AND state = 'running' ORDER BY n").all(machineId),
+    );
   },
 
   /** Newest first. */
   list(db: Database, filter: TaskFilter): Task[] {
     const [sql, args] = listSql(filter);
-    return db
-      .query<{ data: string }, SQLQueryBindings[]>(sql)
-      .all(...args)
-      .map((r) => decode(db, r.data));
+    return decodeMany(db, db.query<{ data: string }, SQLQueryBindings[]>(sql).all(...args), filter.projectRef);
+  },
+
+  /** Tasks for several workstreams in one query, grouped by workstream id, newest first, at most `limitPerOrder` each. */
+  byWorkstreams(db: Database, ids: readonly WorkstreamId[], limitPerOrder: number): Map<WorkstreamId, Task[]> {
+    const out = new Map<WorkstreamId, Task[]>();
+    if (ids.length === 0) return out;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = db
+      .query<{ workstream_id: string; data: string }, string[]>(
+        `SELECT workstream_id, data FROM tasks WHERE workstream_id IN (${placeholders}) ORDER BY n DESC`,
+      )
+      .all(...ids);
+    const kept: { workstream_id: string; data: string }[] = [];
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const c = counts.get(row.workstream_id) ?? 0;
+      if (c >= limitPerOrder) continue;
+      counts.set(row.workstream_id, c + 1);
+      kept.push(row);
+    }
+    const tasks = decodeMany(db, kept);
+    for (let i = 0; i < kept.length; i++) {
+      const wid = kept[i]!.workstream_id as WorkstreamId;
+      let list = out.get(wid);
+      if (!list) out.set(wid, (list = []));
+      list.push(tasks[i]!);
+    }
+    return out;
+  },
+
+  /** Specific tasks by id, in one query. */
+  byIds(db: Database, taskIds: readonly TaskId[]): Task[] {
+    const ns = [...new Set(taskIds.map(numberOf).filter((n) => n > 0))];
+    if (ns.length === 0) return [];
+    const placeholders = ns.map(() => "?").join(", ");
+    return decodeMany(db, db.query<{ data: string }, number[]>(`SELECT data FROM tasks WHERE n IN (${placeholders})`).all(...ns));
   },
 
   /** The digest's tasks: every queued, running or idle one, and those that ended after `since`. Newest first. */
   forDigest(db: Database, r: ProjectRef, since: string | undefined, limit: number, now: string): Task[] {
-    return db
-      .query<{ data: string }, [string, string, string | null, number, string]>(
-        `SELECT data FROM tasks
+    return decodeMany(
+      db,
+      db
+        .query<{ data: string }, [string, string, string | null, number, string]>(
+          `SELECT data FROM tasks
              WHERE machine_id = ?1 AND project_id = ?2
                AND (state IN ('queued', 'running', 'idle') OR (?3 IS NULL OR ended_at > ?3)
                     OR (state = 'done' AND 'T' || n IN (SELECT task_id FROM ci_waits))
@@ -282,23 +344,26 @@ export const TaskRecords = {
                           WHERE th.machine_id = json_extract(tasks.data, '$.threadRef.machineId') AND th.thread_id = tasks.thread_id
                             AND json_extract(th.data, '$.watchingUntil') > ?5)))
              ORDER BY n DESC LIMIT ?4`,
-      )
-      .all(r.machineId, r.projectId, since ?? null, limit, now)
-      .map((row) => decode(db, row.data));
+        )
+        .all(r.machineId, r.projectId, since ?? null, limit, now),
+      r,
+    );
   },
 
   /** Every done task that still waits: on a wait_ci, or on a Monitor of its own (its thread's `watchingUntil` is ahead of `now`). */
   waitingDone(db: Database, now: string): Task[] {
-    return db
-      .query<{ data: string }, [string]>(
-        `SELECT data FROM tasks t WHERE t.state = 'done'
+    return decodeMany(
+      db,
+      db
+        .query<{ data: string }, [string]>(
+          `SELECT data FROM tasks t WHERE t.state = 'done'
            AND ('T' || t.n IN (SELECT task_id FROM ci_waits)
                 OR EXISTS (SELECT 1 FROM threads th
                   WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId') AND th.thread_id = t.thread_id
                     AND json_extract(th.data, '$.watchingUntil') > ?1))`,
-      )
-      .all(now)
-      .map((row) => decode(db, row.data));
+        )
+        .all(now),
+    );
   },
 
   /** `monitorWaits` of one task, by its number: what it watches and until when, or undefined. */
@@ -330,14 +395,17 @@ export const TaskRecords = {
 
   /** The project's queued, running and idle tasks. Newest first. */
   live(db: Database, r: ProjectRef, limit: number): Task[] {
-    return db
-      .query<{ data: string }, [string, string, number]>(
-        `SELECT data FROM tasks
+    return decodeMany(
+      db,
+      db
+        .query<{ data: string }, [string, string, number]>(
+          `SELECT data FROM tasks
              WHERE machine_id = ?1 AND project_id = ?2 AND state IN ('queued', 'running', 'idle')
              ORDER BY n DESC LIMIT ?3`,
-      )
-      .all(r.machineId, r.projectId, limit)
-      .map((row) => decode(db, row.data));
+        )
+        .all(r.machineId, r.projectId, limit),
+      r,
+    );
   },
 
   /** The project's tasks by state. */

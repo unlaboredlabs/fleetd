@@ -1,6 +1,6 @@
 // The markdown parser (react-markdown, remark-gfm, micromark): about half the design system's code, so Markdown loads
 // it on first use rather than with the app.
-import { memo, useMemo, type ElementType, type JSX, type ReactElement, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ElementType, type JSX, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem } from "../primitives/ContextMenu";
@@ -327,6 +327,13 @@ const Block = memo(function Block({
   return parsedBlock(source, blocks, breaks, mentions);
 });
 
+/**
+ * First-frame block budget for very long documents (e.g. 70 KB Markdown artifacts): fills multiple screens above the
+ * fold immediately while streaming the remaining blocks in chunks over the next animation frames.
+ */
+const INITIAL_BLOCKS = 40;
+const CHUNK_BLOCKS = 60;
+
 /** Block by block: a reply streaming in re-parses only its last block, the one still growing. */
 export default function MarkdownBody({
   source,
@@ -340,6 +347,27 @@ export default function MarkdownBody({
   mentions?: readonly MarkdownMention[] | undefined;
 }) {
   const parts = useMemo(() => markdownBlocks(source), [source]);
+  const hasRaf = typeof requestAnimationFrame === "function";
+  const [shown, setShown] = useState(() => (hasRaf && parts.length > INITIAL_BLOCKS ? INITIAL_BLOCKS : parts.length));
+  const [prevParts, setPrevParts] = useState(parts);
+  if (parts !== prevParts) {
+    setPrevParts(parts);
+    // Growing a streaming message keeps everything already shown; swapping to a new huge document starts at INITIAL_BLOCKS.
+    const nextShown =
+      !hasRaf || parts.length <= INITIAL_BLOCKS
+        ? parts.length
+        : prevParts.length > 0 && parts[0] === prevParts[0]
+          ? Math.max(shown, INITIAL_BLOCKS)
+          : INITIAL_BLOCKS;
+    if (nextShown !== shown) setShown(nextShown);
+  }
+  const limit = hasRaf ? Math.min(shown, parts.length) : parts.length;
+  useEffect(() => {
+    if (limit >= parts.length) return;
+    const id = requestAnimationFrame(() => setShown((n) => Math.min(parts.length, n + CHUNK_BLOCKS)));
+    return () => cancelAnimationFrame(id);
+  }, [limit, parts.length]);
   // By position: a streaming message only grows at its end, so every block before the last keeps its key and text.
-  return parts.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} mentions={mentions} />);
+  const slice = limit < parts.length ? parts.slice(0, limit) : parts;
+  return slice.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} mentions={mentions} />);
 }

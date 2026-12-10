@@ -7,11 +7,11 @@
 // scripts on and no network or reach into the app. Reads artifacts_list and artifact_get; artifacts.changed reads
 // both again, so a new version shows while it is open.
 import { Download } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
-import type { ChatFile, ProjectRef } from "../../../shared/contracts";
+import { memo, useCallback, useLayoutEffect, useMemo, useState } from "react";
+import type { ArtifactSummary, ChatFile, ProjectRef } from "../../../shared/contracts";
 import { glyphOf } from "../../../shared/files";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { Button, Markdown, Select, Text, Tooltip, toast } from "../../ui";
+import { Button, Markdown, Select, Text, VirtualList, toast } from "../../ui";
 import { GLYPHS } from "../chat/blocks/FileCard";
 import { errorText } from "../settings/hub";
 import { GroupLabel, PanelEmpty } from "../panel/folds";
@@ -52,12 +52,45 @@ function Loading({ label }: { label: string }) {
   );
 }
 
+type ArtifactsListItem =
+  | { readonly kind: "artifact"; readonly key: string; readonly artifact: ArtifactSummary }
+  | { readonly kind: "filesLabel"; readonly key: string; readonly count: number }
+  | { readonly kind: "file"; readonly key: string; readonly file: ChatFile };
+
+/** Virtualize past this many rows so hundreds of reports and files never mount hundreds of rows at once. */
+const VIRTUALIZE_OVER = 24;
+const artifactItemKey = (item: ArtifactsListItem) => item.key;
+const artifactItemSize = (item: ArtifactsListItem) => (item.kind === "filesLabel" ? 30 : 36);
+
 export function ArtifactsPane({ project }: { project: ProjectKey }) {
   const fresh = useData((st) => st.fresh);
   const list = useToolQuery("artifacts_list", { projectRef: refOf(project) });
   // Day-grained stamps: read once a mount.
   const [now] = useState(() => Date.now());
   const rows = list.data?.artifacts;
+  const files = list.data?.files;
+  const projectRef = useMemo(() => refOf(project), [project]);
+  const items = useMemo<readonly ArtifactsListItem[]>(() => {
+    if (rows === undefined) return [];
+    const out: ArtifactsListItem[] = rows.map((artifact) => ({ kind: "artifact", key: `a:${artifact.name}`, artifact }));
+    const fileList = files ?? [];
+    if (fileList.length > 0) {
+      out.push({ kind: "filesLabel", key: "label:files", count: fileList.length });
+      for (const file of fileList) out.push({ kind: "file", key: `f:${file.attachmentId}`, file });
+    }
+    return out;
+  }, [rows, files]);
+  const renderListItem = useCallback(
+    (item: ArtifactsListItem) =>
+      item.kind === "artifact" ? (
+        <ArtifactRow project={project} artifact={item.artifact} now={now} />
+      ) : item.kind === "filesLabel" ? (
+        <GroupLabel label="Files" count={item.count} />
+      ) : (
+        <FileRow project={projectRef} file={item.file} now={now} as="div" />
+      ),
+    [project, projectRef, now],
+  );
   if (rows === undefined) {
     return (
       <div className={s.screen} data-screen={list.isError ? "artifacts.error" : "artifacts.loading"}>
@@ -76,11 +109,28 @@ export function ArtifactsPane({ project }: { project: ProjectKey }) {
       </div>
     );
   }
-  const files = list.data?.files ?? [];
-  if (rows.length === 0 && files.length === 0) {
+  const fileList = files ?? [];
+  if (rows.length === 0 && fileList.length === 0) {
     return (
       <div className={s.screen} data-screen="artifacts.empty">
         <PanelEmpty title="No artifacts yet" line="The reports and files the lead shares show here." />
+      </div>
+    );
+  }
+  if (rows.length + fileList.length > VIRTUALIZE_OVER) {
+    return (
+      <div className={s.screen} data-screen="artifacts">
+        <div className={s.listWrap}>
+          <VirtualList
+            items={items}
+            getKey={artifactItemKey}
+            estimateSize={artifactItemSize}
+            paddingStart={4}
+            paddingEnd={16}
+            aria-label="Artifacts"
+            renderItem={renderListItem}
+          />
+        </div>
       </div>
     );
   }
@@ -91,23 +141,17 @@ export function ArtifactsPane({ project }: { project: ProjectKey }) {
           <ul className={s.group} aria-label="Artifacts">
             {rows.map((a) => (
               <li key={a.name}>
-                <Tooltip content={rowDetail(a.newest)} side="left">
-                  <button type="button" className={s.row} data-artifact={a.name} onClick={() => open(project, a.name)}>
-                    <FormatIcon format={a.newest.format} className={s.icon} />
-                    <span className={s.title}>{a.newest.title}</span>
-                    <span className={s.when}>{when(a.newest.at, now)}</span>
-                  </button>
-                </Tooltip>
+                <ArtifactRow project={project} artifact={a} now={now} />
               </li>
             ))}
           </ul>
         ) : null}
-        {files.length > 0 ? (
+        {fileList.length > 0 ? (
           <section aria-label="Files">
-            <GroupLabel label="Files" count={files.length} />
+            <GroupLabel label="Files" count={fileList.length} />
             <ul className={s.group}>
-              {files.map((f) => (
-                <FileRow key={f.attachmentId} project={refOf(project)} file={f} now={now} />
+              {fileList.map((f) => (
+                <FileRow key={f.attachmentId} project={projectRef} file={f} now={now} />
               ))}
             </ul>
           </section>
@@ -117,8 +161,18 @@ export function ArtifactsPane({ project }: { project: ProjectKey }) {
   );
 }
 
+const ArtifactRow = memo(function ArtifactRow({ project, artifact: a, now }: { project: ProjectKey; artifact: ArtifactSummary; now: number }) {
+  return (
+    <button type="button" className={s.row} data-artifact={a.name} title={rowDetail(a.newest)} onClick={() => open(project, a.name)}>
+      <FormatIcon format={a.newest.format} className={s.icon} />
+      <span className={s.title}>{a.newest.title}</span>
+      <span className={s.when}>{when(a.newest.at, now)}</span>
+    </button>
+  );
+});
+
 /** A file sent in the chat: opens as its card's Open does, or saves. */
-function FileRow({ project, file, now }: { project: ProjectRef; file: ChatFile; now: number }) {
+const FileRow = memo(function FileRow({ project, file, now, as = "li" }: { project: ProjectRef; file: ChatFile; now: number; as?: "li" | "div" }) {
   const { hub } = useDataLayer();
   const [busy, setBusy] = useState(false);
   const Glyph = GLYPHS[glyphOf(file.mime)];
@@ -131,19 +185,18 @@ function FileRow({ project, file, now }: { project: ProjectRef; file: ChatFile; 
     setBusy(false);
     if (!out.ok) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${file.name}` : `Couldn’t save ${file.name}`, description: out.message });
   };
+  const Wrap = as;
   return (
-    <li className={s.fileItem}>
-      <Tooltip content={fileDetail(file)} side="left">
-        <button type="button" className={s.row} data-file={file.name} aria-busy={busy} onClick={() => void act("open")}>
-          <Glyph aria-hidden className={s.icon} />
-          <span className={s.title}>{file.name}</span>
-          <span className={s.when}>{when(file.at, now)}</span>
-        </button>
-      </Tooltip>
+    <Wrap className={s.fileItem}>
+      <button type="button" className={s.row} data-file={file.name} title={fileDetail(file)} aria-busy={busy} onClick={() => void act("open")}>
+        <Glyph aria-hidden className={s.icon} />
+        <span className={s.title}>{file.name}</span>
+        <span className={s.when}>{when(file.at, now)}</span>
+      </button>
       <Button variant="ghost" size="sm" iconOnly icon={<Download />} className={s.save} aria-label={`Save ${file.name}`} title="Save…" disabled={busy} onClick={() => void act("save")} />
-    </li>
+    </Wrap>
   );
-}
+});
 
 function ArtifactView({ project, name, version }: { project: ProjectKey; name: string; version: number | undefined }) {
   const read = useToolQuery("artifact_get", { projectRef: refOf(project), name, ...(version === undefined ? {} : { version }) });

@@ -15,13 +15,19 @@ import { decodeOutput } from "../../src/hub/api/decode.ts";
 import { doctor } from "../../src/hub/doctor/index.ts";
 import { githubApps } from "../../src/hub/github_app/index.ts";
 import { wire as wireLeads } from "../../src/hub/leads/wiring.ts";
+import { machineSetup, realPorts } from "../../src/hub/machine_setup/index.ts";
 import { serve, stop } from "../../src/hub/http/index.ts";
 import { addingGh } from "../../src/hub/projects/discover.ts";
 import { people } from "../../src/hub/people/store.ts";
 import { build } from "../../src/hub/serve/index.ts";
+import { skillFetcher } from "../../src/hub/skills/tools.ts";
 import { store } from "../../src/hub/store/hub_store.ts";
+import { hubPorts } from "../../src/hub/update/ports.ts";
+import { updates } from "../../src/hub/update/tools.ts";
 import { vault } from "../../src/hub/vault/index.ts";
 import type { ProjectSummary } from "../../src/shared/contracts.ts";
+import { ToolError } from "../../src/shared/errors.ts";
+import { Failure, type Feed } from "../../src/update/index.ts";
 import { hubHome } from "../helpers.ts";
 import { contractSchema } from "../../src/shared/contract_schema.ts";
 
@@ -38,14 +44,30 @@ afterAll(async () => {
 function openHub(): Team {
   const home = hubHome();
   const { hub, tools } = build(home.dir, { host: "127.0.0.1", port: 0 });
+  // Run time/metrics reads on the main connection instead of spawning two read-worker threads for one test.
+  hub.db.readers = () => undefined;
   // The vault's key in the test's home, not beside it (a hub's own goes in the folder above its home).
   vault(hub, { dir: join(home.dir, "vault"), scryptN: 1024 });
-  // Stand-ins for the hub's own gh: the doctor's checks (test/preload.ts) and project_discover's repo list run none.
+  // Stand-ins for external processes and network calls: gh, ssh, tailscale, git fetch, and the update release feed.
   const d = doctor(hub);
   d.health = async () => ({ ok: true });
   d.runCmd = async () => ({ ran: false, error: "ENOENT" });
   Object.assign(addingGh(hub), { repoList: async () => ({ owners: [], repos: [], problem: "gh is not here" }) });
   githubApps(hub).setEndpoints({ api: github.url.origin, web: github.url.origin });
+  machineSetup(hub).setPorts({
+    ...realPorts,
+    runner: () => ({ run: async () => ({ code: 255, stdout: "", stderr: "ssh: Could not resolve hostname" }) }),
+    hosts: async () => [[], []],
+  });
+  skillFetcher(hub).fetch = async () => {
+    throw new ToolError("failed", "git fetch: Could not resolve host: areas.invalid");
+  };
+  const offlineFeed: Feed = {
+    get: async () => {
+      throw new Failure("download", "offline in test");
+    },
+  };
+  updates(hub).setPorts({ ...hubPorts(hub), feed: () => offlineFeed, buildFeed: () => offlineFeed });
   // A lead launches through the executor, as `hub start`'s loops wire it, so lead_start reaches the offline machine.
   wireLeads(hub);
   const owner = people(hub).ensureOwner();

@@ -16,7 +16,7 @@ import type {
   TaskState,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { lookups, prRef, projectChanges, taskLane } from "../orders/index.ts";
+import { type Lookups, lookups, prRef, projectChanges, taskLane } from "../orders/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 
@@ -82,18 +82,19 @@ const prOf = (c: Change): StatusPr => ({ number: c.prNumber, repo: c.repo, url: 
 const ms = (t: string | undefined) => (t === undefined ? 0 : (parseMs(t) ?? 0));
 
 function tasksOf(hub: Hub, r: ProjectRef, sinceMs: number): Task[] {
-  const list = (state: TaskState, limit: number) => {
+  const list = (state: TaskState, limit: number, endedSince?: string) => {
     try {
-      return TaskRecords.list(hub.db.conn, { projectRef: r, state, limit });
+      return TaskRecords.list(hub.db.conn, { projectRef: r, state, ...(endedSince !== undefined ? { endedSince } : {}), limit });
     } catch (error) {
       console.warn("status: tasks not read:", error);
       return [];
     }
   };
+  const sinceIso = isoMs(sinceMs);
   const out: Task[] = [];
   for (const state of ["running", "queued", "idle"] as const) out.push(...list(state, TASK_SCAN));
   for (const state of ["done", "failed", "cancelled"] as const) {
-    out.push(...list(state, ENDED_SCAN).filter((t) => t.endedAt !== undefined && ms(t.endedAt) >= sinceMs));
+    out.push(...list(state, ENDED_SCAN, sinceIso).filter((t) => t.endedAt !== undefined && ms(t.endedAt) >= sinceMs));
   }
   return out;
 }
@@ -179,12 +180,13 @@ export function grouped(items: StatusItem[]): [StatusCounts, StatusItem[]] {
 const TITLE = 120;
 const WHY = 160;
 
-export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number): [StatusCounts, StatusItem[]] {
+export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number, sharedLook?: Lookups): [StatusCounts, StatusItem[]] {
   const since = now - WINDOW_MS;
   const tasks = tasksOf(hub, r, since);
   const changes = projectChanges(hub, r);
   const prs: [Change, PrRef][] = changes.map((c) => [c, prRef(c)]);
-  const look = lookups(hub);
+  const changeById = new Map(changes.map((c) => [c.changeId, c]));
+  const look = sharedLook ?? lookups(hub);
   const open = openOrders(hub, r);
   const requests = openRequests(hub, r, 50);
   const items: StatusItem[] = [];
@@ -196,7 +198,7 @@ export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number): [
     const reviewer = task.kind === "review";
     if (reviewer && lane.status !== "waiting") continue;
     if (task.threadRef) threads.add(task.threadRef.threadId);
-    const change = reviewer ? undefined : changes.find((c) => lane.pr !== undefined && lane.pr.changeId === c.changeId);
+    const change = reviewer || lane.pr === undefined ? undefined : changeById.get(lane.pr.changeId);
     if (change) covered.add(change.changeId);
     const group = agentGroup(lane.status, change?.state, open.has(task.workstreamId));
     const why = lane.statusReason ?? (change ? prWhy(change) : undefined);

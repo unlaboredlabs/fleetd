@@ -43,14 +43,14 @@ export async function listPage(
   after: join.RowKey | undefined,
 ): Promise<{ rows: PrRow[]; more: boolean; error?: string }> {
   let error: string | undefined;
+  const reads = await Promise.all(
+    repos.flatMap((repo) => ([false, true] as const).map(async (closed) => ({ repo, closed, read: await github.page(repo, closed) }))),
+  );
   const sources: Source[] = [];
-  for (const repo of repos) {
-    for (const closed of [false, true]) {
-      const read = await github.page(repo, closed);
-      error ??= read.error;
-      const page = read.value ?? { pulls: [] };
-      sources.push({ repo, closed, pulls: [...page.pulls], ...(page.next !== undefined ? { next: page.next } : {}) });
-    }
+  for (const { repo, closed, read } of reads) {
+    error ??= read.error;
+    const page = read.value ?? { pulls: [] };
+    sources.push({ repo, closed, pulls: [...page.pulls], ...(page.next !== undefined ? { next: page.next } : {}) });
   }
   const maxPages = after !== undefined ? MAX_PAGES : 0;
   let pages = 0;

@@ -173,8 +173,29 @@ export function slices(ds: Day[]): Day[][] {
 const point = (since: number, value: number | undefined): SparkPoint =>
   value === undefined ? { since: ts(since) } : { since: ts(since), value: num(value) };
 
+function sliceStats(rows: MergeRow[], ds: Day[]): { slice: Day[]; stats: Stats }[] {
+  const sl = slices(ds);
+  const buckets: MergeRow[][] = sl.map(() => []);
+  const bounds = sl.map((s) => [s[0]!.start, s[s.length - 1]!.end] as const);
+  for (const r of rows) {
+    let lo = 0;
+    let hi = bounds.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const [from, to] = bounds[mid]!;
+      if (r.mergedMs < from) hi = mid - 1;
+      else if (r.mergedMs >= to) lo = mid + 1;
+      else {
+        buckets[mid]!.push(r);
+        break;
+      }
+    }
+  }
+  return sl.map((slice, i) => ({ slice, stats: Stats.of(buckets[i]!) }));
+}
+
 function spark(rows: MergeRow[], ds: Day[], value: (s: Stats, d: Day[]) => number | undefined): SparkPoint[] {
-  return slices(ds).map((slice) => point(slice[0]!.start, value(Stats.of(inDays(rows, slice)), slice)));
+  return sliceStats(rows, ds).map(({ slice, stats }) => point(slice[0]!.start, value(stats, slice)));
 }
 
 function perDay(s: Stats, ds: Day[]): number {
@@ -220,15 +241,16 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
   const s = Stats.of(cur.rows);
   const prev = previous ? { s: Stats.of(previous.rows), days: previous.days } : undefined;
   const h = humanMinutes(cur);
-  const prevPerPr = previous ? perPr(humanMinutes(previous).fleetd.totalMs, Stats.of(previous.rows).madeByFleetd()) : undefined;
+  const prevPerPr = previous && prev ? perPr(humanMinutes(previous).fleetd.totalMs, prev.s.madeByFleetd()) : undefined;
   const prevPct = prev?.s.pct();
+  const sl = sliceStats(cur.rows, cur.days);
   return {
     merged: {
       perDay: num(perDay(s, cur.days)),
       n: count(s.n()),
       byRoute: s.counts(),
       ...opt("previousPerDay", prev ? num(perDay(prev.s, prev.days)) : undefined),
-      spark: spark(cur.rows, cur.days, (x, d) => perDay(x, d)),
+      spark: sl.map(({ slice, stats }) => point(slice[0]!.start, perDay(stats, slice))),
     },
     orderToMerged: {
       ...opt("medianMs", median(s.orderMs)),
@@ -238,7 +260,7 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
       noOrder: count(s.noOrder()),
       ...opt("prOpenMedianMs", median(s.prOpenMs)),
       ...opt("previousMedianMs", prev ? median(prev.s.orderMs) : undefined),
-      spark: spark(cur.rows, cur.days, (x) => median(x.orderMs)),
+      spark: sl.map(({ slice, stats }) => point(slice[0]!.start, median(stats.orderMs))),
     },
     human: {
       ...opt("perPrMs", perPr(h.fleetd.totalMs, s.madeByFleetd())),
@@ -249,12 +271,11 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
       outsideTotalMs: count(h.outside.totalMs),
       outsidePrs: count(s.noOrder()),
       ...opt("previousPerPrMs", prevPerPr),
-      spark: slices(cur.days).map((slice) => {
+      spark: sl.map(({ slice, stats }) => {
         const from = slice[0]!.start;
         const to = slice[slice.length - 1]!.end;
         const ms = human.within(h.fleetdPieces, from, to);
-        const prs = Stats.of(inDays(cur.rows, slice)).madeByFleetd();
-        return point(from, perPr(ms, prs));
+        return point(from, perPr(ms, stats.madeByFleetd()));
       }),
     },
     throughFleetd: {
@@ -266,13 +287,13 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
         return l[2] > 0 ? [{ route, additions: count(l[0]), deletions: count(l[1]) }] : [];
       }),
       ...opt("previousPct", prevPct === undefined ? undefined : num(prevPct)),
-      spark: spark(cur.rows, cur.days, (x) => x.pct()),
+      spark: sl.map(({ slice, stats }) => point(slice[0]!.start, stats.pct())),
     },
   };
 }
 
 /** Things by day: each day's, by `at`, in one pass over them sorted any way. */
-function byDay<T>(items: readonly T[], at: (x: T) => number, ds: Day[]): T[][] {
+export function byDay<T>(items: readonly T[], at: (x: T) => number, ds: Day[]): T[][] {
   const out: T[][] = ds.map(() => []);
   for (const x of items) {
     const ms = at(x);
@@ -308,13 +329,18 @@ export function dayList(p: Period): MetricsDay[] {
       if (why !== undefined) skipped.set(why, (skipped.get(why) ?? 0) + 1);
     }
     const dayTouches = perDayTouches[i]!;
+    const touchBySource = new Map<string, number>();
+    for (const t of dayTouches) {
+      const src = human.span(t).source;
+      touchBySource.set(src, (touchBySource.get(src) ?? 0) + 1);
+    }
     return {
       day: dateText(d.date),
       merged: Stats.of(rows).counts(),
       notCounted: SKIP_ORDER.filter((w) => skipped.has(w)).map((why) => ({ why, n: count(skipped.get(why)!) })),
       human: human.HUMAN_SOURCES.flatMap((source) => {
         const ms = human.within(bySource.get(source)!, d.start, d.end);
-        const touches = dayTouches.filter((t) => human.span(t).source === source).length;
+        const touches = touchBySource.get(source) ?? 0;
         return ms > 0 || touches > 0 ? [{ source, ms: count(ms), touches: count(touches) }] : [];
       }),
     };

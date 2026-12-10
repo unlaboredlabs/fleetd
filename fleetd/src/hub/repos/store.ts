@@ -47,6 +47,22 @@ export function of(db: Database, project: ProjectRef): ProjectRepo[] {
     .map(repoOf);
 }
 
+/** All repos grouped by `${machineId}\0${projectId}`, oldest first, in one query. */
+export function allByProject(db: Database): Map<string, ProjectRepo[]> {
+  const rows = db.query<Row, []>(`SELECT ${COLUMNS} FROM repos ORDER BY n`).all();
+  const out = new Map<string, ProjectRepo[]>();
+  for (const row of rows) {
+    const key = `${row.machine_id}\0${row.project_id}`;
+    let list = out.get(key);
+    if (!list) {
+      list = [];
+      out.set(key, list);
+    }
+    list.push(repoOf(row));
+  }
+  return out;
+}
+
 /** The repo's `n`: `R12` → 12. */
 export function number(repoId: RepoId): number | undefined {
   const n = Number.parseInt(repoId.slice(1), 10);
@@ -100,6 +116,31 @@ export function setRemoteUrl(db: Database, checkout: ProjectRef, remoteUrl: stri
     checkout.projectId,
     remoteUrl,
   );
+}
+
+/** The project's own repoId only, skipping the projects subquery. */
+export function ownId(db: Database, project: ProjectRef): RepoId | undefined {
+  const row = db
+    .query<{ n: number }, [string, string]>(
+      `SELECT n FROM repos WHERE machine_id = ?1 AND project_id = ?2
+         AND checkout_machine_id = ?1 AND checkout_project_id = ?2`,
+    )
+    .get(project.machineId, project.projectId);
+  return row ? (`R${row.n}` as RepoId) : undefined;
+}
+
+/** Every project's own repoId, keyed by `machineId\0projectId`, in one query. */
+export function ownIds(db: Database): Map<string, RepoId> {
+  const out = new Map<string, RepoId>();
+  for (const row of db
+    .query<{ machine_id: string; project_id: string; n: number }, []>(
+      `SELECT machine_id, project_id, n FROM repos
+         WHERE machine_id = checkout_machine_id AND project_id = checkout_project_id`,
+    )
+    .all()) {
+    out.set(`${row.machine_id}\u0000${row.project_id}`, `R${row.n}` as RepoId);
+  }
+  return out;
 }
 
 /**

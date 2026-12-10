@@ -9,7 +9,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import * as seams from "../train/seams.ts";
 import { GITHUB_APP_PERMISSIONS, githubApps, manifest, newAppPage } from "./index.ts";
-import { account, connect, disconnect } from "./people.ts";
+import { account, allAccounts, connect, disconnect } from "./people.ts";
 import { withdrawAll, withdrawPerson } from "./sessions.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -125,10 +125,12 @@ const noneYet = () =>
 async function get(hub: Hub, caller: Caller) {
   requireRole(caller, "read");
   const apps = githubApps(hub);
-  const mine = isHuman(caller) && caller.person ? account(apps, caller.person.personId) : undefined;
-  const people: PersonGithub[] = administrator(hub, caller)
+  const isAdmin = administrator(hub, caller);
+  const byPerson = isAdmin ? allAccounts(apps) : undefined;
+  const mine = isHuman(caller) && caller.person ? (byPerson ? byPerson.get(caller.person.personId) : account(apps, caller.person.personId)) : undefined;
+  const people: PersonGithub[] = isAdmin
     ? seams.people.active(hub.db.conn).map((p) => {
-        const a = account(apps, p.personId);
+        const a = byPerson!.get(p.personId);
         return { person: { personId: p.personId, name: p.name }, ...(a ? { account: a } : {}) };
       })
     : [];

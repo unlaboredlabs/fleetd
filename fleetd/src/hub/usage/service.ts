@@ -65,6 +65,8 @@ export type UsageDeps = {
   stillParked(parked: ParkedThread): boolean;
   /** The Claude account the thread was launched on, by key (`hub`, a person's id); none for the machine's own login. */
   accountOf(thread: ThreadKey): string | undefined;
+  /** Optional bulk loader used during initial event-log replay to avoid per-event SQL lookups. */
+  allAccounts?: () => Map<string, string>;
   clock: Clock;
   /** Resolves after `ms` (the hub's: a timer that stops with the hub; tests move a manual clock). */
   sleep(ms: number): Promise<void>;
@@ -112,9 +114,10 @@ export class Usage {
     await this.op(async () => {
       let cursor = 0;
       let since = performance.now();
+      const replayAccounts = this.deps.allAccounts?.();
       for (;;) {
         const page = await this.deps.events.wait({ cursor, types: REPLAYED, timeoutSec: 0 });
-        for (const event of page.events) this.apply(event);
+        for (const event of page.events) this.apply(event, replayAccounts);
         cursor = page.cursor;
         if (!page.more) break;
         // A long log replays a batch at a time, the hub serving between them; reads meanwhile see the replay so far,
@@ -151,13 +154,14 @@ export class Usage {
     }
   }
 
-  private accountOfEvent(event: HubEvent): string | undefined {
+  private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined {
     if (event.machineId === undefined || event.threadId === undefined) return undefined;
+    if (replayAccounts !== undefined) return replayAccounts.get(`${event.machineId}\0${event.threadId}`);
     return this.deps.accountOf({ machineId: event.machineId, threadId: event.threadId });
   }
 
-  private apply(event: HubEvent): void {
-    const account = this.accountOfEvent(event);
+  private apply(event: HubEvent, replayAccounts?: Map<string, string>): void {
+    const account = this.accountOfEvent(event, replayAccounts);
     const owner =
       event.type === "thread.usage_limited" &&
       event.machineId !== undefined &&
@@ -245,10 +249,10 @@ export class Usage {
     return sent.length;
   }
 
-  private async onLive(event: HubEvent): Promise<void> {
-    const account = this.accountOfEvent(event);
+  private async onLive(event: HubEvent, replayAccounts?: Map<string, string>): Promise<void> {
+    const account = this.accountOfEvent(event, replayAccounts);
     const lifted = this.state.liftedBy(event, account);
-    this.apply(event);
+    this.apply(event, replayAccounts);
     if (lifted) {
       await this.resumeThreads(lifted.machineId, lifted.threads, lifted.breakerCleared, "turn");
       return;
@@ -272,9 +276,11 @@ export class Usage {
 
   /** Applies every followed event appended so far. The caller holds the op lock. */
   private async pump(): Promise<void> {
+    let accounts: Map<string, string> | undefined;
     for (;;) {
       const page = await this.deps.events.wait({ cursor: this.cursor, types: FOLLOWED, timeoutSec: 0 });
-      for (const event of page.events) await this.onLive(event);
+      if (accounts === undefined && (page.more || page.events.length > 10)) accounts = this.deps.allAccounts?.();
+      for (const event of page.events) await this.onLive(event, accounts);
       this.cursor = page.cursor;
       if (!page.more) return;
     }

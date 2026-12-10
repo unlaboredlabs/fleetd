@@ -92,8 +92,8 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   const layer = useDataLayer();
   const fresh = useData((s) => s.fresh);
   const generation = useData((s) => s.generation);
-  const breakdown = useToolQuery("time_breakdown", query.breakdown);
-  const insights = useToolQuery("time_insights", query.insights);
+  const breakdown = useToolQuery("time_breakdown", query.breakdown, { keepPrevious: true });
+  const insights = useToolQuery("time_insights", query.insights, { keepPrevious: true });
   const base = spansInput(query, undefined);
   const order = query.scope.kind === "order" ? query.scope.workstreamId : undefined;
   // An order's spans come 500 a time by `afterId`. Kept out of the data layer's "call" keys on purpose: an event

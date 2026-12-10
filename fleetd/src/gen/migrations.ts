@@ -225,6 +225,7 @@ import m221 from "../hub/store/migrations/202612101210_memory_changes.sql" with 
 import m222 from "../hub/store/migrations/202612101415_leads_no_home_machine.sql" with { type: "text" };
 import m223 from "../hub/store/migrations/202612101600_review_check_batch.sql" with { type: "text" };
 import m224 from "../hub/store/migrations/202612101615_workspace_usage_perf.sql" with { type: "text" };
+import m225 from "../hub/store/migrations/202612101620_bot_views_perf_indexes.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -452,4 +453,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612101415_leads_no_home_machine", sql: m222 },
   { name: "202612101600_review_check_batch", sql: m223 },
   { name: "202612101615_workspace_usage_perf", sql: m224 },
+  { name: "202612101620_bot_views_perf_indexes", sql: m225 },
 ];
