@@ -43,7 +43,8 @@ const CLIENT = { name: "fleetd", title: "fleetd", version: "1" };
 type Pending =
   | { what: "initialize" | "authenticate" | "resume" | "new" | "config" }
   | { what: "prompt"; runId: string };
-type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string };
+/** `status`: the agent's latest word on the call (`pending` while it asks, `in_progress` once it runs). */
+type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string };
 type Ask = { rpcId: string | number; allow: string; deny: string; toolName: string; summary: string };
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
@@ -201,6 +202,9 @@ function outputOf(update: Record<string, any>): string | undefined {
   return parts.length ? parts.join("\n") : undefined;
 }
 
+/** What a command agy runs on in the background shows as its output until it exits. */
+export const BACKGROUND_OUTPUT = "Running in the background: the agent is woken when it exits.";
+
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
@@ -225,6 +229,9 @@ export class AcpDriver {
   #cancelled = false;
   #stopping = false;
   #tools = new Map<string, Tool>();
+  /** Commands agy runs on in the background past the turn that started them (see #background): their end, when it
+   * comes, wakes the agent by itself. */
+  #background = new Map<string, Tool>();
   #toolCalls = new Map<string, number>();
   #asks = new Map<string, Ask>();
   /** Session options still to set, in order: agy applies a set as it comes, so one sent before the last is answered
@@ -237,6 +244,9 @@ export class AcpDriver {
   #thoughts = 0;
   #reply = "";
   #woken: string | undefined;
+  /** The woken turn's model step told its usage before any of its words: agy sends a reply that comes in one piece and
+   * its usage either way round, so those words, when they come, are its end. */
+  #wokeUsage = false;
   #minted = 0;
   #stderrTail = "";
   #runStderr = "";
@@ -640,9 +650,20 @@ export class AcpDriver {
   }
 
   #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
+    const completed = typeof outcome === "object" && "Completed" in outcome;
     for (const [id, tool] of [...this.#tools]) {
       if (tool.runId !== runId) continue;
       this.#tools.delete(id);
+      // A command agy still runs as its turn ends normally runs on in the background (`IsDaemon`, or one past its
+      // `WaitMsBeforeAsync`), and agy wakes the agent by itself when it exits. Its call ends as Claude's
+      // `run_in_background` does, so the node keeps agy up for it (sessions `#watching`); any other call is cut off.
+      if (!this.#fx && completed && tool.kind.type === "command") {
+        this.#background.set(id, tool);
+        this.#spans.toolResult(id, "", "ok", undefined, undefined, now.ms);
+        const kind: ItemKind = { ...tool.kind, output: BACKGROUND_OUTPUT, outputOmitted: false, background: true };
+        out.events.push({ Item: { ...this.#item(id, "completed", tool.title, tool.startedAt, now, kind), runId } });
+        continue;
+      }
       out.events.push({ Item: { ...this.#item(id, "cancelled", tool.title, tool.startedAt, now, tool.kind), runId } });
     }
     if (typeof outcome === "object" && "Failed" in outcome) {
@@ -687,10 +708,31 @@ export class AcpDriver {
     return undefined;
   }
 
+  /** The model speaks while a command of its turn still runs: agy moved it to the background (past its
+   * `WaitMsBeforeAsync`), and holds the turn open until it exits, however long that is. It shows as a command in the
+   * background, which the hub's watchdog gives a background command's time (thread_view.ts `openTool`) rather than
+   * taking the quiet wait for a stall. fx runs no command past its call. */
+  #backgrounded(now: Now, out: AcpOut): void {
+    if (this.#fx) return;
+    for (const [id, tool] of this.#tools) {
+      if (tool.runId !== this.#active || tool.status !== "in_progress" || tool.kind.type !== "command" || tool.kind.background) continue;
+      tool.kind = { ...tool.kind, background: true };
+      out.events.push({ Item: { ...this.#item(id, "running", tool.title, tool.startedAt, undefined, tool.kind), runId: tool.runId } });
+    }
+  }
+
+  #endWoken(runId: string, now: Now, out: AcpOut): void {
+    this.#wokeUsage = false;
+    this.#flush(now, out);
+    this.#end(runId, this.#replied(now), undefined, now, out);
+    this.#next(now, out);
+  }
+
   /** Output with no prompt open: the agent woke by itself (a background job ended). It runs as a run of its own. */
   #wake(now: Now, out: AcpOut): string {
     const runId = `woke-${now.ms}-${++this.#minted}`;
     this.#woken = runId;
+    this.#wokeUsage = false;
     this.#begin(runId, now, out);
     return runId;
   }
@@ -704,15 +746,18 @@ export class AcpDriver {
       case "agent_message_chunk": {
         const text = str(u.content?.text);
         if (!text || runId === undefined) return;
+        this.#backgrounded(now, out);
         this.#flushThought(now, out);
         if (!this.#text.id) this.#text = { id: `${runId}:m${++this.#text.n}`, text: "", n: this.#text.n };
         this.#text.text += text;
         out.events.push({ Delta: { message_id: this.#text.id, append: text } });
+        if (this.#wokeUsage && this.#woken === runId) this.#endWoken(runId, now, out);
         return;
       }
       case "agent_thought_chunk": {
         const text = str(u.content?.text);
         if (!text) return;
+        this.#backgrounded(now, out);
         this.#flushText(out);
         this.#thought += text;
         return;
@@ -724,8 +769,11 @@ export class AcpDriver {
         const id = str(u.toolCallId);
         if (!id) return;
         const status = str(u.status);
-        let tool = this.#tools.get(id);
+        const ended = this.#background.get(id);
+        let tool = this.#tools.get(id) ?? ended;
         if (!tool) {
+          // The woken turn's model step goes on with a call: its words are yet to come.
+          this.#wokeUsage = false;
           const [k, title] = toolKind(u, this.#servers);
           tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
           this.#tools.set(id, tool);
@@ -734,8 +782,14 @@ export class AcpDriver {
           this.#spans.toolUse(id, spanName, spanIn, now.ms);
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
+        if (status) tool.status = status;
         if (status === "completed" || status === "failed") {
           this.#tools.delete(id);
+          // A command in the background exited: the node stops keeping agy up for it, and its call shows how it ended.
+          if (ended) {
+            this.#background.delete(id);
+            out.events.push({ WatchEnded: { tool_use_id: id } });
+          }
           const text = outputOf(u);
           // agy's `rawOutput.exit_code`, fx's `command_result.exit_code`: a command that ran and exited non-zero
           // completed, as Claude's Bash does; fx marks it failed.
@@ -745,6 +799,10 @@ export class AcpDriver {
           const spanStatus: SpanStatus = itemStatus === "completed" ? "ok" : itemStatus === "cancelled" ? "cancelled" : "failed";
           this.#spans.toolResult(id, text ?? "", spanStatus, exit, undefined, now.ms);
           let k = tool.kind;
+          if (k.type === "command" && k.background) {
+            const { background: _, ...rest } = k;
+            k = rest;
+          }
           const capped = text === undefined ? undefined : headUtf16(text, OUTPUT_MAX);
           if (k.type === "command") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false, ...(exit !== undefined ? { exitCode: exit } : {}) };
           else if (k.type === "tool") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false };
@@ -758,11 +816,11 @@ export class AcpDriver {
       case "usage_update": {
         const amount = usdAmount(u.cost);
         if (amount !== undefined) this.#sessionCostUsd = amount;
-        // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it.
-        if (this.#woken !== undefined && this.#woken === runId && (this.#text.text || this.#reply)) {
-          this.#flush(now, out);
-          this.#end(runId, this.#replied(now), undefined, now, out);
-          this.#next(now, out);
+        // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it, or, when agy
+        // tells the usage first (a reply in one piece), with the words that follow it.
+        if (this.#woken !== undefined && this.#woken === runId) {
+          if (this.#text.text || this.#reply) this.#endWoken(runId, now, out);
+          else if (![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeUsage = true;
         }
         return;
       }

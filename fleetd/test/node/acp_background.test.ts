@@ -1,0 +1,158 @@
+// A command agy runs on in the background, as agy 1.5.28 tells of it over ACP (recorded from a real `agy acp` against a
+// scripted Gemini endpoint, trimmed): fleetd waits on it as on a command Claude runs in the background, never cutting
+// it off as the turn ends nor taking the quiet wait for a stall, and the agent's own turn when it exits shows it ended.
+import { expect, test } from "bun:test";
+import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT } from "../../src/node/runner/host/acp.ts";
+import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
+import type { ThreadItem } from "../../src/shared/sessions.ts";
+
+const T0 = Date.parse("2026-12-10T12:00:00.000Z");
+const at = (s: number) => ({ ms: T0 + s * 1000, at: new Date(T0 + s * 1000).toISOString() });
+
+/** A driver of an agy session that is up, a turn's prompt out: its events from then on. */
+function session(agent: "agy" | "fx" = "agy") {
+  const driver = new AcpDriver(
+    { ...(agent === "fx" ? { agent } : {}), cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
+    undefined,
+    () => undefined,
+  );
+  const events: RunnerEvent[] = [];
+  let prompt: number | undefined;
+  const take = (out: AcpOut | undefined) => {
+    for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
+      if (r.method === "session/prompt") prompt = r.id;
+      // fleetd's start, answered as agy does.
+      else if (r.method && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0)));
+    }
+    events.push(...(out?.events ?? []));
+  };
+  take(driver.start());
+  take(driver.send("run-1", "Run the benchmark in the background and tell me when it is done.", "plain", at(0)));
+  events.length = 0;
+  const update = (s: number, u: Record<string, unknown>) => take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } }), at(s)));
+  const promptEnds = (s: number) => take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: prompt, result: { stopReason: "end_turn", usage: { inputTokens: 500, outputTokens: 10 } } }), at(s)));
+  return { events, update, promptEnds };
+}
+
+const CALL = "c1b59c24";
+const args = { CommandLine: "sleep 900; echo BENCH-DONE", WaitMsBeforeAsync: 1000, toolSummary: "Run the benchmark" };
+const call = (status: string, extra: Record<string, unknown> = {}) => ({
+  sessionUpdate: status === "new" ? "tool_call" : "tool_call_update",
+  toolCallId: CALL,
+  name: "run_command",
+  args,
+  ...(status === "new" ? { status: "in_progress" } : { status }),
+  kind: "execute",
+  title: args.CommandLine,
+  rawInput: args,
+  ...extra,
+});
+const exited = { rawOutput: { output: "Duration: 15m0s\nCommand exited with code 0.\n\nCommand output:\nBENCH-DONE\r\n", exit_code: 0 } };
+const said = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+const items = (events: RunnerEvent[]) =>
+  events.flatMap((e) => ("Item" in (e as object) ? [(e as { Item: ThreadItem }).Item] : [])).map((i) => {
+    const k = i.kind as { background?: boolean; exitCode?: number; output?: string };
+    return [i.id, i.runId, i.status, k.background ?? false, k.exitCode ?? null] as const;
+  });
+const names = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" ? Object.keys(e) : [e])).filter((k) => k !== "Delta" && k !== "Spans");
+
+test("a command agy runs on past its turn (IsDaemon) ends its call into the background, and its exit wakes the agent's own turn", () => {
+  const s = session();
+  s.update(0.2, call("new"));
+  s.update(0.2, call("in_progress"));
+  s.update(1.2, said("I started the benchmark in the background; waiting for it to finish."));
+  s.promptEnds(1.2);
+  // As Claude's `run_in_background` call: completed into the background, which the node keeps agy up for, never
+  // cancelled as a call the turn's end cut off.
+  expect(items(s.events)).toEqual([
+    [CALL, "run-1", "running", false, null],
+    [CALL, "run-1", "running", true, null],
+    [CALL, "run-1", "completed", true, null],
+  ]);
+  const backgrounded = s.events.flatMap((e) => ("Item" in (e as object) ? [(e as { Item: ThreadItem }).Item] : [])).at(-1)!;
+  expect((backgrounded.kind as { output?: string }).output).toBe(BACKGROUND_OUTPUT);
+  expect(names(s.events).at(-1)).toBe("RunEnded");
+
+  // Fifteen minutes on, the job exits: agy says so with no prompt open, and the model answers it in a turn of its own.
+  s.events.length = 0;
+  s.update(900.2, call("completed", exited));
+  s.update(900.3, said("The benchmark finished: BENCH-DONE."));
+  s.update(900.3, { sessionUpdate: "usage_update", used: 405, size: 1048576 });
+  expect(names(s.events)).toEqual(["RunStarted", "WatchEnded", "Item", "AssistantText", "RunEnded"]);
+  expect(s.events.find((e) => typeof e === "object" && "WatchEnded" in e)).toEqual({ WatchEnded: { tool_use_id: CALL } });
+  // The call shows how it ended, in the turn that started it, no longer in the background.
+  expect(items(s.events)).toEqual([[CALL, "run-1", "completed", false, 0]]);
+  const woke = s.events.find((e) => typeof e === "object" && "RunEnded" in e) as { RunEnded: { run_id: string; outcome: unknown } };
+  expect(woke.RunEnded.run_id).toStartWith("woke-");
+  expect(woke.RunEnded.outcome).toEqual({ Completed: { text: "The benchmark finished: BENCH-DONE." } });
+});
+
+test("a command agy moves to the background while it holds the turn open shows as one, and ends with its output in that turn", () => {
+  const s = session();
+  s.update(0.3, call("new"));
+  s.update(0.3, call("pending"));
+  // agy asks before it runs it: the model's words then are not about a running command.
+  s.update(0.3, call("in_progress"));
+  s.update(1.3, said("I started the benchmark in the background; waiting for it to finish."));
+  expect(items(s.events)).toEqual([
+    [CALL, "run-1", "running", false, null],
+    [CALL, "run-1", "running", true, null],
+  ]);
+  s.update(900.3, call("completed", exited));
+  s.update(900.4, said("The benchmark finished: BENCH-DONE."));
+  s.promptEnds(900.4);
+  expect(items(s.events).at(-1)).toEqual([CALL, "run-1", "completed", false, 0]);
+  expect(names(s.events).filter((n) => n === "WatchEnded" || n === "RunStarted")).toEqual([]);
+});
+
+test("a command still waiting for its permission isn't taken for one in the background", () => {
+  const s = session();
+  s.update(0.3, call("new"));
+  s.update(0.3, call("pending"));
+  s.update(0.4, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Waiting for approval." } });
+  expect(items(s.events)).toEqual([[CALL, "run-1", "running", false, null]]);
+});
+
+test("fx's commands are never taken for ones in the background: a turn's end cuts an open one off as before", () => {
+  const s = session("fx");
+  s.update(0.2, call("new"));
+  s.update(0.2, call("in_progress"));
+  s.update(1.2, said("Working on it."));
+  s.promptEnds(1.2);
+  expect(items(s.events)).toEqual([
+    [CALL, "run-1", "running", false, null],
+    [CALL, "run-1", "cancelled", false, null],
+  ]);
+});
+
+test("the agent's own turn ends whichever agy tells first of a reply in one piece: its usage or its words", () => {
+  for (const usageFirst of [false, true]) {
+    const s = session();
+    s.update(0.2, call("new"));
+    s.update(0.2, call("in_progress"));
+    s.update(1.2, said("Waiting for the benchmark."));
+    s.promptEnds(1.2);
+    s.events.length = 0;
+    s.update(900.2, call("completed", exited));
+    const usage = { sessionUpdate: "usage_update", used: 405, size: 1048576 };
+    if (usageFirst) s.update(900.3, usage);
+    s.update(900.3, said("The benchmark finished: BENCH-DONE."));
+    if (!usageFirst) s.update(900.3, usage);
+    expect([usageFirst, names(s.events)]).toEqual([usageFirst, ["RunStarted", "WatchEnded", "Item", "AssistantText", "RunEnded"]]);
+  }
+  // A step that tells its usage, then goes on with a call, ends only once its words come after it.
+  const s = session();
+  s.update(0.2, call("new"));
+  s.update(0.2, call("in_progress"));
+  s.promptEnds(1.2);
+  s.events.length = 0;
+  s.update(900.2, call("completed", exited));
+  s.update(900.3, { sessionUpdate: "usage_update", used: 405, size: 1048576 });
+  s.update(900.3, { sessionUpdate: "tool_call", toolCallId: "c2", name: "view_file", args: {}, status: "in_progress", kind: "read", title: "bench.log" });
+  s.update(900.4, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", kind: "read", title: "bench.log", rawOutput: { output: "412 ms" } });
+  expect(names(s.events)).not.toContain("RunEnded");
+  s.update(900.5, said("412 ms, down from 980 ms."));
+  s.update(900.5, { sessionUpdate: "usage_update", used: 505, size: 1048576 });
+  expect(names(s.events).filter((n) => n === "RunEnded")).toEqual(["RunEnded"]);
+});

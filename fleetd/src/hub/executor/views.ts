@@ -14,6 +14,7 @@ import {
   type Action,
   actionsOf,
   applyThreadEvent,
+  backgroundRunning,
   latestAssistantText,
   newView,
   omittedOutputs,
@@ -308,6 +309,11 @@ export class Views {
   /** The thread's latest assistant message whole, read from its followed view (the summary keeps only its ends). */
   async latestText(r: ThreadRef): Promise<string | undefined> {
     return latestAssistantText((await this.view(r)).view);
+  }
+
+  /** Whether a command the agent runs in the background may still be running (thread_view.ts `backgroundRunning`). */
+  async backgroundRunning(r: ThreadRef, nowMs: number): Promise<boolean> {
+    return backgroundRunning((await this.view(r)).view, nowMs);
   }
 
   /** The session's messages as its view holds them, oldest first. */
