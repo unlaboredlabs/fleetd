@@ -83,6 +83,7 @@ import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
   isActive,
+  SIGNED_OUT_MARK,
   type MachineEventFrame,
   type PendingPermission,
   type RunInfo,
@@ -236,15 +237,15 @@ const providerOfModel = (model: string): "claude" | "google" | "openai" =>
 /** What a session whose person's sign-in is gone says, by provider: what happened, and what brings it back. */
 const SIGNED_OUT_WORDS: Record<"claude" | "google" | "openai", { gone: string; fix: string }> = {
   claude: {
-    gone: "The Claude sign-in this agent ran on was removed, and the workspace's API key isn't one it may go on on here.",
+    gone: `The Claude ${SIGNED_OUT_MARK}, and the workspace's API key isn't one it may go on on here.`,
     fix: "Sign in with Claude again in Settings › AI, or an admin saves the workspace's API key and lets members use it: the agent then goes on by itself.",
   },
   google: {
-    gone: "The Google sign-in this agent ran on was removed, and the workspace's Gemini key isn't one it may go on on here.",
+    gone: `The Google ${SIGNED_OUT_MARK}, and the workspace's Gemini key isn't one it may go on on here.`,
     fix: "Sign in with Google again in Settings › AI, or an admin saves the workspace's Gemini key and lets members use it: the agent then goes on by itself.",
   },
   openai: {
-    gone: "The ChatGPT sign-in this agent ran on was removed, and the workspace's OpenAI key isn't one it may go on on here.",
+    gone: `The ChatGPT ${SIGNED_OUT_MARK}, and the workspace's OpenAI key isn't one it may go on on here.`,
     fix: "Sign in with ChatGPT again in Settings › AI, or an admin saves the workspace's OpenAI key and lets members use it: the agent then goes on by itself.",
   },
 };
@@ -1531,7 +1532,10 @@ export class SessionService {
       return { queued };
     });
     if ("again" in recorded) return recorded.again;
-    if (!recorded.queued) this.#takeNewTools(id, runId);
+    if (!recorded.queued) {
+      this.#takeNewTools(id, runId);
+      this.#closeSignedOut(id);
+    }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
     if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) this.#steers.track(id, runId, steerId, recorded.queued);
@@ -2962,6 +2966,33 @@ export class SessionService {
     return true;
   }
 
+  /** The person's own sign-in a session runs on, when this machine no longer holds it (`#signedOut`). */
+  #signinGone(row: SessionRow): { provider: "claude" | "google" | "openai"; plan: { kind: "person"; personId: string } } | undefined {
+    const provider = providerOfModel(row.summary.model);
+    const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
+    if (plan?.kind !== "person") return undefined;
+    try {
+      const holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, plan.personId);
+      return holds ? undefined : { provider, plan };
+    } catch {
+      // Unreadable is not removed: the start says what failed, as before.
+      return undefined;
+    }
+  }
+
+  /** A turn for a session whose process still runs on a person's sign-in removed since: that process ends between
+   * turns, so the turn's start goes through `#signedOut` (the workspace's key, or a plain refusal), never to a process
+   * whose sign-in is gone. */
+  #closeSignedOut(id: string): void {
+    const live = this.#live.get(id);
+    const row = this.store.session(id);
+    if (!live || live.closing || !row || this.#signinGone(row) === undefined) return;
+    console.warn(`${nowIso()} WARN a session's process runs on a sign-in no longer here; it ends before the next turn {"sessionId":"${id}"}`);
+    live.closing = true;
+    live.between = true;
+    live.link.send(shutdown(REAP_GRACE_MS));
+  }
+
   /** Whether this machine holds the workspace's key for `provider`. */
   #keyHeld(provider: "claude" | "google" | "openai"): boolean {
     try {
@@ -2981,17 +3012,9 @@ export class SessionService {
    * own sign-in: the hub restarts it once a sign-in or the key is there for it.
    */
   #signedOut(row: SessionRow): string | undefined {
-    const provider = providerOfModel(row.summary.model);
-    const plan = provider === "claude" ? (row.local.claudeAccount as ClaudeAccount | undefined) : (row.local.modelAccount as ModelAccount | undefined)?.account;
-    if (plan?.kind !== "person") return undefined;
-    let holds: boolean;
-    try {
-      holds = provider === "claude" ? accountSecrets(this.home, plan).length > 0 : holdsSignin(this.home, provider, plan.personId);
-    } catch {
-      // Unreadable is not removed: the start says what failed, as before.
-      return undefined;
-    }
-    if (holds) return undefined;
+    const gone = this.#signinGone(row);
+    if (gone === undefined) return undefined;
+    const { provider, plan } = gone;
     const id = row.summary.sessionId;
     const words = SIGNED_OUT_WORDS[provider];
     if (row.local.keyFallback !== true || !this.#keyHeld(provider)) {

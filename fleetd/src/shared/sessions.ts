@@ -397,6 +397,9 @@ export type SessionCallFrame = { id: string; call: SessionCall };
 
 /** How a SessionError's message starts when the node won't resume the session. */
 export const RESUME_REFUSED = "the session can't resume: ";
+/** What a node's refusal says when the person's own sign-in a session ran on was removed and it may not go on on the
+ * workspace's key (`signed_out`): the hub then waits for a sign-in or the key rather than fail the task. */
+export const SIGNED_OUT_MARK = "sign-in this agent ran on was removed";
 /** How a relative `project_upsert`'s refusal starts when the folder is another project's. */
 export const FOLDER_TAKEN = "folder taken: ";
 /** How a `folder_make`'s refusal starts when the folder holds something. */

@@ -182,7 +182,8 @@ export interface TaskPorts {
    * Claude's, or Google's for a profile on Antigravity (model_accounts). */
   claudeAccountKey(r: ProjectRef, order: WorkstreamId, machineId: MachineId, profile?: string): string | undefined;
   /** Why the order's agents on `profile` have no account to run on: its message and fix. */
-  claudeRefusal(r: ProjectRef, order: WorkstreamId, profile?: string): [string, string] | undefined;
+  /** Why the order's work can't run, on `machine` when given (else on any machine), with what to do. */
+  claudeRefusal(r: ProjectRef, order: WorkstreamId, profile?: string, machine?: string): [string, string] | undefined;
   /** Why a task of `kind` on `repo` can't open the order's PRs: its message and fix. */
   githubRefusal(r: ProjectRef, order: WorkstreamId, kind: TaskKind, repo: RepoId | undefined): [string, string] | undefined;
   /** A line for the person in the project's chat. */
@@ -420,9 +421,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       const model = modelOf(hub, r, profile);
       return providerOf(model) !== undefined ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
     },
-    claudeRefusal: (r, order, profile) => {
+    claudeRefusal: (r, order, profile, machine) => {
       const model = modelOf(hub, r, profile);
-      const refused = providerOf(model) !== undefined ? modelOrderRefusal(hub.db, model, order) : orderRefusal(hub.db, r, order);
+      const refused = providerOf(model) !== undefined ? modelOrderRefusal(hub.db, model, order, machine) : orderRefusal(hub.db, r, order, machine);
       return refused ? [refused.message, refused.fix] : undefined;
     },
     githubRefusal: (r, order, kind, repo) => {

@@ -172,12 +172,12 @@ export function taskKey(db: HubDb, model: string | undefined, order: string | un
 }
 
 /** Why an order's agents on `model` have no account to run on anywhere; none when they have one. */
-export function orderRefusal(db: HubDb, model: string | undefined, order: string): Refusal | undefined {
+export function orderRefusal(db: HubDb, model: string | undefined, order: string, machine?: string): Refusal | undefined {
   const provider = providerOf(model);
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order));
+    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
     return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
   } catch {
     return undefined;

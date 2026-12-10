@@ -20,5 +20,13 @@ export const keyFallbackText = (provider: string, name: string, why?: KeyFallbac
 export function keyFallbackMove(was: string | undefined, fallback: KeyFallback, name: string): { account: string; data: KeyFallbackData } | undefined {
   const account = modelAccountKey(fallback.provider, { kind: "hub" });
   if (was === account) return undefined;
-  return { account, data: { personId: fallback.personId, provider: fallback.provider, text: keyFallbackText(fallback.provider, name, fallback.why) } };
+  return {
+    account,
+    data: {
+      personId: fallback.personId,
+      provider: fallback.provider,
+      text: keyFallbackText(fallback.provider, name, fallback.why),
+      ...(fallback.why === "signed_out" ? { why: fallback.why } : {}),
+    },
+  };
 }

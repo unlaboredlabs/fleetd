@@ -177,7 +177,7 @@ test("a session whose person's sign-in was removed moves its thread to the works
   await settle();
   expect(accounts.threadAccountKey("devbox", "s1")).toBe("google:hub");
   expect(events(k.hub).page(0, ["usage.key_fallback"]).events.map((e) => [e.threadId, e.data])).toEqual([
-    ["s1", { personId: bob.personId, provider: "google", text: "Ran on the workspace key: Bob's Google sign-in was removed." }],
+    ["s1", { personId: bob.personId, provider: "google", text: "Ran on the workspace key: Bob's Google sign-in was removed.", why: "signed_out" }],
   ]);
 });
 

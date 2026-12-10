@@ -213,10 +213,10 @@ export function leadMoved(db: HubDb, r: ProjectRef, threadId: string, runMachine
 }
 
 /** The refusal an order would meet anywhere, before any agent is spawned for it. */
-export function orderRefusal(db: HubDb, r: ProjectRef, order: string): Refusal | undefined {
+export function orderRefusal(db: HubDb, r: ProjectRef, order: string, machine?: string): Refusal | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order));
+    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
     return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
   } catch (e) {
     return unread(e);

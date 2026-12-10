@@ -199,6 +199,15 @@ export const refused = (message: string): Death => ({
   signature: "Refused",
 });
 
+/** A start the node refused as signed out (`message` is its words, SIGNED_OUT_MARK): it waits for a sign-in or the
+ * key, then restarts fresh, as when a running thread fails so. */
+export const signedOut = (message: string): Death => ({
+  kind: "SignedOut",
+  cause: "failed",
+  text: oneLine(message.trim(), 200),
+  signature: "SignedOut",
+});
+
 export type Action =
   /** Queue it with the note; it goes on at `recovery.nextAt`, as `recovery.mode` says. */
   | { kind: "resume"; recovery: TaskRecovery }

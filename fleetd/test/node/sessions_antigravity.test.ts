@@ -168,8 +168,7 @@ test("an agent whose person removed their Google sign-in goes on on the team's k
     await ok("launch", { sessionId: "gs1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "build the thing", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", keyFallback: true, modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } } });
     await until("the first run to complete", () => summary("gs1")?.latestRun?.status === "completed");
     expect(JSON.parse(readFileSync(started, "utf8")).argv).toEqual(["acp", "--gemini-dir", mine]);
-    // The person signs out between turns; its next turn starts a new agy.
-    await ok("stop", { sessionId: "gs1" });
+    // The person signs out between turns, its agy still running: its next turn starts a new one.
     rmSync(token);
     writeFileSync(agyLog, "");
     await ok("send", { sessionId: "gs1", runId: "r2", text: "carry on" });
@@ -203,7 +202,6 @@ test("without the workspace's leave, an agent whose person removed their sign-in
   try {
     await ok("launch", { sessionId: "gs2", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } } });
     await until("the first run to complete", () => summary("gs2")?.latestRun?.status === "completed");
-    await ok("stop", { sessionId: "gs2" });
     rmSync(token);
     await call("send", { sessionId: "gs2", runId: "r2", text: "carry on" });
     const failed = await until("the second run to fail", () => (summary("gs2")?.latestRun?.id === "r2" && summary("gs2")?.latestRun?.status === "failed" ? summary("gs2")?.latestRun : undefined));
