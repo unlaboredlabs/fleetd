@@ -17,7 +17,8 @@
 // of the Monitors it armed: claude queues each one's notice, then exits before any turn takes it. One with
 // `background-ms=<n>:` ends its turn on a command it runs in the background, which exits n ms later. One with
 // `background:` runs one that goes on until a later Send's `background-exit:` ends it (its notice, then that turn).
-import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// One with `background-late:` runs one that exits while its turn's last answer is written, its notice left for the next turn.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const shellVar = (name: string): string => {
@@ -180,6 +181,18 @@ Bun.listen({
           // Monitor on it, as the agent's "I'll push when the check passes"; n ms later the command exits, claude queues
           // its notice and runs a turn of its own for it (run `woke-<run>`), unless it was shut down first.
           if (text.includes("background-exit:")) for (const tool of background.splice(0)) emit({ WatchEnded: { tool_use_id: tool } });
+          // `background-late:` runs one that exits while the turn's last answer is written: the turn ends with its
+          // notice untold, and the next turn takes it in (claude's own, here the next Send's).
+          if (text.includes("background-late:")) {
+            const at = new Date().toISOString();
+            const tool = `bg-${run_id}`;
+            const kind = { type: "command", command: "bun bench.ts", output: "Command running in background with ID: b3", outputOmitted: false, exitCode: 0, background: true };
+            emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Run the benchmark", startedAt: at, completedAt: at, updatedAt: at, kind } });
+            emit({ WatchEnded: { tool_use_id: tool } });
+            emit({ AssistantText: { message_id: `msg-${run_id}`, text: "Waiting for the benchmark to finish." } });
+            emit({ RunEnded: { run_id, outcome: { Completed: { text: "Waiting for the benchmark to finish." } }, usage: null, untold_watches: [tool] } });
+            continue;
+          }
           if (text.includes("background:")) {
             const at = new Date().toISOString();
             const tool = `bg-${run_id}`;
@@ -208,15 +221,25 @@ Bun.listen({
             waiting = { run: run_id, text: "" };
             continue;
           }
-          const [, how, printed] = /(print|pieces):([A-Z_]+)/.exec(text) ?? [];
+          const [, how, printed] = /(print|pieces|shell):([A-Z_]+)/.exec(text) ?? [];
           if (printed !== undefined) {
             const value = shellVar(printed);
             const lines = `${printed}=${value}`.split("\n");
+            const b64Wrapped = Buffer.from(value, "utf8").toString("base64").match(/.{1,76}/g)!.join("\n");
+            const envFile = process.env.CLAUDE_ENV_FILE;
+            const envText = envFile && existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
             const output =
               how === "pieces"
                 ? `${[...lines.map((l) => l.slice(0, 40)), ...lines.map((l) => l.slice(10, 34)), lines.join("").slice(0, 120)].join("\n")}\n`
-                : `${value}\n${lines.map((l) => l.split("=")[0]).join("\n")}\n`;
-            const command = how === "pieces" ? "env | cut -c1-40; env | cut -c11-34; env | tr -d '\\n' | head -c 120" : `printenv ${printed}; env | cut -d= -f1`;
+                : how === "shell"
+                  ? `${envText}\n$'${value.replaceAll("\n", "\\n")}'\n${b64Wrapped}\n`
+                  : `${value}\n${lines.map((l) => l.split("=")[0]).join("\n")}\n`;
+            const command =
+              how === "pieces"
+                ? "env | cut -c1-40; env | cut -c11-34; env | tr -d '\\n' | head -c 120"
+                : how === "shell"
+                  ? `cat "$CLAUDE_ENV_FILE"; printf '%q\\n' "$${printed}"; printf '%s' "$${printed}" | base64`
+                  : `printenv ${printed}; env | cut -d= -f1`;
             const at = new Date().toISOString();
             const tool = `cmd-${run_id}`;
             emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Bash", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command, output, exitCode: 0 } } });

@@ -151,7 +151,7 @@ test("hostedPlace.start mirrors env.sh before syncIn so git gets the order's GH_
   );
 
   // Stand-in git binary that records what syncIn's git fetch/clone saw in its environment before running real git.
-  const realGit = Bun.which("git")!;
+  const realGit = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"].find((p) => existsSync(p)) ?? Bun.which("git")!;
   const binDir = join(base, "shim-bin");
   mkdirSync(binDir, { recursive: true });
   const gitLog = join(base, "git-env.txt");

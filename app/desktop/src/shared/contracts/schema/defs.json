@@ -5984,7 +5984,7 @@
         },
         "backgroundUntil": {
           "$ref": "#/$defs/Timestamp",
-          "description": "Until when a command its agent runs in the background may still wake it with its exit; absent when none runs, and from older nodes."
+          "description": "Until when a command its agent runs in the background may still wake it with its exit, till the agent is told it exited; absent with none, and from older nodes."
         },
         "effort": {
           "description": "As reported by the runner; not narrowed to Effort because it may report other levels.",

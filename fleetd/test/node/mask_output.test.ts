@@ -1,0 +1,169 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Masker } from "../../src/node/mask.ts";
+import { loadSessionMasker } from "../../src/node/mask_output.ts";
+import { named } from "../../src/node/sandbox/remote/files.ts";
+import { claudeRelay, startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
+import { startKeyRelay } from "../../src/node/runner/host/fx_relay.ts";
+import { startRelay } from "../../src/node/runner/host/gemini_relay.ts";
+import { scrubSqliteDb } from "../../src/node/sessions/scrub.ts";
+
+test("claude, fx, and gemini relays mask saved secrets in outbound JSON and nested-JSON model request bodies while passing streaming and unchanged JSON untouched", async () => {
+  const bodyLine = "DummyBodyLineOne123456789012345678901234567890123456789012345678";
+  const key = `-----BEGIN PRIVATE KEY-----\n${bodyLine}\n-----END PRIVATE KEY-----`;
+  const meta = "Sup3r$ecret#2024";
+  const masker = new Masker([["APP_KEY", key], ["META_SEC", meta]]);
+
+  const seen: string[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      seen.push(await req.text());
+      return new Response("data: {\"type\":\"ping\"}\n\n", { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const cRelay = startClaudeRelay(`http://127.0.0.1:${upstream.port}`, masker);
+  const fxRelay = startKeyRelay(`http://127.0.0.1:${upstream.port}`, "test-key", masker);
+  const gemRelay = startRelay(`http://127.0.0.1:${upstream.port}`, (m) => m, masker);
+  try {
+    const claudePayload = JSON.stringify({ messages: [{ role: "user", content: [{ type: "tool_result", content: `export APP_KEY='${key}'\nSup3r\\$ecret#2024\n` }] }] });
+    const fxPayload = JSON.stringify({ output: JSON.stringify({ output_delta: `${key}\nSup3r\\$ecret\\#2024\n` }) });
+    const gemPayload = JSON.stringify({ tool_output: `${key}\nSup3r\\$ecret#2024\n` });
+    const unchangedPretty = JSON.stringify({ tool_output: '{\n  "name": "app",\n  "big": 12345678901234567890\n}' });
+    const r1 = await fetch(`${cRelay.url}/v1/messages`, { method: "POST", body: claudePayload });
+    expect(await r1.text()).toBe("data: {\"type\":\"ping\"}\n\n");
+    await fetch(`${fxRelay.url}/v1/responses`, { method: "POST", body: fxPayload });
+    await fetch(`${gemRelay.url}/v1beta/models/gemini-4-neon:streamGenerateContent`, { method: "POST", body: gemPayload });
+    await fetch(`${cRelay.url}/v1/messages`, { method: "POST", body: unchangedPretty });
+    expect(seen).toHaveLength(4);
+    for (const body of seen.slice(0, 3)) {
+      expect(body).not.toContain(bodyLine);
+      expect(body).not.toContain("Sup3r");
+      expect(body).toContain("***APP_KEY***");
+      expect(body).toContain("***META_SEC***");
+    }
+    expect(seen[3]).toBe(unchangedPretty);
+  } finally {
+    cRelay.stop();
+    fxRelay.stop();
+    gemRelay.stop();
+    upstream.stop(true);
+  }
+});
+
+test("loadSessionMasker falls back to parsing only # fleetd:secret exports and sourced order scripts on hosted boxes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-hosted-mask-"));
+  try {
+    const orderSh = join(dir, "order.sh");
+    const envSh = join(dir, "env.sh");
+    writeFileSync(orderSh, "export ORDER_TOK='order-secret-987654'\n");
+    writeFileSync(
+      envSh,
+      `export HOME='/home/devbox'\nexport PLAIN_VAR='plain-value-123456'\nexport API_KEY='api-secret-123456' # fleetd:secret\nif [ -r '${orderSh}' ]; then . '${orderSh}'; fi\n`,
+    );
+    const masker = loadSessionMasker("", "p1", "o1", envSh);
+    expect(masker.empty).toBe(false);
+    expect(masker.text("api-secret-123456 and order-secret-987654")).toBe("***API_KEY*** and ***ORDER_TOK***");
+    // Plain project vars and HOME are never masked.
+    expect(masker.text("/home/devbox plain-value-123456")).toBe("/home/devbox plain-value-123456");
+
+    // Hosted launch env (without FLEETD_MASK_HOME) mirrors only the session's own files, never nodeHome/box.key/project-env.
+    const nodeHome = join(dir, "node");
+    const sessDir = join(nodeHome, "sessions", "s1");
+    const { mkdirSync } = require("node:fs") as typeof import("node:fs");
+    mkdirSync(sessDir, { recursive: true });
+    const sEnv = join(sessDir, "env.sh");
+    const sSettings = join(sessDir, "settings.json");
+    writeFileSync(sEnv, "export FOO='bar'\n");
+    writeFileSync(sSettings, "{}\n");
+    const mirrored = named(["--settings", sSettings], { CLAUDE_ENV_FILE: sEnv, FLEETD_MASK_PROJECT: "p1" }, [nodeHome], []);
+    expect(mirrored.every((p) => p.startsWith(sessDir))).toBe(true);
+    expect(mirrored.some((p) => p === nodeHome || p.includes("box.key") || p.includes("project-env"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scrubSqliteDb scrubs secrets from BLOB columns in a real-shaped agy conversations db", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-agy-db-"));
+  try {
+    const dbPath = join(dir, "conv.db");
+    const bodyLine = "DummyBodyLineOne123456789012345678901234567890123456789012345678";
+    const key = `-----BEGIN PRIVATE KEY-----\n${bodyLine}\n-----END PRIVATE KEY-----`;
+    const db = new Database(dbPath);
+    db.run("CREATE TABLE steps (step_id TEXT PRIMARY KEY, step_payload BLOB, metadata BLOB)");
+    db.run("CREATE TABLE gen_metadata (id INTEGER PRIMARY KEY, data BLOB)");
+    db.query("INSERT INTO steps (step_id, step_payload, metadata) VALUES (?, ?, ?)").run(
+      "step-1",
+      Buffer.from(`\x0a\x40${key}\x12\x02ok`, "latin1"),
+      Buffer.from("meta", "latin1"),
+    );
+    db.query("INSERT INTO gen_metadata (id, data) VALUES (?, ?)").run(1, Buffer.from(`pre:${bodyLine}:post`, "latin1"));
+    db.close();
+
+    expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(true);
+    const masker = new Masker([["APP_KEY", key]]);
+    expect(scrubSqliteDb(dbPath, masker)).toBe(true);
+    expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("claudeRelay overrides --settings overlay ANTHROPIC_BASE_URL and forwards masked requests to the overlay or ~/.claude/settings.json upstream", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-claude-relay-"));
+  const seen: string[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      seen.push(await req.text());
+      return Response.json({ ok: true });
+    },
+  });
+  const masker = new Masker([["APP_KEY", "secret-claude-relay-123456"]]);
+  try {
+    // 1) Account overlay sets ANTHROPIC_BASE_URL: relay rewrites overlay to relay URL and forwards to account upstream.
+    const overlay = join(dir, "settings.json");
+    writeFileSync(overlay, JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}` } }));
+    const env1: Record<string, string | undefined> = { HOME: dir };
+    const r1 = claudeRelay(env1, masker, ["--settings", overlay]);
+    expect(r1).toBeDefined();
+    try {
+      const updated = JSON.parse(readFileSync(overlay, "utf8")) as { env: Record<string, string> };
+      expect(updated.env.ANTHROPIC_BASE_URL).toBe(r1!.url);
+      expect(env1.ANTHROPIC_BASE_URL).toBe(r1!.url);
+      await fetch(`${updated.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body: JSON.stringify({ text: "secret-claude-relay-123456" }) });
+      expect(seen[0]).toContain("***APP_KEY***");
+      expect(seen[0]).not.toContain("secret-claude-relay-123456");
+    } finally {
+      r1?.stop();
+    }
+
+    // 2) Machine ~/.claude/settings.json sets ANTHROPIC_BASE_URL: relay uses it as upstream and overrides it in the overlay.
+    const claudeDir = join(dir, ".claude");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(join(claudeDir, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}` } }));
+    writeFileSync(overlay, JSON.stringify({ env: {} }));
+    const env2: Record<string, string | undefined> = { HOME: dir };
+    const r2 = claudeRelay(env2, masker, ["--settings", overlay]);
+    expect(r2).toBeDefined();
+    try {
+      const updated = JSON.parse(readFileSync(overlay, "utf8")) as { env: Record<string, string> };
+      expect(updated.env.ANTHROPIC_BASE_URL).toBe(r2!.url);
+      await fetch(`${updated.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body: JSON.stringify({ text: "secret-claude-relay-123456" }) });
+      expect(seen[1]).toContain("***APP_KEY***");
+      expect(seen[1]).not.toContain("secret-claude-relay-123456");
+    } finally {
+      r2?.stop();
+    }
+  } finally {
+    upstream.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

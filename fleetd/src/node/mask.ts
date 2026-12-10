@@ -146,6 +146,18 @@ function htmlEscaped(value: string): string {
   return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
+/** `value` as `shellQuote` (`'...'` with `'` -> `'\''`) writes its inner text. */
+const shellSingleInner = (s: string) => s.replaceAll("'", "'\\''");
+/** `value` as bash `printf %q` writes a single line (escapes `,`; `#` and `~` only at start). */
+const bashPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:./#~-])/g, "\\$1").replace(/^([#~])/, "\\$1");
+/** `value` as zsh `printf %q` writes a single line (leaves `!` and mid-word `~` bare; escapes `#` mid-word and leading `=`/`~`). */
+const zshPrintfQ = (s: string) => s.replace(/([^A-Za-z0-9_@%+=:,./!~-])/g, "\\$1").replace(/^([=~])/, "\\$1");
+/** `value` as bash `declare -p` / `export -p` writes it inside `"..."` (escapes `"`, `\`, `$`, `` ` ``). */
+const bashDoubleInner = (s: string) => s.replace(/([\\"$`])/g, "\\$1");
+/** `value` as bash `printf %q` writes it inside `$'...'` (ANSI-C quoting). */
+const ansiCInner = (s: string) =>
+  s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t");
+
 export class Masker {
   /** Each form and what it becomes, longest first. */
   readonly patterns: [form: string, shown: string][] = [];
@@ -185,24 +197,55 @@ export class Masker {
 
   constructor(secrets: [name: string, value: string][] = []) {
     for (const [name, value] of secrets) {
-      if (utf8(value).length < MIN_LEN) continue;
+      const bytes = utf8(value);
+      if (bytes.length < MIN_LEN) continue;
       const shown = `***${name}***`;
-      const b64 = utf8(value).toString("base64");
+      const b64 = bytes.toString("base64");
       const url = b64.replace(/\+/g, "-").replace(/\//g, "_");
       const forms = [
         value,
+        JSON.stringify(value).slice(1, -1),
+        shellSingleInner(value),
+        ansiCInner(value),
+        bashPrintfQ(value),
+        zshPrintfQ(value),
+        bashDoubleInner(value),
         b64,
         url,
         url.replace(/=+$/, ""),
         encodeBytes(value, "-_.!~*'()"),
         encodeBytes(value, "*-._", "+"),
         ...value
-          .split(/\r?\n/)
+          .split(/\r?\n|(?:\\r)?\\n/)
           .map((l) => l.trim())
-          .flatMap((l) => [l, l.replace(/=+$/, "")])
-          .filter((l) => utf8(l).length >= MIN_LINE && !pemArmor(l) && l.length < value.length),
+          .filter((l) => !pemArmor(l))
+          .flatMap((l) => [l, l.replace(/=+$/, ""), JSON.stringify(l).slice(1, -1), shellSingleInner(l), ansiCInner(l), bashPrintfQ(l), zshPrintfQ(l), bashDoubleInner(l)])
+          .filter((l) => utf8(l).length >= MIN_LINE),
       ];
-      for (const form of forms) if (!this.patterns.some(([p]) => p === form)) this.patterns.push([form, shown]);
+      // Trailing short lines (MIN_LINE..MIN_FRAGMENT-1) of 64- and 76-column wrapped base64 (`base64`, `openssl base64`).
+      for (const encoded of b64 === url ? [b64] : [b64, url]) {
+        for (const width of [64, 76]) {
+          const tail = encoded.slice(Math.floor(encoded.length / width) * width);
+          if (tail.length >= MIN_LINE && tail.length < MIN_FRAGMENT) forms.push(tail, tail.replace(/=+$/, ""));
+        }
+      }
+      // Base64 at all three byte alignments (0, 1, 2) so `base64 "$CLAUDE_ENV_FILE"` is masked regardless of offset.
+      for (let prefix = 0; prefix < 3; prefix++) {
+        const encoded = prefix === 0 ? b64 : Buffer.concat([Buffer.alloc(prefix), bytes]).toString("base64");
+        const start = Math.ceil((8 * prefix) / 6);
+        const end = Math.floor((8 * (prefix + bytes.length)) / 6);
+        if (end >= start + 6) {
+          const inner = encoded.slice(start, end);
+          const innerUrl = inner.replace(/\+/g, "-").replace(/\//g, "_");
+          if (inner.length < MIN_FRAGMENT) {
+            forms.push(inner);
+            if (innerUrl !== inner) forms.push(innerUrl);
+          }
+          this.#fragments.add(inner, shown);
+          if (innerUrl !== inner) this.#fragments.add(innerUrl, shown);
+        }
+      }
+      for (const form of forms) if (utf8(form).length >= MIN_LEN && !this.patterns.some(([p]) => p === form)) this.patterns.push([form, shown]);
       this.#fragments.add(value, shown);
     }
     this.#sort();
@@ -256,12 +299,68 @@ export class Masker {
     return out.includes("PRIVATE KEY-----") ? out.replace(PRIVATE_KEY, HIDDEN) : out;
   }
 
+  /** Masks any secret spans in a binary/protobuf buffer in-place with `*` bytes of equal length so wire framing stays valid. */
+  maskBytesInPlace(buf: Uint8Array): boolean {
+    const latin = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString("latin1");
+    if (!this.finds(latin)) return false;
+    let changed = false;
+    for (const [start, end] of this.#spans(latin)) {
+      buf.fill(0x2a, start, end);
+      changed = true;
+    }
+    if (latin.includes("PRIVATE KEY-----")) {
+      for (const m of latin.matchAll(PRIVATE_KEY)) {
+        buf.fill(0x2a, m.index, m.index + m[0].length);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   /** Every string in a JSON value, object keys included. */
   value<T>(value: T): T {
     if (typeof value === "string") return this.text(value) as T;
     if (Array.isArray(value)) return value.map((v) => this.value(v)) as T;
     if (value && typeof value === "object")
       return Object.fromEntries(Object.entries(value).map(([k, v]) => [this.text(k), this.value(v)])) as T;
+    return value;
+  }
+
+  /** Like `value`, and also recursively parses and masks strings that hold nested JSON objects/arrays (e.g. fx tool outputs),
+   * returning the original value untouched (by reference) when nothing inside it was masked. */
+  jsonValue<T>(value: T): T {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+        try {
+          const parsed = JSON.parse(value);
+          const masked = this.jsonValue(parsed);
+          if (masked === parsed) return value;
+          return JSON.stringify(masked) as T;
+        } catch {}
+      }
+      const next = this.text(value);
+      return (next === value ? value : next) as T;
+    }
+    if (Array.isArray(value)) {
+      let changed = false;
+      const out = value.map((v) => {
+        const m = this.jsonValue(v);
+        if (m !== v) changed = true;
+        return m;
+      });
+      return (changed ? out : value) as T;
+    }
+    if (value && typeof value === "object") {
+      let changed = false;
+      const entries = Object.entries(value).map(([k, v]) => {
+        const mk = this.text(k);
+        const mv = this.jsonValue(v);
+        if (mk !== k || mv !== v) changed = true;
+        return [mk, mv] as const;
+      });
+      return (changed ? Object.fromEntries(entries) : value) as T;
+    }
     return value;
   }
 

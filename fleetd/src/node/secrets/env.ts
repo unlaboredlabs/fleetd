@@ -241,11 +241,11 @@ export const HARNESS_AUTH_VARS = [
 export const sessionVarsPath = (scriptPath: string) => (scriptPath.endsWith(".sh") ? scriptPath.replace(/\.sh$/, "-vars.sh") : `${scriptPath}.vars`);
 
 /** Export lines for `botVars`, written to `sessionVarsPath(scriptPath)` (0600) so `CLAUDE_ENV_FILE` never holds values. */
-export function sessionVarsScript(botVars: Vars): string {
+export function sessionVarsScript(botVars: Vars, secretNames?: ReadonlySet<string>): string {
   let out = "";
   for (const [name, value] of botVars) {
     if (!exportable(name)) continue;
-    out += `export ${name}=${shellQuote(value)}\n`;
+    out += `export ${name}=${shellQuote(value)}${secretNames?.has(name) ? " # fleetd:secret" : ""}\n`;
   }
   return out;
 }
@@ -270,9 +270,9 @@ export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScr
 }
 
 /** Writes a session's `env.sh` (`CLAUDE_ENV_FILE` / `BASH_ENV`) and its sourced 0600 `env-vars.sh` atomically. */
-export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string): void {
+export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string, secretNames?: ReadonlySet<string>): void {
   const varsPath = sessionVarsPath(scriptPath);
-  writeAtomic(varsPath, sessionVarsScript(botVars));
+  writeAtomic(varsPath, sessionVarsScript(botVars, secretNames));
   writeAtomic(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
 }
 

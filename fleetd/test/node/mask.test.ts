@@ -154,3 +154,82 @@ test("pieces are found in time linear in the output's length", () => {
   expect({ linear: ratio < 15 }).toEqual({ linear: true });
   expect(m.text(`${output(300_000)} ${body[2]!.slice(4, 30)}`)).toEndWith(" ***APP_KEY***");
 });
+
+test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapped-base64 forms without false positives", () => {
+  const body = Buffer.from("made-up filler for shell and base64 wrap tests, not a key: ".repeat(5) + "end.").toString("base64").match(/.{1,64}/g)!;
+  const pem = ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----"].join("\n");
+  // A secret stored with literal `\n` and a short 10-char body line (between MIN_LINE=8 and MIN_FRAGMENT=16) plus a 5-char line (< MIN_LINE).
+  const literalKey = ["-----BEGIN PRIVATE KEY-----", body[0]!, "short10chr", "tiny5", "-----END PRIVATE KEY-----"].join("\\n");
+  const quoted = `line one with "quotes"\nand a\\backslash\tline`;
+  const m = new Masker([
+    ["APP_KEY", pem],
+    ["LIT_KEY", literalKey],
+    ["QUOTED", quoted],
+  ]);
+
+  // `printf %q` (`$'...\n...'`) and double-quoted with literal `\n`.
+  const ansiC = `$'${pem.replaceAll("\n", "\\n")}'`;
+  const doubleQuoted = `"${pem.replaceAll("\n", "\\n")}"`;
+  for (const printed of [ansiC, doubleQuoted]) {
+    const masked = m.text(printed);
+    for (const line of body) expect(masked).not.toContain(line);
+    expect(masked).toContain("***APP_KEY***");
+  }
+  expect(m.text(`QUOTED="${JSON.stringify(quoted).slice(1, -1)}"`)).toBe('QUOTED="***QUOTED***"');
+
+  // Secret stored with literal `\n`: 10-char line is masked, PEM armor and 5-char line are left alone.
+  expect(m.text("line: short10chr")).toBe("line: ***LIT_KEY***");
+  expect(m.text("tiny5 stays")).toBe("tiny5 stays");
+  expect(m.text("-----BEGIN PRIVATE KEY-----")).toBe("-----BEGIN PRIVATE KEY-----");
+  expect(m.text("-----END PRIVATE KEY-----")).toBe("-----END PRIVATE KEY-----");
+
+  // `base64` (76-col wrap) and `base64 -w 64` (64-col wrap) at all 3 byte alignments (0, 1, 2): every wrapped line >= 16 is masked.
+  for (const prefix of ["", "a", "ab"]) {
+    const b64 = Buffer.from(`${prefix}${pem}\n`, "utf8").toString("base64");
+    for (const width of [76, 64]) {
+      const wrapped = b64.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n");
+      const masked = m.text(wrapped);
+      for (const line of wrapped.split("\n").slice(1, -1)) {
+        expect(masked).not.toContain(line);
+      }
+      expect(masked).toContain("***APP_KEY***");
+    }
+  }
+
+  // Secrets with single quotes and shell metacharacters as `shellQuote` (env.sh), bash/zsh `printf %q`, and `declare -p` print them.
+  const sq = "abc'def12345\nxyz\"uvw67890";
+  const meta = "p$ss!w@rd#12~x";
+  const hashStart = "#secret1234";
+  const comma = "abcd,efgh";
+  const m2 = new Masker([["S1", sq], ["S2", meta], ["S3", hashStart], ["S4", comma]]);
+  expect(m2.text(`export S1='${sq.replaceAll("'", "'\\''")}'`)).toBe("export S1='***S1***'");
+  expect(m2.text(`$'abc\\'def12345\\nxyz"uvw67890'`)).toBe("$'***S1***'");
+  expect(m2.text("p\\$ss\\!w@rd#12~x")).toBe("***S2***");
+  expect(m2.text("p\\$ss!w@rd\\#12~x")).toBe("***S2***");
+  expect(m2.text('declare -x V="p\\$ss!w@rd#12~x"')).toBe('declare -x V="***S2***"');
+  expect(m2.text("\\#secret1234")).toBe("***S3***");
+  expect(m2.text("abcd\\,efgh")).toBe("***S4***");
+  const eqStart = new Masker([["S5", "=secret1234"]]);
+  expect(eqStart.text("\\=secret1234")).toBe("***S5***");
+
+  // jsonValue leaves unchanged pretty JSON and >2^53 integers untouched byte-for-byte.
+  const pretty = '{\n  "name": "app",\n  "big": 12345678901234567890\n}';
+  const obj = { out: pretty };
+  expect(m2.jsonValue(obj)).toBe(obj);
+  expect(m2.jsonValue(obj).out).toBe(pretty);
+
+  // Short/medium secrets (12 bytes) in base64 at all 3 byte alignments (0, 1, 2).
+  const shortSec = "p$ss!w@rd#12";
+  const m3 = new Masker([["PASS", shortSec]]);
+  for (const pre of ["", "a", "ab"]) {
+    const b64 = Buffer.from(`${pre}export PASS='${shortSec}'\n`, "utf8").toString("base64");
+    expect(m3.text(b64)).toContain("***PASS***");
+  }
+
+  // Binary/protobuf BLOB in-place masking preserves exact byte length.
+  const blob = Buffer.from(`\x0a\x10${shortSec}\x12\x02ok`, "latin1");
+  const origLen = blob.length;
+  expect(m3.maskBytesInPlace(blob)).toBe(true);
+  expect(blob.length).toBe(origLen);
+  expect(blob.toString("latin1")).not.toContain(shortSec);
+});

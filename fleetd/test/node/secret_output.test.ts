@@ -123,3 +123,23 @@ test("a command printing only pieces of a secret's lines, as `cut -c` does, leav
   await ok("stop", { sessionId: "s3" });
   for (const text of [JSON.stringify(items), JSON.stringify(service.store.session("s3")?.summary), said, log, readFileSync(file, "utf8")]) expect(pieceLeaks(text)).toEqual([]);
 });
+
+test("a session running cat on env.sh, printf %q, and base64 wrap shows no line of a multi-line secret in tool output or transcript", async () => {
+  await ok("launch", { sessionId: "s4", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "shell:APP_KEY", runId: "sh1" });
+  await until("the shell run", () => service.store.session("s4")?.summary.latestRun?.status === "completed");
+
+  const [items] = service.store.newestItems("s4", 50);
+  const outputs = items.flatMap((i) => (i.kind.type === "command" ? [i.kind.output ?? ""] : []));
+  expect(outputs).toHaveLength(1);
+  const [messages] = service.store.newestMessages("s4", 50);
+  const said = messages.map((m) => m.text).join("\n");
+  const file = join(home.dir, ".claude", "projects", realpathSync(repo).replace(/[^A-Za-z0-9]/g, "-"), "s4.jsonl");
+  await ok("stop", { sessionId: "s4" });
+
+  const b64Lines = Buffer.from(KEY, "utf8").toString("base64").match(/.{1,76}/g)!.filter((l) => l.length >= 8);
+  for (const text of [outputs[0]!, JSON.stringify(items), JSON.stringify(service.store.session("s4")?.summary), said, readFileSync(file, "utf8")]) {
+    expect(leaks(text)).toEqual([]);
+    expect(pieceLeaks(text)).toEqual([]);
+    expect(b64Lines.filter((l) => text.includes(l))).toEqual([]);
+  }
+});
