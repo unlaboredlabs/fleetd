@@ -9,7 +9,7 @@ import { profiles } from "../projects/profiles.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
-export { type MustFixAnswer, prKey, readVerdict, type ReviewFinding, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
+export { type CheckVerdict, type MustFixAnswer, prKey, readVerdict, type ReviewFinding, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
 /** The head a review task reviewed when it didn't say (checks/hub_ports.rs `reviewed_head`). */
 export type ReviewedHead = (task: Task) => Promise<string | undefined>;
