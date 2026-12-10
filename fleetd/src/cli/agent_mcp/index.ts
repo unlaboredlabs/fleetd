@@ -4,8 +4,8 @@
 // picks which tools are listed. Results that take time (a task's result, an answer, an approval) arrive in a later
 // wake, never by polling. The tools listed are the node's: a node updated since the session started runs a newer
 // build, whose tools this server takes and announces with `notifications/tools/list_changed` (`serve`).
-import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newCallId } from "../../shared/lead_once.ts";
@@ -120,45 +120,129 @@ function unreachableResult(unreachable: unknown): ToolResult {
 /** What one `attachment_read` asks the hub for: its ATTACHMENT_READ_PIECE, well inside a node frame. */
 const ATTACHMENT_PIECE = 4 * 1024 * 1024;
 
+/** SHA-256 hex digest of a file on disk, read in chunks so a 25 MiB file never sits in memory whole. */
+function sha256File(path: string): string {
+  const hash = createHash("sha256");
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  const fd = openSync(path, "r");
+  try {
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      hash.update(buf.subarray(0, n));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+const VALID_B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
 /**
  * `attachment_read`: the file, a piece at a time, saved in this session's own TMPDIR, which is where the agent runs
- * (a worktree, a hosted box), and out of its worktree, so git never sees it. Says where, to open with Read.
+ * (a worktree, a hosted box), and out of its worktree, so git never sees it. Verifies the written size (and SHA-256
+ * when the workspace reports it) on disk before moving it into place and reporting success.
  */
 export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolResult> {
   const id = String(call.attachmentId);
   let file: string | undefined;
+  let part: string | undefined;
   let name = "";
   let size = 0;
+  let expectedSha: string | undefined;
+  const fail = (why: string): ToolResult => {
+    if (part !== undefined) rmSync(part, { force: true });
+    return errorResult(why);
+  };
+  let written = 0;
   for (let offset = 0; file === undefined || offset < size; ) {
     let answer: Record<string, unknown>;
     try {
       answer = await sendCall({ op: "attachment_read", attachmentId: id, offset, length: ATTACHMENT_PIECE }, deps);
     } catch (unreachable) {
+      if (part !== undefined) rmSync(part, { force: true });
       return unreachableResult(unreachable);
     }
-    if (!("result" in answer)) return toolResult(answer);
+    if (!("result" in answer)) {
+      if (part !== undefined) rmSync(part, { force: true });
+      return toolResult(answer);
+    }
     const result = answer.result;
-    const piece = Buffer.from(String(at(result, "dataB64") ?? ""), "base64");
-    try {
-      if (file === undefined) {
-        name = String(at(result, "name") ?? id);
-        size = Number(at(result, "bytes") ?? 0);
+    const rawB64 = at(result, "dataB64");
+    if (typeof rawB64 !== "string" || rawB64.length % 4 !== 0 || !VALID_B64.test(rawB64)) {
+      return fail(`${id} not saved: workspace sent invalid attachment data at offset ${offset}.`);
+    }
+    const returnedOffset = at(result, "offset");
+    if (typeof returnedOffset === "number" && returnedOffset !== offset) {
+      return fail(`${id} not saved: workspace returned offset ${returnedOffset}, expected ${offset}.`);
+    }
+    const piece = Buffer.from(rawB64, "base64");
+    const rawBytes = at(result, "bytes");
+    const rawSha = at(result, "sha256");
+    if (file === undefined) {
+      name = String(at(result, "name") ?? id);
+      if (typeof rawBytes !== "number" || !Number.isSafeInteger(rawBytes) || rawBytes < 0) {
+        return fail(`${id} (${name}) not saved: workspace did not report a valid file size.`);
+      }
+      size = rawBytes;
+      if (typeof rawSha === "string" && rawSha !== "") expectedSha = rawSha.toLowerCase();
+      if (piece.length === 0 && size > 0) {
+        return fail(`${id} (${name}) not saved: workspace returned 0 of ${size} bytes.`);
+      }
+      if (piece.length > size) {
+        return fail(`${id} (${name}) not saved: workspace returned ${piece.length} bytes, more than the recorded ${size} bytes.`);
+      }
+      try {
         const dir = join(deps.tmp ?? tmpdir(), "fleetd-attachments", id);
         mkdirSync(dir, { recursive: true });
         // The hub's names are safe ones already; this keeps the file in its folder whatever it says.
         file = join(dir, name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || id);
-        writeFileSync(`${file}.part`, piece);
-      } else appendFileSync(`${file}.part`, piece);
-    } catch (error) {
-      return errorResult(`${id} not saved: ${osError(error)}.`);
+        part = `${file}.${randomUUID()}.part`;
+        writeFileSync(part, piece);
+      } catch (error) {
+        return fail(`${id} not saved: ${osError(error)}.`);
+      }
+    } else {
+      if (typeof rawBytes === "number" && rawBytes !== size) {
+        return fail(`${id} (${name}) not saved: file size changed while reading (${size} -> ${rawBytes} bytes).`);
+      }
+      if (typeof rawSha === "string" && rawSha !== "" && expectedSha !== undefined && rawSha.toLowerCase() !== expectedSha) {
+        return fail(`${id} (${name}) not saved: file hash changed while reading.`);
+      }
+      if (piece.length === 0) {
+        return fail(`${id} (${name}) not saved: workspace returned ${written} of ${size} bytes (stopped early at offset ${offset}).`);
+      }
+      if (written + piece.length > size) {
+        return fail(`${id} (${name}) not saved: workspace returned ${written + piece.length} bytes, more than the recorded ${size} bytes.`);
+      }
+      try {
+        appendFileSync(part!, piece);
+      } catch (error) {
+        return fail(`${id} not saved: ${osError(error)}.`);
+      }
     }
-    if (piece.length === 0) break;
+    written += piece.length;
     offset += piece.length;
+    if (size === 0) break;
+  }
+  if (file === undefined || part === undefined) {
+    return fail(`${id} not saved: workspace returned no file data.`);
   }
   try {
-    renameSync(`${file}.part`, file);
+    const onDisk = statSync(part).size;
+    if (onDisk !== size) {
+      return fail(`${id} (${name}) not saved: file on disk is ${onDisk} bytes, expected ${size} bytes.`);
+    }
+    if (expectedSha !== undefined) {
+      const actualSha = sha256File(part);
+      if (actualSha !== expectedSha) {
+        return fail(`${id} (${name}) not saved: SHA-256 mismatch (expected ${expectedSha}, got ${actualSha}).`);
+      }
+    }
+    renameSync(part, file);
   } catch (error) {
-    return errorResult(`${id} not saved: ${osError(error)}.`);
+    return fail(`${id} not saved: ${osError(error)}.`);
   }
   return { content: [{ type: "text", text: `Saved ${id} (${name}, ${size} bytes) at ${file}: open it with Read.` }], isError: false };
 }
