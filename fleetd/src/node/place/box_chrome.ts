@@ -94,18 +94,23 @@ export const sweep = (box: ScreenBox, dir: string) =>
 /** A stream to `port` on the box's loopback once something listens there, trying again until `ms` is up. */
 export async function dialUntil(box: ScreenBox, at: number, ms = timing.upMs): Promise<Duplex> {
   const deadline = Date.now() + ms;
+  const delays = [10, 15, 25, 50, 100];
+  let attempt = 0;
   for (;;) {
     try {
-      return await box.dial("127.0.0.1", at);
+      const s = await box.dial("127.0.0.1", at);
+      (s as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
+      return s;
     } catch (e) {
       if (Date.now() > deadline) throw new Error(`nothing answered in the box within ${ms / 1000} s: ${(e as Error).message}`);
     }
-    await Bun.sleep(100);
+    await Bun.sleep(delays[Math.min(attempt++, delays.length - 1)]!);
   }
 }
 
 /** Chrome's pipe (NUL-framed JSON, as on fds 3 and 4) over a stream. */
 export function streamTransport(s: Duplex): Transport {
+  (s as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
   let onMessage: (text: string) => void = () => {};
   const closes: (() => void)[] = [];
   let open = true;
@@ -173,7 +178,7 @@ function launcher(dir: string, at: number, graceSec: number): string {
     // One connection at a time, however it ended; none within the grace ends the session (socat logs each accept).
     "while :; do",
     `  : >${q("accepts.log")}`,
-    `  socat -d -d -lf ${q("accepts.log")} -t 1 TCP-LISTEN:${at},bind=127.0.0.1,reuseaddr,accept-timeout=${graceSec} OPEN:${q("out")},rdonly!!OPEN:${q("in")},wronly`,
+    `  socat -d -d -lf ${q("accepts.log")} -t 1 TCP-LISTEN:${at},bind=127.0.0.1,reuseaddr,nodelay,accept-timeout=${graceSec} OPEN:${q("out")},rdonly!!OPEN:${q("in")},wronly`,
     `  grep -q 'accepting connection' ${q("accepts.log")} || break`,
     "done",
     "kill -KILL 0",
@@ -187,8 +192,10 @@ function launcher(dir: string, at: number, graceSec: number): string {
 export async function readyKeptInBox(box: KeptBox, dir: string): Promise<void> {
   const prefs = `${dir}/Default/Preferences`;
   try {
-    await sh(box, `mkdir -p ${shq(`${dir}/Default`)} && chmod 700 ${shq(dir)} && cd ${shq(dir)} && rm -f SingletonLock SingletonSocket SingletonCookie`);
-    await pruneKeptInBox(box, dir);
+    await sh(
+      box,
+      `mkdir -p ${shq(`${dir}/Default`)} && chmod 700 ${shq(dir)} && cd ${shq(dir)} && rm -f SingletonLock SingletonSocket SingletonCookie && (cd Default && rm -rf ${NOT_KEPT.map(shq).join(" ")})`,
+    );
     let merged: Record<string, unknown> = {};
     try {
       const read = box.read ? (JSON.parse(new TextDecoder().decode(await box.read(prefs, 8 << 20))) as unknown) : undefined;
@@ -247,8 +254,10 @@ export async function boxChrome(box: KeptBox, extra: string[] = [], o: BoxChrome
   await sh(box, `mkdir -p ${shq(o.profile ? dir : profile)} && chmod 700 ${shq(dir)}`);
   if (o.profile) await readyKeptInBox(box, o.profile);
   const chrome = o.chrome ? shq(o.chrome) : `"\${CHROME:-${CHROME}}"`;
-  await box.write(`${dir}/chrome.sh`, enc(chromeLine(dir, chrome, argv)), 0o700);
-  await box.write(`${dir}/start.sh`, enc(launcher(dir, at, Math.max(1, Math.ceil((o.graceMs ?? timing.graceMs) / 1000)))), 0o700);
+  await Promise.all([
+    box.write(`${dir}/chrome.sh`, enc(chromeLine(dir, chrome, argv)), 0o700),
+    box.write(`${dir}/start.sh`, enc(launcher(dir, at, Math.max(1, Math.ceil((o.graceMs ?? timing.graceMs) / 1000)))), 0o700),
+  ]);
   try {
     await (o.start ?? ((script, pidFile) => detach(box, script, pidFile)))(`${dir}/start.sh`, `${dir}/session.pid`);
     return await connected(box, { dir, port: at }, o.profile, 1, timing.upMs);

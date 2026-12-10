@@ -278,12 +278,18 @@ export async function opensPage(cdp: Cdp, ms: number): Promise<string | undefine
 /** Closes the broker's own page `target`, and waits (until `deadline`) until the browser no longer lists it, so a
  * session's start or its agent never takes it for the browser's page. */
 export async function closePage(cdp: Cdp, target: string, deadline: number): Promise<void> {
+  let destroyed = false;
+  const off = cdp.events((e) => {
+    if (e.method === "Target.targetDestroyed" && e.params.targetId === target) destroyed = true;
+  });
   try {
     await by(cdp.call(undefined, "Target.closeTarget", { targetId: target }), deadline, "Target.closeTarget");
-    while (Date.now() < deadline) {
+    while (!destroyed && Date.now() < deadline) {
       const { targetInfos } = (await by(cdp.call(undefined, "Target.getTargets"), deadline, "Target.getTargets")) as { targetInfos?: { targetId: string }[] };
       if (!(targetInfos ?? []).some((t) => t.targetId === target)) return;
-      await Bun.sleep(20);
+      await Bun.sleep(5);
     }
-  } catch {}
+  } catch {} finally {
+    off();
+  }
 }
