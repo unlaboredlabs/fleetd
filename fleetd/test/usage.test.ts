@@ -179,7 +179,6 @@ describe("pool_exhausted recheck", () => {
       ...(reset !== undefined ? { resetAt: isoMs(reset) } : {}),
       at: isoMs(atMs),
       model: "claude-opus-5-5",
-      failureModel: "claude-opus-5-5",
     })!;
     return { ...limited(seq, atMs, thread, POOL), data: { error: { class: POOL[0], message: POOL[1] }, ...limitData(limit) } } as HubEvent;
   };

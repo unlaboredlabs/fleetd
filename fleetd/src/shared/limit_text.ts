@@ -59,12 +59,13 @@ export function gatewayLimit(text: string, atMs: number): TextLimit | undefined 
     });
   }
   if (NO_ACCOUNT.test(text)) {
-    const accountModel = NO_ACCOUNT_MODEL.exec(text)?.[1];
     // CLIProxyAPI answers 503 auth_unavailable ("no auth available (…; last upstream error: rate_limit_error: …)")
     // when every credential hit an upstream rate or usage limit; classify it as that limit, not a missing account.
     const upstream = textLimit(text, atMs);
-    if (upstream) return some<TextLimit>({ ...upstream, model: accountModel });
-    return some<TextLimit>({ class: "pool_exhausted", resetMs: resetMs(text, undefined, atMs), model: accountModel });
+    if (upstream) return some<TextLimit>({ ...upstream, model: NO_ACCOUNT_MODEL.exec(text)?.[1] });
+    // Keep `model` unset on plain auth_unavailable pool_exhausted: only "unknown provider for model X" names a
+    // model the gateway refuses to serve.
+    return some<TextLimit>({ class: "pool_exhausted", resetMs: resetMs(text, undefined, atMs) });
   }
   return undefined;
 }
