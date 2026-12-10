@@ -51,6 +51,30 @@ const rec = (v: unknown): Record<string, any> | undefined => (v !== null && type
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
 
+/**
+ * The words agy ends a turn with when it gave up on the model, past its own tries (some 2.5 minutes of them): a call
+ * that got no answer (a dropped or reset connection, an endpoint that didn't answer), one the endpoint kept refusing
+ * (`⚠ agent executor error: … Error 503, Message: …`), or a model that kept being busy. agy says it as the turn's last
+ * line and answers the prompt `end_turn`, as if the work were done; fleetd ends the turn Failed in those words instead,
+ * classed as any failure is (a network issue `network`, a 5xx `overloaded`, a 429 a limit), so the node tries the turn
+ * again as it does Claude's.
+ */
+const AGY_GAVE_UP = [/^there was a network issue connecting to the server, please try again\.?$/i, /^our servers are experiencing high traffic right now, please try again in a minute\.?$/i];
+/** agy's own failed turn, as it prints one: `⚠ ` first, only ever in agy's own words. */
+const AGY_FAILED = /^⚠\s*(agent executor error:.*)$/u;
+
+/** agy's words for giving up, when `reply`'s last line is them, with the HTTP status they name. */
+export function gaveUp(reply: string): { text: string; status?: number } | undefined {
+  const last = reply.trimEnd().split("\n").pop()!.trim();
+  const failed = AGY_FAILED.exec(last)?.[1];
+  if (failed !== undefined) {
+    const status = Number(/\bError (\d{3})\b/.exec(failed)?.[1]);
+    return { text: failed, ...(status ? { status } : {}) };
+  }
+  const text = last.replace(/^\W+/u, "");
+  return AGY_GAVE_UP.some((r) => r.test(text)) ? { text } : undefined;
+}
+
 /** A glob as Claude's permission rules read one: `*` is any run of characters. */
 const glob = (pattern: string, text: string) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "s").test(text);
 
@@ -579,7 +603,7 @@ export class AcpDriver {
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
     // fx ends a turn its provider refused (a key it wouldn't take, no credit left) `refused`, its reply saying why.
     else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
-    else outcome = { Completed: { text: this.#reply } };
+    else outcome = this.#replied(now);
     // The running prompt answered because a steer took its turn over: the turn goes on as the steer's.
     const steer = this.#steering !== runId ? this.#steering : undefined;
     if (steer !== undefined && "Completed" in (outcome as object)) outcome = { Superseded: { by: steer } };
@@ -637,6 +661,13 @@ export class AcpDriver {
     const toolCalls = this.#toolCalls.get(runId) ?? 0;
     this.#toolCalls.delete(runId);
     out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, tool_calls: toolCalls } });
+  }
+
+  /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
+  #replied(now: Now): RunOutcome {
+    const notice = this.#fx ? undefined : gaveUp(this.#reply);
+    if (notice === undefined) return { Completed: { text: this.#reply } };
+    return { Failed: this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
   }
 
   #failure(e: FailureEvidence): RunFailure {
@@ -730,7 +761,7 @@ export class AcpDriver {
         // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it.
         if (this.#woken !== undefined && this.#woken === runId && (this.#text.text || this.#reply)) {
           this.#flush(now, out);
-          this.#end(runId, { Completed: { text: this.#reply } }, undefined, now, out);
+          this.#end(runId, this.#replied(now), undefined, now, out);
           this.#next(now, out);
         }
         return;
