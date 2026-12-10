@@ -109,7 +109,7 @@ test("fx and gemini relays mask saved secrets in outbound JSON and nested-JSON m
 });
 
 test("maskedCommand returns output, preserves cd, and returns immediately for background jobs under both bash and zsh", () => {
-  for (const shell of ["bash", "zsh"]) {
+  for (const shell of ["bash", ...(Bun.which("zsh") ? ["zsh"] : [])]) {
     const normal = maskedCommand("cd /tmp; echo HELLO_WORLD", ["sh", "-c", "cat", "x"], "/nonexistent", "p1");
     const r1 = Bun.spawnSync([shell, "-c", `${normal}; echo "cwd=$PWD"`]);
     expect(r1.exitCode).toBe(0);
