@@ -328,35 +328,38 @@ test("a late blocking verdict during baseSinceCi stops mergeAlone before github.
   expect(k.gh.pulls.get(54)!.merged).toBe(false);
 });
 
-test("a late blocking verdict on a carried approval pulls the PR back and stops the merge", async () => {
-  const { k, verdict, reviews } = lab(["claude"]);
-  k.pr(55, "fleetd/T55-a", { "a.ts": "export const a = 1;\n" });
+test("a late blocking verdict on a real carried rebase (including from another council lane) pulls the PR back and stops the merge", async () => {
+  const { k, verdict, reviews } = lab(["claude", "google"]);
+  k.pr(55, "fleetd/T55-a", { "db/migrations/001.sql": "create table z(id int);\n" });
   const c1 = await k.enqueue(55);
   const sha1 = c1.headSha;
   await verdict("T50", sha1, []);
+  await verdict("T51", sha1, []);
   expect(k.change(55).state).toBe("ready");
 
-  // Simulate a clean rebase carrying T50's approval from (sha1, patch1) to (sha2, patch2)
-  // where review_verdicts stays keyed by sha1 while review_bindings has (T50, sha2, patch2).
-  const sha2 = "2222222222222222222222222222222222222222";
-  const patch2 = "carried-patch-2";
-  k.db.conn
-    .query("INSERT INTO review_rebases (change_id, patch_id, head_sha, from_task, from_head, from_base, base, outcome, files) VALUES (?1, ?2, ?3, 'T50', ?4, 'base1', 'base2', 'unchanged', '[]')")
-    .run(c1.changeId, patch2, sha2, sha1);
-  k.db.conn
-    .query("INSERT INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking) VALUES ('T50', ?1, ?2, 0, 0)")
-    .run(sha2, patch2);
-  k.train.update(c1.changeId, ["ready"], (c) => ({
-    ...c,
-    headSha: sha2,
-    patchId: patch2,
-    reviews: [{ taskId: "T50", prHeadSha: sha2, patchId: patch2, blocking: 0, nonBlocking: 0 }],
-  }));
-  expect(reviews.gateReady(k.change(55))).toBe(true);
+  // Advance main on an unrelated file and rebase PR 55 in git so Reviews.carried() carries the approval to sha2/patch2.
+  k.commitMain({ "unrelated.txt": "hello\n" });
+  k.pr(55, "fleetd/T55-a", { "db/migrations/001.sql": "create table z(id int);\n" });
+  const sha2 = k.gh.headOf("fleetd/T55-a")!;
+  expect(sha2).not.toBe(sha1);
+  // Drive reviews.review() on the rebased head (as the train does) so deltaRanges is populated and carried() runs.
+  k.train.update(c1.changeId, ["ready"], (c) => ({ ...c, state: "reviewing", headSha: sha2, patchId: undefined }));
+  const v = await reviews.review(k.change(55));
+  expect(v.kind).toBe("ready");
+  if (v.kind === "ready") {
+    k.train.update(c1.changeId, ["reviewing"], (c) => ({ ...c, patchId: v.reviews[0]!.patchId }));
+    k.train.markReady(c1.changeId, v.reviews);
+  }
+  const afterCarry = k.change(55);
+  expect(afterCarry.state).toBe("ready");
+  expect(reviews.gateReady(afterCarry)).toBe(true);
 
-  // T50 delivers a late blocking verdict with repro on sha1: carried patch2 must no longer be ready, and PR pulls back.
-  await verdict("T50", sha1, [bug("a.ts", 1, { repro })], "Late blocker on carried review");
+  // T50 (a council lane other than from_task T51) delivers a late blocking verdict with repro on sha1.
+  await verdict("T50", sha1, [bug("db/migrations/001.sql", 1, { repro })], "Late blocker on carried council review");
   expect(reviews.gateReady(k.change(55))).toBe(false);
   expect(k.change(55).state).toBe("reviewing");
-  expect(k.change(55).reviews.some((r) => r.patchId === patch2)).toBe(false);
+  expect(k.change(55).reviews.some((r) => r.patchId === afterCarry.patchId)).toBe(false);
+  await k.settle();
+  expect(k.change(55).state).toBe("reviewing");
+  expect(k.gh.pulls.get(55)!.merged).toBe(false);
 });

@@ -426,15 +426,19 @@ export class Reviews implements ReviewGate {
     changedSinceRound1?: Map<string, [number, number][]>,
   ): MergeCouncilOptions {
     const stored = listRounds(this.db, change.changeId);
-    const existingIdx = stored.findIndex((r) => r.patchId === patchId);
-    const round = existingIdx >= 0 ? stored[existingIdx]!.round : stored.length + 1;
-    const prior = existingIdx >= 0 ? stored.slice(0, existingIdx) : stored;
+    const rebasedRow = this.rebased(change.changeId, patchId);
+    const isCarried = rebasedRow !== undefined && carries(rebasedRow.outcome);
+    const existingIdx = isCarried
+      ? stored.findIndex((r) => r.headSha === rebasedRow.fromHead)
+      : stored.findIndex((r) => r.patchId === patchId);
+    const round = existingIdx >= 0 ? stored[existingIdx]!.round : isCarried ? 1 : stored.length + 1;
+    const prior = existingIdx >= 0 ? stored.slice(0, existingIdx) : isCarried ? [] : stored;
     const earlierMustFixes = prior.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
     const connected = this.connectedCompaniesFor(change, verdicts).length;
     return {
       round,
       connectedCompanies: connected,
-      ...(round >= 2 && changedSinceRound1 !== undefined ? { changedSinceRound1 } : {}),
+      ...(!isCarried && round >= 2 && changedSinceRound1 !== undefined ? { changedSinceRound1 } : {}),
       ...(earlierMustFixes.length > 0 ? { earlierMustFixes } : {}),
     };
   }
@@ -1096,8 +1100,12 @@ export class Reviews implements ReviewGate {
       if (carried) {
         c.query(
           `INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking)
-             SELECT task_id, ?2, ?3, 0, non_blocking FROM review_bindings WHERE task_id = ?1 AND pr_head_sha = ?4`,
-        ).run(rr.fromTask, change.headSha, patchId, rr.fromHead);
+             SELECT b.task_id, ?2, ?3, 0, b.non_blocking
+               FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
+               WHERE t.change_id = ?1 AND b.pr_head_sha = ?4
+                 AND t.role NOT IN ('resolved', 'superseded')
+                 AND COALESCE(t.lane, 'reviewer') != 'check'`,
+        ).run(change.changeId, change.headSha, patchId, rr.fromHead);
       }
     });
     console.info(`reviews: a new patch of ${change.changeId} after ${r.fromTask}'s approved head ${r.fromHead}: ${r.outcome.kind}`);
@@ -1300,13 +1308,19 @@ export class Reviews implements ReviewGate {
       );
       c.query(
         `UPDATE review_bindings SET blocking = ?2, non_blocking = ?3 WHERE task_id = ?1 AND pr_head_sha IN
-           (SELECT head_sha FROM review_rebases WHERE from_task = ?1 AND outcome = 'unchanged')`,
-      ).run(taskId, blocking, nonBlocking);
-      return c
-        .query<{ patch_id: string }, [string, string, string]>(
-          `SELECT patch_id FROM review_rebases WHERE change_id = ?1 AND from_task = ?2 AND outcome = 'unchanged' AND patch_id = ?3`,
+           (SELECT head_sha FROM review_rebases WHERE change_id = ?4 AND from_head = ?5 AND outcome = 'unchanged')`,
+      ).run(taskId, blocking, nonBlocking, round.changeId, sha);
+      const carriedRow = c
+        .query<{ patch_id: string; head_sha: string }, [string, string, string]>(
+          `SELECT patch_id, head_sha FROM review_rebases WHERE change_id = ?1 AND from_head = ?2 AND outcome = 'unchanged' AND patch_id = ?3`,
         )
-        .get(round.changeId, taskId, change.patchId ?? "")?.patch_id;
+        .get(round.changeId, sha, change.patchId ?? "");
+      if (carriedRow) {
+        c.query(
+          "INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking) VALUES (?1, ?2, ?3, ?4, ?5)",
+        ).run(taskId, carriedRow.head_sha, carriedRow.patch_id, blocking, nonBlocking);
+      }
+      return carriedRow?.patch_id;
     });
     this.verdictAt = this.nowMs();
     this.train.reviewRecorded();
