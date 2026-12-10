@@ -1,6 +1,9 @@
 // A local HTTP relay for Claude Code sessions that masks saved secrets in outbound API request bodies
 // (`ANTHROPIC_BASE_URL`) before forwarding to the real Anthropic endpoint (or configured gateway/OAuth endpoint),
 // streaming responses back untouched.
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Masker } from "../../mask.ts";
 
 export type ClaudeRelay = { url: string; stop: () => void };
@@ -48,11 +51,39 @@ export function startClaudeRelay(target: string, masker: Masker): ClaudeRelay {
   return { url: `http://127.0.0.1:${server.port}`, stop: () => void server.stop(true) };
 }
 
-/** Points `env.ANTHROPIC_BASE_URL` at a local masking relay when `masker` is non-empty. */
-export function claudeRelay(env: Record<string, string | undefined>, masker?: Masker): ClaudeRelay | undefined {
+function readSettingsBaseUrl(file: string): string | undefined {
+  if (!existsSync(file)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { env?: Record<string, unknown> };
+    const url = parsed?.env?.ANTHROPIC_BASE_URL;
+    return typeof url === "string" && url.trim() ? url.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Points both `env.ANTHROPIC_BASE_URL` and the session's `--settings` overlay `env.ANTHROPIC_BASE_URL` at a local
+ * masking relay, forwarding to the upstream URL from the overlay, process env, `~/.claude/settings.json`, or default. */
+export function claudeRelay(env: Record<string, string | undefined>, masker?: Masker, args: string[] = []): ClaudeRelay | undefined {
   if (!masker || masker.empty) return undefined;
-  const target = env.ANTHROPIC_BASE_URL || DEFAULT_ANTHROPIC_ENDPOINT;
+  const settingsIdx = args.indexOf("--settings");
+  const overlayFile = settingsIdx >= 0 ? args[settingsIdx + 1] : undefined;
+  const overlayUrl = overlayFile ? readSettingsBaseUrl(overlayFile) : undefined;
+  const userSettingsFile = join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homedir(), ".claude"), "settings.json");
+  const userUrl = readSettingsBaseUrl(userSettingsFile);
+  const target = overlayUrl || env.ANTHROPIC_BASE_URL || userUrl || DEFAULT_ANTHROPIC_ENDPOINT;
   const relay = startClaudeRelay(target, masker);
   env.ANTHROPIC_BASE_URL = relay.url;
+  if (overlayFile && existsSync(overlayFile)) {
+    try {
+      const overlay = JSON.parse(readFileSync(overlayFile, "utf8")) as Record<string, unknown>;
+      const overlayEnv = (overlay.env && typeof overlay.env === "object" && !Array.isArray(overlay.env) ? overlay.env : {}) as Record<string, unknown>;
+      overlayEnv.ANTHROPIC_BASE_URL = relay.url;
+      overlay.env = overlayEnv;
+      const tmp = `${overlayFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(overlay)}\n`, { mode: 0o600 });
+      renameSync(tmp, overlayFile);
+    } catch {}
+  }
   return relay;
 }

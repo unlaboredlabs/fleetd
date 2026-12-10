@@ -187,7 +187,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     ? acpDriver(sessionId, spec)
     : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   // agy on a Gemini key talks to its endpoint through a relay that renames models when needed and masks secrets.
-  const relay = spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, masker);
+  const relay = spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, masker, args);
   // fx on the workspace's OpenAI key gets it through a relay that holds it and masks secrets in outbound requests.
   const keyRelay = fxKeyRelay(spec, env, masker);
   let live: Live | undefined;

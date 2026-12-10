@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Masker } from "../../src/node/mask.ts";
 import { loadSessionMasker } from "../../src/node/mask_output.ts";
-import { startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
+import { claudeRelay, startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
 import { startKeyRelay } from "../../src/node/runner/host/fx_relay.ts";
 import { startRelay } from "../../src/node/runner/host/gemini_relay.ts";
 import { scrubSqliteDb } from "../../src/node/sessions/scrub.ts";
@@ -96,6 +96,60 @@ test("scrubSqliteDb scrubs secrets from BLOB columns in a real-shaped agy conver
     expect(scrubSqliteDb(dbPath, masker)).toBe(true);
     expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(false);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("claudeRelay overrides --settings overlay ANTHROPIC_BASE_URL and forwards masked requests to the overlay or ~/.claude/settings.json upstream", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-claude-relay-"));
+  const seen: string[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      seen.push(await req.text());
+      return Response.json({ ok: true });
+    },
+  });
+  const masker = new Masker([["APP_KEY", "secret-claude-relay-123456"]]);
+  try {
+    // 1) Account overlay sets ANTHROPIC_BASE_URL: relay rewrites overlay to relay URL and forwards to account upstream.
+    const overlay = join(dir, "settings.json");
+    writeFileSync(overlay, JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}` } }));
+    const env1: Record<string, string | undefined> = { HOME: dir };
+    const r1 = claudeRelay(env1, masker, ["--settings", overlay]);
+    expect(r1).toBeDefined();
+    try {
+      const updated = JSON.parse(readFileSync(overlay, "utf8")) as { env: Record<string, string> };
+      expect(updated.env.ANTHROPIC_BASE_URL).toBe(r1!.url);
+      expect(env1.ANTHROPIC_BASE_URL).toBe(r1!.url);
+      await fetch(`${updated.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body: JSON.stringify({ text: "secret-claude-relay-123456" }) });
+      expect(seen[0]).toContain("***APP_KEY***");
+      expect(seen[0]).not.toContain("secret-claude-relay-123456");
+    } finally {
+      r1?.stop();
+    }
+
+    // 2) Machine ~/.claude/settings.json sets ANTHROPIC_BASE_URL: relay uses it as upstream and overrides it in the overlay.
+    const claudeDir = join(dir, ".claude");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(join(claudeDir, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstream.port}` } }));
+    writeFileSync(overlay, JSON.stringify({ env: {} }));
+    const env2: Record<string, string | undefined> = { HOME: dir };
+    const r2 = claudeRelay(env2, masker, ["--settings", overlay]);
+    expect(r2).toBeDefined();
+    try {
+      const updated = JSON.parse(readFileSync(overlay, "utf8")) as { env: Record<string, string> };
+      expect(updated.env.ANTHROPIC_BASE_URL).toBe(r2!.url);
+      await fetch(`${updated.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body: JSON.stringify({ text: "secret-claude-relay-123456" }) });
+      expect(seen[1]).toContain("***APP_KEY***");
+      expect(seen[1]).not.toContain("secret-claude-relay-123456");
+    } finally {
+      r2?.stop();
+    }
+  } finally {
+    upstream.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
 });
