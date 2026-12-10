@@ -19,22 +19,22 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Where the bucket is served: the one place to change it.
-const BASE = "https://media.unlabored.net";
-const BUCKET = "fleetd-media";
+export const BASE = "https://media.unlabored.net";
+export const BUCKET = "fleetd-media";
 const SITE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(SITE, "home.html");
 const TYPES = { jpg: "image/jpeg", mp4: "video/mp4", webm: "video/webm" };
-const MEDIA = /^showcase-[a-z0-9-]+\.(jpg|mp4|webm)$/u;
+export const MEDIA = /^showcase-[a-z0-9-]+\.(jpg|mp4|webm)$/u;
 // A path to a media file in an attribute (src, srcset): "/showcase-x.jpg" or "..., /showcase-x.jpg 2800w".
 const LITERAL = /(?<=["'\s,=])\/(showcase-[a-z0-9-]+\.(?:jpg|mp4|webm))(?=[\s"',>])/gu;
 // The clips' script picks a clip by name from this map, filled by the build; empty, it loads /<name>.
 const MAP = "var fleetdMedia={};";
 
 /** The upload set: each media file in site/, by name, with its object key and Content-Type. */
-function files() {
+export function files() {
   return fs
     .readdirSync(SITE)
     .filter((name) => MEDIA.test(name))
@@ -48,7 +48,7 @@ function files() {
 }
 
 /** home.html with each media file in `urls` (name -> URL) loaded from there, and the rest from site/. */
-function rewrite(html, urls) {
+export function rewrite(html, urls) {
   const clips = Object.fromEntries([...urls].filter(([name]) => !name.endsWith(".jpg")));
   return html.replace(LITERAL, (whole, name) => urls.get(name) ?? whole).replace(MAP, `var fleetdMedia=${JSON.stringify(clips)};`);
 }
@@ -63,7 +63,7 @@ function referenced(html) {
 }
 
 /** name -> URL for each file BASE already serves. A query string skips Cloudflare's cache of an earlier 404. */
-async function served() {
+export async function served() {
   const probe = Date.now();
   const urls = new Map();
   await Promise.all(
@@ -164,12 +164,14 @@ function check() {
   console.log(`site/home.html names ${referenced(html).size} media files, all in the upload set of ${all.length}`);
 }
 
-const command = process.argv[2];
-if (command === "upload") await upload();
-else if (command === "build") await build();
-else if (command === "unchanged") process.exit(await unchanged());
-else if (command === "check") check();
-else {
-  console.error("usage: node media.mjs upload|build|unchanged|check");
-  process.exit(2);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const command = process.argv[2];
+  if (command === "upload") await upload();
+  else if (command === "build") await build();
+  else if (command === "unchanged") process.exit(await unchanged());
+  else if (command === "check") check();
+  else {
+    console.error("usage: node media.mjs upload|build|unchanged|check");
+    process.exit(2);
+  }
 }

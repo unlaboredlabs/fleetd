@@ -293,21 +293,23 @@ $ fleetd doctor
 - **Import** the GitHub repo `unlaboredlabs/fleetd`.
 - **Root Directory:** `site`
 - **Framework Preset:** Other
-- **Build Command:** Override on, left empty; `buildCommand` in `vercel.json` takes precedence. It unpacks the phone
-  app's over-the-air updates from the releases into `updates/` (`mobile-updates.sh fetch`, below), points the landing
-  page's clips and posters at R2 (`media.mjs build`, Media below), then runs Pagefind
-  1.5.2 on `docs/`, writing the docs' search index. Bump that version with the `pagefind` in
-  `docs/site/package-lock.json`, so the deployed index matches a local build.
-- **Output Directory:** leave the default; `outputDirectory` in `vercel.json` is `.`, the root directory as is (with a
-  build command, Vercel would otherwise look for a `public/` folder and fail)
+- **Build Command:** Override on, left empty; `buildCommand` in `vercel.json` takes precedence. It builds `docs/site`
+  into `docs/`, runs Pagefind 1.5.2 on `docs/` for the search index, and runs `node build.mjs` to assemble `dist/` with
+  only the static files the site serves (rewriting `dist/home.html` to load R2-hosted `showcase-*` clips and posters
+  from `media.unlabored.net`, and omitting those R2 files, `api/`, `README.md`, `vercel.json`, and scripts from the
+  deployment). Bump the Pagefind version with `docs/site/package-lock.json`, so the deployed index matches a local
+  build.
+- **Output Directory:** leave the default; `outputDirectory` in `vercel.json` is `dist`, built by `build.mjs`.
 - **Install Command:** Override on, left empty
 - **Production Branch:** `main`
 - **Ignored Build Step** (Settings → Git): leave it; `ignoreCommand` in `vercel.json` takes precedence. It runs
-  `mobile-updates.sh unchanged`, which skips a build (exit code 0) when the commit doesn't touch `site/` and, for
-  production, fleetd.sh already serves each channel's current updates, and then `media.mjs unchanged`, which builds
-  when production still serves a clip from Vercel that R2 now has. Vercel runs them from the root directory.
-- **Deploy Hook** (Settings → Git): one for `main`, saved as the repository's `SITE_DEPLOY_HOOK` Actions secret. A
-  release calls it once it has published new phone app updates; without it they go live with the next deploy.
+  `git diff --quiet HEAD^ HEAD -- . ../docs/site && node media.mjs unchanged`, skipping a build (exit code 0) when the
+  commit doesn't touch `site/` or `docs/site` and production already serves all R2 media. Vercel runs it from the root
+  directory.
+- **Deploy Hook** (Settings → Git): one for `main`, saved as the repository's `SITE_DEPLOY_HOOK` Actions secret.
+  `site-media.yml` calls it after uploading a new `showcase-*` recording if production still serves any clip from Vercel.
+- **Deployment Retention Policy** (Settings → Build and Deployment): keep a short retention window on previews,
+  canceled, errored, and superseded production deployments so old deployments do not accumulate storage.
 - **Domains:** `fleetd.sh` (production), and `www.fleetd.sh` redirecting to `fleetd.sh`.
 
 ## Media on R2
@@ -347,17 +349,24 @@ curl -fsSI "$(curl -fsS https://fleetd.sh/home | grep -o 'https://media.unlabore
 
 ## Phone app updates
 
-`/updates` serves the phone app's over-the-air update manifests (fleetd.sh/docs/mobile#updates). Each release puts
-its channel's on its GitHub release as `mobile-updates.tar.gz` (`build-release.yml`); `mobile-updates.sh fetch`
-unpacks edge's and the latest stable's into `updates/edge/` and `updates/stable/`, which git never holds. A
-`vercel.json` rewrite sends a request with the `expo-channel-name`, `expo-runtime-version` and `expo-platform`
-headers to `updates/<channel>/<runtime version>/<platform>`, a signed multipart body, and the `/updates` headers rule
-names its boundary and the expo-updates protocol version. A runtime version without a manifest gets a 404, and the app
-keeps the bundle it has. `app/mobile/scripts/updates.test.ts` checks the route against the files a release writes.
+`/updates` serves the phone app's over-the-air update manifests (fleetd.sh/docs/mobile#updates) straight from
+Cloudflare R2 (`fleetd-media`, under `media.unlabored.net/updates/<channel>/`), so OTA bundles never enter Vercel
+deployments and OTA releases or rollout ticks never redeploy the site. Each release still publishes
+`mobile-updates.tar.gz` on its GitHub release (`rollout.ts` for `edge`, `build-release.yml` for `stable`), and uploads
+the channel's content-addressed assets (immutable, skipped when already in R2), signed manifests, and
+`served.txt` / `updates.txt` (all `no-store`) to R2 with `site/mobile-updates.mjs upload`. Run the Site media workflow
+(`site-media.yml`, `node site/mobile-updates.mjs sync`) to re-sync R2 from GitHub releases if needed.
+
+In `vercel.json`, header-matching rewrites send `GET /updates` (by `expo-channel-name`, `eas-client-id`,
+`expo-runtime-version`, and `expo-platform`) to `media.unlabored.net/updates/<channel>/[stage10/|stage50/]<runtime>/<platform>`
+with the multipart boundary and `expo-updates` protocol headers; `/updates/<channel>/assets/<file>` redirects (302) to
+R2 so asset downloads never traverse Vercel bandwidth; and `/updates/<channel>/*` proxies `served.txt` and `updates.txt`
+from R2. A runtime version without a manifest gets a 404, and the app keeps the bundle it has.
+`app/mobile/scripts/updates.test.ts` checks the routes against the files a release writes.
 
 ```sh
 curl -sD - -o /dev/null https://<deployment>/updates -H 'expo-channel-name: edge' -H 'expo-platform: ios' \
-  -H "expo-runtime-version: $(curl -fsS https://<deployment>/updates/edge/updates.txt | awk '$1 == "ios" { print $2 }')"
+  -H "expo-runtime-version: $(curl -fsS https://<deployment>/updates/edge/served.txt | awk '$2 == "ios" { print $3; exit }')"
 ```
 
 ## Check a deployment

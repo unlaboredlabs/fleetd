@@ -41,7 +41,7 @@
 // build now: the feed of the newest passed build (a build that didn't change the app has none: the build that built
 // its app's, listed while it is, `feedBuild`), its files named by their full address in that build's release. The phone's
 // over-the-air updates go out after each merge (mobile-release.yml, D800) through stages of their own, by install
-// (phone-rollout.ts): every tick writes what each serves into edge's mobile-updates.tar.gz, and fleetd.sh deploys it.
+// (phone-rollout.ts): every tick writes what each serves to R2 (site/mobile-updates.mjs) and edge's mobile-updates.tar.gz.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -584,15 +584,21 @@ const tar = (args: string[]) => {
 };
 
 /**
- * Writes what each stage serves (`served`) into edge's mobile-updates.tar.gz when it changed, from the updates'
- * packages, and deploys fleetd.sh. With nothing listed it leaves what edge holds.
+ * Publishes what each stage serves (`served`) to R2 (site/mobile-updates.mjs) and edge's mobile-updates.tar.gz when it
+ * changed, from the updates' packages. Uploads to R2 before updating mobile-updates.tar.gz so a failed R2 upload is
+ * retried on the next tick. With nothing listed it leaves what edge holds.
  */
 async function servePhone(p: PhoneRollout, now: number, work: string, edge: Set<string>): Promise<void> {
   const s = served(p, now);
   if (s.length === 0) return;
   const text = servedText(s);
   const held = edge.has("mobile-updates.tar.gz") ? spawnSync("tar", ["-xzOf", download(TAG, "mobile-updates.tar.gz", join(work, "phone-held")), "./served.txt"], { encoding: "utf8" }) : undefined;
-  if (held?.status === 0 && held.stdout === text) return;
+  if (held?.status === 0 && held.stdout === text) {
+    const live = await fetch(`https://media.unlabored.net/updates/${TAG}/served.txt`, { cache: "no-store", signal: AbortSignal.timeout(10_000) })
+      .then((r) => (r.ok ? r.text() : undefined))
+      .catch(() => undefined);
+    if (live === text) return;
+  }
   const out = join(work, "phone-served");
   const dir = (id: string) => join(work, "phone-packages", id);
   for (const id of new Set(s.map((x) => x.from))) {
@@ -600,15 +606,17 @@ async function servePhone(p: PhoneRollout, now: number, work: string, edge: Set<
     tar(["-xzf", download(TAG, packageOf(id), join(work, "phone-download", id)), "-C", dir(id)]);
   }
   writeServed(s, dir, out);
+  if (DRY) {
+    console.log("dry run, not done: upload edge updates to R2");
+  } else {
+    const up = spawnSync(process.execPath, [join(import.meta.dir, "../../site/mobile-updates.mjs"), "upload", TAG, out, "--require-r2"], { stdio: "inherit" });
+    if (up.status !== 0) throw new Error(`site/mobile-updates.mjs upload ${TAG}: exited ${up.status ?? up.signal}`);
+  }
   const tarball = join(work, "mobile-updates.tar.gz");
   tar(["-czf", tarball, "-C", out, "."]);
   gh(["release", "upload", TAG, tarball, "--clobber"]);
   edge.add("mobile-updates.tar.gz");
   console.log(`mobile-updates.tar.gz:\n${text}`);
-  const hook = process.env.SITE_DEPLOY_HOOK;
-  if (DRY) console.log("dry run, not done: fleetd.sh's deploy");
-  else if (hook) await fetch(hook, { method: "POST" }).catch((e: unknown) => console.log(`the site's deploy hook failed: ${String(e)}`));
-  else console.log("::notice::No SITE_DEPLOY_HOOK secret: fleetd.sh serves these from its next deploy.");
 }
 
 /** Lists the update a package holds (mobile-release.yml's update job) and puts it on its first stage. */
