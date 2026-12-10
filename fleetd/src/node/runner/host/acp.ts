@@ -507,10 +507,11 @@ export class AcpDriver {
         }
         this.#sessionId = this.resumeId;
         this.#resumed = true;
-        // Neither harness reliably replaces the persisted system prompt on `session/resume` (fx ignores it; agy's
-        // `_meta` append is ephemeral per process). When the rendered prompt changed — or no hash exists yet for a
-        // pre-existing session — prepend one superseding block to the next user turn so it lives in conversation
-        // history, and record `.prompt-sha` only once that turn is sent.
+        // Both harnesses persist `session/new`'s system prompt across fresh processes, but neither replaces it on
+        // `session/resume` (fx ignores `systemPrompt` on resume; agy's `session/resume` `_meta` append is ephemeral
+        // per process). When the rendered prompt changed — or no hash exists yet for a pre-existing session — prepend
+        // one superseding block to the next user turn so it lives in conversation history, and record `.prompt-sha`
+        // only once that turn completes.
         if (this.lastPromptSha !== this.#promptSha) this.#queueSystemNote();
         return this.#ready(result, now, out);
       case "new":
