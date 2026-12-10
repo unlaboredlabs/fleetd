@@ -138,6 +138,25 @@ export function fromThreadKey(key: string): ModelAccount | undefined {
   return account && { provider, account };
 }
 
+/**
+ * Whether the lead of `machine` on its thread `threadId`, on a provider beside Claude, would launch now on another of
+ * that provider's accounts the workspace set up than its thread did: its owner's sign-in removed with the workspace's key
+ * there, or the key saved since. Its next turn then starts a fresh session on it, as a Claude lead's does
+ * (claude_accounts `leadAccountMoved`). Never onto the machine's own sign-in, which may be anyone's.
+ */
+export function leadMoved(db: HubDb, machine: string, threadId: string): boolean {
+  try {
+    const key = new ClaudeAccountStore(db).threadAccountKey(machine, threadId);
+    const was = key === undefined ? undefined : fromThreadKey(key);
+    const provider = PROVIDERS.find((p) => p.name === was?.provider);
+    if (was === undefined || provider === undefined) return false;
+    const on = new ModelAccountStore(db, provider).setup().runsOn({ hub: true }, machine);
+    return on.kind === "account" && modelAccountKey(provider.name, on.account) !== key;
+  } catch {
+    return false;
+  }
+}
+
 /** The key of the account a task of `order` on `model` would run on, on `machine` (its usage pause holds it); none
  * for a model no provider beside Claude runs, or the machine's own sign-in. */
 export function taskKey(db: HubDb, model: string | undefined, order: string | undefined, machine: string): string | undefined {
@@ -153,12 +172,12 @@ export function taskKey(db: HubDb, model: string | undefined, order: string | un
 }
 
 /** Why an order's agents on `model` have no account to run on anywhere; none when they have one. */
-export function orderRefusal(db: HubDb, model: string | undefined, order: string): Refusal | undefined {
+export function orderRefusal(db: HubDb, model: string | undefined, order: string, machine?: string): Refusal | undefined {
   const provider = providerOf(model);
   if (provider === undefined) return undefined;
   try {
     const setup = new ModelAccountStore(db, provider).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order));
+    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
     return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
   } catch {
     return undefined;

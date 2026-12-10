@@ -126,7 +126,7 @@ export class FakePorts implements TaskPorts {
   };
   doneWhenText = (b: { doneWhen: string[] }) => b.doneWhen.map((l, i) => `done:${i} ${l}`).join("; ");
   claudeAccountKey = () => undefined;
-  claudeRefusal = () => undefined;
+  claudeRefusal: (r: ProjectRef, order: string, profile?: string, machine?: string) => [string, string] | undefined = () => undefined;
   githubRefusal = () => undefined;
   told: { r: ProjectRef; text: string }[] = [];
   kept: { r: ProjectRef; kept: unknown; text: string }[] = [];

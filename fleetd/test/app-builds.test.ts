@@ -26,8 +26,20 @@ test("an agent key reports no app, and a report the schema doesn't admit is refu
   const kit = testHub();
   expect((await refusal(kit.call(kit.agent(), "app_build_report", { app: app() }))).code).toBe("forbidden");
   const phone = kit.device();
-  for (const bad of [{}, { app: { platform: "ios", version: "0.9.1" } }, { app: app({ platform: "mac" as AppBuild["platform"] }) }, { app: app({ version: "0.9\n1" }) }]) {
+  for (const bad of [{}, { app: { platform: "ios", version: "0.9.1" } }, { app: app({ platform: "web" as AppBuild["platform"] }) }, { app: app({ version: "0.9\n1" }) }]) {
     await expect(kit.call(phone, "app_build_report", bad)).rejects.toThrow();
   }
   expect(said).toHaveLength(0);
+});
+
+test("the desktop app reports its build and the renderer hot update its windows run, each new one a change", async () => {
+  const kit = testHub();
+  const mac = kit.device();
+  const desktop = { platform: "mac", version: "0.9.252", build: "0.9.252", update: "embedded" } satisfies AppBuild;
+  expect(await kit.call(mac, "app_build_report", { app: desktop })).toEqual({ changed: true });
+  // Linked again on the same build: no change, no line.
+  expect(await kit.call(mac, "app_build_report", { app: desktop })).toEqual({ changed: false });
+  // Its windows took a renderer hot update.
+  expect(await kit.call(mac, "app_build_report", { app: { ...desktop, update: "0.9.253" } })).toEqual({ changed: true });
+  expect(said).toEqual([expect.stringContaining("mac 0.9.252 (0.9.252) update embedded"), expect.stringContaining("mac 0.9.252 (0.9.252) update 0.9.253")]);
 });

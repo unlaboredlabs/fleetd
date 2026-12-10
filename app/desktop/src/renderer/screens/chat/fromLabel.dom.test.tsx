@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Texts between bots' leads render as just the centred quiet "Message to/from" label until clicked to expand in place,
 // clearly apart from ordinary lead bubbles; an agent or integration message still shows its FromLabel over an ordinary
-// bubble.
+// bubble. (Texts back to back with one bot group into one line: systemLines.test.ts.)
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -59,7 +59,7 @@ const msg = (seq: number, patch: Partial<ChatMessage>): ChatMessage => ({
 });
 const MESSAGES = [
   msg(1, { by: "Shop", lead: { handle: "N1" }, text: "Heads up: the webhook changed shape." }),
-  msg(2, { by: "Shop", lead: { handle: "N2" }, text: "Your checkout test pins the old one." }),
+  msg(2, { by: "Billing", lead: { handle: "N2" }, text: "Your checkout test pins the old one." }),
   msg(3, { author: "lead", text: "Thanks, updating the fixture." }),
   msg(4, { by: "storefront", lead: { handle: "N3", reply: "N2", to: "Shop" }, text: "Done: checkout reads the new shape." }),
   msg(5, { by: "sandbox-watch", text: "The sandbox is back to normal." }),
@@ -112,7 +112,7 @@ it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps 
   });
   expect(rows).toEqual([
     "relay:from Message from Shop [false]",
-    "relay:from Message from Shop [false]",
+    "relay:from Message from Billing [false]",
     "-: Thanks, updating the fixture.",
     "relay:to Message to Shop [false]",
     "from Message fromsandbox-watch: The sandbox is back to normal.",

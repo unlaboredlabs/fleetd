@@ -41,9 +41,11 @@
 # A numbered edge build (BUILD, D701) is also a release of its own, `build-<number>`: its pinned files (the Bun CLI's
 # builds and the desktop app's packages this run built), its feeds and, from the mobile job, its phone bundle. Nothing
 # there is ever replaced (a stapled app goes up under its own pin, macos-staple.sh), so a reader can't get half a build.
-# Then, last, the build goes into rollout.json on edge (rollout.ts add), which names it: hubs take it from there ring by
-# ring, and which build edge's latest-*.yml and phone bundle offer is the rollout's (rollout.ts tick), so a numbered
-# build doesn't upload them to edge.
+# Then, at once, the build goes into rollout.json on edge (rollout.ts add), which names it: hubs take it from there ring
+# by ring, and which build edge's latest-*.yml and phone bundle offer is the rollout's, so a numbered build doesn't
+# upload them to edge. Its desktop feeds move right there (the app takes a build as soon as it is listed): before the
+# edge copy, the old pins' pruning and the nightly copy, which nothing on the desktop app's way reads, so the Mac's feed
+# no longer waits the 2 minutes they take.
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
 # built; GITHUB_SHA without it), GITHUB_REF_NAME.
@@ -153,11 +155,16 @@ jq -n --arg channel "$CHANNEL" --arg version "$VERSION" --arg build "$BUILD" --a
 cat SHA256SUMS release.json
 jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
 
-# rolling <tag> <title> <notes>: points <tag> at this commit and makes its prerelease say so.
+# rolling <tag> <title> <notes> [keep]: points <tag> at this commit and makes its prerelease say so; with `keep`, an
+# existing release keeps its notes (edge's, once rollout.ts add wrote the rollout's there).
 rolling() {
   git push -f origin "${RELEASE_SHA}:refs/tags/$1"
   if gh release view "$1" >/dev/null 2>&1; then
-    gh release edit "$1" --prerelease --title "$2" --notes "$3"
+    if [ "${4:-}" = keep ]; then
+      gh release edit "$1" --prerelease --title "$2"
+    else
+      gh release edit "$1" --prerelease --title "$2" --notes "$3"
+    fi
   else
     gh release create "$1" --prerelease --latest=false --title "$2" --notes "$3"
   fi
@@ -203,12 +210,15 @@ if [ "$numbered" = true ]; then
   if [ ${#mine[@]} -gt 0 ]; then gh release upload "$own" "${mine[@]}" --clobber; fi
   if [ ${#feeds[@]} -gt 0 ]; then gh release upload "$own" "${feeds[@]}" --clobber; fi
   feeds=()
+  # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
+  # reads is up: the build's own release, and release.json and changes.json here in dist/.
+  BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" bun "$here/rollout.ts" add
 fi
 if [ "$CHANNEL" = edge ]; then
   notes="Rolling build of main at ${RELEASE_SHA} (${VERSION}), published after each merge."
   notes+=" Install: curl -fsSL https://fleetd.sh | sh"
   notes+=$'\n\n'"$upgrade"
-  rolling edge "Edge" "$notes"
+  rolling edge "Edge" "$notes" "$([ "$numbered" = true ] && echo keep)"
 else
   gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --title "fleetd $VERSION" --notes "$upgrade" --generate-notes
 fi
@@ -252,7 +262,3 @@ if [ "$CHANNEL" = edge ]; then
   upload nightly "$prev/nightly" ${nightly_feeds[@]+"${nightly_feeds[@]}"}
 fi
 
-if [ "$numbered" = true ]; then
-  # Hubs take the build from here, ring by ring (rollout.ts).
-  BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" bun "$here/rollout.ts" add
-fi

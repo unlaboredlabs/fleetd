@@ -42,15 +42,25 @@ export function rolloutId(path: string): string {
 }
 
 /**
- * The app `version` runs was pulled from the rollout (rollout.json): every build that carries it was pulled, or the app
- * itself (`appPulledAt` on any build that carries it: .github/release/rollout.ts `app-pull`). It goes back to the one before.
+ * The app `version` runs, or the renderer hot update `version` (renderer-hot.ts), was pulled from the rollout
+ * (rollout.json): every build that carries it was pulled, or the app itself (`appPulledAt` on any build that carries
+ * that app: .github/release/rollout.ts `app-pull`, which may name a later build that kept the app). It goes back to
+ * the one before. A build carries the app it lists as `appVersion`, and the hot updates of the commits it lists in
+ * `appCommits` (those of its own range that changed the app): a hot update goes out ahead of its build under a
+ * version whose metadata ends in its commit (`+day.commit`), but whose number and day can differ from the build's.
  */
 export function pulled(rollout: unknown, version: string): boolean {
   const builds = (rollout as { builds?: unknown } | null)?.builds;
   if (!Array.isArray(builds)) return false;
-  const mine = builds.filter(
-    (b): b is { appVersion?: unknown; pulledAt?: unknown; appPulledAt?: unknown } =>
-      b !== null && typeof b === "object" && (b as { appVersion?: unknown }).appVersion === version,
+  type Listed = { appVersion?: unknown; appCommits?: unknown; pulledAt?: unknown; appPulledAt?: unknown };
+  const listed = builds.filter((b): b is Listed => b !== null && typeof b === "object");
+  const commit = /\+\d{8}\.([0-9a-f]{7,40})$/.exec(version)?.[1];
+  const holds = (b: Listed): boolean =>
+    commit !== undefined && Array.isArray(b.appCommits) && b.appCommits.some((c) => typeof c === "string" && c.startsWith(commit));
+  const mine = listed.filter((b) => b.appVersion === version || holds(b));
+  const apps = new Set<unknown>(mine.map((b) => b.appVersion).filter((v) => typeof v === "string"));
+  return (
+    mine.length > 0 &&
+    (mine.every((b) => typeof b.pulledAt === "string") || listed.some((b) => apps.has(b.appVersion) && typeof b.appPulledAt === "string"))
   );
-  return mine.length > 0 && (mine.every((b) => typeof b.pulledAt === "string") || mine.some((b) => typeof b.appPulledAt === "string"));
 }

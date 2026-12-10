@@ -320,8 +320,9 @@ export type ThreadRow =
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
    * `afterRelay`: the row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly.
+   * `relays`: one of two or more texts back to back with the same bot (relayRuns), drawn as one line until opened.
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean }
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -334,9 +335,56 @@ export type ThreadRow =
 export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
-  if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && a.afterRelay === b.afterRelay && sameItem(a.item, b.item);
+  if (a.t === "item" && b.t === "item")
+    return a.side === b.side && a.first === b.first && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
+};
+
+/**
+ * Texts back to back with one bot, sent or received: drawn as one line, "3 messages with Shop", that opens to each.
+ * `key`: the first text's row, so the run stays open as it grows; `head`: this row is that first one, which draws the
+ * line; `ids`: every text's message, to open them all with it.
+ */
+export interface RelayRun {
+  readonly key: string;
+  readonly bot: string;
+  readonly head: boolean;
+  readonly ids: readonly string[];
+}
+
+const sameRun = (a: RelayRun | undefined, b: RelayRun | undefined): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.key === b.key && a.bot === b.bot && a.head === b.head && a.ids.length === b.ids.length);
+
+/** The other bot a lead-to-lead text is with, sent or received; undefined for any other message. */
+const relayWith = (item: ChatItem): string | undefined => (isBotRelay(item) ? (senderOf(item)?.name ?? "another bot") : undefined);
+
+/**
+ * The rows with each run of two or more texts back to back with the same bot marked as one; any row between breaks it
+ * (a screen card too: withScreens marks them again, unmarking a text left alone).
+ */
+const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
+  const out: ThreadRow[] = [];
+  let run: Array<Extract<ThreadRow, { t: "item" }>> = [];
+  let bot: string | undefined;
+  const flush = () => {
+    const [head] = run;
+    const other = bot;
+    if (head !== undefined && other !== undefined && run.length > 1) {
+      const ids = run.map((r) => r.item.id);
+      out.push(...run.map((r, n) => ({ ...r, relays: { key: head.id, bot: other, head: n === 0, ids } })));
+    } else out.push(...run.map(({ relays: _, ...alone }) => alone));
+    run = [];
+  };
+  for (const row of rows) {
+    const other = row.t === "item" && row.side === "them" ? relayWith(row.item) : undefined;
+    if (other === undefined || other !== bot) flush();
+    bot = other;
+    if (other !== undefined && row.t === "item") run.push(row);
+    else out.push(row);
+  }
+  flush();
+  return out;
 };
 
 /**
@@ -373,7 +421,7 @@ export const withScreens = (
     out.push(row);
   }
   for (const s of byTime.slice(next)) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
-  return out;
+  return relayRuns(out);
 };
 
 const sameItem = (a: ChatItem, b: ChatItem): boolean => {
@@ -455,7 +503,7 @@ export const threadRows = (
     });
     prev = item;
   }
-  return rows;
+  return relayRuns(rows);
 };
 
 export interface Clock {

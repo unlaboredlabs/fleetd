@@ -56,4 +56,28 @@ describe("hub service", () => {
     await pending;
     expect(await cache.readAsync("http://devbox:4790")).toBeNull();
   });
+
+  it("says each time its link becomes live, a reconnect too, and not again while it stays live", () => {
+    const live = { phase: "live" as const, hub: "http://devbox:4790", protocol: 1 };
+    const fixture = {
+      version: 1 as const,
+      name: "links",
+      note: "",
+      now: "2026-12-10T12:00:00.000Z",
+      state: live,
+      frames: [
+        { t: "state" as const, state: live },
+        { t: "state" as const, state: live },
+        { t: "state" as const, state: { phase: "retrying" as const, hub: "http://devbox:4790", reason: "gone", retryAt: 0 } },
+        { t: "state" as const, state: live },
+      ],
+      calls: [],
+    };
+    const service = new HubService({ kind: "fixture", id: "hub", fixture });
+    let links = 0;
+    service.onLive(() => links++);
+    service.resync();
+    expect(links).toBe(2);
+    service.stop();
+  });
 });
