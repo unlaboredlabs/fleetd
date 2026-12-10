@@ -466,6 +466,30 @@ function writeFeeds(r: Rollout, now: number, work: string, filesOf: (build: stri
   }
 }
 
+/** The version of the renderer hot update a renderer.json names (its signed payload's), if it names one. */
+export function pageVersion(text: string): string | undefined {
+  try {
+    const payload = (JSON.parse(text) as { payload?: unknown }).payload;
+    const version = typeof payload === "string" ? (JSON.parse(payload) as { version?: unknown }).version : undefined;
+    return typeof version === "string" && version !== "" ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The renderer hot update versions a build carries, of `page` (the one edge serves as the build is listed): it, when
+ * its commit (its version's `+day.commit`) is one of the build's own `commits` (those since the build listed before
+ * it). The page went out ahead of its full build (desktop-renderer.yml) and can have another version than the build's
+ * app: a build of an older commit took its number first, a newer commit's build carries it, or the day turned. Listed
+ * here, a pull of the build pulls the page too (app/desktop/src/main/update-stage.ts `pulled`).
+ */
+export function carriedPages(page: string | undefined, commits: string[]): string[] {
+  const commit = page?.includes("+") ? page.slice(page.lastIndexOf(".") + 1) : "";
+  if (page === undefined || !/^[0-9a-f]{7,40}$/.test(commit)) return [];
+  return commits.some((c) => c.startsWith(commit)) ? [page] : [];
+}
+
 function add(): void {
   const build = process.env.BUILD ?? "";
   const version = process.env.VERSION ?? "";
@@ -478,6 +502,7 @@ function add(): void {
     return;
   }
   const changes = existsSync("changes.json") ? ((JSON.parse(readFileSync("changes.json", "utf8")) as { changes?: { commit: string; subject: string }[] }).changes ?? []) : [];
+  const page = readJson("renderer.json", pageVersion, undefined);
   const now = Date.now();
   const r = update(
     (r) => {
@@ -486,11 +511,12 @@ function add(): void {
       if (listed !== undefined && listed.commit !== commit) throw new Error(`${build} is already listed as ${listed.commit}'s build, not ${commit}'s`);
       if (listed !== undefined) return false;
       const since = r.builds[0]?.commit;
-      const fresh: string[] = [];
+      const fresh: { commit: string; subject: string }[] = [];
       for (const c of changes) {
         if (c.commit === since) break;
-        fresh.push(c.subject);
+        fresh.push(c);
       }
+      const pages = carriedPages(page, fresh.map((c) => c.commit));
       const entry: RolloutBuild = {
         build,
         version,
@@ -498,7 +524,8 @@ function add(): void {
         publishedAt: iso(now),
         sha256,
         ...(release.appVersion !== undefined ? { appVersion: release.appVersion } : {}),
-        notes: plainNotes(fresh).slice(0, 100),
+        notes: plainNotes(fresh.map((c) => c.subject)).slice(0, 100),
+        ...(pages.length > 0 ? { pages } : {}),
       };
       r.builds = [entry, ...r.builds];
       return true;

@@ -23,4 +23,16 @@ describe("update stage", () => {
     expect(pulled({ builds: [{ appVersion: "0.9.1+x", appPulledAt: "2026-11-23T15:00:00Z" }, { appVersion: v }] }, v)).toBe(false);
     expect(pulled(null, v)).toBe(false);
   });
+
+  it("pulls a renderer hot update with the build that lists it, whatever that build's own version", () => {
+    // The page went out as 0.9.7 of commit c; the build that carries it is 0.9.7 of commit d, the next day.
+    const page = "0.9.7+20261210.ccccccc";
+    const build = { appVersion: "0.9.7+20261211.ddddddd", pages: [page] };
+    const at = "2026-12-11T10:00:00Z";
+    expect(pulled({ builds: [build] }, page)).toBe(false);
+    expect(pulled({ builds: [{ ...build, pulledAt: at }] }, page)).toBe(true);
+    expect(pulled({ builds: [{ ...build, appPulledAt: at }] }, page)).toBe(true);
+    // Another build's pull leaves it.
+    expect(pulled({ builds: [build, { appVersion: "0.9.6+20261210.bbbbbbb", pulledAt: at }] }, page)).toBe(false);
+  });
 });

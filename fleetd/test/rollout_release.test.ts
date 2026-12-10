@@ -91,3 +91,32 @@ test("a build number listed for one commit is never listed for another: the publ
   );
   expect(readFileSync(join(releases, "edge/rollout.json"), "utf8")).toBe(before);
 });
+
+test("a build lists the renderer hot update of its commits that went out ahead of it, and pulling the build pulls it", async () => {
+  // As desktop-renderer.yml puts it on edge: commit c's page went out as 0.9.13 on Dec 10 (renderer-plan.sh).
+  const page = "0.9.13+20261210.ccccccc";
+  const manifest = (version: string) => JSON.stringify({ payload: JSON.stringify({ version, file: "renderer-x.bin" }), signature: "s" });
+  writeFileSync(join(releases, "edge/renderer.json"), manifest(page));
+  const dist = join(home.dir, "dist-pages");
+  mkdirSync(dist, { recursive: true });
+  mkdirSync(join(releases, "build-0.9.13"), { recursive: true });
+  writeFileSync(join(dist, "release.json"), JSON.stringify({ sha256: { "fleetd-bun-linux-x64": "e".repeat(64) }, appVersion: "0.9.13+20261211.ddddddd" }));
+  // Edge built the newer commit d in its place (the queue keeps the newest), after midnight: its version differs in
+  // both its commit and its day.
+  const changes = (...commits: string[]) => JSON.stringify({ changes: commits.map((commit) => ({ commit, subject: `s ${commit.slice(0, 3)}` })) });
+  writeFileSync(join(dist, "changes.json"), changes("d".repeat(40), "c".repeat(40), "1".repeat(40)));
+  await rollout(["add"], dist, { BUILD: "0.9.13", VERSION: "0.9.13+20261211.ddddddd", RELEASE_SHA: "d".repeat(40) });
+  const listed = () => JSON.parse(readFileSync(join(releases, "edge/rollout.json"), "utf8")) as { builds: { build: string; pages?: string[] }[] };
+  expect(listed().builds.find((b) => b.build === "0.9.13")?.pages).toEqual([page]);
+  // A page of a commit the build doesn't hold (a newer one's, out before its build) isn't the build's.
+  writeFileSync(join(releases, "edge/renderer.json"), manifest("0.9.14+20261211.eeeeeee"));
+  mkdirSync(join(releases, "build-0.9.14"), { recursive: true });
+  writeFileSync(join(dist, "changes.json"), changes("f".repeat(40), "d".repeat(40)));
+  await rollout(["add"], dist, { BUILD: "0.9.14", VERSION: "0.9.14+20261211.fffffff", RELEASE_SHA: "f".repeat(40) });
+  expect(listed().builds.find((b) => b.build === "0.9.14")?.pages).toBeUndefined();
+  // The app's own check, as it reads rollout.json: the page goes with its build's pull, and only then.
+  const { pulled } = await import("../../app/desktop/src/main/update-stage.ts");
+  expect(pulled(listed(), page)).toBe(false);
+  await rollout(["pull", "0.9.13"]);
+  expect(pulled(listed(), page)).toBe(true);
+});

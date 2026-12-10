@@ -7,7 +7,8 @@
 # It waits only for the checks this page needs, run here beside its build: the desktop app's typecheck and unit tests.
 # The merge train ran CI in full on the merged tree before the merge, and CI's run on main still gates every full build
 # (edge.yml). The page's version and whether it still may go out are renderer-plan.sh's: a page never replaces a newer
-# commit's, nor goes out once edge's full build holds its commit (that app carries it).
+# commit's, nor goes out once a build that holds its commit is tagged (that app carries it). The build that carries the
+# page lists its version (rollout.ts `add`), so pulling that build pulls the page too.
 #
 # Pull requests that change it build and check the page, and publish nothing.
 name: Desktop renderer
@@ -46,7 +47,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -178,7 +178,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/renderer"
           gh release download edge -R "$GITHUB_REPOSITORY" -p renderer.json -O "$RUNNER_TEMP/held.json" 2>/dev/null || true
-          # Never over a newer commit's page, nor once edge's full build holds this commit.
+          # Never over a newer commit's page, nor once a build tagged holds this commit.
           .github/release/renderer-plan.sh publishable "$RUNNER_TEMP/held.json" || exit 0
           archive="$(jq -r .file "$dir/payload.json")"
           gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$archive" --clobber

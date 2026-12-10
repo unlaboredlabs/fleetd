@@ -1,9 +1,12 @@
 // The desktop app's renderer hot update goes out on its own (.github/workflows/desktop-renderer.yml), never behind
 // edge.yml's one build slot or CI's whole run, gated only on the checks the page needs; renderer-plan.sh gives it the
-// version edge's build of its commit will have, and never lets it replace a newer commit's page.
+// number edge's next build takes, never above that of the build that carries it, and never lets it replace a newer
+// commit's page. The build that carries it lists its version (rollout.ts `add`, rollout_release.test.ts).
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { carriedPages } from "../../.github/release/rollout.ts";
+import { pulled } from "../../app/desktop/src/main/update-stage.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const yaml = (name: string) => Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", name), "utf8")) as Record<string, any>;
@@ -40,8 +43,9 @@ const minor = readFileSync(join(ROOT, ".github/release/minor"), "utf8").trim();
 
 /**
  * renderer-plan.sh run for MINE against stand-ins: curl answers edge's release.json (`edge`), gh the compare API by
- * `relations` ("<base>...<head>": its status; any other pair is "diverged") and edge.yml's running builds (`running`),
- * and origin holds the build tags `tags`. Its status, stdout and stderr.
+ * `relations` ("<base>...<head>": its status, `ONE` standing for the commit the tags are on; any other pair is
+ * "diverged") and edge.yml's running builds (`running`, which it no longer asks), and origin holds the build tags
+ * `tags`. Its status, stdout and stderr.
  */
 function rendererPlan(
   args: string[],
@@ -59,8 +63,8 @@ function rendererPlan(
   run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
   for (const t of tags) run(["git", "push", "-q", "origin", `${one}:refs/tags/build-${minor}.${t}`]);
   writeFileSync(join(dir, "bin/curl"), `#!/bin/sh\nprintf '%s' '${edge === undefined ? "" : JSON.stringify(edge)}'\n`);
-  for (const [pair, status] of Object.entries(relations)) writeFileSync(join(dir, "rel", pair.replace("...", "_")), status);
-  writeFileSync(join(dir, "running"), running.join("\n"));
+  for (const [pair, status] of Object.entries(relations)) writeFileSync(join(dir, "rel", pair.replace("ONE", one).replace("...", "_")), status);
+  writeFileSync(join(dir, "running"), running.map((r) => r.replace("ONE", one)).join("\n"));
   writeFileSync(
     join(dir, "bin/gh"),
     `#!/bin/sh\ncase "$2" in\n` +
@@ -80,21 +84,41 @@ function rendererPlan(
 
 const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
 
-test("a renderer hot update takes the number edge's build of its commit will have", () => {
+test("a renderer hot update takes the number edge's next build takes, never one above its own build's", () => {
   const edge = { commit: OLDER, build: `${minor}.5` };
-  // Nothing building: the number after the newest build's.
+  // Nothing building: the number after the newest build's, as build-release.yml's plan gives the next build.
   expect(rendererPlan(["version"], { edge, tags: [4, 5] }).out).toBe(`${minor}.6+${day}.ccccccc`);
   // Edge's own build counts when its tag is missing.
   expect(rendererPlan(["version"], { edge: { commit: OLDER, build: `${minor}.7` }, tags: [4, 5] }).out).toBe(`${minor}.8+${day}.ccccccc`);
-  // An older commit's build running takes that number: this commit's build comes after it.
-  const behind = rendererPlan(["version"], { edge, tags: [5], running: [OLDER], relations: { [`${OLDER}...${MINE}`]: "ahead" } });
-  expect(behind.out).toBe(`${minor}.7+${day}.ccccccc`);
-  // A running build of this commit, or of a newer one that holds it, carries this page: no step.
-  expect(rendererPlan(["version"], { edge, tags: [5], running: [MINE] }).out).toBe(`${minor}.6+${day}.ccccccc`);
-  expect(rendererPlan(["version"], { edge, tags: [5], running: [NEWER], relations: { [`${NEWER}...${MINE}`]: "behind" } }).out).toBe(`${minor}.6+${day}.ccccccc`);
+  // An older commit's build still running, its tag already made (publish.sh tags it, then publishes for minutes): it
+  // has its number, and this commit's build takes the next, this page's. Counted once, never twice.
+  const tagged = rendererPlan(["version"], { edge, tags: [6], running: ["ONE"], relations: { [`ONE...${MINE}`]: "ahead" } });
+  expect(tagged.out).toBe(`${minor}.7+${day}.ccccccc`);
+  // One not tagged yet takes this number first: the page goes out under it, below its own build's (that build lists it).
+  expect(rendererPlan(["version"], { edge, tags: [5], running: [OLDER], relations: { [`${OLDER}...${MINE}`]: "ahead" } }).out).toBe(`${minor}.6+${day}.ccccccc`);
   // Edge's build already holds this commit: its app carries the page, and nothing is built.
   expect(rendererPlan(["version"], { edge: { commit: NEWER, build: `${minor}.6` }, tags: [6], relations: { [`${MINE}...${NEWER}`]: "ahead" } }).out).toBe("skip");
   expect(rendererPlan(["version"], { edge: { commit: MINE, build: `${minor}.6` }, tags: [6], relations: { [`${MINE}...${MINE}`]: "identical" } }).out).toBe("skip");
+});
+
+test("the build that carries a page lists the page's version, when edge batched its commit or the day turned", () => {
+  // The page of c, as renderer-plan.sh gives it, and the versions the build carrying c can have (build-release.yml's
+  // plan: the same next number, its own commit and day).
+  const page = rendererPlan(["version"], { edge: { commit: OLDER, build: `${minor}.5` }, tags: [5] }).out;
+  expect(page).toBe(`${minor}.6+${day}.ccccccc`);
+  const at = "2026-12-11T10:00:00Z";
+  for (const [why, version, commits] of [
+    ["the same commit's build", page, [MINE, OLDER]],
+    ["a newer commit's build that carries c (edge.yml builds the newest waiting commit)", `${minor}.6+${day}.ddddddd`, [NEWER, MINE, OLDER]],
+    ["the same commit's build after midnight", `${minor}.6+29991231.ccccccc`, [MINE, OLDER]],
+  ] as const) {
+    const pages = carriedPages(page, [...commits]);
+    expect([why, pages]).toEqual([why, [page]]);
+    expect([why, pulled({ builds: [{ appVersion: version, pages, pulledAt: at }] }, page)]).toEqual([why, true]);
+    expect([why, pulled({ builds: [{ appVersion: version, pages, appPulledAt: at }] }, page)]).toEqual([why, true]);
+  }
+  // A build without c (the one before it) doesn't carry it.
+  expect(carriedPages(page, [OLDER])).toEqual([]);
 });
 
 test("a renderer hot update never replaces a newer commit's page", () => {
@@ -110,6 +134,9 @@ test("a renderer hot update never replaces a newer commit's page", () => {
   expect(publishable(page(NEWER), { [`${MINE}...ddddddd`]: "ahead" })).not.toBe(0);
   // Commits that can't be placed on one line: it stays, and says so.
   expect(publishable(page(NEWER), {})).not.toBe(0);
+  // A build that holds this commit was tagged while this one built: its listing names the page edge serves then.
+  const tagged = rendererPlan(["publishable", "$DIR/held.json"], { edge, held: page(OLDER), tags: [6], relations: { [`${MINE}...bbbbbbb`]: "behind", [`${MINE}...ONE`]: "ahead" } });
+  expect([tagged.status, tagged.log]).toEqual([1, expect.stringContaining("newest build tag")]);
   // Edge's full build landed while this one built, holding its commit.
   expect(publishable(page(OLDER), { [`${MINE}...bbbbbbb`]: "behind", [`${MINE}...${NEWER}`]: "ahead" }, { commit: NEWER })).not.toBe(0);
 });

@@ -42,15 +42,20 @@ export function rolloutId(path: string): string {
 }
 
 /**
- * The app `version` runs was pulled from the rollout (rollout.json): every build that carries it was pulled, or the app
- * itself (`appPulledAt` on any build that carries it: .github/release/rollout.ts `app-pull`). It goes back to the one before.
+ * The app `version` runs, or the renderer hot update `version` (renderer-hot.ts), was pulled from the rollout
+ * (rollout.json): every build that carries it was pulled, or the app itself (`appPulledAt` on any build that carries
+ * it: .github/release/rollout.ts `app-pull`). It goes back to the one before. A build carries the app it lists as
+ * `appVersion`, and the hot updates it lists in `pages`: one that went out ahead of it under another version.
  */
 export function pulled(rollout: unknown, version: string): boolean {
   const builds = (rollout as { builds?: unknown } | null)?.builds;
   if (!Array.isArray(builds)) return false;
+  type Listed = { appVersion?: unknown; pages?: unknown; pulledAt?: unknown; appPulledAt?: unknown };
   const mine = builds.filter(
-    (b): b is { appVersion?: unknown; pulledAt?: unknown; appPulledAt?: unknown } =>
-      b !== null && typeof b === "object" && (b as { appVersion?: unknown }).appVersion === version,
+    (b): b is Listed =>
+      b !== null &&
+      typeof b === "object" &&
+      ((b as Listed).appVersion === version || (Array.isArray((b as Listed).pages) && ((b as Listed).pages as unknown[]).includes(version))),
   );
   return mine.length > 0 && (mine.every((b) => typeof b.pulledAt === "string") || mine.some((b) => typeof b.appPulledAt === "string"));
 }
