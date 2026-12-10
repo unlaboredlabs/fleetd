@@ -168,12 +168,12 @@ test("a person's new thread on a ready PR sends it back to review; a new comment
 
 test("the agent's verdict is posted on the PR as one comment, edited on each re-review; never an approval", async () => {
   const { k, posted, reviews } = lab();
-  const report = async (taskId: string, sha: string, findings: unknown[], summary = "clean") => {
+  const report = async (taskId: string, sha: string, findings: unknown[], summary = "clean", resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
     const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
     const nonBlocking = findings.length - blocking;
     k.db.conn
       .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings }));
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings, ...(resolved ? { resolved } : {}) }));
     await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
   };
   k.pr(10, "fleetd/T10-a", { "a.md": "a\n" });
@@ -195,7 +195,10 @@ test("the agent's verdict is posted on the PR as one comment, edited on each re-
   await k.train.step(REPO);
   const moved = k.change(10);
   expect(moved.headSha).not.toBe(change.headSha);
-  await report("T51", moved.headSha, [{ severity: "nonBlocking", path: "b.md", line: 1, claim: "nit" }]);
+  await report("T51", moved.headSha, [{ severity: "nonBlocking", path: "b.md", line: 1, claim: "nit" }], "clean", [
+    { id: "M1", status: "fixed", why: "fixed" },
+    { id: "M2", status: "fixed", why: "fixed" },
+  ]);
   await reviews.posted();
   expect(posted.map((p) => [p.method, p.path])).toEqual([
     ["POST", `repos/${REPO}/issues/10/comments`],
