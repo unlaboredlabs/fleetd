@@ -134,9 +134,13 @@ export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; 
     return [];
   }
   if (opts?.excludePatchId !== undefined) {
+    // Only blind active same-round tasks on this patch: resolved/superseded tasks belong to a prior round whose
+    // blocking findings the fresh reviewer on the new head (even with the same patch id) needs to read.
     const excluded = new Set(
       db.conn
-        .query<{ task_id: string }, [string]>("SELECT task_id FROM review_tasks WHERE patch_id = ?1")
+        .query<{ task_id: string }, [string]>(
+          "SELECT task_id FROM review_tasks WHERE patch_id = ?1 AND role NOT IN ('resolved', 'superseded')",
+        )
         .all(opts.excludePatchId)
         .map((r) => r.task_id),
     );

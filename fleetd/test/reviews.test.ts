@@ -157,3 +157,70 @@ test("reviewPrompt lists earlier must-fixes even on a fresh review without a pri
   expect(prompt).not.toContain("[review.delta]");
   expect(prompt).toContain("M1: `a.ts:1`: leaks the key");
 });
+
+test("a PR blocked by findings starts a fresh review when main is merged into it with the same patch id, while non-blocked PRs keep patch-id dedupe", async () => {
+  const { k, reviews } = lab();
+  const report = async (taskId: string, sha: string, findings: unknown[], resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
+    const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
+    const nonBlocking = findings.length - blocking;
+    k.db.conn
+      .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary: "checked", findings, ...(resolved ? { resolved } : {}) }));
+    await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
+  };
+
+  // 1. Blocked PR whose head moves via update-branch (main merged in, same patch id) gets a fresh review of the new head.
+  k.pr(15, "fleetd/T15-a", { "a.md": "a\n" });
+  const c1 = await k.enqueue(15);
+  expect(k.host.spawns.length).toBe(1);
+  await report("T50", c1.headSha, [
+    { severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 leaks the key", repro: { command: "bun test", output: "fail" } },
+  ]);
+  expect(k.change(15).state).toBe("reviewing");
+  expect((await reviews.again(k.change(15))).kind).toBe("blocked");
+
+  // Fix lands on main, then GitHub's update-branch merges main into PR #15: new head sha, identical patch id.
+  k.commitMain({ "fix-on-main.md": "fixed\n" });
+  expect(await k.train.github.updateBranch("acme/storefront", 15, false)).toBe("rebased");
+  const head2 = (await k.train.github.pull("acme/storefront", 15)).head.sha.toLowerCase();
+  expect(head2).not.toBe(c1.headSha);
+  expect(await k.train.github.patchId("acme/storefront", "main", head2)).toBe(c1.patchId!);
+
+  await k.train.step("acme/storefront");
+  expect(k.change(15).headSha).toBe(head2);
+  expect(k.host.spawns.length).toBe(2);
+  expect(k.host.spawns[1]!.prompt).toContain(head2);
+  expect(k.host.spawns[1]!.prompt).toContain("M1:");
+
+  await report("T51", head2, [], [{ id: "M1", status: "fixed", why: "fixed on main" }]);
+  expect(k.change(15).state).toBe("ready");
+  await k.settle();
+  expect(k.change(15).state).toBe("merged");
+
+  // 2. Non-blocked PRs (in-flight review and approved ready PR) keep patch-id dedupe when main is merged in.
+  k.pr(16, "fleetd/T16-b", { "b.md": "b\n" });
+  const c2 = await k.enqueue(16);
+  const spawnsAfterPr16 = k.host.spawns.length;
+  k.commitMain({ "other-main-1.md": "m1\n" });
+  expect(await k.train.github.updateBranch("acme/storefront", 16, false)).toBe("rebased");
+  const inFlightHead2 = (await k.train.github.pull("acme/storefront", 16)).head.sha.toLowerCase();
+  expect(inFlightHead2).not.toBe(c2.headSha);
+  expect(await k.train.github.patchId("acme/storefront", "main", inFlightHead2)).toBe(c2.patchId!);
+
+  await k.train.step("acme/storefront");
+  expect(k.change(16).headSha).toBe(inFlightHead2);
+  expect(k.host.spawns.length).toBe(spawnsAfterPr16);
+
+  // Clean verdict approves PR #16; another main merge on the ready PR also keeps patch-id dedupe and merges without re-review.
+  await report("T52", c2.headSha, []);
+  expect(k.change(16).state).toBe("ready");
+  k.commitMain({ "other-main-2.md": "m2\n" });
+  expect(await k.train.github.updateBranch("acme/storefront", 16, false)).toBe("rebased");
+  const readyHead3 = (await k.train.github.pull("acme/storefront", 16)).head.sha.toLowerCase();
+  expect(readyHead3).not.toBe(inFlightHead2);
+  expect(await k.train.github.patchId("acme/storefront", "main", readyHead3)).toBe(c2.patchId!);
+
+  await k.settle();
+  expect(k.host.spawns.length).toBe(spawnsAfterPr16);
+  expect(k.change(16).state).toBe("merged");
+});
