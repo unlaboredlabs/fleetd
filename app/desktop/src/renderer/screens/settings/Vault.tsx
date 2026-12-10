@@ -8,7 +8,7 @@
 // there). The lists hold metadata alone (vault_list): a value reaches this page only when the person reveals it, and
 // leaves it on a timer or as soon as the window loses focus.
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { VaultItemSummary, VaultStatusOutput } from "../../../shared/contracts";
 import { Button, Dialog, Field, InlineCode, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Segmented, Select, Text, toast } from "../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
@@ -48,6 +48,7 @@ import v from "./vault.module.css";
 type Adding = { readonly kind: "item"; readonly item: ItemKind } | { readonly kind: "paste" } | { readonly kind: "import" };
 
 const SCREEN: Readonly<Record<Whose["kind"], string>> = { team: "settings.vault", project: "settings.project-vault" };
+const EMPTY_ITEMS: readonly VaultItemSummary[] = [];
 
 /** The page an older hub shows in place of the vault. */
 function NoVault({ screen }: { screen: string }) {
@@ -78,13 +79,17 @@ function VaultList({ whose }: { whose: Whose }) {
   const status = useToolQuery("vault_status", {}, { enabled: live });
   // The vault key, at the foot of the workspace's vault: its owners' and admins' alone.
   const admin = useAdministers();
-  const listed = list.data?.items ?? [];
-  const items = shownItems(
-    listed.filter((i) => onPage(whose, i, team)),
-    filter,
-    query,
+  const listed = list.data?.items ?? EMPTY_ITEMS;
+  const items = useMemo(
+    () =>
+      shownItems(
+        listed.filter((i) => onPage(whose, i, team)),
+        filter,
+        query,
+      ),
+    [listed, whose, team, filter, query],
   );
-  const setAside = whose.kind === "team" && !trash ? listed.filter((i) => isSetAside(i, team)) : [];
+  const setAside = useMemo(() => (whose.kind === "team" && !trash ? listed.filter((i) => isSetAside(i, team)) : []), [whose, trash, listed, team]);
   const opened = items.find((i) => i.itemId === open) ?? null;
   const ref = useReveal<HTMLDivElement>("vault.import");
   const projectName = useProjectName();

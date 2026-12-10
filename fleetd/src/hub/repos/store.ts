@@ -47,6 +47,22 @@ export function of(db: Database, project: ProjectRef): ProjectRepo[] {
     .map(repoOf);
 }
 
+/** All repos grouped by `${machineId}\0${projectId}`, oldest first, in one query. */
+export function allByProject(db: Database): Map<string, ProjectRepo[]> {
+  const rows = db.query<Row, []>(`SELECT ${COLUMNS} FROM repos ORDER BY n`).all();
+  const out = new Map<string, ProjectRepo[]>();
+  for (const row of rows) {
+    const key = `${row.machine_id}\0${row.project_id}`;
+    let list = out.get(key);
+    if (!list) {
+      list = [];
+      out.set(key, list);
+    }
+    list.push(repoOf(row));
+  }
+  return out;
+}
+
 /** The repo's `n`: `R12` → 12. */
 export function number(repoId: RepoId): number | undefined {
   const n = Number.parseInt(repoId.slice(1), 10);

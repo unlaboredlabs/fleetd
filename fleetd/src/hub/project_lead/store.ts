@@ -36,15 +36,7 @@ type KeptRow = {
   review_level: string | null;
 };
 
-/** Undefined for a project with no row of its own. */
-export function kept(db: Database, r: ProjectRef): Kept | undefined {
-  const row = db
-    .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, merges, merge_mode, review_level FROM project_settings
-         WHERE machine_id = ? AND project_id = ?`,
-    )
-    .get(r.machineId, r.projectId);
-  if (!row) return undefined;
+function keptFromRow(row: KeptRow): Kept {
   const out: Kept = {};
   if (row.created_by_key !== null) out.createdBy = { keyId: row.created_by_key, name: row.created_by_name ?? "" };
   if (row.archived_ms !== null) out.archivedAt = isoMs(row.archived_ms);
@@ -53,6 +45,29 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
   if (row.issue_orders === 0) out.issueOrdersOff = true;
   if (mergerOf(row.merges) === "fleetd") out.merges = "fleetd";
   if (modeOf(row.merge_mode) === "verify_after") out.mergeMode = "verify_after";
+  return out;
+}
+
+/** Undefined for a project with no row of its own. */
+export function kept(db: Database, r: ProjectRef): Kept | undefined {
+  const row = db
+    .query<KeptRow, [string, string]>(
+      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, merges, merge_mode, review_level FROM project_settings
+         WHERE machine_id = ? AND project_id = ?`,
+    )
+    .get(r.machineId, r.projectId);
+  return row ? keptFromRow(row) : undefined;
+}
+
+/** All kept project settings in one query, keyed by `${machineId}\0${projectId}`. */
+export function keptAll(db: Database): Map<string, Kept> {
+  const rows = db
+    .query<KeptRow & { machine_id: string; project_id: string }, []>(
+      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, merges, merge_mode, review_level FROM project_settings`,
+    )
+    .all();
+  const out = new Map<string, Kept>();
+  for (const row of rows) out.set(`${row.machine_id}\0${row.project_id}`, keptFromRow(row));
   return out;
 }
 
