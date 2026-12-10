@@ -135,6 +135,14 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   const secondTaskId = "T51";
   task(secondTaskId, "review", url);
   const reviewer2: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: secondTaskId } };
+  // Before reporting, reviewer2 calling review_read must still see the prior round's blocking findings from head1
+  // even though head1 and head2 share the same patch id (while active siblings on head2 stay blinded).
+  const readByR2 = (await leadCalls(hub).handler("review_read")!(reviewer2, { op: "review_read" })) as {
+    prs: { pr: string; reviews: { taskId: string; prHeadSha?: string; items?: { severity: string; claim: string }[] }[] }[];
+  };
+  expect(readByR2.prs[0]!.reviews).toHaveLength(1);
+  expect(readByR2.prs[0]!.reviews[0]).toMatchObject({ taskId: "T50", prHeadSha: head1 });
+  expect(readByR2.prs[0]!.reviews[0]!.items?.map((i) => i.claim)).toEqual(["a.md:1 leaks the key"]);
   // Reviewer on head2 raises a single-company finding without repro, spawning a proof task (breaker/check) on head2.
   const v2 = (await leadCalls(hub).handler("review_verdict")!(reviewer2, {
     op: "review_verdict",
@@ -148,6 +156,11 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   const checkerTaskId = "T52";
   task(checkerTaskId, "review", url);
   const checker: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: checkerTaskId } };
+  // An active sibling/checker on the same round still cannot read reviewer2's active verdict on head2, only prior round's head1.
+  const readByChecker = (await leadCalls(hub).handler("review_read")!(checker, { op: "review_read" })) as {
+    prs: { pr: string; reviews: { taskId: string; prHeadSha?: string }[] }[];
+  };
+  expect(readByChecker.prs[0]!.reviews.map((r) => [r.taskId, r.prHeadSha])).toEqual([["T50", head1]]);
   const vCheck = (await leadCalls(hub).handler("review_verdict")!(checker, {
     op: "review_verdict",
     summary: "refuted on head2",
