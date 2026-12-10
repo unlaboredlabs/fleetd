@@ -218,8 +218,9 @@ export type SessionLaunch = {
  * team's Gemini key), `person` that person's own sign-in, kept on the node by `model_signin`. */
 export type ModelAccount = { provider: string; account: ClaudeAccount };
 
-/** SessionSummary.keyFallback. */
-export type KeyFallback = { provider: string; personId: PersonId; at: Timestamp };
+/** SessionSummary.keyFallback. `why`: `signed_out` when the person's sign-in was removed rather than their plan at its
+ * limit; absent: the limit. */
+export type KeyFallback = { provider: string; personId: PersonId; at: Timestamp; why?: "signed_out" };
 
 /** A person's or policy's answer to a tool permission prompt. */
 export type PermissionDecision = { behavior: "allow"; updatedInput?: unknown } | { behavior: "deny"; message: string };
@@ -591,6 +592,9 @@ export type FailureClass =
   /** The model declined to answer the turn (the API's stop reason `refusal`): the node drops that turn from the
    * session's conversation before its next turn, which the same request would be refused again in. */
   | "refused"
+  /** The person's own sign-in the session ran on is no longer on its machine, and the workspace's key isn't theirs to
+   * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
+  | "signed_out"
   | "other";
 
 export type RunFailure = {

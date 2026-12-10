@@ -126,6 +126,35 @@ test("a writer whose ChatGPT sign-in was refused says fx's words, with no machin
   k.hub.shutdown.abort();
 });
 
+test("a writer whose person removed their sign-in waits for one, never failing, then restarts in a fresh thread once a sign-in or key is there", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  await k.spawn("Dark mode");
+  k.ports.runs.set("s1", "r1");
+  // Nothing it may run on: the person signed out and members may not use the workspace's key.
+  k.ports.claudeRefusal = () => ["Connect your Google Antigravity to start this order.", "Open Settings › AI and sign in with Google."];
+  const gone = "The Google sign-in this agent ran on was removed, and the workspace's Gemini key isn't one it may go on on here.";
+  k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: { class: "signed_out", message: gone } });
+  await until(() => k.t.get("T1")?.queuedReason?.includes("Connect your Google Antigravity") === true);
+  const waiting = k.t.get("T1") as Task;
+  expect(waiting.state).toBe("queued");
+  expect(waiting.queuedReason).toBe("waits for a sign-in: Connect your Google Antigravity to start this order. Open Settings › AI and sign in with Google.");
+  expect(waiting.recovery?.count).toBe(0);
+  expect(k.ports.launches.length).toBe(1);
+  // Still waiting at the next look, never failed for it.
+  k.t.retrySoon();
+  await Bun.sleep(20);
+  expect(k.t.get("T1")?.state).toBe("queued");
+  expect(k.ports.launches.length).toBe(1);
+  // A sign-in or the key is there now: it restarts in a fresh thread, which the launch puts on that account.
+  k.ports.claudeRefusal = () => undefined;
+  k.t.retrySoon();
+  await until(() => k.ports.launches.length === 2);
+  expect(k.t.get("T1")?.state).toBe("running");
+  expect(k.t.get("T1")?.recovery?.count).toBe(0);
+  k.hub.shutdown.abort();
+});
+
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();

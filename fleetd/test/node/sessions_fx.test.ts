@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, write
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
-import { KEY_TEXT, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../../src/node/runner/fx_spec.ts";
+import { KEY_TEXT, SIGNIN_TEXT } from "../../src/node/runner/fx_spec.ts";
 import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 
 const home = tempHome();
@@ -94,11 +94,12 @@ test("a person's ChatGPT sign-in runs their agents in its folder without the wor
   try {
     // Not on this machine: it fails rather than run on the machine's own sign-in or the workspace's key.
     const before = existsSync(started) ? readFileSync(started, "utf8") : "";
-    expect((await launch("s1", on)).result).toMatchObject({ err: { message: SIGNIN_MISSING_TEXT } });
+    const gone = expect.stringContaining("The ChatGPT sign-in this agent ran on was removed");
+    expect((await launch("s1", on)).result).toMatchObject({ err: { message: gone } });
     expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe(before);
-    // Its run reads as a sign-in to make again, which the workspace shows the person, not as a failure of its own.
+    // Its run reads as a sign-in gone, which the workspace waits on for a sign-in or key, not as a failure of its own.
     await until("the run to fail", () => (summary("s1")?.latestRun?.status === "failed" ? true : undefined));
-    expect(service.store.runs("s1").find((r) => r.id === "r1")?.failure).toMatchObject({ class: "auth", message: SIGNIN_MISSING_TEXT });
+    expect(service.store.runs("s1").find((r) => r.id === "r1")?.failure).toMatchObject({ class: "signed_out", message: gone });
     mkdirSync(mine, { recursive: true, mode: 0o700 });
     writeFileSync(join(mine, "chatgpt-auth.json"), JSON.stringify({ access_token: "a", refresh_token: "r", account_id: "acct-1", expires_at_ms: Date.now() + 3_600_000, version: 1 }), { mode: 0o600 });
     expect((await launch("s2", on)).result).toMatchObject({ ok: { kind: "launched" } });

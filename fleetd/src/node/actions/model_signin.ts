@@ -219,6 +219,9 @@ const RENEW_MODEL = CATALOG.find((m) => m.company === "openai")!.id;
 export const resealSignin = (home: string, provider: string, personId: string, to: string): string | undefined =>
   resealTo(readSignin(personDir(home, provider, personId)), to, shown(personId, provider));
 
+/** Whether this machine holds the person's sign-in for `provider`. */
+export const holdsSignin = (home: string, provider: string, personId: string): boolean => readSignin(personDir(home, provider, personId)) !== undefined;
+
 /** The folder a session on the person's sign-in runs with; throws when this machine holds none, so it never runs on
  * the machine's own sign-in instead. */
 export function signinDirFor(home: string, provider: string, personId: string): string {

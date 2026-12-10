@@ -722,6 +722,12 @@ export class Tasks {
       const paused = this.ports.paused(machine);
       if (paused !== undefined) return { now: this.queue(stored, "guard", paused) };
     }
+    // A person's sign-in removed under it: it waits queued, saying what it needs, until a sign-in or the workspace's key
+    // is there for its work (a save in Settings › AI runs the queue again, leads/signed_in.ts), never fails for it.
+    if (fresh && task.recovery?.signature === "SignedOut") {
+      const refused = this.ports.claudeRefusal(r, task.workstreamId, task.profile);
+      if (refused !== undefined) return { now: this.queue(stored, "signin", `waits for a sign-in: ${refused.join(" ")}`) };
+    }
     // A fresh restart's handoff reads the node off the lock: it waits queued until that is in.
     let handoff: string | undefined;
     if (fresh) {

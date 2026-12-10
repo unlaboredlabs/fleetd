@@ -163,6 +163,24 @@ test("project_get offline is the cache as of the last sighting; hooks add their 
 });
 
 
+test("a session whose person's sign-in was removed moves its thread to the workspace's key, with a line in Usage that says so", async () => {
+  const k = kit();
+  const bob = ensureOwnerOn(k.hub.db.conn, "Bob", k.clock.now());
+  store(k.hub).machineUpsert(machine());
+  const node = fakeNode(k);
+  await node.ex.awaitLive("devbox");
+  node.event({ type: "snapshot", projects: [{ projectId: "app", title: "App", workspaceRoot: "/w/app", updatedAt: AT }], sessions: [session("s1")] });
+  await settle();
+  const accounts = new ClaudeAccountStore(k.hub.db);
+  accounts.setThreadAccountKey("devbox", "s1", `google:${bob.personId}`);
+  node.event({ type: "session_updated", ...session("s1", { status: "running", keyFallback: { provider: "google", personId: bob.personId, at: AT, why: "signed_out" } }) });
+  await settle();
+  expect(accounts.threadAccountKey("devbox", "s1")).toBe("google:hub");
+  expect(events(k.hub).page(0, ["usage.key_fallback"]).events.map((e) => [e.threadId, e.data])).toEqual([
+    ["s1", { personId: bob.personId, provider: "google", text: "Ran on the workspace key: Bob's Google sign-in was removed." }],
+  ]);
+});
+
 test("a session that went on on the workspace's key at its plan's limit moves its thread there once, with a line in Usage", async () => {
   const k = kit();
   const bob = ensureOwnerOn(k.hub.db.conn, "Bob", k.clock.now());
