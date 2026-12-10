@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import type { Virtualizer } from "@tanstack/react-virtual";
+import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { VirtualList } from "./VirtualList";
@@ -148,4 +149,46 @@ it("omits aria-label while inactive so hidden pooled lists do not collide with a
     await Promise.resolve();
   });
   expect(host.querySelector('[aria-label="Messages"]')).not.toBeNull();
+});
+
+it("scrollToIndex works after a VirtualList first mounts while inactive and later becomes active", async () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({ key: `k${String(i)}`, text: `row ${String(i)} tall` }));
+  const vref = createRef<Virtualizer<HTMLDivElement, Element>>();
+  const render = (active: boolean) =>
+    act(async () => {
+      root.render(
+        <VirtualList
+          items={items}
+          getKey={(r) => r.key}
+          estimateSize={60}
+          startAtEnd
+          followOutput
+          active={active}
+          virtualizerRef={vref}
+          renderItem={(r) => <span>{r.text}</span>}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+  await render(false);
+  await render(true);
+
+  const scroller = host.querySelector<HTMLDivElement>("[role=list]");
+  if (scroller === null || vref.current === null) throw new Error("missing scroller or virtualizer");
+  // happy-dom has no layout engine, so reflect the inner sizer's pixel height as scrollHeight for getMaxScrollOffset().
+  Object.defineProperty(scroller, "scrollHeight", {
+    configurable: true,
+    get: () => parseFloat((scroller.firstElementChild as HTMLElement | null)?.style.height ?? "0") || 0,
+  });
+  await act(async () => {
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new Event("scroll"));
+    await Promise.resolve();
+  });
+  await act(async () => {
+    vref.current?.scrollToIndex(39, { align: "end" });
+    await Promise.resolve();
+  });
+  expect(scroller.scrollTop).toBeGreaterThan(1000);
 });

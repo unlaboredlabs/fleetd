@@ -224,6 +224,7 @@ function PortalMenu({
 
 export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
   const [session, setSession] = useState<OpenSession | null>(null);
+  if (disabled && session !== null) setSession(null);
 
   const openAt = (el: HTMLElement, x: number, y: number) => {
     cancelLongPressOn(el);

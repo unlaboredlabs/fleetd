@@ -635,13 +635,15 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       }
     };
     if (wasInactiveRef.current) {
+      const firstShow = !mountedRef.current;
+      mountedRef.current = true;
       wasInactiveRef.current = false;
       scrolledWas.current = null;
       if (awayRef.current) {
         virtualizer.options.scrollEndThreshold = endThreshold(false);
         setAway(false);
       }
-      if (startAtEnd && initialIndex === undefined) snapToEnd(false);
+      if (startAtEnd && initialIndex === undefined && (!firstShow || items.length > 0)) snapToEnd(firstShow);
       return;
     }
     if (mountedRef.current) return;

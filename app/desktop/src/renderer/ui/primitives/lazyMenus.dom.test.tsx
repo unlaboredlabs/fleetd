@@ -177,3 +177,31 @@ it("ContextMenu opens on Shift+F10, forwards trigger props through a Tooltip-wra
   expect(mounts).toBe(1);
   expect(document.activeElement).toBe(btn);
 });
+
+it("ContextMenu does not spontaneously reopen when disabled toggles true while open and later back to false", async () => {
+  const render = (disabled: boolean) =>
+    act(async () => {
+      root.render(
+        <ContextMenu disabled={disabled} menu={() => <ContextMenuItem>Stop the lead</ContextMenuItem>}>
+          <button type="button">Title pill</button>
+        </ContextMenu>,
+      );
+      await Promise.resolve();
+    });
+
+  await render(false);
+  const btn = host.querySelector("button");
+  if (btn === null) throw new Error("missing trigger");
+
+  await act(async () => {
+    btn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    await Promise.resolve();
+  });
+  expect(document.body.querySelector("[role=menu]")?.textContent).toContain("Stop the lead");
+
+  await render(true);
+  expect(document.body.querySelector("[role=menu]")).toBeNull();
+
+  await render(false);
+  expect(document.body.querySelector("[role=menu]")).toBeNull();
+});
