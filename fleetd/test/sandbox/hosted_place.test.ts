@@ -13,7 +13,7 @@ import { Boxes, setBoxes } from "../../src/node/sandbox/remote/boxes.ts";
 import { BOX_DIR } from "../../src/node/sandbox/remote/bootstrap.ts";
 import { BOX_CLAUDE, BoxNotReady, hasBox, HostedDown, hostedBox, hostedPlace, hostedProbe, mirroredIn, mirrorNow, readRecord } from "../../src/node/place/hosted.ts";
 import { disksDir } from "../../src/node/place/image.ts";
-import { deliverOrderVar, orderEnvFile, orderScriptPath, sessionEnvScript } from "../../src/node/secrets/env.ts";
+import { deliverOrderVar, orderEnvFile, orderScriptPath, writeSessionEnv } from "../../src/node/secrets/env.ts";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { notStartedLine } from "../../src/hub/leads/cut_off.ts";
@@ -140,17 +140,13 @@ test("hostedPlace.start mirrors env.sh before syncIn so git gets the order's GH_
   mkdirSync(sessDir, { recursive: true, mode: 0o700 });
   deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_sync_token"));
   const envFile = join(sessDir, "env.sh");
-  writeFileSync(
+  writeSessionEnv(
     envFile,
-    sessionEnvScript(
-      envFile,
-      [
-        ["BOT_VAR", "from-bot"],
-        ["ANTHROPIC_API_KEY", "bot-sync-key"],
-      ],
-      orderEnvFile(home, "p1", "W1"),
-    ),
-    { mode: 0o600 },
+    [
+      ["BOT_VAR", "from-bot"],
+      ["ANTHROPIC_API_KEY", "bot-sync-key"],
+    ],
+    orderEnvFile(home, "p1", "W1"),
   );
 
   // Stand-in git binary that records what syncIn's git fetch/clone saw in its environment before running real git.
@@ -231,18 +227,14 @@ test("hostedPlace.start fallback setupAgain gets bot and order variables and nev
   deliverOrderVar(home, "p1", "W2", "GH_TOKEN", new TextEncoder().encode("ghs_order_setup_token"));
   deliverOrderVar(home, "p1", "W2", "SHARED", new TextEncoder().encode("from-order"));
   const envFile = join(sessDir, "env.sh");
-  writeFileSync(
+  writeSessionEnv(
     envFile,
-    sessionEnvScript(
-      envFile,
-      [
-        ["BOT_VAR", "from-bot"],
-        ["SHARED", "from-bot"],
-        ["ANTHROPIC_API_KEY", "bot-setup-key"],
-      ],
-      orderEnvFile(home, "p1", "W2"),
-    ),
-    { mode: 0o600 },
+    [
+      ["BOT_VAR", "from-bot"],
+      ["SHARED", "from-bot"],
+      ["ANTHROPIC_API_KEY", "bot-setup-key"],
+    ],
+    orderEnvFile(home, "p1", "W2"),
   );
 
   // Record a computer-image choice whose snapshot has been deleted at the provider so hostedPlace.start falls back to setupAgain.
