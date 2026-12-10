@@ -25,7 +25,7 @@ import type {
   WorkScope,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { RESUME_REFUSED, type WorktreeBase } from "../../shared/sessions.ts";
+import { RESUME_REFUSED, SIGNED_OUT_MARK, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
@@ -722,6 +722,13 @@ export class Tasks {
       const paused = this.ports.paused(machine);
       if (paused !== undefined) return { now: this.queue(stored, "guard", paused) };
     }
+    // A person's sign-in removed under it: it waits queued, saying what it needs, until a sign-in or the workspace's key
+    // is on its machine (a save in Settings › AI, and its spread to each machine, run the queue again:
+    // leads/signed_in.ts), never fails for it.
+    if (fresh && task.recovery?.signature === "SignedOut") {
+      const refused = this.ports.claudeRefusal(r, task.workstreamId, task.profile, machine);
+      if (refused !== undefined) return { now: this.queue(stored, "signin", `waits for a sign-in: ${refused.join(" ")}`) };
+    }
     // A fresh restart's handoff reads the node off the lock: it waits queued until that is in.
     let handoff: string | undefined;
     if (fresh) {
@@ -860,6 +867,8 @@ export class Tasks {
       }
       // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over.
       if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message, fromQueue);
+      // Its person's sign-in was removed and the workspace's key isn't its to go on on: it waits for one, never fails.
+      if (started.message.includes(SIGNED_OUT_MARK)) return this.signedOut(stored, started.message, fromQueue);
       return this.failToStart(stored, started.message, fromQueue);
     }
     const { thread: threadRef, branch, base } = started;
@@ -1286,6 +1295,14 @@ export class Tasks {
       );
     }
     return this.failToStart(stored, message, fromQueue);
+  }
+
+  /** A start the node refused as signed out: queued to wait for a sign-in or the key (`reserve`). */
+  private signedOut(stored: StoredTask, message: string, fromQueue: boolean): Task {
+    const task = stored.task;
+    const action = recovery.decide(recovery.signedOut(message), task.recovery, this.stopped(task, this.cutOffAt(task)), this.now(), Math.random(), recovery.RECOVERY_MAX);
+    if (action.kind === "resume") return this.recover(stored, action.recovery);
+    return this.failToStart(stored, action.kind === "escalate" ? `${message} Not restarted automatically: ${action.why}.` : message, fromQueue);
   }
 
   /** The handoff gathered for the task's fresh restart at this attempt; else starts gathering it, off the lock. */

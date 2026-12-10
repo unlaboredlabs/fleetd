@@ -486,7 +486,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             <Reply className={c.replyIcon} aria-hidden />
             <span className={c.replyQuote}>
               <Truncate size="xs" tone="quiet" expand="none">
-                {replyTo.quote === "" ? "Replying to the lead" : replyTo.quote}
+                {replyTo.quote !== "" ? replyTo.quote : replyTo.mine === true ? "Replying to your message" : "Replying to the lead"}
               </Truncate>
             </span>
             <button type="button" className={c.remove} aria-label="Don’t reply to it" onClick={onCancelReply}>

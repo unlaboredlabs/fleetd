@@ -11524,6 +11524,8 @@ export type KeyFallbackData = {
   provider: string;
   /** "Ran on the workspace key: Bob's Claude plan hit its limit." */
   text: string;
+  /** `signed_out`: the person's own sign-in was removed under running work; absent: their plan hit its limit. */
+  why?: "signed_out";
 };
 
 /** Fields `HubEvent.data` carries on usage.breaker and usage.resumed. */
@@ -12534,6 +12536,8 @@ export type WorkspaceUsageKeyFallback = {
   provider: string;
   /** "Ran on the workspace key: Bob's Claude plan hit its limit." */
   text: string;
+  /** `signed_out`: the person's own sign-in was removed under running work; absent: their plan hit its limit. */
+  why?: "signed_out";
 };
 
 /** One model lane's review usage and cost over the period (Usage › Review). */

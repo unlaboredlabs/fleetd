@@ -250,7 +250,7 @@ export interface ChatSend {
   readonly state: SendState;
   /** Sent with ⌘Enter: chat_send's `now`, kept for every resend. */
   readonly now?: boolean;
-  /** A reply: the lead's bubble it answers, kept for every resend. */
+  /** A reply: the bubble it answers (the lead's or yours), kept for every resend. */
   readonly replyTo?: ChatReplyTo;
   /** The skills named with `$name`, which the lead's copy lists. */
   readonly skills?: readonly string[];
@@ -352,6 +352,8 @@ export interface ChatItem {
   readonly leadWaiting?: string | undefined;
   /** Structured `@mentions` carried by this message (optimistic while sending, or from the hub). */
   readonly mentions?: readonly ChatMention[] | undefined;
+  /** A send's reply, while the hub doesn't have it yet: the bubble it answers (the hub's is `message.replyTo`). */
+  readonly replyTo?: ChatReplyTo | undefined;
   /** The hub's message: inline items, migrated history and the rest of its fields. */
   readonly message?: ChatMessage | undefined;
 }
@@ -394,6 +396,7 @@ const sendItem = (r: ChatSend): ChatItem => ({
   error: r.state.t === "failed" ? r.state.error : undefined,
   clientRequestId: r.clientRequestId,
   ...(r.mentions !== undefined && r.mentions.length > 0 ? { mentions: r.mentions } : {}),
+  ...(r.replyTo !== undefined ? { replyTo: r.replyTo } : {}),
 });
 
 /**

@@ -321,10 +321,10 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     }
     attachments.check(hub, caller, ids);
     await ensure(hub, r);
-    // Only a lead message of this chat is answered; any other names nothing, and the text goes as it is.
-    // A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
+    // Only a lead message of this chat, or the person's own, is answered; any other names nothing, and the text goes
+    // as it is. A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
     const tap = writer.author === "human" && input.replyTo === undefined ? offerTapped(hub, r, input.text) : undefined;
-    const answered = input.replyTo ? repliedIn(hub, r, input.replyTo) : tap?.message;
+    const answered = input.replyTo ? repliedIn(hub, { projectRef: r, author: writer.author, replyTo: input.replyTo, ...(writer.person ? { person: writer.person } : {}) }) : tap?.message;
     const replyTo = answered ? (input.replyTo ?? tap?.replyTo) : undefined;
     // A link the person wrote is a site they gave their project: allowed before its lead reads the message.
     if (writer.author === "human") allowPasted(hub, r, input.text, writer.by);
@@ -610,9 +610,15 @@ export function when(hub: Hub, message: ChatMessage): string {
 }
 
 /** The lead message of the project `to` names. */
-function repliedIn(hub: Hub, r: ProjectRef, to: ChatReplyTo): ChatMessage | undefined {
-  const m = chat(hub).byId(to.messageId);
-  return m && same(m.projectRef, r) && m.author === "lead" ? m : undefined;
+/**
+ * The message of this chat a reply answers: a lead message, or one of the replying person's own (the same person, or
+ * both without one on a hub of one person). Undefined for any other.
+ */
+function repliedIn(hub: Hub, reply: Pick<ChatMessage, "projectRef" | "author" | "person"> & { replyTo: ChatReplyTo }): ChatMessage | undefined {
+  const m = chat(hub).byId(reply.replyTo.messageId);
+  if (!m || !same(m.projectRef, reply.projectRef)) return undefined;
+  const own = reply.author === "human" && m.author === "human" && m.person?.personId === reply.person?.personId;
+  return m.author === "lead" || own ? m : undefined;
 }
 
 /**
@@ -636,8 +642,8 @@ function offerTapped(hub: Hub, r: ProjectRef, text: string): { message: ChatMess
   return { message, replyTo: { messageId: message.messageId, part: 0 } };
 }
 
-/** The lead message a reply answers. */
-const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn(hub, message.projectRef, message.replyTo) : undefined);
+/** The message a reply answers: the lead's, or the person's own. */
+const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn(hub, { ...message, replyTo: message.replyTo }) : undefined);
 
 /**
  * Into the lead's session, with its files: a plain send, which starts a turn or joins the running one, or with `now`

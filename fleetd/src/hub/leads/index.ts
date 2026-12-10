@@ -10,6 +10,7 @@ import { chat } from "../chat/index.ts";
 import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
+import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
@@ -501,14 +502,16 @@ export class Leads {
 
   /**
    * While no turn of the lead's runs (idle, or its last one failed: a turn Claude refused for its sign-in leaves its
-   * thread failed) and it would launch now on another Claude account than its session did (a key saved since).
+   * thread failed) and it would launch now on another account than its session did (a key saved since, or the owner's
+   * sign-in removed): Claude's, or its own provider's when it runs on Antigravity or OpenAI.
    */
   private accountMoved(r: ProjectRef): boolean {
     const lead = this.records.leadGet(r);
     if (!lead) return false;
     // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
     const thread = threadOf(lead);
-    return this.settled(r) && !threadOffClaude(this.hub, thread) && leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
+    if (!this.settled(r)) return false;
+    return threadOffClaude(this.hub, thread) ? modelLeadMoved(this.hub.db, thread.machineId, lead.threadId) : leadMoved(this.hub.db, r, lead.threadId, thread.machineId);
   }
 
   /**

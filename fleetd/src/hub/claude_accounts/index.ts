@@ -131,6 +131,16 @@ export class ClaudeAccountStore {
     return row?.account;
   }
 
+  /** All recorded thread account keys in one query, keyed by `${machineId}\0${threadId}`, for bulk replay. */
+  allThreadAccountKeys(): Map<string, string> {
+    const rows = this.db.conn
+      .query<{ machine_id: string; thread_id: string; account: string }, []>("SELECT machine_id, thread_id, account FROM thread_accounts")
+      .all();
+    const out = new Map<string, string>();
+    for (const r of rows) out.set(`${r.machine_id}\0${r.thread_id}`, r.account);
+    return out;
+  }
+
   setThreadAccount = (machineId: string, threadId: string, account: ClaudeAccount): void => this.setThreadAccountKey(machineId, threadId, accountKey(account));
 
   setThreadAccountKey(machineId: string, threadId: string, key: string): void {
@@ -213,10 +223,10 @@ export function leadMoved(db: HubDb, r: ProjectRef, threadId: string, runMachine
 }
 
 /** The refusal an order would meet anywhere, before any agent is spawned for it. */
-export function orderRefusal(db: HubDb, r: ProjectRef, order: string): Refusal | undefined {
+export function orderRefusal(db: HubDb, r: ProjectRef, order: string, machine?: string): Refusal | undefined {
   try {
     const setup = new ClaudeAccountStore(db).setup();
-    const on = setup.runsOn(whoseForTask(db, setup, order));
+    const on = setup.runsOn(whoseForTask(db, setup, order), machine);
     return on.kind === "refused" ? { message: on.message, fix: on.fix } : undefined;
   } catch (e) {
     return unread(e);
