@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, write
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
-import { KEY_TEXT, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../../src/node/runner/fx_spec.ts";
+import { KEY_TEXT, SIGNIN_TEXT } from "../../src/node/runner/fx_spec.ts";
 import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 
 const home = tempHome();
@@ -51,7 +51,7 @@ afterAll(async () => {
   home.done();
 });
 
-test("the workspace's OpenAI key runs fx via FLEETD_FX_API_KEY while a bot's OPENAI_API_KEY reaches shell commands only", async () => {
+test("the workspace's OpenAI key runs fx through the host's relay, never in fx's environment, while a bot's OPENAI_API_KEY reaches shell commands only", async () => {
   await call("project_env", {
     projectId: "p1",
     set: [
@@ -67,7 +67,10 @@ test("the workspace's OpenAI key runs fx via FLEETD_FX_API_KEY while a bot's OPE
     const { argv, env } = start();
     const fxHome = join(node, "sessions", "k1", "fx");
     expect(argv).toEqual(["acp", "--ask", "--model", "gpt-6-luna"]);
-    expect(env).toMatchObject({ FLEETD_FX_API_KEY: "team-key", OPENAI_API_KEY: "bot-openai-key", OPENAI_BASE_URL: "https://bot.devbox.example/v1", DATABASE_URL: "postgres://bot-prod/db", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
+    // fx starts without the workspace's key, under any name: its shell commands inherit what it starts with.
+    expect(env.FLEETD_FX_API_KEY).toBeUndefined();
+    expect(JSON.stringify(env)).not.toContain("team-key");
+    expect(env).toMatchObject({ OPENAI_API_KEY: "bot-openai-key", OPENAI_BASE_URL: "https://bot.devbox.example/v1", DATABASE_URL: "postgres://bot-prod/db", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
     // fx runs commands via `zsh -f` (which ignores BASH_ENV), so BASH_ENV must stay unset; otherwise the first
     // child `bash` process or `#!/bin/bash` script sources env.sh and clobbers per-command env overrides.
     expect(env.BASH_ENV).toBeUndefined();
@@ -78,11 +81,12 @@ test("the workspace's OpenAI key runs fx via FLEETD_FX_API_KEY while a bot's OPE
     });
     expect(child.status).toBe(0);
     expect(child.stdout).toBe("postgres://localhost/test|override-key");
-    // fx refuses a home others can write to; the workspace key reaches it only through FLEETD_FX_API_KEY.
+    // fx refuses a home others can write to; its settings name the host's relay to OpenAI, which holds the key.
     expect(statSync(fxHome).mode & 0o777).toBe(0o700);
     const settings = readFileSync(join(fxHome, "settings.json"), "utf8");
     expect(settings).not.toContain("team-key");
-    expect(JSON.parse(settings).providers.openai).toMatchObject({ base_url: "https://api.openai.com/v1", auth: { type: "bearer", env: "FLEETD_FX_API_KEY" } });
+    expect(statSync(join(fxHome, "settings.json")).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(settings).providers.openai).toMatchObject({ base_url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}$/), auth: { type: "none" } });
   } finally {
     await call("project_env", { projectId: "p1", set: [], remove: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "DATABASE_URL"] });
   }
@@ -94,11 +98,12 @@ test("a person's ChatGPT sign-in runs their agents in its folder without the wor
   try {
     // Not on this machine: it fails rather than run on the machine's own sign-in or the workspace's key.
     const before = existsSync(started) ? readFileSync(started, "utf8") : "";
-    expect((await launch("s1", on)).result).toMatchObject({ err: { message: SIGNIN_MISSING_TEXT } });
+    const gone = expect.stringContaining("The ChatGPT sign-in this agent ran on was removed");
+    expect((await launch("s1", on)).result).toMatchObject({ err: { message: gone } });
     expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe(before);
-    // Its run reads as a sign-in to make again, which the workspace shows the person, not as a failure of its own.
+    // Its run reads as a sign-in gone, which the workspace waits on for a sign-in or key, not as a failure of its own.
     await until("the run to fail", () => (summary("s1")?.latestRun?.status === "failed" ? true : undefined));
-    expect(service.store.runs("s1").find((r) => r.id === "r1")?.failure).toMatchObject({ class: "auth", message: SIGNIN_MISSING_TEXT });
+    expect(service.store.runs("s1").find((r) => r.id === "r1")?.failure).toMatchObject({ class: "signed_out", message: gone });
     mkdirSync(mine, { recursive: true, mode: 0o700 });
     writeFileSync(join(mine, "chatgpt-auth.json"), JSON.stringify({ access_token: "a", refresh_token: "r", account_id: "acct-1", expires_at_ms: Date.now() + 3_600_000, version: 1 }), { mode: 0o600 });
     expect((await launch("s2", on)).result).toMatchObject({ ok: { kind: "launched" } });

@@ -164,16 +164,30 @@ export class Deliveries {
         .all(r.machineId, r.projectId)
         .map((x) => x.n);
     const shared = sharedVars(v);
-    for (const p of store(hub).projectsList(m)) {
-      const r = { machineId: m, projectId: p.projectId };
-      out.set(projectTarget(p.projectId), projectSet(hub, r, shared));
+    const seen = new Set<string>();
+    const addBot = (nodeProjectId: string, r: ProjectRef) => {
+      if (seen.has(nodeProjectId)) return;
+      seen.add(nodeProjectId);
+      out.set(projectTarget(nodeProjectId), projectSet(hub, r, shared));
       // Its own open orders, and those of the bots it is a repo checkout of: their agents there read the order's file
       // under this checkout.
       const open = new Set([r, ...holdersOf(hub, r)].flatMap(openOf));
       for (const n of open) {
         const set = orderSet(hub, r, `W${n}`);
-        if (set.size > 0) out.set(orderTarget(p.projectId, `W${n}`), set);
+        if (set.size > 0) out.set(orderTarget(nodeProjectId, `W${n}`), set);
       }
+    };
+    for (const p of store(hub).projectsList(m)) {
+      addBot(p.projectId, { machineId: m, projectId: p.projectId });
+    }
+    // Also deliver variables for bots checked out on `m` after moving from another machine.
+    const checkouts = hub.db.conn
+      .query<{ bot_machine_id: string; bot_project_id: string; node_project_id: string }, [string]>(
+        "SELECT bot_machine_id, bot_project_id, node_project_id FROM project_checkouts WHERE run_machine_id = ?",
+      )
+      .all(m);
+    for (const ck of checkouts) {
+      addBot(ck.node_project_id, { machineId: ck.bot_machine_id, projectId: ck.bot_project_id });
     }
     for (const row of envOf(v, "json_extract(meta, '$.sink.machineId') = ?", [m])) {
       out.set(`sink:${row.itemId}`, new Map([[row.envName ?? "", row]]));

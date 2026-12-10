@@ -97,10 +97,10 @@ describe("keys while the palette is open", () => {
 describe("projects", () => {
   const state = (frames: readonly HubFrame[]) => frames.reduce((s, f) => applyFrame(s, f, Date.parse(AT))[0], initialState());
 
-  it("with several hubs, says each bot's hub beside its machine and opens it on that hub", () => {
+  it("with several hubs, says each bot's hub and opens it on that hub", () => {
     const opened: string[] = [];
     const [project] = projectItems(state([live(), snapshot(1)]), (hash) => opened.push(hash), { id: "a1b2", label: "Acme" });
-    expect([project?.id, project?.detail]).toEqual(["project:a1b2:devbox/storefront", "Chat with the lead · Acme · on devbox"]);
+    expect([project?.id, project?.detail]).toEqual(["project:a1b2:devbox/storefront", "Chat with the lead · Acme"]);
     expect(rank("acme", project === undefined ? [] : [project]).matches.map((i) => i.title)).toEqual(["storefront"]);
     project?.run();
     project?.actions?.[1]?.run();

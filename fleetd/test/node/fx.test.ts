@@ -235,6 +235,43 @@ test("fx's shell, write and MCP calls meet a role's fences, and a command that e
   expect(fenced(["mcp__fleetd__task_cancel"], { name: "mcp_fleetd_task_cancel", kind: "other", rawInput: {} })).toBe(true);
 });
 
+test("on the workspace's key fx's shell commands never see it: fx runs with none, its model calls go through the host's relay, which adds it", async () => {
+  const KEY = "ws-fx-key-never-in-a-shell";
+  const seen: { path: string; auth: string | null }[] = [];
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => (seen.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization") }), Response.json({ ok: true })) });
+  const home = join(root, `fx-home-${++n}`);
+  mkdirSync(home, { mode: 0o700 });
+  const settingsFile = join(home, fx.SETTINGS_FILE);
+  writeFileSync(settingsFile, JSON.stringify(fx.settingsFor({ kind: "key", key: KEY, endpoint: `http://127.0.0.1:${upstream.port}/v1` }, "openai/gpt-6-luna")), { mode: 0o600 });
+  const start = join(root, `fx-start-${n}.json`);
+  try {
+    const run = await Run.fresh({ apiKey: true }, { [fx.AUTH_ENV]: KEY, [fx.HOME_ENV]: home, FX_START: start });
+    // A command fx runs, in fx's own environment as its shell tool runs one, finds no key under any name.
+    const leaked = await run.turn("r1", `sh [ -n "$${fx.AUTH_ENV}" ] && echo leaked; env | grep -c ${KEY} || true`);
+    expect(leaked.outcome).toEqual({ Completed: { text: "0" } });
+    expect(JSON.stringify(JSON.parse(readFileSync(start, "utf8")).env)).not.toContain(KEY);
+    // fx's settings name the relay, with no auth of their own and no key; the relay adds it on its way to the endpoint.
+    const text = readFileSync(settingsFile, "utf8");
+    expect(text).not.toContain(KEY);
+    const openai = JSON.parse(text).providers.openai;
+    expect(openai.auth).toEqual({ type: "none" });
+    expect(openai.base_url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}$/);
+    const answered = await fetch(`${openai.base_url}/responses`, { method: "POST", headers: { authorization: "Bearer not-the-key" }, body: "{}" });
+    expect(answered.status).toBe(200);
+    expect(seen).toEqual([{ path: "/v1/responses", auth: `Bearer ${KEY}` }]);
+    // Not under the relay's own path: nothing reaches the endpoint.
+    const relayRoot = new URL(openai.base_url).origin;
+    expect((await fetch(`${relayRoot}/v1/responses`, { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await fetch(`${relayRoot}/${"0".repeat(48)}/responses`, { method: "POST", body: "{}" })).status).toBe(404);
+    expect(seen).toHaveLength(1);
+    await run.end();
+    // The relay ends with fx.
+    expect(await fetch(`${openai.base_url}/responses`, { method: "POST", body: "{}" }).then(() => "answered", () => "gone")).toBe("gone");
+  } finally {
+    upstream.stop(true);
+  }
+});
+
 test("an install checks the release's sha256 and refuses one that doesn't match", async () => {
   const name = fx.platform(process.platform, process.arch);
   const target = join(root, "bin", "fx");

@@ -11,7 +11,7 @@
 import type { ClaudeAccount, HubEvent, HubEventType, ProjectRef } from "../../shared/contracts.ts";
 import { ASIDE_MS, providerName, RATE_MS, RATE_WORDS, RUNNER_ID } from "../../shared/sandbox.ts";
 import { oneLine } from "./text.ts";
-import type { StoredLead } from "./stored.ts";
+import { type StoredLead, threadMachineOf } from "./stored.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
 /** How a run died (tasks/recovery.rs `Kind`), the kinds the lead's wake reads. */
@@ -31,7 +31,7 @@ export function death(type: HubEventType, data: Record<string, unknown> | undefi
   const stalled = field("reason") === "stalled";
   const node = (how: string) => `the node on ${machine} ${how}`;
   const byClass = (): DeathKind =>
-    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
+    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" || cls === "signed_out" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
       ? reported
@@ -110,7 +110,7 @@ export function failedTurn(event: HubEvent, leads: StoredLead[]): { project: Pro
   if (event.type !== "thread.failed") return undefined;
   const data = event.data as Record<string, unknown> | undefined;
   const thread = event.threadId ?? (typeof data?.threadId === "string" ? data.threadId : undefined);
-  const lead = leads.find((l) => l.projectRef.machineId === event.machineId && l.threadId === thread);
+  const lead = leads.find((l) => threadMachineOf(l) === event.machineId && l.threadId === thread);
   if (!lead || event.machineId === undefined || death(event.type, data, event.machineId).kind !== "fatal") return undefined;
   const error = data?.error as { class?: unknown; message?: unknown } | undefined;
   if (!UNSAID.has(typeof error?.class === "string" ? error.class : "")) return undefined;
@@ -253,7 +253,7 @@ export function end(event: HubEvent, leads: StoredLead[]): { project: ProjectRef
   const data = event.data as Record<string, unknown> | undefined;
   const thread = event.threadId ?? (typeof data?.threadId === "string" ? data.threadId : undefined);
   if (machine === undefined || thread === undefined) return undefined;
-  const lead = leads.find((l) => l.projectRef.machineId === machine && l.threadId === thread);
+  const lead = leads.find((l) => threadMachineOf(l) === machine && l.threadId === thread);
   if (!lead) return undefined;
   if (event.type === "thread.completed") return { project: lead.projectRef, end: { kind: "completed" } };
   const died = death(event.type, data, machine);

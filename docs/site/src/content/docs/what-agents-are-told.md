@@ -177,7 +177,7 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 | `review.repros` | after Reviewer, when an earlier review round proved a blocking bug with a failing test or command |
 | `review.breaker` | on risky PRs when only one company is connected, or to prove a single-company blocker with a failing test |
 | `review.second` | unused on new reviews (council members run Reviewer directly) |
-| `review.check` | for a single-company blocking finding with no failing test, run on another connected company's model |
+| `review.check` | once per review round for single-company blocking findings with no failing test, run on another connected company's model |
 | `review.conflicts` | instead of Reviewer when a rebase of an approved PR changed its own lines only where the base changed them too |
 
 ### Messages

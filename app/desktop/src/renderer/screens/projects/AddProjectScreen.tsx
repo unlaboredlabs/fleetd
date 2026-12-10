@@ -1,9 +1,8 @@
 // New bot: a dialog over whatever is on screen (ProjectsHost mounts it; the chat, its scroll and the panel behind stay
-// as they were). A name, then its repos: none, one or several, each a GitHub repo cloned onto the bot's machine or a
-// folder already on it, added with + (typed, pasted, picked from what the hub found, or Browse…) and taken out with ×
-// before creating. The machine, when there is more than one, at the foot. Create makes the bot and opens its chat
-// behind the dialog, which then shows each repo coming in: its clone's progress, ✓, or why it failed with Retry. Esc
-// closes it; a clone carries on. The agents' Mac is never offered: no bot lives there (projectHome). With several
+// as they were). A name, then its repos: none, one or several, each a GitHub repo cloned into the bot or a
+// folder already on a machine, added with + (typed, pasted, picked from what the hub found, or Browse…) and taken out
+// with × before creating. Create makes the bot and opens its chat behind the dialog, which then shows each repo coming
+// in: its clone's progress, ✓, or why it failed with Retry. Esc closes it; a clone carries on. With several
 // hubs a line beside the title says which hub it adds to, and picks another: the dialog stays as it is, in place, and
 // what it lists is that hub's (NewBot, ProjectsHost.tsx, puts it in that hub's scope).
 
@@ -32,7 +31,6 @@ import {
   dismissRepo,
   localMachine,
   pickHub,
-  pickMachine,
   refuseCreate,
   removeRepo,
   retryRepo,
@@ -173,18 +171,17 @@ function HubPick() {
 /** Nothing at all runs agents: said with the way to fix it (Machines, for an admin), and Create stays off until then. */
 export const NOTHING_RUNS = "Nothing runs agents yet.";
 
-/** Why the bot can't be made on `to` as it stands (`typed`: the add field's text, which goes in too), with the fix; null when it can. */
+/** Why the bot can't be made as it stands (`typed`: the add field's text, which goes in too), with the fix; null when it can. */
 const blocker = (to: Worker | null, d: Discovery | null, repos: ReadonlyArray<RepoDraft>, typed: string | null): string | null => {
   if (d === null) return null;
   if (to === null && d.workers.length === 0) return NOTHING_RUNS;
-  if (to === null) return `Nothing is online to make it on: start fleetd on ${orList(d.workers.map((w) => w.name))}.`;
+  if (to === null) return `No machine is online: start fleetd on ${orList(d.workers.map((w) => w.name))}.`;
   return d.workers.some((w) => w.machineId === to.machineId) ? needsUpdate(to, repos, typed) : null;
 };
 
 function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObject<HTMLInputElement | null> }) {
   const projects = useData((x) => x.projects);
   const to = target(d, ui.machine ?? null);
-  const online = (d?.workers ?? []).filter((w) => w.online);
   const problem = nameProblem(ui.name);
   const named = botName(ui.name, ui.repos);
   const block = blocker(to, d, ui.repos, ui.adding);
@@ -193,7 +190,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const role = useHubRole();
   const hub = useHub();
   /** A folder that is a bot already: adding it would take that bot's place, so it isn't added. */
-  const botAt = (path: string): string | undefined => botAtFolder(projects, to?.machineId, path)?.title;
+  const botAt = (path: string, machineId?: string): string | undefined => botAtFolder(projects, machineId ?? to?.machineId, path)?.title;
   // An owner or admin of a cloud team with no GitHub was told to ask an owner or admin (S7): Connect is right here. The
   // web app goes to GitHub and back to this page; the desktop connects in Settings › Account.
   const connectGithub = () => {
@@ -269,7 +266,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           ))}
         </ul>
         {ui.adding !== null ? (
-          <AddRepo text={ui.adding} d={d} machineId={to?.machineId} taken={ui.repos.map(repoKey)} botAt={botAt} connectGithub={cloud && role.administers ? connectGithub : undefined} />
+          <AddRepo text={ui.adding} d={d} taken={ui.repos.map(repoKey)} botAt={botAt} connectGithub={cloud && role.administers ? connectGithub : undefined} />
         ) : ui.repos.length === 0 ? (
           <Text as="p" size="sm" tone="quiet" className={cx(s.none)}>
             None. It works in a folder of its own.
@@ -316,16 +313,6 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           </div>
         ) : null}
         <div className={s.actions}>
-          {online.length > 1 && to !== null ? (
-            <>
-              <Text size="sm" tone="quiet">
-                On
-              </Text>
-              <Select aria-label="Machine" className={s.inlineSelect} value={to.machineId} options={online.map((w) => ({ value: w.machineId, label: w.name }))} onValueChange={(m) => pickMachine(m, to.machineId)} />
-            </>
-          ) : to !== null ? (
-            <Text size="sm" tone="quiet">{`On ${to.name}`}</Text>
-          ) : null}
           <span className={s.spacer} />
           <Button onClick={closeAddProject}>Cancel</Button>
           <Button variant="primary" disabled={nothing || looking} onClick={go}>
@@ -384,20 +371,18 @@ function RepoRow({ repo, own, onRemove }: { repo: RepoDraft; own: boolean; onRem
 function AddRepo({
   text,
   d,
-  machineId,
   taken,
   botAt,
   connectGithub,
 }: {
   text: string;
   d: Discovery | null;
-  machineId: string | undefined;
   taken: ReadonlyArray<string>;
-  botAt: (path: string) => string | undefined;
+  botAt: (path: string, machineId?: string) => string | undefined;
   /** An owner or admin of a cloud team: GitHub's problem is a Connect GitHub here, not a teammate to ask. */
   connectGithub: (() => void) | undefined;
 }) {
-  const list = useMemo(() => repoSuggestions(text, d, machineId, taken, 6), [text, d, machineId, taken]);
+  const list = useMemo(() => repoSuggestions(text, d, undefined, taken, 6), [text, d, taken]);
   const [sel, setSel] = useState<{ list: typeof list; n: number }>({ list, n: 0 });
   const selected = sel.list === list ? sel.n : 0;
   const other = otherHost(text);
@@ -405,10 +390,14 @@ function AddRepo({
     if (r === undefined) return;
     if (r.kind === "folder") {
       if (!r.path.startsWith("/")) return setNote({ text: "Type the folder's full path, starting with /.", problem: true });
-      const bot = botAt(r.path);
+      const bot = botAt(r.path, r.machineId);
       if (bot !== undefined) return setNote({ text: `${tilde(r.path)} is already the bot ${bot}: open it from the sidebar.`, problem: true });
     }
-    addRepo(r.kind === "clone" ? { kind: "clone", repo: r.repo } : { kind: "folder", path: r.path.replace(/(.)\/+$/u, "$1") });
+    addRepo(
+      r.kind === "clone"
+        ? { kind: "clone", repo: r.repo }
+        : { kind: "folder", path: r.path.replace(/(.)\/+$/u, "$1"), ...(r.machineId === undefined ? {} : { machineId: r.machineId }) },
+    );
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
@@ -443,7 +432,7 @@ function AddRepo({
           onChange={(e) => setAdding(e.target.value)}
           onKeyDown={onKey}
         />
-        {localMachine() ? <BrowseButton machineId={machineId} /> : null}
+        {localMachine() ? <BrowseButton /> : null}
       </div>
       {other !== null ? (
         <Text as="p" size="sm" tone="warning" className={cx(s.none)}>
@@ -502,8 +491,8 @@ function AddRepo({
   );
 }
 
-/** A folder on this computer: the bot goes to this computer, and folders listed for another machine come out. */
-function BrowseButton({ machineId }: { machineId: string | undefined }) {
+/** A folder on this computer. */
+function BrowseButton() {
   return (
     <Button
       variant="ghost"
@@ -512,8 +501,7 @@ function BrowseButton({ machineId }: { machineId: string | undefined }) {
         void window.fleetd.projects.pickFolder().then((path) => {
           if (path === null) return;
           const local = localMachine();
-          if (local) pickMachine(local.machineId, machineId);
-          addRepo({ kind: "folder", path });
+          addRepo({ kind: "folder", path, ...(local === undefined ? {} : { machineId: local.machineId }) });
         });
       }}
     >
@@ -550,13 +538,12 @@ function Failed({ message, fix }: { message: string; fix: string | undefined }) 
 
 /** Made (or being made): each repo as it comes in. */
 function Progress({ ui }: { ui: AddUi }) {
-  const name = useData((d) => (ui.add.phase.kind === "made" ? d.machines[ui.add.phase.bot.project.machineId]?.name : undefined));
   const running = busy(ui.add);
   return (
     <>
       <div className={s.body} data-screen={running ? "projects.add.cloning" : "projects.add.ready"}>
         {ui.add.phase.kind === "made" ? (
-          <Truncate size="sm" tone="quiet" className={cx(s.where)}>{`In ${tilde(ui.add.phase.bot.path)}${name ? ` on ${name}` : ""}`}</Truncate>
+          <Truncate size="sm" tone="quiet" className={cx(s.where)}>{`In ${tilde(ui.add.phase.bot.path)}`}</Truncate>
         ) : null}
         <ul className={s.repos} aria-label="Repos">
           {ui.add.jobs.map((j) => (

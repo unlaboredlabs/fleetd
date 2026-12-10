@@ -8,6 +8,7 @@ import { buildCouncil, toStoredFinding } from "../src/hub/reviews/council_view.t
 import { getCouncil, putCouncilSnapshot } from "../src/hub/reviews/council_store.ts";
 import {
   attributionOf,
+  checkBatchTitle,
   followupsOf,
   forWriter,
   isCiOwned,
@@ -17,12 +18,14 @@ import {
   needsProof,
   notesOf,
   parseDiffRanges,
+  planChecks,
+  resolveCheckVerdicts,
   riskOf,
   sameFinding,
 } from "../src/hub/reviews/panel_rules.ts";
 import { reviewRead } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
-import type { MustFixAnswer, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
+import type { CheckVerdict, MustFixAnswer, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { record } from "../src/hub/reviews/verdicts.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -69,10 +72,16 @@ function lab(opts: { models?: AiModel[]; goal?: string } = {}) {
     taskId: string,
     sha: string,
     findings: ReviewFinding[],
-    extra: { summary?: string; company?: string; model?: string; resolved?: MustFixAnswer[] } = {},
+    extra: { summary?: string; company?: string; model?: string; resolved?: MustFixAnswer[]; checks?: CheckVerdict[] } = {},
   ) => {
-    const blocking = findings.filter((x) => x.severity === "blocking").length;
-    const nonBlocking = findings.length - blocking;
+    const blocking =
+      extra.checks !== undefined && findings.length === 0
+        ? extra.checks.filter((c) => c.verdict === "upheld" && c.blocking !== false && c.outOfScope !== true && c.duplicateOf === undefined).length
+        : findings.filter((x) => x.severity === "blocking").length;
+    const nonBlocking =
+      extra.checks !== undefined && findings.length === 0
+        ? extra.checks.filter((c) => c.verdict === "upheld" && (c.blocking === false || c.outOfScope === true) && c.duplicateOf === undefined).length
+        : findings.length - blocking;
     const summary = extra.summary ?? (blocking > 0 ? "found issues" : "looks good");
     const company = extra.company ?? k.host.tasks.get(taskId)?.company;
     const model = extra.model ?? k.host.tasks.get(taskId)?.model;
@@ -88,8 +97,9 @@ function lab(opts: { models?: AiModel[]; goal?: string } = {}) {
           blocking,
           nonBlocking,
           summary,
-          findings,
+          ...(findings.length > 0 || extra.checks === undefined ? { findings } : {}),
           ...(extra.resolved ? { resolved: extra.resolved } : {}),
+          ...(extra.checks ? { checks: extra.checks } : {}),
           ...(company ? { company } : {}),
           ...(model ? { model } : {}),
         }),
@@ -992,6 +1002,26 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   expect(noDiffSilent.length).toBe(1);
   expect(noDiffSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
 
+  // Round-1 merge (e.g. after a lead resolve) also enforces earlierMustFixes on open/omission and clears on explicit fixed.
+  const round1Open = mergeCouncil(
+    [{ taskId: "T8", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [], resolved: [{ id: "m1", status: "open", why: "still leaks" }] }],
+    [],
+    { round: 1, earlierMustFixes: [m1], connectedCompanies: 1 },
+  );
+  expect(round1Open).toMatchObject([{ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" }]);
+  const round1Silent = mergeCouncil(
+    [{ taskId: "T9", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
+    [],
+    { round: 1, earlierMustFixes: [m1], connectedCompanies: 1 },
+  );
+  expect(round1Silent).toMatchObject([{ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" }]);
+  const round1Fixed = mergeCouncil(
+    [{ taskId: "T10", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [], resolved: [{ id: "M1", status: "fixed", why: "fixed" }] }],
+    [],
+    { round: 1, earlierMustFixes: [m1], connectedCompanies: 1 },
+  );
+  expect(round1Fixed).toEqual([]);
+
   // 2. End-to-end hub flow: Round 1 M1 -> Round 2 unchanged lines + totally reworded + resolved: open ->
   // stays open (NOT dropped as unchanged, NOT marked Fixed on PrCouncil) -> Round 3 totally reworded + resolved: open ->
   // stops at once with limit='repeat' -> writer fixes -> resolved: fixed -> PR merges and M1 shows Fixed once!
@@ -1050,7 +1080,7 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   expect(k.change(29).state).toBe("merged");
 });
 
-test("lead resolve at round 2 checks against this patch's must-fixes, never resurrecting round-1 must-fixes already marked fixed", async () => {
+test("lead resolve at round 2 checks against this patch's must-fixes, keeps them open on omission or open, and merges once marked fixed", async () => {
   const { k, reviews, report } = lab();
   const repro = { command: "bun test", output: "fail" };
   k.pr(30, "fleetd/T30-a", { "a.md": "a\n" });
@@ -1067,10 +1097,550 @@ test("lead resolve at round 2 checks against this patch's must-fixes, never resu
     [{ severity: "blocking", path: "b.md", line: 1, claim: "b.md:1 drops the token", repro }],
     { resolved: [{ id: "M1", status: "fixed", why: "fixed" }] },
   );
-  // Lead resolves on the same patch: fresh reviewer T52 is asked about M2 and marks M2 fixed -> PR merges.
+  // Lead resolves on round 2's patch: fresh reviewer T52 is asked about M2 (not M1).
+  // Omitting M2 from `resolved` keeps M2 open and holds the PR in reviewing.
   await reviews.resolved(k.change(30));
   await k.settle();
-  await report("T52", c2.headSha, [], { resolved: [{ id: "M2", status: "fixed", why: "fixed" }] });
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M2:");
+  expect(k.host.spawns.at(-1)!.prompt).not.toContain("M1:");
+  await report("T52", c2.headSha, []);
+  await k.settle();
+  expect(k.change(30).state).toBe("reviewing");
+
+  // Lead resolves again: marking M2 open with no new finding keeps the PR in reviewing.
+  await reviews.resolved(k.change(30));
+  await k.settle();
+  await report("T53", c2.headSha, [], { resolved: [{ id: "M2", status: "open", why: "still drops the token" }] });
+  await k.settle();
+  expect(k.change(30).state).toBe("reviewing");
+
+  // Lead resolves again: marking M2 fixed lets the PR merge (never resurrecting M1).
+  await reviews.resolved(k.change(30));
+  await k.settle();
+  await report("T54", c2.headSha, [], { resolved: [{ id: "M2", status: "fixed", why: "fixed" }] });
   await k.settle();
   expect(k.change(30).state).toBe("merged");
+});
+
+test("lead resolve at round 1 keeps M1 open on open answer or omission and merges once marked fixed", async () => {
+  const { k, reviews, report } = lab();
+  const repro = { command: "bun test", output: "fail" };
+  k.pr(31, "fleetd/T31-a", { "a.md": "a\n" });
+  const c1 = await k.enqueue(31);
+  // Round 1: M1 blocking.
+  await report("T50", c1.headSha, [{ severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 leaks the key", repro }]);
+  expect(k.change(31).state).toBe("reviewing");
+
+  // Lead resolves on the round-1 patch: fresh reviewer T51 is asked about M1.
+  // Answering M1 `open` with no new finding keeps the PR in reviewing.
+  await reviews.resolved(k.change(31));
+  await k.settle();
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M1:");
+  await report("T51", c1.headSha, [], { resolved: [{ id: "M1", status: "open", why: "still leaks the key" }] });
+  await k.settle();
+  expect(k.change(31).state).toBe("reviewing");
+
+  // Lead resolves again: omitting M1 from `resolved` also keeps the PR in reviewing.
+  await reviews.resolved(k.change(31));
+  await k.settle();
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M1:");
+  await report("T52", c1.headSha, []);
+  await k.settle();
+  expect(k.change(31).state).toBe("reviewing");
+
+  // Lead resolves again: marking M1 fixed lets the PR merge.
+  await reviews.resolved(k.change(31));
+  await k.settle();
+  await report("T53", c1.headSha, [], { resolved: [{ id: "M1", status: "fixed", why: "fixed" }] });
+  await k.settle();
+  expect(k.change(31).state).toBe("merged");
+});
+
+test("one checker per round: N>1 findings with a duplicate pair spawn one checker, merge duplicates, and enforce per-id verdicts", async () => {
+  const mkModel = (id: string, company: "claude" | "google" | "openai", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  const models = [
+    mkModel("claude-opus-5-5", "claude", "Opus 5.5"),
+    mkModel("gemini-4-neon", "google", "Gemini 4 Neon"),
+    mkModel("gpt-6.2-sol", "openai", "GPT-6.2 Sol"),
+  ];
+
+  // 1. Pure helpers: checkBatchTitle, planChecks, resolveCheckVerdicts, and mergeCouncil duplicateOf + blocking/outOfScope.
+  expect(checkBatchTitle("check", 11, 2649)).toBe("Checking 11 findings on #2649");
+  expect(checkBatchTitle("check", 1, 2649)).toBe("Checking 1 finding on #2649");
+  expect(checkBatchTitle("breaker", 3, 2649)).toBe("Proving 3 findings on #2649");
+
+  const googleLane: LaneVerdict = {
+    taskId: "T10",
+    lane: "google",
+    company: "google",
+    model: "gemini-4-neon",
+    findings: [
+      f("src/auth/session.ts", 10, "Expired session token still authenticates API requests"),
+      f("src/auth/middleware.ts", 88, "Middleware lets expired tokens pass into handlers"),
+      f("src/auth/cache.ts", 22, "Concurrent refresh races on token cache"),
+      f("src/auth/format.ts", 5, "Helper name is slightly misleading"),
+      f("src/billing/legacy.ts", 30, "Unrelated legacy invoice calculation drops cents"),
+    ],
+  };
+  const openaiLane: LaneVerdict = {
+    taskId: "T11",
+    lane: "openai",
+    company: "openai",
+    model: "gpt-6.2-sol",
+    findings: [f("src/auth/verify.ts", 45, "Token expiry timestamp is never compared to now")],
+  };
+  const pending = needsProof(mergeCouncil([googleLane, openaiLane], [], { connectedCompanies: 3 }));
+  expect(pending.length).toBe(6);
+
+  // Google + OpenAI findings in a 3-company council plan into ONE Opus checker (cross-company for all 6).
+  const batches = planChecks(pending, models);
+  expect(batches.length).toBe(1);
+  expect(batches[0]!.kind).toBe("check");
+  expect(batches[0]!.member.company).toBe("claude");
+  expect(batches[0]!.member.model).toBe("claude-opus-5-5");
+  expect(batches[0]!.items.map((x) => x.checkId)).toEqual(["F1", "F2", "F3", "F4", "F5", "F6"]);
+
+  const resolved = resolveCheckVerdicts(
+    batches[0]!.items.map((x) => ({ taskId: x.taskId, n: x.n, kind: "check", checkId: x.checkId })),
+    {
+      blocking: 1,
+      summary: "F1 upheld (F2 and F6 are duplicates of F1), F3 refuted, F4 non-blocking, F5 out of scope.",
+      checks: [
+        { id: "F1", verdict: "upheld", blocking: true, evidence: "Confirmed: exp claim is never checked against clock." },
+        { id: "F2", verdict: "upheld", blocking: true, duplicateOf: "F1", evidence: "Same missing expiry check as F1." },
+        { id: "F3", verdict: "refuted", blocking: false, evidence: "Refresh map is guarded by Mutex." },
+        { id: "F4", verdict: "upheld", blocking: false, evidence: "Naming preference only; behavior is correct." },
+        { id: "F5", verdict: "upheld", blocking: true, outOfScope: true, evidence: "Real bug in legacy billing, outside auth brief." },
+        { id: "F6", verdict: "refuted", duplicateOf: "F1", evidence: "Same bug as F1 from another reviewer." },
+      ],
+    },
+  );
+  const proofs = resolved.map((r) => ({
+    taskId: r.taskId,
+    n: r.n,
+    kind: "check" as const,
+    company: "claude" as const,
+    model: "claude-opus-5-5",
+    outcome: r.outcome,
+    blocking: r.blocking,
+    outOfScope: r.outOfScope,
+    ...(r.duplicateOf !== undefined ? { duplicateOf: r.duplicateOf } : {}),
+    why: r.why,
+  }));
+  const merged = mergeCouncil([googleLane, openaiLane], proofs, { connectedCompanies: 3 });
+
+  // F1 + F2 (Google) + F6 (OpenAI) merged into ONE Must fix (2 distinct companies -> why: "two"), never 3 duplicates!
+  const musts = merged.filter((m) => m.bucket === "must");
+  expect(musts.length).toBe(1);
+  expect(musts[0]!.id).toBe("T10#1");
+  expect(musts[0]!.why).toBe("two");
+  expect(musts[0]!.companies).toEqual(["google", "openai"]);
+  expect(musts[0]!.duplicateIds).toEqual(["T10#2", "T11#1"]);
+  expect(musts[0]!.finding.claim).toContain("Expired session token");
+  expect(musts[0]!.finding.claim).toContain("Middleware lets expired tokens pass");
+  expect(musts[0]!.finding.claim).toContain("Token expiry timestamp is never compared");
+  expect(musts[0]!.finding.evidence).toBe("Confirmed: exp claim is never checked against clock.");
+
+  // Writer gets ONLY the 1 merged must-fix (never refuted F3, non-blocking F4, outOfScope F5, or duplicates F2/F6).
+  expect(forWriter(merged).length).toBe(1);
+  expect(notesOf(merged).map((m) => [m.id, m.why])).toEqual([["T10#4", "non_blocking"]]);
+  expect(followupsOf(merged).map((m) => [m.id, m.why])).toEqual([
+    ["T10#3", "unproven"],
+    ["T10#5", "out_of_scope"],
+  ]);
+
+  // Contradiction & cycle guards on duplicateOf: upheld blocker pointing to refuted target is NOT dropped; cycle resolves cleanly.
+  const guarded = mergeCouncil(
+    [
+      {
+        taskId: "T20",
+        lane: "google",
+        company: "google",
+        model: "gemini-4-neon",
+        findings: [
+          f("src/a.ts", 1, "Bug alpha"),
+          f("src/b.ts", 2, "Bug beta"),
+          f("src/c.ts", 3, "Cycle one"),
+          f("src/d.ts", 4, "Cycle two"),
+        ],
+      },
+    ],
+    [
+      { taskId: "T20", n: 1, kind: "check", company: "claude", outcome: "refuted", blocking: false, why: "false positive" },
+      { taskId: "T20", n: 2, kind: "check", company: "claude", outcome: "upheld", blocking: true, duplicateOf: "T20#1", why: "real bug" },
+      { taskId: "T20", n: 3, kind: "check", company: "claude", outcome: "upheld", blocking: true, duplicateOf: "T20#4", why: "same" },
+      { taskId: "T20", n: 4, kind: "check", company: "claude", outcome: "upheld", blocking: true, duplicateOf: "T20#3", why: "same" },
+    ],
+    { connectedCompanies: 2 },
+  );
+  expect(guarded.filter((m) => m.bucket === "must").map((m) => m.id)).toEqual(["T20#2", "T20#3"]);
+
+  // 2. End-to-end hub flow: risky PR with 4 single-company findings (including a duplicate pair, a refuted finding,
+  // and a non-blocking upheld finding) starts ONE Opus checker ("Checking 4 findings on #31"), writer receives ONLY
+  // the 1 merged upheld blocker, and round 2 keeps #2648's by-id rule for earlier must-fixes alongside batched checks!
+  const env = lab({ models, goal: "Reject expired tokens on auth routes" });
+  env.k.pr(31, "fleetd/T31-a", { "src/auth/token.ts": "export const ok = () => true;\n" });
+  const c1 = await env.k.enqueue(31);
+  // Council starts 3 lanes: Claude T50, Google T51, OpenAI T52.
+  expect(env.k.host.spawns.length).toBe(3);
+
+  await env.report("T50", c1.headSha, [], { company: "claude", model: "claude-opus-5-5" });
+  await env.report(
+    "T51",
+    c1.headSha,
+    [
+      f("src/auth/token.ts", 1, "Expired token accepted by verifier"),
+      f("src/auth/middleware.ts", 40, "Auth middleware accepts expired token"),
+      f("src/auth/cache.ts", 12, "Stale cache entry never evicted"),
+      f("src/auth/token.ts", 9, "Variable name could be clearer"),
+    ],
+    { company: "google", model: "gemini-4-neon" },
+  );
+  await env.report("T52", c1.headSha, [], { company: "openai", model: "gpt-6.2-sol" });
+
+  // Exactly ONE checker agent spawned for all 4 findings (NOT 4!), on Opus, with plain title!
+  expect(env.k.host.spawns.length).toBe(4);
+  const checker = env.k.host.spawns[3]!;
+  expect(checker.lane).toBe("check");
+  expect(checker.company).toBe("claude");
+  expect(checker.model).toBe("claude-opus-5-5");
+  expect(checker.title).toBe("Checking 4 findings on #31");
+  expect(checker.prompt).toContain("F1:");
+  expect(checker.prompt).toContain("F2:");
+  expect(checker.prompt).toContain("F3:");
+  expect(checker.prompt).toContain("F4:");
+  expect(checker.prompt).toContain("duplicateOf");
+  expect(env.k.host.sends.length).toBe(0);
+
+  // Checker T53 answers all 4 by id in `checks`: F1 upheld, F2 duplicate of F1, F3 refuted, F4 non-blocking.
+  await env.report("T53", c1.headSha, [], {
+    company: "claude",
+    model: "claude-opus-5-5",
+    summary: "F1 upheld (F2 duplicate of F1); F3 refuted; F4 non-blocking.",
+    checks: [
+      { id: "F1", verdict: "upheld", blocking: true, evidence: "token.ts:1 ignores exp timestamp." },
+      { id: "F2", verdict: "upheld", blocking: true, duplicateOf: "F1", evidence: "Same missing exp check as F1." },
+      { id: "F3", verdict: "refuted", blocking: false, evidence: "Cache TTL evicts on every read." },
+      { id: "F4", verdict: "upheld", blocking: false, evidence: "Pure style preference." },
+    ],
+  });
+
+  // Writer receives ONLY 1 must-fix (F1 + F2 merged with checker evidence), never F3 or F4!
+  expect(env.k.host.sends.length).toBe(1);
+  const writerMsg = env.k.host.sends[0]![1];
+  expect(writerMsg).toContain("Expired token accepted by verifier");
+  expect(writerMsg).toContain("Auth middleware accepts expired token");
+  expect(writerMsg).toContain("token.ts:1 ignores exp timestamp.");
+  expect(writerMsg).not.toContain("Stale cache entry never evicted");
+  expect(writerMsg).not.toContain("Variable name could be clearer");
+
+  // Lead gets follow-up ONLY for refuted F3 (never for duplicate F2 or non-blocking F4).
+  const followupWake = env.k.host.wakes.find((w) => w.includes("start a task:"));
+  expect(followupWake).toContain("Stale cache entry never evicted");
+  expect(followupWake).not.toContain("Auth middleware accepts expired token");
+  expect(followupWake).not.toContain("Variable name could be clearer");
+
+  // Round 2: writer pushes; Google (the blocking company) omits M1 from `resolved` and raises 2 new blockers ->
+  // M1 stays open by #2648's by-id rule (NOT sent to checker!), while the 2 new blockers go to ONE checker!
+  env.k.pr(31, "fleetd/T31-a", { "src/auth/token.ts": "export const ok = (now: number) => now > 0;\nexport const extra = 1;\n" });
+  await env.k.settle();
+  const c2 = env.k.change(31);
+  const round2Spawns = env.k.host.spawns.length;
+  const r2TaskId = `T${50 + round2Spawns - 1}`;
+  await env.report(
+    r2TaskId,
+    c2.headSha,
+    [
+      f("src/auth/token.ts", 2, "New helper extra overflows on negative input"),
+      f("src/auth/token.ts", 1, "New check misses zero timestamp"),
+    ],
+    { company: "google", model: "gemini-4-neon" },
+  );
+  // ONE checker spawned for the 2 new findings (M1 stays open by id without needing a checker).
+  expect(env.k.host.spawns.length).toBe(round2Spawns + 1);
+  const r2Checker = env.k.host.spawns.at(-1)!;
+  expect(r2Checker.title).toBe("Checking 2 findings on #31");
+  const r2CheckTaskId = `T${50 + env.k.host.spawns.length - 1}`;
+  await env.report(r2CheckTaskId, c2.headSha, [], {
+    company: "claude",
+    model: "claude-opus-5-5",
+    summary: "Both new findings refuted.",
+    checks: [
+      { id: "F1", verdict: "refuted", blocking: false, evidence: "extra is constant 1" },
+      { id: "F2", verdict: "refuted", blocking: false, evidence: "zero handled by caller" },
+    ],
+  });
+  // M1 stayed open by id -> writer is still sent M1 (and NOT the refuted F1/F2)!
+  expect(env.k.host.sends.length).toBe(2);
+  expect(env.k.host.sends[1]![1]).toContain("Expired token accepted by verifier");
+  expect(env.k.host.sends[1]![1]).not.toContain("New helper extra overflows");
+});
+
+test("when a round's batched checker ends without a verdict, all findings in its batch are refuted so the PR settles", async () => {
+  const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  const env = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")],
+  });
+  env.k.pr(32, "fleetd/T32-a", { "src/a.ts": "export const a = 1;\n" });
+  const c1 = await env.k.enqueue(32);
+  // Single reviewer (Claude T50) raises 3 unproved blockers -> ONE Google checker T51 ("Checking 3 findings on #32").
+  await env.report(
+    "T50",
+    c1.headSha,
+    [f("src/a.ts", 1, "First unproved claim"), f("src/a.ts", 20, "Second unproved claim"), f("src/a.ts", 40, "Third unproved claim")],
+    { company: "claude", model: "claude-opus-5-5" },
+  );
+  expect(env.k.host.spawns.length).toBe(2);
+  expect(env.k.host.spawns[1]!.title).toBe("Checking 3 findings on #32");
+
+  // Checker T51 crashes without reporting -> all 3 rows refuted, PR merges cleanly (no deadlock!).
+  env.k.host.tasks.set("T51", { ...env.k.host.tasks.get("T51")!, state: "failed", resultTail: "crashed" });
+  await env.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+  await env.k.settle();
+  expect(env.k.change(32).state).toBe("merged");
+});
+
+test("cross-company refuted, non-blocking, or out-of-scope duplicates linked by duplicateOf never become blocking must-fixes", () => {
+  const google: LaneVerdict = {
+    taskId: "T10",
+    lane: "google",
+    company: "google",
+    model: "gemini-4-neon",
+    findings: [
+      f("src/a.ts", 1, "Bug alpha"),
+      f("src/c.ts", 10, "Minor style issue"),
+      f("src/e.ts", 20, "Legacy helper bug"),
+    ],
+  };
+  const openai: LaneVerdict = {
+    taskId: "T11",
+    lane: "openai",
+    company: "openai",
+    model: "gpt-6.2-sol",
+    findings: [
+      f("src/b.ts", 50, "Bug alpha seen elsewhere"),
+      f("src/d.ts", 60, "Same minor style issue"),
+      f("src/f.ts", 70, "Same legacy helper bug"),
+    ],
+  };
+  const merged = mergeCouncil(
+    [google, openai],
+    [
+      // Both refuted and linked via duplicateOf -> MUST NOT become "two" must-fix!
+      { taskId: "T10", n: 1, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "refuted", blocking: false, why: "false positive" },
+      { taskId: "T11", n: 1, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "refuted", blocking: false, duplicateOf: "T10#1", why: "same" },
+      // Both upheld non-blocking and linked via duplicateOf -> single note, never blocks!
+      { taskId: "T10", n: 2, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, why: "style nit" },
+      { taskId: "T11", n: 2, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, duplicateOf: "T10#2", why: "same nit" },
+      // Both upheld outOfScope and linked via duplicateOf -> single follow-up, never blocks!
+      { taskId: "T10", n: 3, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, outOfScope: true, why: "outside brief" },
+      { taskId: "T11", n: 3, kind: "check", company: "claude", model: "claude-opus-5-5", outcome: "upheld", blocking: false, outOfScope: true, duplicateOf: "T10#3", why: "same outside brief" },
+    ],
+    { connectedCompanies: 3 },
+  );
+  expect(forWriter(merged)).toEqual([]);
+  expect(merged.some((m) => m.counts)).toBe(false);
+  expect(merged.map((m) => [m.id, m.bucket, m.why, m.duplicateIds])).toEqual([
+    ["T10#1", "followup", "unproven", ["T11#1"]],
+    ["T10#2", "note", "non_blocking", ["T11#2"]],
+    ["T10#3", "followup", "out_of_scope", ["T11#3"]],
+  ]);
+});
+
+test("two-company workspace where both companies raise unproved blockers plans two cross-company checkers so every upheld blocker reaches the writer", async () => {
+  const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  const models = [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")];
+
+  // Pure planChecks check: Claude's finding goes to Google; Google's two findings go to Claude.
+  const pending = needsProof(
+    mergeCouncil(
+      [
+        { taskId: "T1", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [f("src/auth/a.ts", 1, "Claude finding")] },
+        {
+          taskId: "T2",
+          lane: "google",
+          company: "google",
+          model: "gemini-4-neon",
+          findings: [f("src/auth/b.ts", 10, "Google finding one"), f("src/auth/c.ts", 20, "Google finding two")],
+        },
+      ],
+      [],
+      { connectedCompanies: 2 },
+    ),
+  );
+  const batches = planChecks(pending, models);
+  expect(batches.length).toBe(2);
+  expect(batches.map((b) => [b.kind, b.member.company, b.items.map((i) => `${i.id}=${i.checkId}`)])).toEqual([
+    ["check", "google", ["T1#1=F1"]],
+    ["check", "claude", ["T2#1=F1", "T2#2=F2"]],
+  ]);
+
+  // End-to-end: both checkers uphold their cross-company blockers -> both reach the writer!
+  const env = lab({ models });
+  env.k.pr(33, "fleetd/T33-a", { "src/auth/login.ts": "export const login = () => true;\n" });
+  const c1 = await env.k.enqueue(33);
+  await env.report("T50", c1.headSha, [f("src/auth/login.ts", 1, "Claude auth bug")], { company: "claude", model: "claude-opus-5-5" });
+  await env.report(
+    "T51",
+    c1.headSha,
+    [f("src/auth/session.ts", 10, "Google session bug"), f("src/auth/csrf.ts", 20, "Google false positive")],
+    { company: "google", model: "gemini-4-neon" },
+  );
+  expect(env.k.host.spawns.length).toBe(4);
+  expect(env.k.host.spawns[2]).toMatchObject({ lane: "check", company: "google", title: "Checking 1 finding on #33" });
+  expect(env.k.host.spawns[3]).toMatchObject({ lane: "check", company: "claude", title: "Checking 2 findings on #33" });
+
+  await env.report("T52", c1.headSha, [], {
+    company: "google",
+    model: "gemini-4-neon",
+    summary: "Confirmed Claude's finding.",
+    checks: [{ id: "F1", verdict: "upheld", blocking: true, evidence: "login.ts:1 bypasses password check" }],
+  });
+  await env.report("T53", c1.headSha, [], {
+    company: "claude",
+    model: "claude-opus-5-5",
+    summary: "F1 upheld, F2 refuted.",
+    checks: [
+      { id: "F1", verdict: "upheld", blocking: true, evidence: "session.ts:10 reuses cookie" },
+      { id: "F2", verdict: "refuted", blocking: false, evidence: "CSRF middleware already runs" },
+    ],
+  });
+  expect(env.k.host.sends.length).toBe(1);
+  expect(env.k.host.sends[0]![1]).toContain("Claude auth bug");
+  expect(env.k.host.sends[0]![1]).toContain("Google session bug");
+  expect(env.k.host.sends[0]![1]).not.toContain("Google false positive");
+});
+
+test("a checker or breaker stopped by a usage limit never refutes its findings and retries after the reset", async () => {
+  const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  const LIMITED =
+    "[invalid_request] API Error: Request rejected (429) · All credentials are cooling down (last error: rate_limit_error) (reset after 4m15s)";
+
+  // 1. Cross-company check stopped by a usage limit -> stays unresolved, waits for reset, retries, upholds -> reaches writer!
+  const two = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")],
+  });
+  two.k.pr(34, "fleetd/T34-a", { "src/a.ts": "export const a = 1;\n" });
+  const c1 = await two.k.enqueue(34);
+  await two.report(
+    "T50",
+    c1.headSha,
+    [f("src/a.ts", 1, "Real bug must not slip past rate limit"), f("src/a.ts", 20, "Second real bug")],
+    { company: "claude", model: "claude-opus-5-5" },
+  );
+  expect(two.k.host.spawns.length).toBe(2);
+  expect(two.k.host.spawns[1]!.title).toBe("Checking 2 findings on #34");
+
+  // Checker T51 hits a usage limit: findings MUST stay unresolved (not refuted), PR stays reviewing, no merge!
+  two.k.host.tasks.set("T51", { ...two.k.host.tasks.get("T51")!, state: "failed", resultTail: LIMITED });
+  await two.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+  expect(two.k.change(34).state).toBe("reviewing");
+  expect(two.k.host.spawns.length).toBe(2);
+
+  // Before the reset time (4m < 4m15s): still waiting, no retry and no refutation!
+  two.k.clock.ms += 4 * 60_000;
+  await two.k.train.step(REPO);
+  expect(two.k.change(34).state).toBe("reviewing");
+  expect(two.k.host.spawns.length).toBe(2);
+
+  // After the reset time (+30s -> 4m30s > 4m15s): a fresh checker T52 spawns for both findings!
+  two.k.clock.ms += 30_000;
+  await two.k.train.step(REPO);
+  expect(two.k.host.spawns.length).toBe(3);
+  expect(two.k.host.spawns[2]!.title).toBe("Checking 2 findings on #34");
+
+  // T52 upholds F1 and refutes F2 -> F1 reaches the writer!
+  await two.report("T52", c1.headSha, [], {
+    company: "google",
+    model: "gemini-4-neon",
+    summary: "F1 upheld, F2 refuted.",
+    checks: [
+      { id: "F1", verdict: "upheld", blocking: true, evidence: "confirmed after reset" },
+      { id: "F2", verdict: "refuted", blocking: false, evidence: "guarded" },
+    ],
+  });
+  expect(two.k.host.sends.length).toBe(1);
+  expect(two.k.host.sends[0]![1]).toContain("Real bug must not slip past rate limit");
+  expect(two.k.host.sends[0]![1]).not.toContain("Second real bug");
+
+  // 2. Single-company breaker proof stopped by a usage limit -> also waits and retries after reset!
+  const one = lab({ models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5")] });
+  one.k.pr(35, "fleetd/T35-a", { "src/b.ts": "export const b = 1;\n" });
+  const c2 = await one.k.enqueue(35);
+  await one.report("T50", c2.headSha, [f("src/b.ts", 1, "Breaker bug")], { company: "claude", model: "claude-opus-5-5" });
+  expect(one.k.host.spawns.length).toBe(2);
+  expect(one.k.host.spawns[1]!.title).toBe("Proving 1 finding on #35");
+  one.k.host.tasks.set("T51", { ...one.k.host.tasks.get("T51")!, state: "failed", resultTail: LIMITED });
+  await one.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+  expect(one.k.change(35).state).toBe("reviewing");
+  one.k.clock.ms += 4 * 60_000;
+  await one.k.train.step(REPO);
+  expect(one.k.host.spawns.length).toBe(2);
+  one.k.clock.ms += 30_000;
+  await one.k.train.step(REPO);
+  expect(one.k.host.spawns.length).toBe(3);
+  expect(one.k.host.spawns[2]!.title).toBe("Proving 1 finding on #35");
+  await one.report("T52", c2.headSha, [], {
+    company: "claude",
+    model: "claude-opus-5-5",
+    summary: "Reproduced after reset.",
+    checks: [{ id: "F1", verdict: "upheld", blocking: true, evidence: "reproduced", repro: REPRO }],
+  });
+  expect(one.k.host.sends.length).toBe(1);
+  expect(one.k.host.sends[0]![1]).toContain("Breaker bug");
+
+  // 3. Hub restart after a usage-limited checker never stalls on a sliding relative reset deadline;
+  //    fresh Reviews/Panel retries cleanly, and an un-notified rate-limited failure caches its reset deadline once.
+  const restart = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")],
+  });
+  restart.k.pr(36, "fleetd/T36-a", { "src/c.ts": "export const c = 1;\n" });
+  const c3 = await restart.k.enqueue(36);
+  await restart.report("T50", c3.headSha, [f("src/c.ts", 1, "Restart bug")], { company: "claude", model: "claude-opus-5-5" });
+  expect(restart.k.host.spawns.length).toBe(2);
+  restart.k.host.tasks.set("T51", { ...restart.k.host.tasks.get("T51")!, state: "failed", resultTail: LIMITED });
+  await restart.reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId: "T51" } });
+
+  // Simulate hub restart with fresh Reviews/Panel on the same DB: must retry immediately instead of stalling forever!
+  withReviews(restart.k.train, restart.k.host);
+  restart.k.clock.ms += 10 * 60_000;
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(3);
+  expect(restart.k.host.spawns[2]!.title).toBe("Checking 1 finding on #36");
+
+  // Un-notified rate-limited failure (train.step sees it before task.failed): caches reset deadline once, retries after reset!
+  restart.k.host.tasks.set("T52", { ...restart.k.host.tasks.get("T52")!, state: "failed", resultTail: LIMITED });
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(3);
+  restart.k.clock.ms += 4 * 60_000;
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(3);
+  restart.k.clock.ms += 30_000;
+  await restart.k.train.step(REPO);
+  expect(restart.k.host.spawns.length).toBe(4);
+  expect(restart.k.host.spawns[3]!.title).toBe("Checking 1 finding on #36");
 });

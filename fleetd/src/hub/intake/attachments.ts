@@ -791,6 +791,7 @@ export async function place(
   project: ProjectRef,
   folder: string,
   workstreamId?: string,
+  targetMachine?: string,
 ): Promise<string[]> {
   const lines: string[] = [];
   const used = new Set<string>();
@@ -820,7 +821,7 @@ export async function place(
     const text = office ? await officeText(mime, data).catch(() => undefined) : undefined;
     let put: Error | undefined;
     try {
-      await putOnce(hub, project, rel, data, r.sha256);
+      await putOnce(hub, project, rel, data, r.sha256, targetMachine);
     } catch (error) {
       if (!(error instanceof ExecutorError)) throw error;
       put = error;
@@ -831,7 +832,7 @@ export async function place(
       const beside = `${rel}.txt`;
       const bytes = new TextEncoder().encode(text);
       try {
-        await putOnce(hub, project, beside, bytes, new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+        await putOnce(hub, project, beside, bytes, new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), targetMachine);
         entry = `  - ${what}; its text is in ${beside}: open that with Read.`;
       } catch {
         entry = `  - ${what}; read it with a tool that opens it.`;
@@ -857,14 +858,24 @@ const nonEmpty = (machineId: string, op: "project" | "read", what: string, value
  * (`has_file`): a held chat message's files go once, not again on every retry while its lead can't start. A node from
  * before `has_file`, or a check that fails, gets the file.
  */
-async function putOnce(hub: Hub, project: ProjectRef, rel: string, data: Uint8Array, sha256: string): Promise<void> {
+async function putOnce(hub: Hub, project: ProjectRef, rel: string, data: Uint8Array, sha256: string, targetMachine?: string): Promise<void> {
+  const leadRow =
+    targetMachine === undefined
+      ? hub.db.conn
+          .query<{ m: string }, [string, string]>(
+            "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?",
+          )
+          .get(project.machineId, project.projectId)
+      : undefined;
+  const runMachine = targetMachine ?? leadRow?.m ?? project.machineId;
+  const nodeProjectId = hubStore(hub).checkoutGet(project, runMachine, "")?.nodeProjectId ?? project.projectId;
   const ex = executors(hub);
-  if (link(hub).can(project.machineId, CAP_HAS_FILE)) {
+  if (link(hub).can(runMachine, CAP_HAS_FILE)) {
     try {
       const out = await ex.call(
-        project.machineId,
+        runMachine,
         "read",
-        { op: "has_file", projectId: project.projectId, relPath: nonEmpty(project.machineId, "read", "path", rel), sha256 },
+        { op: "has_file", projectId: nodeProjectId, relPath: nonEmpty(runMachine, "read", "path", rel), sha256 },
         15_000,
       );
       if (out.kind === "has_file" && out.has) return;
@@ -874,13 +885,13 @@ async function putOnce(hub: Hub, project: ProjectRef, rel: string, data: Uint8Ar
   // A minute, and a second more per half MiB: a 25 MiB file has two minutes on a slow link.
   const wait = (60 + Math.floor(dataB64.length / (512 * 1024))) * 1000;
   await ex.call(
-    project.machineId,
+    runMachine,
     "project",
     {
       op: "put_file",
-      projectId: project.projectId,
-      relPath: nonEmpty(project.machineId, "project", "path", rel),
-      dataB64: nonEmpty(project.machineId, "project", "file", dataB64),
+      projectId: nodeProjectId,
+      relPath: nonEmpty(runMachine, "project", "path", rel),
+      dataB64: nonEmpty(runMachine, "project", "file", dataB64),
     },
     wait,
   );

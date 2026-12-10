@@ -82,10 +82,13 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const waitEndedAt = useData((s) => waitEndedAtOf(s.chatStates[key]?.waitEndedAt, s.chatWaitEnds?.[key]));
   const leadWaiting = useData((s) => leadWaitingOf(s, key));
   const skew = useData((s) => s.live.skewMs ?? 0);
-  const machineOffline = useData((s) => s.machines[refOf(key).machineId]?.status === "offline");
+  const noMachineOnline = useData((s) => {
+    const eligible = Object.values(s.machines).filter((m) => m.agentsMac !== true);
+    return eligible.length > 0 && eligible.every((m) => m.status === "offline");
+  });
   const row = useToolQuery("status_get", ALL).data?.rows?.find((r) => `${r.projectRef.machineId}/${r.projectRef.projectId}` === key);
-  // Its lead moved to fleetd's computers while the machine is away (Status's leadMoved): it answers as ever.
-  const offline = machineOffline && row?.leadMoved !== true;
+  // Leads move to any other online machine (or fleetd's computers): offline only when no eligible machine is online.
+  const offline = noMachineOnline && row?.leadMoved !== true;
   const held = heldWords({ leadWaiting });
   const blockedWhy = row?.state === "blocked" ? (row.blockedReason ?? "") : undefined;
   const blocked = heldWords({ blocked: blockedWhy });

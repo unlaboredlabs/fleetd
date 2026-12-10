@@ -16,6 +16,7 @@ import { type HubStore, store } from "../store/hub_store.ts";
 import {
   Board,
   type Claim,
+  claimMachine,
   type Grant,
   type Machine,
   type MaxSource,
@@ -71,6 +72,8 @@ export type SlotRequest = {
   /** The TaskId. */
   holder: string;
   projectRef: ProjectRef;
+  /** The execution machine when the agent runs on a different machine than `projectRef.machineId`. */
+  machineId?: MachineId;
   priority: SlotPriority;
   /** It runs on a Claude account, not its machine's own login: a hosted sandbox may take it. */
   hostable?: boolean;
@@ -211,7 +214,13 @@ function load(db: HubDb): Board {
         state: parseClaimState(r.state),
         order: r.order_n,
       };
-      if (r.thread_id !== null) c.threadId = r.thread_id;
+      if (r.thread_id !== null) {
+        c.threadId = r.thread_id;
+        const threadMachine = db.conn
+          .query<{ machine_id: string }, [string]>("SELECT machine_id FROM threads WHERE thread_id = ? LIMIT 1")
+          .get(r.thread_id)?.machine_id;
+        if (threadMachine !== undefined && threadMachine !== r.machine_id) c.runMachine = threadMachine;
+      }
       if (r.place !== null) c.place = r.place;
       if (r.hostable) c.hostable = true;
       const size = parseSize(r.size);
@@ -246,7 +255,7 @@ export class Slots {
     const bound = board
       .claims()
       .filter((c) => c.state !== "queued" && c.threadId !== undefined)
-      .map((c) => ({ holder: c.holder, thread: { machineId: c.projectRef.machineId, threadId: c.threadId } }));
+      .map((c) => ({ holder: c.holder, thread: { machineId: claimMachine(c), threadId: c.threadId } }));
     for (const { holder, thread } of bound) {
       const running = hubStore.threadGet(thread as ThreadRef)?.thread.status === "running";
       board.restore(holder, running);
@@ -331,7 +340,7 @@ export class Slots {
 
   /** Takes a slot now, or queues the request (reviews first, then the oldest) and says why. */
   acquire(request: SlotRequest): Grant {
-    return this.locked((b) => [b.acquire(request.holder, request.projectRef, request.priority, request.hostable === true), false]);
+    return this.locked((b) => [b.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId), false]);
   }
 
   /** Where the holder's slot runs: LOCAL or a hosted provider; undefined while it holds none. */

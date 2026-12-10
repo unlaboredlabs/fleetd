@@ -26,7 +26,9 @@ import { unknownMachine } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
+import { eligibleLeadMachines } from "../leads/placement.ts";
 import { link } from "../link/index.ts";
+import { rolesOn } from "../machine_roles/places.ts";
 import { store } from "../store/hub_store.ts";
 import { systemGh } from "../train/gh.ts";
 import { noRulesOnPlan } from "../train/budget.ts";
@@ -149,11 +151,17 @@ export async function repoClone(hub: Hub, m: MachineId, addId: string, url: stri
   return facts;
 }
 
-/** The node project whose directory is `workspaceRoot` on `m`, as the hub has the machine's projects cached. */
+/** The node project whose directory is `workspaceRoot` on `m`, as the hub has the machine's projects or checkouts cached. */
 export function projectAt(hub: Hub, m: MachineId, workspaceRoot: string): ProjectId | undefined {
-  return store(hub)
+  const direct = store(hub)
     .projectsList(m)
     .find((p) => p.workspaceRoot === workspaceRoot)?.projectId;
+  if (direct !== undefined) return direct;
+  return hub.db.conn
+    .query<{ node_project_id: string }, [string, string]>(
+      "SELECT node_project_id FROM project_checkouts WHERE run_machine_id = ? AND workspace_root = ? ORDER BY updated_ms DESC LIMIT 1",
+    )
+    .get(m, workspaceRoot)?.node_project_id;
 }
 
 // ---- The machine a project goes to.
@@ -178,7 +186,22 @@ function workers(hub: Hub): Worker[] {
     });
 }
 
-export const bestWorker = (hub: Hub): MachineId | undefined => best(workers(hub));
+export const bestWorker = (hub: Hub): MachineId | undefined => {
+  // Deterministic placement order: own machines that take agents and support repo calls, ascending by machineId.
+  const ex = executors(hub);
+  const placed = eligibleLeadMachines(
+    store(hub)
+      .machinesList()
+      .map((m) => ({
+        machineId: m.machineId,
+        online: ex.isConnected(m.machineId) && m.status !== "offline",
+        agents: rolesOn(hub.db.conn, m.machineId).agents && m.agentsMac !== true,
+        ready: link(hub).can(m.machineId, CAP_REPOS) && m.status !== "degraded",
+      })),
+  );
+  if (placed[0]) return placed[0].machineId;
+  return best(workers(hub));
+};
 
 export function targetMachine(hub: Hub, given: MachineId | undefined): MachineId {
   const m = given ?? bestWorker(hub);

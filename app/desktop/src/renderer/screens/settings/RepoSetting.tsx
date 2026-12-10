@@ -8,7 +8,6 @@ import { GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button, Dialog, Input, Text, Truncate } from "../../ui";
 import type { ProjectRepo, ProjectSettings as Settings, ProjectSummary } from "../../../shared/contracts";
-import { useData } from "../../src/data/react";
 import { repoName } from "../factory/model";
 import { errorText, useHubCall, useLive } from "./hub";
 import { AddButton, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
@@ -93,11 +92,10 @@ export function RepoSection({ project, settings, children }: { project: Project;
   );
 }
 
-/** A path on the project's machine or a GitHub repo, and an optional name; a clone shows here once it lands. */
+/** A repo folder or a GitHub repo, and an optional name; a clone shows here once it lands. */
 function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: () => void; onDone: (echo: Echo) => void }) {
   const hubCall = useHubCall();
   const live = useLive();
-  const machine = useData((d) => d.machines[project.machineId]?.name) ?? project.machineId;
   const [source, setSource] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -116,7 +114,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
         setSource("");
         setName("");
         const into = out.separateFrom === undefined ? "Cloning into" : "Cloning a separate copy into";
-        onDone({ ok: true, text: out.addId ? `${into} ${out.path} on ${machine}; it shows here once the clone ends.` : (out.next ?? "Added.") });
+        onDone({ ok: true, text: out.addId ? `${into} ${out.path}; it shows here once the clone ends.` : (out.next ?? "Added.") });
       },
       (e: unknown) => {
         setBusy(false);
@@ -127,7 +125,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
     );
   };
   // Add repo says why it can't be used yet, under its fields.
-  const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? `Type the path of a repo folder on ${machine}, or a GitHub URL.` : null));
+  const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? "Type the path of a repo folder, or a GitHub URL." : null));
   return (
     <div className={s.addRepo} role="group" aria-label="Add a repo">
       <div className={s.inline}>
@@ -135,7 +133,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
           aria-label="Repo to add"
           className={s.grow}
           autoFocus
-          placeholder={`A repo folder on ${machine}, or a GitHub URL`}
+          placeholder="A repo folder, or a GitHub URL"
           value={source}
           onChange={(e) => {
             setSource(e.target.value);
@@ -156,7 +154,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
       </div>
       {there === null ? null : (
         <div className={s.addRepo} role="group" aria-label="A copy is already there">
-          <Text size="sm">{there === "" ? `There's already a copy on ${machine}.` : `There's already a copy at ${tilde(there)}.`}</Text>
+          <Text size="sm">{there === "" ? "There's already a copy." : `There's already a copy at ${tilde(there)}.`}</Text>
           <div className={s.choices}>
             <Button variant="ghost" onClick={onCancel}>
               Cancel
@@ -239,7 +237,6 @@ function removeText(repo: ProjectRepo, project: Project, projects: ReadonlyArray
 }
 
 function RepoRow({ repo, projects, onRemove }: { repo: ProjectRepo; projects: ReadonlyArray<ProjectSummary>; onRemove: (() => void) | null }) {
-  const machine = useData((d) => d.machines[repo.checkout.machineId]?.name) ?? repo.checkout.machineId;
   return (
     <SettingsListRow
       label={repo.name}
@@ -258,7 +255,7 @@ function RepoRow({ repo, projects, onRemove }: { repo: ProjectRepo; projects: Re
         <Fact label="Base branch">{repo.base ? <Text size="sm" mono>{repo.base}</Text> : <Quiet>Not known yet</Quiet>}</Fact>
         <Fact label="Folder">
           <Text size="sm">
-            <code>{checkoutPath(repo, projects)}</code> on {machine}
+            <code>{checkoutPath(repo, projects)}</code>
           </Text>
         </Fact>
       </dl>

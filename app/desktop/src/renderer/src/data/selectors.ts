@@ -180,17 +180,11 @@ export const selectMachines = memo(
 );
 
 /**
- * Projects the hub still lists whose machine it no longer has: left over from a machine removed before its rows were
- * forgotten. Settings › Hub › Machines lists them, each with Remove, which only forgets it in fleetd.
+ * Bots are no longer tied to a machine, so removing a machine leaves no orphan bots behind.
  */
 export const selectOrphanProjects = memo(
-  (s) => [s.fresh, s.machines, s.projects],
-  (fresh, machines, projects): readonly ProjectSummary[] =>
-    !fresh
-      ? []
-      : Object.values(projects)
-          .filter((p) => machines[p.machineId] === undefined)
-          .sort((a, b) => a.machineId.localeCompare(b.machineId) || a.title.localeCompare(b.title)),
+  (s) => [s.fresh],
+  (): readonly ProjectSummary[] => [],
 );
 
 export const selectProjects = memo(

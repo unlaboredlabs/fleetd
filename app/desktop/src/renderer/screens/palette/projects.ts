@@ -6,7 +6,7 @@ import { FIRST_HUB, type HubEntry } from "../../../shared/hubs";
 import type { HubSetStore } from "../../src/data/hubs";
 import { hubKey } from "../../src/data/react";
 import type { DataState } from "../../src/data/store";
-import { selectMachines, selectProjects } from "../../src/data/selectors";
+import { selectProjects } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { focusSliderNext } from "../settings/focusProject";
 import { panelRoute, parseHash, toHash } from "../shell/routes";
@@ -23,16 +23,12 @@ const settingsFor = (tab: "projects" | "agents" | "instructions", p: { readonly 
 const onHub = (hash: string, on: HubEntry | undefined): string => (on === undefined ? hash : `${hash}${hash.includes("?") ? "&" : "?"}at=${on.id}`);
 
 /**
- * One row per project. The machine name tells two checkouts of the same repo apart; `on`, given only when there are
- * several hubs, names the hub too, and the row opens on it.
+ * One row per project. `on`, given only when there are several hubs, names the hub, and the row opens on it.
  */
 export const projectItems = (state: DataState, go: (hash: string) => void, on?: HubEntry): Command[] => {
-  const machines = new Map((selectMachines(state) ?? []).map((m) => [m.machine.machineId, m.machine.name]));
   const there = (hash: string) => go(onHub(hash, on));
   return (selectProjects(state) ?? []).map((p): Command => {
-    const machine = machines.get(p.machineId);
-    // The machine id is never shown; a machine the snapshot doesn't name yet just goes unsaid.
-    const where = [on?.label, machine === undefined ? undefined : `on ${machine}`].filter((w) => w !== undefined).join(" · ");
+    const where = on?.label ?? "";
     return {
       id: itemId(p, on?.id),
       title: p.title,

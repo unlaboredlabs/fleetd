@@ -32,6 +32,7 @@ import type { Hub } from "../api/hub.ts";
 import { hubZone } from "../attention/index.ts";
 import { uuidFrom } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
+import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { chat } from "../chat/index.ts";
 import { chatPerson } from "../leads/zone.ts";
 import { unknownProject } from "../leads/seams.ts";
@@ -967,9 +968,9 @@ export class Automations {
     const thread = event.threadId ?? (typeof data?.threadId === "string" ? data.threadId : undefined);
     const lead = leads(this.hub)
       .records.leadsList()
-      .find((l) => event.machineId === l.projectRef.machineId && thread === l.threadId);
+      .find((l) => event.machineId === threadMachineOf(l) && thread === l.threadId);
     if (!lead) return;
-    const key = `${lead.projectRef.machineId}/${lead.threadId}`;
+    const key = `${threadMachineOf(lead)}/${lead.threadId}`;
     const seen = this.ran.get(key) ?? [];
     this.ran.set(key, seen);
     const run = data?.runId;
@@ -991,7 +992,7 @@ export class Automations {
     const hub = this.hub;
     const lead = leads(hub).records.leadGet(r);
     if (!lead) return;
-    const thread = { machineId: r.machineId, threadId: lead.threadId };
+    const thread = threadOf(lead);
     const t = store(hub).threadGet(thread);
     if (!t || BUSY_THREAD.has(t.thread.status)) return;
     const latest = t.lastRunId;

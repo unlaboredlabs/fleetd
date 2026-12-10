@@ -20,8 +20,8 @@ export interface ChatStatusIn {
 export const chatStatus = (i: ChatStatusIn): { readonly text: string | undefined; readonly busy: boolean } => {
   if (i.link?.busy === true) return { text: i.linkWord ?? i.quiet, busy: false };
   if (i.link !== undefined) return { text: "Offline", busy: false };
-  // Its machine went offline mid-turn: never "Working…" beside a bot that says the machine is offline (S9).
-  if (i.working && i.machineOffline) return { text: "Machine offline", busy: false };
+  // No eligible machine is online: never "Working…" beside a bot waiting for a machine.
+  if (i.working && i.machineOffline) return { text: "No machine online", busy: false };
   if (i.working) return { text: "Working…", busy: true };
-  return { text: i.waitsOnMe ? "Waiting for you" : i.machineOffline ? "Machine offline" : i.quiet, busy: false };
+  return { text: i.waitsOnMe ? "Waiting for you" : i.machineOffline ? "No machine online" : i.quiet, busy: false };
 };

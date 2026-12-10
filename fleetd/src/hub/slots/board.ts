@@ -88,6 +88,8 @@ export const parseClaimState = (s: string): ClaimState => (s === "held" ? "held"
 export type Claim = {
   holder: string;
   projectRef: ProjectRef;
+  /** The execution machine when different from `projectRef.machineId` (e.g. a moved bot's checkout). */
+  runMachine?: MachineId;
   priority: SlotPriority;
   threadId?: string;
   state: ClaimState;
@@ -102,7 +104,7 @@ export type Claim = {
 };
 
 /** The machine whose cap a claim counts against: where it runs. */
-export const claimMachine = (c: Claim): MachineId => c.projectRef.machineId;
+export const claimMachine = (c: Claim): MachineId => c.runMachine ?? c.projectRef.machineId;
 
 /** A write the service persists, in order. */
 export type Op =
@@ -725,12 +727,15 @@ export class Board {
    * Asking again for a holder that already has a slot returns granted; for one already queued, its current reason.
    * An idle holder joins the back of the queue.
    */
-  acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false): Grant {
+  acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId): Grant {
     let i = this.idx(holder);
+    const run = runMachine !== undefined && runMachine !== projectRef.machineId ? runMachine : undefined;
     if (i >= 0) {
       const c = this.claims_[i] as Claim;
       if (c.state === "held") return GRANTED;
       c.projectRef = { ...projectRef };
+      if (run !== undefined) c.runMachine = run;
+      else delete c.runMachine;
       c.priority = priority;
       c.hostable = hostable;
       if (c.state === "idle") {
@@ -738,7 +743,15 @@ export class Board {
         c.order = this.nextOrder++;
       }
     } else {
-      const c: Claim = { holder, projectRef: { ...projectRef }, priority, state: "queued", order: this.nextOrder++, hostable };
+      const c: Claim = {
+        holder,
+        projectRef: { ...projectRef },
+        ...(run !== undefined ? { runMachine: run } : {}),
+        priority,
+        state: "queued",
+        order: this.nextOrder++,
+        hostable,
+      };
       this.claims_.push(c);
       i = this.claims_.length - 1;
     }

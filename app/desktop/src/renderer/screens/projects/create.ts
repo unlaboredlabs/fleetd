@@ -11,12 +11,12 @@ import { ADD_EVENTS, type CloneProgressData, type HubEvent, type ProjectAddFaile
 import { progress, type ProjectKey } from "./discovery";
 import { addSource, baseName, otherHost, tilde } from "./source";
 
-/** One repo in the list: a GitHub repo to clone onto the bot's machine, or a folder already on it. */
-export type RepoDraft = { readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string };
+/** One repo in the list: a GitHub repo to clone, or a folder already on a machine. */
+export type RepoDraft = { readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string };
 
 export interface Draft {
   readonly name: string;
-  readonly machineId: string;
+  readonly machineId?: string;
   readonly repos: ReadonlyArray<RepoDraft>;
 }
 
@@ -237,8 +237,11 @@ const start = (s: CreateState, draft: Draft): Step_ => {
   // A bot whose repos are cloned in keeps its own folder plain: made a repo of its own with no remote, an agent
   // spawned with no repo would work there and open no PR. An Empty bot's folder is a repo, so its agents can write.
   const plain = jobs.length > 0 ? { gitInit: false } : {};
+  const folderMachine = own?.kind === "folder" ? (own.machineId ?? draft.machineId) : draft.machineId;
   const input: ToolInput<"project_add"> =
-    own === undefined ? { machineId: draft.machineId, create: true, title, ...plain } : { machineId: draft.machineId, path: own.kind === "folder" ? own.path : "", title };
+    own === undefined
+      ? { ...(folderMachine === undefined ? {} : { machineId: folderMachine }), create: true, title, ...plain }
+      : { ...(folderMachine === undefined ? {} : { machineId: folderMachine }), path: own.kind === "folder" ? own.path : "", title };
   return [{ phase: { kind: "creating", title }, jobs, early: [], gen, live: s.live }, [{ kind: "create", gen, input }]];
 };
 

@@ -87,7 +87,6 @@ import { artifactsShown, linkTarget, type ReportsState } from "./artifacts/model
 import { ScreenRow, ScreensLive } from "./ScreenCards";
 import { PIN_ROOM, PinCapsuleView, PinnedSheet } from "./PinnedMessages";
 import { Symbol, useRead } from "./manage/parts";
-import { machineName } from "./manage/model";
 import type { SkillSaved } from "./manage/skillsModel";
 import { setupLine } from "./setupChanged";
 import { SetupChangedLine } from "./SetupChangedLine";
@@ -158,7 +157,7 @@ interface ThreadActions {
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
   const t = useTheme();
   const reduce = useReduceMotion();
-  const { state, session, paired } = useHub();
+  const { state, session } = useHub();
   const prefs = usePrefs();
   const chatKey = route.params.key;
   // Opened again after the app was closed: drawn where it was scrolled to from its first frame (cache.ts OpenChat).
@@ -328,8 +327,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const link = linkStatus(state.hub);
   // "Connecting…", "Updating…" while the hub restarts for an update, or nothing for a restart's first seconds (hubWord.ts).
   const linkWord = useHubWord().word;
-  // Always a line under the name, as a chat app's "online": the title never jumps when the lead starts or stops.
-  const quiet = project === undefined ? undefined : `on ${machineName(state.machines, project.machineId, paired.cloud === true)}`;
+  // Bots aren't tied to a machine, so no "on <machine>" subtitle at rest.
+  const quiet = undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = project !== undefined && machineOfflineFor(state, chatKey);
   const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, state.me), quiet });
@@ -1425,7 +1424,7 @@ function ItemView({
     const retry = item.state === "failed" || item.state === "unanswered";
     const replied = replyOf(item.text);
     const words = replied?.body ?? item.text;
-    const quotedId = item.message?.replyTo?.messageId;
+    const quotedId = item.message?.replyTo?.messageId ?? item.replyTo?.messageId;
     const quotedWho = quotedId === undefined ? title : actions.whoWrote(quotedId);
     return (
       <View style={[styles.me, gap]}>

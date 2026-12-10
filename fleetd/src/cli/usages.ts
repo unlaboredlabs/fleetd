@@ -105,56 +105,55 @@ export const GITHUB_APP_USAGE = `  github-app
              forget the App; the workspace's gh goes back to this machine's own login
 `;
 
-export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>] [--title <t>] [--dest <dir>]
+export const PROJECT_USAGE = `  project add [<path|github-url>] [--title <t>] [--dest <dir>]
          [--use-existing] [--yes] [--workspace <url>]
-             add a bot: a checkout or a plain folder on a machine (this one by default), or a
-             GitHub repo copied onto one (the least busy machine by default), showing progress;
-             then its CI, merge rules and what its lead will need. With no argument, pick one.
-             Everyone in the workspace sees and uses it, like every bot
-  project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
-             start a new, empty bot: the machine makes its folder (~/fleetd/projects/<name> by
-             default, or --dest; a folder that already holds files is refused). It is a git repo
-             with an empty first commit, or a plain folder with --no-git; to add a GitHub repo,
-             use project repo add
-  project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
-             each bot as <machine>/<bot>, and its folder; --ids adds each bot's id
-  project archive <machine>/<bot> [--workspace <url>]
+             add a bot: a checkout or a plain folder, or a GitHub repo cloned into the workspace,
+             showing progress; then its CI, merge rules and what its lead will need. With no
+             argument, pick one. Bots aren't tied to a machine: fleetd runs each lead wherever
+             there's room. Everyone in the workspace sees and uses it, like every bot
+  project add --new <name> [--dest <dir>] [--no-git] [--workspace <url>]
+             start a new, empty bot: fleetd makes its folder (~/fleetd/projects/<name> by default,
+             or --dest; a folder that already holds files is refused). It is a git repo with an
+             empty first commit, or a plain folder with --no-git (its files sync with the
+             workspace after each turn); to add a GitHub repo, use project repo add
+  project list [--archived] [--ids] [--workspace <url>]
+             each bot by name (and its folder); --ids adds each bot's id
+  project archive <bot> [--workspace <url>]
              put the bot away: its lead stops and doesn't start again; its chat, memory and folder
              stay
-  project unarchive <machine>/<bot> [--workspace <url>]
+  project unarchive <bot> [--workspace <url>]
              bring it back: its lead starts with your next message
-  project stop <machine>/<bot> [--key-file <human key>] [--yes] [--workspace <url>]
+  project stop <bot> [--key-file <human key>] [--yes] [--workspace <url>]
              stop what its lead and its agents are doing, as you; the lead and its chat stay, and
              the chat says what stopped
-  project remove <machine>/<bot> [--yes] [--workspace <url>]
+  project remove <bot> [--yes] [--workspace <url>]
              stop its agents and delete the bot: its chat, memory, skills, approvals, orders,
              automations and sign-ins. Its files, branches and agents' working copies stay
-  project repo list <machine>/<bot> [--workspace <url>]
-  project repo add <machine>/<bot> <path|github-url> [--name <n>] [--dest <dir>]
+  project repo list <bot> [--workspace <url>]
+  project repo add <bot> <path|github-url> [--name <n>] [--dest <dir>]
          [--use-existing | --copy] [--workspace <url>]
-             add a repo to the bot: a checkout on its machine, or a GitHub repo copied there,
-             showing progress. Another bot's folder is never taken: its repo is copied into a free
-             folder next to it. For a copy already there that no bot uses, add --use-existing or
-             --copy
-  project repo remove <machine>/<bot> <name> [--yes] [--workspace <url>]
+             add a repo to the bot: a checkout or a GitHub repo cloned for the bot, showing
+             progress. Another bot's folder is never taken: its repo is copied into a free folder
+             next to it. For a copy already there that no bot uses, add --use-existing or --copy
+  project repo remove <bot> <name> [--yes] [--workspace <url>]
              take the repo out of the bot and stop the agents working in it; its files stay
-  project set <machine>/<bot> --max-agents <n>|default [--pause-extras] [--workspace <url>]
+  project set <bot> --max-agents <n>|default [--pause-extras] [--workspace <url>]
   project set --fleet-cap <n> [--workspace <url>]
              the most agents the bot runs at once (its lead not counted), or the most agents the
              whole workspace runs at once (admin key); more wait in line and start as others
-             finish. default: its machine's limit, within the workspace's. Lowering it stops
+             finish. default: the machine's limit, within the workspace's. Lowering it stops
              nothing; --pause-extras has the newest agents over the new limit save their work and
              wait
-  project set <machine>/<bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
+  project set <bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
              who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one
              batch at a time, reviews them and keeps them up to date, merges only those its merge
              rules allow, and the lead tells you when each other one is ready) or fleetd (the merge
              train merges each one once it is reviewed and its checks pass)
-  project set <machine>/<bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
+  project set <bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
              how the merge train merges its PRs: test (ready PRs merge in batches once their
              changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at
              a time, and when main breaks the train finds the PR that broke it and reverts it)
-  project models [<machine>/<bot>] [--leads auto|workspace|<model>]
+  project models [<bot>] [--leads auto|workspace|<model>]
          [--agents auto|workspace|<model>] [--reasoning <level>] [--key-file <human key>]
          [--workspace <url>]
              the models leads and agents run on (Settings › AI), the bot's own or the workspace's,
@@ -363,11 +362,11 @@ export const MACHINE_ADD_USAGE = `  machine add <ssh-host> | --local [--machine-
              prints every command first; --dry-run only prints them (for a fresh machine, without
              connecting); --no-service connects it but writes no service and prints how to run
              fleetd; safe to run again
-  machine remove <id> [--purge] [--force]
+  machine remove <id> [--purge]
              stop and remove fleetd's service on the machine, cancel its key in the workspace and
              forget it there (run it again to clear what an older remove left); --purge also
-             deletes ~/.fleetd/node and ~/.fleetd/claude.env there. Refused while the machine
-             runs bots' leads, unless --force
+             deletes ~/.fleetd/node and ~/.fleetd/claude.env there. Any bot whose lead ran there
+             stays in the workspace and carries on on another machine
 `;
 
 export const machineUsage = () => `${MACHINE_ADD_USAGE}${MACHINE_SET_USAGE}`;

@@ -32,8 +32,9 @@ export type StoredThread = {
 export const store = (hub: Hub) => hub.area("store", (h) => new HubStore(h.db));
 
 /**
- * The tables `machineRemove` clears by `machine_id`: the machine itself, what its node reported (its projects,
- * sessions, checkouts) and what the hub holds for them (chats, settings, secrets, leads, slots, projects).
+ * The machine-owned tables `machineRemove` clears by `machine_id`: the machine itself, its keys/roles/caps,
+ * cursors, active sessions/threads and deliveries on that machine. Bots live in the workspace, not on a machine,
+ * so bot tables (`BOT_TABLES`) stay intact when a machine is removed.
  */
 export const MACHINE_TABLES = [
   "machines",
@@ -42,9 +43,24 @@ export const MACHINE_TABLES = [
   "machine_roles",
   "share_links",
   "slot_machine_caps",
-  "slot_shares",
   "slot_claims",
   "shell_cursors",
+  "threads",
+  "thread_accounts",
+  "task_threads",
+  "session_prompts",
+  "queued_writes",
+  "wakes",
+  "screen_waits",
+  "vault_deliveries",
+  "lead_orphans",
+] as const;
+
+/**
+ * Bot-owned tables keyed by `(machine_id, project_id)` as stable opaque bot identity: kept across `machineRemove`
+ * (bots are not tied to a machine and carry on elsewhere) and cleared when a bot itself is erased or forgotten.
+ */
+export const BOT_TABLES = [
   "projects",
   "project_settings",
   "hosted_removed",
@@ -56,13 +72,8 @@ export const MACHINE_TABLES = [
   "ai_picks",
   "work_projects",
   "metric_project_repos",
-  "threads",
-  "thread_accounts",
-  "task_threads",
+  "slot_shares",
   "task_steps",
-  "session_prompts",
-  "queued_writes",
-  "wakes",
   "steers",
   "chat_projects",
   "chat_messages",
@@ -71,6 +82,8 @@ export const MACHINE_TABLES = [
   "checklists",
   "leads",
   "lead_mcp",
+  "lead_transcript_copies",
+  "bot_folder_copies",
   "approval_checks",
   "automations",
   "trains",
@@ -96,16 +109,15 @@ export const MACHINE_TABLES = [
   "browser_sessions",
   // Its saved browser sign-ins (hub/browser/signins.ts).
   "browser_signins",
-  "screen_waits",
-  "vault_deliveries",
   "vault_imports",
 ] as const;
 
 /**
- * Tables with a `machine_id` that `machineRemove` keeps: the record of work done, which each prunes by its own
- * retention, and what outlives a machine on purpose. A test holds every table to one list or the other.
+ * Tables with a `machine_id` that `machineRemove` keeps: bot data (bots outlive any machine they ran on), the record
+ * of work done, and revoked node keys. A test holds every table to one list or the other.
  */
 export const MACHINE_KEEPS = [
+  ...BOT_TABLES,
   "events",
   // The workspace's audit log: what was done on a machine's bots outlives them, for a year (hub/audit).
   "audit_log",
@@ -132,25 +144,18 @@ export const MACHINE_KEEPS = [
   "vault_audit",
   // The key the machine was removed with: its node, back with it, is told so and stops (revokeNodeKey).
   "removed_node_keys",
+  "repos",
+  "project_asks",
+  "vault_items",
 ] as const;
 
-/** `machineRemove`'s deletes, in the caller's transaction. How many rows went. */
+/** `machineRemove`'s deletes, in the caller's transaction. Only machine-owned rows go; bots stay. How many rows went. */
 function forgetMachine(conn: Database, m: string): number {
-  let n = conn
-    .query(
-      `DELETE FROM automation_runs WHERE automation_id IN
-               (SELECT automation_id FROM automations WHERE machine_id = ?)`,
-    )
-    .run(m).changes;
+  let n = 0;
   for (const table of MACHINE_TABLES) n += conn.query(`DELETE FROM ${table} WHERE machine_id = ?`).run(m).changes;
-  // As `projectRemove` does for each project: a repo whose checkout was on it goes too.
   for (const sql of [
-    "DELETE FROM repos WHERE machine_id = ?1 OR checkout_machine_id = ?1",
-    "DELETE FROM project_asks WHERE from_machine_id = ?1",
-    "DELETE FROM session_places WHERE origin_machine = ?1",
-    // Its projects' and orders' variables; the team vault's items and those set aside name no machine (a NULL
-    // machine_id, so not in MACHINE_TABLES, whose rows the orphan sweep reads as strings).
-    "DELETE FROM vault_items WHERE machine_id = ?1",
+    "DELETE FROM project_checkouts WHERE run_machine_id = ?1",
+    "DELETE FROM session_places WHERE origin_machine = ?1 OR runner_id = ?1",
   ]) {
     n += conn.query(sql).run(m).changes;
   }
@@ -287,13 +292,13 @@ export class HubStore {
     return this.decodeAll<Machine>("SELECT data FROM machines ORDER BY machine_id");
   }
 
-  /** The titles of the machine's projects that have a lead, by title: what removing the machine stops. */
+  /** The titles of the projects whose lead currently runs on `machineId`, by title. */
   machineLeadProjects(machineId: MachineId): string[] {
     return this.conn
       .query<{ title: string }, [string]>(
         `SELECT coalesce(json_extract(p.data, '$.title'), l.project_id) AS title FROM leads l
                      LEFT JOIN projects p ON p.machine_id = l.machine_id AND p.project_id = l.project_id
-                     WHERE l.machine_id = ? ORDER BY title`,
+                     WHERE coalesce(l.thread_machine, l.machine_id) = ? ORDER BY title`,
       )
       .all(machineId)
       .map((r) => r.title);
@@ -331,7 +336,7 @@ export class HubStore {
         )
         .run(m, p).changes;
       const byProject: string[] = [];
-      for (const table of MACHINE_TABLES) {
+      for (const table of [...BOT_TABLES, ...MACHINE_TABLES]) {
         const columns = conn
           .query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)")
           .all(table)
@@ -354,6 +359,8 @@ export class HubStore {
         `DELETE FROM repos WHERE (machine_id = ?1 AND project_id = ?2)
                    OR (checkout_machine_id = ?1 AND checkout_project_id = ?2)`,
         "DELETE FROM project_asks WHERE from_machine_id = ?1 AND from_project_id = ?2",
+        "DELETE FROM project_checkouts WHERE bot_machine_id = ?1 AND bot_project_id = ?2",
+        "DELETE FROM lead_orphans WHERE bot_machine_id = ?1 AND bot_project_id = ?2",
         "DELETE FROM session_places WHERE origin_machine = ?1 AND project_id = ?2",
         "DELETE FROM vault_items WHERE machine_id = ?1 AND project_id = ?2",
       ]) {
@@ -365,17 +372,130 @@ export class HubStore {
     });
   }
 
+  checkoutUpsert(
+    bot: ProjectRef,
+    runMachineId: MachineId,
+    nodeProjectId: string,
+    workspaceRoot: string,
+    repoName = "",
+    updatedMs = Date.now(),
+  ): void {
+    this.conn
+      .query(
+        `INSERT INTO project_checkouts (bot_machine_id, bot_project_id, run_machine_id, repo_name, node_project_id, workspace_root, updated_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (bot_machine_id, bot_project_id, run_machine_id, repo_name) DO UPDATE SET
+           node_project_id = excluded.node_project_id,
+           workspace_root = excluded.workspace_root,
+           updated_ms = excluded.updated_ms`,
+      )
+      .run(bot.machineId, bot.projectId, runMachineId, repoName, nodeProjectId, workspaceRoot, updatedMs);
+  }
+
+  checkoutGet(bot: ProjectRef, runMachineId: MachineId, repoName = ""): { nodeProjectId: string; workspaceRoot: string } | undefined {
+    const row = this.conn
+      .query<{ node_project_id: string; workspace_root: string }, [string, string, string, string]>(
+        `SELECT node_project_id, workspace_root FROM project_checkouts
+         WHERE bot_machine_id = ? AND bot_project_id = ? AND run_machine_id = ? AND repo_name = ?`,
+      )
+      .get(bot.machineId, bot.projectId, runMachineId, repoName);
+    return row ? { nodeProjectId: row.node_project_id, workspaceRoot: row.workspace_root } : undefined;
+  }
+
+  checkoutList(bot: ProjectRef): { runMachineId: MachineId; repoName: string; nodeProjectId: string; workspaceRoot: string }[] {
+    return this.conn
+      .query<{ run_machine_id: string; repo_name: string; node_project_id: string; workspace_root: string }, [string, string]>(
+        `SELECT run_machine_id, repo_name, node_project_id, workspace_root FROM project_checkouts
+         WHERE bot_machine_id = ? AND bot_project_id = ? ORDER BY run_machine_id, repo_name`,
+      )
+      .all(bot.machineId, bot.projectId)
+      .map((r) => ({
+        runMachineId: r.run_machine_id,
+        repoName: r.repo_name,
+        nodeProjectId: r.node_project_id,
+        workspaceRoot: r.workspace_root,
+      }));
+  }
+
+  checkoutDelete(runMachineId: MachineId, nodeProjectId: string): void {
+    this.conn.query("DELETE FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ?").run(runMachineId, nodeProjectId);
+  }
+
+  /** Resolves a node's `(runMachineId, nodeProjectId)` back to its canonical bot `ProjectRef`. */
+  botForNodeProject(runMachineId: MachineId, nodeProjectId: string): ProjectRef | undefined {
+    const viaCheckout = this.conn
+      .query<{ bot_machine_id: string; bot_project_id: string }, [string, string]>(
+        "SELECT bot_machine_id, bot_project_id FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ? LIMIT 1",
+      )
+      .get(runMachineId, nodeProjectId);
+    if (viaCheckout) return { machineId: viaCheckout.bot_machine_id, projectId: viaCheckout.bot_project_id };
+    const exact = this.conn
+      .query<{ machine_id: string; project_id: string }, [string, string]>(
+        "SELECT machine_id, project_id FROM projects WHERE machine_id = ? AND project_id = ? LIMIT 1",
+      )
+      .get(runMachineId, nodeProjectId);
+    if (exact) return { machineId: exact.machine_id, projectId: exact.project_id };
+    const byId = this.conn
+      .query<{ machine_id: string; project_id: string }, [string]>(
+        "SELECT machine_id, project_id FROM projects WHERE project_id = ? ORDER BY machine_id LIMIT 1",
+      )
+      .get(nodeProjectId);
+    return byId ? { machineId: byId.machine_id, projectId: byId.project_id } : undefined;
+  }
+
+  /** The bot's workspace root on `runMachineId`, from its recorded checkout or its original row when on its initial machine. */
+  workspaceRootOn(bot: ProjectRef, runMachineId: MachineId): string | undefined {
+    const checkout = this.checkoutGet(bot, runMachineId, "");
+    if (checkout) return checkout.workspaceRoot;
+    if (runMachineId === bot.machineId) return this.projectGet(bot)?.workspaceRoot;
+    return undefined;
+  }
+
   projectsUpsertMany(machineId: MachineId, projects: ProjectSummary[]): void {
+    const now = Date.now();
     this.db.transaction((conn) => {
       const stmt = conn.query(
         `INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (machine_id, project_id) DO UPDATE SET
          search = excluded.search, last_activity_at = excluded.last_activity_at, data = excluded.data`,
       );
+      const ck = conn.query(
+        `INSERT INTO project_checkouts (bot_machine_id, bot_project_id, run_machine_id, repo_name, node_project_id, workspace_root, updated_ms)
+         VALUES (?1, ?2, ?3, '', ?4, ?5, ?6)
+         ON CONFLICT (bot_machine_id, bot_project_id, run_machine_id, repo_name) DO UPDATE SET
+           node_project_id = excluded.node_project_id, workspace_root = excluded.workspace_root, updated_ms = excluded.updated_ms`,
+      );
       for (const project of projects) {
+        const mapped = conn
+          .query<{ bot_machine_id: string; bot_project_id: string; repo_name: string }, [string, string]>(
+            "SELECT bot_machine_id, bot_project_id, repo_name FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ? LIMIT 1",
+          )
+          .get(machineId, project.projectId);
+        if (mapped) {
+          conn
+            .query(
+              `UPDATE project_checkouts SET workspace_root = ?1, updated_ms = ?2
+               WHERE bot_machine_id = ?3 AND bot_project_id = ?4 AND run_machine_id = ?5 AND repo_name = ?6`,
+            )
+            .run(project.workspaceRoot, now, mapped.bot_machine_id, mapped.bot_project_id, machineId, mapped.repo_name);
+          if (mapped.bot_machine_id === machineId && mapped.bot_project_id === project.projectId) {
+            const row = nodeRow(machineId, project);
+            stmt.run(machineId, row.projectId, `${row.title}\n${row.workspaceRoot}`, row.lastActivityAt, JSON.stringify(row));
+            repos.ensureOwn(conn, { machineId, projectId: row.projectId });
+          } else if (mapped.repo_name === "") {
+            conn
+              .query(
+                `UPDATE projects SET last_activity_at = CASE WHEN ?1 > last_activity_at THEN ?1 ELSE last_activity_at END
+                 WHERE machine_id = ?2 AND project_id = ?3`,
+              )
+              .run(project.lastActivityAt, mapped.bot_machine_id, mapped.bot_project_id);
+          }
+          continue;
+        }
         // Its repos are the hub's, served from `repos` (`withRepos`); a node never knows them.
         const row = nodeRow(machineId, project);
         stmt.run(machineId, row.projectId, `${row.title}\n${row.workspaceRoot}`, row.lastActivityAt, JSON.stringify(row));
+        ck.run(machineId, row.projectId, machineId, row.projectId, row.workspaceRoot, now);
         repos.ensureOwn(conn, { machineId, projectId: row.projectId });
       }
     });
@@ -417,10 +537,13 @@ export class HubStore {
     return row ? withRepos(this.conn, JSON.parse(row.data) as ProjectSummary) : undefined;
   }
 
-  /** Whether the hub has the project; a hub-wide (empty) id counts as had. */
+  /** Whether the hub has the project (or a checkout on `r.machineId`); a hub-wide (empty) id counts as had. */
   projectKnown(r: ProjectRef): boolean {
     if (r.machineId === "" || r.projectId === "") return true;
-    return this.conn.query("SELECT 1 FROM projects WHERE machine_id = ? AND project_id = ?").get(r.machineId, r.projectId) !== null;
+    return (
+      this.conn.query("SELECT 1 FROM projects WHERE machine_id = ? AND project_id = ?").get(r.machineId, r.projectId) !== null ||
+      this.conn.query("SELECT 1 FROM project_checkouts WHERE run_machine_id = ? AND node_project_id = ?").get(r.machineId, r.projectId) !== null
+    );
   }
 
   /** Drops the project, its cached threads, its settings and its repos, once its node no longer has it. */

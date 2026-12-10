@@ -1,28 +1,23 @@
-// Google's sign-in, one flow wherever it is offered: a machine's page, Settings › AI's Google Antigravity row (a machine's own sign-in, from its menu), and
-// beside a model picker whose pick is one of Google's while Google isn't connected (GoogleConnect). Sign in asks the
-// machine (machine_antigravity_login), which says the plan it is signed in on, or starts `agy acp --login` (installing
-// agy first where there is none) and answers the Google page to sign in at. The person opens it on this device and
+// The Google sign-in of a machine of the team's own, on its page (Machines; fleetd's computers have none). A person's
+// own sign-in, which reaches every machine and fleetd's computers, is Settings › AI's Sign in with Google (aiSignIn.tsx)
+// instead. Sign in asks the machine (machine_antigravity_login), which says the plan it is signed in on, or starts
+// `agy acp --login` (installing agy first where there is none) and answers the Google page to sign in at. The person opens it on this device and
 // pastes the code it shows; only that code passes through the hub, once, and the sign-in stays on the machine. Where
 // Google is connected comes from antigravity_status; a hub that doesn't serve it yet offers the sign-in on each machine
 // that can take it (machine_roles), which says at once when one already is.
 import { useEffect, useRef, useState } from "react";
-import type { AntigravityStatusOutput, ProjectRef } from "../../../shared/contracts";
-import { googleConnected } from "../../../shared/agentProviders";
+import type { AntigravityStatusOutput } from "../../../shared/contracts";
 import { FLEETD } from "../../../shared/provided";
 import { RUNNER_ID } from "../../../shared/providers";
 import { useData, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
 import { Button, copyText, Field, Input, Text, Truncate } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
-import { useAdministers } from "../admin/role";
 import { openExternal } from "../prs/PrDetail";
-import { navigate } from "../shell/navigation";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
-import { revealNext } from "./reveal";
 import { SettingsRow } from "./parts";
 import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import a from "../admin/admin.module.css";
-import s from "./settings.module.css";
 
 const noInput = {};
 
@@ -44,9 +39,6 @@ export const agySignInWait = (machineId: string, runner: boolean): number => (ru
 /** Why a sign-in's start failed, in one line: the hub's reason, or ours when nobody answered in time. */
 export const signInFailed = (provider: string, e: unknown): string =>
   e instanceof CallError && e.error.code === "timeout" ? `${whose(provider)} sign-in link didn't come in time.` : errorText(e);
-
-/** Where every link to Google's setup lands: Settings › AI's companies. */
-export const GOOGLE_REVEAL = "ai";
 
 /** A sign-in started on a machine: the page to open on this device (Open, Copy), and the code it shows. */
 export function SignInForm(props: {
@@ -242,49 +234,3 @@ export const useMachineName = () => {
   const team = useData((d) => d.machines);
   return (machineId: string): string => (team[machineId]?.runner === true || machineId === RUNNER_ID ? FLEETD : (team[machineId]?.name ?? machineId));
 };
-
-/** Opens Settings › AI at its companies. */
-export const openGoogle = () => {
-  revealNext(GOOGLE_REVEAL);
-  navigate({ id: "settings", tab: "ai" });
-};
-
-/**
- * Beside a model picker whose pick is one of Google's: nothing once Google is connected (for `project`, its own key
- * counts too). Otherwise one row, Google isn't connected, with Sign in with Google, which runs the sign-in right here on
- * the one machine there is to sign in (more than one, or none: Providers' Google row, which lists them); a member, who
- * can't, is told who can in the row's hover. `flush` inside a form.
- */
-export function GoogleConnect({ project, flush = false }: { project?: ProjectRef | undefined; flush?: boolean }) {
-  const admin = useAdministers();
-  const live = useLive();
-  const { status, machines } = useGoogle();
-  const name = useMachineName();
-  const [open, setOpen] = useState(false);
-  // The person's own Google sign-in runs their orders as well (Settings › Account).
-  const mine = useToolQuery("model_accounts_get", { provider: "google" }, { enabled: live }).data?.me;
-  if (googleConnected(status, project) === "yes" || mine?.subscription !== undefined) return null;
-  const unsigned = machines.filter((m) => m.signedIn === undefined);
-  const only = unsigned.length === 1 ? unsigned[0] : undefined;
-  if (open && only !== undefined) return <AntigravityRow machineId={only.machineId} title={name(only.machineId)} autoStart flush={flush} />;
-  return (
-    <SettingsRow
-      title="Google isn't connected"
-      hint={admin ? undefined : `An owner or admin signs Google in, or adds a Gemini key, in Settings › AI.`}
-      data={{ "data-google-connect": "" }}
-      flush={flush}
-      control={
-        admin ? (
-          <span className={s.leadControl}>
-            <Button size="sm" variant="quiet" disabled={!live} onClick={openGoogle}>
-              Add a Gemini key
-            </Button>
-            <Button size="sm" disabled={!live} onClick={() => (only === undefined ? openGoogle() : setOpen(true))}>
-              Sign in with Google
-            </Button>
-          </span>
-        ) : undefined
-      }
-    />
-  );
-}

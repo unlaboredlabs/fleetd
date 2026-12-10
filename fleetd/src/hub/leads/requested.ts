@@ -46,7 +46,7 @@ export function runWindow(db: HubDb, r: ProjectRef, thread: string, nowMs: numbe
   const ends = db.all<{ created_ms: number; type: string }>(
     `SELECT created_ms, type FROM events
      WHERE type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
-       AND machine_id = $machine AND created_ms <= $now
+       AND created_ms <= $now
        AND json_extract(data, '$.threadId') IN (
          SELECT $thread UNION SELECT json_extract(data, '$.threadId') FROM events
          WHERE type = 'lead.started' AND machine_id = $machine

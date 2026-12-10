@@ -1,10 +1,12 @@
 // The review council's rules, without the database or GitHub (panel.ts and service.ts run them): which PRs get the
 // council (`riskOf`), how findings dedupe and vote (`mergeCouncil`), CI-owned and unchanged-code enforcement, and the
 // round, repeat and size limits. Pure, so the hub and fleetd cloud share one deterministic pass.
-import type { AiCompany, ReviewLevel } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, ReviewLevel } from "../../shared/contracts.ts";
 import { companyOf, shortName } from "../../shared/ai_models.ts";
 import { matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
-import type { MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
+import { oneLine } from "./rules.ts";
+import { checkModelFor, type CouncilMember, lowRiskReviewer } from "./second.ts";
+import type { CheckVerdict, MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** A review task's lane: a company council member, the single low-risk reviewer, or a proof lane (breaker / check). */
 export type Lane = "reviewer" | "claude" | "google" | "openai" | "breaker" | "second" | "check";
@@ -165,6 +167,12 @@ export type ProofAnswer = {
   company?: AiCompany;
   model?: string;
   outcome?: "upheld" | "refuted";
+  /** False when the checker upheld the finding as real but non-blocking (default true when upheld). */
+  blocking?: boolean;
+  /** True when the checker confirmed the finding is real but outside the brief's goal (follow-up, never blocks). */
+  outOfScope?: boolean;
+  /** Canonical target finding id (`<taskId>#<n>`) when the checker identified this finding as the same bug as another. */
+  duplicateOf?: string;
   why?: string;
   /** Failing test reproduction when a breaker proved the finding. */
   repro?: Repro;
@@ -238,6 +246,8 @@ export type Merged = {
   proof?: ProofAnswer;
   /** Refuting check's reason, when refuted. */
   refutedWhy?: string;
+  /** Other finding ids (`<taskId>#<n>`) merged into this finding as duplicates by the checker. */
+  duplicateIds?: string[];
 };
 
 /** An open must-fix carried from an earlier round, identified by its stable id (e.g. "M1"). */
@@ -772,6 +782,7 @@ type Candidate = {
   members: FoundBy[];
   companies: AiCompany[];
   refs: { taskId: string; n: number }[];
+  duplicateIds: string[];
   earlier?: EarlierState;
 };
 
@@ -815,24 +826,26 @@ export function mergeCouncil(
   }
   const connectedCompanies = Math.max(opts.connectedCompanies ?? seenCompanies.size, 1);
 
-  // Collect round 2+ explicit fixed/open answers keyed by stable must-fix id.
+  // Collect explicit fixed/open answers keyed by stable must-fix id (rounds 2+, or lead-resolved round 1).
+  const normalizeMustFixId = (id: string) => id.trim().toUpperCase();
   const answersById = new Map<string, EarlierAnswer[]>();
   for (const v of sorted) {
     if (!v.resolved || v.resolved.length === 0) continue;
     const company = verdictCompany(v);
     const member: FoundBy = { lane: v.lane, company, ...(v.model !== undefined ? { model: v.model } : {}), taskId: v.taskId };
     for (const answer of v.resolved) {
-      let list = answersById.get(answer.id);
+      const id = normalizeMustFixId(answer.id);
+      let list = answersById.get(id);
       if (!list) {
         list = [];
-        answersById.set(answer.id, list);
+        answersById.set(id, list);
       }
       list.push({ verdict: v, company, member, answer });
     }
   }
 
-  const earlierStates: EarlierState[] = (round >= 2 ? (opts.earlierMustFixes ?? []) : []).map((em) => {
-    const answers = em.id !== undefined ? (answersById.get(em.id) ?? []) : [];
+  const earlierStates: EarlierState[] = (opts.earlierMustFixes ?? []).map((em) => {
+    const answers = em.id !== undefined ? (answersById.get(normalizeMustFixId(em.id)) ?? []) : [];
     const openAnswers = answers.filter((a) => a.answer.status === "open");
     const fixedAnswers = answers.filter((a) => a.answer.status === "fixed");
     const explicitOpen = openAnswers.length > 0;
@@ -842,7 +855,7 @@ export function mergeCouncil(
   });
 
   const matchEarlierForFinding = (v: LaneVerdict, finding: ReviewFinding): EarlierState | undefined => {
-    if (round < 2 || finding.severity !== "blocking" || earlierStates.length === 0) return undefined;
+    if (finding.severity !== "blocking" || earlierStates.length === 0) return undefined;
     const near = (em: EarlierMustFix): boolean => {
       if (em.path !== undefined && em.line !== undefined && finding.path !== undefined && finding.line !== undefined) {
         return samePlace(em, finding);
@@ -905,20 +918,96 @@ export function mergeCouncil(
         members: [member],
         companies: v.lane === "breaker" ? [] : [company],
         refs: [{ taskId: v.taskId, n }],
+        duplicateIds: [],
         ...(matchedEarlier !== undefined ? { earlier: matchedEarlier } : {}),
       });
     });
   }
 
+  // Merge candidates that a round checker identified as the same bug via `duplicateOf` (before bucket voting).
+  const primaryProofOf = (c: Candidate): ProofAnswer | undefined =>
+    proofs.find((p) => p.taskId === c.taskId && p.n === c.n) ??
+    proofs.find((p) => p.duplicateOf === undefined && c.refs.some((r) => r.taskId === p.taskId && r.n === p.n)) ??
+    proofs.find((p) => c.refs.some((r) => r.taskId === p.taskId && r.n === p.n));
+
+  const candidateIdxByRef = new Map<string, number>();
+  candidates.forEach((c, idx) => {
+    candidateIdxByRef.set(c.id, idx);
+    for (const r of c.refs) candidateIdxByRef.set(`${r.taskId}#${r.n}`, idx);
+  });
+
+  const isUpheldBlocker = (p: ProofAnswer | undefined): boolean =>
+    p?.outcome === "upheld" && p.blocking !== false && p.outOfScope !== true;
+
+  const mergeTargetOf = (startIdx: number): number | undefined => {
+    const start = candidates[startIdx]!;
+    const startProof = primaryProofOf(start);
+    if (startProof?.duplicateOf === undefined) return undefined;
+    let cur = startIdx;
+    const visited = new Set<number>([cur]);
+    for (;;) {
+      const p = primaryProofOf(candidates[cur]!);
+      if (p?.duplicateOf === undefined) break;
+      const next = candidateIdxByRef.get(p.duplicateOf);
+      if (next === undefined || next === cur) break;
+      if (visited.has(next)) {
+        cur = Math.min(...visited);
+        break;
+      }
+      visited.add(next);
+      cur = next;
+    }
+    if (cur === startIdx) return undefined;
+    const targetProof = primaryProofOf(candidates[cur]!);
+    if (isUpheldBlocker(startProof) && targetProof !== undefined && !isUpheldBlocker(targetProof)) {
+      return undefined;
+    }
+    return cur;
+  };
+
+  const mergedAway = new Set<number>();
+  for (let i = 0; i < candidates.length; i++) {
+    const targetIdx = mergeTargetOf(i);
+    if (targetIdx === undefined) continue;
+    const child = candidates[i]!;
+    const target = candidates[targetIdx]!;
+    const targetProof = primaryProofOf(target);
+    mergedAway.add(i);
+    if (target.earlier === undefined && child.earlier !== undefined) target.earlier = child.earlier;
+    for (const lane of child.foundBy) if (!target.foundBy.includes(lane)) target.foundBy.push(lane);
+    for (const mem of child.members) {
+      if (!target.members.some((m) => m.taskId === mem.taskId)) target.members.push(mem);
+    }
+    // Only add the duplicate's company vote when the target was upheld as a blocker (or had no proof yet);
+    // merging two refuted/non-blocking/out-of-scope duplicates from different companies must never trigger "two".
+    if (targetProof === undefined || isUpheldBlocker(targetProof)) {
+      for (const co of child.companies) if (!target.companies.includes(co)) target.companies.push(co);
+    }
+    for (const ref of child.refs) {
+      if (!target.refs.some((r) => r.taskId === ref.taskId && r.n === ref.n)) target.refs.push(ref);
+    }
+    if (!target.duplicateIds.includes(child.id)) target.duplicateIds.push(child.id);
+    for (const d of child.duplicateIds) if (!target.duplicateIds.includes(d)) target.duplicateIds.push(d);
+    for (const cl of child.claims) addDistinctClaim(target.claims, cl);
+    const childProof = primaryProofOf(child);
+    const childRepro =
+      child.finding.repro ?? (isUpheldBlocker(childProof) ? childProof?.repro : undefined);
+    if (childRepro !== undefined && target.finding.repro === undefined) {
+      target.finding = { ...target.finding, repro: childRepro };
+    }
+  }
+
+  const activeCandidates = candidates.filter((_, idx) => !mergedAway.has(idx));
   const coveredEarlier = new Set<EarlierState>();
 
-  const out: Merged[] = candidates.map((c): Merged => {
-    const proof = proofs.find((p) => c.refs.some((r) => r.taskId === p.taskId && r.n === p.n));
+  const out: Merged[] = activeCandidates.map((c): Merged => {
+    const proof = primaryProofOf(c);
     const combinedClaim = c.claims.length > 1 ? c.claims.join(" / ") : c.finding.claim;
     const mergedFinding: ReviewFinding = {
       ...c.finding,
       claim: combinedClaim,
       ...(proof?.repro !== undefined && c.finding.repro === undefined ? { repro: proof.repro } : {}),
+      ...(proof?.outcome === "upheld" && proof.why !== undefined && c.finding.evidence === undefined ? { evidence: proof.why } : {}),
     };
     const base = {
       id: c.id,
@@ -930,6 +1019,7 @@ export function mergeCouncil(
       foundBy: c.foundBy,
       members: c.members,
       companies: c.companies,
+      ...(c.duplicateIds.length > 0 ? { duplicateIds: c.duplicateIds } : {}),
     };
 
     // 0. Earlier must-fix still open (answered `open` by id, or unchanged lines without a `fixed` answer):
@@ -994,11 +1084,14 @@ export function mergeCouncil(
     // 5. Two or more distinct companies agreed -> Must fix.
     if (c.companies.length >= 2) {
       const mustFixId = inheritEarlierId();
-      return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "two" };
+      return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "two", ...(proof ? { proof } : {}) };
     }
 
     // 6. Proven by a failing test reproduction (from a reviewer or breaker) -> Must fix.
-    if (c.finding.repro !== undefined || (proof?.outcome === "upheld" && proof.repro !== undefined)) {
+    if (
+      c.finding.repro !== undefined ||
+      (proof?.outcome === "upheld" && proof.outOfScope !== true && proof.blocking !== false && proof.repro !== undefined)
+    ) {
       const mustFixId = inheritEarlierId();
       return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "repro", ...(proof ? { proof } : {}) };
     }
@@ -1009,11 +1102,17 @@ export function mergeCouncil(
     }
 
     // 8. Single-company blocker: must be proven by a breaker failing test, or (when 2+ companies are connected)
-    // a check by another company's model; else Follow-up.
+    // a check by another company's model; else Follow-up (or Note when upheld as non-blocking).
     const finderCompany = c.companies[0]!;
     const need: ProofNeed = { kind: connectedCompanies > 1 ? "check" : "breaker", excludeCompany: finderCompany };
 
     if (proof?.outcome === "upheld") {
+      if (proof.outOfScope === true) {
+        return { ...base, bucket: "followup", counts: false, why: "out_of_scope", proof };
+      }
+      if (proof.blocking === false) {
+        return { ...base, bucket: "note", counts: false, why: "non_blocking", proof };
+      }
       // With 1 company connected, only a failing test (handled in step 6) proves a blocker.
       // With 2+ companies connected, another company's check upholds it.
       const crossCompany = connectedCompanies > 1 && proof.kind !== "breaker" && (proof.company === undefined || proof.company !== finderCompany);
@@ -1107,6 +1206,320 @@ export const needsProof = (merged: readonly Merged[]): (Merged & { needsProof: P
 
 /** Alias of `needsProof` kept for existing callers. */
 export const needsCheck = (merged: readonly Merged[]) => merged.filter((m) => m.why === "checking");
+
+/** One planned checker agent for a round's pending single-company findings. */
+export type CheckBatch = {
+  kind: "breaker" | "check";
+  member: CouncilMember;
+  items: (Merged & { needsProof: ProofNeed; checkId: string })[];
+};
+
+/**
+ * Plans checker agent(s) for a round's pending single-company findings (`needsProof`):
+ * - Assigns short prompt ids (`F1`, `F2`, ...) within each batch.
+ * - Prefers ONE checker for the whole round on the same model per-finding checks use:
+ *   - 1 company connected (breaker mode): one breaker on `lowRiskReviewer(models)`.
+ *   - 2+ companies connected with a company disjoint from all finders: one cross-company checker on
+ *     `checkModelFor(models, allFinderCompanies)`.
+ *   - Only when every connected company simultaneously raised unproved blockers: groups by each item's
+ *     cross-company `checkModelFor` (at most 2 checkers) so every upheld blocker still passes cross-company proof.
+ */
+export function planChecks(
+  pending: readonly (Merged & { needsProof: ProofNeed })[],
+  models: readonly AiModel[],
+): CheckBatch[] {
+  if (pending.length === 0) return [];
+  const withIds = (items: readonly (Merged & { needsProof: ProofNeed })[]) =>
+    items.map((m, idx) => ({ ...m, checkId: `F${idx + 1}` }));
+
+  if (pending.every((m) => m.needsProof.kind === "breaker")) {
+    return [{ kind: "breaker", member: lowRiskReviewer(models), items: withIds(pending) }];
+  }
+
+  const allExcluded: AiCompany[] = [];
+  for (const m of pending) {
+    const cos = m.companies.length > 0 ? m.companies : [m.needsProof.excludeCompany];
+    for (const c of cos) if (!allExcluded.includes(c)) allExcluded.push(c);
+  }
+  const single = checkModelFor(models, allExcluded);
+  if (single !== undefined) {
+    return [{ kind: "check", member: single, items: withIds(pending) }];
+  }
+
+  const groups = new Map<string, { kind: "breaker" | "check"; member: CouncilMember; items: (Merged & { needsProof: ProofNeed })[] }>();
+  for (const m of pending) {
+    const exclude = m.companies.length > 0 ? m.companies : [m.needsProof.excludeCompany];
+    const checker = m.needsProof.kind === "check" ? checkModelFor(models, exclude) : undefined;
+    const kind: "breaker" | "check" = checker === undefined ? "breaker" : "check";
+    const member = checker ?? lowRiskReviewer(models);
+    const key = `${kind}:${member.company}:${member.model}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { kind, member, items: [] };
+      groups.set(key, g);
+    }
+    g.items.push(m);
+  }
+  return [...groups.values()].map((g) => ({ kind: g.kind, member: g.member, items: withIds(g.items) }));
+}
+
+/** Plain-words title for a round's checker agent (e.g. "Checking 11 findings on #2649"). */
+export function checkBatchTitle(kind: "breaker" | "check", count: number, prNumber: number): string {
+  const verb = kind === "breaker" ? "Proving" : "Checking";
+  return oneLine(`${verb} ${count} ${count === 1 ? "finding" : "findings"} on #${prNumber}`, 80);
+}
+
+/** One row in a checker batch (`review_checks` rows sharing a `check_task`), in batch order. */
+export type CheckTarget = {
+  taskId: string;
+  n: number;
+  kind?: "breaker" | "check";
+  /** Prompt id given to the checker (e.g. "F1"); falls back to `F${index + 1}`. */
+  checkId?: string;
+  /** Original finding, used only if a multi-finding checker omitted `checks` and returned `findings`. */
+  finding?: ReviewFinding;
+};
+
+/** Resolved per-finding proof outcome to record in `review_checks`. */
+export type ResolvedCheckAnswer = {
+  taskId: string;
+  n: number;
+  outcome: "upheld" | "refuted";
+  blocking: boolean;
+  outOfScope: boolean;
+  duplicateOf?: string;
+  why: string;
+  repro?: Repro;
+};
+
+/**
+ * Resolves a checker agent's verdict into one `ResolvedCheckAnswer` per finding in its batch:
+ * - When `verdict.checks` is present, matches strictly by prompt id (`F1`, `F2`, ... or `<taskId>#<n>`),
+ *   resolves `duplicateOf` to `<taskId>#<n>`, honors `blocking` / `outOfScope` / `repro`, enforces failing-test
+ *   repro on breaker proofs, and refutes any batch item omitted from `checks` so the round always settles.
+ * - When `verdict.checks` is absent (legacy single-finding checkers/tests), preserves single-finding semantics
+ *   and gracefully matches `verdict.findings` via `sameFinding` for multi-finding batches.
+ */
+export function resolveCheckVerdicts(
+  targets: readonly CheckTarget[],
+  verdict: { blocking: number; summary: string; findings?: readonly ReviewFinding[]; checks?: readonly CheckVerdict[] },
+): ResolvedCheckAnswer[] {
+  if (targets.length === 0) return [];
+  const summaryLine = oneLine(verdict.summary || "(no summary)", 300);
+
+  const canonicalKey = (t: CheckTarget) => `${t.taskId}#${t.n}`;
+  const byKey = new Map<string, CheckTarget>();
+  targets.forEach((t, idx) => {
+    const promptId = (t.checkId?.trim() || `F${idx + 1}`).toLowerCase();
+    byKey.set(promptId, t);
+    byKey.set(canonicalKey(t).toLowerCase(), t);
+  });
+
+  if (Array.isArray(verdict.checks) && verdict.checks.length > 0) {
+    const answerByCanonical = new Map<string, CheckVerdict>();
+    for (const c of verdict.checks) {
+      const target = byKey.get(c.id.trim().toLowerCase());
+      if (target) answerByCanonical.set(canonicalKey(target), c);
+    }
+
+    const resolveDup = (t: CheckTarget, rawDup: string | undefined): string | undefined => {
+      if (rawDup === undefined) return undefined;
+      const target = byKey.get(rawDup.trim().toLowerCase());
+      if (!target) return undefined;
+      const key = canonicalKey(target);
+      return key === canonicalKey(t) ? undefined : key;
+    };
+
+    const hasReproChain = (startKey: string): boolean => {
+      const visited = new Set<string>();
+      let cur: string | undefined = startKey;
+      while (cur !== undefined && !visited.has(cur)) {
+        visited.add(cur);
+        const ans = answerByCanonical.get(cur);
+        if (!ans) return false;
+        if (ans.verdict === "upheld" && ans.blocking !== false && ans.outOfScope !== true && ans.repro !== undefined) {
+          return true;
+        }
+        if (ans.duplicateOf === undefined) return false;
+        const nextTarget = byKey.get(ans.duplicateOf.trim().toLowerCase());
+        cur = nextTarget ? canonicalKey(nextTarget) : undefined;
+      }
+      return false;
+    };
+
+    return targets.map((t): ResolvedCheckAnswer => {
+      const key = canonicalKey(t);
+      const ans = answerByCanonical.get(key);
+      if (!ans) {
+        return {
+          taskId: t.taskId,
+          n: t.n,
+          outcome: "refuted",
+          blocking: false,
+          outOfScope: false,
+          why: "checker did not return a verdict for this finding",
+        };
+      }
+      const duplicateOf = resolveDup(t, ans.duplicateOf);
+      const outOfScope = ans.outOfScope === true;
+      const why = ans.evidence !== undefined ? oneLine(ans.evidence, 300) : summaryLine;
+
+      if (t.kind === "breaker") {
+        if (ans.verdict === "upheld" && outOfScope) {
+          return {
+            taskId: t.taskId,
+            n: t.n,
+            outcome: "upheld",
+            blocking: false,
+            outOfScope: true,
+            ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+            why,
+            ...(ans.repro !== undefined ? { repro: ans.repro } : {}),
+          };
+        }
+        if (ans.verdict === "upheld" && ans.blocking === false) {
+          return {
+            taskId: t.taskId,
+            n: t.n,
+            outcome: "upheld",
+            blocking: false,
+            outOfScope: false,
+            ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+            why,
+            ...(ans.repro !== undefined ? { repro: ans.repro } : {}),
+          };
+        }
+        if (ans.verdict === "upheld") {
+          if (ans.repro !== undefined || (duplicateOf !== undefined && hasReproChain(duplicateOf))) {
+            return {
+              taskId: t.taskId,
+              n: t.n,
+              outcome: "upheld",
+              blocking: true,
+              outOfScope: false,
+              ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+              why,
+              ...(ans.repro !== undefined ? { repro: ans.repro } : {}),
+            };
+          }
+          return {
+            taskId: t.taskId,
+            n: t.n,
+            outcome: "refuted",
+            blocking: false,
+            outOfScope: false,
+            ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+            why: "couldn't reproduce with a failing test",
+          };
+        }
+        return {
+          taskId: t.taskId,
+          n: t.n,
+          outcome: "refuted",
+          blocking: false,
+          outOfScope: false,
+          ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+          why,
+        };
+      }
+
+      if (ans.verdict === "upheld") {
+        const blocking = !outOfScope && ans.blocking !== false;
+        return {
+          taskId: t.taskId,
+          n: t.n,
+          outcome: "upheld",
+          blocking,
+          outOfScope,
+          ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+          why,
+          ...(ans.repro !== undefined ? { repro: ans.repro } : {}),
+        };
+      }
+      return {
+        taskId: t.taskId,
+        n: t.n,
+        outcome: "refuted",
+        blocking: false,
+        outOfScope: false,
+        ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+        why,
+      };
+    });
+  }
+
+  // Fallback when `checks` was omitted:
+  const findings = verdict.findings ?? [];
+  if (targets.length === 1) {
+    const t = targets[0]!;
+    const blockingFindings = findings.filter((f) => f.severity === "blocking");
+    const repro = blockingFindings.find((f) => f.repro !== undefined)?.repro;
+    const outOfScope = blockingFindings.length > 0 && blockingFindings.every((f) => f.outOfScope === true);
+    const evidence = blockingFindings[0]?.evidence;
+    const why = evidence !== undefined ? oneLine(evidence, 300) : summaryLine;
+    if (t.kind === "breaker") {
+      if (repro !== undefined && !outOfScope) {
+        return [{ taskId: t.taskId, n: t.n, outcome: "upheld", blocking: true, outOfScope: false, why, repro }];
+      }
+      return [{ taskId: t.taskId, n: t.n, outcome: "refuted", blocking: false, outOfScope: false, why: "couldn't reproduce with a failing test" }];
+    }
+    if (verdict.blocking > 0) {
+      return [
+        {
+          taskId: t.taskId,
+          n: t.n,
+          outcome: "upheld",
+          blocking: !outOfScope,
+          outOfScope,
+          why,
+          ...(repro !== undefined ? { repro } : {}),
+        },
+      ];
+    }
+    return [{ taskId: t.taskId, n: t.n, outcome: "refuted", blocking: false, outOfScope: false, why: summaryLine }];
+  }
+
+  // Multi-finding batch where checker omitted `checks`: match against `verdict.findings` when present, else refute all.
+  if (verdict.blocking === 0 && findings.length === 0) {
+    return targets.map((t) => ({
+      taskId: t.taskId,
+      n: t.n,
+      outcome: "refuted",
+      blocking: false,
+      outOfScope: false,
+      why: summaryLine,
+    }));
+  }
+  return targets.map((t) => {
+    const match =
+      t.finding !== undefined
+        ? (findings.find((f) => sameFinding(f, t.finding!)) ?? findings.find((f) => samePlace(f, t.finding!)))
+        : undefined;
+    if (!match) {
+      return { taskId: t.taskId, n: t.n, outcome: "refuted", blocking: false, outOfScope: false, why: summaryLine };
+    }
+    const outOfScope = match.outOfScope === true;
+    const why = match.evidence !== undefined ? oneLine(match.evidence, 300) : summaryLine;
+    if (match.severity !== "blocking") {
+      return { taskId: t.taskId, n: t.n, outcome: "upheld", blocking: false, outOfScope, why };
+    }
+    if (t.kind === "breaker") {
+      if (match.repro !== undefined && !outOfScope) {
+        return { taskId: t.taskId, n: t.n, outcome: "upheld", blocking: true, outOfScope: false, why, repro: match.repro };
+      }
+      return { taskId: t.taskId, n: t.n, outcome: "refuted", blocking: false, outOfScope: false, why: "couldn't reproduce with a failing test" };
+    }
+    return {
+      taskId: t.taskId,
+      n: t.n,
+      outcome: "upheld",
+      blocking: !outOfScope,
+      outOfScope,
+      why,
+      ...(match.repro !== undefined ? { repro: match.repro } : {}),
+    };
+  });
+}
 
 /** Distinct companies whose findings are in Must fix (for rounds 2-3 delta reviews). */
 export const blockedCompanies = (merged: readonly Merged[]): AiCompany[] => {

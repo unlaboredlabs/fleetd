@@ -115,15 +115,15 @@ export async function beforeLaunch(hub: Hub, m: string): Promise<void> {
 }
 
 /** One `inject` row per session launch: the vault variables it starts with, by name. Never a value. */
-export function injected(hub: Hub, r: ProjectRef, order: string | undefined, threadId: string): void {
+export function injected(hub: Hub, r: ProjectRef, order: string | undefined, threadId: string, run: ProjectRef = r): void {
   const v = vault(hub);
   // What the node holds at this version, not what the vault would give: a delivery still waiting isn't in the session.
   const held = (row: { itemId: string; version: number }, target: string) =>
     hub.db.conn
       .query("SELECT 1 FROM vault_deliveries WHERE item_id = ? AND machine_id = ? AND target = ? AND version = ? AND error IS NULL")
-      .get(row.itemId, r.machineId, target, row.version) !== null;
-  const project = [...projectSet(hub, r).values()].filter((row) => held(row, `project:${r.projectId}`));
-  const fromOrder = order === undefined ? [] : [...orderSet(hub, r, order).values()].filter((row) => held(row, `order:${r.projectId}/${order}`));
+      .get(row.itemId, run.machineId, target, row.version) !== null;
+  const project = [...projectSet(hub, r).values()].filter((row) => held(row, `project:${run.projectId}`));
+  const fromOrder = order === undefined ? [] : [...orderSet(hub, r, order).values()].filter((row) => held(row, `order:${run.projectId}/${order}`));
   const names = [...new Set([...project, ...fromOrder].map((row) => row.envName!))].sort();
   if (names.length === 0) return;
   v.audit.write({
@@ -164,7 +164,7 @@ export function start(hub: Hub): void {
   hooks.vaultSecret = (r, sealed, by) => takeSecret(hub, r, sealed, by);
   hooks.undeliveredSecret = (m, secretKey) => undeliveredSecret(hub, m, secretKey);
   hooks.vaultTakeIn = (m) => takeIn(hub, m);
-  found.injected = (r, order, threadId) => injected(hub, r, order, threadId);
+  found.injected = (r, order, threadId, run) => injected(hub, r, order, threadId, run);
   found.beforeLaunch = (r) => beforeLaunch(hub, r.machineId);
   const v = vault(hub);
   void v.load().then(async () => {

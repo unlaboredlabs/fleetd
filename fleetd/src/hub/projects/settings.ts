@@ -264,15 +264,30 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
   const project = store(hub).projectGet(r);
   if (!project) throw unknownProject(r);
   const s = projectSettings(hub);
-  const m = r.machineId;
+  const leadMachine = hub.db.conn
+    .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId)?.m;
+  const ownCheckouts = store(hub).checkoutList(r).filter((ck) => ck.repoName === "");
+  const activeCk =
+    (leadMachine ? ownCheckouts.find((ck) => ck.runMachineId === leadMachine && store(hub).machineGet(ck.runMachineId) !== undefined) : undefined) ??
+    ownCheckouts.find((ck) => store(hub).machineGet(ck.runMachineId) !== undefined && executors(hub).isConnected(ck.runMachineId)) ??
+    ownCheckouts.find((ck) => store(hub).machineGet(ck.runMachineId) !== undefined);
+  const m: MachineId =
+    (leadMachine && store(hub).machineGet(leadMachine) ? (leadMachine as MachineId) : undefined) ??
+    (activeCk?.runMachineId as MachineId | undefined) ??
+    r.machineId;
+  const nodeProjectId =
+    m === r.machineId
+      ? r.projectId
+      : (ownCheckouts.find((ck) => ck.runMachineId === m)?.nodeProjectId ?? activeCk?.nodeProjectId ?? r.projectId);
   let worktrees: (ProjectWorktrees & { signinsKept?: boolean }) | undefined;
   let worktreesUnknown: string | undefined;
-  if (!store(hub).machineGet(m)) worktreesUnknown = `${m} was removed from this workspace.`;
+  if (!store(hub).machineGet(m)) worktrees = { dir: project.workspaceRoot, worktrees: [] };
   else if (!executors(hub).isConnected(m)) worktreesUnknown = `${m} is offline.`;
   else if (!link(hub).can(m, CAP_PROJECT_SETTINGS)) worktreesUnknown = `fleetd on ${m} is too old to say: update fleetd there.`;
   else {
     try {
-      worktrees = await projectWorktrees(hub, m, r.projectId);
+      worktrees = await projectWorktrees(hub, m, nodeProjectId);
     } catch (error) {
       worktreesUnknown = fromExecutor(error).message;
     }
@@ -303,17 +318,28 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
 }
 
 /**
- * Renames the project. The name lives on the node, which renames it in place; the hub's cache takes it at once, and
- * project.settings tells every open app to read its projects again.
+ * Renames the project. Updates the hub's cache and every connected node holding a checkout of it, and emits
+ * project.settings so every open app reads its bots again.
  */
 export async function rename(hub: Hub, project: ProjectSummary, title: string): Promise<void> {
   const m = project.machineId;
   const r = { machineId: m, projectId: project.projectId };
-  if (!executors(hub).isConnected(m)) throw offline(m);
-  try {
-    await projectUpsert(hub, m, r.projectId, title, project.workspaceRoot);
-  } catch (error) {
-    throw fromExecutor(error);
+  const targets: { machineId: MachineId; projectId: string; root: string }[] = [];
+  if (store(hub).machineGet(m)) targets.push({ machineId: m, projectId: r.projectId, root: project.workspaceRoot });
+  for (const ck of store(hub).checkoutList(r)) {
+    if (ck.repoName !== "" || !store(hub).machineGet(ck.runMachineId)) continue;
+    if (!targets.some((t) => t.machineId === ck.runMachineId && t.projectId === ck.nodeProjectId)) {
+      targets.push({ machineId: ck.runMachineId as MachineId, projectId: ck.nodeProjectId, root: ck.workspaceRoot });
+    }
+  }
+  const connected = targets.filter((t) => executors(hub).isConnected(t.machineId));
+  if (targets.length > 0 && connected.length === 0) throw offline(targets[0]!.machineId);
+  for (const t of connected) {
+    try {
+      await projectUpsert(hub, t.machineId, t.projectId, title, t.root);
+    } catch (error) {
+      throw fromExecutor(error);
+    }
   }
   store(hub).projectsUpsertMany(m, [{ ...project, title }]);
   announce(hub, r, `${project.title} renamed ${title}`, { title });

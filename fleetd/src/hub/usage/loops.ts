@@ -23,7 +23,10 @@ export function start(hub: Hub): void {
   ports.usageHold = (thread) => u.hold(thread);
   ports.whenClear = (thread) => u.whenClear(thread, hub.shutdown.signal);
   leads(hub).parkedOf = (thread) => u.parkedOf(thread);
-  leadWiring(hub).hooks.usageGate = (r) => u.gateFor(r.machineId, leadAccountKey(hub.db, r));
+  leadWiring(hub).hooks.usageGate = (r, runMachine) => {
+    const m = runMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
+    return u.gateFor(m, leadAccountKey(hub.db, r, m));
+  };
   statusInputs(hub).usageGate = (machineId, account) => u.gateFor(machineId, account);
   startApprovals(hub);
   startDoctor(hub);

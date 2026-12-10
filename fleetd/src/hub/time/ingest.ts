@@ -88,7 +88,7 @@ export function who(c: Database, machine: string, thread: string): Who {
   const lead = c
     .query<{ project_id: string; profile: string | null }, [string, string]>(
       `SELECT project_id, COALESCE(profile, (SELECT name FROM profiles WHERE is_default = 1)) AS profile FROM leads
-       WHERE machine_id = ?1 AND thread_id = ?2`,
+       WHERE coalesce(thread_machine, machine_id) = ?1 AND thread_id = ?2`,
     )
     .get(machine, thread);
   const project =

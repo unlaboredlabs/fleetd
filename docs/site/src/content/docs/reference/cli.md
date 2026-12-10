@@ -118,7 +118,7 @@ fleetd machine add <ssh-host> | --local [--machine-id <id>] [--dry-run] [--no-se
 Stop and remove fleetd's service on the machine, cancel its key in the workspace and forget it there (run it again to clear what an older remove left).
 
 ```text
-fleetd machine remove <id> [--purge] [--force]
+fleetd machine remove <id> [--purge]
 ```
 
 ### fleetd machine set {#machine-set}
@@ -279,27 +279,27 @@ fleetd import <file> [--no-secrets] [--passphrase-file <file|->]
 
 ### fleetd project add {#project-add}
 
-Add a bot: a checkout or a plain folder on a machine (this one by default), or a GitHub repo copied onto one (the least busy machine by default), showing progress.
+Add a bot: a checkout or a plain folder, or a GitHub repo cloned into the workspace, showing progress.
 
 ```text
-fleetd project add [<path|github-url>] [--machine <id>] [--title <t>] [--dest <dir>]
+fleetd project add [<path|github-url>] [--title <t>] [--dest <dir>]
     [--use-existing] [--yes] [--workspace <url>]
 ```
 
 ### fleetd project add -\-new {#project-add-new}
 
-Start a new, empty bot: the machine makes its folder (`~/fleetd/projects/<name>` by default, or `--dest`; a folder that already holds files is refused).
+Start a new, empty bot: fleetd makes its folder (`~/fleetd/projects/<name>` by default, or `--dest`; a folder that already holds files is refused).
 
 ```text
-fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
+fleetd project add --new <name> [--dest <dir>] [--no-git] [--workspace <url>]
 ```
 
 ### fleetd project list {#project-list}
 
-Each bot as \<machine\>/\<bot\>, and its folder.
+Each bot by name (and its folder); `--ids` adds each bot's id.
 
 ```text
-fleetd project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
+fleetd project list [--archived] [--ids] [--workspace <url>]
 ```
 
 ### fleetd project archive {#project-archive}
@@ -307,7 +307,7 @@ fleetd project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
 Put the bot away: its lead stops and doesn't start again.
 
 ```text
-fleetd project archive <machine>/<bot> [--workspace <url>]
+fleetd project archive <bot> [--workspace <url>]
 ```
 
 ### fleetd project unarchive {#project-unarchive}
@@ -315,7 +315,7 @@ fleetd project archive <machine>/<bot> [--workspace <url>]
 Bring it back: its lead starts with your next message.
 
 ```text
-fleetd project unarchive <machine>/<bot> [--workspace <url>]
+fleetd project unarchive <bot> [--workspace <url>]
 ```
 
 ### fleetd project stop {#project-stop}
@@ -323,7 +323,7 @@ fleetd project unarchive <machine>/<bot> [--workspace <url>]
 Stop what its lead and its agents are doing, as you.
 
 ```text
-fleetd project stop <machine>/<bot> [--key-file <human key>] [--yes] [--workspace <url>]
+fleetd project stop <bot> [--key-file <human key>] [--yes] [--workspace <url>]
 ```
 
 ### fleetd project remove {#project-remove}
@@ -331,21 +331,21 @@ fleetd project stop <machine>/<bot> [--key-file <human key>] [--yes] [--workspac
 Stop its agents and delete the bot: its chat, memory, skills, approvals, orders, automations and sign-ins.
 
 ```text
-fleetd project remove <machine>/<bot> [--yes] [--workspace <url>]
+fleetd project remove <bot> [--yes] [--workspace <url>]
 ```
 
 ### fleetd project repo list {#project-repo-list}
 
 ```text
-fleetd project repo list <machine>/<bot> [--workspace <url>]
+fleetd project repo list <bot> [--workspace <url>]
 ```
 
 ### fleetd project repo add {#project-repo-add}
 
-Add a repo to the bot: a checkout on its machine, or a GitHub repo copied there, showing progress.
+Add a repo to the bot: a checkout or a GitHub repo cloned for the bot, showing progress.
 
 ```text
-fleetd project repo add <machine>/<bot> <path|github-url> [--name <n>] [--dest <dir>]
+fleetd project repo add <bot> <path|github-url> [--name <n>] [--dest <dir>]
     [--use-existing | --copy] [--workspace <url>]
 ```
 
@@ -354,7 +354,7 @@ fleetd project repo add <machine>/<bot> <path|github-url> [--name <n>] [--dest <
 Take the repo out of the bot and stop the agents working in it.
 
 ```text
-fleetd project repo remove <machine>/<bot> <name> [--yes] [--workspace <url>]
+fleetd project repo remove <bot> <name> [--yes] [--workspace <url>]
 ```
 
 ### fleetd project set {#project-set}
@@ -362,7 +362,7 @@ fleetd project repo remove <machine>/<bot> <name> [--yes] [--workspace <url>]
 The most agents the bot runs at once (its lead not counted), or the most agents the whole workspace runs at once (admin key).
 
 ```text
-fleetd project set <machine>/<bot> --max-agents <n>|default [--pause-extras] [--workspace <url>]
+fleetd project set <bot> --max-agents <n>|default [--pause-extras] [--workspace <url>]
 fleetd project set --fleet-cap <n> [--workspace <url>]
 ```
 
@@ -371,7 +371,7 @@ fleetd project set --fleet-cap <n> [--workspace <url>]
 Who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one batch at a time, reviews them and keeps them up to date, merges only those its merge rules allow, and the lead tells you when each other one is ready) or fleetd (the merge train merges each one once it is reviewed and its checks pass).
 
 ```text
-fleetd project set <machine>/<bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
+fleetd project set <bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd project set -\-merge-mode {#project-set-merge-mode}
@@ -379,7 +379,7 @@ fleetd project set <machine>/<bot> --merges you|fleetd [--key-file <human key>] 
 How the merge train merges its PRs: test (ready PRs merge in batches once their changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at a time, and when main breaks the train finds the PR that broke it and reverts it).
 
 ```text
-fleetd project set <machine>/<bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
+fleetd project set <bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd project models {#project-models}
@@ -387,7 +387,7 @@ fleetd project set <machine>/<bot> --merge-mode test|verify [--key-file <human k
 The models leads and agents run on (Settings › AI), the bot's own or the workspace's, and the models a pick may name.
 
 ```text
-fleetd project models [<machine>/<bot>] [--leads auto|workspace|<model>]
+fleetd project models [<bot>] [--leads auto|workspace|<model>]
     [--agents auto|workspace|<model>] [--reasoning <level>] [--key-file <human key>]
     [--workspace <url>]
 ```

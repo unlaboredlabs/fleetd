@@ -379,7 +379,7 @@ function Merges({ merges, actions }: { merges: "people" | "fleetd"; actions: Sta
 /** Where it runs: fleetd's computers (their plans while none is bought), or a computer of the person's own. */
 function Run({ run, actions }: { run: RunStep; actions: StartActions }) {
   if (run.at === "fleetd") return <Text size="sm" tone="quiet">{`Runs on fleetd's computers · ${run.what}`}</Text>;
-  if (run.at === "machine") return <Text size="sm" tone="quiet">{`Runs on ${run.machine}`}</Text>;
+  if (run.at === "machine") return <Text size="sm" tone="quiet">Runs on your machines</Text>;
   if (run.at === "own") {
     return (
       <div className={s.run}>

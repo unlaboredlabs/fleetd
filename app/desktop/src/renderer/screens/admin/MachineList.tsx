@@ -7,14 +7,13 @@
 // Projects the hub still lists from a machine it no longer has (removed before its rows were forgotten) are listed
 // under them, each with Remove, which only forgets the project in fleetd (RemoveProjectDialog).
 import { Plus } from "lucide-react";
-import { useState, type RefCallback } from "react";
+import type { RefCallback } from "react";
 import type { Machine } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
-import { selectMachines, selectOrphanProjects } from "../../src/data/selectors";
+import { selectMachines } from "../../src/data/selectors";
 import { Button, Text, Truncate } from "../../ui";
 import { useNow } from "../live";
 import { machineOrder } from "../projects/machineText";
-import { RemoveProjectDialog, type RemoveTarget } from "../projects/RemoveProjectDialog";
 import { roleWord } from "../settings/machinesModel";
 import { loadWords, machineMark } from "../settings/placesModel";
 import { useReveal } from "../settings/search";
@@ -114,38 +113,6 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
           )}
         </SettingsSection>
       </div>
-      <LeftoverProjects />
     </>
-  );
-}
-
-/** Projects whose machine was removed: shown only while there are some, each with Remove. */
-function LeftoverProjects() {
-  const projects = useData(selectOrphanProjects);
-  const [removing, setRemoving] = useState<RemoveTarget | null>(null);
-  if (projects.length === 0 && removing === null) return null;
-  return (
-    <SettingsSection
-      title="Bots whose machine was removed"
-      hint="These bots' machines are no longer in this workspace, so no machine here has their files. Removing one deletes it from fleetd."
-    >
-      <SettingsList label="Bots whose machine was removed">
-        {projects.map((p) => (
-          <SettingsListRow
-            key={`${p.machineId}/${p.projectId}`}
-            label={p.title}
-            name={p.title}
-            controls={
-              <Button variant="ghost" onClick={() => setRemoving({ machineId: p.machineId, projectId: p.projectId, title: p.title, path: p.workspaceRoot })}>
-                Remove
-              </Button>
-            }
-          >
-            <Text size="sm" tone="quiet">{`${p.machineId} · ${p.workspaceRoot}`}</Text>
-          </SettingsListRow>
-        ))}
-      </SettingsList>
-      <RemoveProjectDialog project={removing} onClose={() => setRemoving(null)} />
-    </SettingsSection>
   );
 }

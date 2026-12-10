@@ -344,7 +344,7 @@ test("a session whose Claude account is gone fails to start rather than run on t
     runId: "r1",
     claudeAccount: { kind: "person", personId: "p_gone0000" },
   });
-  expect(launched.result).toMatchObject({ err: { code: "runner_unavailable", message: expect.stringContaining("p_gone0000's subscription") } });
+  expect(launched.result).toMatchObject({ err: { code: "runner_unavailable", message: expect.stringContaining("The Claude sign-in this agent ran on was removed") } });
   expect(service.store.session("s2")?.summary.latestRun?.status).toBe("failed");
 });
 

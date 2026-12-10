@@ -132,15 +132,15 @@ export const score = (query: string, text: string): number | null => {
   return i === q.length ? 100 - (t.length - q.length) / 10 : null;
 };
 
-/** A repo New bot can add: a GitHub repo to clone onto the bot's machine, or a folder already on it. */
-export type RepoPick = ({ readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string }) & { readonly detail?: string };
+/** A repo New bot can add: a GitHub repo to clone, or a folder already on a machine. */
+export type RepoPick = ({ readonly kind: "clone"; readonly repo: string } | { readonly kind: "folder"; readonly path: string; readonly machineId?: string }) & { readonly detail?: string };
 
 const pickKey = (r: RepoPick): string => (r.kind === "clone" ? `gh:${r.repo.toLowerCase()}` : `dir:${r.path.replace(/(.)\/+$/u, "$1")}`);
 
 /**
  * What New bot offers for what is typed, at most `max`: what the text itself reads as first (a pasted repo or URL, a
- * path), then what the hub found that matches it, best first. Only checkouts on the bot's machine (`machineId`), and
- * nothing that is a bot already or listed already (`taken`, by create.ts repoKey).
+ * path), then what the hub found that matches it, best first. When `machineId` is given, only checkouts on that
+ * machine; otherwise checkouts across all eligible machines. Nothing that is a bot already or listed already (`taken`).
  */
 export const repoSuggestions = (text: string, d: Discovery | null, machineId: string | undefined, taken: ReadonlyArray<string>, max: number): ReadonlyArray<RepoPick> => {
   const t = text.trim();
@@ -149,13 +149,18 @@ export const repoSuggestions = (text: string, d: Discovery | null, machineId: st
   if (src?.kind === "github") out.push({ kind: "clone", repo: src.repo, detail: "from GitHub" });
   else if (src?.kind === "path") out.push({ kind: "folder", path: src.path });
   if (src?.kind !== "path") {
-    const found = (d?.found ?? []).filter((f) => f.project === undefined && (f.source.kind === "github" || f.source.machineId === machineId));
+    const found = (d?.found ?? []).filter(
+      (f) => f.project === undefined && (f.source.kind === "github" || machineId === undefined || f.source.machineId === machineId),
+    );
     const scored = found
       .map((f) => [t === "" ? 0 : Math.max(score(t, f.name) ?? -Infinity, (score(t, f.detail) ?? -Infinity) / 2), f] as const)
       .filter(([n]) => n > -Infinity)
       .sort((a, b) => b[0] - a[0]);
     for (const [, f] of scored) {
-      const r: RepoPick = f.source.kind === "checkout" ? { kind: "folder", path: f.source.path, detail: tilde(f.source.path) } : { kind: "clone", repo: f.name, ...(f.detail === "" ? {} : { detail: f.detail }) };
+      const r: RepoPick =
+        f.source.kind === "checkout"
+          ? { kind: "folder", path: f.source.path, machineId: f.source.machineId, detail: tilde(f.source.path) }
+          : { kind: "clone", repo: f.name, ...(f.detail === "" ? {} : { detail: f.detail }) };
       if (!out.some((x) => pickKey(x) === pickKey(r))) out.push(r);
     }
   }

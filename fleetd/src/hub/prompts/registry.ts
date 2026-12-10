@@ -47,7 +47,7 @@ export const ENTRIES: RegistryEntry[] = [
     title: "Lead",
     sentWhen: "lead start and every fresh lead start, followed by the state block",
     default: d0,
-    placeholders: "project!=the bot's title; projectRef!=<machineId>/<projectId>; people=nothing, or a sentence naming the workspace's people when it has more than one",
+    placeholders: "project!=the bot's title; projectRef=optional bot id; people=nothing, or a sentence naming the workspace's people when it has more than one",
     rules: [
       { id: "never-write-code", label: "the lead never writes code", needle: "never write code", enforced: "prompt" },
       { id: "ask-big-calls", label: "asks the human only for product, money or irreversible calls", needle: "product, money or irreversible calls", enforced: "prompt" },
@@ -77,7 +77,7 @@ export const ENTRIES: RegistryEntry[] = [
     title: "Lead with no repo",
     sentWhen: "a lead's start and every fresh start in a bot with no repo, instead of the lead prompt, followed by the state block",
     default: d1,
-    placeholders: "project!=the bot's name; projectRef!=<machineId>/<projectId>; folder!=its folder on its machine",
+    placeholders: "project!=the bot's name; projectRef=optional bot id; folder!=its folder",
     rules: [
       { id: "asks-before-risky", label: "asks before sending, posting, deleting or accepting terms, by trying the tool so a person approves it; a purchase with the card doesn't ask", needle: "Ask first, every time", enforced: "code" },
       { id: "blocked-even-if-approved", label: "never moves money, trades, creates accounts or shares credentials, even if approved", needle: "even if they approve", enforced: "prompt" },
@@ -349,10 +349,10 @@ export const ENTRIES: RegistryEntry[] = [
     kind: "start",
     group: "reviews_and_checks",
     audience: "task",
-    title: "Check one finding",
-    sentWhen: "for a single-company blocking finding with no failing test, run on another connected company's model",
+    title: "Check round findings",
+    sentWhen: "once per review round for single-company blocking findings with no failing test, run on another connected company's model",
     default: dReviewCheck,
-    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed; finding!=the finding, its place, claim and evidence",
+    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed; finding!=the findings to check, each with its id, place, claim and evidence",
     rules: [
       { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
       { id: "read-only", label: "changes no files", needle: "do not change, commit or push", enforced: "prompt" },

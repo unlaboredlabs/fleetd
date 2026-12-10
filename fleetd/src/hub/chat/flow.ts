@@ -36,7 +36,9 @@ import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
 import { leads } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
+import { placeLead } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
+import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
 import { automations } from "../automations/index.ts";
@@ -76,7 +78,7 @@ const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.
 
 export function leadThread(hub: Hub, r: ProjectRef): ThreadRef | undefined {
   const lead = leads(hub).records.leadGet(r);
-  return lead ? { machineId: r.machineId, threadId: lead.threadId } : undefined;
+  return lead ? threadOf(lead) : undefined;
 }
 
 /** The run of a thread.failed the stall watchdog appended (watchdog/index.ts), or undefined for any other event. */
@@ -305,10 +307,10 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     }
     attachments.check(hub, caller, ids);
     await ensure(hub, r);
-    // Only a lead message of this chat is answered; any other names nothing, and the text goes as it is.
-    // A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
+    // Only a lead message of this chat, or the person's own, is answered; any other names nothing, and the text goes
+    // as it is. A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
     const tap = writer.author === "human" && input.replyTo === undefined ? offerTapped(hub, r, input.text) : undefined;
-    const answered = input.replyTo ? repliedIn(hub, r, input.replyTo) : tap?.message;
+    const answered = input.replyTo ? repliedIn(hub, { projectRef: r, author: writer.author, replyTo: input.replyTo, ...(writer.person ? { person: writer.person } : {}) }) : tap?.message;
     const replyTo = answered ? (input.replyTo ?? tap?.replyTo) : undefined;
     // A link the person wrote is a site they gave their project: allowed before its lead reads the message.
     if (writer.author === "human") allowPasted(hub, r, input.text, writer.by);
@@ -452,12 +454,47 @@ type Gone = { message: ChatMessage; waiting?: string };
  * step for it; an idle or starting lead takes it as any message. A message that starts the lead ends its first
  * message, so the lead's first turn answers it instead of an empty chat.
  */
-async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean): Promise<Gone> {
+async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false): Promise<Gone> {
   // One at a time: a message whose send started the lead was still held when lead.started sent the held ones.
   const release = await chat(hub).sending(r);
   try {
     if (!chat(hub).isHeld(message)) return { message: chat(hub).byId(message.messageId) ?? message };
     const area = leads(hub);
+    // If an existing lead's machine was removed, stopped taking agents, or passed the 2-min offline window, move it
+    // before delivering (holding the sending lock ensures the message gets answered exactly once).
+    const existingLead = area.records.leadGet(r);
+    if (existingLead) {
+      const machines = area.machines();
+      if (machines.length > 0) {
+        const curMachine = threadMachineOf(existingLead);
+        const decision = placeLead(machines, curMachine, {
+          offlineSinceMs: area.offlineSinceOf(curMachine),
+          nowMs: nowMs(hub.clock),
+          moveAfterMs: area.moveAfterMs,
+        });
+        if (decision.kind === "wait" && decision.reason === "no_machine") {
+          return { message, waiting: "No machine is online, so your message waits and goes in once a machine is online." };
+        }
+        if (decision.kind === "move" && !triedMove) {
+          // Release sending lock briefly so moveLead can acquire it and deliver this held message atomically.
+          release();
+          let moveError: unknown;
+          const moved = await area.moveLead(r, decision.to, decision.reason).catch((error) => {
+            moveError = error;
+            return false;
+          });
+          if (moved) {
+            const updated = chat(hub).byId(message.messageId) ?? message;
+            if (!chat(hub).isHeld(updated)) return { message: updated };
+            return go(hub, r, updated, now, true);
+          }
+          if (moveError !== undefined) return { message, waiting: notSentYet(moveError) };
+          const refused = area.moveRefusal(r, decision.to);
+          if (refused !== undefined) return { message, waiting: waitingReason(refused) };
+          return { message, waiting: "Waiting to move this bot's lead to another machine; your message goes in once it is ready." };
+        }
+      }
+    }
     // Files that can't be placed yet leave the message to `deliver`, which says why it waits. A lead due a fresh
     // session (cold, or its MCP servers changed) takes it as the first message of one, as a lead that doesn't exist
     // yet does.
@@ -481,7 +518,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean): 
     if (started.kind === "held") return { message, waiting: waitingReason(started.error) };
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
     const lead = started.lead;
-    const thread = { machineId: r.machineId, threadId: lead.threadId };
+    const storedLead = area.records.leadGet(r);
+    const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
     const stopStep = now && lead.state === "working";
     try {
       const queued = await deliver(hub, r, thread, message, stopStep);
@@ -516,18 +554,25 @@ export function notSentYet(error: unknown): string {
 
 /** `go`'s answer, with why a message the offline queue took waits there: the chat shows it under the message. */
 function waits(hub: Hub, r: ProjectRef, gone: Gone): Gone {
-  const waiting = gone.waiting ?? (gone.message.delivery === "queued" ? machineAway(hub, r.machineId) : undefined);
+  const runM = leads(hub).runMachineOf(r);
+  const waiting =
+    gone.waiting ??
+    (gone.message.delivery === "queued"
+      ? runM === undefined
+        ? "No machine is online, so your message waits and goes in once a machine is online."
+        : machineAway(hub, runM)
+      : undefined);
   return { message: gone.message, ...(waiting === undefined ? {} : { waiting }) };
 }
 
-/** Why nothing reaches the machine's lead now, what's safe and what brings it back; undefined while it is linked. The
+/** Why nothing reaches the lead now, what's safe and what brings it back; undefined while it is linked. The
  * chat shows its first sentence, so that one says it plainly: no "node", which people needn't know. */
 export function machineAway(hub: Hub, m: MachineId): string | undefined {
   if (!store(hub).machineGet(m)) {
-    return `${m} isn't one of this workspace's machines now (it was removed), so its lead can't take this. It goes in once ${m} joins again: on the workspace's machine, run \`fleetd pair --worker ${m}\`, then run what it prints on ${m} with --rejoin.`;
+    return "No machine is online, so your message waits and goes in once a machine is online.";
   }
   if (!writeQueue(hub).isConnected(m)) {
-    return `${m} is offline, so your message waits and goes in when it's back. If ${m} is on, Repair it in ${settingsPath()} › Machines.`;
+    return `Your message waits and goes in once a machine takes it. If ${m} is on, Repair it in ${settingsPath()} › Machines.`;
   }
   return undefined;
 }
@@ -551,9 +596,15 @@ export function when(hub: Hub, message: ChatMessage): string {
 }
 
 /** The lead message of the project `to` names. */
-function repliedIn(hub: Hub, r: ProjectRef, to: ChatReplyTo): ChatMessage | undefined {
-  const m = chat(hub).byId(to.messageId);
-  return m && same(m.projectRef, r) && m.author === "lead" ? m : undefined;
+/**
+ * The message of this chat a reply answers: a lead message, or one of the replying person's own (the same person, or
+ * both without one on a hub of one person). Undefined for any other.
+ */
+function repliedIn(hub: Hub, reply: Pick<ChatMessage, "projectRef" | "author" | "person"> & { replyTo: ChatReplyTo }): ChatMessage | undefined {
+  const m = chat(hub).byId(reply.replyTo.messageId);
+  if (!m || !same(m.projectRef, reply.projectRef)) return undefined;
+  const own = reply.author === "human" && m.author === "human" && m.person?.personId === reply.person?.personId;
+  return m.author === "lead" || own ? m : undefined;
 }
 
 /**
@@ -577,8 +628,8 @@ function offerTapped(hub: Hub, r: ProjectRef, text: string): { message: ChatMess
   return { message, replyTo: { messageId: message.messageId, part: 0 } };
 }
 
-/** The lead message a reply answers. */
-const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn(hub, message.projectRef, message.replyTo) : undefined);
+/** The message a reply answers: the lead's, or the person's own. */
+const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn(hub, { ...message, replyTo: message.replyTo }) : undefined);
 
 /**
  * Into the lead's session, with its files: a plain send, which starts a turn or joins the running one, or with `now`
@@ -586,18 +637,19 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
  * queue.
  */
 async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean): Promise<boolean> {
-  const files = (await filesOf(hub, r, message)) + skillsOf(hub, r, message);
+  const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
   const out = await writeQueue(hub).send(thread, text, `chat:${message.messageId}`, undefined, { mode: now ? "now" : "plain" });
   return out.queued;
 }
 
-/** The message's files placed on the project's machine, as the lines the lead reads after its text. */
-async function filesOf(hub: Hub, r: ProjectRef, message: ChatMessage): Promise<string> {
+/** The message's files placed on the lead's running machine, as the lines the lead reads after its text. */
+async function filesOf(hub: Hub, r: ProjectRef, message: ChatMessage, targetMachine?: MachineId): Promise<string> {
   const ids = (message.attachments ?? []).map((a) => a.attachmentId);
   if (ids.length === 0) return "";
-  const files = await attachments.place(hub, ids, r, "chat");
+  const runM = targetMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
+  const files = await attachments.place(hub, ids, r, "chat", undefined, runM);
   return files.length === 0 ? "" : `\n\nAttached:\n${files.join("\n")}`;
 }
 
@@ -721,7 +773,7 @@ export async function startNow(hub: Hub, r: ProjectRef): Promise<boolean> {
   const thread = leadThread(hub, r);
   if (!thread) return false;
   try {
-    await executors(hub).call(r.machineId, "start_now", { op: "start_now", sessionId: thread.threadId }, READ_TIMEOUT_MS);
+    await executors(hub).call(thread.machineId, "start_now", { op: "start_now", sessionId: thread.threadId }, READ_TIMEOUT_MS);
     return true;
   } catch (error) {
     if (error instanceof ExecutorError && error.kind === "thread_not_found") return false;
@@ -922,7 +974,7 @@ function madeUp(hub: Hub, r: ProjectRef, source: string, reply: string, createdM
 function leadProject(hub: Hub, thread: ThreadRef): ProjectRef | undefined {
   return leads(hub)
     .records.leadsList()
-    .find((l) => l.threadId === thread.threadId && l.projectRef.machineId === thread.machineId)?.projectRef;
+    .find((l) => l.threadId === thread.threadId && threadMachineOf(l) === thread.machineId)?.projectRef;
 }
 
 /**
@@ -932,8 +984,9 @@ function leadProject(hub: Hub, thread: ThreadRef): ProjectRef | undefined {
 export async function landMissed(hub: Hub, machine: MachineId | undefined): Promise<void> {
   for (const lead of leads(hub).records.leadsList()) {
     const r = lead.projectRef;
-    if ((machine !== undefined && machine !== r.machineId) || !chat(hub).historyRead(r)) continue;
-    await mirror(hub, r, { machineId: r.machineId, threadId: lead.threadId });
+    const thread = threadOf(lead);
+    if ((machine !== undefined && machine !== thread.machineId) || !chat(hub).historyRead(r)) continue;
+    await mirror(hub, r, thread);
   }
 }
 
@@ -1010,16 +1063,22 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
         await within(executors(hub).awaitLive(machine, signal), LINK_WAIT_MS).catch(() => undefined);
         if (!signal.aborted) await landMissed(hub, machine);
       })();
-      for (const r of chat(hub).heldProjects()) if (r.machineId === machine) await sendHeld(hub, r);
+      // Any waiting bot's held messages can now be placed on the newly online machine.
+      for (const r of chat(hub).heldProjects()) await sendHeld(hub, r);
       return;
     }
+  }
+  if (event.type === "lead.started") {
+    if (event.machineId !== undefined && event.projectId !== undefined) {
+      await sendHeld(hub, { machineId: event.machineId, projectId: event.projectId });
+    }
+    return;
   }
   if (event.machineId === undefined || event.threadId === undefined) return;
   const thread = { machineId: event.machineId, threadId: event.threadId };
   const r = leadProject(hub, thread);
   if (!r) return;
-  if (event.type === "lead.started") await sendHeld(hub, r);
-  else if (event.type === "thread.started") state(hub, r);
+  if (event.type === "thread.started") state(hub, r);
   else {
     try {
       await ended(hub, r, thread, event);
