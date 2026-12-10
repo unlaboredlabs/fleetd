@@ -992,6 +992,26 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   expect(noDiffSilent.length).toBe(1);
   expect(noDiffSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
 
+  // Round-1 merge (e.g. after a lead resolve) also enforces earlierMustFixes on open/omission and clears on explicit fixed.
+  const round1Open = mergeCouncil(
+    [{ taskId: "T8", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [], resolved: [{ id: "m1", status: "open", why: "still leaks" }] }],
+    [],
+    { round: 1, earlierMustFixes: [m1], connectedCompanies: 1 },
+  );
+  expect(round1Open).toMatchObject([{ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" }]);
+  const round1Silent = mergeCouncil(
+    [{ taskId: "T9", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
+    [],
+    { round: 1, earlierMustFixes: [m1], connectedCompanies: 1 },
+  );
+  expect(round1Silent).toMatchObject([{ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" }]);
+  const round1Fixed = mergeCouncil(
+    [{ taskId: "T10", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [], resolved: [{ id: "M1", status: "fixed", why: "fixed" }] }],
+    [],
+    { round: 1, earlierMustFixes: [m1], connectedCompanies: 1 },
+  );
+  expect(round1Fixed).toEqual([]);
+
   // 2. End-to-end hub flow: Round 1 M1 -> Round 2 unchanged lines + totally reworded + resolved: open ->
   // stays open (NOT dropped as unchanged, NOT marked Fixed on PrCouncil) -> Round 3 totally reworded + resolved: open ->
   // stops at once with limit='repeat' -> writer fixes -> resolved: fixed -> PR merges and M1 shows Fixed once!
@@ -1050,7 +1070,7 @@ test("stable must-fix ids: round 2+ matches by id, not wording — reworded stil
   expect(k.change(29).state).toBe("merged");
 });
 
-test("lead resolve at round 2 checks against this patch's must-fixes, never resurrecting round-1 must-fixes already marked fixed", async () => {
+test("lead resolve at round 2 checks against this patch's must-fixes, keeps them open on omission or open, and merges once marked fixed", async () => {
   const { k, reviews, report } = lab();
   const repro = { command: "bun test", output: "fail" };
   k.pr(30, "fleetd/T30-a", { "a.md": "a\n" });
@@ -1067,10 +1087,61 @@ test("lead resolve at round 2 checks against this patch's must-fixes, never resu
     [{ severity: "blocking", path: "b.md", line: 1, claim: "b.md:1 drops the token", repro }],
     { resolved: [{ id: "M1", status: "fixed", why: "fixed" }] },
   );
-  // Lead resolves on the same patch: fresh reviewer T52 is asked about M2 and marks M2 fixed -> PR merges.
+  // Lead resolves on round 2's patch: fresh reviewer T52 is asked about M2 (not M1).
+  // Omitting M2 from `resolved` keeps M2 open and holds the PR in reviewing.
   await reviews.resolved(k.change(30));
   await k.settle();
-  await report("T52", c2.headSha, [], { resolved: [{ id: "M2", status: "fixed", why: "fixed" }] });
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M2:");
+  expect(k.host.spawns.at(-1)!.prompt).not.toContain("M1:");
+  await report("T52", c2.headSha, []);
+  await k.settle();
+  expect(k.change(30).state).toBe("reviewing");
+
+  // Lead resolves again: marking M2 open with no new finding keeps the PR in reviewing.
+  await reviews.resolved(k.change(30));
+  await k.settle();
+  await report("T53", c2.headSha, [], { resolved: [{ id: "M2", status: "open", why: "still drops the token" }] });
+  await k.settle();
+  expect(k.change(30).state).toBe("reviewing");
+
+  // Lead resolves again: marking M2 fixed lets the PR merge (never resurrecting M1).
+  await reviews.resolved(k.change(30));
+  await k.settle();
+  await report("T54", c2.headSha, [], { resolved: [{ id: "M2", status: "fixed", why: "fixed" }] });
   await k.settle();
   expect(k.change(30).state).toBe("merged");
+});
+
+test("lead resolve at round 1 keeps M1 open on open answer or omission and merges once marked fixed", async () => {
+  const { k, reviews, report } = lab();
+  const repro = { command: "bun test", output: "fail" };
+  k.pr(31, "fleetd/T31-a", { "a.md": "a\n" });
+  const c1 = await k.enqueue(31);
+  // Round 1: M1 blocking.
+  await report("T50", c1.headSha, [{ severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 leaks the key", repro }]);
+  expect(k.change(31).state).toBe("reviewing");
+
+  // Lead resolves on the round-1 patch: fresh reviewer T51 is asked about M1.
+  // Answering M1 `open` with no new finding keeps the PR in reviewing.
+  await reviews.resolved(k.change(31));
+  await k.settle();
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M1:");
+  await report("T51", c1.headSha, [], { resolved: [{ id: "M1", status: "open", why: "still leaks the key" }] });
+  await k.settle();
+  expect(k.change(31).state).toBe("reviewing");
+
+  // Lead resolves again: omitting M1 from `resolved` also keeps the PR in reviewing.
+  await reviews.resolved(k.change(31));
+  await k.settle();
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M1:");
+  await report("T52", c1.headSha, []);
+  await k.settle();
+  expect(k.change(31).state).toBe("reviewing");
+
+  // Lead resolves again: marking M1 fixed lets the PR merge.
+  await reviews.resolved(k.change(31));
+  await k.settle();
+  await report("T53", c1.headSha, [], { resolved: [{ id: "M1", status: "fixed", why: "fixed" }] });
+  await k.settle();
+  expect(k.change(31).state).toBe("merged");
 });
