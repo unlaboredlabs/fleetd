@@ -4,20 +4,37 @@
 // fitted to the watcher's link (browser/fit.ts); a person's mouse and keys become one finger, a scroll, a key or text.
 import type { BrowserControl, BrowserFrame, BrowserInput } from "../../shared/contracts.ts";
 import { Pacer } from "../browser/fit.ts";
+import { attachBytes } from "../screen/live.ts";
 import type { Frame, Input } from "./scrcpy_wire.ts";
 
 /** A device's screen frame as the hub's live view takes it. */
-export function browserFrame(sessionId: string, frame: Frame, control: BrowserControl): BrowserFrame {
-  return {
-    sessionId,
-    seq: frame.seq,
-    ...(frame.video
-      ? { h264B64: Buffer.from(frame.video.data).toString("base64"), key: frame.video.key }
-      : { jpegB64: Buffer.from(frame.jpeg).toString("base64") }),
-    width: Math.max(frame.width, 1),
-    height: Math.max(frame.height, 1),
-    control,
-  };
+export function browserFrame(sessionId: string, frame: Frame, control: BrowserControl, relay?: boolean): BrowserFrame {
+  if (frame.video) {
+    const h264B64 = relay === false ? "" : Buffer.from(frame.video.data).toString("base64");
+    return attachBytes(
+      {
+        sessionId,
+        seq: frame.seq,
+        h264B64,
+        key: frame.video.key,
+        width: Math.max(frame.width, 1),
+        height: Math.max(frame.height, 1),
+        control,
+      },
+      frame.video.data,
+    );
+  }
+  return attachBytes(
+    {
+      sessionId,
+      seq: frame.seq,
+      jpegB64: Buffer.from(frame.jpeg).toString("base64"),
+      width: Math.max(frame.width, 1),
+      height: Math.max(frame.height, 1),
+      control,
+    },
+    frame.jpeg,
+  );
 }
 
 /**
@@ -75,6 +92,7 @@ export class Pump {
     private readonly control: () => BrowserControl,
     private readonly send: (frame: BrowserFrame) => void,
     public kbps: number | undefined,
+    public relay?: boolean,
   ) {}
 
   offer(frame: Frame): void {
@@ -82,7 +100,7 @@ export class Pump {
     if (frame.video) {
       this.next = undefined;
       if (this.fitting) return void this.after.push(frame);
-      return this.send(browserFrame(this.sessionId, frame, this.control()));
+      return this.send(browserFrame(this.sessionId, frame, this.control(), this.relay));
     }
     this.next = frame;
     if (!this.busy) void this.run();
@@ -95,12 +113,12 @@ export class Pump {
         const frame = this.next;
         this.next = undefined;
         this.fitting = true;
-        const fitted = await this.pacer.fit(this.kbps, browserFrame(this.sessionId, frame, this.control())).finally(() => (this.fitting = false));
+        const fitted = await this.pacer.fit(this.kbps, browserFrame(this.sessionId, frame, this.control(), this.relay)).finally(() => (this.fitting = false));
         if (this.stopped) return;
         this.send(fitted);
         const after = this.after;
         this.after = [];
-        for (const f of after) this.send(browserFrame(this.sessionId, f, this.control()));
+        for (const f of after) this.send(browserFrame(this.sessionId, f, this.control(), this.relay));
         const wait = this.pacer.wait(this.kbps);
         if (wait > 0) await Bun.sleep(wait);
       }
