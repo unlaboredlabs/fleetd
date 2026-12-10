@@ -442,8 +442,8 @@ export class Reviews implements ReviewGate {
   /** Reads all non-check verdicts bound to `patchId`, each tagged with company and model. */
   private boundVerdicts(changeId: string, patchId: string): LaneVerdict[] {
     const rows = this.db
-      .query<{ task_id: string; lane: string | null; company: string | null; model: string | null; pr_head_sha: string }, [string, string]>(
-        `SELECT DISTINCT t.task_id, t.lane, t.company, t.model, b.pr_head_sha
+      .query<{ task_id: string; lane: string | null; company: string | null; model: string | null; pr_head_sha: string; blocking: number }, [string, string]>(
+        `SELECT DISTINCT t.task_id, t.lane, t.company, t.model, b.pr_head_sha, b.blocking
            FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
            WHERE t.change_id = ?1 AND b.patch_id = ?2
              AND t.role NOT IN ('resolved', 'superseded')
@@ -461,9 +461,15 @@ export class Reviews implements ReviewGate {
     const out: LaneVerdict[] = [];
     for (const r of rows) {
       if (proofTasks.has(r.task_id)) continue;
-      const vRow = this.db
-        .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
-        .get(r.task_id, r.pr_head_sha);
+      // A carried approval binds `(task_id, sha2, patch2)` while `review_verdicts` is keyed by the original `sha1`;
+      // fall back to the task's latest verdict when no row matches `pr_head_sha` directly.
+      const vRow =
+        this.db
+          .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
+          .get(r.task_id, r.pr_head_sha) ??
+        this.db
+          .query<{ data: string }, [string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1")
+          .get(r.task_id);
       let v: ReviewVerdict | undefined;
       try {
         v = vRow ? (JSON.parse(vRow.data) as ReviewVerdict) : undefined;
@@ -473,7 +479,7 @@ export class Reviews implements ReviewGate {
       const company = v?.company ?? parseCompany(r.company) ?? taskInfo?.company ?? (model ? companyOf(model) : undefined);
       let findings: ReviewFinding[] = [];
       if (Array.isArray(v?.findings)) findings = v.findings;
-      else if ((v?.blocking ?? 0) > 0) findings = [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }];
+      else if ((v?.blocking ?? r.blocking) > 0) findings = [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }];
       out.push({
         taskId: r.task_id,
         lane: parseLane(r.lane),

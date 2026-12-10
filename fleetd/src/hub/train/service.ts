@@ -1714,13 +1714,14 @@ export class Train {
     for (;;) {
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
       if (await this.leftBeforeMerge(merging)) return;
+      const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
+      if (checked === MOVED) return;
+      // Re-check immediately before github.merge (after all awaits) so a late blocking verdict during baseSinceCi stops the merge.
       const latest = this.records.get(merging.changeId);
       if (!latest || latest.state !== "merging" || !this.reviewReady(latest)) {
         if (latest && latest.state === "merging" && latest.patchId !== undefined) this.pullBackToReview(latest.changeId, latest.patchId);
         return;
       }
-      const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
-      if (checked === MOVED) return;
       const out = await this.github.merge(repo, inCi.prNumber, headSha, [title, body], method);
       if (out.kind === "merged") {
         // A person's merge to the base after the check above lands it on that merge all the same: a tree no CI ran on.

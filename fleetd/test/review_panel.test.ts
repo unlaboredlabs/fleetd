@@ -292,3 +292,71 @@ test("batch merge pre-merge guard blocks a batch member whose review gate is no 
   // PR 52 (which remained clean) still merges cleanly.
   expect(k.change(52).state).toBe("merged");
 });
+
+test("a breaker proof that fails without a verdict refutes the finding and the PR merges", async () => {
+  const { k, verdict, failed } = lab(["claude"]);
+  k.pr(53, "fleetd/T53-a", { "a.ts": "export const x = 1;\n" });
+  const c1 = await k.enqueue(53);
+  await verdict("T50", c1.headSha, [bug("a.ts", 1, { claim: "Unproved race condition in export" })]);
+  expect(k.host.spawns[1]!.title).toContain("Proving a finding");
+  await failed("T51", "crashed");
+  await k.settle();
+  expect(k.change(53).state).toBe("merged");
+});
+
+test("a late blocking verdict during baseSinceCi stops mergeAlone before github.merge", async () => {
+  const { k, verdict } = lab(["claude", "google"]);
+  k.pr(54, "fleetd/T54-a", { "db/migrations/001.sql": "create table y(id int);\n" });
+  const c1 = await k.enqueue(54);
+  await verdict("T50", c1.headSha, []);
+  await verdict("T51", c1.headSha, []);
+  expect(k.change(54).state).toBe("ready");
+
+  const origContains = k.train.github.contains.bind(k.train.github);
+  let fired = false;
+  k.train.github.contains = async (...args) => {
+    const res = await origContains(...args);
+    if (!fired) {
+      fired = true;
+      await verdict("T51", c1.headSha, [bug("db/migrations/001.sql", 1, { repro })], "Late blocker during baseSinceCi");
+    }
+    return res;
+  };
+
+  await k.settle();
+  expect(k.change(54).state).toBe("reviewing");
+  expect(k.gh.pulls.get(54)!.merged).toBe(false);
+});
+
+test("a late blocking verdict on a carried approval pulls the PR back and stops the merge", async () => {
+  const { k, verdict, reviews } = lab(["claude"]);
+  k.pr(55, "fleetd/T55-a", { "a.ts": "export const a = 1;\n" });
+  const c1 = await k.enqueue(55);
+  const sha1 = c1.headSha;
+  await verdict("T50", sha1, []);
+  expect(k.change(55).state).toBe("ready");
+
+  // Simulate a clean rebase carrying T50's approval from (sha1, patch1) to (sha2, patch2)
+  // where review_verdicts stays keyed by sha1 while review_bindings has (T50, sha2, patch2).
+  const sha2 = "2222222222222222222222222222222222222222";
+  const patch2 = "carried-patch-2";
+  k.db.conn
+    .query("INSERT INTO review_rebases (change_id, patch_id, head_sha, from_task, from_head, from_base, base, outcome, files) VALUES (?1, ?2, ?3, 'T50', ?4, 'base1', 'base2', 'unchanged', '[]')")
+    .run(c1.changeId, patch2, sha2, sha1);
+  k.db.conn
+    .query("INSERT INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking) VALUES ('T50', ?1, ?2, 0, 0)")
+    .run(sha2, patch2);
+  k.train.update(c1.changeId, ["ready"], (c) => ({
+    ...c,
+    headSha: sha2,
+    patchId: patch2,
+    reviews: [{ taskId: "T50", prHeadSha: sha2, patchId: patch2, blocking: 0, nonBlocking: 0 }],
+  }));
+  expect(reviews.gateReady(k.change(55))).toBe(true);
+
+  // T50 delivers a late blocking verdict with repro on sha1: carried patch2 must no longer be ready, and PR pulls back.
+  await verdict("T50", sha1, [bug("a.ts", 1, { repro })], "Late blocker on carried review");
+  expect(reviews.gateReady(k.change(55))).toBe(false);
+  expect(k.change(55).state).toBe("reviewing");
+  expect(k.change(55).reviews.some((r) => r.patchId === patch2)).toBe(false);
+});

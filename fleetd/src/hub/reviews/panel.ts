@@ -699,20 +699,21 @@ export class Panel {
     return { reported: false, held: this.heldWhy(rows.filter((t) => t.role === "panel" || t.role === "dropped")) };
   }
 
-  /** Whether any started non-check council/panel task on `patchId` outside `knownLanes` has not bound a verdict. */
+  /** Whether any live started non-check council/panel task on `patchId` outside `knownLanes` has not bound a verdict. */
   private hasUnreportedStartedTask(changeId: string, patchId: string, knownLanes: readonly string[]): boolean {
     const started = this.db
       .query<{ task_id: string; lane: string | null }, [string, string]>(
         `SELECT task_id, lane FROM review_tasks
            WHERE change_id = ?1 AND patch_id = ?2
              AND role IN ('panel', 'panel_limited')
-             AND COALESCE(lane, 'reviewer') != 'check'`,
+             AND COALESCE(lane, 'reviewer') != 'check'
+             AND task_id NOT IN (SELECT check_task FROM review_checks WHERE check_task IS NOT NULL)`,
       )
       .all(changeId, patchId);
     for (const t of started) {
       if (!isTask(t.task_id)) continue;
       if (t.lane !== null && knownLanes.includes(t.lane)) continue;
-      if (!this.bound(t.task_id, patchId)) return true;
+      if (!this.bound(t.task_id, patchId) && this.live(t.task_id)) return true;
     }
     return false;
   }
