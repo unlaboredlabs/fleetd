@@ -185,3 +185,213 @@ test("a push before the council reported starts the whole council afresh on the 
   await verdict("T53", head, []);
   expect(k.change(11).state).toBe("ready");
 });
+
+test("the council never settles or posts while a started council lane task has not reported", async () => {
+  const { k, verdict, reviews } = lab(["claude", "google"]);
+  k.pr(42, "fleetd/T42-a", { "db/migrations/001.sql": "create table x(id int);\n" });
+  const change = await k.enqueue(42);
+  expect(k.host.spawns.map((s) => s.title)).toEqual(["Reviewing (Claude): PR 42", "Reviewing (Google Antigravity): PR 42"]);
+  // Simulate a panel row whose lanes list is missing a started lane task.
+  k.db.conn.query("UPDATE review_panels SET lanes = 'claude' WHERE change_id = ?1").run(change.changeId);
+  await verdict("T50", change.headSha, []);
+  await reviews.posted();
+  // Even though Claude approved and review_panels.lanes omitted Google, T51 was started and has not reported:
+  // no verdict comment posts and the Change stays in reviewing.
+  expect(k.change(42).state).toBe("reviewing");
+  expect(k.gh.pulls.get(42)!.comments).toHaveLength(0);
+  // Once the started Google task reports clean, the council settles and the Change becomes ready.
+  await verdict("T51", change.headSha, []);
+  await reviews.posted();
+  expect(k.change(42).state).toBe("ready");
+  expect(k.gh.pulls.get(42)!.comments).toHaveLength(1);
+});
+
+test("a lane whose first try binds late while its second try is running waits, and resolves if the second try ends without a verdict", async () => {
+  const { k, verdict, ended } = lab(["claude", "google"]);
+  k.pr(43, "fleetd/T43-a", { "db/migrations/001.sql": "create table x(id int);\n" });
+  const change = await k.enqueue(43);
+  await verdict("T50", change.headSha, []);
+  // Google's first try (T51) ends without a verdict -> second try (T52) starts.
+  await ended("T51", "stopped early");
+  expect(k.host.spawns.at(-1)!.title).toBe("Reviewing (Google Antigravity): PR 43");
+  expect(k.change(43).state).toBe("reviewing");
+  // T51 binds a clean verdict late while T52 is still live: council must NOT settle early.
+  await verdict("T51", change.headSha, []);
+  expect(k.change(43).state).toBe("reviewing");
+  // T52 then ends without a verdict: lane resolves using T51's bound verdict without deadlocking.
+  await ended("T52", "no verdict");
+  expect(k.change(43).state).toBe("ready");
+});
+
+test("a late blocking verdict after settling reopens the council and pulls an unmerged PR (including ci and ci_failed) back to review", async () => {
+  const { k, verdict, reviews } = lab(["claude", "google"]);
+  k.pr(44, "fleetd/T44-a", { "db/migrations/001.sql": "create table x(id int);\n" });
+  const change = await k.enqueue(44);
+  await verdict("T50", change.headSha, []);
+  await verdict("T51", change.headSha, []);
+  await reviews.posted();
+  expect(k.change(44).state).toBe("ready");
+  expect(k.gh.pulls.get(44)!.comments).toHaveLength(1);
+
+  // Move the Change to ci (simulating it entered the train after settling clean).
+  k.train.update(change.changeId, ["ready"], (c) => ({ ...c, state: "ci" }));
+  expect(k.change(44).state).toBe("ci");
+
+  // Google reports a late blocking finding on the same patch while the PR is in ci.
+  await verdict("T51", change.headSha, [bug("src/call.ts", 199, { claim: "pipelined verify commits duplicate writes" })], "One blocking finding.");
+  const pulled = k.change(44);
+  expect(pulled.state).toBe("reviewing");
+  expect(pulled.reviews.some((r) => r.patchId === pulled.patchId && r.blocking === 0)).toBe(false);
+  // A proof task was started for the single-company blocker.
+  const checkSpawn = k.host.spawns.at(-1)!;
+  expect(checkSpawn.title).toContain("PR #44");
+  const checkTaskId = `T${50 + k.host.spawns.length - 1}`;
+  // Once the proof upholds the finding, the council re-posts a blocking verdict and does not merge.
+  await verdict(checkTaskId, change.headSha, [bug("src/call.ts", 199, { claim: "reproduced duplicate writes" })], "Upheld.");
+  await reviews.posted();
+  expect(k.change(44).state).toBe("reviewing");
+  expect(k.gh.pulls.get(44)!.comments.length).toBeGreaterThanOrEqual(2);
+  expect(k.gh.pulls.get(44)!.comments.at(-1)!).toContain("Must fix");
+
+  // Also verify ci_failed (e.g., timed-out CI) is pulled back on a late blocking verdict.
+  k.train.update(change.changeId, ["reviewing"], (c) => ({
+    ...c,
+    state: "ci_failed",
+    reviews: [{ taskId: "T50", prHeadSha: change.headSha, patchId: change.patchId!, blocking: 0, nonBlocking: 0 }],
+  }));
+  await verdict("T50", change.headSha, [bug("src/call.ts", 199, { claim: "pipelined verify commits duplicate writes" })], "Confirmed.");
+  expect(k.change(44).state).toBe("reviewing");
+  expect(k.change(44).reviews.some((r) => r.patchId === change.patchId)).toBe(false);
+});
+
+test("batch merge pre-merge guard blocks a batch member whose review gate is no longer clean", async () => {
+  const { k, verdict } = lab(["claude", "google"]);
+  k.pr(51, "fleetd/T51-a", { "a.txt": "a\n" });
+  k.pr(52, "fleetd/T52-a", { "b.txt": "b\n" });
+  const c1 = await k.enqueue(51);
+  const c2 = await k.enqueue(52);
+  // Both PRs are low-risk single-reviewer PRs: T50 for PR 51, T51 for PR 52.
+  await verdict("T50", c1.headSha, []);
+  await verdict("T51", c2.headSha, []);
+  expect(k.change(51).state).toBe("ready");
+  expect(k.change(52).state).toBe("ready");
+
+  // Simulate a late blocking verdict recorded directly in review_bindings on PR 51 (e.g., carried approval overturned)
+  // while PR 51 still has its stale clean review in Change.reviews and both PRs form a batch.
+  k.db.conn
+    .query("UPDATE review_bindings SET blocking = 1 WHERE task_id = 'T50'")
+    .run();
+  k.db.conn
+    .query("UPDATE review_verdicts SET blocking = 1, data = ?1 WHERE task_id = 'T50'")
+    .run(JSON.stringify({ taskId: "T50", prHeadSha: c1.headSha, blocking: 1, nonBlocking: 0, summary: "late blocker", findings: [bug("a.txt", 1, { repro })] }));
+
+  await k.settle();
+  // PR 51 must NEVER be merged; the pre-merge guard pulls it back to reviewing and clears its stale clean review.
+  expect(k.change(51).state).toBe("reviewing");
+  expect(k.change(51).reviews.some((r) => r.patchId === c1.patchId)).toBe(false);
+  // PR 52 (which remained clean) still merges cleanly.
+  expect(k.change(52).state).toBe("merged");
+});
+
+test("a breaker proof that fails without a verdict refutes the finding and the PR merges", async () => {
+  const { k, verdict, failed } = lab(["claude"]);
+  k.pr(53, "fleetd/T53-a", { "a.ts": "export const x = 1;\n" });
+  const c1 = await k.enqueue(53);
+  await verdict("T50", c1.headSha, [bug("a.ts", 1, { claim: "Unproved race condition in export" })]);
+  expect(k.host.spawns[1]!.title).toContain("Proving a finding");
+  await failed("T51", "crashed");
+  await k.settle();
+  expect(k.change(53).state).toBe("merged");
+});
+
+test("a late blocking verdict during baseSinceCi stops mergeAlone before github.merge", async () => {
+  const { k, verdict } = lab(["claude", "google"]);
+  k.pr(54, "fleetd/T54-a", { "db/migrations/001.sql": "create table y(id int);\n" });
+  const c1 = await k.enqueue(54);
+  await verdict("T50", c1.headSha, []);
+  await verdict("T51", c1.headSha, []);
+  expect(k.change(54).state).toBe("ready");
+
+  const origContains = k.train.github.contains.bind(k.train.github);
+  let fired = false;
+  k.train.github.contains = async (...args) => {
+    const res = await origContains(...args);
+    if (!fired) {
+      fired = true;
+      await verdict("T51", c1.headSha, [bug("db/migrations/001.sql", 1, { repro })], "Late blocker during baseSinceCi");
+    }
+    return res;
+  };
+
+  await k.settle();
+  expect(k.change(54).state).toBe("reviewing");
+  expect(k.gh.pulls.get(54)!.merged).toBe(false);
+});
+
+test("a late blocking verdict on a real carried rebase (including from another council lane) pulls the PR back and stops the merge", async () => {
+  const { k, verdict, reviews } = lab(["claude", "google"]);
+  k.pr(55, "fleetd/T55-a", { "db/migrations/001.sql": "create table z(id int);\n" });
+  const c1 = await k.enqueue(55);
+  const sha1 = c1.headSha;
+  await verdict("T50", sha1, []);
+  await verdict("T51", sha1, []);
+  expect(k.change(55).state).toBe("ready");
+
+  // Advance main on an unrelated file and rebase PR 55 in git so Reviews.carried() carries the approval to sha2/patch2.
+  k.commitMain({ "unrelated.txt": "hello\n" });
+  k.pr(55, "fleetd/T55-a", { "db/migrations/001.sql": "create table z(id int);\n" });
+  const sha2 = k.gh.headOf("fleetd/T55-a")!;
+  expect(sha2).not.toBe(sha1);
+  // Drive reviews.review() on the rebased head (as the train does) so deltaRanges is populated and carried() runs.
+  k.train.update(c1.changeId, ["ready"], (c) => ({ ...c, state: "reviewing", headSha: sha2, patchId: undefined }));
+  const v = await reviews.review(k.change(55));
+  expect(v.kind).toBe("ready");
+  if (v.kind === "ready") {
+    k.train.update(c1.changeId, ["reviewing"], (c) => ({ ...c, patchId: v.reviews[0]!.patchId }));
+    k.train.markReady(c1.changeId, v.reviews);
+  }
+  const afterCarry = k.change(55);
+  expect(afterCarry.state).toBe("ready");
+  expect(reviews.gateReady(afterCarry)).toBe(true);
+
+  // T50 (a council lane other than from_task T51) delivers a late blocking verdict with repro on sha1.
+  await verdict("T50", sha1, [bug("db/migrations/001.sql", 1, { repro })], "Late blocker on carried council review");
+  expect(reviews.gateReady(k.change(55))).toBe(false);
+  expect(k.change(55).state).toBe("reviewing");
+  expect(k.change(55).reviews.some((r) => r.patchId === afterCarry.patchId)).toBe(false);
+  await k.settle();
+  expect(k.change(55).state).toBe("reviewing");
+  expect(k.gh.pulls.get(55)!.merged).toBe(false);
+});
+
+test("carrying an approved round-2 PR with a dropped unchanged-line finding still merges", async () => {
+  const { k, verdict, reviews } = lab(["claude"]);
+  k.commitMain({ "a.ts": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n" });
+  k.pr(70, "fleetd/T70-a", { "a.ts": "l1\nl2\nl3\nl4X\nl5\nl6\nl7\nl8\nl9\nl10X\n" });
+  const c1 = await k.enqueue(70);
+  await verdict("T50", c1.headSha, [bug("a.ts", 4, { repro })]);
+  k.pr(70, "fleetd/T70-a", { "a.ts": "l1\nl2\nl3\nl4FIXED\nl5\nl6\nl7\nl8\nl9\nl10X\n" });
+  await k.settle();
+  const c2 = k.change(70);
+  const r2Task = [...k.host.tasks.keys()].at(-1)!;
+  k.db.conn
+    .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, 1, 0, ?)")
+    .run(
+      r2Task,
+      c2.headSha,
+      JSON.stringify({
+        taskId: r2Task,
+        prHeadSha: c2.headSha,
+        blocking: 1,
+        nonBlocking: 0,
+        summary: "ran",
+        findings: [bug("a.ts", 10, { repro })],
+        resolved: [{ id: "M1", status: "fixed", why: "fixed" }],
+      }),
+    );
+  await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId: r2Task, prHeadSha: c2.headSha, blocking: 1, nonBlocking: 0 } });
+  expect(k.change(70).state).toBe("ready");
+  k.commitMain({ "a.ts": "l1\nl2X\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n", "b.ts": "x\n" });
+  await k.settle();
+  expect(k.gh.pulls.get(70)!.merged).toBe(true);
+});

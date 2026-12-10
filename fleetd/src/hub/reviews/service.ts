@@ -426,9 +426,13 @@ export class Reviews implements ReviewGate {
     changedSinceRound1?: Map<string, [number, number][]>,
   ): MergeCouncilOptions {
     const stored = listRounds(this.db, change.changeId);
-    const existingIdx = stored.findIndex((r) => r.patchId === patchId);
-    const round = existingIdx >= 0 ? stored[existingIdx]!.round : stored.length + 1;
-    const prior = existingIdx >= 0 ? stored.slice(0, existingIdx) : stored;
+    const rebasedRow = this.rebased(change.changeId, patchId);
+    const isCarried = rebasedRow !== undefined && carries(rebasedRow.outcome);
+    const existingIdx = isCarried
+      ? stored.findIndex((r) => r.headSha === rebasedRow.fromHead)
+      : stored.findIndex((r) => r.patchId === patchId);
+    const round = existingIdx >= 0 ? stored[existingIdx]!.round : isCarried ? 1 : stored.length + 1;
+    const prior = existingIdx >= 0 ? stored.slice(0, existingIdx) : isCarried ? [] : stored;
     const earlierMustFixes = prior.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
     const connected = this.connectedCompaniesFor(change, verdicts).length;
     return {
@@ -442,8 +446,8 @@ export class Reviews implements ReviewGate {
   /** Reads all non-check verdicts bound to `patchId`, each tagged with company and model. */
   private boundVerdicts(changeId: string, patchId: string): LaneVerdict[] {
     const rows = this.db
-      .query<{ task_id: string; lane: string | null; company: string | null; model: string | null; pr_head_sha: string }, [string, string]>(
-        `SELECT DISTINCT t.task_id, t.lane, t.company, t.model, b.pr_head_sha
+      .query<{ task_id: string; lane: string | null; company: string | null; model: string | null; pr_head_sha: string; blocking: number }, [string, string]>(
+        `SELECT DISTINCT t.task_id, t.lane, t.company, t.model, b.pr_head_sha, b.blocking
            FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
            WHERE t.change_id = ?1 AND b.patch_id = ?2
              AND t.role NOT IN ('resolved', 'superseded')
@@ -461,9 +465,15 @@ export class Reviews implements ReviewGate {
     const out: LaneVerdict[] = [];
     for (const r of rows) {
       if (proofTasks.has(r.task_id)) continue;
-      const vRow = this.db
-        .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
-        .get(r.task_id, r.pr_head_sha);
+      // A carried approval binds `(task_id, sha2, patch2)` while `review_verdicts` is keyed by the original `sha1`;
+      // fall back to the task's latest verdict when no row matches `pr_head_sha` directly.
+      const vRow =
+        this.db
+          .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
+          .get(r.task_id, r.pr_head_sha) ??
+        this.db
+          .query<{ data: string }, [string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1")
+          .get(r.task_id);
       let v: ReviewVerdict | undefined;
       try {
         v = vRow ? (JSON.parse(vRow.data) as ReviewVerdict) : undefined;
@@ -473,7 +483,7 @@ export class Reviews implements ReviewGate {
       const company = v?.company ?? parseCompany(r.company) ?? taskInfo?.company ?? (model ? companyOf(model) : undefined);
       let findings: ReviewFinding[] = [];
       if (Array.isArray(v?.findings)) findings = v.findings;
-      else if ((v?.blocking ?? 0) > 0) findings = [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }];
+      else if ((v?.blocking ?? r.blocking) > 0) findings = [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }];
       out.push({
         taskId: r.task_id,
         lane: parseLane(r.lane),
@@ -862,6 +872,15 @@ export class Reviews implements ReviewGate {
     return [{ ready: true, waitingForHead: false, why: `review council approved patch ${shortPatch}` }, cleanReviews];
   }
 
+  /**
+   * Final pre-merge check: the Change's current patch still passes `gateFor`
+   * (no open blocking findings, no unreported or still-running council lanes, and no pending proofs).
+   */
+  gateReady(change: Change): boolean {
+    if (change.patchId === undefined) return false;
+    return this.gateFor(change, change.patchId)[0].ready;
+  }
+
   private cachedDeltaRanges(change: Change, patchId: string): Map<string, [number, number][]> | undefined {
     const rounds = listRounds(this.db, change.changeId);
     if (rounds.length === 0 || rounds[0]!.patchId === patchId) return undefined;
@@ -1081,8 +1100,12 @@ export class Reviews implements ReviewGate {
       if (carried) {
         c.query(
           `INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking)
-             SELECT task_id, ?2, ?3, 0, non_blocking FROM review_bindings WHERE task_id = ?1 AND pr_head_sha = ?4`,
-        ).run(rr.fromTask, change.headSha, patchId, rr.fromHead);
+             SELECT b.task_id, ?2, ?3, 0, b.non_blocking
+               FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
+               WHERE t.change_id = ?1 AND b.pr_head_sha = ?4
+                 AND t.role NOT IN ('resolved', 'superseded')
+                 AND COALESCE(t.lane, 'reviewer') != 'check'`,
+        ).run(change.changeId, change.headSha, patchId, rr.fromHead);
       }
     });
     console.info(`reviews: a new patch of ${change.changeId} after ${r.fromTask}'s approved head ${r.fromHead}: ${r.outcome.kind}`);
@@ -1285,13 +1308,19 @@ export class Reviews implements ReviewGate {
       );
       c.query(
         `UPDATE review_bindings SET blocking = ?2, non_blocking = ?3 WHERE task_id = ?1 AND pr_head_sha IN
-           (SELECT head_sha FROM review_rebases WHERE from_task = ?1 AND outcome = 'unchanged')`,
-      ).run(taskId, blocking, nonBlocking);
-      return c
-        .query<{ patch_id: string }, [string, string, string]>(
-          `SELECT patch_id FROM review_rebases WHERE change_id = ?1 AND from_task = ?2 AND outcome = 'unchanged' AND patch_id = ?3`,
+           (SELECT head_sha FROM review_rebases WHERE change_id = ?4 AND from_head = ?5 AND outcome = 'unchanged')`,
+      ).run(taskId, blocking, nonBlocking, round.changeId, sha);
+      const carriedRow = c
+        .query<{ patch_id: string; head_sha: string }, [string, string, string]>(
+          `SELECT patch_id, head_sha FROM review_rebases WHERE change_id = ?1 AND from_head = ?2 AND outcome = 'unchanged' AND patch_id = ?3`,
         )
-        .get(round.changeId, taskId, change.patchId ?? "")?.patch_id;
+        .get(round.changeId, sha, change.patchId ?? "");
+      if (carriedRow) {
+        c.query(
+          "INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking) VALUES (?1, ?2, ?3, ?4, ?5)",
+        ).run(taskId, carriedRow.head_sha, carriedRow.patch_id, blocking, nonBlocking);
+      }
+      return carriedRow?.patch_id;
     });
     this.verdictAt = this.nowMs();
     this.train.reviewRecorded();
@@ -1301,7 +1330,22 @@ export class Reviews implements ReviewGate {
     const wasProof = this.recordProofVerdict(taskId, sha, blocking, this.summaryOf(taskId, sha), company, model);
     if (round.lane === "check" && !wasProof) this.panel.answered(taskId, blocking, this.summaryOf(taskId, sha));
 
-    await this.advanceAndSettle(change, patchId);
+    // A late or updated blocking verdict after settling re-opens the council and pulls any unmerged Change
+    // (including ready, rebasing, ci, merging, and ci_failed) back to reviewing with its stale clean review cleared.
+    let current = this.train.records.get(round.changeId) ?? change;
+    if (blocking > 0 && current.patchId === patchId) {
+      const postKey = `${current.changeId}\u0000${patchId}`;
+      const postReviewState = ["ready", "rebasing", "ci", "merging", "ci_failed"].includes(current.state);
+      const wasSettled = this.panelPosted.has(postKey) || postReviewState || current.reviews.some((r) => r.patchId === patchId);
+      if (wasSettled && !this.gateFor(current, patchId)[0].ready) {
+        this.panelPosted.delete(postKey);
+        if (postReviewState) {
+          current = this.train.pullBackToReview(current.changeId, patchId) ?? current;
+        }
+      }
+    }
+
+    await this.advanceAndSettle(current, patchId);
   }
 
   /** Advances proof lanes / council retries, then settles the patch once every lane and proof has answered. */
