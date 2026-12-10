@@ -13,8 +13,9 @@
 # build (build-release.yml).
 # The app change check compares with what the release carries, so nothing a skipped run would have shipped is lost.
 # Pull requests that change the release pipeline itself get a dry run on Linux (CLI and the app's Linux packages),
-# publishing nothing. The mac app job runs only for a main push that changed the app, a tag, or a manual dispatch
-# (from a branch: a dry run that publishes nothing).
+# publishing nothing. The mac app job runs only for a main push that changed app/desktop, a tag, or a manual dispatch
+# (from a branch: a dry run that publishes nothing). The desktop app's renderer hot updates don't wait for this
+# workflow's one build slot or for CI's whole run: desktop-renderer.yml publishes them on its own.
 name: Edge
 
 on:
@@ -35,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       force-app:
-        description: Rebuild the app even if app/ is unchanged
+        description: Rebuild the app even if app/desktop is unchanged
         type: boolean
         default: false
 

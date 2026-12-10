@@ -34,11 +34,14 @@
 // holds everyone back: when the cloud's fleetd is more than 6 hours old, doesn't say, or hasn't taken the build 2 hours
 // after the self-check passed, the build passes without it and says so in `cloud`.
 //
-// The desktop app takes each build as soon as the first ring's self-check passed it, every app at once: no cloud wait
-// and no stages, as the app stops a bad build itself (app/desktop/src/main/update-guard.ts: a new version that keeps
-// failing goes back to the one before and is skipped). Apps read their feed on edge by their bucket
+// The desktop app takes each build as soon as it is listed (`add`, as publish.sh's first step after the build's own
+// release is up), every app at once: no first ring, no cloud wait and no stages. The first ring's self-check runs the
+// hub and the node on Linux, never the desktop app, which the edge build already launched, checked with Gatekeeper and
+// updated from a local feed (build-release.yml's desktop-macos), and which stops a bad build itself
+// (app/desktop/src/main/update-guard.ts: a new version that keeps failing goes back to the one before and is skipped).
+// A halt, a pull or an app-pull still takes a build off the desktop feeds. Apps read their feed on edge by their bucket
 // (app/desktop/src/main/update-stage.ts): stage10-*.yml, stage50-*.yml or latest-*.yml, which all offer that same
-// build now: the feed of the newest passed build (a build that didn't change the app has none: the build that built
+// build now: the feed of the newest listed build (a build that didn't change the app has none: the build that built
 // its app's, listed while it is, `feedBuild`), its files named by their full address in that build's release. The phone's
 // over-the-air updates go out after each merge (mobile-release.yml, D800) through stages of their own, by install
 // (phone-rollout.ts): every tick writes what each serves to R2 (site/mobile-updates.mjs) and edge's mobile-updates.tar.gz.
@@ -76,7 +79,7 @@ export const releaseOf = (build: string) => `build-${build}`;
 export const absolute = (feed: string, build: string) =>
   feed.replace(/^(  - url: |path: )(?!https:)(.+)$/gm, `$1https://github.com/${REPO}/releases/download/${releaseOf(build)}/$2`);
 /** The desktop app's stage feeds, each with the share a build must have reached (`desktopPercent`: all of them, once
- * the self-check passed it). */
+ * the build is listed). */
 export const FEEDS: readonly { name: string; percent: number }[] = [
   { name: "stage10", percent: 10 },
   { name: "stage50", percent: 50 },
@@ -203,10 +206,11 @@ export function stageSources(r: Rollout, now: number, hasFeed: (build: string) =
 /** A feed as the nightly copy serves it: its version nightly-named, which apps from before Edge's rename compare. */
 export const nightlyFeed = (feed: string) => feed.replace(/^(version: .*)-edge\./m, "$1-nightly.");
 
-/** How far a build got for the desktop apps: everyone once the first ring's self-check passed it (or it went out as
- * an urgent fix, or before the self-check was recorded), else none. The cloud's half of the gate and the stages hold
- * hubs only. */
-export const desktopPercent = (b: RolloutBuild): number => (b.hubPassedAt !== undefined || b.passedAt !== undefined ? 100 : 0);
+/** How far a build got for the desktop apps: everyone, once it is listed (see the top). Until Dec 10 2026 it waited for
+ * the first ring's self-check, which checks the hub and the node only and passed 1.4 minutes after the edge run ended;
+ * the first ring, the cloud's half of the gate and the stages hold hubs only. A halted or pulled build is off the
+ * feeds all the same (`feedBuild`). */
+export const desktopPercent = (_b: RolloutBuild): number => 100;
 
 /**
  * The build whose desktop feed `percent` of apps get: the one that built the app of the newest build that reached them
@@ -246,7 +250,7 @@ export function releaseNotes(r: Rollout, now: number): string {
   const lines = [
     "Every green build of main is a release, numbered 0.MINOR.PATCH. A build goes to a throwaway workspace's self-check and the cloud first, then to everyone in stages: " +
       `${STAGES.map((s) => `${s.percent}%${s.afterMs === 0 ? "" : ` after ${s.afterMs / HOUR} h`}`).join(", ")}. ` +
-      "Hubs on Update speed Steady take builds that have been out 2 days. The desktop app takes each build once the self-check passed it.",
+      "Hubs on Update speed Steady take builds that have been out 2 days. The desktop app takes each build as soon as it is published.",
     "",
     "Install: curl -fsSL https://fleetd.sh | sh",
   ];
