@@ -4,8 +4,9 @@
 // With a fleetd window in front, an update waits for a while without input to it (someone reading may not touch
 // anything for a bit); with none in front, only a few seconds after the last input or the switch away, as the person is
 // in another app. A window nobody sees doesn't wait at all (quiet.ts, renderer-hot.ts), and a page holding what a reload
-// would lose (renderer/src/held.ts: a draft's files, a field typed into, an open sheet, a chat scrolled back) holds it
-// whatever this says. Pure, so the rule is tested without timers (in-use.test.ts); main/index.ts feeds it.
+// would lose (renderer/src/held.ts: a draft's files, a field typed into, an open sheet) holds it whatever this says; a
+// chat scrolled back doesn't, as the page keeps its place (renderer/screens/chat/keptPlace.ts). Pure, so the rule is
+// tested without timers (in-use.test.ts); main/index.ts feeds it.
 
 /** Seconds without input to fleetd's windows before an update goes in under a shown window: `focused` with one of them
  * in front, `away` with none. */

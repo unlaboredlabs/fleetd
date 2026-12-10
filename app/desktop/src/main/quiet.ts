@@ -1,13 +1,14 @@
 // A quiet moment: when the app may restart into a downloaded update without anyone noticing, and nothing asks first.
 // That is when no other window of its own is shown (a session window aside: it comes back), no page holds what a
-// restart would lose (an open dialog or sheet, a field typed into, a chat draft's files, a chat scrolled back, a screen
+// restart would lose (an open dialog or sheet, a field typed into, a chat draft's files, a screen
 // taken over: renderer/src/held.ts, as the web page asks before it switches builds; a session window's page is asked
 // too), and either no window is shown at all or fleetd itself is not in use (in-use.ts): no input to its windows for
 // RESTART_WAIT's seconds, the longer while one is in front. Typing in another app doesn't hold it: only fleetd's own
 // windows' input counts. Never mid-typing or mid-drag in fleetd: either is input. The app that comes back reopens as it
 // was: its window at the same place and route, in front if it was (else shown without taking the focus, or
 // minimized, or not open), and its session windows on their sessions, by update-restart.json, written just before the
-// restart. A draft's words are kept by the page itself (chat/drafts.ts writes them as the page goes).
+// restart. A draft's words and where a chat was read from are kept by the page itself (chat/drafts.ts, chat/keptPlace.ts
+// write them as the page goes).
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";

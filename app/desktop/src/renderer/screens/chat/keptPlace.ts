@@ -1,0 +1,98 @@
+// Where the reader was in each chat scrolled back from its newest message, kept across a reload (a renderer hot
+// update) and a restart (a downloaded build). Neither waits on a chat read far back (held.ts): people leave one
+// scrolled back for hours. So the page writes the shown chat's place as it goes (pagehide, as drafts.ts writes its
+// words), and the chat opens there again when it comes back (ChatScreen). A place is a message and how far down its row
+// the view's top was, so the same line is at the top again however the rows above it measure. Only a place written in
+// the last few minutes comes back, and once: a chat opened the next day, or again later, opens at its end. Pure but
+// for `window`'s events, so tested (keptPlace.test.ts).
+
+/** The message at the view's top, by id, and the view's top's distance below its row's top, px. */
+export interface Place {
+  readonly id: string;
+  readonly top: number;
+}
+
+const STORAGE_KEY = "fleetd.chatPlaces.v1";
+/** How long a written place comes back: a reload takes a second or two, a restart into an update a few. */
+export const PLACE_KEPT_MS = 10 * 60_000;
+
+type Saved = { readonly at: number; readonly places: Readonly<Record<string, Place>> };
+
+const isPlace = (p: unknown): p is Place => {
+  if (typeof p !== "object" || p === null) return false;
+  const { id, top } = p as { id?: unknown; top?: unknown };
+  return typeof id === "string" && id !== "" && typeof top === "number" && Number.isFinite(top);
+};
+
+const read = (storage: Pick<Storage, "getItem">): Saved | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "null");
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { at, places } = parsed as { at?: unknown; places?: unknown };
+    if (typeof at !== "number" || typeof places !== "object" || places === null) return undefined;
+    return { at, places: Object.fromEntries(Object.entries(places).filter((e): e is [string, Place] => isPlace(e[1]))) };
+  } catch {
+    return undefined;
+  }
+};
+
+/** Writes `places` (the shown chats', by key; none for one at its end) as of `now`, or clears them when there are none. */
+export function writePlaces(storage: Pick<Storage, "setItem" | "removeItem">, places: ReadonlyMap<string, Place>, now: number): void {
+  try {
+    if (places.size === 0) storage.removeItem(STORAGE_KEY);
+    else storage.setItem(STORAGE_KEY, JSON.stringify({ at: now, places: Object.fromEntries(places) } satisfies Saved));
+  } catch {
+    // Storage full or refused: the chat opens at its end, as before.
+  }
+}
+
+/** Chat `key`'s place written less than PLACE_KEPT_MS before `now`, once: it is gone from storage after. */
+export function takePlace(storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, key: string, now: number): Place | undefined {
+  const saved = read(storage);
+  const place = saved?.places[key];
+  if (saved === undefined || place === undefined) return undefined;
+  writePlaces(storage, new Map(Object.entries(saved.places).filter(([k]) => k !== key)), saved.at);
+  const age = now - saved.at;
+  return age >= 0 && age <= PLACE_KEPT_MS ? place : undefined;
+}
+
+/** The shown chats' lists (a pooled one registers while it is the active one), each reading its place now: undefined
+ * at its end. */
+const readers = new Map<object, { readonly key: string; readonly place: () => Place | undefined }>();
+
+/** Chat `key`'s list reads its place with `place` when the page goes; the returned function stops that. */
+export function keepPlace(key: string, place: () => Place | undefined): () => void {
+  const me = {};
+  readers.set(me, { key, place });
+  return () => void readers.delete(me);
+}
+
+/** Every shown chat's place now, by key (the first list of a key that has one). */
+export function placesNow(): Map<string, Place> {
+  const out = new Map<string, Place>();
+  for (const { key, place } of readers.values()) {
+    if (out.has(key)) continue;
+    const p = place();
+    if (p !== undefined) out.set(key, p);
+  }
+  return out;
+}
+
+/** The page's storage, or none (a sandbox that refuses it). */
+export const pageStorage = (): Storage | undefined => {
+  try {
+    return typeof window === "undefined" ? undefined : window.localStorage;
+  } catch {
+    return undefined;
+  }
+};
+
+const flush = (): void => {
+  const storage = pageStorage();
+  if (storage !== undefined) writePlaces(storage, placesNow(), Date.now());
+};
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flush);
+  window.addEventListener("beforeunload", flush);
+}

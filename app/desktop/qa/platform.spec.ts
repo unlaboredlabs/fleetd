@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { launch, show } from "./harness.ts";
 
 test.describe.configure({ mode: "parallel" });
@@ -126,6 +126,60 @@ test("an HTML artifact runs its scripts with no network and no reach into the ap
 // (main/in-use.ts), without asking about the chat composer's words: the page keeps them itself (chat/drafts.ts), so they
 // hold nothing (held.ts). Here they come back after both, in the real app: a reload, then a quit and a start again on
 // the same data, as a quiet restart does.
+test("a chat read scrolled back opens at the same line after a reload and after a restart, and holds no update back", async () => {
+  const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
+  const userData = mkdtempSync(path.join(tmpdir(), "fleetd-qa-place-"));
+  const list = '[aria-label="Conversation with the lead"]';
+  // The row at the list's top: its words, and how far down it the view's top is.
+  const atTop = (page: Page) =>
+    page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!(el instanceof HTMLElement)) return undefined;
+      const top = el.getBoundingClientRect().top;
+      const rows = [...el.querySelectorAll("[data-index]")].filter((r) => r.querySelector("[data-part]") !== null);
+      const row = rows.find((r) => r.getBoundingClientRect().bottom > top);
+      return row === undefined ? undefined : { words: row.textContent.slice(0, 80), down: Math.round(top - row.getBoundingClientRect().top), end: el.scrollHeight - el.scrollTop - el.clientHeight };
+    }, list);
+  try {
+    const first = await launch("typical", undefined, { realClock: true, userData });
+    let was: Awaited<ReturnType<typeof atTop>>;
+    try {
+      await first.settled();
+      await show(first.page, "shell", CHAT);
+      const scroller = first.page.locator(list);
+      await scroller.hover();
+      // Up from the end, mid-message: far from where the chat opens, and the top cuts a row.
+      for (let i = 0; i < 4; i++) await first.page.mouse.wheel(0, -333);
+      await expect.poll(async () => (await atTop(first.page))?.end ?? 0).toBeGreaterThan(100);
+      await first.page.waitForTimeout(300);
+      was = await atTop(first.page);
+      expect(was).toBeDefined();
+      // Scrolled back holds nothing: an update goes in at once.
+      expect(await first.page.evaluate(() => (globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.())).toBe(false);
+      // A renderer hot update's reload, as main's (renderer-hot-app.ts reloadUnlessHeld).
+      await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
+      await first.page.waitForEvent("load");
+      await show(first.page, "shell", CHAT);
+      await expect.poll(async () => (await atTop(first.page))?.words).toBe(was?.words);
+      expect(Math.abs(((await atTop(first.page))?.down ?? 0) - (was?.down ?? 0))).toBeLessThanOrEqual(2);
+    } finally {
+      await first.close();
+    }
+    // A restart into a new build: the app quits, and starts again on the same data, at the same line.
+    const again = await launch("typical", undefined, { realClock: true, userData });
+    try {
+      await again.settled();
+      await show(again.page, "shell", CHAT);
+      await expect.poll(async () => (await atTop(again.page))?.words).toBe(was?.words);
+      expect(Math.abs(((await atTop(again.page))?.down ?? 0) - (was?.down ?? 0))).toBeLessThanOrEqual(2);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
+  }
+});
+
 test("a chat draft's words come back after a reload and after a restart, and hold no update back", async () => {
   const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
   const words = "Half a thought, typed before the update";
