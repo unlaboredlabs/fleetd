@@ -160,6 +160,8 @@ rl.on("line", async (line) => {
     const events: RunnerEvent[] = [];
     let resolveTurn2!: () => void;
     const turn2Done = new Promise<void>((r) => (resolveTurn2 = r));
+    let resolveWatchEnded!: () => void;
+    const watchEndedDone = new Promise<void>((r) => (resolveWatchEnded = r));
     let endedRuns = 0;
 
     const prevAcp = process.env[ACP_ENV];
@@ -175,11 +177,14 @@ rl.on("line", async (line) => {
         endedRuns++;
         if (endedRuns >= 2) resolveTurn2();
       }
+      if (typeof ev === "object" && "WatchEnded" in ev && ev.WatchEnded.tool_use_id === "*") {
+        resolveWatchEnded();
+      }
     });
     cleanups.push(() => session.close());
 
     session.command({ Send: { run_id: "r1", text: "please wait for bg job", mode: "plain" } });
-    await turn2Done;
+    await Promise.all([turn2Done, watchEndedDone]);
 
     const monitorRun = events.find((e) => typeof e === "object" && "RunStarted" in e && e.RunStarted.run_id.startsWith("sess-acp-mon-monitor-"));
     expect(monitorRun).toBeDefined();
