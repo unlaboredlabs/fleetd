@@ -91,3 +91,45 @@ test("a build number listed for one commit is never listed for another: the publ
   );
   expect(readFileSync(join(releases, "edge/rollout.json"), "utf8")).toBe(before);
 });
+
+test("a build lists the app commits of its range, and its pull or its app's pull pulls every hot update they sent out", async () => {
+  // As desktop-renderer.yml put them on edge: pages of b, then c, on Dec 10 (renderer-plan.sh), c's replacing b's.
+  const pageB = "0.9.13+20261210.bbbbbbb";
+  const pageC = "0.9.13+20261210.ccccccc";
+  const dist = join(home.dir, "dist-pages");
+  mkdirSync(dist, { recursive: true });
+  const app = "0.9.13+20261211.ddddddd";
+  const change = (commit: string, areas: string[]) => ({ commit, subject: `s ${commit.slice(0, 3)}`, areas });
+  const list = async (build: string, appVersion: string, ...changes: ReturnType<typeof change>[]) => {
+    mkdirSync(join(releases, `build-${build}`), { recursive: true });
+    writeFileSync(join(dist, "release.json"), JSON.stringify({ sha256: { "fleetd-bun-linux-x64": "e".repeat(64) }, appVersion }));
+    writeFileSync(join(dist, "changes.json"), JSON.stringify({ changes }));
+    const head = changes[0]?.commit ?? "";
+    await rollout(["add"], dist, { BUILD: build, VERSION: `${build}+20261211.${head.slice(0, 7)}`, RELEASE_SHA: head });
+  };
+  // Edge built the newest commit d in their place (the queue keeps the newest), after midnight: its app's version
+  // differs from both pages in its commit and its day. 1 is the build before's.
+  const d = "d".repeat(40);
+  const c = "c".repeat(40);
+  const b = "b".repeat(40);
+  const h = "9".repeat(40);
+  const one = "1".repeat(40);
+  await list("0.9.13", app, change(d, ["app"]), change(h, ["hub"]), change(c, ["app", "hub"]), change(b, ["app"]), change(one, ["app"]));
+  // The next build changed only the hub and kept the app.
+  await list("0.9.14", app, change("f".repeat(40), ["hub"]), change(d, ["app"]));
+  const listed = () => JSON.parse(readFileSync(join(releases, "edge/rollout.json"), "utf8")) as { builds: { build: string; appCommits?: string[] }[] };
+  expect(listed().builds.find((x) => x.build === "0.9.13")?.appCommits).toEqual([d, c, b]);
+  expect(listed().builds.find((x) => x.build === "0.9.14")?.appCommits).toBeUndefined();
+  // The app's own check, as it reads rollout.json: the pages go with their build's pull, and only then.
+  const { pulled } = await import("../../app/desktop/src/main/update-stage.ts");
+  const all = () => [pulled(listed(), pageB), pulled(listed(), pageC), pulled(listed(), app)];
+  expect(all()).toEqual([false, false, false]);
+  // The app-pull may name the later build that kept the app: the pages go with the app.
+  await rollout(["app-pull", "0.9.14"]);
+  expect(all()).toEqual([true, true, true]);
+  await rollout(["resume", "0.9.14"]);
+  expect(all()).toEqual([false, false, false]);
+  await rollout(["pull", "0.9.13"]);
+  // Both pages; the app stays, as 0.9.14 still carries it (a pull is the whole build's).
+  expect(all()).toEqual([true, true, false]);
+});
