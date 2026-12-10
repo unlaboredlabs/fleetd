@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { KEY_TEXT, SIGNIN_TEXT } from "../../src/node/runner/fx_spec.ts";
+import { deliverOrderVar } from "../../src/node/secrets/env.ts";
 import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 
 const home = tempHome();
@@ -151,4 +152,21 @@ test("fx refusing to start for want of a ChatGPT sign-in fails the turn as one, 
   } finally {
     await other.stopAll();
   }
+});
+
+test("an fx agent's git takes its order's GitHub token as renewed after fx started, not the one fx was spawned with", async () => {
+  deliverOrderVar(node, "p1", "W7", "GH_TOKEN", new TextEncoder().encode("ghs_at_spawn"));
+  expect((await launch("t1", { orderId: "W7", modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the run to complete", () => summary("t1")?.latestRun?.status === "completed");
+  const { env } = start();
+  // fx runs each command with its own environment (under `zsh -f`, which sources nothing): what git sees there.
+  const gitSees = () => {
+    const out = spawnSync("git", ["-c", 'alias.token=!printf "%s" "$GH_TOKEN"', "token"], { cwd: repo, env, encoding: "utf8" });
+    expect(out.stderr).toBe("");
+    return out.stdout;
+  };
+  expect(gitSees()).toBe("ghs_at_spawn");
+  // The hub renews the order's token an hour on (an App token's life), while the same fx runs on.
+  deliverOrderVar(node, "p1", "W7", "GH_TOKEN", new TextEncoder().encode("ghs_renewed"));
+  expect(gitSees()).toBe("ghs_renewed");
 });

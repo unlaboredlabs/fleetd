@@ -20,6 +20,9 @@ import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import * as seams from "../train/seams.ts";
+import { leadCalls } from "../lead_calls/index.ts";
+import { TaskRecords } from "../tasks/records.ts";
+import { ToolError } from "../../shared/errors.ts";
 import { GITHUB_CONNECT_REFUSAL, GITHUB_TOKEN_ENV, githubApps } from "./index.ts";
 import { account, disconnect, SESSION_MARGIN_MS, userToken } from "./people.ts";
 import { type Block, BLOCKED_TOKEN, blockedLine, CAP_ORDER_ENV, TOKEN_PENDING, UNRENEWED_TOKEN } from "./session_rules.ts";
@@ -570,8 +573,61 @@ export async function renewOnLink(hub: Hub, machine: MachineId): Promise<void> {
   }
 }
 
-/** Renews the orders' tokens on every sweep, and a machine's at each link of its node. */
+/** The least time between two renewals one order's agents on one machine ask for (`renewNow`). */
+export const ASK_GAP_MS = 20_000;
+const asked = new WeakMap<Hub, Map<string, number>>();
+
+/** What an agent's ask for its order's token now came to: `yes`, the machine holds a new one. */
+export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
+
+/**
+ * An agent of `order` on `machine` found its `GH_TOKEN` a placeholder GitHub refuses (its `git` or `gh`, through
+ * `github_token_renew`): the order's token there is handed again now, to the machine before this answers, rather than
+ * at the next sweep, five minutes on. Asked again within `ASK_GAP_MS` (an agent pushing in a loop, or the order's other
+ * agents at once), GitHub isn't asked again: its agents read what the last ask handed, and hear yes when that is a
+ * real token.
+ */
+export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId): Promise<RenewedNow> {
+  const here = kept(hub).filter((k) => k.order === order && k.checkout.machineId === machine);
+  if (here.length === 0) return { renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" };
+  const now = hub.clock.now();
+  let times = asked.get(hub);
+  if (!times) asked.set(hub, (times = new Map()));
+  const problems: string[] = [];
+  let renewed = false;
+  for (const k of here) {
+    const key = `${seams.refKey(k.checkout)}\u0000${k.order}`;
+    const last = times.get(key);
+    if (last !== undefined && now - last < ASK_GAP_MS) {
+      // What the last ask handed is the machine's already: a real token answers yes, one still coming or refused no.
+      const held = kept(hub).find((x) => x.order === k.order && seams.refKey(x.checkout) === seams.refKey(k.checkout));
+      if (held && !held.blocked && held.expiresMs > now) renewed = true;
+      else problems.push("it was asked for moments ago");
+      continue;
+    }
+    times.set(key, now);
+    try {
+      await deliverOn(hub, k.r, k.order, k.repoId, false, k.checkout);
+      warnOnce(hub, k.checkout, k.order, "the order's token not renewed", undefined);
+      renewed = true;
+    } catch (error) {
+      problems.push((error as Error).message);
+    }
+  }
+  return renewed ? { renewed: "yes" } : { renewed: "no", problem: problems.join("; ") };
+}
+
+/** Renews the orders' tokens on every sweep, and a machine's at each link of its node, and when an agent asks. */
 export function run(hub: Hub): void {
   seams.sweep(hub).register({ name: "github-tokens", run: () => renew(hub) });
+  leadCalls(hub).register("github_token_renew", async (caller) => {
+    if (caller.agent.kind !== "task") {
+      throw new ToolError("forbidden", "github_token_renew is a task's agent's call: only a task's session holds its order's GitHub token.", "Push from a task's session, or from your own shell.");
+    }
+    const task = TaskRecords.get(hub.db.conn, caller.agent.taskId)?.task;
+    const machine = task?.threadRef?.machineId ?? caller.via;
+    if (!task || machine === undefined) throw new ToolError("not_found", `No running task ${caller.agent.taskId}.`, "Push from a task's session.");
+    return renewNow(hub, task.workstreamId, machine as MachineId);
+  });
   executors(hub).sinks.beforeSubscribe = (machine) => renewOnLink(hub, machine);
 }

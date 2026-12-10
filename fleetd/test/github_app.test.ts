@@ -11,7 +11,9 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
 import { githubApps } from "../src/hub/github_app/index.ts";
-import { BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, refusal } from "../src/hub/github_app/sessions.ts";
+import { ASK_GAP_MS, BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, renewNow, refusal, run as runSessions } from "../src/hub/github_app/sessions.ts";
+import { TOKEN_PENDING, UNRENEWED_TOKEN } from "../src/hub/github_app/session_rules.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { isoMs } from "../src/hub/train/seams.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import type { Grant } from "../src/shared/contracts.ts";
@@ -560,6 +562,50 @@ test("two launches and a sweep at once refresh once, and a launch that read the 
   await Promise.all([first, rest]);
   expect(l.fake.issued).toBe(2);
   allLive(l, f, orders);
+});
+
+test("an agent whose git found its order's token a placeholder has it renewed now, not at the next sweep", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  const n1 = node(l, "devbox");
+  const { r, w } = order(l, "devbox", "acme/web");
+  // GitHub down at the launch, the App's last token ended: its agents start on the placeholder.
+  l.clock.advance(61 * 60_000);
+  l.fake.down = true;
+  expect(await deliverAtLaunch(l.hub, r, w, undefined, true, r)).toBe(TOKEN_PENDING);
+  expect(n1.got.at(-1)).toEqual({ sink: "order:devbox:W1", token: UNRENEWED_TOKEN });
+  // Back a minute on, well before the sweep: an agent's push asks, and the machine holds a token before the answer.
+  l.fake.down = false;
+  l.clock.advance(60_000);
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "yes" });
+  const now = n1.got.at(-1)!.token;
+  expect(now).toStartWith("ghs_7_");
+  expect(kept(l.hub)[0]!.blocked).toBe(false);
+  // The order's other agents asking at once don't each ask GitHub: they read what the first ask handed.
+  const minted = l.fake.minted.length;
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "yes" });
+  expect(l.fake.minted.length).toBe(minted);
+  expect(n1.got.at(-1)!.token).toBe(now);
+  // Asked again once the gap is past, it hands the token it holds; GitHub refusing a later ask says why; an order
+  // with no token on that machine says so.
+  l.clock.advance(ASK_GAP_MS);
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "yes" });
+  expect(l.fake.minted.length).toBe(minted);
+  l.clock.advance(61 * 60_000);
+  l.fake.down = true;
+  const refused = await renewNow(l.hub, w, "devbox");
+  expect(refused.renewed).toBe("no");
+  expect(refused.problem).toContain("acme/web");
+  // Its other agents, at once: not asked again, and told so while the order still holds no token.
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "no", problem: "it was asked for moments ago" });
+  expect(await renewNow(l.hub, w, "elsewhere")).toEqual({ renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" });
+  // Only a task's session asks, for its own order.
+  runSessions(l.hub);
+  const ask = leadCalls(l.hub).handler("github_token_renew")!;
+  const by = { projectRef: r, by: "lead:devbox/p1", threadId: "th-1" };
+  await expect(Promise.resolve().then(() => ask({ ...by, agent: { kind: "lead" } } as never, { op: "github_token_renew" }))).rejects.toMatchObject({ code: "forbidden" });
+  await expect(Promise.resolve().then(() => ask({ ...by, agent: { kind: "task", taskId: "T404" } } as never, { op: "github_token_renew" }))).rejects.toMatchObject({ code: "not_found" });
 });
 
 beforeEach(() => {
