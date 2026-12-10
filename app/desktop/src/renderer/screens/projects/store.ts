@@ -8,7 +8,7 @@ import { useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState } from "../../src/data/store";
 import { toast } from "../../ui";
 import type { Machine } from "./contracts";
-import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
+import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, ownRepo, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -292,21 +292,23 @@ export const create = (machineId: string | undefined, why?: string, typed?: Repo
   const repos = typed === undefined ? ui.repos : withRepo(ui.repos, typed);
   const shown = typed === undefined ? ui : { ...omit(ui, "note"), repos, adding: null };
   const name = botName(ui.name, repos);
-  const refused = why ?? (machineId === undefined ? `Nothing that runs agents is online: start fleetd on one of your computers, or connect one in ${settingsPath(cloud, "Machines")}.` : name === "" ? "Name it, or add a repo." : undefined);
-  if (refused !== undefined || machineId === undefined) {
-    set({ ...shown, refused: refused ?? "" });
+  const own = ownRepo(repos);
+  const folderMachine = own?.kind === "folder" ? (own.machineId ?? ui.machine ?? machineId) : undefined;
+  const refused = why ?? (machineId === undefined && folderMachine === undefined ? `No machine is online: start fleetd on one of your computers, or connect one in ${settingsPath(cloud, "Machines")}.` : name === "" ? "Name it, or add a repo." : undefined);
+  if (refused !== undefined) {
+    set({ ...shown, refused });
     return;
   }
   // Made on the hub it is on now, which it keeps until it is done, whichever hub is on view meanwhile.
   set(layer === undefined ? shown : { ...shown, hub: layer.hub });
-  dispatch({ t: "start", draft: { name, machineId, repos } });
+  dispatch({ t: "start", draft: { name, ...(folderMachine === undefined ? {} : { machineId: folderMachine }), repos } });
 };
 
 /**
- * A bot from one repository, made at once without the dialog (Get started's picker): named from the repo, on
- * `machineId`. Its chat opens once the hub lists it, as Create's does; nothing while another is being made.
+ * A bot from one repository, made at once without the dialog (Get started's picker): named from the repo.
+ * Its chat opens once the hub lists it, as Create's does; nothing while another is being made.
  */
-export const startBot = (machineId: string, repo: RepoDraft | null, opts: { readonly intro?: true; readonly merges?: "fleetd"; readonly name?: string; readonly leadProfile?: string } = {}): void => {
+export const startBot = (machineId: string | undefined, repo: RepoDraft | null, opts: { readonly intro?: true; readonly merges?: "fleetd"; readonly name?: string; readonly leadProfile?: string } = {}): void => {
   if (busy(ui.add)) return;
   set({ ...fresh(), repos: repo === null ? [] : [repo], ...(opts.name === undefined ? {} : { name: opts.name }), ...(opts.intro === undefined ? {} : { intro: opts.intro }), ...(opts.merges === undefined ? {} : { merges: opts.merges }), ...(opts.leadProfile === undefined ? {} : { leadProfile: opts.leadProfile }) });
   create(machineId);

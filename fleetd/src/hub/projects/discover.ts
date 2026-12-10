@@ -26,7 +26,9 @@ import { unknownMachine } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
+import { eligibleLeadMachines } from "../leads/placement.ts";
 import { link } from "../link/index.ts";
+import { rolesOn } from "../machine_roles/places.ts";
 import { store } from "../store/hub_store.ts";
 import { systemGh } from "../train/gh.ts";
 import { noRulesOnPlan } from "../train/budget.ts";
@@ -178,7 +180,22 @@ function workers(hub: Hub): Worker[] {
     });
 }
 
-export const bestWorker = (hub: Hub): MachineId | undefined => best(workers(hub));
+export const bestWorker = (hub: Hub): MachineId | undefined => {
+  // Deterministic placement order: own machines that take agents and support repo calls, ascending by machineId.
+  const ex = executors(hub);
+  const placed = eligibleLeadMachines(
+    store(hub)
+      .machinesList()
+      .map((m) => ({
+        machineId: m.machineId,
+        online: ex.isConnected(m.machineId) && m.status !== "offline",
+        agents: rolesOn(hub.db.conn, m.machineId).agents && m.agentsMac !== true,
+        ready: link(hub).can(m.machineId, CAP_REPOS) && m.status !== "degraded",
+      })),
+  );
+  if (placed[0]) return placed[0].machineId;
+  return best(workers(hub));
+};
 
 export function targetMachine(hub: Hub, given: MachineId | undefined): MachineId {
   const m = given ?? bestWorker(hub);

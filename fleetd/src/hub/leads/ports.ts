@@ -20,17 +20,21 @@ export type LaunchInput = {
   clientRequestId: string;
   /** Started ahead of its first turn: the node starts claude and keeps `prompt` for the first send. */
   ahead?: true;
+  /** Resumes the copy staged on the node via `session_restore` (`SessionLaunch.restore`). */
+  restore?: true;
 };
 
 export type SessionRole = "lead" | "assistant";
 
 export type LeadPorts = {
-  launch(machineId: string, input: LaunchInput, role: SessionRole): Promise<string>;
+  launch(machineId: string, input: LaunchInput, role: SessionRole, projectRef?: ProjectRef): Promise<string>;
   /** Sends `message` to the thread, through the offline write queue: true when it was queued for the machine. */
   send(thread: ThreadRef, message: string, clientRequestId: string): Promise<boolean>;
   /** Stops the thread's turn now, as the chat's Stop does; a thread its node no longer has is nothing to stop. */
   interrupt(thread: ThreadRef): Promise<void>;
   oneLeadMode(machineId: string): boolean;
+  /** Whether `machineId` is currently reachable (live link and not offline); omitted in pure unit tests. */
+  isOnline?(machineId: string): boolean;
 };
 
 /** The hooks of later areas (hooks.rs `LeadHooks`), each absent until its area sets it. */

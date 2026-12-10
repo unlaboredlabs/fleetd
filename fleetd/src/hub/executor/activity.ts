@@ -92,7 +92,11 @@ export class Activities {
   private root(machineId: string, summary: { worktreePath?: string; projectId: string }): string | undefined {
     if (summary.worktreePath) return summary.worktreePath;
     try {
-      return store(this.hub).projectGet({ machineId, projectId: summary.projectId })?.workspaceRoot;
+      const s = store(this.hub);
+      const direct = s.projectGet({ machineId, projectId: summary.projectId })?.workspaceRoot;
+      if (direct) return direct;
+      const bot = s.botForNodeProject(machineId, summary.projectId);
+      return bot ? s.workspaceRootOn(bot, machineId) : undefined;
     } catch {
       return undefined;
     }

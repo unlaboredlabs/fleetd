@@ -1,0 +1,319 @@
+// Sticky, deterministic lead placement and cross-machine failover (decision leads.no-home-machine):
+// bots aren't tied to a machine; leads place on own eligible machines first (sorted by machineId),
+// sync masked transcript + no-repo folder at turn end, move after 2 min offline or on machine removal,
+// never move back, deliver mid-move messages exactly once, and stop displaced threads on reconnect.
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { chat } from "../src/hub/chat/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { found } from "../src/hub/executor/sessions.ts";
+import { wire as wireLeads } from "../src/hub/leads/wiring.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
+import { eligibleLeadMachines, LEAD_MOVE_AFTER_MS, placeLead, type LeadMachine } from "../src/hub/leads/placement.ts";
+import { threadMachineOf } from "../src/hub/leads/records.ts";
+import { readFolderCopy, readTranscriptCopy, stopOrphans, syncAfterTurn } from "../src/hub/leads/sync.ts";
+import { link } from "../src/hub/link/index.ts";
+import { register as registerMachineSetup } from "../src/hub/machine_setup/tools.ts";
+import { clones } from "../src/hub/projects/add.ts";
+import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { packTar } from "../src/shared/folder_copy.ts";
+import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_LAUNCH_AHEAD, CAP_REPOS, CAP_SESSION_COPY, CAP_SESSION_RESTORE } from "../src/shared/node_link.ts";
+import type { SessionCall, SessionReplyFrame } from "../src/shared/sessions.ts";
+import { AT, key, kit } from "./work-kit.ts";
+
+const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+describe("pure lead placement", () => {
+  const m = (machineId: string, o: Partial<LeadMachine> = {}): LeadMachine => ({
+    machineId,
+    online: true,
+    agents: true,
+    ready: true,
+    ...o,
+  });
+
+  test("places on own eligible machines in ascending machineId order, then hosted runner", () => {
+    const machines = [
+      m("hosted", { hosted: true }),
+      m("zeta"),
+      m("alpha", { agents: false }),
+      m("beta", { online: false }),
+      m("delta"),
+      m("gamma", { ready: false }),
+    ];
+    expect(eligibleLeadMachines(machines).map((x) => x.machineId)).toEqual(["delta", "zeta", "hosted"]);
+    expect(placeLead(machines, undefined, { nowMs: 1_000 })).toEqual({ kind: "place", machineId: "delta" });
+  });
+
+  test("sticky while online, waits during 2 min offline grace, moves after 2 min, never moves back", () => {
+    const both = [m("alpha"), m("beta")];
+    // Already on beta while alpha is online: stays on beta (never moves back).
+    expect(placeLead(both, "beta", { nowMs: 10_000 })).toEqual({ kind: "stay", machineId: "beta" });
+
+    // beta goes offline at t = 10_000: within 2 min grace, waits.
+    const betaDown = [m("alpha"), m("beta", { online: false })];
+    expect(placeLead(betaDown, "beta", { offlineSinceMs: 10_000, nowMs: 10_000 + LEAD_MOVE_AFTER_MS - 1 })).toEqual({
+      kind: "wait",
+      reason: "offline_grace",
+      current: "beta",
+      remainingMs: 1,
+    });
+
+    // At exactly 2 min offline, moves to alpha.
+    expect(placeLead(betaDown, "beta", { offlineSinceMs: 10_000, nowMs: 10_000 + LEAD_MOVE_AFTER_MS })).toEqual({
+      kind: "move",
+      from: "beta",
+      to: "alpha",
+      reason: "offline",
+    });
+
+    // When beta comes back, lead on alpha stays on alpha.
+    expect(placeLead(both, "alpha", { nowMs: 500_000 })).toEqual({ kind: "stay", machineId: "alpha" });
+  });
+
+  test("moves immediately on machine removal or agents role off, and waits plainly when none online", () => {
+    expect(placeLead([m("beta")], "alpha", { nowMs: 1_000 })).toEqual({
+      kind: "move",
+      from: "alpha",
+      to: "beta",
+      reason: "removed",
+    });
+    expect(placeLead([m("alpha", { agents: false }), m("beta")], "alpha", { nowMs: 1_000 })).toEqual({
+      kind: "move",
+      from: "alpha",
+      to: "beta",
+      reason: "no_agents",
+    });
+    expect(placeLead([m("alpha", { online: false })], undefined, { nowMs: 1_000 })).toEqual({
+      kind: "wait",
+      reason: "no_machine",
+    });
+  });
+});
+
+describe("hub cross-machine failover, turn-end sync, mid-move single answer, and machine removal", () => {
+  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE];
+
+  async function setupTwoNodes() {
+    const k = kit();
+    clones(k.hub);
+    wireLeads(k.hub);
+    registerMachineSetup(k.tools);
+    const ex = executors(k.hub);
+    let nextThread = 0;
+
+    type NodeHandle = {
+      id: string;
+      calls: SessionCall[];
+      transcript: Uint8Array;
+      folderTar: Uint8Array;
+      restoredTranscripts: Map<string, Uint8Array>;
+      restoredFolders: Map<string, Uint8Array>;
+      disconnect(): void;
+      reconnect(): Promise<void>;
+    };
+
+    const attachNode = async (id: string, linkId: number, transcript: Uint8Array, folderTar: Uint8Array): Promise<NodeHandle> => {
+      const calls: SessionCall[] = [];
+      const restoredTranscripts = new Map<string, Uint8Array>();
+      const restoredFolders = new Map<string, Uint8Array>();
+      let seq = 1;
+      const root = `/home/me/${id}/fleetd/projects`;
+      const event = (e: unknown) => ex.handleFrame(id, { t: "machine_event", seq: ++seq, at: AT, event: e as never });
+
+      const answer = (call: SessionCall): SessionReplyFrame["result"] => {
+        switch (call.op) {
+          case "repo_scan":
+            return { ok: { kind: "repos", cloneRoot: `/home/me/${id}/src`, repos: [], projectsRoot: root } };
+          case "folder_make":
+            return { ok: { kind: "folder", path: call.path } };
+          case "repo_inspect":
+            return { ok: { kind: "repo_facts", exists: true, isGit: false, workflowFiles: [] } };
+          case "project_upsert":
+            event({ type: "project_upserted", projectId: call.projectId, title: call.title, workspaceRoot: call.workspaceRoot, updatedAt: AT });
+            return { ok: { kind: "done" } };
+          case "launch": {
+            const sessionId = call.sessionId ?? `th-${id}-${++nextThread}`;
+            const summary = {
+              sessionId,
+              projectId: call.projectId,
+              profile: call.profile ?? "default",
+              model: "claude-sonnet-4-6",
+              effort: "medium" as const,
+              title: call.title ?? "Lead",
+              status: "idle" as const,
+              runtimeMode: call.runtimeMode,
+              createdAt: AT,
+              updatedAt: AT,
+              lastProgressAt: AT,
+            };
+            event({ type: "session_updated", session: summary });
+            return { ok: { kind: "launched", summary } };
+          }
+          case "session_copy": {
+            const bytes = handle.transcript;
+            const sha = sha256Hex(bytes);
+            if (call.sha256 === sha) return { ok: { kind: "session_copy", sessionId: call.sessionId, projectId: "p", cwd: root, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: "" } };
+            return { ok: { kind: "session_copy", sessionId: call.sessionId, projectId: "p", cwd: root, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: Buffer.from(bytes).toString("base64") } };
+          }
+          case "session_restore": {
+            restoredTranscripts.set(call.sessionId, new Uint8Array(Buffer.from(call.dataB64, "base64")));
+            return { ok: { kind: "done" } };
+          }
+          case "folder_copy": {
+            const bytes = handle.folderTar;
+            const sha = sha256Hex(bytes);
+            if (call.sha256 === sha) return { ok: { kind: "folder_copy", projectId: call.projectId, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: "" } };
+            return { ok: { kind: "folder_copy", projectId: call.projectId, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: Buffer.from(bytes).toString("base64") } };
+          }
+          case "folder_restore": {
+            restoredFolders.set(call.path, new Uint8Array(Buffer.from(call.dataB64, "base64")));
+            return { ok: { kind: "done" } };
+          }
+          default:
+            return { ok: { kind: "done" } };
+        }
+      };
+
+      const handle: NodeHandle = {
+        id,
+        calls,
+        transcript,
+        folderTar,
+        restoredTranscripts,
+        restoredFolders,
+        disconnect() {
+          ex.detach(id);
+          store(k.hub).machineSetStatus(id, "offline", AT);
+          leads(k.hub).noteMachineOffline(id, k.clock.now());
+        },
+        async reconnect() {
+          store(k.hub).machineUpsert({ machineId: id, name: id, nodeVersion: "1", status: "online", lastSeenAt: AT });
+          leads(k.hub).noteMachineOnline(id);
+          ex.attach(id, {
+            linkId: ++linkId,
+            send(frame) {
+              if (frame.call.op !== "subscribe") calls.push(frame.call);
+              queueMicrotask(() => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) }));
+            },
+          });
+          await ex.awaitLive(id);
+          (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(id, new Set(ALL_CAPS));
+          await stopOrphans(k.hub, id);
+        },
+      };
+
+      store(k.hub).machineUpsert({ machineId: id, name: id, nodeVersion: "1", status: "online", lastSeenAt: AT });
+      ex.attach(id, {
+        linkId,
+        send(frame) {
+          if (frame.call.op !== "subscribe") calls.push(frame.call);
+          queueMicrotask(() => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) }));
+        },
+      });
+      await ex.awaitLive(id);
+      event({ type: "snapshot", projects: [], sessions: [] });
+      (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set(id, new Set(ALL_CAPS));
+      return handle;
+    };
+
+    const transcript = new TextEncoder().encode('{"type":"user","message":"Remember secret word: mango"}\n{"type":"assistant","message":"Remembered mango."}\n');
+    const folderTar = packTar([{ kind: "file", path: "notes.md", mode: 0o644, data: new TextEncoder().encode("project notes: mango\n") }]);
+    // Register beta first to confirm deterministic alphabetical placement picks alpha anyway.
+    const beta = await attachNode("beta", 2, new Uint8Array(), new Uint8Array());
+    const alpha = await attachNode("alpha", 1, transcript, folderTar);
+    return { ...k, alpha, beta };
+  }
+
+  test("creates bot without machineId, syncs transcript + no-repo folder, fails over after 2 min with single mid-move delivery, stays when alpha returns, and survives removing beta", async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const prevToolRules = found.toolRules;
+    const policyReads: string[] = [];
+    found.toolRules = async (_hub, ref) => {
+      if (!executors(k.hub).isConnected(ref.machineId)) throw new Error(`Machine ${ref.machineId} is offline.`);
+      policyReads.push(ref.machineId);
+      return { allow: [], deny: [] };
+    };
+    try {
+      // 1. Create a no-repo bot without specifying machineId -> deterministic placement puts it on alpha.
+      const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+      expect(added.machineId).toBe("alpha");
+      const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+
+      // Start lead on alpha and sync at turn end.
+      const started = await leads(k.hub).start(bot);
+      expect(k.alpha.calls.some((c) => c.op === "launch")).toBe(true);
+      const leadRow1 = leads(k.hub).records.leadGet(bot)!;
+      expect(threadMachineOf(leadRow1)).toBe("alpha");
+      await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: started.threadId });
+      expect(readTranscriptCopy(k.hub, bot)?.length).toBeGreaterThan(0);
+      expect(readFolderCopy(k.hub, bot)?.bytes.length).toBeGreaterThan(0);
+
+      // 2. alpha goes offline; send a real chat message mid-outage (queued/held while alpha is offline).
+      k.alpha.disconnect();
+      const sentMidMove = await k.ok(admin, "chat_send", { projectRef: bot, text: "What was our secret word?", clientRequestId: "mid-1" });
+      expect(sentMidMove.message.messageId).toBeTruthy();
+      // Before 2 min grace expires: lead stays on alpha.
+      k.clock.ms += LEAD_MOVE_AFTER_MS - 1_000;
+      expect(await leads(k.hub).checkFailover()).toBe(0);
+      expect(threadMachineOf(leads(k.hub).records.leadGet(bot)!)).toBe("alpha");
+
+      // 3. Past 2 min: lead moves to beta with transcript restore, folder restore, and the held message delivered once.
+      k.clock.ms += 1_000;
+      k.beta.calls.length = 0;
+      policyReads.length = 0;
+      expect(await leads(k.hub).checkFailover()).toBe(1);
+      const leadRow2 = leads(k.hub).records.leadGet(bot)!;
+      expect(threadMachineOf(leadRow2)).toBe("beta");
+      expect(leadRow2.threadId).not.toBe(started.threadId);
+
+      // Target beta received folder_restore + session_restore + launch(restore: true) containing the mid-move message once.
+      expect(policyReads).toEqual(["beta"]);
+      expect(k.beta.restoredTranscripts.size).toBe(1);
+      expect(k.beta.restoredFolders.size).toBe(1);
+      const launches = k.beta.calls.filter((c) => c.op === "launch");
+      expect(launches).toHaveLength(1);
+      const betaLaunch = launches[0] as Extract<SessionCall, { op: "launch" }>;
+      expect(betaLaunch.restore).toBe(true);
+      expect(betaLaunch.prompt).toContain("What was our secret word?");
+      // Mid-move message was released so it is never delivered a second time.
+      expect(chat(k.hub).held(bot)).toEqual([]);
+
+      // Passing status + Activity recorded; NO fixed system chat message about the move (D1113).
+      const moveEvents = events(k.hub).page(0, ["chat.activity"]).events;
+      expect(moveEvents.some((e) => (e.data as { label?: string }).label === LEAD_MOVED_ACTIVITY)).toBe(true);
+      const systemMessages = k.hub.db.conn
+        .query<{ n: number }, [string, string]>(
+          "SELECT COUNT(*) AS n FROM chat_messages WHERE machine_id = ? AND project_id = ? AND json_extract(data, '$.author') = 'system'",
+        )
+        .get(bot.machineId, bot.projectId);
+      expect(systemMessages?.n).toBe(0);
+
+      // 4. Bring alpha back: displaced thread is stopped on alpha, and lead stays on beta (no move-back).
+      k.alpha.calls.length = 0;
+      await k.alpha.reconnect();
+      expect(k.alpha.calls.some((c) => c.op === "stop" && c.sessionId === started.threadId)).toBe(true);
+      expect(await leads(k.hub).checkFailover()).toBe(0);
+      expect(threadMachineOf(leads(k.hub).records.leadGet(bot)!)).toBe("beta");
+
+      // 5. Remove beta (the machine currently running the lead!) without --force:
+      // bot survives and lead immediately moves to alpha.
+      const removed = await k.ok(admin, "machine_remove", { machineId: "beta" });
+      expect(removed.machineId).toBe("beta");
+      expect(store(k.hub).machineGet("beta")).toBeUndefined();
+      expect(store(k.hub).projectGet(bot)).toBeDefined();
+      expect(threadMachineOf(leads(k.hub).records.leadGet(bot)!)).toBe("alpha");
+
+      // 6. Take the last remaining machine (alpha) offline: self-hosted waits plainly ("No machine is online").
+      k.alpha.disconnect();
+      const status = await k.ok(admin, "status_get", { projectRef: bot });
+      expect(status.row).toMatchObject({ state: "blocked", blockedReason: "No machine is online" });
+    } finally {
+      found.toolRules = prevToolRules;
+      k.hub.shutdown.abort();
+    }
+  });
+});

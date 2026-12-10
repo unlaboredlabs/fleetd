@@ -47,11 +47,14 @@ export const chatWakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date
 type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "waitEnded" | "chatActivity" | "skewMs" | "hub" | "blocked" | "moved" | "leadActivitySince" | "machines">>;
 
 /**
- * Whether `key`'s bot waits for its machine, offline: not while its lead moved to fleetd's computers (Status's
- * leadMoved), where it answers as ever.
+ * Whether `key`'s bot waits because no eligible machine is online: not while its lead moved elsewhere (Status's
+ * leadMoved), and not while any eligible machine is online.
  */
-export const machineOfflineFor = (s: Partial<Pick<State, "machines" | "moved">>, key: Key): boolean =>
-  s.moved?.[key] !== true && s.machines?.some((m) => m.machineId === key.slice(0, key.indexOf("/")) && m.status === "offline") === true;
+export const machineOfflineFor = (s: Partial<Pick<State, "machines" | "moved">>, key: Key): boolean => {
+  if (s.moved?.[key] === true) return false;
+  const eligible = (s.machines ?? []).filter((m) => m.agentsMac !== true);
+  return eligible.length > 0 && eligible.every((m) => m.status === "offline");
+};
 
 const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn => {
   const chat = s.chatStates[key];

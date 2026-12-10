@@ -47,9 +47,9 @@ export type DigestInput = {
 };
 
 /** The pause, when it ends, and who can lift it. */
-export function usageLine(machine: string, paused: string): string {
+export function usageLine(_machine: string, paused: string): string {
   const why = paused.startsWith("usage: ") ? paused.slice(7) : paused;
-  return `Usage pause on ${machine}: ${why}. Its parked agents go on by themselves when it ends. The human can press Resume at the end of the "Blocked: …" line above the message box in the paused bot's chat; once you know the login has capacity again, \`usage_resume\` lifts it (once per 10 min).`;
+  return `Usage pause: ${why}. Parked agents go on by themselves when it ends. The human can press Resume at the end of the "Blocked: …" line above the message box in the paused bot's chat; once you know the login has capacity again, \`usage_resume\` lifts it (once per 10 min).`;
 }
 
 /**
@@ -131,7 +131,7 @@ export function renderLeadDigest(input: DigestInput): string {
   const ranked = rankDecisions(input.decisions, open);
   const keys: string[] = [];
   for (const d of ranked) if (!keys.includes(d.key)) keys.push(d.key);
-  let head = `# bot ${oneLine(input.title, 80)} (${input.projectRef.machineId}/${input.projectRef.projectId}), ${input.at}`;
+  let head = `# bot ${oneLine(input.title, 80)}, ${input.at}`;
   if (input.agents) head += `\n${agentsLineText(input.agents)}`;
   const stalled = input.stalled ?? [];
   for (const line of stalled.slice(0, STALLED_SHOWN)) head += `\n${line}`;

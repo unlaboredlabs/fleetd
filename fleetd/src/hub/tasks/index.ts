@@ -423,17 +423,18 @@ export class Tasks {
    */
   private async launch(task: Task, handoff: string | undefined): Promise<Launched> {
     const r = task.projectRef;
-    // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout (W79).
+    // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout (on the bot's active machine).
     const repo = this.repoOf(task);
-    const checkout = repo?.checkout ?? r;
+    const checkout = this.checkoutOf(task);
     const gone = (p: ProjectRef) => new StartError(false, `No bot ${p.projectId} on machine ${p.machineId}.`);
     const project = store(this.hub).projectGet(r);
     if (!project) throw gone(r);
     let workspaceRoot = project.workspaceRoot;
     if (!sameProject(checkout, r)) {
-      const p = store(this.hub).projectGet(checkout);
-      if (!p) throw gone(checkout);
-      workspaceRoot = p.workspaceRoot;
+      const ckRoot = store(this.hub).checkoutGet(r, checkout.machineId, repo && !sameProject(repo.checkout, r) ? repo.name : "")?.workspaceRoot;
+      const p = ckRoot === undefined ? store(this.hub).projectGet(checkout) : undefined;
+      if (ckRoot === undefined && !p) throw gone(checkout);
+      workspaceRoot = ckRoot ?? p!.workspaceRoot;
     }
     // Its rules are its checkout's.
     const policy = await this.ports.policy(checkout);
@@ -2029,7 +2030,20 @@ export class Tasks {
 
   /** The node checkout a task works in: its repo's, else the project's own directory. */
   private checkoutOf(task: Task): ProjectRef {
-    return this.repoOf(task)?.checkout ?? task.projectRef;
+    const repo = this.repoOf(task);
+    const r = task.projectRef;
+    const leadRow = this.db
+      .query<{ m: string }, [string, string]>(
+        "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?",
+      )
+      .get(r.machineId, r.projectId);
+    const runMachine = leadRow?.m;
+    if (runMachine && runMachine !== r.machineId) {
+      const repoName = repo && !sameProject(repo.checkout, r) ? repo.name : "";
+      const ck = store(this.hub).checkoutGet(r, runMachine, repoName);
+      if (ck) return { machineId: runMachine, projectId: ck.nodeProjectId };
+    }
+    return repo?.checkout ?? r;
   }
 
   /** The repo and base work lands on: `other`'s as recorded, else the project's. */

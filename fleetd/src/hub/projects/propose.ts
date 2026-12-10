@@ -10,6 +10,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { approvals } from "../approvals/index.ts";
 import type { PromptVerdict, ProposalApprover } from "../approvals/ports.ts";
+import { executors } from "../executor/index.ts";
 import { clipUtf16, sortedValue } from "../integrations/policy.ts";
 import { type LeadCall, leadWakes } from "../leads/seams.ts";
 import { add, type CloneEnd } from "./add.ts";
@@ -41,14 +42,14 @@ function asked(input: unknown): { title: string; repo: GitHubRepo | null } {
   return { title: name, repo: repoOf(url) };
 }
 
-/** A key that may add a project on `m` and nothing else: the hub's own for a card's check, or the approver's. */
-function keyFor(m: MachineId, by?: ProposalApprover): Caller {
+/** A key that may add a project on any machine: the hub's own for a card's check, or the approver's. */
+function keyFor(by?: ProposalApprover): Caller {
   return {
     keyId: "project-propose",
     name: by?.name ?? "fleetd",
     prefix: "",
     kind: by ? "human" : "agent",
-    grants: [{ role: "operate", machines: [m] }],
+    grants: [{ role: "operate", machines: "*" }],
     createdAt: new Date(0).toISOString(),
     ...(by?.person ? { person: by.person } : {}),
   } as unknown as Caller;
@@ -60,7 +61,7 @@ function preview(shown: Shown): ToolPreview {
   // As `project_add` from a person's own device: everyone on the hub can use it, with a repo or without (D491).
   const whose = shown.repo === null ? "once you approve" : `cloned from ${shown.repo} once you approve`;
   // `onlyMe: false` for one release: an app from before D491 shows a card without it as a generic one, not New project.
-  const card = { ...shown, onlyMe: false, what: `A new bot on ${shown.machineId}, ${whose}. Everyone on this workspace can use it. Nothing is made before that.` };
+  const card = { ...shown, onlyMe: false, what: `A new bot, ${whose}. Everyone on this workspace can use it. Nothing is made before that.` };
   return {
     server: "fleetd",
     tool: "project_propose",
@@ -71,16 +72,16 @@ function preview(shown: Shown): ToolPreview {
 }
 
 /**
- * The card for a proposal: its title, its repo, the machine and the folder, checked as `project_add`'s dry run
+ * The card for a proposal: its title, its repo and the folder, checked as `project_add`'s dry run
  * checks them and making nothing. What could not be made is refused here, before a person is asked.
  */
-export async function proposal(hub: Hub, project: ProjectRef, input: unknown): Promise<PromptVerdict> {
-  const m = project.machineId;
+export async function proposal(hub: Hub, _project: ProjectRef, input: unknown): Promise<PromptVerdict> {
   try {
     const { title, repo } = asked(input);
-    const out = await add(hub, keyFor(m), { ...(repo === null ? { create: true } : { url: repo }), title, machineId: m, dryRun: true });
+    const out = await add(hub, keyFor(), { ...(repo === null ? { create: true } : { url: repo }), title, dryRun: true });
+    const m = out.machineId;
     if (out.clone?.exists) {
-      return { deny: `Blocked by fleetd: no card was shown. ${out.clone.path} already exists on ${m}, so ${repo} can't be cloned there. ${THEMSELVES}, where a checkout that is there can be added as it is.` };
+      return { deny: `Blocked by fleetd: no card was shown. ${out.clone.path} already exists, so ${repo} can't be cloned there. ${THEMSELVES}, where a checkout that is there can be added as it is.` };
     }
     return { ask: preview({ title, repo, machineId: m, path: out.path }) };
   } catch (e) {
@@ -121,9 +122,9 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
   const state = proposals(hub);
   if (state.made.has(requestId)) return undefined;
   const card = shownOf(shown);
-  const m = project.machineId;
-  if (!card || card.machineId !== m) return "its card showed nothing to create";
+  if (!card) return "its card showed nothing to create";
   const { title, repo, path } = card;
+  const keepMachine = executors(hub).isConnected(card.machineId);
   const who = by.person?.name ?? by.name;
   const LEAD = "its own lead starts with their first message there";
   const done = (result: Record<string, unknown>) => {
@@ -134,8 +135,8 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
   };
   try {
     if (repo === null) {
-      const out = await add(hub, keyFor(m, by), { create: true, title, path, machineId: m });
-      done({ created: true, projectId: out.projectId, title, path: out.path, next: `${title} is a bot now, at ${out.path} on ${m}, in everyone's list of bots; ${LEAD}.` });
+      const out = await add(hub, keyFor(by), keepMachine ? { create: true, title, path, machineId: card.machineId } : { create: true, title });
+      done({ created: true, projectId: out.projectId, title, path: out.path, next: `${title} is a bot now, at ${out.path}, in everyone's list of bots; ${LEAD}.` });
       return undefined;
     }
     // A clone can end before `add` returns: its row is written only while it still runs.
@@ -145,7 +146,7 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
       added: (projectId, at) => {
         ended = true;
         if (addId !== undefined) cloneDone(hub, addId);
-        tell(hub, project, `project_propose: ${repo} is cloned, and ${title} is a bot now (${projectId}), at ${at} on ${m}, as one ${who} added themselves; ${LEAD}.`);
+        tell(hub, project, `project_propose: ${repo} is cloned, and ${title} is a bot now (${projectId}), at ${at}, as one ${who} added themselves; ${LEAD}.`);
       },
       failed: (problem: ProjectProblem) => {
         ended = true;
@@ -153,18 +154,18 @@ export async function make(hub: Hub, project: ProjectRef, shown: unknown, by: Pr
         tell(hub, project, `project_propose: the bot ${title} was not created. ${problem.message}${problem.fix ? ` ${problem.fix}.` : ""} Tell the person.`);
       },
     };
-    const out = await add(hub, keyFor(m, by), { url: repo, title, dest: path, machineId: m }, end);
+    const out = await add(hub, keyFor(by), keepMachine ? { url: repo, title, dest: path, machineId: card.machineId } : { url: repo, title }, end);
     addId = out.addId;
     if (!ended && addId !== undefined) {
       hub.db.conn
         .query("INSERT OR REPLACE INTO project_setup_clones (add_id, machine_id, project_id, repo, path, proposed) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(addId, m, project.projectId, repo, out.path, title);
+        .run(addId, project.machineId, project.projectId, repo, out.path, title);
     }
     done({
       cloning: true,
       title,
       path: out.path,
-      next: `${who} approved it: cloning ${repo} into ${out.path} on ${m}, and ${title} is a bot once that ends. You are woken when it ends, or when it fails: tell the person then, and never before that it exists.`,
+      next: `${who} approved it: cloning ${repo} into ${out.path}, and ${title} is a bot once that ends. You are woken when it ends, or when it fails: tell the person then, and never before that it exists.`,
     });
     return undefined;
   } catch (e) {

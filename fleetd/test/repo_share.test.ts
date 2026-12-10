@@ -52,7 +52,7 @@ test("a repo whose folder is another bot's is cloned into a free folder next to 
   // The old "use the checkout there" asks for it: still a separate copy, never the other bot archived.
   const out = await k.ok(operate, "project_repo_add", { ...notes, url: "acme/shop", useExisting: true });
   expect(out.path).toBe("/home/me/src/shop-3");
-  expect(out.next).toStartWith("/home/me/src/shop is the bot Web's, so this is a separate copy. Cloning into /home/me/src/shop-3 on devbox.");
+  expect(out.next).toStartWith("/home/me/src/shop is the bot Web's, so this is a separate copy. Cloning into /home/me/src/shop-3.");
   expect(n.calls.filter((c) => c.op === "repo_clone").map((c) => (c as { dest: string }).dest)).toEqual(["/home/me/src/shop-3"]);
   await settle();
   await settle();

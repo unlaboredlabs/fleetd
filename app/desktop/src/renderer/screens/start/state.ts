@@ -464,12 +464,16 @@ export function useStart(
       (leadProfile) => {
         if (!mounted.current) return;
         setPreparing(null);
-        startBot(on, picked === null ? null : path !== undefined ? { kind: "folder", path } : { kind: "clone", repo: picked }, {
-          ...(picked === null ? {} : { intro: true as const }),
-          ...(leadProfile === undefined ? {} : { leadProfile }),
-          ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
-          ...(picked === null ? { name: NO_REPO_NAME } : {}),
-        });
+        startBot(
+          path !== undefined ? on : undefined,
+          picked === null ? null : path !== undefined ? { kind: "folder", path, machineId: on } : { kind: "clone", repo: picked },
+          {
+            ...(picked === null ? {} : { intro: true as const }),
+            ...(leadProfile === undefined ? {} : { leadProfile }),
+            ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
+            ...(picked === null ? { name: NO_REPO_NAME } : {}),
+          },
+        );
       },
       (e: unknown) => {
         if (!mounted.current) return;
@@ -593,8 +597,7 @@ export function useStart(
       });
     },
     onEmpty: () => {
-      const on = joined?.machineId ?? runnerMachine?.machineId;
-      openAddProject(on === undefined ? undefined : { text: "", machine: on });
+      openAddProject();
     },
     onOpen: (key) => {
       const at = key.indexOf("/");

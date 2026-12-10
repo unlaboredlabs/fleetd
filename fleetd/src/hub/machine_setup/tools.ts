@@ -12,6 +12,7 @@ import { isHuman, readable } from "../api/grants.ts";
 import { runners } from "../machine_roles/places.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import type { Hub } from "../api/hub.ts";
+import { leads } from "../leads/index.ts";
 import { eraseIn } from "../project_lead/erase.ts";
 import { adminEverywhereFix, allowsEverywhere } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -107,8 +108,11 @@ export function register(tools: Registry): void {
         collect(steps),
       ),
     );
-    // Removed whatever its steps on the machine did: every open app drops it and its projects.
+    // Removed whatever its steps on the machine did: open apps drop the machine, and any lead running there carries on elsewhere.
     events(hub).append(removedEvent(input.machineId, isoMs(hub.clock.now())));
+    await leads(hub)
+      .onMachineUnavailable(input.machineId)
+      .catch((error) => console.warn(`machine_remove: lead failover after removing ${input.machineId} failed:`, error));
     const next = [...steps.said];
     if (!removed.remoteOk) next.unshift("A step on the machine failed: its output says which, and what to run there by hand.");
     return { machineId: input.machineId, steps: steps.steps, revoked: removed.revoked, next: next.join("\n") };
@@ -327,27 +331,16 @@ function joined(hub: Hub, machineId: string): boolean {
 /** Collects what a run reports, for a tool that answers once it is over. */
 const collect = (steps: Steps): Progress => recorder(steps);
 
-/** A removal that would undo something: a machine_add run for the machine still going (the removal would undo it
- * halfway), or the machine runs projects' leads (they would stop). Refused, with what it would undo and the way to
- * repair instead; `force` removes it anyway (the app's Remove anyway). */
+/** A removal that would undo an in-flight `machine_add` run for the same machine is refused unless forced.
+ * Running leads never block machine removal: bots live in the workspace and carry on on another machine. */
 function refuseRemoval(hub: Hub, machineId: string): void {
-  const why: string[] = [];
   const run = machineSetup(hub)
     .runs()
     .find((r) => r.machineId === machineId && r.state === "running");
-  if (run) why.push(`${machineId} is still being added. Removing it anyway stops that halfway`);
-  let leads: string | undefined;
-  try {
-    leads = machine.leadsOn(side(hub, "machine_remove"), machineId);
-  } catch (e) {
-    throw e instanceof Stop ? stopError(e) : new ToolError("failed", e instanceof Error ? e.message : String(e));
-  }
-  if (leads !== undefined) why.push(leads);
-  if (why.length === 0) return;
-  // The message is a person's (the app shows it beside Remove anyway); the run and the way to force it, an agent's.
+  if (!run) return;
   throw new ToolError(
     "invalid",
-    `${why.join(". ")}.`,
-    `${run ? `the add is run ${run.runId}, since ${run.startedAt}; ` : ""}${machine.repair(machineId)}; to remove it anyway, call machine_remove again with force: true (Remove anyway in the app)`,
+    `${machineId} is still being added. Removing it anyway stops that halfway.`,
+    `the add is run ${run.runId}, since ${run.startedAt}; ${machine.repair(machineId)}; to remove it anyway, call machine_remove again with force: true (Remove anyway in the app)`,
   );
 }

@@ -93,7 +93,7 @@ test("a clone streams its progress, then lands as a bot with its addId", async (
   }) as typeof ex.call;
   const dry = await k.ok(operate, "project_add", { url: "https://github.com/acme/shop/tree/main", dryRun: true, machineId: "devbox" });
   expect(dry.clone).toEqual({ machineId: "devbox", path: "/home/me/src/shop", exists: false, sameRemote: false });
-  expect(dry.next).toBe("project_add clones it to /home/me/src/shop on devbox.");
+  expect(dry.next).toBe("project_add clones it to /home/me/src/shop.");
   const out = await k.ok(person, "project_add", { url: "acme/shop", machineId: "devbox" });
   expect(typeof out.addId).toBe("string");
   expect(out).toMatchObject({ machineId: "devbox", path: "/home/me/src/shop", created: true });
@@ -190,7 +190,7 @@ test("removing a bot checks its gates, then removes it and the checkouts only it
   expect(store(k.hub).projectsList("devbox").map((p) => p.projectId).sort()).toEqual([api2 as string, "shop"].sort());
   // The log keeps that it went, which bot and by whom, and nothing else of it.
   expect(events(k.hub).page(0).events.filter((e) => e.type === "project.removed" && e.projectId === "app").map((e) => e.summary)).toEqual([
-    `${operate.name} removed the bot "app" from devbox`,
+    `${operate.name} removed the bot "app"`,
   ]);
   // Its folder goes only when asked, never a checkout's; shop holds api2 alone now, so it goes too.
   n.calls.length = 0;

@@ -6,6 +6,9 @@ import type { Hub } from "../api/hub.ts";
 import { hubZone } from "../attention/index.ts";
 import { chatState } from "../chat/flow.ts";
 import { leadAccountKey } from "../claude_accounts/index.ts";
+import { leads } from "../leads/index.ts";
+import { eligibleLeadMachines } from "../leads/placement.ts";
+import { threadMachineOf } from "../leads/stored.ts";
 import { link } from "../link/index.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -126,6 +129,9 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     console.warn("status: 7-day merges not read:", error);
   }
   const machines = store(hub).machinesList();
+  const leadMachines = leads(hub).machines();
+  const eligible = eligibleLeadMachines(leadMachines);
+  const noEligibleMachine = machines.length > 0 && eligible.length === 0;
   const projects = store(hub)
     .projectsShown()
     .map((p) => [`${p.machineId}/${p.projectId}`, p.title] as const)
@@ -138,15 +144,21 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
   const out: ProjectStatusRow[] = [];
   for (const [pk, title] of projects) {
     const r = projectRef(pk);
-    const machine = machines.find((m) => m.machineId === r.machineId);
-    const mname = machine?.name ?? r.machineId;
+    const storedLead = leads(hub).records.leadGet(r);
+    const runMachineId = storedLead
+      ? threadMachineOf(storedLead)
+      : eligible.some((e) => e.machineId === r.machineId)
+        ? r.machineId
+        : (eligible[0]?.machineId ?? r.machineId);
+    const machine = machines.find((m) => m.machineId === runMachineId);
+    const mname = machine?.name ?? runMachineId;
     const repos = allRepos.filter(([, p]) => p === pk).map(([repo]) => repo);
     // The usage layer's pause, else a window claude rejected.
-    const gate = inputs.usageGate(r.machineId, inputs.leadAccountKey(r));
+    const gate = inputs.usageGate(runMachineId, inputs.leadAccountKey(r));
     const usagePaused = gate?.startsWith("usage: ") ? gate.slice(7) : gate;
     // A window claude rejected, until it resets: an older node keeps reporting it after.
     let usageHit: number | null | undefined;
-    for (const l of link(hub).load(r.machineId)?.limits ?? []) {
+    for (const l of link(hub).load(runMachineId)?.limits ?? []) {
       if (l.status !== "rejected") continue;
       const resets = l.resetsAt === undefined ? undefined : parseMs(l.resetsAt);
       if (resets !== undefined && resets <= now) continue;
@@ -164,14 +176,18 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
       }
     }
     const moved = inputs.leadMoved(r);
+    // If another eligible machine is online while this lead's previous machine went offline/was removed,
+    // the lead is carrying on elsewhere rather than blocked on a single home machine.
+    const anotherOnline = eligible.some((e) => e.machineId !== runMachineId);
     const blocked = machineBlock({
       name: mname,
-      status: machine?.status,
+      status: anotherOnline && (machine === undefined || machine.status === "offline") ? "online" : machine?.status,
       degradedReason: machine?.degradedReason,
       usagePaused,
       usageHit: usageHit === undefined || usageHit === null ? usageHit : clock(usageHit, now, tz),
-      paused: link(hub).paused(r.machineId),
+      paused: link(hub).paused(runMachineId),
       leadMoved: moved,
+      noMachine: noEligibleMachine && !moved,
     });
     // The lead chat's own rule, so the row and the chat's needs-you dot never disagree; a read that announces nothing.
     let state: { needsYou: boolean; leadWorking: boolean } | undefined;
@@ -187,8 +203,8 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
       inFlight: inFlight.get(pk) ?? 0,
       leadWorking: state?.leadWorking === true,
     };
-    // Its machine first (not while its lead moved off it), then GitHub and the merge train of its repos.
-    let stale = machine && !moved ? machineStale(machine, now, tz) : undefined;
+    // Its machine first (not while its lead moved off it or another machine can run it), then GitHub and the merge train of its repos.
+    let stale = machine && !moved && !anotherOnline ? machineStale(machine, now, tz) : undefined;
     for (const repo of repos) {
       if (stale) break;
       for (const source of [github(repo), train(repo)]) {
@@ -199,7 +215,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
         }
       }
     }
-    const usagePausedOn = usagePaused !== undefined && machine?.status !== "offline" && !moved ? r.machineId : undefined;
+    const usagePausedOn = usagePaused !== undefined && machine?.status !== "offline" && !moved ? runMachineId : undefined;
     const [counts, items] = readGroups(hub, r, facts.needsYou, now);
     const merged = merges.get(pk);
     const week = weeks.get(pk);

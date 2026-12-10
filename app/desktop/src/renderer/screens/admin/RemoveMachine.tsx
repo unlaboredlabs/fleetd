@@ -1,6 +1,6 @@
 // Remove, from a machine's own page (MachinePage.tsx): asks first, saying what the hub undoes (removeLine), then runs
-// machine_remove, and offers Remove anyway when the hub refuses one that runs projects' leads or is being added.
-// machine.removed resyncs every open app, which drops the machine and its projects.
+// machine_remove, and offers Remove anyway when the hub refuses because a machine_add run for it is still going.
+// machine.removed resyncs every open app, which drops the machine while its bots stay and their leads carry on elsewhere.
 import { useState } from "react";
 import type { Machine } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
@@ -20,9 +20,8 @@ export function RemoveMachine(props: { machine: Machine; onClose: () => void; on
   const hosts = useToolQuery("machine_hosts", noInput, { enabled: useServes("machine_hosts") }).data?.hosts;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  // The hub refused because removing it would stop its projects' leads or undo an add still going: its message says
-  // which, and what Remove anyway does there, in a person's words; its fix, the tool and flag to force it, is an
-  // agent's and stays out. Remove anyway sends force.
+  // The hub refused because a machine_add run for it is still going: its message says why, and what Remove anyway does
+  // there, in a person's words; its fix, the tool and flag to force it, is an agent's and stays out. Remove anyway sends force.
   const [refused, setRefused] = useState(false);
   const m = props.machine;
   const remove = (force: boolean) => {

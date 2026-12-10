@@ -222,6 +222,7 @@ import m218 from "../hub/store/migrations/202612091930_push_notify.sql" with { t
 import m219 from "../hub/store/migrations/202612092000_review_second_model.sql" with { type: "text" };
 import m220 from "../hub/store/migrations/202612092010_review_council.sql" with { type: "text" };
 import m221 from "../hub/store/migrations/202612101210_memory_changes.sql" with { type: "text" };
+import m222 from "../hub/store/migrations/202612101415_leads_no_home_machine.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -446,4 +447,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612092000_review_second_model", sql: m219 },
   { name: "202612092010_review_council", sql: m220 },
   { name: "202612101210_memory_changes", sql: m221 },
+  { name: "202612101415_leads_no_home_machine", sql: m222 },
 ];

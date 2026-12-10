@@ -347,7 +347,19 @@ export type SessionCall =
    * node already holds is nothing to do (a call sent twice). Answers `done`. Only nodes listing CAP_SESSION_RESTORE
    * take it.
    */
-  | { op: "session_restore"; sessionId: ThreadId; offset: number; dataB64: string };
+  | { op: "session_restore"; sessionId: ThreadId; offset: number; dataB64: string }
+  /**
+   * A no-repo bot's folder as deterministic POSIX tar bytes (shared/folder_copy.ts): `sha256` matching the folder's
+   * current archive returns empty bytes (`more: false`) so unchanged folders skip transfer. Only nodes listing
+   * CAP_FOLDER_COPY take it.
+   */
+  | { op: "folder_copy"; projectId: ProjectId; offset?: number; sha256?: string }
+  /**
+   * Restores a no-repo bot's folder archive in pieces into `path`: `offset` 0 starts fresh, subsequent pieces append;
+   * when `more` is false, verifies `sha256` and extracts safely into `path` (stripping `stripPrefix` when given).
+   * Answers `done`. Only nodes listing CAP_FOLDER_RESTORE take it.
+   */
+  | { op: "folder_restore"; projectId: ProjectId; path: string; offset: number; sha256: string; dataB64: string; more: boolean; stripPrefix?: string };
 
 export type SessionCallOp = SessionCall["op"];
 
@@ -509,7 +521,8 @@ export type SessionOutput =
   | { kind: "claude_models"; models: ApiModel[]; error?: string }
   | { kind: "skills"; skills: RepoSkill[] }
   | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
-  | ({ kind: "session_copy" } & SessionCopy);
+  | ({ kind: "session_copy" } & SessionCopy)
+  | ({ kind: "folder_copy" } & FolderCopy);
 
 export type SessionOutputKind = SessionOutput["kind"];
 
@@ -523,6 +536,20 @@ export type SessionCopy = {
   sessionId: ThreadId;
   projectId: ProjectId;
   cwd: string;
+  offset: number;
+  size: number;
+  sha256: string;
+  dataB64: string;
+  more: boolean;
+};
+
+/**
+ * `folder_copy`'s answer: root-relative deterministic POSIX tar bytes of a no-repo bot's folder from `offset`, with
+ * whole-archive `size` and `sha256`. When the caller's `sha256` matches, `offset === size`, `dataB64 === ""`, and
+ * `more === false`.
+ */
+export type FolderCopy = {
+  projectId: ProjectId;
   offset: number;
   size: number;
   sha256: string;

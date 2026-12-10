@@ -32,7 +32,7 @@ import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import { unknownProject } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { newUuid } from "../executor/index.ts";
+import { executors, newUuid } from "../executor/index.ts";
 import { projectEnvCopy, projectUpsert } from "../executor/projects.ts";
 import { fromExecutor } from "../executor/tools.ts";
 import { chat } from "../chat/index.ts";
@@ -43,7 +43,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { scopeOf } from "../work/store.ts";
 import { appendAdded, bindScope, type CloneInto, cloneAndRegister, clones, destTaken, ensureOwn, now } from "./add.ts";
-import { checkout, cloneTarget, inspectCheckout, problem, problemError, projectAt, readGithub, repoOf, requireRepoNode } from "./discover.ts";
+import { checkout, cloneTarget, inspectCheckout, problem, problemError, projectAt, readGithub, repoOf, requireRepoNode, targetMachine } from "./discover.ts";
 import { fitAdded, githubRepo } from "./inspect.ts";
 import { adoptSharedMode, repoNamed } from "./settings.ts";
 import { archivedNote } from "./adding.ts";
@@ -196,6 +196,18 @@ function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p:
   }
 }
 
+/** The machine where a new repo for `r` should live: its lead's current machine if connected, else `r.machineId`, else placement. */
+function activeMachine(hub: Hub, r: ProjectRef): MachineId {
+  const leadMachine = hub.db.conn
+    .query<{ m: string }, [string, string]>("SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId)?.m;
+  if (leadMachine && store(hub).machineGet(leadMachine) && executors(hub).isConnected(leadMachine)) return leadMachine;
+  if (store(hub).machineGet(r.machineId) && executors(hub).isConnected(r.machineId)) return r.machineId;
+  if (leadMachine && store(hub).machineGet(leadMachine)) return leadMachine;
+  if (store(hub).machineGet(r.machineId)) return r.machineId;
+  return targetMachine(hub, undefined);
+}
+
 /**
  * `project_repo_add` once its caller may: the checkout attached, or its clone started. Adding a repo never touches
  * another bot: a folder that is another bot's, or a repo some bot holds, is never shared or archived; its repo is
@@ -204,7 +216,7 @@ function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p:
 export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHooks): Promise<ProjectRepoAddOutput> {
   checkInput(input);
   const [r] = known(hub, { machineId: input.machineId, projectId: input.projectId }, true);
-  const m = r.machineId;
+  const m = activeMachine(hub, r);
   if (input.name !== undefined && repos.byName(hub.db.conn, r, input.name)) {
     throw new ToolError(
       "invalid",
@@ -216,13 +228,13 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
   if (input.path !== undefined) {
     const path = stripSlash(input.path);
     const at = projectAt(hub, m, path);
-    if (at === r.projectId) throw ownDirectory(path);
+    if (at === r.projectId && m === r.machineId) throw ownDirectory(path);
     const facts = await gitCheckout(hub, m, path);
     const mine = repos.of(hub.db.conn, r).find((repo) => at !== undefined && same(repo.checkout, { machineId: m, projectId: at }));
     if (mine) throw new ToolError("invalid", `${path} is already the bot's repo ${mine.name}.`);
     if (at === undefined || free(hub, { machineId: m, projectId: at }, hooks.takeBack === true)) {
       const inspect = await inspectCheckout(hub, facts);
-      return added(m, await attachCheckout(hub, r, input.name, path, facts, inspect, undefined, hooks.takeBack === true));
+      return added(m, await attachCheckout(hub, r, m, input.name, path, facts, inspect, undefined, hooks.takeBack === true));
     }
     // Another bot's folder: a separate copy of its repo, cloned beside it.
     const repo = facts.remote !== undefined ? githubRepo(facts.remote) : undefined;
@@ -236,25 +248,25 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
     alreadyHas(hub, r, repo);
     await reachable(hub, repo, hooks);
     const t = await cloneTarget(hub, m, repo, path);
-    return startClone(hub, r, input.name, repo, await freeFolder(hub, m, repo, path), t, hooks);
+    return startClone(hub, r, m, input.name, repo, await freeFolder(hub, m, repo, path), t, hooks);
   }
   const repo = repoOf(input.url as string);
   alreadyHas(hub, r, repo);
   // Before cloning: does gh see it, and is the destination free?
   await reachable(hub, repo, hooks);
   const t = await cloneTarget(hub, m, repo, input.dest);
-  if (!t.exists) return startClone(hub, r, input.name, repo, t, undefined, hooks);
+  if (!t.exists) return startClone(hub, r, m, input.name, repo, t, undefined, hooks);
   // A folder no bot uses, holding this repo: it is used as it is, or copied, as asked. A bot's folder is never
   // shared with another bot (its sessions would take this bot's environment): it is copied.
   const unused = t.sameRemote && (t.projectId === undefined || free(hub, { machineId: m, projectId: t.projectId }, false));
   if (unused && input.useExisting === true) {
     const facts = await gitCheckout(hub, m, t.path);
     const inspect = await inspectCheckout(hub, facts);
-    return added(m, await attachCheckout(hub, r, input.name, t.path, facts, inspect, undefined));
+    return added(m, await attachCheckout(hub, r, m, input.name, t.path, facts, inspect, undefined));
   }
   if (unused && input.copy !== true) throw sameRepoThere(m, repo, t.path);
   if (input.dest !== undefined && input.copy !== true) throw t.projectId === undefined ? destTaken(m, repo, t) : botsFolder(hub, m, t.path, t.projectId);
-  return startClone(hub, r, input.name, repo, await freeFolder(hub, m, repo, t.path), t, hooks);
+  return startClone(hub, r, m, input.name, repo, await freeFolder(hub, m, repo, t.path), t, hooks);
 }
 
 /**
@@ -287,21 +299,21 @@ function alreadyHas(hub: Hub, r: ProjectRef, repo: GitHubRepo): void {
 function startClone(
   hub: Hub,
   r: ProjectRef,
+  m: MachineId,
   name: RepoName | undefined,
   repo: GitHubRepo,
   t: CloneTarget,
   beside: CloneTarget | undefined,
   hooks: AddHooks,
 ): ProjectRepoAddOutput {
-  const m = r.machineId;
   const run = clones(hub).start();
   const path = t.path;
   const into = (p: string): CloneInto => ({
     add: async (at, facts, inspect, addId) => {
-      const got = await attachCheckout(hub, r, name, at, facts, inspect, addId);
+      const got = await attachCheckout(hub, r, m, name, at, facts, inspect, addId);
       hooks.cloned?.(got);
     },
-    fix: `Add the folder ${p} on ${m} as a repo again: the copy there is added as it is`,
+    fix: `Add the folder ${p} as a repo again: the copy there is added as it is`,
     ...(hooks.cloneFailed ? { failed: (p: ProjectProblem) => hooks.cloneFailed?.(p, repo) } : {}),
   });
   void cloneAndRegister(hub, m, repo, path, into, run);
@@ -311,7 +323,7 @@ function startClone(
     path,
     addId: run.addId,
     ...(beside !== undefined ? { separateFrom: beside.path } : {}),
-    next: `${why}Cloning into ${path} on ${m}. Follow events_wait for project.clone_progress, then project.added or project.add_failed with data.addId ${run.addId}.`,
+    next: `${why}Cloning into ${path}. Follow events_wait for project.clone_progress, then project.added or project.add_failed with data.addId ${run.addId}.`,
   };
 }
 
@@ -364,6 +376,7 @@ function added(m: MachineId, repo: ProjectRepo): ProjectRepoAddOutput {
 export async function attachCheckout(
   hub: Hub,
   r: ProjectRef,
+  m: MachineId,
   name: RepoName | undefined,
   given: string,
   facts: RepoFacts,
@@ -371,13 +384,12 @@ export async function attachCheckout(
   addId: string | undefined,
   takeBack = false,
 ): Promise<ProjectRepo> {
-  const m = r.machineId;
   // Again, for a clone that ends after the project was removed or archived.
   if (!store(hub).projectGet(r)) throw unknownProject(r);
   notArchived(hub, r);
   const path = stripSlash(given);
   const there = projectAt(hub, m, path);
-  if (there === r.projectId) throw ownDirectory(path);
+  if (there === r.projectId && m === r.machineId) throw ownDirectory(path);
   let checkout: ProjectRef;
   if (there !== undefined) {
     checkout = { machineId: m, projectId: there };
@@ -393,15 +405,20 @@ export async function attachCheckout(
     checkout = { machineId: m, projectId: id };
   }
   bindScope(hub, m, checkout.projectId, facts);
-  ensureOwn(hub, checkout, path, "the checkout's own repo");
+  ensureOwn(hub, checkout, path, "the checkout's own repo", facts.remote);
   const repo = hub.db.transaction((c) => {
     // Named as asked, else from its remote or folder, made unique in the project.
     const named = name ?? repos.freeName(c, r, repos.nameFor(scopeOf(c, checkout)?.repoKey ?? path));
-    return repos.attach(c, r, named, checkout);
+    return repos.attach(c, r, named, checkout, facts.remote);
   });
   repo.path ??= path;
-  if (link(hub).can(m, CAP_PROJECT_ENV_COPY)) {
-    await projectEnvCopy(hub, m, r.projectId, checkout.projectId).catch((error) =>
+  if (m !== r.machineId) {
+    store(hub).checkoutUpsert(r, m, repo.name, checkout.projectId, path);
+  }
+  const sourceProjectId =
+    m === r.machineId ? r.projectId : store(hub).checkoutGet(r, m, "")?.nodeProjectId;
+  if (sourceProjectId !== undefined && link(hub).can(m, CAP_PROJECT_ENV_COPY)) {
+    await projectEnvCopy(hub, m, sourceProjectId, checkout.projectId).catch((error) =>
       console.warn("the project's environment was not copied to its new repo:", error),
     );
   }
