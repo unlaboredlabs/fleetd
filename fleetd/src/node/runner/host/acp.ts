@@ -287,20 +287,22 @@ export class AcpDriver {
   }
 
   /** A send still waiting ends withdrawn; one whose prompt is out can't be taken back. */
-  withdraw(runId: string): AcpOut | undefined {
+  withdraw(runId: string, now?: Now): AcpOut | undefined {
     const at = this.#waiting.findIndex((w) => w.runId === runId);
     if (at < 0) return undefined;
     this.#waiting.splice(at, 1);
-    this.#open = this.#open.filter((r) => r !== runId);
-    return { events: [{ Withdrawn: { run_id: runId, cancelled: true, by_stop: false } }], replies: [] };
+    const out: AcpOut = { events: [{ Withdrawn: { run_id: runId, cancelled: true, by_stop: false } }], replies: [] };
+    this.#end(runId, "Interrupted", undefined, now ?? systemNow(), out);
+    return out;
   }
 
   /** A person's stop: the running turn is cancelled, and what waited on it ends withdrawn. */
   stop(now?: Now): AcpOut {
     const out: AcpOut = { events: [], replies: [] };
+    const at = now ?? systemNow();
     for (const w of this.#waiting.splice(0)) {
-      this.#open = this.#open.filter((r) => r !== w.runId);
       out.events.push({ Withdrawn: { run_id: w.runId, cancelled: true, by_stop: true } });
+      this.#end(w.runId, "Interrupted", undefined, at, out);
     }
     this.#superseding = undefined;
     if (this.#steering !== undefined) {
@@ -539,8 +541,8 @@ export class AcpDriver {
   #promptEnded(runId: string, result: Record<string, any> | undefined, failed: string | undefined, now: Now, out: AcpOut): void {
     if (runId === this.#dropped) {
       this.#dropped = undefined;
-      this.#open = this.#open.filter((r) => r !== runId);
       out.events.push({ Withdrawn: { run_id: runId, cancelled: true, by_stop: true } });
+      this.#end(runId, "Interrupted", undefined, now, out);
       if (this.#active === undefined) this.#next(now, out);
       return;
     }

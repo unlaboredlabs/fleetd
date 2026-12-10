@@ -14,7 +14,7 @@ import type {
 } from "../../shared/sessions.ts";
 import { runActive } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
-import type { NewEvent } from "../store/new_event.ts";
+import { MAX_DATA_BYTES, type NewEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { resultText } from "../tasks/render.ts";
 import { classifyLimit, type Limit, limitData } from "../usage/classify.ts";
@@ -488,6 +488,31 @@ export function removedProjects(state: ShellState, event: MachineEvent, cached: 
   return [];
 }
 
+/** Max UTF-16 units kept in `thread.waiting`'s `data.permission.summary`; the approvals handler reads the full prompt off the thread. */
+const PERMISSION_EVENT_SUMMARY_MAX = 500;
+
+/** Keeps a `thread.waiting` event's `data` within `MAX_DATA_BYTES` so `new_event.trim` never wipes `data.permission` to `{ truncated: true }`. */
+function putPermission(data: Record<string, unknown>, pending: PendingPermission): void {
+  const fit = () => Buffer.byteLength(JSON.stringify(data)) <= MAX_DATA_BYTES;
+  const capped = jsPrefix(pending.summary, PERMISSION_EVENT_SUMMARY_MAX);
+  const perm = { requestId: pending.requestId, toolName: pending.toolName, summary: capped };
+  data.permission = perm;
+  if (fit()) return;
+  let lo = 0;
+  let hi = capped.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    perm.summary = jsPrefix(capped, mid);
+    if (fit()) lo = mid;
+    else hi = mid - 1;
+  }
+  perm.summary = jsPrefix(capped, lo);
+  if (fit()) return;
+  delete data.error;
+  if (fit()) return;
+  perm.summary = "";
+}
+
 /** The hub event for a transition, in plain language. The event log trims summary and data to their limits. */
 export function transitionEvent(t: Transition, thread: TrackedThread, machineId: string): NewEvent {
   const s = thread.summary;
@@ -518,7 +543,7 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
   if (t.kind === "completed" && thread.toolCalls !== undefined) data.toolCalls = thread.toolCalls;
   // What the approvals area opens an approval request from.
   if (t.kind === "waiting" && thread.pending) {
-    data.permission = { requestId: thread.pending.requestId, toolName: thread.pending.toolName, summary: thread.pending.summary };
+    putPermission(data, thread.pending);
   }
   if (limit) Object.assign(data, limitData(limit));
   return {

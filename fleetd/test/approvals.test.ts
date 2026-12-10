@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
 import { chatItem, requestOutcome, wakeLine } from "../src/hub/approvals/outcome.ts";
-import { CONFIRM_TOOL, onThreadEvent } from "../src/hub/approvals/permissions.ts";
+import { CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
   defaultHooks,
@@ -475,4 +475,34 @@ test("in Ask me about everything a web lookup asks once for its site, and other 
   hub.shutdown.abort();
   await Bun.sleep(10);
   done();
+});
+
+test("a truncated thread.waiting event falls back to the node's pending permission, and reconcilePending re-drives orphaned prompts", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  fake.pending = { requestId: "acp-8", toolName: "Bash", summary: "node -e 'console.log(1)'", input: { command: "node -e 'console.log(1)'" } };
+  // Event data truncated to `{ truncated: true }`: approvals still reads the live prompt from the node and answers it.
+  await onThreadEvent(a, {
+    seq: 1,
+    at: "2026-11-08T10:00:00.000Z",
+    type: "thread.waiting",
+    machineId: p1.machineId,
+    projectId: p1.projectId,
+    threadId: "t1",
+    summary: "waiting",
+    data: { truncated: true },
+  });
+  expect(fake.answers).toEqual([{ machine: p1.machineId, thread: "t1", request: "acp-8", decision: { behavior: "allow" }, by: "hub_rule" }]);
+
+  // An orphaned non-Bash prompt with no open approval card: reconcilePending re-drives it and opens its card once.
+  fake.pending = { requestId: "acp-9", toolName: "WebFetch", summary: "https://docs.example", input: { url: "https://docs.example" } };
+  expect(await reconcilePending(a, p1, "t1")).toBe(true);
+  const open = a.list({ projectRef: p1, states: ["open"], kind: "approval", limit: 10 });
+  expect(open.map((r) => r.permission?.requestId)).toEqual(["acp-9"]);
+  // Once its card is open, reconcilePending is a no-op.
+  expect(await reconcilePending(a, p1, "t1")).toBe(false);
+  // While the checker is judging a prompt, reconcilePending leaves it alone.
+  fake.pending = { requestId: "acp-10", toolName: "WebFetch", summary: "https://other.example", input: { url: "https://other.example" } };
+  a.checking.add(JSON.stringify([p1.machineId, "t1", "acp-10"]));
+  expect(await reconcilePending(a, p1, "t1")).toBe(false);
 });
