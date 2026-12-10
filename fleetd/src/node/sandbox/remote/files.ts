@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { refused } from "../../actions/chat_file.ts";
 import { readImage, type Image } from "../../actions/image.ts";
+import { MCP_RUN_DIR } from "../../actions/mcp.ts";
 import { ATTACHMENT_MAX_BYTES } from "../../../shared/contracts.ts";
 import { within } from "../../sessions/file_rules.ts";
 import { BOX_DIR } from "./bootstrap.ts";
@@ -60,6 +61,14 @@ export function named(argv: string[], env: Record<string, string | undefined>, u
   // variable's value containing a path never mirrors arbitrary files under the node's home.
   const envFile = env.CLAUDE_ENV_FILE;
   if (envFile && existsSync(envFile)) for (const m of readFileSync(envFile, "utf8").matchAll(/(?:^|[\s;])\.\s+'(\/[^']+)'/g)) consider(m[1]!);
+  // Wrapped stdio MCP server launchers alongside `--mcp-config` (actions/mcp.ts `MCP_RUN_DIR`).
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    const mcpFile = a === "--mcp-config" ? argv[i + 1] : a.startsWith("--mcp-config=") ? a.slice("--mcp-config=".length) : undefined;
+    if (mcpFile && isAbsolute(mcpFile) && beneath(mcpFile, under) && !beneath(mcpFile, skip)) {
+      consider(join(dirname(mcpFile), MCP_RUN_DIR));
+    }
+  }
   // A path inside another named one goes with it.
   return [...out].filter((p) => ![...out].some((o) => o !== p && beneath(p, [o])));
 }

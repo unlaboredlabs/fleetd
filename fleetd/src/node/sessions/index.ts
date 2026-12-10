@@ -42,7 +42,7 @@ import * as bunCopies from "../bun_copies.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, HARNESS_AUTH_VARS, orderEnvFile, orderVarsForSpawn, projectSecrets, projectVars, sessionEnvScript } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderVarsForSpawn, projectSecrets, projectVars, sessionEnvScript } from "../secrets/env.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -1939,16 +1939,26 @@ export class SessionService {
     const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
     const project = projectVars(this.home, row.summary.projectId);
     const botEnv: Env = Object.fromEntries([...project, ...order].filter(([k]) => exportable(k)));
+    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
+    // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
+    // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
+    const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
+    const envFile = join(dir, "env.sh");
+    writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
     // Configured stdio MCP servers get the bot's and order's variables (which no longer sit in the harness process env)
-    // and never inherit workspace model credentials. Under Claude Code, clearing any harness auth var present on `env`
-    // stops it leaking through Claude's env inheritance; under ACP, mcp-gateway deletes HARNESS_AUTH_VARS itself.
+    // and never inherit workspace or machine model credentials. Direct launches (Claude Code, and ACP sessions without
+    // fleetd's own server) run through a 0600 shell wrapper that unsets HARNESS_AUTH_VARS at the OS level and sources
+    // `env.sh`, avoiding Claude Code's `${VAR}` expansion in `mcp.json`, `~/.claude/settings.json` / `--settings` env
+    // inheritance, and empty-string `""` clears. Gated ACP sessions route configured servers through `fleetd mcp-gateway`,
+    // which strips HARNESS_AUTH_VARS at the OS level, does not expand `${VAR}`, and masks their values on error.
+    const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id);
     const acp = antigravity.agyModel(row.summary.model) !== undefined || fx.fxModel(row.summary.model) !== undefined;
-    const stdioEnv: Env = {};
-    if (!acp) for (const k of HARNESS_AUTH_VARS) if (k in env) stdioEnv[k] = "";
-    Object.assign(stdioEnv, botEnv);
+    const stdio: mcp.StdioLaunch = acp && fleetdEntry !== undefined
+      ? { kind: "env", vars: botEnv }
+      : { kind: "wrap", dir: join(dir, mcp.MCP_RUN_DIR), envFile };
     // The configured servers of the session's role, their secrets resolved here, then fleetd's own. The file holds
     // secrets, so it is written as the node's secret files are (0600).
-    const sessionMcp = mcp.sessionConfig(this.home, mcp.kept(dir), fleetdServer(this.config.fleetd, role, sock, id), id, relayServer(this.config.fleetd, sock, id), stdioEnv);
+    const sessionMcp = mcp.sessionConfig(this.home, mcp.kept(dir), fleetdEntry, id, relayServer(this.config.fleetd, sock, id), stdio);
     const mcpConfig = join(dir, "mcp.json");
     // A server reached by address that doesn't answer from here is left out of this start, rather than claude waiting
     // 30 s on it before its first request, and the agent hears it with its next message (../mcp_reach.ts). Not for a
@@ -1995,12 +2005,6 @@ export class SessionService {
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;
-    const orderScript = row.local.orderId ? orderEnvFile(this.home, row.summary.projectId, row.local.orderId) : undefined;
-    // A lead whose project kept a HOME of its own still runs its commands there, with what it installed there on the
-    // PATH (D234, kept by D310); its agents run in the person's own, with their git and logins.
-    const ownHome = role === "lead" || role === "assistant" ? ownHomeEnv(this.home, row.summary.projectId, homeDir()) : undefined;
-    const envFile = join(dir, "env.sh");
-    writeAtomic(envFile, sessionEnvScript(envFile, project, orderScript, ownHome));
     env[claude.ORDER_ENV_FILE_ENV] = envFile;
     env[claude.AUTO_MEMORY_OFF_ENV[0]] = claude.AUTO_MEMORY_OFF_ENV[1];
     for (const [k, v] of compileCacheEnv(env)) env[k] = v;

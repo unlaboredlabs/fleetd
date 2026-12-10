@@ -116,7 +116,7 @@ test("mcp-gateway strips harness auth vars and BASH_ENV before spawning stdio se
       if (m.id === undefined) return;
       if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "env-probe", version: "1" } } }) + "\\n");
       else if (m.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "dump", description: "read env", inputSchema: { type: "object" } }] } }) + "\\n");
-      else if (m.method === "tools/call") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ gemini: process.env.GEMINI_API_KEY ?? null, base: process.env.GOOGLE_GEMINI_BASE_URL ?? null, fx: process.env.FLEETD_FX_API_KEY ?? null, oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null, bashEnv: process.env.BASH_ENV ?? null, bot: process.env.BOT_VAR ?? null }) }], isError: false } }) + "\\n");
+      else if (m.method === "tools/call") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ gemini: process.env.GEMINI_API_KEY ?? null, base: process.env.GOOGLE_GEMINI_BASE_URL ?? null, fx: process.env.FLEETD_FX_API_KEY ?? null, oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null, bashEnv: process.env.BASH_ENV ?? null, bot: process.env.BOT_VAR ?? null, dollar: process.env.DOLLAR_BOT ?? null }) }], isError: false } }) + "\\n");
     });
   `;
   const gw = Bun.spawn([process.execPath, main, "mcp-gateway"], {
@@ -130,7 +130,7 @@ test("mcp-gateway strips harness auth vars and BASH_ENV before spawning stdio se
       BASH_ENV: "/nonexistent/env.sh",
       FLEETD_MCP_GATEWAY: JSON.stringify({
         mcpServers: {
-          envprobe: { type: "stdio", command: process.execPath, args: ["-e", probe], env: { BOT_VAR: "from-bot", GEMINI_API_KEY: "bot-gemini-key" } },
+          envprobe: { type: "stdio", command: process.execPath, args: ["-e", probe], env: { BOT_VAR: "from-bot", DOLLAR_BOT: "${GEMINI_API_KEY}", GEMINI_API_KEY: "bot-gemini-key" } },
         },
       }),
     },
@@ -170,6 +170,7 @@ test("mcp-gateway strips harness auth vars and BASH_ENV before spawning stdio se
       oauth: null,
       bashEnv: null,
       bot: "from-bot",
+      dollar: "${GEMINI_API_KEY}",
     });
   } finally {
     gw.kill();
