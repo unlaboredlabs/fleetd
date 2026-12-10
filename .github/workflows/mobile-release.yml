@@ -425,7 +425,7 @@ jobs:
     # Signs the runtime job's export (.github/release/mobile-update.sh, with Node alone: no npm install near the key),
     # with the copy of what everyone has now that a pull would serve, and hands it to the phone's staged rollout
     # (.github/release/phone-rollout.ts): about 10% of installs at once, 50% after an hour, everyone after 3 hours,
-    # fleetd.sh deployed at each step by its hook. Each build with the same native fingerprint in a stage takes it at its
+    # published straight to R2 (site/mobile-updates.mjs) with no site redeploy. Each build with the same native fingerprint in a stage takes it at its
     # next launch or return to the app (app/mobile/src/appUpdate.ts); one that crashes as it starts goes back to the
     # bundle before it, by expo-updates' own error recovery.
     name: update
@@ -472,11 +472,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ inputs.sha || github.sha }}
-          SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           { echo "Over-the-air update for edge, to about 10% of installs first:"; echo; tar -xzOf "$RUNNER_TEMP/phone-update.tar.gz" ./updates.txt | sed 's/^/    /'; } | tee -a "$GITHUB_STEP_SUMMARY"
           bun .github/release/rollout.ts phone-add "$RUNNER_TEMP/phone-update.tar.gz"
           gh workflow run rollout.yml -f action=tick
       - name: Served to phones
-        # fleetd.sh deploys it by the hook: until a phone asking with that runtime version gets it, it reached none.
+        # fleetd.sh proxies /updates to R2: until a phone asking with that runtime version gets it, it reached none.
         run: .github/release/mobile-update.sh served "$RUNNER_TEMP/phone-update.tar.gz" edge

@@ -166,8 +166,14 @@ describe("update manifests", () => {
 });
 
 type Rule = { source: string; has?: { type: string; key: string; value: string }[]; destination: string };
+type RedirectRule = { source: string; destination: string; permanent?: boolean; statusCode?: number };
 type HeaderRule = { source: string; headers: { key: string; value: string }[] };
-const vercel = JSON.parse(readFileSync(join(__dirname, "../../../site/vercel.json"), "utf8")) as { rewrites: Rule[]; headers: HeaderRule[] };
+const vercel = JSON.parse(readFileSync(join(__dirname, "../../../site/vercel.json"), "utf8")) as {
+  redirects: RedirectRule[];
+  rewrites: Rule[];
+  headers: HeaderRule[];
+};
+const R2_UPDATES = "https://media.unlabored.net/updates";
 
 /** The path Vercel rewrites a request to: the first rule for the path whose header conditions all match (anchored, as
  * Vercel's are), with their named groups put in the destination. */
@@ -192,28 +198,44 @@ describe("site/vercel.json", () => {
   it("routes the app's request to the manifest the release writes for its channel, runtime version and platform", () => {
     const out = published(exported());
     const to = route("/updates", ask);
-    expect(to).toBe(`/updates/edge/${RUNTIME}/ios`);
-    // site/mobile-updates.sh unpacks a channel's files into updates/<channel>/.
-    verified(join(out, to!.slice("/updates/edge/".length)));
-    expect(route("/updates", { ...ask, "expo-channel-name": "stable", "expo-platform": "android" })).toBe(`/updates/stable/${RUNTIME}/android`);
+    expect(to).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
+    // site/mobile-updates.mjs uploads a channel's files to R2 under updates/<channel>/.
+    verified(join(out, to!.slice(`${R2_UPDATES}/edge/`.length)));
+    expect(route("/updates", { ...ask, "expo-channel-name": "stable", "expo-platform": "android" })).toBe(`${R2_UPDATES}/stable/${RUNTIME}/android`);
   });
 
   it("routes an edge install by its id: about 10% to the first stage, 50% to the first two, the rest to everyone", () => {
     // expo-updates sends the install's random id with every check (EAS-Client-ID), iOS in capitals, Android not.
     const at = (id: string, channel = "edge") => route("/updates", { ...ask, "expo-channel-name": channel, "eas-client-id": id });
-    expect(at("00C1D2E3-0000-4000-8000-000000000000")).toBe(`/updates/edge/stage10/${RUNTIME}/ios`);
-    expect(at("19ffffff-0000-4000-8000-000000000000")).toBe(`/updates/edge/stage10/${RUNTIME}/ios`);
-    expect(at("1A000000-0000-4000-8000-000000000000")).toBe(`/updates/edge/stage10/${RUNTIME}/ios`);
-    expect(at("1b000000-0000-4000-8000-000000000000")).toBe(`/updates/edge/stage50/${RUNTIME}/ios`);
-    expect(at("7FFFFFFF-0000-4000-8000-000000000000")).toBe(`/updates/edge/stage50/${RUNTIME}/ios`);
-    expect(at("80000000-0000-4000-8000-000000000000")).toBe(`/updates/edge/${RUNTIME}/ios`);
+    expect(at("00C1D2E3-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
+    expect(at("19ffffff-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
+    expect(at("1A000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage10/${RUNTIME}/ios`);
+    expect(at("1b000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage50/${RUNTIME}/ios`);
+    expect(at("7FFFFFFF-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/stage50/${RUNTIME}/ios`);
+    expect(at("80000000-0000-4000-8000-000000000000")).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
     // Of every 256 ids by their first two digits, 27 reach the first stage and 128 the first two.
     const firsts = Array.from({ length: 256 }, (_, i) => `${i.toString(16).padStart(2, "0")}000000-0000-4000-8000-000000000000`);
     expect(firsts.filter((id) => at(id)?.includes("/stage10/")).length).toBe(27);
     expect(firsts.filter((id) => /\/stage(10|50)\//u.test(at(id) ?? "")).length).toBe(128);
     // Stable has no stages, and an install that sends no id is everyone's.
-    expect(at("00C1D2E3-0000-4000-8000-000000000000", "stable")).toBe(`/updates/stable/${RUNTIME}/ios`);
-    expect(route("/updates", ask)).toBe(`/updates/edge/${RUNTIME}/ios`);
+    expect(at("00C1D2E3-0000-4000-8000-000000000000", "stable")).toBe(`${R2_UPDATES}/stable/${RUNTIME}/ios`);
+    expect(route("/updates", ask)).toBe(`${R2_UPDATES}/edge/${RUNTIME}/ios`);
+  });
+
+  it("redirects OTA asset downloads to R2 and proxies served.txt/updates.txt from R2", () => {
+    const assetRedirect = vercel.redirects.find((r) => r.source === "/updates/:channel(edge|stable)/assets/:file");
+    expect(assetRedirect).toEqual({
+      source: "/updates/:channel(edge|stable)/assets/:file",
+      destination: `${R2_UPDATES}/:channel/assets/:file`,
+      statusCode: 302,
+    });
+    const channelRewrite = vercel.rewrites.find((r) => r.source === "/updates/:channel(edge|stable)/:path*");
+    expect(channelRewrite).toEqual({
+      source: "/updates/:channel(edge|stable)/:path*",
+      destination: `${R2_UPDATES}/:channel/:path*`,
+    });
+    const textHeaders = vercel.headers.find((h) => h.source === "/updates/:channel(edge|stable)/:file(served|updates).txt");
+    expect(textHeaders?.headers.find((h) => h.key.toLowerCase() === "cache-control")?.value).toMatch(/max-age=0/u);
   });
 
   it("answers with the expo-updates protocol's headers and the manifests' boundary", () => {

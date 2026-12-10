@@ -5,7 +5,7 @@
 //     --key private-key.pem --config expo-config.json --runtime ios=<runtime version> --runtime android=<...> \
 //     [--served <dir>] [--commit <sha>]
 //
-// <dir> becomes the channel's directory under the update URL (site/mobile-updates.sh unpacks it into site/updates/):
+// <dir> becomes the channel's directory on R2 (site/mobile-updates.mjs uploads it under updates/<channel>/):
 // - <runtime version>/<platform>: the signed manifest, a whole multipart/mixed response body. Static hosting can't
 //   set a signature header per file, so the signature travels in the manifest part's own headers, which expo-updates
 //   reads there; site/vercel.json routes the request's expo-channel-name, expo-runtime-version and expo-platform to
