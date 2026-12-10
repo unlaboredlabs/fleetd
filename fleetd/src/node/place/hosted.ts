@@ -39,6 +39,7 @@ import { boxes, type BoxRecord, type Boxes, EXTEND_MS, LIFETIME_MS } from "../sa
 import { fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 import { homeDir, nowIso } from "../util.ts";
+import { sessionVarsPath } from "../secrets/env.ts";
 import { claudeEndpoint, probe, unreached } from "./endpoint.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import type { Place } from "./index.ts";
@@ -886,7 +887,16 @@ export function hostedPlace(provider: ProviderId, session: string, dir: string, 
         boxed.set(session, record.provider);
         // The launch's files go on reaching the box: all of them at the first look, as any may have changed while no
         // node ran (a GitHub token renewed meanwhile, which ended the one the box holds).
-        if (record.mirrored) watch(l, record.mirrored);
+        if (record.mirrored) {
+          // Sessions started before bot vars moved out of env.sh into env-vars.sh recorded only env.sh in mirrored;
+          // include env-vars.sh so a subsequent project_env refresh mirrors it alongside the rewritten env.sh.
+          const envFile = record.env?.CLAUDE_ENV_FILE;
+          if (envFile) {
+            const varsFile = sessionVarsPath(envFile);
+            if (!record.mirrored.includes(varsFile)) record.mirrored = [...record.mirrored, varsFile];
+          }
+          watch(l, record.mirrored);
+        }
         const link = await linkTo(l, d, record.registration);
         // At once: the node before this one may have been gone a while.
         keepAlive(b, l, 0);
