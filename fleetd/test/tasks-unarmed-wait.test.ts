@@ -16,8 +16,9 @@ test("the last words of a turn that waits on a job are a claim to wait; a wait o
     "Running the second group of test suites (unit and integration); waiting for both to finish.",
     "The live baseline is running. I'm waiting for the live Desktop & Web end-to-end baseline benchmark (`task-195`).",
     "Waiting for the WebSocket vs WebRTC benchmark run",
-    "Started the build in the background.",
     "I'll report back when the benchmark finishes.",
+    "**Status**: still waiting on the build.",
+    "Kicked off both suites. Now waiting until they finish.",
     "Fixed the parser.\n\nThe full suite is running now; I will wait until it completes.",
   ])
     expect([said, claimsWaiting(said)]).toEqual([said, true]);
@@ -29,11 +30,27 @@ test("the last words of a turn that waits on a job are a claim to wait; a wait o
     "Done. Nothing left to wait for.",
     "No need to wait: the benchmark finished in 3 min.",
     "I fixed the waiting logic in the queue.",
+    // What the work does, not a wait of the agent's.
+    "Fixed the upload modal and opened the change.\n\nThe spinner now hides when the upload finishes.",
+    "The watchdog now restarts the job once it exits.",
+    "Results: 412 ms. The cache now clears after the build completes.",
+    "Done. The dev server keeps running in the background on port 5173.",
+    "The CLI no longer hangs waiting for input.",
+    "Fixed a bug where the queue kept waiting on a closed socket.",
     // Only the last paragraph counts.
     "Earlier I was waiting for the benchmark.\n\nIt finished: 412 ms, down from 980 ms. PR opened.",
     "",
   ])
     expect([said, claimsWaiting(said)]).toEqual([said, false]);
+});
+
+test("fleetd-cloud reads the rule from the package, as it does the announce-only one", async () => {
+  const manifest = (await Bun.file(new URL("../../package.json", import.meta.url)).json()) as { exports: Record<string, string> };
+  const target = manifest.exports["./hub/tasks/waiting"];
+  expect(target).toBe("./fleetd/src/hub/tasks/waiting.ts");
+  const shared = await import(new URL(`../../${target}`, import.meta.url).href);
+  expect(shared.claimsWaiting("Waiting for the benchmark.")).toBe(true);
+  expect(shared.decideUnarmedWait(0).action).toBe("continue");
 });
 
 test("a claim to wait is told only when nothing armed would wake the agent", () => {
@@ -108,7 +125,17 @@ test("a task whose turn ends saying it waits with nothing armed is continued at 
   k.hub.shutdown.abort();
 });
 
-test("a task that waits on a command of its own in the background, or an armed wait, ends its turn as before", async () => {
+test("a task that waits on a command of its own in the background, or an armed wait, or that is done, ends its turn as before", async () => {
+  {
+    const k = tasksKit();
+    void k.t.run();
+    await k.spawn("Fix the upload modal");
+    k.threadRow("s1", "completed", "Fixed the upload modal and opened the change.\n\nThe spinner now hides when the upload finishes.");
+    k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed", toolCalls: 1 });
+    await until(() => k.t.get("T1")?.state === "done");
+    expect(k.ports.sends.length).toBe(0);
+    k.hub.shutdown.abort();
+  }
   {
     const k = tasksKit();
     k.ports.background = true;

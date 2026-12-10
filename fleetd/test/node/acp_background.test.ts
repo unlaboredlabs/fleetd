@@ -2,7 +2,7 @@
 // scripted Gemini endpoint, trimmed): fleetd waits on it as on a command Claude runs in the background, never cutting
 // it off as the turn ends nor taking the quiet wait for a stall, and the agent's own turn when it exits shows it ended.
 import { expect, test } from "bun:test";
-import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import type { ThreadItem } from "../../src/shared/sessions.ts";
 
@@ -17,10 +17,10 @@ function session(agent: "agy" | "fx" = "agy") {
     () => undefined,
   );
   const events: RunnerEvent[] = [];
-  let prompt: number | undefined;
+  const prompts: number[] = [];
   const take = (out: AcpOut | undefined) => {
     for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
-      if (r.method === "session/prompt") prompt = r.id;
+      if (r.method === "session/prompt") prompts.push(r.id!);
       // fleetd's start, answered as agy does.
       else if (r.method && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0)));
     }
@@ -30,8 +30,12 @@ function session(agent: "agy" | "fx" = "agy") {
   take(driver.send("run-1", "Run the benchmark in the background and tell me when it is done.", "plain", at(0)));
   events.length = 0;
   const update = (s: number, u: Record<string, unknown>) => take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } }), at(s)));
-  const promptEnds = (s: number) => take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: prompt, result: { stopReason: "end_turn", usage: { inputTokens: 500, outputTokens: 10 } } }), at(s)));
-  return { events, update, promptEnds };
+  /** agy answers the turn's prompt, the first one out unless `nth` says which. */
+  const promptEnds = (s: number, nth = 0) => take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: prompts[nth], result: { stopReason: "end_turn", usage: { inputTokens: 500, outputTokens: 10 } } }), at(s)));
+  /** The session's timer for a turn agy woke into by itself, fired at `s` (the node fires it at `driver.quietAt()`). */
+  const quiet = (s: number) => take(driver.quiet(at(s)));
+  const steer = (s: number, runId: string) => take(driver.send(runId, "Also note the p95.", "boundary", at(s)));
+  return { events, update, promptEnds, quiet, steer, driver };
 }
 
 const CALL = "c1b59c24";
@@ -79,6 +83,11 @@ test("a command agy runs on past its turn (IsDaemon) ends its call into the back
   s.update(900.2, call("completed", exited));
   s.update(900.3, said("The benchmark finished: BENCH-DONE."));
   s.update(900.3, { sessionUpdate: "usage_update", used: 405, size: 1048576 });
+  // Nothing agy sends marks the end of that turn: it ends once agy goes quiet.
+  expect(s.driver.quietAt()).toBe(at(900.3).ms + WOKE_QUIET_MS);
+  s.quiet(900.3 + WOKE_QUIET_MS / 1000 - 0.1);
+  expect(names(s.events)).toEqual(["RunStarted", "WatchEnded", "Item"]);
+  s.quiet(900.3 + WOKE_QUIET_MS / 1000);
   expect(names(s.events)).toEqual(["RunStarted", "WatchEnded", "Item", "AssistantText", "RunEnded"]);
   expect(s.events.find((e) => typeof e === "object" && "WatchEnded" in e)).toEqual({ WatchEnded: { tool_use_id: CALL } });
   // The call shows how it ended, in the turn that started it, no longer in the background.
@@ -126,33 +135,71 @@ test("fx's commands are never taken for ones in the background: a turn's end cut
   ]);
 });
 
-test("the agent's own turn ends whichever agy tells first of a reply in one piece: its usage or its words", () => {
-  for (const usageFirst of [false, true]) {
-    const s = session();
-    s.update(0.2, call("new"));
-    s.update(0.2, call("in_progress"));
-    s.update(1.2, said("Waiting for the benchmark."));
-    s.promptEnds(1.2);
-    s.events.length = 0;
-    s.update(900.2, call("completed", exited));
-    const usage = { sessionUpdate: "usage_update", used: 405, size: 1048576 };
-    if (usageFirst) s.update(900.3, usage);
-    s.update(900.3, said("The benchmark finished: BENCH-DONE."));
-    if (!usageFirst) s.update(900.3, usage);
-    expect([usageFirst, names(s.events)]).toEqual([usageFirst, ["RunStarted", "WatchEnded", "Item", "AssistantText", "RunEnded"]]);
-  }
-  // A step that tells its usage, then goes on with a call, ends only once its words come after it.
+/** A session whose benchmark agy ran on past the turn has just exited, at 900.2 s: the agent's own turn is open. */
+function woken() {
   const s = session();
   s.update(0.2, call("new"));
   s.update(0.2, call("in_progress"));
+  s.update(1.2, said("Waiting for the benchmark."));
   s.promptEnds(1.2);
+  s.update(900.2, call("completed", exited));
+  s.events.length = 0;
+  return s;
+}
+const usage = { sessionUpdate: "usage_update", used: 405, size: 1048576 };
+const ended = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" && "RunEnded" in e ? [(e as { RunEnded: { outcome: unknown } }).RunEnded.outcome] : []));
+const started = (events: RunnerEvent[]) => names(events).filter((n) => n === "RunStarted").length;
+
+test("the agent's own turn ends with its whole reply, whichever agy tells first, its usage or its words, in one piece or many", () => {
+  for (const usageFirst of [false, true])
+    for (const chunks of [["The benchmark finished: BENCH-DONE."], ["The benchmark ", "finished: ", "BENCH-DONE."]]) {
+      const s = woken();
+      if (usageFirst) s.update(900.3, usage);
+      for (const [i, c] of chunks.entries()) s.update(900.3 + i * 0.1, said(c));
+      if (!usageFirst) s.update(900.6, usage);
+      expect(ended(s.events)).toEqual([]);
+      s.quiet(910);
+      expect([usageFirst, chunks.length, ended(s.events), started(s.events)]).toEqual([usageFirst, chunks.length, [{ Completed: { text: "The benchmark finished: BENCH-DONE." } }], 0]);
+    }
+});
+
+test("the agent's own turn runs on through a call it makes, its usage told before or after the call; it ends with its last words", () => {
+  for (const usageBeforeCall of [false, true]) {
+    const s = woken();
+    s.update(900.3, said("Checking bench.log."));
+    if (usageBeforeCall) s.update(900.3, usage);
+    s.update(900.3, { sessionUpdate: "tool_call", toolCallId: "c2", name: "view_file", args: {}, status: "in_progress", kind: "read", title: "bench.log" });
+    if (!usageBeforeCall) s.update(900.3, usage);
+    // A call open: never due, however long it takes.
+    expect(s.driver.quietAt()).toBeUndefined();
+    s.quiet(1200);
+    s.update(1200.1, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", kind: "read", title: "bench.log", rawOutput: { output: "412 ms" } });
+    // Its step is done, the next one not yet told: still not due, while the model thinks.
+    expect(s.driver.quietAt()).toBeUndefined();
+    s.update(1230, said("412 ms, down from 980 ms."));
+    s.update(1230, usage);
+    s.quiet(1240);
+    expect(items(s.events).filter(([id]) => id === "c2").map(([, , status]) => status)).toEqual(["running", "completed"]);
+    expect([usageBeforeCall, ended(s.events)]).toEqual([usageBeforeCall, [{ Completed: { text: "412 ms, down from 980 ms." } }]]);
+  }
+});
+
+test("a command running as a steer takes its turn over goes on in the background, as at a turn's plain end", () => {
+  const s = session();
+  s.update(0.2, call("new"));
+  s.update(0.2, call("in_progress"));
+  s.update(1.2, said("I started the benchmark in the background; waiting for it to finish."));
+  s.steer(1.5, "run-2");
+  s.promptEnds(1.6);
+  expect(items(s.events).filter(([id]) => id === CALL)).toEqual([
+    [CALL, "run-1", "running", false, null],
+    [CALL, "run-1", "running", true, null],
+    [CALL, "run-1", "completed", true, null],
+  ]);
+  expect(ended(s.events)).toEqual([{ Superseded: { by: "run-2" } }]);
+  // It exits during the steer's turn: the wait on it ends, its call shows how.
   s.events.length = 0;
   s.update(900.2, call("completed", exited));
-  s.update(900.3, { sessionUpdate: "usage_update", used: 405, size: 1048576 });
-  s.update(900.3, { sessionUpdate: "tool_call", toolCallId: "c2", name: "view_file", args: {}, status: "in_progress", kind: "read", title: "bench.log" });
-  s.update(900.4, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", kind: "read", title: "bench.log", rawOutput: { output: "412 ms" } });
-  expect(names(s.events)).not.toContain("RunEnded");
-  s.update(900.5, said("412 ms, down from 980 ms."));
-  s.update(900.5, { sessionUpdate: "usage_update", used: 505, size: 1048576 });
-  expect(names(s.events).filter((n) => n === "RunEnded")).toEqual(["RunEnded"]);
+  expect(names(s.events)).toEqual(["WatchEnded", "Item"]);
+  expect(items(s.events)).toEqual([[CALL, "run-1", "completed", false, 0]]);
 });

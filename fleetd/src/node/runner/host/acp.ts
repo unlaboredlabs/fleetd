@@ -204,6 +204,9 @@ function outputOf(update: Record<string, any>): string | undefined {
 
 /** What a command agy runs on in the background shows as its output until it exits. */
 export const BACKGROUND_OUTPUT = "Running in the background: the agent is woken when it exits.";
+/** How long agy stays quiet once the last step of a turn it woke into by itself told its usage, before that turn ends:
+ * its words come within moments of that usage, before or after it, all at once or streamed. */
+export const WOKE_QUIET_MS = 5_000;
 
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
@@ -244,9 +247,11 @@ export class AcpDriver {
   #thoughts = 0;
   #reply = "";
   #woken: string | undefined;
-  /** The woken turn's model step told its usage before any of its words: agy sends a reply that comes in one piece and
-   * its usage either way round, so those words, when they come, are its end. */
-  #wokeUsage = false;
+  /** The woken turn's last model step told its usage with no call of its open: its words, before or after that usage
+   * (agy sends them either way round), are all that is left of it, and the turn ends once agy goes quiet (`quiet`). */
+  #wokeDone = false;
+  /** When agy last said anything: the woken turn ends WOKE_QUIET_MS past it. */
+  #heardMs = 0;
   #minted = 0;
   #stderrTail = "";
   #runStderr = "";
@@ -394,6 +399,7 @@ export class AcpDriver {
     }
     if (!m || m.jsonrpc !== "2.0") return undefined;
     const out: AcpOut = { events: [], replies: [] };
+    this.#heardMs = now.ms;
     if (typeof m.method === "string") {
       if (m.id !== undefined) this.#agentRequest(m.id, m.method, rec(m.params) ?? {}, now, out);
       else if (m.method === "session/update") this.#update(rec(m.params?.update) ?? {}, now, out);
@@ -650,12 +656,14 @@ export class AcpDriver {
   }
 
   #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
-    const completed = typeof outcome === "object" && "Completed" in outcome;
+    // A turn that ended with its reply, or that a steer took over at its end (not one fleetd cancelled).
+    const completed = typeof outcome === "object" && ("Completed" in outcome || ("Superseded" in outcome && !(this.#active === runId && this.#cancelled)));
     for (const [id, tool] of [...this.#tools]) {
       if (tool.runId !== runId) continue;
       this.#tools.delete(id);
       // A command agy still runs as its turn ends normally runs on in the background (`IsDaemon`, or one past its
-      // `WaitMsBeforeAsync`), and agy wakes the agent by itself when it exits. Its call ends as Claude's
+      // `WaitMsBeforeAsync`), and agy wakes the agent by itself when it exits; so does one a steer took the turn over
+      // from. Its call ends as Claude's
       // `run_in_background` does, so the node keeps agy up for it (sessions `#watching`); any other call is cut off.
       if (!this.#fx && completed && tool.kind.type === "command") {
         this.#background.set(id, tool);
@@ -721,8 +729,27 @@ export class AcpDriver {
     }
   }
 
+  /** When the turn agy woke into by itself ends unless agy says more: WOKE_QUIET_MS after it last spoke, once its last
+   * step told its usage with no call open. Undefined while it may go on: a call open, or a step not done yet. */
+  quietAt(): number | undefined {
+    const runId = this.#woken;
+    if (runId === undefined || this.#active !== runId || !this.#wokeDone) return undefined;
+    if ([...this.#tools.values()].some((t) => t.runId === runId)) return undefined;
+    return this.#heardMs + WOKE_QUIET_MS;
+  }
+
+  /** The turn agy woke into by itself ends, its reply whole, when it is due (`quietAt`): agy answers no prompt for it,
+   * and nothing it sends marks its end, its usage coming before or after its last words. */
+  quiet(now: Now): AcpOut | undefined {
+    const at = this.quietAt();
+    if (at === undefined || now.ms < at) return undefined;
+    const out: AcpOut = { events: [], replies: [] };
+    this.#endWoken(this.#woken!, now, out);
+    return out;
+  }
+
   #endWoken(runId: string, now: Now, out: AcpOut): void {
-    this.#wokeUsage = false;
+    this.#wokeDone = false;
     this.#flush(now, out);
     this.#end(runId, this.#replied(now), undefined, now, out);
     this.#next(now, out);
@@ -732,7 +759,7 @@ export class AcpDriver {
   #wake(now: Now, out: AcpOut): string {
     const runId = `woke-${now.ms}-${++this.#minted}`;
     this.#woken = runId;
-    this.#wokeUsage = false;
+    this.#wokeDone = false;
     this.#begin(runId, now, out);
     return runId;
   }
@@ -751,7 +778,6 @@ export class AcpDriver {
         if (!this.#text.id) this.#text = { id: `${runId}:m${++this.#text.n}`, text: "", n: this.#text.n };
         this.#text.text += text;
         out.events.push({ Delta: { message_id: this.#text.id, append: text } });
-        if (this.#wokeUsage && this.#woken === runId) this.#endWoken(runId, now, out);
         return;
       }
       case "agent_thought_chunk": {
@@ -773,7 +799,7 @@ export class AcpDriver {
         let tool = this.#tools.get(id) ?? ended;
         if (!tool) {
           // The woken turn's model step goes on with a call: its words are yet to come.
-          this.#wokeUsage = false;
+          this.#wokeDone = false;
           const [k, title] = toolKind(u, this.#servers);
           tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
           this.#tools.set(id, tool);
@@ -816,12 +842,9 @@ export class AcpDriver {
       case "usage_update": {
         const amount = usdAmount(u.cost);
         if (amount !== undefined) this.#sessionCostUsd = amount;
-        // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it, or, when agy
-        // tells the usage first (a reply in one piece), with the words that follow it.
-        if (this.#woken !== undefined && this.#woken === runId) {
-          if (this.#text.text || this.#reply) this.#endWoken(runId, now, out);
-          else if (![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeUsage = true;
-        }
+        // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
+        // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
+        if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
         return;
       }
     }

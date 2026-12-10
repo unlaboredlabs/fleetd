@@ -18,22 +18,25 @@ export const UNARMED_WAIT_DONE_NOTE = "ended saying it waits, with nothing armed
 /** How much of the end of the turn's last message is read: the claim is in its last words. */
 const TAIL_CHARS = 600;
 
-/** "Waiting for the benchmark", "waiting on both suites", "I'll wait until it finishes", "running in the background",
- * "once it finishes". */
+/** The agent's own wait, in a clause of its words: one that starts "waiting for/on/until" ("Waiting for the benchmark",
+ * "…; waiting for both to finish", "I'm still waiting on it"), "I'll wait", or "I'll report back when it finishes". What
+ * the work does ("the spinner hides when the upload finishes", "the server keeps running in the background") is not. */
 const WAITS =
-  /\b(?:wait(?:ing)?\s+(?:for|on|until|till)\b|(?:i(?:'ll|’ll| will| am going to|'m going to)|let me|going to)\s+wait\b|(?:running|runs|run|started|start|kicked off)\b[^.!?\n]{0,60}\bin the background\b|(?:once|when|after)\s+(?:it|they|that|this|both|all|each|the\s+[^.!?\n]{1,50}?)\s+(?:finish(?:es)?|complete[sd]?|end(?:s)?|exit(?:s)?|(?:is|are)\s+(?:done|finished|complete))\b)/i;
+  /^(?:(?:and|so|now|still|then|currently)\s+)*(?:(?:i(?:'m|’m| am)|we(?:'re|’re| are)|i(?:'ll|’ll| will) be)\s+(?:(?:now|still|currently|just)\s+)*)?waiting\s+(?:for|on|until|till)\b|\b(?:i(?:'ll|’ll| will| am going to|'m going to|’m going to)|let me|we(?:'ll|’ll| will))\s+(?:(?:now|just|then)\s+)?(?:wait\b|(?:report back|check back|follow up|resume|continue|carry on|pick (?:it|this) up)\b[^.!?;\n]{0,80}\b(?:once|when|after|as soon as)\b)/i;
 
 /** A wait on a person, a review, a PR's CI or the merge train, which wake a writer themselves; or no wait at all. */
 const NOT_A_JOB =
-  /\b(?:not|no longer|nothing|never|no need|don't|do not|without|instead of|stop(?:ped)?)\b[^.!?\n]{0,20}\bwait|\b(?:review(?:er|s)?|train|merge[sd]?|lead|answer|reply|replies|approv\w*|person|human|user|sign[- ]?in|PRs?|pull request|CI)\b/i;
+  /\b(?:not|no longer|nothing|never|no need|don't|do not|without|instead of|stop(?:s|ped)?)\b[^.!?\n]{0,20}\bwait|\b(?:review(?:er|s)?|train|merge[sd]?|lead|answer|reply|replies|approv\w*|person|human|user|sign[- ]?in|PRs?|pull request|CI)\b/i;
 
 /** Whether the end of `text`, a turn's last message, says the agent waits on a job. Only its last paragraph counts,
- * sentence by sentence: a sentence about a wait on a person, a review, a PR or the merge train, or one denying any wait,
- * doesn't. */
+ * clause by clause: one about a wait on a person, a review, a PR or the merge train, or one denying any wait, doesn't. */
 export function claimsWaiting(text: string): boolean {
   const tail = text.trim().slice(-TAIL_CHARS);
   const paragraph = tail.split(/\n\s*\n/).pop() ?? "";
-  return paragraph.split(/(?<=[.!?])\s+|\n+/).some((sentence) => WAITS.test(sentence) && !NOT_A_JOB.test(sentence));
+  return paragraph
+    .split(/(?<=[.!?;:])\s+|\n+/)
+    .map((clause) => clause.replace(/^[\s*_>#`-]+/, ""))
+    .some((clause) => WAITS.test(clause) && !NOT_A_JOB.test(clause));
 }
 
 export type UnarmedWaitInput = {
