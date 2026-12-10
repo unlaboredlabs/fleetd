@@ -10,7 +10,6 @@ import { oneLine } from "../leads/text.ts";
 import { capSet } from "../slots/cap.ts";
 import { chat } from "../chat/index.ts";
 import { taskStopped } from "../checklist/index.ts";
-import { mention } from "../people/mention.ts";
 import { nowMs } from "../store/time.ts";
 import type { Task, TodoItem } from "../../shared/contracts.ts";
 import { tasks } from "./index.ts";
@@ -93,15 +92,15 @@ export function register(tools: Registry): void {
       console.warn("a stopped agent's checklist items were not moved back:", error);
     }
     try {
-      chat(hub).systemLine(r, stoppedLine(caller.person ? mention(caller.person) : undefined, task, moved.length, now));
+      chat(hub).activity(r, { kind: "agent", label: stoppedLine(caller.person?.name, task, moved.length, now) });
     } catch (error) {
-      console.warn("a stopped agent's chat line was not posted:", error);
+      console.warn("a stopped agent's activity was not recorded:", error);
     }
     const back = moved.length === 0 ? "" : ` Its checklist ${moved.length === 1 ? "item" : "items"} ${moved.map((i) => i.id).join(", ")} went back to todo.`;
     leadWakes(hub).trigger(r, {
       kind: "line",
       line: "human",
-      text: `- ${task.taskId} stopped by the human: ${oneLine(task.title, 80)}; its slot is free.${back} The chat already says so: don't repeat it. Start it again only if they ask.`,
+      text: `- ${task.taskId} stopped by the human: ${oneLine(task.title, 80)}; its slot is free.${back} Activity records it; reply (quiet) unless something else needs them. Start it again only if they ask.`,
     });
     return { task, next: `${task.taskId} is stopped and its slot is free. Its lead is told now.` };
   });

@@ -418,16 +418,17 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     },
     tellPerson: (r, text) => {
       try {
-        chat(hub).systemLine(r, text);
+        chat(hub).activity(r, { kind: "worktree", tone: "warning", label: text });
       } catch (error) {
-        console.warn("a line for the person was not posted:", error);
+        console.warn("an activity for the person was not recorded:", error);
       }
     },
     tellKept: (r, kept, text) => {
       try {
-        chat(hub).add(r, { author: "system", text, worktreesKept: kept });
+        const detail = kept.items.map((i) => `${i.title}: ${i.path}`).join("; ");
+        chat(hub).activity(r, { kind: "worktree", label: text, ...(detail ? { detail } : {}) });
       } catch (error) {
-        console.warn("the worktrees kept were not posted:", error);
+        console.warn("the worktrees kept were not recorded:", error);
       }
     },
     globalDecision: (key) => {

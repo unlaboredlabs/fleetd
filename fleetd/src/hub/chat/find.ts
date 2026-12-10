@@ -12,7 +12,7 @@ import type { Database } from "bun:sqlite";
 import type { ChatAuthor, ChatFindHas, ChatMessage, PersonId, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { FIND_COUNT_CAP, indexed as isIndexed, indexedText, type Term } from "./find_rules.ts";
-import { parse } from "./rules.ts";
+import { parse, visibleChatSql } from "./rules.ts";
 
 /** A search: its terms and filters, newest first from before message number `beforeN`. */
 export type FindQuery = {
@@ -185,7 +185,7 @@ export function timeTags(sinceMs: number | undefined, untilMs: number | undefine
 export function find(conn: Database, r: ProjectRef, asked: FindQuery): Found {
   const q = bounded(conn, r, asked);
   const indexing = unfilled(conn) > 1 ? ({ indexing: true } as const) : {};
-  let where = "chat_find MATCH ?1 AND f.rowid < ?2 AND m.machine_id = ?3 AND m.project_id = ?4";
+  let where = `chat_find MATCH ?1 AND f.rowid < ?2 AND m.machine_id = ?3 AND m.project_id = ?4 AND ${visibleChatSql("m.data")}`;
   const args: (string | number)[] = [matchOf(r, q), q.beforeN ?? Number.MAX_SAFE_INTEGER, r.machineId, r.projectId];
   if (q.sinceMs !== undefined) {
     args.push(q.sinceMs);

@@ -136,7 +136,7 @@ export interface TrainHost {
   workstreamGoal?(workstreamId: string): string | undefined;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
-  /** One author=system line in the project's chat (Chat.systemLine); never throws. Absent: the chat gets none. */
+  /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
   tellPerson?(projectRef: ProjectRef, text: string): void;
   /** The project's branch prefix (its policy's `branchPrefix`, default `fleetd/`); undefined when unreadable now. */
   branchPrefix(projectRef: ProjectRef): Promise<string | undefined>;

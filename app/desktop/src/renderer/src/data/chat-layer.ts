@@ -370,13 +370,17 @@ export const createChatActions = (
     const generation = store.getState().generation;
     const r = await stopCall({ projectRef: refOf(key), clientRequestId: crypto.randomUUID() });
     if (r.ok) {
-      // Its line shows now; the chat.message event carrying it again is the same message.
+      // Newer hubs emit `chat.activity` (`endsWait: true`) and omit `message`; older hubs still return a message.
       const { message } = r.output;
+      const atMs = now() + (store.getState().live.skewMs ?? 0);
       update((st) => {
+        if (st.generation !== generation) return {};
         const chat = st.chats[key];
-        return chat !== undefined && (chat.loaded || chat.cached === true) && st.generation === generation
-          ? { chats: { ...st.chats, [key]: mergeOwn(chat, message) } }
-          : {};
+        const nextWait = { chatWaitEnds: { ...st.chatWaitEnds, [key]: Math.max(st.chatWaitEnds?.[key] ?? 0, atMs) } };
+        if (message !== undefined && message.seq > 0 && chat !== undefined && (chat.loaded || chat.cached === true)) {
+          return { ...nextWait, chats: { ...st.chats, [key]: mergeOwn(chat, message) } };
+        }
+        return nextWait;
       });
       return { t: r.output.stopped ? "stopped" : "idle" };
     }

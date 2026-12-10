@@ -158,6 +158,30 @@ export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.bl
 
 export const itemOpen = (item: ChatItem) => (item as { state?: string }).state === "open";
 
+/** True when `m` is an inline wait on the person (open approval, secret/sign-in form, 1Password import, or held memory rule). */
+export function isWaitingChatItem(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
+  if (m.item !== undefined) return itemOpen(m.item);
+  if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
+  if (m.author === "system") return m.remembered?.hold === "waiting";
+  return false;
+}
+
+/** Whether a stored chat row shows in the chat view: only messages and what currently waits on the person. */
+export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
+  if (m.item !== undefined) return itemOpen(m.item);
+  if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
+  if (m.author === "system") return m.remembered?.hold === "waiting";
+  return true;
+}
+
+/** SQL predicate matching `isChatVisible` on a `chat_messages` row's JSON column `col`. */
+export const visibleChatSql = (col = "data"): string => `(
+  (json_extract(${col}, '$.item') IS NOT NULL AND json_extract(${col}, '$.item.state') = 'open')
+  OR (json_extract(${col}, '$.vaultImport') IS NOT NULL AND json_extract(${col}, '$.vaultImport.state') = 'open')
+  OR (json_extract(${col}, '$.item') IS NULL AND json_extract(${col}, '$.vaultImport') IS NULL
+      AND (json_extract(${col}, '$.author') != 'system' OR json_extract(${col}, '$.remembered.hold') = 'waiting'))
+)`;
+
 /** Whether `messages` need someone, by `waitsOn`'s rule, every person counted as on the hub. */
 export const needsYou = (messages: ChatMessage[]): boolean => waitsOn(messages, messages, () => true).needsYou;
 

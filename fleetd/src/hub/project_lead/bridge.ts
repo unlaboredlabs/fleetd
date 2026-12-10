@@ -13,6 +13,7 @@ import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { chat, noteSent, sendAsAgent } from "../chat/index.ts";
+import { pairHeldWake } from "../chat/lead_text.ts";
 import { read as readChecklist } from "../checklist/index.ts";
 import { workstreamGet, workstreamsList } from "../orders/workstreams.ts";
 import { events } from "../store/events.ts";
@@ -302,10 +303,14 @@ export async function projectMessage(hub: Hub, from: ProjectRef, call: ProjectMe
   const lead: LeadText = { handle, ...(replied !== undefined ? { reply: replied } : {}) };
   const sent = await (found.sendAsAgent ?? sendAsAgent)(hub, toRef, by, text, `ask:${handle}`, lead);
   await (found.noteSent ?? noteSent)(hub, from, by, text, `sent:${handle}`, { ...lead, to: to.title });
-  // The text that holds the pair: both chats say so once, and how it resumes.
+  // The text that holds the pair: transient status + Activity and wake both leads so they can tell the person if needed.
   if (first === undefined && held(c, from, toRef)) {
     const line = heldLine(by, to.title);
-    for (const r of [from, toRef]) chat(hub).add(r, { author: "system", text: line, source: `pair-held:${handle}` });
+    const wake = pairHeldWake(by, to.title);
+    for (const r of [from, toRef]) {
+      chat(hub).activity(r, { kind: "info", tone: "warning", label: `Messages between ${by} and ${to.title} paused`, detail: line });
+      leadWakes(hub).trigger(r, { kind: "line", line: "event", text: wake });
+    }
   }
   const waiting = typeof sent.leadWaiting === "string" ? sent.leadWaiting : undefined;
   return {

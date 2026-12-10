@@ -14,6 +14,7 @@ import type {
   AutomationTrigger,
   ChatMessage,
   Decision,
+  MemoryChange,
   MemoryRefreshJob,
   MemoryRefreshRun,
   ProjectRef,
@@ -37,9 +38,11 @@ import { prompts } from "../prompts/store.ts";
 import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import { putMemoryChange } from "./changes_store.ts";
 import { INDEX_FILE, Memory, projectTarget, userTarget, youTarget } from "./index.ts";
 import { getRun, listed, putLineItems, putRun, type Run, youOver } from "./refresh_store.ts";
 import { tick as tidyTick } from "./tidy.ts";
+import { reserveMessageId } from "./tidy_store.ts";
 import { allowedTools, AT_KEY, DEFAULT_AT, nextNight, nightDue, parseTime, prompt, refreshedSummary, RUN_LIMIT_MS, sign, type Time } from "./refresh_rules.ts";
 
 export { allowedTools, AT_KEY, DEFAULT_AT, nextNight, nightDue, prompt, refreshedSummary, RUN_LIMIT_MS } from "./refresh_rules.ts";
@@ -248,10 +251,10 @@ export async function tick(hub: Hub, launcher: Launcher = refreshPorts(hub).laun
       ran(hub, r, run, outcome(night, "schedule", "skipped", [], QUIET));
       continue;
     }
-    // A node too old to hold the session to its memory tools: tried again on the next pass, and the chat says so once.
+    // A node too old to hold the session to its memory tools: tried again on the next pass, and Activity notes it once.
     if (refreshPorts(hub).lacks(r.machineId, CAP_ALLOWED_ONLY)) {
       if (run.skippedMs !== night) {
-        chat(hub).systemLine(r, `Memory refresh skipped: ${tooOld(r)}`);
+        chat(hub).activity(r, { kind: "memory", tone: "warning", label: `Memory refresh skipped: ${tooOld(r)}` });
         run.skippedMs = night;
         ran(hub, r, run, outcome(night, "schedule", "skipped", [], tooOld(r)));
       }
@@ -360,8 +363,13 @@ export function finish(hub: Hub, r: ProjectRef, completed: boolean): void {
     ? outcome(started, trigger, "done", items)
     : outcome(started, trigger, "failed", items, "It failed or ran past its hour, and was stopped; the next one reads the same chat again.");
   if (items.length > 0) {
-    const { message } = chat(hub).add(r, { author: "system", text: refreshedSummary(items), memoryRefreshed: listed(items) });
-    putLineItems(hub.db, r, message.messageId, items);
+    const id = reserveMessageId(hub.db);
+    const now = hub.clock.now();
+    const text = refreshedSummary(items);
+    const change: MemoryChange = { messageId: id, projectRef: r, createdAt: isoMs(now), text, memoryRefreshed: listed(items) };
+    putMemoryChange(hub.db, change, now);
+    putLineItems(hub.db, r, id, items);
+    chat(hub).activity(r, { kind: "memory_refreshed", label: text, memoryId: id });
   }
   if (completed && run.readTo !== undefined) run.watermark = Math.max(run.watermark, run.readTo);
   delete run.threadId;

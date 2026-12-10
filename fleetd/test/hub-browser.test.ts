@@ -5,6 +5,7 @@ import { endOutlived, get, OUTLIVED_NOTE } from "../src/hub/browser/store.ts";
 import { ENDED_ASKING } from "../src/hub/browser/tools.ts";
 import { TURN_WAIT_MS } from "../src/hub/machine_roles/places.ts";
 import { steerTasks } from "../src/hub/steer/index.ts";
+import { events } from "../src/hub/store/events.ts";
 import type { BrowserSession } from "../src/shared/contracts.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { addMachine, addProject, agent, as, caller, fakeSocket, testHub } from "./screens_helpers.ts";
@@ -137,8 +138,9 @@ test("a bot's lead pays at a checkout: never a trading site, only with its card,
   expect((await t.calls.call(lead, { op: "purchase_claim", requestId: opened.requestId, sessionId: S1 })).error?.code).toBe("forbidden");
   const filled = await t.calls.call(lead, { op: "purchase_filled", requestId: opened.requestId, ok: true, typed: true, message: "card filled" });
   expect(filled.error).toBeUndefined();
-  const texts = t.hub.db.all<{ data: string }>("SELECT data FROM chat_messages").map((r) => JSON.parse(r.data).text as string);
-  expect(texts.some((x) => x.startsWith("Paid 12.50 EUR at A shop with"))).toBe(true);
+  const acts = events(t.hub).page(0).events.filter((e) => e.type === "chat.activity").map((e) => (e.data as { label: string }).label);
+  expect(acts.some((x) => x.startsWith("Paid 12.50 EUR at A shop with"))).toBe(true);
+  expect(t.hub.db.all<{ data: string }>("SELECT data FROM chat_messages").filter((r) => JSON.parse(r.data).author === "system")).toEqual([]);
 });
 
 test("a lead's secure input waits for the person, and only its asking session claims it", async () => {

@@ -13,6 +13,7 @@ import { anyRole, canonical, failedTest, forBot, forSession, isOauthToken, type 
 
 export {
   connectedLine,
+  connectedSplit,
   failedTest,
   forBot,
   forSession,

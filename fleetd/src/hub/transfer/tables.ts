@@ -52,6 +52,7 @@ export const CARRIED = [
   "mcp_secret_forgets",
   "mcp_servers",
   "mcp_settings",
+  "memory_changes",
   "memory_imports",
   "memory_lines",
   "memory_refresh_lines",

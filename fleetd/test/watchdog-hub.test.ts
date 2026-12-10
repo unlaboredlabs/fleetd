@@ -11,7 +11,9 @@ import { FROZEN_CARRIES_LINE, FROZEN_LINE, start as startLeads, stuckLine } from
 import { link } from "../src/hub/link/server.ts";
 import { CAP_LAUNCH_AHEAD } from "../src/shared/node_link.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { events } from "../src/hub/store/events.ts";
 import { hubWatch, ORPHAN_PROMPT_RETRY_MS, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
+import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
 import type { MachineEvent, RunInfo, SessionCall, SessionSummary, ThreadEvent, ThreadItem } from "../src/shared/sessions.ts";
 import { eventsOf } from "./people-kit.ts";
 import { AT, kit } from "./work-kit.ts";
@@ -22,6 +24,11 @@ const settle = () => Bun.sleep(1);
 const runOf = (id: string, status: RunInfo["status"] = "running", extra: Partial<RunInfo> = {}): RunInfo => ({ id, status, ordinal: 1, ...extra });
 const running = (runId: string): Partial<SessionSummary> => ({ status: "running", activeRunId: runId, latestRun: runOf(runId) });
 const ended = (runId: string, extra: Partial<RunInfo> = {}): Partial<SessionSummary> => ({ status: "idle", latestRun: runOf(runId, "completed", extra) });
+const activityLabels = (hub: Parameters<typeof events>[0], r: ProjectRef) =>
+  events(hub)
+    .page(0, ["chat.activity"])
+    .events.filter((e) => e.machineId === r.machineId && e.projectId === r.projectId)
+    .map((e) => (e.data as ChatActivityEventData).label);
 
 /** A node on `devbox` that answers every call at once, and a watchdog over the hub's own watch. */
 async function standIn() {
@@ -329,16 +336,17 @@ test("a lead's run the watchdog stopped is no longer working, though its node ne
   // The interrupt took nothing: the node still says the run is on.
   expect(store(n.hub).threadGet({ machineId: "devbox", threadId: "s1" })?.thread.status).toBe("running");
   expect(leadWorking(n.hub, r)).toBe(false);
-  const said = () => chat(n.hub).page(r, undefined, undefined, 10).messages.filter((m) => m.author === "system");
+  const said = () => activityLabels(n.hub, r);
   for (let i = 0; i < 100 && said().length === 0; i++) await Bun.sleep(10);
-  expect(said().map((m) => m.text)).toEqual(["The lead stopped making progress, so fleetd stopped its turn. It carries on by itself."]);
+  expect(chat(n.hub).page(r, undefined, undefined, 10).messages).toEqual([]);
+  expect(said()).toEqual(["The lead stopped making progress, so fleetd stopped its turn. It carries on by itself."]);
   // Its next run is a turn like any other; stalled again with no completed turn between, it waits for the person.
   await n.set("s1", running("r2"));
   expect(leadWorking(n.hub, r)).toBe(true);
   await n.minutes(10);
   expect(leadWorking(n.hub, r)).toBe(false);
   for (let i = 0; i < 100 && said().length < 2; i++) await Bun.sleep(10);
-  expect(said().map((m) => m.text)[1]).toBe("The lead stopped making progress, so fleetd stopped its turn. Your next message starts it again.");
+  expect(said()[1]).toBe("The lead stopped making progress, so fleetd stopped its turn. Your next message starts it again.");
   n.end();
 });
 
@@ -355,7 +363,7 @@ test("a lead's stopped run its machine never ends starts the lead again, and its
   await n.link();
   await n.minutes(10);
   expect(n.interrupts().length).toBeGreaterThanOrEqual(1);
-  const said = () => chat(n.hub).page(r, undefined, undefined, 10).messages.filter((m) => m.author === "system").map((m) => m.text);
+  const said = () => activityLabels(n.hub, r);
   for (let i = 0; i < 200 && !said().includes(FROZEN_LINE); i++) await Bun.sleep(10);
   expect(said()).toEqual(["The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.", FROZEN_LINE]);
   const lead = leads(n.hub).records.leadGet(r);
@@ -400,7 +408,7 @@ test(`a second stall that waits for the person, never ended by its machine, star
   // Within the grace, the person writes, as the line asked: it goes into the frozen turn, which never reads it.
   if (asked) chat(n.hub).add(r, { author: "human", text: "Are you there?", request: "k:1", by: "a person" });
   await pass();
-  const said = () => chat(n.hub).page(r, undefined, undefined, 10).messages.filter((m) => m.author === "system").map((m) => m.text);
+  const said = () => activityLabels(n.hub, r);
   for (let i = 0; i < 200 && !said().includes(FROZEN_LINE); i++) await Bun.sleep(10);
   expect(said()).toEqual([
     "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",
@@ -434,7 +442,7 @@ test("a lead's stopped run that its machine ends in time is not started again", 
   grace?.();
   await Bun.sleep(50);
   expect(leads(n.hub).records.leadGet(r)?.sessionGeneration).toBe(1);
-  expect(chat(n.hub).page(r, undefined, undefined, 10).messages.map((m) => m.text)).not.toContain(FROZEN_LINE);
+  expect(activityLabels(n.hub, r)).not.toContain(FROZEN_LINE);
   n.end();
 });
 
@@ -448,7 +456,7 @@ test("a lead that stalls on every run is started again twice for the same messag
   startLeads(n.hub, { sleep: () => Promise.resolve() });
   await n.link();
   chat(n.hub).add(r, { author: "human", text: "Ship the fix?", request: "k:1", by: "a person" });
-  const said = () => chat(n.hub).page(r, undefined, undefined, 20).messages.filter((m) => m.author === "system").map((m) => m.text);
+  const said = () => activityLabels(n.hub, r);
   // Each session's run freezes: it runs, sends nothing, and its machine never ends it.
   for (let run = 1; run <= 3; run++) {
     const thread = leads(n.hub).records.leadGet(r)!.threadId;
@@ -546,7 +554,7 @@ test("an orphaned waiting lead whose re-drive fails stalls after STALL_MS, inter
   expect(n.stalls()[0]?.data).toMatchObject({ reason: "stalled", runId: "r1", inTool: false, thresholdSec: 600 });
   expect(n.stalls()[0]?.summary).toBe('"work lead-stuck" on devbox stalled: no progress for 10 min while waiting on a tool prompt, so fleetd interrupted it');
   expect(n.interrupts().some((c) => c.sessionId === "lead-stuck" && c.runId === "r1")).toBe(true);
-  const said = () => chat(n.hub).page(r, undefined, undefined, 10).messages.filter((m) => m.author === "system").map((m) => m.text);
+  const said = () => activityLabels(n.hub, r);
   for (let i = 0; i < 200 && !said().includes(FROZEN_LINE); i++) await Bun.sleep(10);
   expect(said()).toEqual([
     "The lead stopped making progress, so fleetd stopped its turn. It carries on by itself.",

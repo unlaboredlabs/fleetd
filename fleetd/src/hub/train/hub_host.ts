@@ -403,9 +403,9 @@ export class HubHost implements TrainHost {
 
   tellPerson(r: ProjectRef, text: string): void {
     try {
-      chat(this.hub).systemLine(r, text);
+      chat(this.hub).activity(r, { kind: "train", label: text });
     } catch (error) {
-      console.warn("train: a line for the person was not posted:", error);
+      console.warn("train: an activity line for the person was not posted:", error);
     }
   }
 }

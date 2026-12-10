@@ -12,8 +12,9 @@ import { PEOPLE_ONLY, type PeopleOnly } from "../src/hub/projects/people_only.ts
 import { projectSettings } from "../src/hub/projects/settings.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { events } from "../src/hub/store/events.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
-import type { ChatMessage, ProjectRef } from "../src/shared/contracts.ts";
+import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { refusal as refusalOf } from "./people-kit.ts";
 import { type Answer, gh, node, settle } from "./project-kit.ts";
@@ -54,53 +55,59 @@ async function rig(answer: Answer = () => undefined) {
     if ("error" in frame) throw new Error(`${call.op}: ${JSON.stringify(frame.error)}`);
     return frame.result;
   };
-  const lines = () => chat(k.hub).page(NOTES, undefined, undefined, 50).messages.filter((m: ChatMessage) => m.setupChanged !== undefined);
-  const undo = (m: ChatMessage, by = ada) => k.call(by, "project_setup_undo", { projectRef: NOTES, messageId: m.messageId });
+  const lines = () =>
+    events(k.hub)
+      .page(0, ["chat.activity"])
+      .events.filter((e) => e.machineId === NOTES.machineId && e.projectId === NOTES.projectId)
+      .map((e) => e.data as ChatActivityEventData)
+      .filter((d) => d.setupId !== undefined);
+  const undo = (m: ChatActivityEventData, by = ada) => k.call(by, "project_setup_undo", { projectRef: NOTES, messageId: m.setupId });
   const names = () => repos.of(db, NOTES).map((r) => r.name);
   return { ...k, n, db, wakes, send, lead, lines, undo, names };
 }
 
 const refusal = (frame: LeadResultFrame) => ("error" in frame ? frame.error : undefined);
 
-test("a lead adds a repo by path and takes it out; each is one line, and a person's Undo puts each back", async () => {
+test("a lead adds a repo by path and takes it out; each is recorded in Activity, and a person's Undo puts each back", async () => {
   const k = await rig();
   const out = await k.lead({ op: "repo_add", path: "/home/me/src/api/" });
   expect(out).toMatchObject({ op: "repo_add", repo: "api", path: "/home/me/src/api" });
   expect(out.next).toContain("spawn_agent takes it with repo");
   expect(k.names()).toEqual(["api"]);
-  expect(k.lines().map((m) => [m.author, m.text, m.setupChanged])).toEqual([["system", "Added the repo api", { kind: "repo_added", names: ["api"] }]]);
+  expect(chat(k.hub).page(NOTES, undefined, undefined, 50).messages).toEqual([]);
+  expect(k.lines().map((d) => [d.label, d.setupKind])).toEqual([["Added the repo api", "repo_added"]]);
 
   const gone = await k.lead({ op: "repo_remove", repo: "api" });
   expect(gone).toMatchObject({ removed: "api", cancelled: [] });
   expect(k.names()).toEqual([]);
-  expect(k.lines().map((m) => m.text)).toEqual(["Added the repo api", "Removed the repo api"]);
+  expect(k.lines().map((d) => d.label)).toEqual(["Added the repo api", "Removed the repo api"]);
   expect(refusal(await k.send("th-lead", { op: "repo_remove", repo: "api" }))?.code).toBe("not_found");
 
   // Undo is a person's: an agent's key and a read-only one are refused, and nothing changes.
-  const [added, removed] = k.lines() as [ChatMessage, ChatMessage];
-  expect(await k.refused(key("operate"), "project_setup_undo", { projectRef: NOTES, messageId: removed.messageId })).toBe("forbidden");
-  expect(await k.refused(key("read", { human: true }), "project_setup_undo", { projectRef: NOTES, messageId: removed.messageId })).toBe("forbidden");
-  expect(await k.refused(ada, "project_setup_undo", { projectRef: { machineId: "devbox", projectId: "site" }, messageId: removed.messageId })).toBe("not_found");
+  const [added, removed] = k.lines() as [ChatActivityEventData, ChatActivityEventData];
+  expect(await k.refused(key("operate"), "project_setup_undo", { projectRef: NOTES, messageId: removed.setupId })).toBe("forbidden");
+  expect(await k.refused(key("read", { human: true }), "project_setup_undo", { projectRef: NOTES, messageId: removed.setupId })).toBe("forbidden");
+  expect(await k.refused(ada, "project_setup_undo", { projectRef: { machineId: "devbox", projectId: "site" }, messageId: removed.setupId })).toBe("not_found");
   expect(k.names()).toEqual([]);
 
-  // Undoing the remove adds it back under its name; the line says Undone, and the lead hears of it with its next wake.
-  expect(await k.ok(ada, "project_setup_undo", { projectRef: NOTES, messageId: removed.messageId })).toEqual({ ok: true });
+  // Undoing the remove adds it back under its name; Activity records it undone, and the lead hears of it with its next wake.
+  expect(await k.ok(ada, "project_setup_undo", { projectRef: NOTES, messageId: removed.setupId })).toEqual({ ok: true });
   expect(k.names()).toEqual(["api"]);
-  expect(k.lines()[1]?.setupChanged).toEqual({ kind: "repo_removed", names: ["api"], undone: true });
+  expect(k.lines().at(-1)).toMatchObject({ setupId: removed.setupId, setupKind: "repo_removed", undone: true });
   expect(k.wakes.at(-1)).toEqual({
     kind: "line",
     line: "quiet",
     text: 'Ada undid a setup change of yours: "Removed the repo api". It is as it was before; make it again only if they ask.',
   });
-  expect(await k.ok(ada, "project_setup_undo", { projectRef: NOTES, messageId: removed.messageId })).toEqual({ ok: true, next: "Already undone." });
+  expect(await k.ok(ada, "project_setup_undo", { projectRef: NOTES, messageId: removed.setupId })).toEqual({ ok: true, next: "Already undone." });
 
   // Undoing the add takes it out, and the node forgets the checkout the add registered; its files stay.
   const checkout = repos.of(k.db, NOTES)[0]?.checkout.projectId;
-  expect(await k.ok(ada, "project_setup_undo", { projectRef: NOTES, messageId: added.messageId })).toEqual({ ok: true, next: "Its checkout stays on disk at /home/me/src/api." });
+  expect(await k.ok(ada, "project_setup_undo", { projectRef: NOTES, messageId: added.setupId })).toEqual({ ok: true, next: "Its checkout stays on disk at /home/me/src/api." });
   expect(k.names()).toEqual([]);
   expect(k.n.calls.filter((c) => c.op === "project_remove")).toEqual([{ op: "project_remove", projectId: checkout as string }]);
-  expect(k.lines().map((m) => m.setupChanged?.undone)).toEqual([true, true]);
-  expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_changes").get()).toEqual({ n: 0 });
+  expect(k.lines().filter((d) => d.undone === true).map((d) => d.setupId)).toEqual([removed.setupId, added.setupId]);
+  expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_changes WHERE undone_ms IS NULL").get()).toEqual({ n: 0 });
 });
 
 test("the setup calls are a lead's, for its own bot: a task, a person's shell and another bot's session are refused", async () => {
@@ -160,7 +167,12 @@ test("a repo call that names another bot is refused the same way", async () => {
 
 // ---- project_setup.
 
-const setupLines = (hub: Hub, r: ProjectRef) => chat(hub).page(r, undefined, undefined, 50).messages.filter((m: ChatMessage) => m.setupChanged !== undefined);
+const setupLines = (hub: Hub, r: ProjectRef) =>
+  events(hub)
+    .page(0, ["chat.activity"])
+    .events.filter((e) => e.machineId === r.machineId && e.projectId === r.projectId)
+    .map((e) => e.data as ChatActivityEventData)
+    .filter((d) => d.setupId !== undefined);
 
 /** Shop (p1) on devbox with a vault, its lead (th-lead) and a task of it; `files` are what the node reads from the lead's working directory. */
 async function setupRig(files: Record<string, Uint8Array> = {}) {
@@ -194,7 +206,7 @@ async function setupRig(files: Record<string, Uint8Array> = {}) {
     return frame.result;
   };
   const lines = () => setupLines(k.hub, PROJECT);
-  const undo = (m: ChatMessage | undefined, by = k.ownerDevice) => k.call<{ ok: true; next?: string }>(by, "project_setup_undo", { projectRef: PROJECT, messageId: m?.messageId });
+  const undo = (m: ChatActivityEventData | undefined, by = k.ownerDevice) => k.call<{ ok: true; next?: string }>(by, "project_setup_undo", { projectRef: PROJECT, messageId: m?.setupId });
   const shop = () => store(k.hub).projectGet(PROJECT);
   return { ...k, n, db, wakes, send, setup, lines, undo, shop };
 }
@@ -288,7 +300,7 @@ test("project_setup checks the whole call before it changes anything, and a fail
   expect([k.shop()?.title, k.lines()]).toEqual(["Shop", []]);
   // This hub keeps no prompt files, so the instructions fail after the title took: the refusal says so.
   const part = await refusalOf(k.setup({ title: "Mine", instructions: "Ship small." }));
-  expect(part.message).toEndWith(" Changed before that, each with its line in the chat: Renamed the bot to Mine.");
-  expect(k.lines().map((m) => m.text)).toEqual(["Renamed the bot to Mine"]);
+  expect(part.message).toEndWith(" Changed before that, each recorded in Activity: Renamed the bot to Mine.");
+  expect(k.lines().map((m) => m.label)).toEqual(["Renamed the bot to Mine"]);
   k.done();
 });

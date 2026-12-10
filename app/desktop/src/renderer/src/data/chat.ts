@@ -13,6 +13,7 @@
 // A chat outlives its connection: after a drop or a reconnect it is `cached`, still shown, until this connection's
 // latest page replaces it (or, at launch, it came from the disk cache, cache.ts).
 import type { HubError } from "../../../shared/hub";
+import { isChatVisible } from "../../../shared/chatActivity";
 import type { AttachmentRef, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
 
 /**
@@ -363,6 +364,7 @@ const authorOf = (a: ChatMessage["author"]): KnownChatAuthor =>
 const kindOf = (m: ChatMessage): ChatItemKind => {
   if (m.item?.kind === "secret_request") return "secret";
   if (m.item?.kind === "command_approval") return "gated";
+  if (m.vaultImport !== undefined) return "event";
   return m.history !== undefined || authorOf(m.author) === "system" ? "event" : "message";
 };
 
@@ -399,10 +401,13 @@ const sendItem = (r: ChatSend): ChatItem => ({
  * while its `chat.message` event can wait behind a burst of events or a reconnect's backlog), then the person's sends.
  */
 export const chatItems = (chat: Chat, sends: readonly ChatSend[]): readonly ChatItem[] => {
+  // Chat keeps only messages and open waits on the person (shared/chatActivity.ts): old stored system lines and
+  // settled inline items stay in the hub's data and Activity, never cluttering the chat view.
+  const visible = chat.messages.filter(isChatVisible);
   // chat_send's word on why the lead didn't have a message holds until the lead writes after it: one held for an
   // offline machine goes in once it is back, and the hub's copy never says so.
-  const lastLead = chat.messages.findLastIndex((m) => authorOf(m.author) === "lead");
-  const items = chat.messages.map((m, i) => messageItem(m, chat, i < lastLead));
+  const lastLead = visible.findLastIndex((m) => authorOf(m.author) === "lead");
+  const items = visible.map((m, i) => messageItem(m, chat, i < lastLead));
   const known = new Set(chat.messages.map((m) => m.messageId));
   for (const [id, s] of Object.entries(chat.streams)) {
     if (known.has(id)) continue;

@@ -2262,6 +2262,55 @@ export type ChatBlock = (ChartBlock & {
   v: number;
 };
 
+/** Categorizes a `chat.activity` event for icon, tone and filtering in Activity. */
+export type KnownChatActivityKind =
+  | "memory"
+  | "memory_refreshed"
+  | "setup"
+  | "skill"
+  | "connection"
+  | "lead"
+  | "approval"
+  | "automation"
+  | "agent"
+  | "worktree"
+  | "train"
+  | "vault"
+  | "purchase"
+  | "stop"
+  | "billing"
+  | "machine"
+  | "repo"
+  | "cap"
+  | "info";
+/** KnownChatActivityKind, or a value from a newer hub. */
+export type ChatActivityKind = KnownChatActivityKind | (string & {});
+
+/**
+ * `chat.activity`: a system activity in a project's chat (memory change, setup change, connection, restart, stop, lead error)
+ * shown transiently under the lead's bubble and kept in Activity. Always kept compact (under 2 KB).
+ */
+export type ChatActivityEventData = {
+  /** Optional longer plain detail for Activity. */
+  detail?: string;
+  /** Ends the wait on the person's newest message (Stop, lead failed, unanswered). */
+  endsWait?: true;
+  kind?: ChatActivityKind;
+  /** Short plain status shown transiently under the lead and as the Activity row heading. */
+  label: string;
+  /** Undoable memory change or refresh/tidy id, passed to `memory_undo`. */
+  memoryId?: ChatMessageId;
+  projectRef: ProjectRef;
+  /** Undoable bot setup change id, passed to `project_setup_undo`. */
+  setupId?: ChatMessageId;
+  setupKind?: SetupChangeKind;
+  /** Skill saved or installed, for linking in Activity. */
+  skillName?: string;
+  tone?: "quiet" | "warning" | "danger";
+  /** Set when an earlier memory or setup change was undone, so Activity updates in place. */
+  undone?: true;
+};
+
 /** Where a human message was written. */
 export type KnownChatClient = "app" | "cli" | "share" | "shortcuts";
 /** KnownChatClient, or a value from a newer hub. */
@@ -2689,6 +2738,16 @@ export type ChatStatusLine = {
 };
 
 /**
+ * An actionable notice that ended the person's wait without a lead reply (out of credit, expired sign-in,
+ * lead stalled/stuck, declined); stays visible across reloads and devices until the person sends again or the lead works or replies.
+ */
+export type ChatWaitNotice = {
+  at: Timestamp;
+  label: string;
+  tone: "warning" | "danger";
+};
+
+/**
  * One bubble of a lead message: `text.slice(start, end)` (UTF-16 offsets, like `ChatDelta.offset`), shown as
  * markdown, or as `block` when it has one (the slice is then the block's fence, its readable fallback).
  */
@@ -2851,11 +2910,13 @@ export type ChatStopInput = {
 };
 
 export type ChatStopOutput = {
-  /** The system line it wrote into the chat. */
-  message: ChatMessage;
+  /** Optional legacy stop message (absent on hubs that emit `chat.activity` instead). */
+  message?: ChatMessage;
   next?: string;
   /** Something was running and stopped: the lead's turn or an agent. */
   stopped: boolean;
+  /** Plain-language summary of what stopped. */
+  summary?: string;
   truncated?: boolean;
 };
 
@@ -4219,6 +4280,7 @@ export type KnownHubEventType =
   | "ci.main"
   | "source.stale"
   | "source.fresh"
+  | "chat.activity"
   | "chat.message"
   | "chat.waiting"
   | "app.presence"
@@ -5979,9 +6041,21 @@ export type MemoryGetInput = {
   projectRef?: ProjectRef;
 };
 
+/** A recorded memory change (remember, forget, or nightly refresh/tidy) that can be inspected and undone from Settings › Memory and Activity. */
+export type MemoryChange = {
+  createdAt: Timestamp;
+  memoryRefreshed?: MemoryRefreshed;
+  messageId: ChatMessageId;
+  projectRef: ProjectRef;
+  remembered?: RememberedItem;
+  text: string;
+};
+
 export type MemoryGetOutput = {
   /** The hub's caps. Absent from older hubs. */
   caps?: MemoryCaps;
+  /** Recent memory changes (remembered, forgotten, refreshed/tidied) with Undo state, newest first. */
+  changes?: MemoryChange[];
   /** With projectRef: MEMORY.md first, then the topic files by name. */
   files?: MemoryFile[];
   /** With projectRef: the bot's changes held for an admin's OK, oldest first. Absent when none waits. */
@@ -7888,6 +7962,17 @@ export type ProjectChatState = {
    * under the bot's name. Absent: none written, a person wrote since, or an older hub.
    */
   status?: ChatStatusLine;
+  /**
+   * When the wait on the person's newest message ended without a lead reply (Stop, a failed turn, or a quiet turn that
+   * didn't answer). Absent when none ended a wait.
+   */
+  waitEndedAt?: Timestamp;
+  /**
+   * Latest actionable failure notice that ended the person's wait (credit/auth failure, stalled/stuck lead, declined,
+   * unanswered). Persisted on chat state so reloads and other devices still show what needs fixing until the person sends
+   * again or the lead works/replies.
+   */
+  waitEndedNotice?: ChatWaitNotice;
 };
 
 /** The key a project was created with: its id, and the person's or device's name the key carries. */
@@ -8536,11 +8621,13 @@ export type ProjectStopInput = {
 export type ProjectStopOutput = {
   /** Tasks this call cancelled. */
   cancelled: number;
-  /** The system line it wrote into the chat. */
-  message: ChatMessage;
+  /** Optional legacy stop message (absent on hubs that emit `chat.activity` instead). */
+  message?: ChatMessage;
   next?: string;
   /** Orders this call stopped. */
   stopped: number;
+  /** Plain-language summary of what stopped. */
+  summary?: string;
   truncated?: boolean;
 };
 
@@ -12883,6 +12970,7 @@ export interface HubEventDataMap {
   "change.ready": TrainEventData;
   "change.refused": TrainEventData;
   "change.state": ChangeStateData;
+  "chat.activity": ChatActivityEventData;
   "chat.mention": ChatMentionEventData;
   "chat.message": ChatMessageEventData;
   "chat.message_pins": ChatMessagePinsEventData;

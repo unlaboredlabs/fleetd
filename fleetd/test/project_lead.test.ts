@@ -100,10 +100,10 @@ test("a purchase is recorded with no ask, filled once, and its fill is a quiet l
   expect(((await buy({ op: "purchase_claim", requestId: opened.requestId, sessionId: "s1" })) as string[])[0]).toBe("forbidden");
   const filled = await buy({ op: "purchase_filled", requestId: opened.requestId, ok: true, typed: true, message: "card in" });
   expect(filled).toEqual({ requestId: opened.requestId, state: "ran" });
-  expect(chat(hub).page(inbox, undefined, undefined, 10).messages.map((m) => [m.author, m.text])).toContainEqual([
-    "system",
-    "Paid 40.00 EUR at Lamp Shop with Visa (Personal)",
-  ]);
+  expect(chat(hub).page(inbox, undefined, undefined, 10).messages).toEqual([]);
+  expect(events(hub).page(0, ["chat.activity"]).events.map((e) => (e.data as { kind?: string; label: string }))).toContainEqual(
+    expect.objectContaining({ kind: "purchase", label: "Paid 40.00 EUR at Lamp Shop with Visa (Personal)" }),
+  );
   const log = await ok(key("read"), "project_purchases", inbox);
   expect([log.card, log.purchases.length, log.purchases[0].state, log.purchases[0].note, log.next]).toEqual([
     { ref: "op://Personal/Visa" },

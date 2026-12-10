@@ -141,9 +141,9 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
   throw new ToolError("invalid", `${call.op} is not a purchase or secure input call.`);
 }
 
-/** The chat's quiet line once a card filled into a checkout: what, where, and with which card. */
+/** Transient status and Activity once a card filled into a checkout: what, where, and with which card. */
 function paidLine(hub: Hub, r: ProjectRef, p: Purchase): void {
-  chat(hub).add(r, { author: "system", text: `Paid ${p.total.amount} ${p.total.currency} at ${p.shop.name} with ${cardLabel(p.card)}` });
+  chat(hub).activity(r, { kind: "purchase", label: `Paid ${p.total.amount} ${p.total.currency} at ${p.shop.name} with ${cardLabel(p.card)}` });
 }
 
 function projectRefOf(hub: Hub, input: { machineId: string; projectId: string }): ProjectRef {

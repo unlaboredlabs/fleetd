@@ -10,10 +10,8 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  ChatMessage,
   MemoryCaps,
   MemoryFile,
-  MemoryNote,
   MemoryScope,
   PersonId,
   ProjectRef,
@@ -25,6 +23,7 @@ import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
 import { redact } from "../../shared/redact.ts";
 import { CAP_MIN, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, SHARED_TOPICS_DIR, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
+import { notesForTarget } from "./changes_store.ts";
 import type { Snapshot } from "./tidy_rules.ts";
 import { askTidy, noteOutsideWrite } from "./tidy_store.ts";
 
@@ -407,7 +406,7 @@ export class Memory {
       cap: this.cap(t),
       text,
       ...(updatedAt === undefined ? {} : { updatedAt }),
-      notes: notes(this.db, t).filter((n) => lines.includes(entryLine(n.text))),
+      notes: notesForTarget(this.db, t).filter((n) => lines.includes(entryLine(n.text))),
     };
   }
 
@@ -499,29 +498,4 @@ export function youForTask(db: HubDb, order: string): You {
   const started = db.all<{ p: string | null }>("SELECT json_extract(data, '$.startedBy.personId') AS p FROM workstreams WHERE n = ?", [n])[0]?.p;
   const known = started && activePeople(db).some((p) => p.personId === started) ? started : undefined;
   return youOf(db, known);
-}
-
-/** The remembered lines of the chats a file belongs to, and the nightly refresh's lines, newest first. */
-function notes(db: HubDb, t: Target): MemoryNote[] {
-  const rows = db.all<{ data: string }>(
-    `SELECT data FROM chat_messages
-     WHERE (json_type(data, '$.remembered') IS NOT NULL OR json_type(data, '$.memoryRefreshed') IS NOT NULL)
-     AND (?1 IS NULL OR (machine_id = ?1 AND project_id = ?2)) ORDER BY n DESC LIMIT 400`,
-    [t.project?.machineId ?? null, t.project?.projectId ?? null],
-  );
-  const out: MemoryNote[] = [];
-  for (const row of rows) {
-    let m: ChatMessage;
-    try {
-      m = JSON.parse(row.data) as ChatMessage;
-    } catch {
-      continue;
-    }
-    const items = [...(m.remembered ? [m.remembered] : []), ...(m.memoryRefreshed?.items ?? [])];
-    for (const item of items) {
-      if (item.undone === true || item.forgotten === true || item.scope !== scopeOf(t) || item.topic !== t.topic || item.person !== t.person) continue;
-      if (out.length < 200) out.push({ text: item.text, at: m.createdAt, projectRef: m.projectRef, messageId: m.messageId });
-    }
-  }
-  return out;
 }

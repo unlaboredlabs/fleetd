@@ -847,9 +847,13 @@ export class Automations {
       n += count;
       const what = count === 1 ? "Your automation now runs" : `Your ${String(count)} automations now run`;
       try {
-        chat(this.hub).systemLine(r, `${what} on ${to} time, the zone of the device you last wrote from. ${count === 1 ? "It was" : "They were"} on ${from}.`);
+        chat(this.hub).activity(r, {
+          kind: "automation",
+          label: `${count === 1 ? "Automation" : `${String(count)} automations`} moved to ${to}`,
+          detail: `${what} on ${to} time, the zone of the device you last wrote from. ${count === 1 ? "It was" : "They were"} on ${from}.`,
+        });
       } catch (error) {
-        console.warn("a zone move's chat line not posted:", (error as Error).message);
+        console.warn("a zone move's activity was not recorded:", (error as Error).message);
       }
     }
     if (n > 0) this.signal();

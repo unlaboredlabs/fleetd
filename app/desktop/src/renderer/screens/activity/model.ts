@@ -9,6 +9,9 @@ import type { PanelView, PrKey } from "../shell/routes";
 /** One agent's DM to others, with its recipients' outcomes as they stood when it went (W533). */
 export const DM_EVENT = "agent.messaged" satisfies HubEventType;
 
+/** Transient chat system activity recorded in the log for Activity (memory, setup, connections, stops, etc.). */
+export const ACTIVITY_EVENT = "chat.activity" satisfies HubEventType;
+
 export type ActivityKind = "agents" | "reviews" | "merges" | "asks" | "dms" | "other";
 
 export const KINDS: readonly ActivityKind[] = ["agents", "reviews", "merges", "asks", "dms", "other"];
@@ -22,14 +25,14 @@ export const KIND_WORD: Readonly<Record<ActivityKind, string>> = {
   other: "Other",
 };
 
-/** The event types each kind shows. Anything else (chat lines, presence, clone progress) is not activity. */
+/** The event types each kind shows. Anything else (chat messages, presence, clone progress) is not activity. */
 const TYPES: Readonly<Record<ActivityKind, readonly HubEventType[]>> = {
   agents: ["task.started", "task.completed", "task.failed", "task.cancelled"],
   reviews: ["review.verdict"],
   merges: ["change.queued", "change.needs_rebase", "change.ci_failed", "change.refused", "pr.merged", "pr.merged_outside"],
   asks: ["request.opened", "request.updated"],
   dms: [DM_EVENT],
-  other: ["workstream.created", "workstream.done", "project.fetch_failed", "decision.recorded", "agents.cap", "key.paired"],
+  other: [ACTIVITY_EVENT, "workstream.created", "workstream.done", "project.fetch_failed", "decision.recorded", "agents.cap", "key.paired"],
 };
 
 /**
@@ -55,9 +58,19 @@ export const hubWideFor = (filter: KindFilter): boolean => filter.size === 0 || 
 
 const webPairing = (data: { web?: unknown; deviceName?: unknown } | undefined): boolean => data?.web === true || data?.deviceName === "Web browser";
 
+/** Whether `e` is a legacy `chat.message` system event kept in history for Activity (excluding held rules waiting on an admin). */
+export const isLegacySystemEvent = (e: HubEvent): boolean => {
+  if (e.type !== "chat.message") return false;
+  const data = record(e.data);
+  if (data["author"] !== "system") return false;
+  const msg = record(data["message"]);
+  const rem = record(msg["remembered"] ?? data["remembered"]);
+  return rem["hold"] !== "waiting";
+};
+
 /** Whether `e` belongs in the feed of `project` under `filter`: its own events, and the hub's when Other shows. */
 export const inFeed = (e: HubEvent, project: { readonly machineId: string; readonly projectId: string }, filter: KindFilter): boolean => {
-  const kind = kindOf(e.type);
+  const kind = kindOf(e.type) ?? (isLegacySystemEvent(e) ? "other" : undefined);
   if (kind === undefined || !shownKinds(filter).includes(kind)) return false;
   // A browser signing in to the web app pairs a key each time: Your devices lists it, a bot's history doesn't.
   // Before the cloud marked them, its web sign-ins all paired as "Web browser" (fleetd-cloud's DEVICE_NAME then).
@@ -88,7 +101,12 @@ export type Icon =
   | "device"
   | "cap"
   | "dm"
-  | "noWake";
+  | "noWake"
+  | "memory"
+  | "setup"
+  | "connection"
+  | "vault"
+  | "activity";
 
 /** The icon's colour, in the status chips' vocabulary: amber is "needs you", red only for failure. */
 export type Tone = "needs-you" | "failed" | "done" | "quiet";
@@ -112,6 +130,15 @@ export interface Line {
   readonly link?: PanelView | undefined;
   /** Lines next to each other with the same `run.key` fold into one row worded by `run.label(count)`. */
   readonly run?: { readonly key: string; readonly label: (n: number) => string } | undefined;
+  /** Undo action offered on memory and setup activity rows in Activity. */
+  readonly undo?:
+    | { readonly kind: "memory"; readonly id: string; readonly refreshed?: boolean }
+    | { readonly kind: "setup"; readonly id: string; readonly setupKind?: string }
+    | undefined;
+  /** True when the row's own payload already marks it undone (legacy system rows). */
+  readonly undone?: boolean | undefined;
+  /** When this event itself records an undo of an earlier change, the id of the change it undid. */
+  readonly undoes?: string | undefined;
 }
 
 const record = (v: unknown): Readonly<Record<string, unknown>> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -142,7 +169,8 @@ const plural = (n: number, one: string, many: string = `${one}s`): string => `${
 
 /** `e` in the feed's words, or undefined when the feed doesn't show its type. */
 export function describe(e: HubEvent): Line | undefined {
-  const kind = kindOf(e.type);
+  const legacySystem = isLegacySystemEvent(e);
+  const kind = kindOf(e.type) ?? (legacySystem ? "other" : undefined);
   if (kind === undefined) return undefined;
   const data = record(e.data);
   const taskId = str(data["taskId"]);
@@ -150,6 +178,7 @@ export function describe(e: HubEvent): Line | undefined {
   const agent: PanelView | undefined = taskId === undefined ? undefined : { tab: "agents", agent: taskId };
   const ids = [taskId, str(data["changeId"]), workstream].filter((id) => id !== undefined).join(" · ") || undefined;
   const base = { seq: e.seq, at: e.at, kind, ids };
+  if (legacySystem) return legacySystemLine(e, data, base);
   const pr = prOf(data);
   const prWord = pr === undefined ? "a PR" : `#${pr.number}`;
   switch (e.type) {
@@ -223,9 +252,117 @@ export function describe(e: HubEvent): Line | undefined {
       return { ...base, icon: "device", tone: "quiet", text: "A device paired", detail: str(data["deviceName"]) };
     case DM_EVENT:
       return dm(e, data, base);
+    case ACTIVITY_EVENT:
+      return chatActivity(e, data, base);
     default:
       return undefined;
   }
+}
+
+function activityIcon(kind: string | undefined): Icon {
+  switch (kind) {
+    case "memory":
+    case "memory_refreshed":
+      return "memory";
+    case "setup":
+    case "skill":
+    case "repo":
+      return "setup";
+    case "connection":
+      return "connection";
+    case "vault":
+    case "purchase":
+      return "vault";
+    case "stop":
+    case "agent":
+      return "cancelled";
+    case "train":
+      return "merged";
+    case "approval":
+      return "answered";
+    case "lead":
+    case "machine":
+    case "billing":
+    case "cap":
+      return "warning";
+    default:
+      return "activity";
+  }
+}
+
+function activityTone(tone: string | undefined): Tone {
+  if (tone === "danger") return "failed";
+  if (tone === "warning") return "needs-you";
+  return "quiet";
+}
+
+function chatActivity(e: HubEvent, data: Readonly<Record<string, unknown>>, base: Pick<Line, "seq" | "at" | "kind" | "ids">): Line {
+  const text = str(data["label"]) ?? e.summary;
+  const detail = str(data["detail"]);
+  const actKind = str(data["kind"]);
+  const memoryId = str(data["memoryId"]);
+  const setupId = str(data["setupId"]);
+  const setupKind = str(data["setupKind"]);
+  const undone = data["undone"] === true;
+  const undo: Line["undo"] = undone
+    ? undefined
+    : memoryId !== undefined
+      ? { kind: "memory", id: memoryId, ...(actKind === "memory_refreshed" ? { refreshed: true } : {}) }
+      : setupId !== undefined
+        ? { kind: "setup", id: setupId, ...(setupKind !== undefined ? { setupKind } : {}) }
+        : undefined;
+  const undoes = undone ? (memoryId ?? setupId) : undefined;
+  return {
+    ...base,
+    icon: activityIcon(actKind),
+    tone: activityTone(str(data["tone"])),
+    text,
+    ...(detail !== undefined ? { detail } : {}),
+    ...(undo !== undefined ? { undo } : {}),
+    ...(undoes !== undefined ? { undoes } : {}),
+  };
+}
+
+function legacySystemLine(e: HubEvent, data: Readonly<Record<string, unknown>>, base: Pick<Line, "seq" | "at" | "kind" | "ids">): Line {
+  const msg = record(data["message"]);
+  const text = str(msg["text"]) ?? str(data["text"]) ?? e.summary;
+  const messageId = str(msg["messageId"]) ?? str(data["messageId"]);
+  const remRaw = msg["remembered"] ?? data["remembered"];
+  const remembered = remRaw !== undefined ? record(remRaw) : undefined;
+  if (remembered !== undefined) {
+    const undone = remembered["undone"] === true;
+    const dropped = remembered["hold"] === "dropped";
+    return {
+      ...base,
+      icon: "memory",
+      tone: "quiet",
+      text,
+      ...(undone ? { undone: true } : !dropped && messageId !== undefined ? { undo: { kind: "memory", id: messageId } } : {}),
+    };
+  }
+  if ((msg["memoryRefreshed"] ?? data["memoryRefreshed"]) !== undefined) {
+    return {
+      ...base,
+      icon: "memory",
+      tone: "quiet",
+      text,
+      ...(messageId !== undefined ? { undo: { kind: "memory", id: messageId, refreshed: true } } : {}),
+    };
+  }
+  const scRaw = msg["setupChanged"] ?? data["setupChanged"];
+  if (scRaw !== undefined) {
+    const sc = record(scRaw);
+    const undone = sc["undone"] === true;
+    const setupKind = str(sc["kind"]);
+    return {
+      ...base,
+      icon: "setup",
+      tone: "quiet",
+      text,
+      ...(undone ? { undone: true } : messageId !== undefined ? { undo: { kind: "setup", id: messageId, ...(setupKind !== undefined ? { setupKind } : {}) } } : {}),
+    };
+  }
+  return { ...base, icon: "activity", tone: "quiet", text };
 }
 
 /**

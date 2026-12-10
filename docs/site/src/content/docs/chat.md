@@ -56,7 +56,7 @@ The lead can flag a message for you to look at, such as a screenshot of a UI cha
 
 ## Follow the work {#follow}
 
-The chat stays quiet about routine steps. The lead writes when you must decide, when work lands or fails, and to answer you.
+The chat keeps only messages and items waiting on you (approvals, sign-in and secret forms, asks). System updates (memory saves, setup changes, connection notices) pass briefly as a status under the lead's reply and stay in **Activity** rather than filling the chat. The lead writes when you must decide, when work lands or fails, and to answer you.
 
 - **The island** above the message box shows what the lead and its agents are doing. Click it to see each agent.
 - **The line under a reply** shows how long the lead has worked and what it started.

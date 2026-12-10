@@ -138,6 +138,91 @@
       ],
       "type": "object"
     },
+    "ChatActivityEventData": {
+      "description": "`chat.activity`: a system activity in a project's chat (memory change, setup change, connection, restart, stop, lead error) shown transiently under the lead's bubble and kept in Activity. Always kept compact (under 2 KB).",
+      "properties": {
+        "detail": {
+          "description": "Optional longer plain detail for Activity.",
+          "maxLength": 400,
+          "type": "string"
+        },
+        "endsWait": {
+          "const": true,
+          "description": "Ends the wait on the person's newest message (Stop, lead failed, unanswered)."
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatActivityKind"
+        },
+        "label": {
+          "description": "Short plain status shown transiently under the lead and as the Activity row heading.",
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string"
+        },
+        "memoryId": {
+          "$ref": "defs.json#/$defs/ChatMessageId",
+          "description": "Undoable memory change or refresh/tidy id, passed to `memory_undo`."
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "setupId": {
+          "$ref": "defs.json#/$defs/ChatMessageId",
+          "description": "Undoable bot setup change id, passed to `project_setup_undo`."
+        },
+        "setupKind": {
+          "$ref": "defs.json#/$defs/SetupChangeKind"
+        },
+        "skillName": {
+          "description": "Skill saved or installed, for linking in Activity.",
+          "maxLength": 120,
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "quiet",
+            "warning",
+            "danger"
+          ],
+          "type": "string"
+        },
+        "undone": {
+          "const": true,
+          "description": "Set when an earlier memory or setup change was undone, so Activity updates in place."
+        }
+      },
+      "required": [
+        "projectRef",
+        "label"
+      ],
+      "type": "object"
+    },
+    "ChatActivityKind": {
+      "description": "Categorizes a `chat.activity` event for icon, tone and filtering in Activity.",
+      "enum": [
+        "memory",
+        "memory_refreshed",
+        "setup",
+        "skill",
+        "connection",
+        "lead",
+        "approval",
+        "automation",
+        "agent",
+        "worktree",
+        "train",
+        "vault",
+        "purchase",
+        "stop",
+        "billing",
+        "machine",
+        "repo",
+        "cap",
+        "info"
+      ],
+      "type": "string",
+      "x-open": true
+    },
     "ChatMentionEventData": {
       "description": "`chat.mention`: a person `@mentioned` one or more teammates in a bot's chat. Carries `attention: \"loud\"` and the\nmentioned people in `people` (excluding the writer), so their desktop apps notify them and their phones get a push\npointing straight to `messageId`.",
       "properties": {
@@ -467,6 +552,9 @@
         "change.state": {
           "$ref": "#/$defs/ChangeStateData"
         },
+        "chat.activity": {
+          "$ref": "#/$defs/ChatActivityEventData"
+        },
         "chat.mention": {
           "$ref": "#/$defs/ChatMentionEventData"
         },
@@ -652,6 +740,7 @@
         "change.ready",
         "change.refused",
         "change.state",
+        "chat.activity",
         "chat.mention",
         "chat.message",
         "chat.message_pins",

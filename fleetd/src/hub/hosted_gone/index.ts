@@ -46,10 +46,7 @@ export function pickGoneLine(was: "vm" | "boat", machine: string): string {
     : `fleetd no longer supports hosted sandboxes with a key of your own: this bot's agents run on ${machine} from now on.`;
 }
 
-/** The source the line goes in with: a chat takes one message per source, so it is said once however often this runs. */
-const SOURCE = "hosted_removed";
-
-/** Each bot the migration listed (table `hosted_removed`) hears its line once, then is marked said. How many did. */
+/** Each bot the migration listed (table `hosted_removed`) gets an activity line once, then is marked said. How many did. */
 export function tellOnce(hub: Hub): number {
   const due = hub.db.conn
     .query<{ machine_id: string; project_id: string; was: "vm" | "boat" | "runner" }, []>("SELECT machine_id, project_id, was FROM hosted_removed WHERE said = 0")
@@ -59,7 +56,7 @@ export function tellOnce(hub: Hub): number {
     const r = { machineId: row.machine_id, projectId: row.project_id };
     if (store(hub).projectGet(r)) {
       const text = row.was === "runner" ? hostedGoneLine(hub, r) : pickGoneLine(row.was, store(hub).machineGet(r.machineId)?.name ?? r.machineId);
-      chat(hub).add(r, { author: "system", text, source: SOURCE });
+      chat(hub).activity(r, { kind: "machine", tone: "warning", label: text });
       told++;
     }
     hub.db.conn.query("UPDATE hosted_removed SET said = 1 WHERE machine_id = ? AND project_id = ?").run(row.machine_id, row.project_id);

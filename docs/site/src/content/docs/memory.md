@@ -7,8 +7,7 @@ Leads remember how you work and what each bot decided, so you never say the same
 
 ## How it remembers {#memory}
 
-When you correct the lead or state a rule, it remembers it in that turn. The chat shows **Remembered: …** with
-**Undo**. When something no longer holds, the lead forgets it, and the chat shows **Forgot: …** with **Undo**.
+When you correct the lead or state a rule, it remembers it in that turn. The change passes briefly as a status and stays in **Settings › Memory** and **Activity** with **Undo**. When something no longer holds, the lead forgets it, and you can undo it from **Settings › Memory** or **Activity**.
 
 There are two kinds of memory:
 
@@ -38,8 +37,7 @@ Each night, around 04:00 in your time zone, each bot's lead tidies that bot's me
 - it merges entries that overlap;
 - it removes what no longer holds.
 
-A bot with no chat or work since its last refresh is skipped. When it's done, the chat shows **Memory refreshed: +2
-~1 −3** (added, changed, removed), each change with **Undo**, and **Undo all**.
+A bot with no chat or work since its last refresh is skipped. When it's done, **Settings › Memory** and **Activity** list **Memory refreshed: +2 ~1 −3** (added, changed, removed), each change with **Undo**, and **Undo all**.
 
 The refresh can only read and write memory. It never posts anything else, or touches code.
 
@@ -51,7 +49,7 @@ To run it now, open the bot's **Instructions & memory** and press **Run now**. T
 Once a night, fleetd also tidies your own memory. It merges duplicates, replaces old entries with newer corrections and
 tightens the wording. It never drops a rule just because it didn't come up lately.
 
-You get one **Memory refreshed** line, with **Undo all**, at the top of **Settings › Memory**.
+You get **Memory refreshed**, with **Undo all**, in **Settings › Memory** and **Activity**.
 
 ## Import from another assistant {#memory-import}
 

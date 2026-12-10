@@ -137,10 +137,17 @@ test("a pair that only texts each other is held at the 20th in a row: both chats
     chat(hub).add(HOME, { author: "human", text: "Sort the API version out with Storefront." });
     clock.ms += 60_000;
     expect((await trade(hub, clock, PAIR_RUNAWAY, "loop")).at(-1)).toBe(`N${PAIR_RUNAWAY}`);
-    // The 20th went through, and both chats say plainly that the pair is held and how it resumes.
-    const system = (r: ProjectRef) => texts(r).filter((m) => m.author === "system").map((m) => m.text);
-    expect(system(HOME)).toEqual([HELD.replace("Shop's and Storefront's", "Storefront's and Shop's")]);
-    expect(system(SHOP)).toEqual([HELD.replace("Shop's and Storefront's", "Storefront's and Shop's")]);
+    // The 20th went through: no persistent system line stays in chat, and both bots record chat.activity saying the pair is held.
+    const system = (r: ProjectRef) => texts(r).filter((m) => m.author === "system");
+    const activities = (r: ProjectRef) =>
+      events(hub)
+        .page(0, ["chat.activity"])
+        .events.filter((e) => e.machineId === r.machineId && e.projectId === r.projectId)
+        .map((e) => (e.data as { detail?: string }).detail);
+    expect(system(HOME)).toEqual([]);
+    expect(system(SHOP)).toEqual([]);
+    expect(activities(HOME)).toEqual([HELD.replace("Shop's and Storefront's", "Storefront's and Shop's")]);
+    expect(activities(SHOP)).toEqual([HELD.replace("Shop's and Storefront's", "Storefront's and Shop's")]);
     // The next is refused, both ways, with how it resumes.
     const refused = await answer(hub, HOME, text("Storefront", "one more")).catch((e: { toJSON(): unknown }) => e.toJSON());
     expect(refused).toEqual({
@@ -151,7 +158,7 @@ test("a pair that only texts each other is held at the 20th in a row: both chats
     await expect(answer(hub, SHOP, text("Shop", "me too"))).rejects.toThrow("so fleetd holds this pair");
     // A retry of the last is that text, and posts nothing again.
     expect(((await answer(hub, SHOP, text("Shop", `loop ${PAIR_RUNAWAY - 1}`))) as { handle: string }).handle).toBe(`N${PAIR_RUNAWAY}`);
-    expect(system(HOME).length).toBe(1);
+    expect(activities(HOME).length).toBe(1);
     // Time alone frees nothing: a day later it is still held.
     clock.ms += 24 * 3600_000;
     await expect(answer(hub, HOME, text("Storefront", "one more"))).rejects.toThrow("so fleetd holds this pair");

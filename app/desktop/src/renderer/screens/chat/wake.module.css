@@ -126,6 +126,12 @@
   color: var(--quiet);
   overflow-wrap: anywhere;
 }
+.statusWarning {
+  color: var(--warning);
+}
+.statusDanger {
+  color: var(--danger);
+}
 /* Restart lead, and what it came to, after the line it acts on. */
 .reason .act,
 .reason .note {

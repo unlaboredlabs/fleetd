@@ -67,9 +67,9 @@ The main settings on **Bot**:
 
 Ask in the chat and the lead changes its own bot: add or remove a repo, rename it, change its picture, set its instructions, setup commands or plain variables, or archive it.
 
-Each change posts one line in the chat with **Open** and **Undo**.
+Each change passes briefly as a status under the lead's bubble and stays in **Activity** with **Undo**.
 
-Ask it to be stricter and it makes the bot's approvals or merges stricter too: "ask me before every send" or "I'll merge myself". It can never make them looser, and like a change in Settings it needs an owner or admin to ask. The change posts one line in the chat, with no **Undo**: loosen it again in Settings.
+Ask it to be stricter and it makes the bot's approvals or merges stricter too: "ask me before every send" or "I'll merge myself". It can never make them looser, and like a change in Settings it needs an owner or admin to ask. The change stays in **Activity**, with no **Undo**: loosen it again in Settings.
 
 Some things stay yours alone: loosening approvals or merges, models, agent limits, the card it pays with, secrets, MCP servers, and deleting the bot. The lead can propose a new bot, but only you can tap **Create it**.
 

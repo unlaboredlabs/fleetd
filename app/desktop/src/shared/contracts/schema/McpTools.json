@@ -4138,7 +4138,7 @@
       "properties": {
         "message": {
           "$ref": "defs.json#/$defs/ChatMessage",
-          "description": "The system line it wrote into the chat."
+          "description": "Optional legacy stop message (absent on hubs that emit `chat.activity` instead)."
         },
         "next": {
           "type": "string"
@@ -4147,13 +4147,16 @@
           "description": "Something was running and stopped: the lead's turn or an agent.",
           "type": "boolean"
         },
+        "summary": {
+          "description": "Plain-language summary of what stopped.",
+          "type": "string"
+        },
         "truncated": {
           "type": "boolean"
         }
       },
       "required": [
-        "stopped",
-        "message"
+        "stopped"
       ],
       "type": "object"
     },
@@ -12268,11 +12271,48 @@
       },
       "type": "object"
     },
+    "MemoryChange": {
+      "description": "A recorded memory change (remember, forget, or nightly refresh/tidy) that can be inspected and undone from Settings › Memory and Activity.",
+      "properties": {
+        "createdAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "memoryRefreshed": {
+          "$ref": "defs.json#/$defs/MemoryRefreshed"
+        },
+        "messageId": {
+          "$ref": "defs.json#/$defs/ChatMessageId"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "remembered": {
+          "$ref": "defs.json#/$defs/RememberedItem"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "projectRef",
+        "createdAt",
+        "text"
+      ],
+      "type": "object"
+    },
     "MemoryGetOutput": {
       "properties": {
         "caps": {
           "$ref": "#/$defs/MemoryCaps",
           "description": "The hub's caps. Absent from older hubs."
+        },
+        "changes": {
+          "description": "Recent memory changes (remembered, forgotten, refreshed/tidied) with Undo state, newest first.",
+          "items": {
+            "$ref": "#/$defs/MemoryChange"
+          },
+          "type": "array"
         },
         "files": {
           "description": "With projectRef: MEMORY.md first, then the topic files by name.",
@@ -17911,7 +17951,7 @@
         },
         "message": {
           "$ref": "defs.json#/$defs/ChatMessage",
-          "description": "The system line it wrote into the chat."
+          "description": "Optional legacy stop message (absent on hubs that emit `chat.activity` instead)."
         },
         "next": {
           "type": "string"
@@ -17922,14 +17962,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "summary": {
+          "description": "Plain-language summary of what stopped.",
+          "type": "string"
+        },
         "truncated": {
           "type": "boolean"
         }
       },
       "required": [
         "stopped",
-        "cancelled",
-        "message"
+        "cancelled"
       ],
       "type": "object"
     },

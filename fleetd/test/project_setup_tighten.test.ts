@@ -56,27 +56,28 @@ function setup() {
     return frame.result as Record<string, unknown>;
   };
   const lines = () =>
-    chat(t.hub)
-      .page(PROJECT, undefined, undefined, 50)
-      .messages.filter((m) => m.author === "system")
-      .map((m) => m.text);
+    events(t.hub)
+      .page(0, ["chat.activity"])
+      .events.filter((e) => e.machineId === PROJECT.machineId && e.projectId === PROJECT.projectId)
+      .map((e) => e.data as { label: string; detail?: string; setupId?: string });
   return { ...t, say, call, lines };
 }
 
-test("an admin's ask makes approvals and merges stricter, with one line in the chat and no Undo", async () => {
+test("an admin's ask makes approvals and merges stricter, recorded in Activity with no Undo", async () => {
   const { hub, say, call, lines } = setup();
   say(ADA);
   const out = await call({ approvals: "ask", merges: "people", mergeMode: "test_first" });
   expect(strictness(hub, PROJECT)).toEqual({ approvals: "ask", merges: "people", mergeMode: "test_first" });
   expect(out.changed).toEqual(["Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge"]);
   expect(out.next).toBe(
-    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. It is one line in the chat; only a person loosens it again, in the bot's settings.",
+    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. Activity records the change; only a person loosens it again, in the bot's settings.",
   );
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system")).toEqual([]);
   const [line] = lines();
-  expect(line).toBe(
-    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. [Ada](person:p-ada) asked for it. A person loosens it in the bot's settings.",
+  expect(line?.detail).toBe(
+    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. Ada asked for it. A person loosens it in the bot's settings.",
   );
-  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.find((m) => m.text === line)?.setupChanged).toBeUndefined();
+  expect(line?.setupId).toBeUndefined();
   // The apps hear it as a person's change, saying who.
   const said = events(hub).page(0, ["project.settings"]).events.map((e) => e.summary);
   expect(said).toContain("Shop's approvals: ask, by the lead, at Ada's ask");

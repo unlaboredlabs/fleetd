@@ -93,10 +93,14 @@ test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and
     // The node's words, then what fx itself said, which stays in the run's record.
     data: { runId: "r1", endCause: "failed", error: { class: "auth", message: `${KEY_TEXT}\nconfigured provider authentication failed · HTTP 401` } },
   });
-  const lines = async () =>
-    (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
-  for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
-  expect(await lines()).toEqual([`${KEY_TEXT} The lead carries on by itself once that's done.`]);
+  const activities = () =>
+    events(hub)
+      .page(0)
+      .events.filter((e) => e.type === "chat.activity")
+      .map((e) => (e.data as { label: string }).label);
+  for (let i = 0; i < 200 && activities().length === 0; i++) await Bun.sleep(10);
+  expect(activities()).toEqual([`${KEY_TEXT} The lead carries on by itself once that's done.`]);
+  expect((await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system")).toEqual([]);
   done();
 }, 30_000);
 
@@ -113,10 +117,13 @@ test("a lead on a person's ChatGPT sign-in that was refused says to sign in agai
     summary: "failed",
     data: { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } },
   });
-  const lines = async () =>
-    (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
-  for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
-  expect(await lines()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
+  const activities = () =>
+    events(hub)
+      .page(0)
+      .events.filter((e) => e.type === "chat.activity")
+      .map((e) => (e.data as { label: string }).label);
+  for (let i = 0; i < 200 && activities().length === 0; i++) await Bun.sleep(10);
+  expect(activities()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
   done();
 }, 30_000);
 
@@ -133,10 +140,13 @@ test("a lead on OpenAI through the machine's own fx sign-in reads fx's words whe
     summary: "failed",
     data: { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } },
   });
-  const lines = async () =>
-    (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
-  for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
-  expect(await lines()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
+  const activities = () =>
+    events(hub)
+      .page(0)
+      .events.filter((e) => e.type === "chat.activity")
+      .map((e) => (e.data as { label: string }).label);
+  for (let i = 0; i < 200 && activities().length === 0; i++) await Bun.sleep(10);
+  expect(activities()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
   done();
 }, 30_000);
 
@@ -157,21 +167,25 @@ test("chat_stop stops every open order once per clientRequestId; an agent key ma
   const { hub, call, done } = withFlow();
   workstreams(hub).intake({ projectRef: PROJECT, text: "one", clientRequestId: "o1", channel: "app", by: "human" });
   const out = await call(human, "chat_stop", { projectRef: PROJECT, clientRequestId: "s1" });
-  expect(out).toMatchObject({ stopped: false, message: { author: "system", text: "Nothing was running." } });
-  // It ends the wait on the person's message: the apps' bot in the reply's place goes.
-  expect(out.message.endsWait).toBe(true);
+  expect(out).toMatchObject({ stopped: false, summary: "Nothing was running." });
+  // Emits chat.activity with endsWait: true (no persistent chat message).
+  const stopAct = events(hub).page(0).events.filter((e) => e.type === "chat.activity");
+  expect(stopAct.map((e) => e.data)).toEqual([expect.objectContaining({ kind: "stop", label: "Nothing was running.", endsWait: true })]);
+  const msgs = (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages as { author: string }[];
+  expect(msgs.filter((m) => m.author === "system")).toEqual([]);
   expect(leads(hub).records.workstreamGet("W1")).toMatchObject({ state: "stopped", headline: "Stopped by you" });
   const stopped = events(hub)
     .page(0)
     .events.find((e) => e.type === "workstream.state");
   expect(stopped?.data).toEqual({ workstreamId: "W1", state: "stopped", reason: "stopped by the human", by: "key_h" });
   const again = await call(human, "chat_stop", { projectRef: PROJECT, clientRequestId: "s1" });
-  expect(again.message.messageId).toBe(out.message.messageId);
+  expect(again).toEqual(out);
+  expect(events(hub).page(0).events.filter((e) => e.type === "chat.activity")).toHaveLength(1);
   expect(call(caller("operate"), "chat_stop", {})).rejects.toThrow("chat_stop speaks for the human");
   expect(call(human, "chat_stop", {})).rejects.toThrow("missing field");
   const counts = await call(human, "project_stop", { projectRef: PROJECT, reason: "enough" });
-  expect(counts).toMatchObject({ stopped: 0, cancelled: 0, next: "Tell the lead in the chat what to do next." });
-  expect(counts.message).toMatchObject({ author: "system", endsWait: true });
+  expect(counts).toMatchObject({ stopped: 0, cancelled: 0, summary: "Nothing was running.", next: "Tell the lead in the chat what to do next." });
+  expect(events(hub).page(0).events.filter((e) => e.type === "chat.activity").at(-1)?.data).toMatchObject({ kind: "stop", endsWait: true });
   done();
 });
 

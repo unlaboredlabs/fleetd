@@ -136,7 +136,7 @@ async function answer(hub: Hub, caller: LeadCaller, call: Record<string, unknown
       const done = purchaseFilled(a, r, filled);
       const p = done.purchase;
       if (filled.ok && p) {
-        chat(hub).add(r, { author: "system", text: `Paid ${p.total.amount} ${p.total.currency} at ${p.shop.name} with ${cardLabel(p.card)}` });
+        chat(hub).activity(r, { kind: "purchase", label: `Paid ${p.total.amount} ${p.total.currency} at ${p.shop.name} with ${cardLabel(p.card)}` });
       }
       return { requestId: done.requestId, state: done.state };
     }

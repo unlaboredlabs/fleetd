@@ -69,7 +69,7 @@ A service outside your network needs a tunnel or reverse proxy to reach your wor
 
 ## Watchers {#watchers}
 
-A watcher looks at one thing on a schedule and posts one line in the chat only when something is off. A quiet look posts nothing.
+A watcher looks at one thing on a schedule and wakes the lead only when something is off so the lead can tell you in its own words (the finding is also logged in **Activity**). A quiet look posts nothing.
 
 1. Open the bot's **Automations** and find **Watching** at the top.
 2. Click **+**.

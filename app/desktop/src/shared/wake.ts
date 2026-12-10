@@ -62,6 +62,11 @@ export interface WakeIn {
    * `asked` or later, its turn had your message and ended (a quiet turn): the bot leaves the reply's place.
    */
   readonly endedAt?: number | undefined;
+  /**
+   * When an activity explicitly ended the wait (Stop, lead_failed, lead_auth, unanswered): hub epoch ms from
+   * `ProjectChatState.waitEndedAt` or a live `chat.activity` with `endsWait: true`.
+   */
+  readonly waitEndedAt?: number | undefined;
   /** The hub says when the lead's turns end (leadIdleAt): a start that never came is one it can name. */
   readonly idleKnown?: boolean | undefined;
   /** A turn ended quietly on your message (no reply, or only `(quiet)`) under FOLLOW_UP_MS ago, and no line of the hub's
@@ -161,9 +166,13 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
 /** The lead is idle after a turn that ended since your message: a quiet one, as that turn had it. */
 const quietEnd = (i: WakeIn): boolean => !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
 
-/** Your newest message waits on a reply: none has come, and no turn has ended quietly on it since, or one did and the
- * hub's ask again is still due (`followUp`). */
-const personWaits = (i: WakeIn): boolean => i.waiting === true && (!quietEnd(i) || i.followUp === true);
+/** Your newest message waits on a reply: none has come, no wait-ending activity fired after it, and no turn has ended
+ * quietly on it since (or one did and the hub's ask again is still due). */
+const personWaits = (i: WakeIn): boolean => {
+  if (i.waiting !== true) return false;
+  if (!i.working && i.waitEndedAt !== undefined && i.asked !== undefined && i.waitEndedAt >= i.asked) return false;
+  return !quietEnd(i) || i.followUp === true;
+};
 
 /**
  * The wait as the chat shows it, the bot in the reply's place: only while your message waits on a reply. The lead's
@@ -383,22 +392,28 @@ export const endedAt = (leadIdleAt: string | undefined, seen: number | undefined
   return hub === undefined ? seen : seen === undefined ? hub : Math.max(hub, seen);
 };
 
+/** When a wait-ending activity last ended a wait (hub epoch ms): the later of ProjectChatState.waitEndedAt and a live event. */
+export const waitEndedAtOf = (waitEndedAt: string | undefined, seen: number | undefined): number | undefined => {
+  const hub = ms(waitEndedAt);
+  return hub === undefined ? seen : seen === undefined ? hub : Math.max(hub, seen);
+};
+
 /**
  * Until when (hub epoch ms) the hub's ask again after a quiet turn on your message is due (WakeIn.followUp), or
- * undefined when none is: no turn ended since your message (`asked`), or a line of the hub's after it ended the wait
- * (`messages`: the lead ended without replying, or you stopped it).
+ * undefined when none is: no turn ended since your message (`asked`), or a wait-ending activity / legacy line ended it.
  */
 export const followUpUntil = (
   messages: readonly { readonly author: string; readonly endsWait?: true | undefined }[] | undefined,
   asked: number | undefined,
   ended: number | undefined,
+  waitEndedAt?: number,
 ): number | undefined => {
   if (asked === undefined || ended === undefined || ended < asked) return undefined;
+  if (waitEndedAt !== undefined && waitEndedAt >= asked) return undefined;
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
     const m = messages?.[i];
     if (m?.author === "human") break;
-    // Only the hub's lines that end the wait (ChatMessage.endsWait): its other lines ("Remembered: …") don't stop it
-    // asking again, which only a lead's line does.
+    // Legacy hubs set ChatMessage.endsWait on a chat row.
     if (m?.endsWait === true) return undefined;
   }
   return ended + FOLLOW_UP_MS;

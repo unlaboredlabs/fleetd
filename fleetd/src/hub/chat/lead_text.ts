@@ -153,3 +153,36 @@ export function stopLine(lead: boolean | undefined, cancelled: number, left: num
   if (offTrain.length > 0) text += ` Left open and taken out of the merge train: ${offTrain.map((n) => `#${n}`).join(", ")}.`;
   return { any: what !== undefined, text };
 }
+
+/** Wake line for a watcher finding something off so the lead tells the person in its own words. */
+export function watcherFindingWake(name: string, finding: string): string {
+  return `- Watcher "${oneLine(name)}" found something: ${oneLine(finding)}. Tell the person in your own words if it matters to them.`;
+}
+
+/** Wake line when a removed person's waiting work in this chat was reassigned to another person. */
+export function personRemovedWake(fromName: string, toName: string, count: number): string {
+  const what = count === 1 ? "1 waiting item or question" : `${count} waiting items or questions`;
+  return `- ${oneLine(fromName)} was removed from the workspace, so ${what} waiting on them now waits on ${oneLine(toName)}. Let ${oneLine(toName)} know briefly in your own words.`;
+}
+
+/** Wake line when repeated agent vault fills were refused on a site. */
+export function vaultRefusalWake(label: string | undefined, site: string): string {
+  return `- An agent tried repeatedly to fill ${oneLine(label ?? "a vault item")} on ${oneLine(site)}, and fleetd refused it. Let the person know briefly in your own words if they should check it.`;
+}
+
+/** Wake line when a connection (MCP server or OAuth sign-in) is broken and can't be used until fixed. */
+export function brokenConnectionWake(name: string, why: string, where = "Connections"): string {
+  const reason = oneLine(why).replace(/[.!?]+$/u, "");
+  return `- Connection "${oneLine(name)}" isn't working (${reason}): you can't use it until a person fixes or reconnects it in ${where}. Tell the person in your own words if they need it.`;
+}
+
+/** Wake line when one or more MCP servers didn't answer at session start and were skipped. */
+export function mcpDownWake(names: readonly string[]): string {
+  const list = joinNames(names.map(oneLine));
+  return `- Connection${names.length === 1 ? "" : "s"} ${list} didn't answer when your session started and ${names.length === 1 ? "was" : "were"} skipped. Let the person know in your own words if it affects their work.`;
+}
+
+/** Wake line when two bots reached the bot-to-bot message limit and the pair was paused. */
+export function pairHeldWake(fromTitle: string, toTitle: string): string {
+  return `- Bot-to-bot messages between ${oneLine(fromTitle)} and ${oneLine(toTitle)} paused after reaching the limit. Let the person know in your own words if they need to step in.`;
+}

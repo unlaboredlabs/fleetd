@@ -25,12 +25,16 @@ async function rig() {
     events(hub).append({ at: new Date(clock.ms).toISOString(), type: "thread.failed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId, summary: "failed", data });
     await Bun.sleep(30);
   };
-  const lines = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system");
-  return { ...t, wakes, failed, lines };
+  const activities = () =>
+    events(hub)
+      .page(0)
+      .events.filter((e) => e.type === "chat.activity")
+      .map((e) => e.data as { label: string; endsWait?: true });
+  return { ...t, wakes, failed, activities };
 }
 
 test("a lead's turn refused for a key out of credit says so in its chat, once per run, ends the wait, and wakes nothing", async () => {
-  const { hub, wakes, failed, lines, done } = await rig();
+  const { hub, wakes, failed, activities, done } = await rig();
   try {
     chat(hub).add(PROJECT, { author: "human", text: "Reply with just the word pong.", delivery: "turn" });
     const refused = { endCause: "failed", runId: "run-1", error: { class: "invalid_request", message: CREDIT } };
@@ -38,15 +42,14 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
     // The same run's end again, and another thread's, say nothing more.
     await failed(refused);
     await failed(refused, "task-1");
-    expect(lines().map((m) => ({ text: m.text, endsWait: m.endsWait }))).toEqual([
-      { text: failedLine(CREDIT, false), endsWait: true },
-    ]);
-    expect(lines()[0]?.text).toContain("out of credit");
+    expect(activities()).toEqual([expect.objectContaining({ label: failedLine(CREDIT, false), endsWait: true })]);
+    expect(activities()[0]?.label).toContain("out of credit");
+    expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system")).toEqual([]);
     expect(wakes).toEqual([]);
     // Another run refused for something else says its own words; a usage limit is the usage layer's to say.
     await failed({ endCause: "failed", runId: "run-2", error: { class: "invalid_request", message: "model: gpt-x is not a model" } });
     await failed({ endCause: "failed", runId: "run-3", error: { class: "usage_limit", message: "usage limit reached" } });
-    expect(lines().map((m) => m.text)).toEqual([failedLine(CREDIT, false), failedLine("model: gpt-x is not a model", false)]);
+    expect(activities().map((a) => a.label)).toEqual([failedLine(CREDIT, false), failedLine("model: gpt-x is not a model", false)]);
     expect(wakes).toEqual([]);
   } finally {
     done();

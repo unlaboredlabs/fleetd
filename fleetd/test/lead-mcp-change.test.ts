@@ -11,6 +11,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -72,8 +73,13 @@ function withLead() {
     const lead = leads(t.hub).records.leadGet(PROJECT)!;
     return Object.keys((leads(t.hub).records.leadMcpGet(PROJECT, lead.threadId) as { servers: Record<string, string> }).servers);
   };
+  const activities = () =>
+    events(t.hub)
+      .page(0)
+      .events.filter((e) => e.type === "chat.activity")
+      .map((e) => (e.data as { label: string }).label);
   const lines = () => chat(t.hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "system").map((m) => m.text);
-  return { ...t, launches, sends, call, idle, say, server, sessionHas, lines };
+  return { ...t, launches, sends, call, idle, say, server, sessionHas, lines, activities };
 }
 
 test("a connection added while the lead is idle reaches its next turn in a fresh session, keeping its chat", async () => {
@@ -92,7 +98,8 @@ test("a connection added while the lead is idle reaches its next turn in a fresh
   expect(t.launches[1]).toContain("look up the repo's wiki");
   expect(t.launches[1]).toContain("Hi: what shall we build?");
   expect(t.sessionHas()).toEqual(["deepwiki"]);
-  expect(t.lines()).toContain("deepwiki is connected: I can use it now.");
+  expect(t.activities()).toContain("Connected deepwiki");
+  expect(t.lines()).toEqual([]);
 });
 
 test("a connection turned off or removed while the lead is idle leaves its next session", async () => {
