@@ -541,9 +541,11 @@ void app.whenReady().then(() => {
   });
   // The hubs dial as the window opens: the hub answers while the page loads (its renderer is a process of its own
   // starting up), and the page's subscribe gets the snapshot main holds, not a round trip after it asks.
-  // On the agents' Mac, its status window alone (node.json says so before any page loads).
-  void readAgentsMac().then(openApp);
+  // On the agents' Mac, its status window alone (node.json says so before any page loads); elsewhere openApp() runs
+  // synchronously without waiting on macSetup's async disk check.
   hub.start();
+  if (process.platform === "darwin" || process.env["FLEETD_FIXTURE_MAC"] !== undefined) void readAgentsMac().then(openApp);
+  else openApp();
   updater.start();
   hot?.start();
   app.on("activate", () => {
