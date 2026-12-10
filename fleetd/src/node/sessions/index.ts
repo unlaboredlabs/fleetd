@@ -2813,7 +2813,7 @@ export class SessionService {
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
     if (!row) return false;
-    const refused = (failure.class === "invalid_request" || failure.class === "pool_exhausted") && failure.model === row.summary.model;
+    const refused = state.isModelRefused(failure, row.summary.model);
     if (!refused || !row.local.profile) return false;
     const own = claude.profileModel(row.local.profile);
     if (row.summary.model === own.model || this.#retries.has(runId)) return false;

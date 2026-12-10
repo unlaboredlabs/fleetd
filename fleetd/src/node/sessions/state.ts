@@ -3,6 +3,7 @@
 // the link. Box side (docs/CONTRIBUTING.md "The package"): a service with no node settles a box's session as the node
 // does.
 import { join } from "node:path";
+import { gatewayModel } from "../../shared/limit_text.ts";
 import { headUtf16, tailUtf16 } from "../text.ts";
 import { ALWAYS_DISALLOWED } from "../runner/claude_spec.ts";
 import { isActive, RESUME_REFUSED, type FailureClass, type PermissionDecision, type RunEnd, type RunFailure, type RunInfo, type RuntimeMode, type SessionSummary, type ThreadItem } from "./types.ts";
@@ -106,6 +107,15 @@ export function failureEnd(failure: RunFailure): RunEnd {
   if (failure.class === "process_exited") return "exited";
   if (failure.class === "invalid_request" && contextFull(failure.message)) return "context_full";
   return "failed";
+}
+
+/** Whether a failed run means claude or the gateway refuses `sessionModel` itself: an `invalid_request` naming that
+ * model, or a gateway's "unknown provider for model X" (`pool_exhausted`). A transient `auth_unavailable` on a known
+ * model is not a model refusal and parks/rechecks instead of falling back and flagging profiles refused. */
+export function isModelRefused(failure: RunFailure, sessionModel: string | undefined): boolean {
+  if (sessionModel === undefined || failure.model !== sessionModel) return false;
+  if (failure.class === "invalid_request") return true;
+  return failure.class === "pool_exhausted" && gatewayModel(failure.message) === sessionModel;
 }
 
 export type RunOutcome =

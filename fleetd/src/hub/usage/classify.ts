@@ -20,7 +20,7 @@ export type LimitInput = {
 
 export type Limit = {
   class: UsageClass;
-  /** The reset the node read off the failure; absent when it named none, and for pool_exhausted. */
+  /** The reset the node read off the failure; absent when it named none. */
   resumeAt?: string;
   model?: string;
   /** A proxy in front of the login decided it. */
@@ -36,7 +36,6 @@ export function classifyLimit(input: LimitInput): Limit | undefined {
   let cls: UsageClass;
   switch (input.errorClass) {
     case "pool_exhausted":
-      return withModel({ class: "pool_exhausted", proxy });
     case "usage_limit":
     case "rate_limit":
       cls = input.errorClass;
