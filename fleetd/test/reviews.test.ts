@@ -54,12 +54,12 @@ test("a fresh reviewer per patch; its clean verdict makes the Change ready, and 
 
 test("blocking findings go back to the author, and the Change waits for a new head, which gets a new reviewer", async () => {
   const { k, reviews } = lab();
-  const report = async (taskId: string, sha: string, findings: unknown[], summary = "looks good") => {
+  const report = async (taskId: string, sha: string, findings: unknown[], summary = "looks good", resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
     const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
     const nonBlocking = findings.length - blocking;
     k.db.conn
       .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings }));
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings, ...(resolved ? { resolved } : {}) }));
     await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
   };
   k.pr(8, "fleetd/T8-a", { "a.md": "a\n" });
@@ -90,7 +90,7 @@ test("blocking findings go back to the author, and the Change waits for a new he
   expect(k.host.spawns.length).toBe(2);
   const moved = k.change(8);
   expect(moved.headSha).not.toBe(change.headSha);
-  await report("T51", moved.headSha, []);
+  await report("T51", moved.headSha, [], "looks good", [{ id: "M1", status: "fixed", why: "fixed" }]);
   await k.settle();
   expect(k.change(8).state).toBe("merged");
 });

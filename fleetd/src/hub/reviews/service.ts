@@ -425,8 +425,9 @@ export class Reviews implements ReviewGate {
     const existingIdx = isCarried
       ? stored.findIndex((r) => r.headSha === rebasedRow.fromHead)
       : stored.findIndex((r) => r.patchId === patchId);
+    const resolvedHere = this.resolvedOn(change.changeId, patchId);
     const round = existingIdx >= 0 ? stored[existingIdx]!.round : isCarried ? 1 : stored.length + 1;
-    const prior = existingIdx >= 0 ? stored.slice(0, existingIdx) : isCarried ? [] : stored;
+    const prior = existingIdx >= 0 ? (resolvedHere ? stored : stored.slice(0, existingIdx)) : isCarried ? [] : stored;
     const earlierMustFixes = prior.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
     const connected = this.connectedCompaniesFor(change, verdicts).length;
     return {
