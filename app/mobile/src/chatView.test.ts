@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, isBotRelay, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
+import { answersOf, bubbles, isBotRelay, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -164,7 +164,10 @@ describe("bot relays", () => {
       from("g", "Engineering", 6),
       from("h", "Engineering", 7),
     ]);
-    const runs = rows.flatMap((r) => (r.t === "item" ? [`${r.item.id}${r.relays === undefined ? "" : `:${r.relays.key}${r.relays.head ? "*" : ""}`}`] : []));
-    expect(runs).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g:g*", "h:g"]);
+    const runs = (list: readonly ThreadRow[]) =>
+      list.flatMap((r) => (r.t === "item" ? [`${r.item.id}${r.relays === undefined ? "" : `:${r.relays.key}${r.relays.head ? "*" : ""}`}`] : r.t === "screen" ? [r.id] : []));
+    expect(runs(rows)).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g:g*", "h:g"]);
+    // A screen card landing between two of them breaks their run too.
+    expect(runs(withScreens(rows, [{ id: "S", at: "2026-12-07T10:06:30Z" }], false))).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g", "screen:S", "h"]);
   });
 });

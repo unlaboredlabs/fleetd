@@ -359,7 +359,10 @@ const sameRun = (a: RelayRun | undefined, b: RelayRun | undefined): boolean =>
 /** The other bot a lead-to-lead text is with, sent or received; undefined for any other message. */
 const relayWith = (item: ChatItem): string | undefined => (isBotRelay(item) ? (senderOf(item)?.name ?? "another bot") : undefined);
 
-/** The rows with each run of two or more texts back to back with the same bot marked as one; any row between breaks it. */
+/**
+ * The rows with each run of two or more texts back to back with the same bot marked as one; any row between breaks it
+ * (a screen card too: withScreens marks them again, unmarking a text left alone).
+ */
 const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
   const out: ThreadRow[] = [];
   let run: Array<Extract<ThreadRow, { t: "item" }>> = [];
@@ -370,7 +373,7 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
     if (head !== undefined && other !== undefined && run.length > 1) {
       const ids = run.map((r) => r.item.id);
       out.push(...run.map((r, n) => ({ ...r, relays: { key: head.id, bot: other, head: n === 0, ids } })));
-    } else out.push(...run);
+    } else out.push(...run.map(({ relays: _, ...alone }) => alone));
     run = [];
   };
   for (const row of rows) {
@@ -418,7 +421,7 @@ export const withScreens = (
     out.push(row);
   }
   for (const s of byTime.slice(next)) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
-  return out;
+  return relayRuns(out);
 };
 
 const sameItem = (a: ChatItem, b: ChatItem): boolean => {

@@ -1,7 +1,7 @@
 // Texts back to back with one other bot, sent or received (systemLines.ts foldRuns): one quiet centred line, "3 messages
 // with [avatar] Shop", in place of a "Message to / Message from" label per text. Pressed, it opens to every text under
 // it, each one open as BotRelay draws it; pressed again, it folds back to the one line. Show to one of its texts opens it.
-import { useState, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "../../ui";
 import { useBubbleActions } from "./actions";
 import { BotRelayLabel, openRelays, relayWords, useRelayBot } from "./BotRelay";
@@ -42,11 +42,19 @@ export function RelayGroup({
     } else opened.delete(row.key);
     setState({ open: next, at: marked });
   };
+  // The chat's arrow keys focus it as any line (keys.ts); Enter or Space then opens or folds it, as BotRelay does.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggle();
+    }
+  };
   return (
     <div data-entry="relays" data-glide="row">
       <div className={cx(s.message, afterRelay ? s.messageRelay : s.messageRelayHead)}>
         <div className={s.relayLine} data-line="">
-          <div className={cx(s.relay, open && s.relayOpen)} data-bubble="relays">
+          <div tabIndex={-1} onKeyDown={onKeyDown} className={cx(s.relay, open && s.relayOpen)} data-bubble="relays">
             <button
               type="button"
               className={s.relayToggle}
