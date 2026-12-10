@@ -11,9 +11,9 @@ import { boatStandIn, KEY, localRunner, type StandIn } from "./stand_ins.ts";
 import { provider } from "../../src/sandbox/providers/index.ts";
 import { Boxes, setBoxes } from "../../src/node/sandbox/remote/boxes.ts";
 import { BOX_DIR } from "../../src/node/sandbox/remote/bootstrap.ts";
-import { BOX_CLAUDE, BoxNotReady, hasBox, HostedDown, hostedBox, hostedPlace, hostedProbe, readRecord } from "../../src/node/place/hosted.ts";
+import { BOX_CLAUDE, BoxNotReady, hasBox, HostedDown, hostedBox, hostedPlace, hostedProbe, mirroredIn, mirrorNow, readRecord } from "../../src/node/place/hosted.ts";
 import { disksDir } from "../../src/node/place/image.ts";
-import { deliverOrderVar, orderEnvFile, sessionEnvScript } from "../../src/node/secrets/env.ts";
+import { deliverOrderVar, orderEnvFile, orderScriptPath, sessionEnvScript } from "../../src/node/secrets/env.ts";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { notStartedLine } from "../../src/hub/leads/cut_off.ts";
@@ -208,6 +208,14 @@ exec '${realGit}' "$@"
     const recorded = readFileSync(gitLog, "utf8").trim().split("\n");
     expect(recorded.length).toBeGreaterThan(0);
     expect(recorded[0]).toBe("GH_TOKEN=ghs_order_sync_token|BOT_VAR=from-bot|ANTHROPIC_API_KEY=bot-sync-key|OAUTH=");
+    // The order's token renewed at an agent's ask: the order's script goes into the box now, not at the next look.
+    expect(mirroredIn(id)).toContain(orderScriptPath(home, "p1", "W1"));
+    deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_renewed_now"));
+    const before = events.filter((e) => e === "mirror").length;
+    await mirrorNow(id);
+    expect(events.filter((e) => e === "mirror").length).toBe(before + 1);
+    // No box, nothing to send.
+    await mirrorNow("s-no-box");
   } finally {
     await link.detach();
     await place.stop(dir);
