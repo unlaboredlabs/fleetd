@@ -379,26 +379,40 @@ test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool s
   expect(of(outRes2.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBe(0.04);
 });
 
-test("session/resume carries the current system prompt so edited instructions reach a resumed fx session", async () => {
-  const first = await Run.fresh({ systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide." });
+test("session/resume sends the system prompt only when it changed, superseding earlier instructions without stacking", async () => {
+  const v1 = "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide.";
+  const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
+  const first = await Run.fresh({ systemPrompt: v1 });
   expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
   await first.end();
 
-  const resumed = await Run.fresh({
-    stateFile: join(first.dir, "fx-session"),
-    systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.",
-  });
-  expect((await resumed.turn("r2", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
-  const req = resumed.requests().find((m) => m.method === "session/resume");
-  expect(req).toBeDefined();
-  expect(req!.params.systemPrompt).toEqual([
+  // Unchanged prompt on resume: omitted to avoid stacking.
+  const same = await Run.fresh({ stateFile: join(first.dir, "fx-session"), systemPrompt: v1 });
+  expect((await same.turn("r2", "hi same")).outcome).toEqual({ Completed: { text: "hello" } });
+  const sameReq = same.requests().find((m) => m.method === "session/resume");
+  expect(sameReq).toBeDefined();
+  expect(sameReq!.params.systemPrompt).toBeUndefined();
+  await same.end();
+
+  // Changed prompt on resume: sent once, framed as superseding earlier instructions.
+  const changed = await Run.fresh({ stateFile: join(first.dir, "fx-session"), systemPrompt: v2 });
+  expect((await changed.turn("r3", "hi changed")).outcome).toEqual({ Completed: { text: "hello" } });
+  const changedReq = changed.requests().find((m) => m.method === "session/resume");
+  expect(changedReq).toBeDefined();
+  expect(changedReq!.params.systemPrompt).toEqual([
     {
       type: "text",
-      text: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.",
+      text: `## Updated system instructions (supersedes earlier system instructions)\n${v2}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.`,
     },
   ]);
-  expect(req!.params.systemPromptMode).toBe("append");
-  expect(req!.params._meta).toBeUndefined();
-  await resumed.end();
+  expect(changedReq!.params.systemPromptMode).toBe("append");
+  expect(changedReq!.params._meta).toBeUndefined();
+  await changed.end();
+
+  // Subsequent resume with the same updated prompt: omitted again.
+  const again = await Run.fresh({ stateFile: join(first.dir, "fx-session"), systemPrompt: v2 });
+  expect((await again.turn("r4", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(again.requests().find((m) => m.method === "session/resume")?.params.systemPrompt).toBeUndefined();
+  await again.end();
 });
 

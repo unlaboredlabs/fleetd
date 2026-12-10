@@ -336,26 +336,40 @@ test("Antigravity ACP runs emit Spans with model, tokens, tool spans, and permis
   await run.end();
 });
 
-test("session/resume carries the current system prompt so edited instructions reach a resumed agy session", async () => {
-  const first = await Run.fresh({ systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide." });
+test("session/resume sends the system prompt only when it changed, superseding earlier instructions without stacking", async () => {
+  const v1 = "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide.";
+  const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
+  const first = await Run.fresh({ systemPrompt: v1 });
   expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
   await first.end();
 
-  const resumed = await Run.fresh({
-    stateFile: join(first.dir, "agy-session"),
-    systemPrompt: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.",
-  });
-  expect((await resumed.turn("r2", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
-  const req = resumed.requests().find((m) => m.method === "session/resume");
-  expect(req).toBeDefined();
-  expect(req!.params._meta).toEqual({
+  // Unchanged prompt on resume: omitted so agy does not stack duplicates.
+  const same = await Run.fresh({ stateFile: join(first.dir, "agy-session"), systemPrompt: v1 });
+  expect((await same.turn("r2", "hi same")).outcome).toEqual({ Completed: { text: "hello" } });
+  const sameReq = same.requests().find((m) => m.method === "session/resume");
+  expect(sameReq).toBeDefined();
+  expect(sameReq!.params._meta).toBeUndefined();
+  await same.end();
+
+  // Changed prompt on resume: sent once, framed as superseding earlier instructions.
+  const changed = await Run.fresh({ stateFile: join(first.dir, "agy-session"), systemPrompt: v2 });
+  expect((await changed.turn("r3", "hi changed")).outcome).toEqual({ Completed: { text: "hello" } });
+  const changedReq = changed.requests().find((m) => m.method === "session/resume");
+  expect(changedReq).toBeDefined();
+  expect(changedReq!.params._meta).toEqual({
     antigravity: {
       systemPrompt: {
-        append: "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.",
+        append: `## Updated system instructions (supersedes earlier system instructions)\n${v2}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.`,
       },
     },
   });
-  await resumed.end();
+  await changed.end();
+
+  // Subsequent resume with the same updated prompt: omitted again.
+  const again = await Run.fresh({ stateFile: join(first.dir, "agy-session"), systemPrompt: v2 });
+  expect((await again.turn("r4", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(again.requests().find((m) => m.method === "session/resume")?.params._meta).toBeUndefined();
+  await again.end();
 });
 
 

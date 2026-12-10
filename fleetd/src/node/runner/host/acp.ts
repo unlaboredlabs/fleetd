@@ -16,6 +16,7 @@
 // A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
 // LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does. On an
 // API key (`spec.apiKey`) fx's tries ride out a rate limit of seconds; past KEY_LIMIT_WAIT_MS it ends as the key's rate limit.
+import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
@@ -287,6 +288,7 @@ export class AcpDriver {
   #lastSessionCostUsd: number | undefined;
   /** True when `session/resume` succeeded (its first cumulative cost includes earlier turns). */
   #resumed = false;
+  readonly #promptSha: string;
 
   constructor(
     readonly spec: AcpSpec,
@@ -295,12 +297,15 @@ export class AcpDriver {
     readonly keep: (sessionId: string) => void = () => {},
     readonly warn: (message: string) => void = () => {},
     readonly sessionId = "acp",
+    readonly lastPromptSha?: string,
+    readonly keepPromptSha: (sha: string) => void = () => {},
   ) {
     this.#fx = spec.agent === "fx";
     this.#name = this.#fx ? "fx" : "Antigravity";
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
+    this.#promptSha = createHash("sha256").update(spec.systemPrompt ?? "").digest("hex");
   }
 
   /** The lines that start the agent: its `initialize`. */
@@ -495,6 +500,7 @@ export class AcpDriver {
         }
         this.#sessionId = this.resumeId;
         this.#resumed = true;
+        this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
@@ -502,6 +508,7 @@ export class AcpDriver {
         this.#sessionId = str(result?.sessionId);
         if (!this.#sessionId) return this.#startFailed(`${this.#name} started a session with no id`, now, out);
         this.keep(this.#sessionId);
+        this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
         if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
@@ -512,25 +519,38 @@ export class AcpDriver {
     }
   }
 
-  /** The conversation the session had, else a new one. */
+  /** The conversation the session had, else a new one. On resume, only send the system prompt when it changed since
+   * the last start (agy stacks `_meta.antigravity.systemPrompt.append` across resumes). */
   #openSession(out: AcpOut): void {
+    if (!this.resumeId) {
+      out.replies.push(this.#newSession());
+      return;
+    }
+    const changed = this.lastPromptSha !== undefined && this.lastPromptSha !== this.#promptSha;
     out.replies.push(
-      this.resumeId
-        ? this.#request("session/resume", { what: "resume" }, { sessionId: this.resumeId, ...this.#setup(), ...this.#systemPromptMeta() })
-        : this.#newSession(),
+      this.#request("session/resume", { what: "resume" }, {
+        sessionId: this.resumeId,
+        ...this.#setup(),
+        ...(changed ? this.#systemPromptMeta(true) : {}),
+      }),
     );
   }
 
-  #systemPromptMeta(): Record<string, unknown> {
+  #systemPromptMeta(supersedes = false): Record<string, unknown> {
     // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
-    const prompt = this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    const base = this.spec.systemPrompt?.trimEnd();
+    const body = base
+      ? supersedes
+        ? `## Updated system instructions (supersedes earlier system instructions)\n${base}\n\n${ACP_TURN_PROMPT}`
+        : `${base}\n\n${ACP_TURN_PROMPT}`
+      : ACP_TURN_PROMPT;
     return this.#fx
-      ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
-      : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
+      ? { systemPrompt: [{ type: "text", text: body }], systemPromptMode: "append" }
+      : { _meta: { antigravity: { systemPrompt: { append: body } } } };
   }
 
   #newSession(): unknown {
-    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...this.#systemPromptMeta() });
+    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...this.#systemPromptMeta(false) });
   }
 
   /** The session is up: its model and thinking level, then the first waiting send. */
