@@ -584,7 +584,8 @@ export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
  * An agent of `order` on `machine` found its `GH_TOKEN` a placeholder GitHub refuses (its `git` or `gh`, through
  * `github_token_renew`): the order's token there is handed again now, to the machine before this answers, rather than
  * at the next sweep, five minutes on. Asked again within `ASK_GAP_MS` (an agent pushing in a loop, or the order's other
- * agents at once), GitHub isn't asked again: its agents read what the last ask handed.
+ * agents at once), GitHub isn't asked again: its agents read what the last ask handed, and hear yes when that is a
+ * real token.
  */
 export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId): Promise<RenewedNow> {
   const here = kept(hub).filter((k) => k.order === order && k.checkout.machineId === machine);
@@ -598,7 +599,10 @@ export async function renewNow(hub: Hub, order: WorkstreamId, machine: MachineId
     const key = `${seams.refKey(k.checkout)}\u0000${k.order}`;
     const last = times.get(key);
     if (last !== undefined && now - last < ASK_GAP_MS) {
-      problems.push("it was asked for moments ago");
+      // What the last ask handed is the machine's already: a real token answers yes, one still coming or refused no.
+      const held = kept(hub).find((x) => x.order === k.order && seams.refKey(x.checkout) === seams.refKey(k.checkout));
+      if (held && !held.blocked && held.expiresMs > now) renewed = true;
+      else problems.push("it was asked for moments ago");
       continue;
     }
     times.set(key, now);

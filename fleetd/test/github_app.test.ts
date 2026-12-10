@@ -582,10 +582,11 @@ test("an agent whose git found its order's token a placeholder has it renewed no
   const now = n1.got.at(-1)!.token;
   expect(now).toStartWith("ghs_7_");
   expect(kept(l.hub)[0]!.blocked).toBe(false);
-  // The order's other agents asking at once don't each ask GitHub.
+  // The order's other agents asking at once don't each ask GitHub: they read what the first ask handed.
   const minted = l.fake.minted.length;
-  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "no", problem: "it was asked for moments ago" });
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "yes" });
   expect(l.fake.minted.length).toBe(minted);
+  expect(n1.got.at(-1)!.token).toBe(now);
   // Asked again once the gap is past, it hands the token it holds; GitHub refusing a later ask says why; an order
   // with no token on that machine says so.
   l.clock.advance(ASK_GAP_MS);
@@ -596,6 +597,8 @@ test("an agent whose git found its order's token a placeholder has it renewed no
   const refused = await renewNow(l.hub, w, "devbox");
   expect(refused.renewed).toBe("no");
   expect(refused.problem).toContain("acme/web");
+  // Its other agents, at once: not asked again, and told so while the order still holds no token.
+  expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "no", problem: "it was asked for moments ago" });
   expect(await renewNow(l.hub, w, "elsewhere")).toEqual({ renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" });
   // Only a task's session asks, for its own order.
   runSessions(l.hub);
