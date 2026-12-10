@@ -3,8 +3,10 @@
 // session on its node (`follow`), keeps the node's snapshot plus the live events after it, and releases it once
 // nobody has read it for a minute (a pinned follow stays until released).
 import type { MachineId, ThreadRef } from "../../shared/contracts.ts";
+import { CAP_BACKGROUND_UNTIL } from "../../shared/node_link.ts";
 import type { RunInfo, ThreadEventFrame, ThreadItem, ThreadMessage } from "../../shared/sessions.ts";
 import { clip } from "../api/refusals.ts";
+import { link } from "../link/server.ts";
 import { store } from "../store/hub_store.ts";
 import type { ExecutorError as ExecutorErrorType, Executors } from "./index.ts";
 import { ExecutorError, READ_TIMEOUT_MS, WATCH_IDLE_MS } from "./index.ts";
@@ -311,8 +313,10 @@ export class Views {
     return latestAssistantText((await this.view(r)).view);
   }
 
-  /** Whether a command the agent runs in the background may still be running (thread_view.ts `backgroundRunning`). */
+  /** Whether a command the agent runs in the background may still be running (thread_view.ts `backgroundRunning`):
+   * as the session's summary says, from a node that says it there. */
   async backgroundRunning(r: ThreadRef, nowMs: number): Promise<boolean> {
+    if (link(this.ex.hub).can(r.machineId, CAP_BACKGROUND_UNTIL)) return backgroundRunning(newView(), nowMs, this.summaryOf(r));
     return backgroundRunning((await this.view(r)).view, nowMs);
   }
 

@@ -205,3 +205,16 @@ test("a command the agent runs on past its turn is named in its summary till it 
   expect(summary("s-bg")?.backgroundUntil).toBeUndefined();
   expect(toThreadSummary("devbox", summary("s-bg")!, undefined, new Date().toISOString()).backgroundUntil).toBeUndefined();
 });
+
+test("a command that exits while the turn's last answer is written stays named in its summary till the turn that tells the agent starts", async () => {
+  await ok("launch", { sessionId: "s-bg-late", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "background-late: run the benchmark", runId: "rl1", role: "worker" });
+  await until("the turn whose command exited as it ended", () => summary("s-bg-late")?.latestRun?.id === "rl1" && summary("s-bg-late")?.latestRun?.status === "completed");
+  // Its exit's notice is still to come: the agent will be woken, so it isn't waiting on nothing.
+  const pending = summary("s-bg-late")?.backgroundUntil;
+  expect(pending !== undefined && Date.parse(pending) > Date.now()).toBe(true);
+  expect(toThreadSummary("devbox", summary("s-bg-late")!, undefined, new Date().toISOString()).backgroundUntil).toBe(pending);
+  // The next turn takes the notice in: nothing of it is left to wake the agent.
+  await ok("send", { sessionId: "s-bg-late", runId: "rl2", text: "go on" });
+  await until("the turn that told it", () => summary("s-bg-late")?.latestRun?.id === "rl2" && summary("s-bg-late")?.latestRun?.status === "completed");
+  expect(summary("s-bg-late")?.backgroundUntil).toBeUndefined();
+});

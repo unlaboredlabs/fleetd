@@ -238,8 +238,11 @@ export function openTool(view: ThreadView, runId: string | undefined): OpenTool 
 /** Whether a command the agent runs in the background may still be running at `nowMs`, so its end will wake the
  * agent: one still open, or one whose call ended into the background (Claude's `run_in_background`, agy's past its
  * turn) within BACKGROUND_WAIT_MS, the most the node keeps its agent up for one. Its end isn't in the view (Claude
- * tells it in a later turn), so one that ended sooner still counts. */
-export function backgroundRunning(view: ThreadView, nowMs: number): boolean {
+ * tells it in a later turn), so one that ended sooner still counts. A node that lists CAP_BACKGROUND_UNTIL says in its
+ * summary until when one may still wake the agent (`said`, its `backgroundUntil`, absent with none): that is read instead,
+ * as it counts one that exited until the agent is told and none after. */
+export function backgroundRunning(view: ThreadView, nowMs: number, said?: { backgroundUntil?: string }): boolean {
+  if (said) return said.backgroundUntil !== undefined && (parseMs(said.backgroundUntil) ?? 0) > nowMs;
   for (const item of view.items.values()) {
     if (item.kind.type !== "command" || !item.kind.background) continue;
     if (item.status === "running") return true;

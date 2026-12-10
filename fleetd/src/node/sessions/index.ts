@@ -893,7 +893,9 @@ export class SessionService {
       }
       // Its commands in the background are told apart: an agent that ends its turn saying it waits while one runs is
       // woken by its exit, so the hub, or the cloud reading the summary alone, doesn't tell it nothing will wake it.
-      const background = Math.max(...(c.row.local.monitors ?? []).filter((m) => m.command && !m.ended).map((m) => m.untilMs));
+      // One that exited stays kept until the turn that tells the agent starts (`#dropRunOut`), so it counts till then:
+      // its exit during the turn's last answer still wakes the agent.
+      const background = Math.max(...(c.row.local.monitors ?? []).filter((m) => m.command).map((m) => m.untilMs));
       if (Number.isFinite(background)) c.row.summary.backgroundUntil = new Date(background).toISOString();
       else delete c.row.summary.backgroundUntil;
       state.settle(c.row.summary, c.runs, c.at);
