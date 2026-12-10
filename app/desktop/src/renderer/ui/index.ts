@@ -64,6 +64,7 @@ export { profileWord } from "./primitives/profiles";
 export { Code, InlineCode, renderTokens, type CodeProps } from "./markdown/Code";
 export { resolveLang, langForPath, highlight, type CodeLang, type Tokens } from "./markdown/highlighter";
 export { Markdown, preloadMarkdown, type MarkdownMention, type MarkdownProps } from "./markdown/Markdown";
+export { isListScrolling, onScrollIdle } from "./list/scrollState";
 export { holdScroll, VirtualList, type VirtualListProps } from "./list/VirtualList";
 export {
   AppFrame,

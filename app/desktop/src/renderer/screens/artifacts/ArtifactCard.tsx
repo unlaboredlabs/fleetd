@@ -2,7 +2,7 @@
 // panel's Artifacts. A lead's bubble shows one for each report its words link (LinkedReports): publishing posts nothing
 // in the chat, so a report shows there only where a message links it. A chat line a hub posted on publishing before
 // (W367) still shows as one, with its time.
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { ArtifactFormat, ArtifactPublished } from "../../../shared/contracts";
 import { botNamed } from "../../../shared/artifactTarget";
 import { useDataIf, useToolQuery } from "../../src/data/react";
@@ -51,11 +51,13 @@ export function ArtifactCard({ project, published, at }: { project: ProjectKey; 
 }
 
 const selectBots = (st: DataState | undefined) => st?.projects;
+const selectNoBots = () => undefined;
 
 /** The cards of the reports a lead's words link, each once, under its words in the bubble. */
-export function LinkedReports({ project, text }: { project: ProjectKey; text: string }) {
-  const links = useMemo(() => linkedArtifacts(text), [text]);
-  const bots = useDataIf(selectBots);
+export const LinkedReports = memo(function LinkedReports({ project, text }: { project: ProjectKey; text: string }) {
+  const hasArtifact = text.includes("artifact:");
+  const links = useMemo(() => (hasArtifact ? linkedArtifacts(text) : []), [hasArtifact, text]);
+  const bots = useDataIf(links.some((l) => l.bot !== undefined) ? selectBots : selectNoBots);
   if (links.length === 0) return null;
   const cards = links.flatMap((l) => {
     // Another bot's (`artifact:<bot>/<name>`) from that bot's list; one the workspace doesn't list stays a link only.
@@ -70,7 +72,7 @@ export function LinkedReports({ project, text }: { project: ProjectKey; text: st
       ))}
     </div>
   );
-}
+});
 
 function LinkedReport({ project, link }: { project: ProjectKey; link: LinkedArtifact }) {
   const list = useToolQuery("artifacts_list", { projectRef: { machineId: project.machineId, projectId: project.projectId } });

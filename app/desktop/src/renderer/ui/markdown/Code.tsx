@@ -8,6 +8,7 @@ import { ContextMenu, ContextMenuCopy } from "../primitives/ContextMenu";
 import { Tooltip } from "../primitives/Tooltip";
 import { Truncate } from "../text/Truncate";
 import { cachedTokens, canHighlight, highlight, PLAIN, resolveLang, type CodeLang, type Tokens } from "./highlighter";
+import { isListScrolling, onScrollIdle } from "../list/scrollState";
 import s from "./Code.module.css";
 
 /** Highlighted tokens for a block: plain text first, colours once the grammar is ready (same metrics, no shift). */
@@ -15,16 +16,43 @@ export function useTokens(code: string, lang: CodeLang | null): Tokens | undefin
   const [done, setDone] = useState<{ code: string; lang: CodeLang; tokens: Tokens } | null>(null);
   useEffect(() => {
     if (!lang || !canHighlight(code) || cachedTokens(code, lang)) return;
-    let live = true;
-    highlight(code, lang).then(
-      (tokens) => {
-        if (live && tokens) setDone({ code, lang, tokens });
-      },
-      // An unknown grammar or a tokenizer failure leaves the block as plain text, which is still correct.
-      () => undefined,
-    );
+    const signal = { aborted: false };
+    // Defer uncached Shiki work until active scrolling settles (or one animation frame when idle) so blocks flashed
+    // past during fast scroll never invoke the tokenizer or trigger mid-scroll re-renders.
+    let raf = 0;
+    let cancelIdle: (() => void) | undefined;
+    const run = () => {
+      raf = 0;
+      if (signal.aborted) return;
+      if (isListScrolling()) {
+        cancelIdle = onScrollIdle(() => {
+          cancelIdle = undefined;
+          if (!signal.aborted) run();
+        });
+        return;
+      }
+      highlight(code, lang, signal).then(
+        (tokens) => {
+          if (!signal.aborted && tokens) setDone({ code, lang, tokens });
+        },
+        // An unknown grammar or a tokenizer failure leaves the block as plain text, which is still correct.
+        () => undefined,
+      );
+    };
+    if (isListScrolling()) {
+      cancelIdle = onScrollIdle(() => {
+        cancelIdle = undefined;
+        if (!signal.aborted) run();
+      });
+    } else if (typeof requestAnimationFrame === "function") {
+      raf = requestAnimationFrame(run);
+    } else {
+      run();
+    }
     return () => {
-      live = false;
+      signal.aborted = true;
+      if (raf !== 0) cancelAnimationFrame(raf);
+      cancelIdle?.();
     };
   }, [code, lang]);
   if (!lang || !canHighlight(code)) return undefined;

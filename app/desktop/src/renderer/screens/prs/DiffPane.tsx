@@ -8,7 +8,7 @@ import { useToolPages, useToolQueries } from "../../src/data/react";
 import type { DiffLine, PrDiffOutput, PrFile } from "../../../shared/contracts";
 import { Button, Text, Truncate, VirtualList, cx, renderTokens } from "../../ui";
 import { DIFF_PAGE, diffRows, fileRowIndex, hunkText, sidesOf, statusWords, type DiffMode, type DiffRow, type Page, type Pages } from "./diffModel";
-import { usePageTokens } from "./tokens";
+import { usePageTokens, type PageTokens } from "./tokens";
 import { stat } from "./words";
 import s from "./prs.module.css";
 
@@ -286,11 +286,26 @@ export function HunkRow({ line }: { line: DiffLine }) {
 const mark = (l: DiffLine | null) => (l === null ? "" : l.kind === "add" ? "+" : l.kind === "del" ? "−" : "");
 const tone = (l: DiffLine | null) => (l === null ? s.empty : l.kind === "add" ? s.isAdd : l.kind === "del" ? s.isDel : undefined);
 
-function Code({ page, line, side }: { page: Page; line: DiffLine; side: "old" | "new" }) {
-  const tokens = usePageTokens(page);
-  const sides = tokens === undefined ? undefined : side === "old" ? tokens.old : tokens.new;
-  const at = sides == null ? undefined : (side === "old" ? sidesOf(page).oldIndex : sidesOf(page).newIndex).get(line);
-  const toks = at === undefined ? undefined : sides?.[at];
+function Code({
+  page,
+  line,
+  side,
+  tokens: passedTokens,
+  sides: passedSides,
+}: {
+  page: Page;
+  line: DiffLine;
+  side: "old" | "new";
+  tokens?: PageTokens | undefined;
+  sides?: ReturnType<typeof sidesOf> | undefined;
+}) {
+  const hasPassed = passedSides !== undefined;
+  const subscribed = usePageTokens(page);
+  const tokens = hasPassed ? passedTokens : subscribed;
+  const sideTokens = tokens === undefined ? undefined : side === "old" ? tokens.old : tokens.new;
+  const resolvedSides = sideTokens == null ? undefined : (passedSides ?? sidesOf(page));
+  const at = resolvedSides === undefined ? undefined : (side === "old" ? resolvedSides.oldIndex : resolvedSides.newIndex).get(line);
+  const toks = at === undefined ? undefined : sideTokens?.[at];
   return (
     <>
       {toks === undefined ? line.text : renderTokens(toks)}
@@ -300,14 +315,41 @@ function Code({ page, line, side }: { page: Page; line: DiffLine; side: "old" | 
 }
 
 /** One line of a unified diff, coloured once its page is highlighted. Also a chat diff block's. */
-export function LineRow({ page, line }: { page: Page; line: DiffLine }) {
+export function LineRow({
+  page,
+  line,
+  tokens,
+  sides,
+}: {
+  page: Page;
+  line: DiffLine;
+  tokens?: PageTokens | undefined;
+  sides?: ReturnType<typeof sidesOf> | undefined;
+}) {
+  const side = line.kind === "del" ? "old" : "new";
+  if (sides !== undefined) {
+    const sideTokens = tokens === undefined ? undefined : side === "old" ? tokens.old : tokens.new;
+    const at = sideTokens == null ? undefined : (side === "old" ? sides.oldIndex : sides.newIndex).get(line);
+    const toks = at === undefined ? undefined : sideTokens?.[at];
+    return (
+      <div className={cx(s.line, s.unified)}>
+        <span className={cx(s.num, tone(line))}>{line.old ?? ""}</span>
+        <span className={cx(s.num, tone(line))}>{line.new ?? ""}</span>
+        <span className={cx(s.mark, tone(line))}>{mark(line)}</span>
+        <span className={cx(s.code, tone(line))}>
+          {toks === undefined ? line.text : renderTokens(toks)}
+          {line.cut === true ? <span className={s.cut}> … cut, open on GitHub for the whole line</span> : null}
+        </span>
+      </div>
+    );
+  }
   return (
     <div className={cx(s.line, s.unified)}>
       <span className={cx(s.num, tone(line))}>{line.old ?? ""}</span>
       <span className={cx(s.num, tone(line))}>{line.new ?? ""}</span>
       <span className={cx(s.mark, tone(line))}>{mark(line)}</span>
       <span className={cx(s.code, tone(line))}>
-        <Code page={page} line={line} side={line.kind === "del" ? "old" : "new"} />
+        <Code page={page} line={line} side={side} />
       </span>
     </div>
   );

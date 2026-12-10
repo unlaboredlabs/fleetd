@@ -1,7 +1,7 @@
 // How chat text renders: markdown with machine tokens (ids, hashes, keys) set as code, and one-line text with its
 // `code` runs. Shared by the messages and the told panel. With the project, its PR mentions and artifact links
 // (`[Title](artifact:<name>)`, another bot's `artifact:<bot>/<name>`) are links that open the PR or the artifact in the panel.
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { InlineCode, Markdown, RefMark, RefText, Text, type MarkdownMention, type TextProps } from "../../ui";
 import { refOf } from "../../../shared/refs";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
@@ -15,26 +15,55 @@ import s from "./view.module.css";
 
 type Bots = Readonly<Record<string, ProjectSummary>> | undefined;
 
+/** Small LRU for formatted message markdown (without cross-bot artifact lookups) so remounted rows skip 3 regex passes. */
+const SOURCE_MAX = 2000;
+const sourceCache = new Map<string, string>();
+
 const source = (text: string, machineId: string | undefined, projectId: string | undefined, bots: Bots): string => {
+  const hasArtifact = text.includes("artifact:");
+  const cacheKey = hasArtifact ? undefined : `${machineId ?? ""}\0${projectId ?? ""}\0${text}`;
+  if (cacheKey !== undefined) {
+    const hit = sourceCache.get(cacheKey);
+    if (hit !== undefined) {
+      sourceCache.delete(cacheKey);
+      sourceCache.set(cacheKey, hit);
+      return hit;
+    }
+  }
   const md = machineCode(text);
-  if (machineId === undefined || projectId === undefined) return md;
-  const project = { machineId, projectId };
-  // Another bot's (`artifact:<bot>/<name>`) opens in that bot's panel; one the workspace doesn't list reads as words.
-  const linked = artifactLinks(md, (artifact, version, bot) => {
-    const at = bot === undefined ? project : botNamed(bot, Object.values(bots ?? {}));
-    return at === undefined ? undefined : toHash(panelRoute({ machineId: at.machineId, projectId: at.projectId }, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) }));
-  });
-  return prLinks(linked, (pr) => toHash(panelRoute(project, { tab: "prs", pr })));
+  let out: string;
+  if (machineId === undefined || projectId === undefined) {
+    out = md;
+  } else {
+    const project = { machineId, projectId };
+    // Another bot's (`artifact:<bot>/<name>`) opens in that bot's panel; one the workspace doesn't list reads as words.
+    const linked = hasArtifact
+      ? artifactLinks(md, (artifact, version, bot) => {
+          const at = bot === undefined ? project : botNamed(bot, Object.values(bots ?? {}));
+          return at === undefined ? undefined : toHash(panelRoute({ machineId: at.machineId, projectId: at.projectId }, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) }));
+        })
+      : md;
+    out = prLinks(linked, (pr) => toHash(panelRoute(project, { tab: "prs", pr })));
+  }
+  if (cacheKey !== undefined) {
+    sourceCache.set(cacheKey, out);
+    if (sourceCache.size > SOURCE_MAX) {
+      const oldest = sourceCache.keys().next().value;
+      if (oldest !== undefined) sourceCache.delete(oldest);
+    }
+  }
+  return out;
 };
 
-/** The workspace's bots, for another bot's artifact links; none outside a hub's data. */
+/** The workspace's bots, for another bot's artifact links; none outside a hub's data or when text has no artifact links. */
 const selectBots = (st: DataState | undefined): Bots => st?.projects;
+const selectNoBots = (): Bots => undefined;
 
 /**
  * A message in markdown, with its machine tokens set as code and its line breaks kept; parsed once per text. `blocks` (on unless a person wrote
  * it): its fleetd-block fences that reach here didn't show, so they are chips; a person's show as code.
  */
-export function Message({
+export const Message = memo(function Message({
   text,
   project,
   blocks = true,
@@ -46,16 +75,18 @@ export function Message({
   mentions?: readonly MarkdownMention[] | undefined;
 }) {
   const { machineId, projectId } = project ?? {};
-  const bots = useDataIf(selectBots);
+  // Only subscribe to `st.projects` when the message actually links an artifact: otherwise activity updates across
+  // other bots would re-render every mounted bubble.
+  const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
   const md = useMemo(() => source(text, machineId, projectId, bots), [text, machineId, projectId, bots]);
   return <Markdown source={md} blocks={blocks} breaks mentions={mentions} />;
-}
+});
 
 /** One line of words with its `code` runs set as code, its PR links, and fleetd's ids as chips: no block markdown. */
-export function InlineText(props: { text: string; project?: ProjectKey | undefined } & Omit<TextProps, "children">) {
+export const InlineText = memo(function InlineText(props: { text: string; project?: ProjectKey | undefined } & Omit<TextProps, "children">) {
   const { text, project, ...style } = props;
   const { machineId, projectId } = project ?? {};
-  const bots = useDataIf(selectBots);
+  const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
   const runs = useMemo(() => codeRuns(source(text, machineId, projectId, bots)), [text, machineId, projectId, bots]);
   return (
     <Text {...style}>
@@ -75,4 +106,4 @@ export function InlineText(props: { text: string; project?: ProjectKey | undefin
       })}
     </Text>
   );
-}
+});

@@ -348,11 +348,31 @@ const same = (a: unknown, b: unknown, depth = 1): boolean => {
  */
 export function keepRows(prev: readonly Row[] | undefined, next: readonly Row[]): readonly Row[] {
   if (prev === undefined) return next;
-  const before = new Map(prev.map((r) => [r.key, r]));
-  return next.map((r) => {
+  if (prev.length === next.length) {
+    // Fast path for streaming / tail edits: rows stay aligned by index, avoiding Map allocation for thousands of rows.
+    let aligned = true;
+    const out = new Array<Row>(next.length);
+    for (let i = 0; i < next.length; i++) {
+      const a = prev[i];
+      const b = next[i];
+      if (a === undefined || b === undefined || a.key !== b.key) {
+        aligned = false;
+        break;
+      }
+      out[i] = same(a, b, 2) ? a : b;
+    }
+    if (aligned) return out;
+  }
+  const before = new Map<string, Row>();
+  for (const r of prev) before.set(r.key, r);
+  const out = new Array<Row>(next.length);
+  for (let i = 0; i < next.length; i++) {
+    const r = next[i];
+    if (r === undefined) continue;
     const old = before.get(r.key);
-    return old !== undefined && same(old, r, 2) ? old : r;
-  });
+    out[i] = old !== undefined && same(old, r, 2) ? old : r;
+  }
+  return out;
 }
 
 /** A message's reply (yours) or answered asks (the lead's). */

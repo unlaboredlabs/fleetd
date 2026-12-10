@@ -1,28 +1,31 @@
 // A chart block: line, bar or area, drawn as plain SVG at the bubble's width. The series take the theme's series
 // colours in order; words stay in the text colours. Hovering shows each series' value at that label, and the data
 // is one press away as a table.
-import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import type { ChartBlock } from "../../../../shared/contracts";
-import { Button, Text } from "../../../ui";
+import { Button, observeSize, Text } from "../../../ui";
 import { areaPath, barPath, compact, geometry, linePath, SERIES_MAX } from "./chartModel";
 import { DataTable } from "./Table";
 import b from "./blocks.module.css";
 
 const HEIGHT = 180;
 const color = (i: number) => `var(--series-${String(i + 1)})`;
+/** Remembered plot width across chart mounts so scrolling onto a chart avoids synchronous clientWidth reflow + double render. */
+let lastChartWidth = 0;
 
-export function Chart({ chart }: { chart: ChartBlock }) {
+export const Chart = memo(function Chart({ chart }: { chart: ChartBlock }) {
   const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [width, setWidth] = useState(() => lastChartWidth);
   const [at, setAt] = useState<number>();
   const [asTable, setAsTable] = useState(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = box.current;
     if (el === null) return;
-    setWidth(Math.floor(el.clientWidth));
-    const ro = new ResizeObserver(() => setWidth(Math.floor(el.clientWidth)));
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeSize(el, () => {
+      const next = Math.floor(el.clientWidth);
+      if (next > 0) lastChartWidth = next;
+      setWidth((prev) => (prev === next ? prev : next));
+    });
   }, [asTable]);
   const series = chart.series.slice(0, SERIES_MAX);
   const unit = chart.unit === undefined ? "" : ` ${chart.unit}`;
@@ -136,4 +139,4 @@ export function Chart({ chart }: { chart: ChartBlock }) {
       </div>
     </div>
   );
-}
+});

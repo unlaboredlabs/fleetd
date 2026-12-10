@@ -32,8 +32,7 @@ export interface TruncateProps extends TextStyleProps {
  * string and a few flags, so a row or a list that renders again leaves its truncated text alone.
  */
 export const Truncate = memo(function Truncate({ children, as: As = "span", lines = 1, expand = "popover", inline, className, ...style }: TruncateProps) {
-  // The element lives in state (a callback ref), so the observer follows it when React swaps the node.
-  const [el, setEl] = useState<HTMLElement | null>(null);
+  const elRef = useRef<HTMLElement | null>(null);
   const [cut, setCut] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
@@ -41,6 +40,7 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
   const refocus = useRef(false);
 
   useLayoutEffect(() => {
+    const el = elRef.current;
     // Right after a swap this can still hold the node React just removed; the next run has the new one.
     if (!el?.isConnected) return;
     if (refocus.current) {
@@ -52,7 +52,7 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
     // browser lay out the page for each list that mounts (60 rows of ⌘K, every sidebar row), before it paints. The
     // ellipsis is CSS's, so the text looks the same meanwhile; only its tooltip waits for that report.
     return observeSize(el, () => setCut(isCut(el)));
-  }, [el, children, lines, expanded]);
+  }, [children, lines, expanded, cut, expand, As]);
 
   // fleetd's ids in its words show as their names (RefText); code (mono) is shown as written.
   const shown = style.mono === true ? children : <RefText text={children} inRow />;
@@ -65,7 +65,7 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
   if (expanded) {
     return (
       <As
-        ref={setEl}
+        ref={elRef}
         data-text="wrap"
         tabIndex={0}
         role="button"
@@ -97,7 +97,7 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
   const clamp = lines > 1;
   const node = (
     <As
-      ref={setEl}
+      ref={elRef}
       data-text="truncate"
       className={cx(clamp ? s.clamp : s.truncate, inline && s.inline, textClass(style), interactive && s.clickable, className)}
       style={clamp ? { WebkitLineClamp: lines } : undefined}
@@ -130,7 +130,7 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
   if (!cut) return node;
 
   const tipped = (
-    <Tooltip content={shown} open={tipOpen} onOpenChange={(o) => setTipOpen(o && !popOpen && el !== null && isCut(el))}>
+    <Tooltip content={shown} open={tipOpen} onOpenChange={(o) => setTipOpen(o && !popOpen && elRef.current !== null && isCut(elRef.current))}>
       {expand === "popover" ? <PopoverAnchor asChild>{node}</PopoverAnchor> : node}
     </Tooltip>
   );
@@ -145,7 +145,7 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
         onCloseAutoFocus={(e) => {
           // The anchor is not a Radix trigger, so return focus to the text ourselves.
           e.preventDefault();
-          el?.focus();
+          elRef.current?.focus();
         }}
       >
         <FullText text={children} style={style} />

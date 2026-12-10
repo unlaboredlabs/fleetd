@@ -366,12 +366,21 @@ const halt = (): void => {
 
 const holding = (): boolean => performance.now() < holdUntil;
 
-/** A key press: the bots hold still until HOLD_MS after it, then wake. */
+const onHeldWake = (): void => {
+  held = undefined;
+  const remaining = holdUntil - performance.now();
+  if (remaining > 0) {
+    held = window.setTimeout(onHeldWake, remaining + 20);
+    return;
+  }
+  wake();
+};
+
+/** A key press: the bots hold still until HOLD_MS after it, then wake. Avoids clearTimeout/setTimeout per keystroke. */
 const onKey = (): void => {
   holdUntil = performance.now() + HOLD_MS;
-  halt();
-  window.clearTimeout(held);
-  held = window.setTimeout(wake, HOLD_MS + 20);
+  if (frame !== undefined || timer !== undefined) halt();
+  if (held === undefined) held = window.setTimeout(onHeldWake, HOLD_MS + 20);
 };
 
 /** Runs the clock now if a bot on screen is awake: something changed (a state, a moment, the window). `changed`, a bot

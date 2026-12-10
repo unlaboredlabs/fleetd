@@ -2,9 +2,9 @@
 // the workspace has it now: an agent's or an order's title, live, and opening it (the agent's work, or what it ended
 // with; the order's own view, agents/OrderView), a decision opening the bot's decisions. One whose name can't be known (gone, unreadable now, or a
 // kind with no name) says its plain word ("an agent"). The id is only in its tooltip and its right-click menu.
-import type { ReactElement } from "react";
-import type { OrderCard } from "../../../shared/contracts";
+import { memo, type ReactElement } from "react";
 import { useData, useHasData, useToolQuery } from "../../src/data/react";
+import { selectAgentMaps, selectAgentOrderMap } from "../../src/data/selectors";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, Tooltip, type RenderRef } from "../../ui";
 import { REF_NOUN, refWord, type Ref } from "../../../shared/refs";
 import { useRoute } from "../shell/navigation";
@@ -18,36 +18,40 @@ interface Named {
   readonly project?: ProjectKey | undefined;
 }
 
-const NO_TASK = { taskId: "" };
 const NO_PROJECT = { machineId: "", projectId: "" };
-const NO_ORDER = { workstreamId: "" };
 
-/** Whether a row or lane is the agent `id` (a task id, which is also its lane's id). */
-const isAgent = (id: string) => (a: { readonly taskId?: string | undefined; readonly laneId: string }) => a.taskId === id || a.laneId === id;
-
-/** The open order whose card lists the agent, if one does. */
-const cardOf = (orders: Readonly<Record<string, OrderCard>>, id: string): OrderCard | undefined => Object.values(orders).find((c) => c.lanes.some(isAgent(id)));
-
-/** An agent's or an order's title and project, live: the store's while it is at work, else the hub's read of it. */
-function useNamed(r: Ref): Named {
-  const agent = r.kind === "agent";
-  const order = r.kind === "order";
-  const row = useData((d) => (agent ? d.agents?.find(isAgent(r.id)) : undefined));
-  // An agent at work is on its order's card too, whether or not the agents list was read.
-  const working = useData((d) => (agent && d.orders !== undefined ? cardOf(d.orders, r.id) : undefined));
-  const lane = working?.lanes.find(isAgent(r.id));
-  const card = useData((d) => (order ? d.orders?.[r.id] : undefined));
-  const boardRead = useData((d) => d.orders !== undefined);
-  const task = useToolQuery("task_get", agent ? { taskId: r.id } : NO_TASK, { enabled: agent && boardRead && row === undefined && lane === undefined });
-  const opened = useToolQuery("order_get", order ? { workstreamId: r.id } : NO_ORDER, { enabled: order && boardRead && card === undefined });
-  if (row !== undefined) return { title: row.title, project: row.projectRef };
-  if (lane !== undefined && working !== undefined) return { title: lane.title, project: working.projectRef };
-  if (card !== undefined) return { title: card.title, project: card.projectRef };
+/** Mounted only when an agent ref is not in the live maps and the board has loaded. */
+function HistoricTaskChip(props: RefChipProps) {
+  const task = useToolQuery("task_get", { taskId: props.of.id });
   const t = task.data?.task;
-  if (agent && t !== undefined) return { title: t.title, project: t.projectRef };
+  return <Chip {...props} named={t !== undefined ? { title: t.title, project: t.projectRef } : {}} />;
+}
+
+/** Mounted only when an order ref is not in the open orders map and the board has loaded. */
+function HistoricOrderChip(props: RefChipProps) {
+  const opened = useToolQuery("order_get", { workstreamId: props.of.id });
   const o = opened.data?.order;
-  if (order && o !== undefined) return { title: o.title, project: o.projectRef };
-  return {};
+  return <Chip {...props} named={o !== undefined ? { title: o.title, project: o.projectRef } : {}} />;
+}
+
+function LiveAgentChip(props: RefChipProps) {
+  const id = props.of.id;
+  const row = useData((d) => selectAgentMaps(d)?.byId.get(id));
+  const lane = useData((d) => selectAgentOrderMap(d)?.get(id));
+  const boardRead = useData((d) => d.orders !== undefined);
+  if (row !== undefined) return <Chip {...props} named={{ title: row.title, project: row.projectRef }} />;
+  if (lane !== undefined) return <Chip {...props} named={{ title: lane.title, project: lane.project }} />;
+  if (boardRead) return <HistoricTaskChip {...props} />;
+  return <Chip {...props} named={{}} />;
+}
+
+function LiveOrderChip(props: RefChipProps) {
+  const id = props.of.id;
+  const card = useData((d) => d.orders?.[id]);
+  const boardRead = useData((d) => d.orders !== undefined);
+  if (card !== undefined) return <Chip {...props} named={{ title: card.title, project: card.projectRef }} />;
+  if (boardRead) return <HistoricOrderChip {...props} />;
+  return <Chip {...props} named={{}} />;
 }
 
 /** Where it opens in its project, if it opens anywhere. */
@@ -74,14 +78,13 @@ export interface RefChipProps {
   readonly project?: ProjectKey | undefined;
 }
 
-export function RefChip(props: RefChipProps) {
+export const RefChip = memo(function RefChip(props: RefChipProps) {
   if (!useHasData()) return <Chip {...props} named={{}} />;
-  return props.of.kind === "decision" || props.of.kind === "file" ? <CheckedChip {...props} /> : <LiveChip {...props} />;
-}
-
-function LiveChip(props: RefChipProps) {
-  return <Chip {...props} named={useNamed(props.of)} />;
-}
+  if (props.of.kind === "decision" || props.of.kind === "file") return <CheckedChip {...props} />;
+  if (props.of.kind === "agent") return <LiveAgentChip {...props} />;
+  if (props.of.kind === "order") return <LiveOrderChip {...props} />;
+  return <Chip {...props} named={{}} />;
+});
 
 const DECISIONS = 500;
 
@@ -103,10 +106,23 @@ function CheckedChip(props: RefChipProps) {
   return <Chip {...props} project={where} named={decision ? {} : { title: file.data?.name }} />;
 }
 
-function Chip({ of: r, inRow = false, title, project, named }: RefChipProps & { named: Named }) {
+/** Only subscribes to route changes when neither the ref nor its caller provided a project. */
+function RouteChip(props: RefChipProps & { named: Named }) {
   const route = useRoute();
+  const where = route.id === "project" ? route.project : undefined;
+  return <ChipView {...props} where={where} />;
+}
+
+function Chip(props: RefChipProps & { named: Named }) {
+  const knownWhere = props.named.project ?? props.project;
+  if (props.inRow === true || knownWhere !== undefined || viewOf(props.of) === undefined) {
+    return <ChipView {...props} where={knownWhere} />;
+  }
+  return <RouteChip {...props} />;
+}
+
+function ChipView({ of: r, inRow = false, title, named, where }: RefChipProps & { named: Named; where: ProjectKey | undefined }) {
   const name = named.title ?? title;
-  const where = named.project ?? project ?? (route.id === "project" ? route.project : undefined);
   const view = viewOf(r);
   // A gone agent's or order's view has nothing on it: the chip only names it then.
   const opens = view !== undefined && where !== undefined && (name !== undefined || r.kind === "decision");

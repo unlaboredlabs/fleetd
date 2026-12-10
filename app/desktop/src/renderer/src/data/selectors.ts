@@ -8,7 +8,7 @@
 //
 // Selectors are memoized on the slices they read, so a component re-renders only when its inputs changed, and
 // useSyncExternalStore sees a stable value between changes.
-import type { AgentLane, LiveLane, Machine, MachineLive, PrRef, ProjectChatState, ProjectSummary } from "../../../shared/contracts";
+import type { AgentLane, LiveLane, Machine, MachineLive, PrRef, ProjectChatState, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { AgentRow } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { chatItems, emptyChat, type ChatItem, type ChatSend } from "./chat";
@@ -501,4 +501,52 @@ export const selectLiveAgent = perKey((id) =>
     (s) => [selectLiveAgents(s)],
     (agents): LiveAgent | undefined => agents?.find((a) => a.id === id),
   ),
+);
+
+/** O(1) lookup maps for live agents by taskId and by machineId/threadId (AgentCard). */
+export const selectLiveAgentMaps = memo(
+  (s) => [selectLiveAgents(s)],
+  (agents): { readonly byTask: ReadonlyMap<string, LiveAgent>; readonly byThread: ReadonlyMap<string, LiveAgent> } | undefined => {
+    if (agents === undefined) return undefined;
+    const byTask = new Map<string, LiveAgent>();
+    const byThread = new Map<string, LiveAgent>();
+    for (const a of agents) {
+      if (a.row.taskId !== undefined) byTask.set(a.row.taskId, a);
+      if (a.row.threadRef !== undefined) byThread.set(`${a.row.threadRef.machineId}/${a.row.threadRef.threadId}`, a);
+    }
+    return { byTask, byThread };
+  },
+);
+
+/** O(1) lookup maps for all known agents by taskId/laneId and by machineId/threadId (RefChip, AgentCard). */
+export const selectAgentMaps = memo(
+  (s) => [s.agents],
+  (agents): { readonly byId: ReadonlyMap<string, AgentRow>; readonly byThread: ReadonlyMap<string, AgentRow> } | undefined => {
+    if (agents === undefined) return undefined;
+    const byId = new Map<string, AgentRow>();
+    const byThread = new Map<string, AgentRow>();
+    for (const r of agents) {
+      byId.set(r.laneId, r);
+      if (r.taskId !== undefined) byId.set(r.taskId, r);
+      if (r.threadRef !== undefined) byThread.set(`${r.threadRef.machineId}/${r.threadRef.threadId}`, r);
+    }
+    return { byId, byThread };
+  },
+);
+
+/** O(1) lookup map from an agent's taskId or laneId to the open order card and lane holding it (RefChip). */
+export const selectAgentOrderMap = memo(
+  (s) => [s.orders],
+  (orders): ReadonlyMap<string, { readonly title: string; readonly project: ProjectRef }> | undefined => {
+    if (orders === undefined) return undefined;
+    const map = new Map<string, { readonly title: string; readonly project: ProjectRef }>();
+    for (const card of Object.values(orders)) {
+      for (const lane of card.lanes) {
+        const entry = { title: lane.title, project: card.projectRef };
+        map.set(lane.laneId, entry);
+        if (lane.taskId !== undefined) map.set(lane.taskId, entry);
+      }
+    }
+    return map;
+  },
 );

@@ -2,17 +2,21 @@
 // or an email code), each invitation to answer, or why there's no team to open. In Get started's own look
 // (screens/start): the bot and the title where that page has them, and under them one soft box holding the screen's
 // one thing to do, as that page's open step does, so signing in, joining and setting up read as one page.
-import { useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { invitationLine } from "../shared/accounts";
 import { LEGAL_PAGES } from "../shared/legal";
 import { REPORT_PROBLEM, reportMail } from "../shared/support";
 import type { BotState } from "../shared/bot";
 import type { AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
-import { Bot, Button, cx, Text } from "../renderer/ui";
-import { DeleteAccountDialog } from "../renderer/screens/settings/DeleteAccountDialog";
+import { Bot, Button, cx, preloadable, Text } from "../renderer/ui";
 import st from "../renderer/screens/start/start.module.css";
 import s from "./gate.module.css";
 import type { WebFailure, WebInvitation } from "./session";
+
+// Loaded only in the no-workspace view, never on the signed-out sign-in page.
+const DeleteAccountDialog = preloadable(() =>
+  import("../renderer/screens/settings/DeleteAccountDialog").then((m) => m.DeleteAccountDialog),
+);
 
 export type GateView =
   /** `deleted`: the person just deleted their account here (shell.ts deleteAccount), which the page says first. */
@@ -196,6 +200,9 @@ function Invitations({ view, actions }: { view: GateView & { at: "invited" }; ac
  */
 function NoTeam({ email, removed, actions }: { email: string; removed: string | undefined; actions: GateActions }) {
   const [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    void DeleteAccountDialog.preload();
+  }, []);
   // Undefined while it is being made, and once made while the app opens on it (a second press would make another);
   // a refusal says why in place of the line.
   const [refused, setRefused] = useState<WebFailure | null | undefined>(null);
@@ -224,14 +231,18 @@ function NoTeam({ email, removed, actions }: { email: string; removed: string | 
           Delete account…
         </Button>
       </div>
-      <DeleteAccountDialog
-        email={email}
-        open={deleting}
-        onClose={() => setDeleting(false)}
-        preview={actions.accountPreview}
-        remove={actions.deleteAccount}
-        onDeleted={actions.deleted}
-      />
+      {deleting ? (
+        <Suspense fallback={null}>
+          <DeleteAccountDialog
+            email={email}
+            open={deleting}
+            onClose={() => setDeleting(false)}
+            preview={actions.accountPreview}
+            remove={actions.deleteAccount}
+            onDeleted={actions.deleted}
+          />
+        </Suspense>
+      ) : null}
     </Stage>
   );
 }

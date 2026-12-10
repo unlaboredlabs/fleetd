@@ -7,7 +7,7 @@
 // The conversation scrolls on under the window's top row too, where the chat's pill floats as a glass capsule: its
 // picture and name, which opens and closes the project's panel (its agents, PRs, checklist and a way to its settings);
 // an empty chat asks what to do. It opens where you stopped reading, under a "New" divider.
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { Square } from "lucide-react";
 import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, StatusChip, Text, toast } from "../../ui";
@@ -54,8 +54,52 @@ const ScreensPill = lazy(() => import("./ScreensPill").then((m) => ({ default: m
 
 /** The gap between the conversation's last row and the island's band, px (--space-2). */
 const ISLAND_CLEAR = 8;
+/** Remembered island pill height and inset across bot switches so a newly opened chat starts at the exact room without forced synchronous layout. */
+let lastIsland: { readonly pillH: number; readonly room: number } | undefined;
 
-export function ChatScreen({ project, message }: { project: ProjectRef; message?: string }) {
+/** Registers chat palette commands only while this chat is the active screen so cached hidden chats never collide. */
+function ChatCommands({
+  settingsShown,
+  findOn,
+  projectKey: key,
+  onFind,
+}: {
+  settingsShown: boolean;
+  findOn: boolean;
+  projectKey: string;
+  onFind: () => void;
+}) {
+  useCommands(
+    [
+      {
+        id: "chat.projectSettings",
+        title: "Settings for this bot",
+        detail: "Its connections, sign-ins, approvals and memory",
+        group: "actions",
+        keywords: ["preferences", "configure"],
+        enabled: () => settingsShown,
+        run: () => navigate({ id: "settings", tab: "projects", for: key }),
+      },
+      {
+        id: "chat.find",
+        title: "Find in this chat",
+        detail: "Search the whole conversation",
+        group: "actions",
+        keywords: ["search", "find", "look up"],
+        enabled: () => findOn,
+        run: onFind,
+      },
+    ],
+    [findOn],
+  );
+  return null;
+}
+
+export const ChatScreen = memo(function ChatScreen({ project: projectProp, message, active = true }: { project: ProjectRef; message?: string; active?: boolean }) {
+  const project = useMemo(
+    () => ({ machineId: projectProp.machineId, projectId: projectProp.projectId }),
+    [projectProp.machineId, projectProp.projectId],
+  );
   const data = useChatData(project);
   // Out of reach, between attempts or during one after a failure (not the first connect, which is loading).
   const offline = useData((d) => !d.fresh && (d.hub.phase === "retrying" || (d.hub.phase === "connecting" && d.hub.attempt > 0)));
@@ -214,6 +258,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
     });
   };
   const [replyTo, setReplyTo] = useState<ReplyTarget>();
+  const cancelReply = useCallback(() => setReplyTo(undefined), []);
   const onSent = useCallback(
     (reply = false) => {
       setReplyTo(undefined);
@@ -281,32 +326,41 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   // band counts as tall whether anything floats in it or not, so only the pill growing with its words changes it: at
   // the end, the last message rides up with it (ChatList); scrolled up, nothing moves. The list's own box never
   // resizes. The pill's height and the room go on the stage as --island-h and --island-inset, for CSS by the island.
+  const screenRef = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const island = useRef<HTMLDivElement>(null);
-  const [inset, setInset] = useState<number>();
+  const [inset, setInset] = useState<number | undefined>(() => lastIsland?.room);
   const [latestSlot, setLatestSlot] = useState<HTMLSpanElement | null>(null);
   const missing = data.missing;
   useLayoutEffect(() => {
     const st = stage.current;
     const el = island.current;
     if (st === null || el === null) return;
-    let lastPillH = -1;
-    let lastRoom = -1;
+    let lastPillH = lastIsland?.pillH ?? -1;
+    let lastRoom = lastIsland?.room ?? -1;
+    if (lastIsland !== undefined) {
+      st.style.setProperty("--island-h", `${String(lastIsland.pillH)}px`);
+      st.style.setProperty("--island-inset", `${String(lastIsland.room)}px`);
+    }
     const measure = () => {
       const pill = el.lastElementChild;
       if (!(pill instanceof HTMLElement)) return;
       const pillH = pill.offsetHeight;
+      const stageH = st.clientHeight;
+      if (pillH <= 0 || stageH <= 0) return;
       // The band's own height, not as tall as it is now: the island's card opens upward over the conversation.
       const band = parseFloat(getComputedStyle(st).getPropertyValue("--island-band-h")) || 0;
-      const room = st.clientHeight - (el.offsetTop + pill.offsetTop) + band + ISLAND_CLEAR;
+      const room = stageH - (el.offsetTop + pill.offsetTop) + band + ISLAND_CLEAR;
       if (pillH === lastPillH && room === lastRoom) return;
       lastPillH = pillH;
       lastRoom = room;
       st.style.setProperty("--island-h", `${String(pillH)}px`);
       st.style.setProperty("--island-inset", `${String(room)}px`);
+      if (pillH > 0 && room > 0) lastIsland = { pillH, room };
       setInset(room);
     };
-    measure();
+    if (lastIsland === undefined || typeof ResizeObserver !== "function") measure();
+    if (typeof ResizeObserver !== "function") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     ro.observe(st);
@@ -328,7 +382,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const [cleared, setCleared] = useState<ReadonlySet<string>>(() => new Set());
   // Asked of the hub once each: a message in view says it is seen on every observer step until it re-renders.
   const asked = useRef(new Set<string>());
-  const minute = useNow(nudges !== undefined, 60_000);
+  const minute = useNow(active && nudges !== undefined, 60_000);
   const read = useMemo(() => lookingAt(nudges, items, cleared, minute), [nudges, items, cleared, minute]);
   // The same list while it says the same: a streamed word changes `items`, and a new list would make new bubble
   // actions and draw every bubble again, on every word.
@@ -396,79 +450,77 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const findOn = findPins && view !== undefined && !data.missing;
   // Its settings left the top bar for the panel's tab row; ⌘K reaches them from anywhere in the chat too.
   const settingsShown = summary !== undefined && !data.missing;
-  useCommands(
-    [
-      {
-        id: "chat.projectSettings",
-        title: "Settings for this bot",
-        detail: "Its connections, sign-ins, approvals and memory",
-        group: "actions",
-        keywords: ["preferences", "configure"],
-        enabled: () => settingsShown,
-        run: () => navigate({ id: "settings", tab: "projects", for: key }),
-      },
-      {
-        id: "chat.find",
-        title: "Find in this chat",
-        detail: "Search the whole conversation",
-        group: "actions",
-        keywords: ["search", "find", "look up"],
-        enabled: () => findOn,
-        run: () => setFinding((n) => n + 1),
-      },
-    ],
-    [findOn],
-  );
+  const openFind = useCallback(() => setFinding((n) => n + 1), []);
   // A red main: the island's dot, its reason in the island's card. The train keeps merging, so it is no block.
   const warning = view?.held === true ? undefined : data.warning;
   const notice = view?.held === true && !view.offline && data.loadError !== undefined;
   const under = !data.missing && rows !== undefined && !empty && !notice;
 
+  const screenState = data.missing
+    ? "chat.missing"
+    : view !== undefined
+      ? "chat"
+      : data.loadError !== undefined
+        ? "chat.error"
+        : offline
+          ? "chat.offline"
+          : "chat.loading";
+  // Sync data-screen inside layout effect so hidden cached chats never match [data-screen="chat"] queries.
+  useLayoutEffect(() => {
+    const el = screenRef.current;
+    if (el === null || !active) return;
+    el.setAttribute("data-screen", screenState);
+    return () => {
+      el.removeAttribute("data-screen");
+    };
+  }, [screenState, active]);
+
   return (
     <div
+      ref={screenRef}
       className={s.screen}
       // The conversation scrolls on under the top row's glass and leaves its room itself; anything else starts below.
       data-under={under || undefined}
-      data-screen={
-        data.missing ? "chat.missing" : view !== undefined ? "chat" : data.loadError !== undefined ? "chat.error" : offline ? "chat.offline" : "chat.loading"
-      }
     >
-      <FrameTitle
-        // A removed bot, or one whose name isn't known yet (offline, before the chat loads), has nothing to show: no
-        // empty pill in the top row.
-        glass={!data.missing && (title !== "" || summary !== undefined)}
-        title={title || undefined}
-        lead={summary === undefined || data.missing ? undefined : <ProjectAvatar project={summary} size={20} own={bot} />}
-        menu={{
-          disabled: !stoppable,
-          items: () => (
-            <ContextMenuItem icon={<Square />} onSelect={stopLead}>
-              Stop the lead and its agents
-            </ContextMenuItem>
-          ),
-        }}
-        press={
-          summary === undefined || data.missing || panel === null
-            ? undefined
-            : {
-                onPress: panel.toggle,
-                pressed: panel.shown,
-                label: `${title}: ${panel.shown ? "hide" : "show"} its agents, PRs and checklist`,
-                tip: `${panel.shown ? "Hide" : "Show"} agents, PRs and checklist · ${display("panel.toggle", window.fleetd.platform)}${stoppable ? " · Right-click to stop the lead" : ""}`,
-                opens: "panel",
-                controls: "project-panel",
-              }
-        }
-      >
-        {/* In the top row, which floats over the conversation: search at its end, the newest pin under the pill. */}
-        {finding > 0 ? (
-          <Suspense fallback={null}>
-            <Find focus={finding} project={project} bot={title} who={who} names={names} onJump={(id) => goTo(id, true)} onClose={closeFind} />
-          </Suspense>
-        ) : findPins && !data.missing ? (
-          <PinCapsule pins={pins} onOpen={openPins} />
-        ) : null}
-      </FrameTitle>
+      {active ? <ChatCommands settingsShown={settingsShown} findOn={findOn} projectKey={key} onFind={openFind} /> : null}
+      {active ? (
+        <FrameTitle
+          // A removed bot, or one whose name isn't known yet (offline, before the chat loads), has nothing to show: no
+          // empty pill in the top row.
+          glass={!data.missing && (title !== "" || summary !== undefined)}
+          title={title || undefined}
+          lead={summary === undefined || data.missing ? undefined : <ProjectAvatar project={summary} size={20} own={bot} />}
+          menu={{
+            disabled: !stoppable,
+            items: () => (
+              <ContextMenuItem icon={<Square />} onSelect={stopLead}>
+                Stop the lead and its agents
+              </ContextMenuItem>
+            ),
+          }}
+          press={
+            summary === undefined || data.missing || panel === null
+              ? undefined
+              : {
+                  onPress: panel.toggle,
+                  pressed: panel.shown,
+                  label: `${title}: ${panel.shown ? "hide" : "show"} its agents, PRs and checklist`,
+                  tip: `${panel.shown ? "Hide" : "Show"} agents, PRs and checklist · ${display("panel.toggle", window.fleetd.platform)}${stoppable ? " · Right-click to stop the lead" : ""}`,
+                  opens: "panel",
+                  controls: "project-panel",
+                }
+          }
+        >
+          {/* In the top row, which floats over the conversation: search at its end, the newest pin under the pill. */}
+          {finding > 0 ? (
+            <Suspense fallback={null}>
+              <Find focus={finding} project={project} bot={title} who={who} names={names} onJump={(id) => goTo(id, true)} onClose={closeFind} />
+            </Suspense>
+          ) : findPins && !data.missing ? (
+            <PinCapsule pins={pins} onOpen={openPins} />
+          ) : null}
+        </FrameTitle>
+      ) : null}
       {notice ? (
         // Connected, but this chat's newest page couldn't be read: it stays marked as last known, with why.
         <div className={s.notice} role="alert">
@@ -525,6 +577,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
               latestSlot={latestSlot}
               window={windowed ? windowActions : undefined}
               placeRef={place}
+              active={active}
             />
           </BubbleActionsContext.Provider>
         )}
@@ -534,17 +587,19 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
           // conversation by design (data-floats, for the QA checks).
           <div ref={island} className={s.island} data-floats="" data-glide="stretch">
             <div className={s.band} data-band="">
-              <Boundary part="the status bar">
-                <Island project={project} warning={warning} />
-              </Boundary>
-              {screensLive > 0 ? (
+              {active ? (
+                <Boundary part="the status bar">
+                  <Island project={project} warning={warning} />
+                </Boundary>
+              ) : null}
+              {active && screensLive > 0 ? (
                 <Boundary part="the live screens">
                   <Suspense fallback={null}>
                     <ScreensPill project={project} />
                   </Suspense>
                 </Boundary>
               ) : null}
-              <LeadHeard key={key} items={view?.items} live={live} />
+              {active ? <LeadHeard key={key} items={view?.items} live={live} /> : null}
               <span className={s.say} data-say="">
                 {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf)}</StatusChip> : null}
                 <AttentionLine
@@ -572,14 +627,15 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
               recall={recall}
               onSent={onSent}
               replyTo={replyTo}
-              onCancelReply={() => setReplyTo(undefined)}
+              onCancelReply={cancelReply}
+              active={active}
             />
           </div>
         )}
       </div>
     </div>
   );
-}
+});
 
 /**
  * The lead's replies for a screen reader: each one, once written, said politely as "Lead: its first words" (heard.ts).

@@ -61,17 +61,27 @@ export const countQuestions = (text: string): number => {
   return numbered > 0 ? numbered : text.includes("?") ? 1 : 0;
 };
 
+const bubblesCache = new WeakMap<ChatItem, readonly Bubble[]>();
+
 /** The bubbles of a message, in order; none while it streams (the typing bubble stands in). */
 export function bubblesOf(item: ChatItem): readonly Bubble[] {
   if (item.state === "streaming") return [];
+  const cached = bubblesCache.get(item);
+  if (cached !== undefined) return cached;
   const parts = item.message?.parts;
-  if (parts === undefined || parts.length === 0) return item.text.trim() === "" ? [] : [{ kind: "text", key: "0", text: item.text }];
-  const out: Bubble[] = [];
-  parts.forEach((p, n) => {
-    const text = item.text.slice(p.start, p.end).trim();
-    if (p.block !== undefined && readable(p.block)) out.push({ kind: "block", key: String(n), block: p.block, text });
-    else if (text !== "") out.push({ kind: "text", key: String(n), text });
-  });
+  let out: readonly Bubble[];
+  if (parts === undefined || parts.length === 0) {
+    out = item.text.trim() === "" ? [] : [{ kind: "text", key: "0", text: item.text }];
+  } else {
+    const list: Bubble[] = [];
+    parts.forEach((p, n) => {
+      const text = item.text.slice(p.start, p.end).trim();
+      if (p.block !== undefined && readable(p.block)) list.push({ kind: "block", key: String(n), block: p.block, text });
+      else if (text !== "") list.push({ kind: "text", key: String(n), text });
+    });
+    out = list;
+  }
+  bubblesCache.set(item, out);
   return out;
 }
 

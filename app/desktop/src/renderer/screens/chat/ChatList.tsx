@@ -44,7 +44,8 @@ else loadKeys();
 /** A screen's card (ScreenCard.tsx): out of the first chat's load, there before a chat with a screen needs it. */
 const ScreenCard = preloadable(() => import("./ScreenCard").then((m) => m.ScreenCard));
 preloadWhenIdle(ScreenCard);
-import type { ChatItem as InlineItem } from "../../../shared/contracts";
+import type { ChatBlock, ChatItem as InlineItem } from "../../../shared/contracts";
+import { imageFit } from "./attachments";
 import { TOP_BAR } from "../../../shared/frame";
 import { ArtifactCard } from "../artifacts/ArtifactCard";
 import { InlineChatItem } from "../inline";
@@ -265,7 +266,97 @@ const RowView = memo(function RowView(props: {
   }
 });
 
-export function ChatList(props: {
+/** Rough content-based height estimate (px) for unmeasured rows so cold switches and upward paging mount the right count. */
+const estimateBlockSize = (b: ChatBlock): number => {
+  switch (b.kind) {
+    case "chart":
+      return 260;
+    case "table":
+      return Math.min(440, 76 + Math.min(b.rows.length, 10) * 32);
+    case "diff":
+      return Math.min(540, 68 + Math.max(1, b.files?.length ?? 1) * 140);
+    case "image":
+    case "clip":
+      if (b.width !== undefined && b.height !== undefined) {
+        return imageFit(b.width, b.height, 1, { width: 420, height: 320 }).height + (b.caption !== undefined ? 28 : 8);
+      }
+      return 260;
+    case "agent":
+      return 92;
+    case "checklist":
+      return 56 + b.items.length * 26;
+    case "ask":
+      return 116;
+    case "pr":
+    case "file":
+    case "preview":
+      return 76;
+  }
+};
+
+const estimateTextSize = (text: string, start = 0, end = text.length): number => {
+  const len = Math.max(0, end - start);
+  if (len === 0) return 0;
+  let lines = 1;
+  for (let i = start; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
+  const wrapped = Math.ceil(len / 72);
+  return 28 + Math.max(lines, wrapped) * 21;
+};
+
+const estimateRowSize = (r: Row): number => {
+  switch (r.kind) {
+    case "top":
+    case "bottom":
+    case "history":
+    case "day":
+    case "time":
+    case "new":
+    case "event":
+    case "fold":
+      return 36;
+    case "wake":
+      return 44;
+    case "screen":
+      return 260;
+    case "inline":
+      return 116;
+    case "message": {
+      const item = r.item;
+      let h = r.reply !== undefined ? 44 : 16;
+      const parts = item.message?.parts;
+      if (parts !== undefined && parts.length > 0) {
+        for (const p of parts) {
+          h += p.block !== undefined ? estimateBlockSize(p.block) : estimateTextSize(item.text, p.start, p.end);
+          h += 8;
+        }
+      } else {
+        h += estimateTextSize(item.text);
+      }
+      for (const a of item.attachments) {
+        h += a.mime.startsWith("image/") ? 220 : 48;
+      }
+      return Math.max(44, h);
+    }
+  }
+};
+
+/** Value-based content token for a row's cached height so warm switches survive ChatItem wrapper rebuilds (trimAway). */
+const rowHeightToken = (r: Row): string => {
+  if ("item" in r) {
+    const it = r.item;
+    const parts = it.message?.parts?.length ?? 0;
+    const replyTarget = r.kind === "message" ? (r.reply?.target ?? "") : "";
+    return `${it.state}:${String(it.text.length)}:${String(parts)}:${String(it.attachments.length)}:${it.error?.code ?? ""}:${it.delivery ?? ""}:${replyTarget}:${it.text}`;
+  }
+  if (r.kind === "day" || r.kind === "time") return r.label;
+  if (r.kind === "fold") return String(r.rows.length);
+  if (r.kind === "top") return r.state;
+  if (r.kind === "bottom") return r.loading ? "1" : "0";
+  return r.key;
+};
+const rowKey = (r: Row): string => r.key;
+
+export const ChatList = memo(function ChatList(props: {
   rows: readonly Row[];
   project: ProjectRef;
   onLoadOlder: () => void;
@@ -292,6 +383,8 @@ export function ChatList(props: {
    * there all along and leaves it.
    */
   window?: { readonly onLoadNewer: () => void; readonly onLatest: () => void } | undefined;
+  /** Whether this chat is the active visible pane (default true). */
+  active?: boolean;
   /** Where the reader is: the newest message in view, by id, or undefined at the end (Esc from search goes back there). */
   placeRef?: { current: (() => string | undefined) | undefined } | undefined;
 }) {
@@ -325,24 +418,46 @@ export function ChatList(props: {
     const inner = el?.firstElementChild;
     if (!v || !el || !inner) return;
     let pinned = true;
+    let ro: ResizeObserver | undefined;
     const release = () => {
+      if (!pinned) return;
       pinned = false;
+      repin.current = undefined;
+      ro?.disconnect();
+      ro = undefined;
     };
     unpin.current = release;
     let tries = 0;
     /** The list's and the view's heights when the pin last placed it. */
     let placedAt = "";
-    const heights = () => `${String(el.scrollHeight)} ${String(el.clientHeight)}`;
-    const pin = () => {
-      if (!pinned) return;
-      place();
-      holdScroll(v);
-      placedAt = heights();
+    const dims = (fromObserver: boolean) => {
+      if (!fromObserver) {
+        const total = v.getTotalSize();
+        const view = v.scrollRect?.height ?? 0;
+        if (total > 0 && view > 0) return { h: Math.max(total, view), view };
+      }
+      return { h: el.scrollHeight, view: el.clientHeight };
     };
-    const place = () => {
+    const heights = (fromObserver = false) => {
+      const d = dims(fromObserver);
+      return `${String(d.h)} ${String(d.view)}`;
+    };
+    const pin = (fromObserver = false) => {
+      if (!pinned) return;
+      place(fromObserver);
+      if (openKey !== undefined) holdScroll(v);
+      placedAt = heights(fromObserver);
+    };
+    const place = (fromObserver: boolean) => {
       const at = openIndex.current;
       if (openKey === undefined || at === undefined) {
-        if (el.scrollHeight - el.scrollTop - el.clientHeight >= 1) el.scrollTop = el.scrollHeight;
+        const d = dims(fromObserver);
+        const target = Math.max(0, d.h - d.view);
+        const cur = fromObserver ? el.scrollTop : (v.scrollOffset ?? el.scrollTop);
+        if (target - cur >= 1) {
+          el.scrollTop = fromObserver ? d.h : target;
+          holdScroll(v);
+        }
       }
       // Where you stopped reading goes at the top, with what's new under it.
       else if (openKey === "new") v.scrollToIndex(at, { align: "start" });
@@ -352,7 +467,7 @@ export function ChatList(props: {
         const bubble = openPart === undefined ? null : el.querySelector(`[data-index="${String(at)}"] [data-part="${openPart}"]`);
         if (bubble === null) {
           v.scrollToIndex(at, { align: "center" });
-          if (openPart !== undefined && tries++ < 10) requestAnimationFrame(pin);
+          if (openPart !== undefined && tries++ < 10) requestAnimationFrame(() => pin(true));
           return;
         }
         const b = bubble.getBoundingClientRect();
@@ -360,22 +475,19 @@ export function ChatList(props: {
         v.scrollToOffset(b.height > el.clientHeight ? top : top + b.height / 2 - el.clientHeight / 2);
       }
     };
-    pin();
-    // After a commit, only when a height changed: a scroll that changed none (a page's scrollIntoView, a find) keeps its
-    // place, as the resize observer alone left it.
+    pin(false);
+    // After a commit, only when pinned and a height changed: never read scrollHeight once the reader scrolled.
     repin.current = () => {
-      if (heights() !== placedAt) pin();
+      if (pinned && heights(false) !== placedAt) pin(false);
     };
     el.addEventListener("wheel", release, { passive: true });
     el.addEventListener("pointerdown", release);
     el.addEventListener("keydown", release);
-    const ro = new ResizeObserver(pin);
+    ro = new ResizeObserver(() => pin(true));
     ro.observe(inner);
     ro.observe(el);
     return () => {
       release();
-      repin.current = undefined;
-      ro.disconnect();
       el.removeEventListener("wheel", release);
       el.removeEventListener("pointerdown", release);
       el.removeEventListener("keydown", release);
@@ -400,28 +512,11 @@ export function ChatList(props: {
     oldest.current = now === undefined ? undefined : { key: now.key, start: now.start };
   }, [rows]);
 
-  // Scrolled up past the follow threshold (followOptions'), the newest message's key then; undefined at the end. Read
-  // again as the rows or the view change size too: rows that measure shorter can bring the end into view with no
-  // scroll, and Latest would stay beside the island at the end.
+  // Scrolled up past the follow threshold (followOptions'), the newest message's key then; undefined at the end.
+  // Driven by VirtualList's single consolidated scroll/resize observer so scrolling never duplicates scrollHeight reads.
   const [awayFrom, setAwayFrom] = useState<string>();
-  useEffect(() => {
-    const el = virtualizer.current?.scrollElement;
-    if (!el) return;
-    let wasAway = false;
-    const onScroll = () => {
-      const away = el.scrollHeight - el.scrollTop - el.clientHeight > 24;
-      if (away === wasAway) return;
-      wasAway = away;
-      setAwayFrom((from) => (away ? (from ?? newestKey(rowsNow.current)) : undefined));
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    const ro = new ResizeObserver(onScroll);
-    ro.observe(el);
-    if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      ro.disconnect();
-    };
+  const onAwayChange = useCallback((isAway: boolean) => {
+    setAwayFrom((from) => (isAway ? (from ?? newestKey(rowsNow.current)) : undefined));
   }, []);
   const inWindow = props.window;
   // A reply sent from up the chat stays there, until the reader is back at the end; one sent at the end goes to it.
@@ -505,24 +600,30 @@ export function ChatList(props: {
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a
   // streamed word re-renders no other message.
   const pictures = useCallback(() => chatShots(rowsNow.current.flatMap(rowItems).flatMap((r) => (r.kind === "message" ? [r.item] : []))), []);
+  const onLayout = useCallback(() => repin.current?.(), []);
   return (
     <div className={s.log}>
       <ChatShotsContext.Provider value={pictures}>
         <VirtualList
           items={shown}
-          getKey={(r) => r.key}
-          estimateSize={56}
+          getKey={rowKey}
+          getHeightToken={rowHeightToken}
+          estimateSize={estimateRowSize}
           heights={heights}
+          overscan={5}
+          active={props.active ?? true}
           // The list runs on behind the composer's island; its end keeps the island's room, so the last row scrolls
           // clear of it and a new bubble rises from behind the island. Its first measure lands before the first paint;
           // until then, a one-line island's.
           paddingEnd={inset ?? 100}
           followOutput={inWindow === undefined}
           startAtEnd
+          initialIndex={openAt}
+          onAwayChange={onAwayChange}
           paddingStart={props.under === true ? TOP_BAR : 0}
           className={s.scroller}
           virtualizerRef={virtualizer}
-          onLayout={() => repin.current?.()}
+          onLayout={onLayout}
           aria-label="Conversation with the lead"
           tabIndex={0}
           onKeyDown={(e) => chatKeys?.onChatKey(e)}
@@ -551,4 +652,4 @@ export function ChatList(props: {
       )}
     </div>
   );
-}
+});

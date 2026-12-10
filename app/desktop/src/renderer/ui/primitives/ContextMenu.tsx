@@ -1,6 +1,19 @@
 import { Check, ChevronRight } from "lucide-react";
 import { ContextMenu as C } from "radix-ui";
-import { useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
+import {
+  cloneElement,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
 import { copyText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
 import { toast } from "./Toast";
@@ -45,6 +58,13 @@ const selectionIn = (el: Element | null): string => {
 
 const opensMenu = (e: KeyboardEvent): boolean => e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 
+const menuPoint = (target: HTMLElement): { readonly x: number; readonly y: number } => {
+  // A trigger with no box of its own (display: contents) opens at its first element's.
+  const box = target.getClientRects().length === 0 ? (target.firstElementChild ?? target) : target;
+  const r = box.getBoundingClientRect();
+  return { x: r.left + 8, y: r.top + Math.min(r.height, 24) };
+};
+
 /**
  * Opens the menu from the keyboard as a right-click near the element's top left would. Chromium may also send its
  * own contextmenu for the key; that opens the same menu again, in place.
@@ -52,10 +72,8 @@ const opensMenu = (e: KeyboardEvent): boolean => e.key === "ContextMenu" || (e.s
 const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
   if (e.defaultPrevented || !opensMenu(e) || fromField(e)) return;
   e.preventDefault();
-  // A trigger with no box of its own (display: contents) opens at its first element's.
-  const box = e.currentTarget.getClientRects().length === 0 ? (e.currentTarget.firstElementChild ?? e.currentTarget) : e.currentTarget;
-  const r = box.getBoundingClientRect();
-  e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + Math.min(r.height, 24) }));
+  const { x, y } = menuPoint(e.currentTarget);
+  e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
 };
 
 /** A text field's right-click never reaches the trigger, so Chromium's own edit menu shows. */
@@ -76,14 +94,35 @@ export interface ContextMenuProps {
   disabled?: boolean;
 }
 
+type ChildProps = Record<string, unknown> & {
+  onPointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
+  onContextMenu?: (e: ReactMouseEvent<HTMLElement>) => void;
+  onContextMenuCapture?: (e: ReactMouseEvent<HTMLElement>) => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+};
+
+type ArmState = false | true | { readonly x: number; readonly y: number };
+
 export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
   const trigger = useRef<HTMLElement>(null);
+  const [armed, setArmed] = useState<ArmState>(false);
   const [selected, setSelected] = useState("");
   const [open, setOpen] = useState(false);
+  const openedOnce = useRef(false);
+  const dispatched = useRef<object | null>(null);
   // Where an item sent the focus while the menu was open: its focus trap takes it back, and it closes onto the page.
   const wanted = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // Disarm after close finishes (after onSelect and onCloseAutoFocus) so closed menus keep zero document listeners.
+      if (armed !== false && openedOnce.current && (typeof armed !== "object" || dispatched.current === armed)) {
+        openedOnce.current = false;
+        dispatched.current = null;
+        setArmed(false);
+      }
+      return;
+    }
+    openedOnce.current = true;
     wanted.current = null;
     // The trap pulls the focus back as it leaves (focusout, whose relatedTarget is where it was going), before any
     // focusin there. The first place it was sent is the item's: a dialog the item opened with the focus in a box of
@@ -94,13 +133,55 @@ export function ContextMenu({ children, menu, disabled }: ContextMenuProps) {
     };
     document.addEventListener("focusout", onFocusOut, true);
     return () => document.removeEventListener("focusout", onFocusOut, true);
-  }, [open]);
+  }, [open, armed]);
+  // Once Radix's ContextMenu mounts in response to a right-click or Shift+F10, replay the open point immediately
+  // before paint so the menu opens on the exact same click/keystroke with zero delay.
+  useLayoutEffect(() => {
+    if (typeof armed !== "object" || dispatched.current === armed) return;
+    dispatched.current = armed;
+    const el = trigger.current;
+    if (el !== null) {
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: armed.x, clientY: armed.y }));
+    }
+  }, [armed]);
   // The last press or right-click began inside an inner element's menu. A right-click there never reaches this one,
   // but a touch's long press opens every menu it is inside, so this one stays shut.
   const inner = useRef(false);
   const began = (e: SyntheticEvent) => {
     inner.current = forInner(e);
   };
+  // While closed and never right-clicked, avoid mounting Radix's Menu root (which attaches a document-level keydown
+  // capture listener per mounted instance and fires pointer addEventListener calls on every single keystroke).
+  if (armed === false) {
+    const child = children as ReactElement<ChildProps>;
+    const orig = child.props;
+    return cloneElement(child, {
+      "data-context-menu": "",
+      ...(disabled ? { "data-disabled": "" } : {}),
+      onContextMenuCapture: (e: ReactMouseEvent<HTMLElement>) => {
+        orig.onContextMenuCapture?.(e);
+        if (!disabled) onContextMenuCapture(e);
+      },
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+        orig.onPointerDown?.(e);
+        if (disabled) return;
+        // Touch long-press relies on Radix's timer, so arm on non-mouse touch down only.
+        if (e.pointerType !== "mouse" && !forInner(e)) setArmed(true);
+      },
+      onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
+        orig.onContextMenu?.(e);
+        if (disabled || e.defaultPrevented || fromField(e) || forInner(e)) return;
+        e.preventDefault();
+        setArmed({ x: e.clientX, y: e.clientY });
+      },
+      onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+        orig.onKeyDown?.(e);
+        if (disabled || e.defaultPrevented || !opensMenu(e) || fromField(e)) return;
+        e.preventDefault();
+        setArmed(menuPoint(e.currentTarget));
+      },
+    });
+  }
   return (
     <C.Root
       open={open}

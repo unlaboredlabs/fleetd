@@ -79,6 +79,22 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
     const sheet = inner?.firstElementChild;
     if (!v || !el || !inner || !(sheet instanceof HTMLElement)) return;
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    const lookCached = (): Place => {
+      const rect = v.scrollRect;
+      const view = rect !== null && rect.height > 0 ? rect.height : el.clientHeight;
+      const width = rect !== null && rect.width > 0 ? rect.width : el.clientWidth;
+      const total = v.getTotalSize();
+      const height = total > 0 ? Math.max(total, view) : el.scrollHeight;
+      const top = v.scrollOffset ?? el.scrollTop;
+      return {
+        height,
+        top,
+        view,
+        width,
+        end: v.measurementsCache.at(-1)?.end ?? 0,
+        tail: v.measurementsCache.slice(-TAIL).map((m) => ({ key: String(m.key), start: m.start })),
+      };
+    };
     const look = (): Place => ({
       height: el.scrollHeight,
       top: el.scrollTop,
@@ -87,17 +103,27 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
       end: v.measurementsCache.at(-1)?.end ?? 0,
       tail: v.measurementsCache.slice(-TAIL).map((m) => ({ key: String(m.key), start: m.start })),
     });
-    let was = look();
+    let was = lookCached();
     // The reader scrolling. A scroll that came with the list growing (the virtualizer following the end) is left to
-    // the observer, which still has to see where it was before. Avoid re-reading measurementsCache on every scroll tick
-    // when the list's height hasn't changed: only top moves while scrolling.
+    // the observer, which still has to see where it was before. Avoid reading el.scrollHeight/clientHeight/clientWidth
+    // on every scroll tick: use the virtualizer's cached total size and only update top while height is unchanged.
     const onScroll = () => {
-      const height = el.scrollHeight;
+      if (v.options.scrollEndThreshold < 0) return;
+      const total = v.getTotalSize();
+      const height = total > 0 ? Math.max(total, was.view) : el.scrollHeight;
       if (height === was.height) {
-        was = { ...was, top: el.scrollTop, view: el.clientHeight, width: el.clientWidth };
+        was = { ...was, top: v.scrollOffset ?? el.scrollTop };
       }
     };
-    const ro = new ResizeObserver(() => {
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentBoxSize[0];
+      if (box !== undefined && box.blockSize <= 0) return;
+      // Once the reader has scrolled away from the end, inner height changes (upward paging, measurements) can never
+      // glide; skip DOM layout reads and O(N) tail scans entirely until they return to the end.
+      if (v.options.scrollEndThreshold < 0) {
+        was = lookCached();
+        return;
+      }
       const before = was;
       was = look();
       if (reduce.matches) return;

@@ -169,4 +169,37 @@ describe("a draft after quitting", () => {
     expect(readSaved({ getItem: () => "{not json" })).toEqual({});
     expect(readSaved({ getItem: () => JSON.stringify({ "devbox/api": 3, "devbox/web": "ok" }) })).toEqual({ "devbox/web": "ok" });
   });
+
+  it("keeps plain-prose typing out of Zustand notifications while staying synchronous in get and allTexts", () => {
+    const d = createDrafts(layer);
+    const storeCalls = vi.fn();
+    const textCalls = vi.fn();
+    d.store.subscribe(storeCalls);
+    d.onTextChange(textCalls);
+
+    // Transition empty -> sendable notifies the store once without bumping externalRev.
+    d.type("devbox/api", "h");
+    expect(storeCalls).toHaveBeenCalledTimes(1);
+    expect(d.externalRev("devbox/api")).toBe(0);
+
+    // Subsequent plain-prose characters bypass Zustand completely while staying visible to get() and allTexts().
+    d.type("devbox/api", "he");
+    d.type("devbox/api", "hel");
+    d.type("devbox/api", "hello world");
+    expect(storeCalls).toHaveBeenCalledTimes(1);
+    expect(textCalls).toHaveBeenCalledTimes(3);
+    expect(d.get("devbox/api").text).toBe("hello world");
+    expect(d.allTexts()).toEqual({ "devbox/api": "hello world" });
+
+    // Mention/skill triggers and sendable transitions notify the store again.
+    d.type("devbox/api", "hello @bot");
+    expect(storeCalls).toHaveBeenCalledTimes(2);
+    expect(d.get("devbox/api").text).toBe("hello @bot");
+
+    // External set() bumps externalRev so the uncontrolled textarea syncs.
+    d.set("devbox/api", () => emptyDraft);
+    expect(d.externalRev("devbox/api")).toBe(1);
+    expect(d.get("devbox/api").text).toBe("");
+    expect(d.allTexts()).toEqual({});
+  });
 });

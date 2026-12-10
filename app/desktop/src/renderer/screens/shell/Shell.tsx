@@ -28,7 +28,7 @@ import { PanelHandleProvider, PanelSlot, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
 import { RestartLine, UpdatesHost } from "../updates";
 import { Boundary } from "../../src/Boundary";
-import { preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
+import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
 import { useHeldRows, useSidebar } from "./sidebarState";
 import { BOTS_SECTION, showHub, shownRows, unfold, unfoldsFor, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
@@ -480,10 +480,15 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                 </Suspense>
               </div>
             ) : (
-              // Keyed by the screen, so going elsewhere after an error opens that screen, not the card.
-              <Boundary key={`${route.at}:${screenPart(shown).key}`} part={screenPart(shown).words}>
-                <ScreenHost screen={shown} />
-              </Boundary>
+              <>
+                <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
+                {shown.id === "project" ? null : (
+                  // Keyed by the screen, so going elsewhere after an error opens that screen, not the card.
+                  <Boundary key={`${route.at}:${screenPart(shown).key}`} part={screenPart(shown).words}>
+                    <ScreenHost screen={shown} />
+                  </Boundary>
+                )}
+              </>
             )}
           </div>
         </div>

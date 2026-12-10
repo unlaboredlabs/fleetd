@@ -32,7 +32,7 @@ if (typeof document !== "undefined") {
     "input",
     (e) => {
       const el = e.target;
-      if (isTextField(el) && el.closest("[data-kept-on-reload]") === null) typed.add(el);
+      if (isTextField(el) && !el.hasAttribute("data-kept-on-reload") && el.closest("[data-kept-on-reload]") === null) typed.add(el);
     },
     true,
   );

@@ -29,7 +29,7 @@ import { nowKeys } from "../live/Steer";
 import { composerSendOn } from "../live/steerModel";
 import { fmtBytes, PASTE_AS_FILE, pastedName } from "./attachments";
 import { ACT_LABEL, checkMessage, placeholder, receiptFor, receiptMark, recallsOn, stopFailed, type Act } from "./composerModel";
-import { useDraft, useDrafts } from "./drafts";
+import { useComposerDraft, useDrafts } from "./drafts";
 import { useSkillPicker } from "./SkillPicker";
 import { useOwnTurnIn } from "./wake";
 import type { ReplyTarget } from "./actions";
@@ -69,6 +69,31 @@ export interface ChatComposerProps {
   onCancelReply?: () => void;
   /** Docked to the box's top, inside its outline (and its focus ring), over the words. */
   top?: ReactNode;
+  /** Whether this chat is the active visible pane (default true). */
+  active?: boolean;
+}
+
+/** Registers composer palette commands only while the chat is active so cached hidden chats never collide. */
+function ComposerCommands({
+  onFocus,
+  onAttach,
+  canStop,
+  onStop,
+}: {
+  onFocus: () => void;
+  onAttach: () => void;
+  canStop: boolean;
+  onStop: () => void;
+}) {
+  useCommands(
+    [
+      { id: "composer.focus", title: "Focus the composer", group: "actions", run: onFocus },
+      { id: "composer.attach", title: "Attach a file", group: "actions", run: onAttach },
+      { id: "lead.stop", title: "Stop the lead and its agents", group: "actions", detail: "Ends the lead’s turn and stops the bot’s agents", enabled: () => canStop, run: onStop },
+    ],
+    [],
+  );
+  return null;
 }
 
 const NO_MENTIONS: readonly DraftMention[] = [];
@@ -80,9 +105,9 @@ const fallbackChatMentions = (mentions: readonly DraftMention[]): ChatMention[] 
       : { kind: "person", personId: m.target.personId, name: m.target.name },
   );
 
-export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top }: ChatComposerProps) {
+export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top, active = true }: ChatComposerProps) {
   const projectKey = keyOf(project);
-  const [draft, setDraft, drafts] = useDraft(projectKey);
+  const [draft, setDraft, drafts] = useComposerDraft(projectKey);
   const draftMentions = draft.mentions ?? NO_MENTIONS;
   const working = useData(selectLeadWorking(projectKey));
   // Its start held or its turn parked at a usage limit: a message waits for that, not for its next step.
@@ -98,7 +123,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const pastes = useRef(0);
   const mentionsServed = useData((st) => st.features.includes(MENTIONS_FEATURE));
   const [mentionCaret, setMentionCaret] = useState(0);
-  const mountMentionPicker = (mentionsServed && draft.text.includes("@")) || draftMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0;
+  const mountMentionPicker = (mentionsServed && draft.hasAt) || draftMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0;
   const hydrateMentions = (restored: readonly DraftMention[]) =>
     setDraft((d) => ({ ...d, pendingMentions: undefined, ...(restored.length > 0 ? { mentions: restored } : { mentions: undefined }) }));
   const applyMention = (edit: MentionEdit) => {
@@ -111,7 +136,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   };
   const skills = useSkillPicker(
     project,
-    draft.text,
+    draft.liveText,
     (text) =>
       setDraft((d) => {
         const prev = d.mentions ?? NO_MENTIONS;
@@ -120,14 +145,91 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       }),
     box,
   );
+  // Sync the uncontrolled textarea only when text changed externally (send, recall, restore, mention/skill pick,
+  // cross-tab sync, or project switch), never on regular typing keystrokes.
   useLayoutEffect(() => {
+    const el = box.current;
+    if (el !== null) {
+      const wanted = drafts.get(projectKey).text;
+      if (el.value !== wanted) el.value = wanted;
+    }
     if (mirror.current !== null && box.current !== null) mirror.current.scrollTop = box.current.scrollTop;
     const pending = pendingCaret.current;
     if (pending !== null) {
       pendingCaret.current = null;
       if (box.current !== null && box.current.value === pending.text) box.current.setSelectionRange(pending.caret, pending.caret);
     }
-  }, [draft.text, draftMentions]);
+  }, [drafts, projectKey, draft.rev, draft.liveText, draftMentions]);
+  // Focus after commit without synchronous scroll-into-view layout during bot switches, and keep aria-label synced
+  // inside layout effect so hidden cached chats never match label queries.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el === null || !active) return;
+    el.setAttribute("aria-label", "Message the lead");
+    return () => {
+      el.removeAttribute("aria-label");
+    };
+  }, [active]);
+  useEffect(() => {
+    if (active && autoFocus === true) box.current?.focus({ preventScroll: true });
+  }, [active, autoFocus, projectKey]);
+  // Attach native input/change listeners directly on the textarea so plain typing bypasses React's ChangeEventPlugin,
+  // restoreControlledState (defaultValue mutation), and SelectEventPlugin completely.
+  const onNativeInputRef = useRef<(el: HTMLTextAreaElement) => void>(() => {});
+  const onNativeSelectRef = useRef<(el: HTMLTextAreaElement) => void>(() => {});
+  useLayoutEffect(() => {
+    onNativeInputRef.current = (el: HTMLTextAreaElement) => {
+      const text = el.value;
+      const curMentions = drafts.get(projectKey).mentions ?? NO_MENTIONS;
+      const hasDollar = text.includes("$");
+      const hasAt = mentionsServed && text.includes("@");
+      if (curMentions.length === 0 && !hasAt && !hasDollar && (draft.pendingMentions?.length ?? 0) === 0) {
+        if (draft.hasDollar) skills.track(el);
+        drafts.type(projectKey, text);
+        return;
+      }
+      const prevText = drafts.get(projectKey).text;
+      const nextMentions = curMentions.length === 0 ? curMentions : (mentionBridge.current?.reconcile(prevText, text, curMentions) ?? curMentions);
+      if (hasDollar || draft.hasDollar) skills.track(el);
+      if (hasAt || nextMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0) {
+        setMentionCaret(el.selectionStart);
+        mentionBridge.current?.track(el, nextMentions);
+      }
+      drafts.type(projectKey, text, nextMentions);
+    };
+    onNativeSelectRef.current = (el: HTMLTextAreaElement) => {
+      if (draft.hasDollar || el.value.includes("$")) skills.track(el);
+      if (mountMentionPicker || (mentionsServed && el.value.includes("@"))) {
+        setMentionCaret(el.selectionStart);
+        mentionBridge.current?.track(el, draftMentions);
+      }
+    };
+  });
+  useEffect(() => {
+    const el = box.current;
+    if (el === null) return;
+    const onInput = () => onNativeInputRef.current(el);
+    el.addEventListener("input", onInput);
+    el.addEventListener("change", onInput);
+    return () => {
+      el.removeEventListener("input", onInput);
+      el.removeEventListener("change", onInput);
+    };
+  }, [projectKey]);
+  const trackSelection = mountMentionPicker || draft.hasDollar;
+  useEffect(() => {
+    const el = box.current;
+    if (el === null || !trackSelection) return;
+    const onSel = () => onNativeSelectRef.current(el);
+    el.addEventListener("select", onSel);
+    el.addEventListener("keyup", onSel);
+    el.addEventListener("mouseup", onSel);
+    return () => {
+      el.removeEventListener("select", onSel);
+      el.removeEventListener("keyup", onSel);
+      el.removeEventListener("mouseup", onSel);
+    };
+  }, [trackSelection, projectKey]);
   const canStop = useData(selectCanStop);
   // Asked for until the lead's turn ends (or the call says it can't): Stop stays pressed meanwhile.
   const [stopping, setStopping] = useState(false);
@@ -164,27 +266,20 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     });
   };
 
-  useCommands(
-    [
-      { id: "composer.focus", title: "Focus the composer", group: "actions", run: () => box.current?.focus() },
-      { id: "composer.attach", title: "Attach a file", group: "actions", run: () => fileInput.current?.click() },
-      { id: "lead.stop", title: "Stop the lead and its agents", group: "actions", detail: "Ends the lead’s turn and stops the bot’s agents", enabled: () => atWork === "live" && canStop && !stopping, run: stop },
-    ],
-    [],
-  );
-
   const attach = (files: readonly File[]) => drafts.attach(projectKey, files);
-  const checked = checkMessage(draft.text, draft.attached.length);
   // A file still uploading holds nothing up: the message shows as sending and goes once it is up.
-  const sendable = checked.ok;
+  const sendable = draft.sendable;
 
   const send = (now = false) => {
+    // As the drafts have them now, not as last drawn: typing updates the store without re-rendering, and an upload
+    // that ended since is up, not lost between the two.
+    const current = drafts.get(projectKey);
+    const attached = current.attached;
+    const checked = checkMessage(current.text, attached.length);
     if (!checked.ok) {
       if (checked.reason !== "") setDraft((d) => ({ ...d, error: checked.reason }));
       return;
     }
-    // As the drafts have them now, not as last drawn: an upload that ended since is up, not lost between the two.
-    const attached = (drafts.store.getState()[projectKey] ?? draft).attached;
     const files: AttachmentRef[] = [];
     for (const a of attached) {
       const up = a.upload;
@@ -192,11 +287,12 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       if (up?.ok === true) files.push(up.ref);
     }
     // The words leave the box at once; the layer's item holds them (queued when offline, with Edit to take back).
+    const curMentions = current.mentions ?? NO_MENTIONS;
     const sentMentions =
-      draftMentions.length > 0
-        ? (mentionBridge.current?.toChatMentions(draftMentions) ?? fallbackChatMentions(draftMentions))
-        : (draft.pendingMentions ?? []);
-    const keepMentions = draftMentions;
+      curMentions.length > 0
+        ? (mentionBridge.current?.toChatMentions(curMentions) ?? fallbackChatMentions(curMentions))
+        : (current.pendingMentions ?? []);
+    const keepMentions = curMentions;
     setDraft(() => ({ text: "", attached: [] }));
     onSent?.(replyTo !== undefined);
     // The quote stays in the text for every client; the hub gives the lead the whole bubble `replyTo` names.
@@ -237,7 +333,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       onCancelReply?.();
       return;
     }
-    if (recall !== undefined && recallsOn(key, draft)) {
+    if (recall !== undefined && recallsOn(key, drafts.get(projectKey))) {
       e.preventDefault();
       setDraft((d) => ({ ...d, text: recall, mentions: undefined }));
       return;
@@ -273,6 +369,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   // listens on the window and leaves a drop alone once it is defaultPrevented). Listened on the document, which the
   // event reaches before the window.
   useEffect(() => {
+    if (!active) return;
     const files = (e: DragEvent) =>
       e.dataTransfer?.types.includes("Files") === true && e.target instanceof Element && e.target.closest(IN_CHAT) !== null;
     const claim = (e: DragEvent) => {
@@ -297,7 +394,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       document.removeEventListener("dragover", claim);
       document.removeEventListener("drop", drop);
     };
-  }, [drafts, projectKey]);
+  }, [drafts, projectKey, active]);
 
   // The tools render when what they show changes, not on every key: each is a tooltip, a button and their popper.
   // Their clicks call the latest send and stop.
@@ -341,7 +438,15 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const note = draft.error;
   const said = note ?? stopError;
   return (
-    <div className={c.composer} data-composer data-screen="chat.composer">
+    <div className={c.composer} data-composer={active ? "" : undefined} data-screen={active ? "chat.composer" : undefined}>
+      {active ? (
+        <ComposerCommands
+          onFocus={() => box.current?.focus()}
+          onAttach={() => fileInput.current?.click()}
+          canStop={atWork === "live" && canStop && !stopping}
+          onStop={stop}
+        />
+      ) : null}
       {/* One glass pill: the clip, the words and Send on one row, growing upward as the words wrap; what goes with
           the words (a note, the bubble answered, files) on rows over them. */}
       <div className={c.box}>
@@ -350,7 +455,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
           <Suspense fallback={null}>
             <MentionPickerView
               project={project}
-              text={draft.text}
+              text={draft.liveText}
               caret={mentionCaret}
               mentions={draftMentions}
               pendingMentions={draft.pendingMentions}
@@ -438,7 +543,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
         </div>
         <div className={c.editor}>
           {draftMentions.length > 0 && MentionMirrorLoaded !== undefined ? (
-            <MentionMirrorLoaded mirrorRef={mirror} text={draft.text} mentions={draftMentions} />
+            <MentionMirrorLoaded mirrorRef={mirror} text={draft.liveText} mentions={draftMentions} />
           ) : null}
           <textarea
             ref={box}
@@ -447,36 +552,11 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             data-kept-on-reload
             // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
             dir="auto"
-            aria-label="Message the lead"
             // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
             placeholder={placeholder(working === true && own && !held, away)}
             rows={1}
-            value={draft.text}
-            autoFocus={autoFocus}
             onScroll={(e) => {
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;
-            }}
-            onSelect={(e) => {
-              const el = e.currentTarget;
-              skills.track(el);
-              if (mountMentionPicker || (mentionsServed && el.value.includes("@"))) {
-                setMentionCaret(el.selectionStart);
-                mentionBridge.current?.track(el, draftMentions);
-              }
-            }}
-            onChange={(e) => {
-              const el = e.target;
-              const text = el.value;
-              const nextMentions = draftMentions.length === 0 ? draftMentions : (mentionBridge.current?.reconcile(draft.text, text, draftMentions) ?? draftMentions);
-              skills.track(el);
-              if ((mentionsServed && text.includes("@")) || nextMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0) {
-                setMentionCaret(el.selectionStart);
-                mentionBridge.current?.track(el, nextMentions);
-              }
-              setDraft((d) => {
-                const { error: _e, ...rest } = d;
-                return { ...rest, text, ...(nextMentions.length > 0 ? { mentions: nextMentions } : { mentions: undefined }) };
-              });
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

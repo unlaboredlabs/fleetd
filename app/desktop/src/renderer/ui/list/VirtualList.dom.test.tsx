@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { VirtualList } from "./VirtualList";
 
 // happy-dom has no layout. The scroller is 100 px tall; a row is 60 px when its text says "tall", else 20 px.
@@ -12,8 +12,9 @@ const heightOf = (el: Element) => {
 };
 const proto = HTMLElement.prototype;
 const realRect = proto.getBoundingClientRect.bind(proto);
+let rectSpy: MockInstance;
 beforeEach(() => {
-  vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+  rectSpy = vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const h = heightOf(this);
     return h ? new DOMRect(0, 0, 300, h) : realRect.call(this);
   });
@@ -55,4 +56,96 @@ it("settles when two rows share a key, rather than resizing one row forever unti
   await show([{ key: "a", text: "a" }, { key: "web", text: "web" }, phone, phone, { key: "merged", text: "merged" }]);
   await show([{ key: "a", text: "a" }, { key: "m0", text: "m0" }, { key: "web", text: "web" }, phone, phone, { key: "merged", text: "merged" }]);
   expect(host.querySelector("[role=list]")).not.toBeNull();
+});
+
+it("skips redundant row measurement on remount when width and height token match, and re-measures when token changes", async () => {
+  type Row = { key: string; text: string; token: string };
+  const heights = new Map<string | number, number>();
+  const rowRectCalls = () =>
+    rectSpy.mock.contexts.filter((el) => el instanceof HTMLElement && el.dataset["index"] !== undefined).length;
+
+  const initial: Row[] = [
+    { key: "r1", text: "short", token: "v1" },
+    { key: "r2", text: "tall row", token: "v1" },
+  ];
+  await act(async () => {
+    root.render(
+      <VirtualList
+        items={initial}
+        getKey={(r) => r.key}
+        heights={heights}
+        getHeightToken={(r) => r.token}
+        estimateSize={20}
+        aria-label="Test list"
+        renderItem={(r) => <span>{r.text}</span>}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(heights.get("r1")).toBe(20);
+  expect(heights.get("r2")).toBe(60);
+
+  // Unmount and remount with fresh row objects carrying the same width and tokens: zero row getBoundingClientRect calls.
+  await act(async () => {
+    root.render(null);
+    await Promise.resolve();
+  });
+  rectSpy.mockClear();
+
+  const remounted: Row[] = [
+    { key: "r1", text: "short", token: "v1" },
+    { key: "r2", text: "tall row", token: "v1" },
+  ];
+  await act(async () => {
+    root.render(
+      <VirtualList
+        items={remounted}
+        getKey={(r) => r.key}
+        heights={heights}
+        getHeightToken={(r) => r.token}
+        estimateSize={20}
+        aria-label="Test list"
+        renderItem={(r) => <span>{r.text}</span>}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(rowRectCalls()).toBe(0);
+
+  // Changing a row's height token triggers measurement for that row and updates remembered height.
+  const updated: Row[] = [
+    { key: "r1", text: "now tall", token: "v2" },
+    { key: "r2", text: "tall row", token: "v1" },
+  ];
+  await act(async () => {
+    root.render(
+      <VirtualList
+        items={updated}
+        getKey={(r) => r.key}
+        heights={heights}
+        getHeightToken={(r) => r.token}
+        estimateSize={20}
+        aria-label="Test list"
+        renderItem={(r) => <span>{r.text}</span>}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(rowRectCalls()).toBe(1);
+  expect(heights.get("r1")).toBe(60);
+});
+
+it("omits aria-label while inactive so hidden pooled lists do not collide with accessible queries", async () => {
+  const items = [{ key: "a", text: "hello" }];
+  await act(async () => {
+    root.render(<VirtualList items={items} getKey={(r) => r.key} active={false} aria-label="Messages" renderItem={(r) => <span>{r.text}</span>} />);
+    await Promise.resolve();
+  });
+  expect(host.querySelector('[aria-label="Messages"]')).toBeNull();
+
+  await act(async () => {
+    root.render(<VirtualList items={items} getKey={(r) => r.key} active aria-label="Messages" renderItem={(r) => <span>{r.text}</span>} />);
+    await Promise.resolve();
+  });
+  expect(host.querySelector('[aria-label="Messages"]')).not.toBeNull();
 });
