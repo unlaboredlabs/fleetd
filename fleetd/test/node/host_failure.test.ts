@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FailureClass } from "../../src/shared/sessions.ts";
-import { classify, contextFullText, evidence as make, timestamp, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
+import { classify, contextFullText, evidence as make, gatewayLimit, timestamp, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
 import { decode } from "../../src/node/runner/host/protocol.ts";
 
 /** 2026-10-18T10:00:00Z, before every reset in the fixtures. */
@@ -76,6 +76,80 @@ test("a proxy cooldown that names its reset is a rate limit until then, whatever
   // The same without status or assistant error, as only the text says it.
   const bare = classify(make({ isError: true, text: e.text, stderr: e.stderr, nowMs: NOW }))!;
   expect([bare.class, bare.resetAt]).toEqual(["rate_limit", iso(NOW + 4 * MIN + 15_000)]);
+});
+
+test("auth_unavailable with an upstream rate or usage limit classifies as that limit, not pool_exhausted", () => {
+  const rateText =
+    "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.)";
+  expect(gatewayLimit(rateText, NOW)).toEqual({ class: "rate_limit", model: "claude-opus-5-5" });
+  const rateFailure = classify(
+    make({
+      isError: true,
+      apiErrorStatus: 503,
+      text: rateText,
+      stderr: '[claude-code:unrecognized_model] {"model":"claude-opus-5-5","query_source":"sdk"}\n',
+      nowMs: NOW,
+    }),
+  )!;
+  expect([rateFailure.class, rateFailure.resetAt, rateFailure.model]).toEqual(["rate_limit", undefined, "claude-opus-5-5"]);
+
+  const usageText =
+    "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: You've hit your usage limit · resets 4pm (UTC))";
+  expect(gatewayLimit(usageText, NOW)).toEqual({
+    class: "usage_limit",
+    resetMs: Date.parse("2026-10-18T16:00:00.000Z"),
+    model: "claude-opus-5-5",
+  });
+  const usageFailure = classify(make({ isError: true, apiErrorStatus: 503, text: usageText, nowMs: NOW }))!;
+  expect([usageFailure.class, usageFailure.resetAt, usageFailure.model]).toEqual([
+    "usage_limit",
+    "2026-10-18T16:00:00.000Z",
+    "claude-opus-5-5",
+  ]);
+
+  const cooldownText =
+    "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: All credentials for model claude-opus-5-5 are cooling down (reset after 4m15s))";
+  expect(gatewayLimit(cooldownText, NOW)).toEqual({
+    class: "rate_limit",
+    resetMs: NOW + 4 * MIN + 15_000,
+    model: "claude-opus-5-5",
+  });
+
+  const http429Text =
+    "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: HTTP 429 Too Many Requests)";
+  expect(gatewayLimit(http429Text, NOW)).toEqual({ class: "rate_limit", model: "claude-opus-5-5" });
+
+  // Without an upstream rate/usage limit, auth_unavailable stays pool_exhausted even when claude tags the model unknown.
+  const poolText = "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5)";
+  expect(gatewayLimit(poolText, NOW)).toEqual({ class: "pool_exhausted", model: "claude-opus-5-5" });
+  const poolFailure = classify(
+    make({
+      isError: true,
+      apiErrorStatus: 503,
+      text: poolText,
+      stderr: '[claude-code:unrecognized_model] {"model":"claude-opus-5-5","query_source":"sdk"}\n',
+      nowMs: NOW,
+    }),
+  )!;
+  expect([poolFailure.class, poolFailure.resetAt, poolFailure.model]).toEqual(["pool_exhausted", undefined, "claude-opus-5-5"]);
+
+  const poolResetText = "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5) (reset after 5m)";
+  expect(gatewayLimit(poolResetText, NOW)).toEqual({
+    class: "pool_exhausted",
+    resetMs: NOW + 5 * MIN,
+    model: "claude-opus-5-5",
+  });
+
+  // unknown provider + claude's unrecognized_model tag still turns into invalid_request.
+  const unknownProvider = classify(
+    make({
+      isError: true,
+      text: "unknown provider for model claude-nope-1",
+      stderr: '[claude-code:unrecognized_model] {"model":"claude-nope-1","query_source":"sdk"}\n',
+      nowMs: NOW,
+    }),
+  )!;
+  expect([unknownProvider.class, unknownProvider.model]).toEqual(["invalid_request", "claude-nope-1"]);
 });
 
 test("auth failures are auth with claude's words", () => {

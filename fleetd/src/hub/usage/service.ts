@@ -1,10 +1,10 @@
 // The usage layer. A lead or task thread that hits a usage limit is parked
 // and sent one "continue" at its reset, leads first, then reviews, then writers. When one login fails the same way on
 // two threads within 10 minutes (or its proxy has no account at all), a breaker pauses new turns there with one
-// usage.breaker event, until the reset or usage_resume. A limit that names no reset, or whose reset a proxy named (its
-// credentials' earliest cooldown, which its pool can end sooner), is tried on one parked thread after 1, 2, 5, 10 and
-// then every 15 minutes, and the pause lifts once that thread's turn completes. Any turn that completes on the login
-// after such a limit lifts it at once. The state is rebuilt from the event log at start.
+// usage.breaker event, until the reset or usage_resume. A limit that names no reset, whose reset a proxy named (its
+// credentials' earliest cooldown, which its pool can end sooner), or pool_exhausted is tried on one parked thread
+// after 1, 2, 5, 10 and then every 15 minutes, and the pause lifts once that thread's turn completes. Any turn that
+// completes on the login after such a limit lifts it at once. The state is rebuilt from the event log at start.
 import type { Clock } from "../../shared/clock.ts";
 import type {
   HubEvent,
@@ -135,7 +135,7 @@ export class Usage {
         if (p.parked.resumeAt !== undefined) resets.push(p.parked.resumeAt);
         if (p.parked.checkAt !== undefined) resets.push(p.parked.checkAt);
       }
-      // A proxy's reset kept from before such resets were checked: its first check now.
+      // A proxy's reset or pool_exhausted kept from before they were checked: its first check now.
       resets.push(...this.state.recheckProxyResets(this.nowMs()));
       for (const at of resets) this.schedule(at);
     });

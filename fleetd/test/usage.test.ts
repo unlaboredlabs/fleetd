@@ -10,11 +10,13 @@ import { register } from "../src/hub/usage/tools.ts";
 import {
   brake,
   brakeText,
+  CHECK_BACKOFF_MS,
   type Owner,
   type ParkedKind,
   resumedEvent,
   UsageState,
 } from "../src/hub/usage/state.ts";
+import { parkedReason } from "../src/hub/orders/cards.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -166,6 +168,89 @@ describe("a proxy's reset", () => {
     expect(s.recheckProxyResets(HOUR)).toEqual([]);
     const [due] = s.due(HOUR);
     expect([due?.check, due?.threads.length]).toEqual([true, 2]);
+  });
+});
+
+describe("pool_exhausted recheck", () => {
+  const POOL = ["pool_exhausted", "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5)"] as const;
+  const poolHit = (seq: number, atMs: number, thread: string, reset?: number): HubEvent => {
+    const limit = classifyLimit({
+      errorClass: "pool_exhausted",
+      ...(reset !== undefined ? { resetAt: isoMs(reset) } : {}),
+      at: isoMs(atMs),
+      model: "claude-opus-5-5",
+      failureModel: "claude-opus-5-5",
+    })!;
+    return { ...limited(seq, atMs, thread, POOL), data: { error: { class: POOL[0], message: POOL[1] }, ...limitData(limit) } } as HubEvent;
+  };
+
+  test("trips on one hit, probes on the backoff, backs off while still exhausted, and lifts on a completed turn", () => {
+    const s = new UsageState();
+    s.apply(poolHit(1, 0, "t1"), owner("write", "T1"), "hub");
+    const [event, next] = s.trip("lab-a@hub", isoMs(0))!;
+    expect(next).toBe(isoMs(CHECK_BACKOFF_MS[0]));
+    expect((event.data as Record<string, unknown>).checkAt).toBe(isoMs(CHECK_BACKOFF_MS[0]));
+    expect(event.summary).toContain("checking again shortly");
+    s.apply(appended(2, event), undefined, undefined);
+    expect(s.gate("lab-a@hub", 0)).toBe("usage: paused (your proxy has no account for claude-opus-5-5), checking again shortly");
+    expect(parkedReason(s.parked({ machineId: "lab-a", threadId: "t1" })!)).toBe("proxy has no account: checking again at 00:01");
+
+    // First check fires at 1m; a second parked thread waits while t1 is probed.
+    s.apply(poolHit(3, 10_000, "t2"), owner("write", "T2"), "hub");
+    expect(s.due(CHECK_BACKOFF_MS[0] - 1)).toEqual([]);
+    const [firstDue] = s.due(CHECK_BACKOFF_MS[0]);
+    expect([firstDue?.check, firstDue?.breakerCleared, firstDue?.threads.length]).toEqual([true, false, 2]);
+
+    // Check sends t1; t1 hits pool_exhausted again -> backs off by CHECK_BACKOFF_MS[1] (2m).
+    const probe1 = resumedEvent("lab-a@hub", isoMs(CHECK_BACKOFF_MS[0]), [{ threadId: "t1", kind: "write", taskId: "T1" }], false, "check")!;
+    s.apply(appended(4, probe1), undefined, undefined);
+    const failedAt = CHECK_BACKOFF_MS[0] + 5_000;
+    s.apply(poolHit(5, failedAt, "t1"), owner("write", "T1"), "hub");
+    expect(s.due(failedAt + CHECK_BACKOFF_MS[1] - 1)).toEqual([]);
+    const [secondDue] = s.due(failedAt + CHECK_BACKOFF_MS[1]);
+    expect([secondDue?.check, secondDue?.breakerCleared]).toEqual([true, false]);
+
+    // When a probe turn completes, the breaker clears and the remaining parked thread resumes.
+    const startedAt = failedAt + CHECK_BACKOFF_MS[1] + 1_000;
+    s.apply({ seq: 6, at: isoMs(startedAt), type: "thread.started", machineId: "lab-a", threadId: "t1" } as HubEvent, undefined, "hub");
+    const done = { seq: 7, at: isoMs(startedAt + 2_000), type: "thread.completed", machineId: "lab-a", threadId: "t1" } as HubEvent;
+    const lifted = s.liftedBy(done, "hub")!;
+    expect([lifted.breakerCleared, lifted.threads.map((p) => p.thread.threadId)]).toEqual([true, ["t2"]]);
+  });
+
+  test("honors a sooner proxy reset and bounds a later one with backoff probes", () => {
+    const soon = new UsageState();
+    soon.apply(poolHit(1, 0, "t1", 30_000), owner("write", "T1"), "hub");
+    const [soonEvent, soonNext] = soon.trip("lab-a@hub", isoMs(0))!;
+    expect(soonNext).toBe(isoMs(30_000));
+    soon.apply(appended(2, soonEvent), undefined, undefined);
+    expect(soon.due(29_999)).toEqual([]);
+    const [soonDue] = soon.due(30_000);
+    expect([soonDue?.check, soonDue?.breakerCleared, soonDue?.threads.length]).toEqual([false, true, 1]);
+
+    const later = new UsageState();
+    later.apply(poolHit(1, 0, "t1", 4 * HOUR), owner("write", "T1"), "hub");
+    const [laterEvent, laterNext] = later.trip("lab-a@hub", isoMs(0))!;
+    expect(laterNext).toBe(isoMs(CHECK_BACKOFF_MS[0]));
+    expect((laterEvent.data as Record<string, unknown>).until).toBe(isoMs(4 * HOUR));
+    later.apply(appended(2, laterEvent), undefined, undefined);
+    const [probeDue] = later.due(CHECK_BACKOFF_MS[0]);
+    expect([probeDue?.check, probeDue?.breakerCleared]).toEqual([true, false]);
+  });
+
+  test("a legacy pool_exhausted breaker without checkAt gets checked on startup", () => {
+    const s = new UsageState();
+    s.apply(poolHit(1, 0, "t1"), owner("write", "T1"), "hub");
+    const [event] = s.trip("lab-a@hub", isoMs(0))!;
+    const data = { ...(event.data as Record<string, unknown>) };
+    delete data.checkAt;
+    delete data.proxy;
+    s.apply(appended(2, { ...event, data }), undefined, undefined);
+    expect(s.due(HOUR)).toEqual([]);
+    expect(s.recheckProxyResets(HOUR)).toEqual([isoMs(HOUR)]);
+    expect(s.recheckProxyResets(HOUR)).toEqual([]);
+    const [due] = s.due(HOUR);
+    expect([due?.check, due?.breakerCleared, due?.threads.length]).toEqual([true, false, 1]);
   });
 });
 
@@ -378,6 +463,36 @@ describe("the service", () => {
     expect(fake.sent).toEqual(["r1", "w1"]);
     expect(again.gate("devbox")).toBeUndefined();
     stop.abort();
+  });
+
+  test("a pool_exhausted breaker probes on the backoff and clears by itself (and clears unchecked with nothing parked)", async () => {
+    const { fake, u } = service();
+    fake.limited(T0, "w1", "pool_exhausted", undefined, "claude-opus-5-5");
+    await u.drain();
+    expect(u.gate("devbox")).toContain("checking again shortly");
+    // 1m later: probes w1, which is still pool_exhausted -> backs off to 2m.
+    await fake.advance(CHECK_BACKOFF_MS[0]);
+    expect(fake.sent).toEqual(["w1"]);
+    fake.limited(fake.ms + 1000, "w1", "pool_exhausted", undefined, "claude-opus-5-5");
+    await u.drain();
+    expect(u.gate("devbox")).toBeDefined();
+    // Before 2m: no second probe.
+    await fake.advance(CHECK_BACKOFF_MS[1]);
+    expect(fake.sent).toEqual(["w1"]);
+    // At 2m from the failed probe: probes w1 again, which completes -> breaker lifts.
+    await fake.advance(1000);
+    expect(fake.sent).toEqual(["w1", "w1"]);
+    fake.turn(fake.ms + 1000, "thread.started", "w1");
+    fake.turn(fake.ms + 2000, "thread.completed", "w1");
+    await u.drain();
+    expect(u.gate("devbox")).toBeUndefined();
+
+    // With no parked thread left (unowned thread tripped it), the first check clears it unchecked.
+    fake.limited(fake.ms + 5000, "unowned", "pool_exhausted", undefined, "claude-opus-5-5");
+    await u.drain();
+    expect(u.gate("devbox")).toBeDefined();
+    await fake.advance(CHECK_BACKOFF_MS[0]);
+    expect(u.gate("devbox")).toBeUndefined();
   });
 });
 
