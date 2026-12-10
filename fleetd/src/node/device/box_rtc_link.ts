@@ -2,7 +2,7 @@
 // framing as `android_part.mjs`, plus type-6 JSON envelopes for WebRTC signaling, watch state and control.
 import { randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
-import type { BrowserControlTo } from "../../shared/contracts.ts";
+import type { BrowserControl } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { AndroidBox, PartEvents, PartHandle, PartLink } from "../place/box_emulator.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
@@ -13,7 +13,7 @@ export type RtcPartEvents = PartEvents & {
 
 export type RtcPartLink = Pick<PartLink, "open" | "control" | "stop" | "want" | "drop"> & {
   watch(frame: BrowserWatchFrame | null): void;
-  controlTo(control: BrowserControlTo): void;
+  controlTo(control: BrowserControl): void;
   rtc(frame: Omit<BrowserRtcFrame, "sessionId">): void;
   record(on: boolean): void;
 };
@@ -38,7 +38,7 @@ export async function startAndDialRtc(
 ): Promise<RtcPartLink> {
   const at = 41_000 + Math.floor(Math.random() * 8_999);
   const cookie = randomBytes(16).toString("hex");
-  const cmd = `test -x ${shq(`${BOX_DIR}/fleetd`)} && setsid ${shq(`${BOX_DIR}/fleetd`)} box-android-rtc --part-port ${part.port} --port ${at} --session ${shq(sessionId)} </dev/null >/dev/null 2>&1 & echo box-android-rtc:started`;
+  const cmd = `if [ ! -x ${shq(`${BOX_DIR}/fleetd`)} ]; then exit 127; fi; setsid ${shq(`${BOX_DIR}/fleetd`)} box-android-rtc --part-port ${part.port} --port ${at} --session ${shq(sessionId)} </dev/null >/dev/null 2>&1 & echo box-android-rtc:started`;
   const r = await box.run({
     argv: ["sh", "-c", cmd],
     cwd: "/",

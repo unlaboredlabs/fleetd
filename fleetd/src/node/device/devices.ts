@@ -396,7 +396,7 @@ export class AndroidSessions {
     entry.linkedAt = Date.now();
     if (rtcLink) {
       rtcLink.record(entry.recording.video !== undefined);
-      if (entry.control === "human") rtcLink.controlTo("human");
+      rtcLink.controlTo(entry.control);
       if (entry.lastWatch) rtcLink.watch(entry.lastWatch);
     }
     link.want(this.h264Only(entry), entry.pump !== undefined);
@@ -547,6 +547,7 @@ export class AndroidSessions {
     this.step(entry, "agent-device", { command: kind.command }, ok, kind.output, durationMs);
     if (entry.control === "handing_back") {
       entry.control = "agent";
+      entry.rtcLink?.controlTo("agent");
       void this.report(entry, "live");
     }
     return true;
@@ -627,7 +628,7 @@ export class AndroidSessions {
     const before = entry.control;
     const next: BrowserControl = to === "human" ? "human" : before === "human" ? "handing_back" : before;
     entry.pressed = false;
-    entry.rtcLink?.controlTo(to);
+    entry.rtcLink?.controlTo(next);
     if (next !== before) {
       entry.control = next;
       void controlIn(entry.agent, entry.thread, next === "human").catch((e: Error) => console.warn(`device ${entry.id}: control file not written: ${e.message}`));
