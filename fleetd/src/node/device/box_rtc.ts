@@ -94,6 +94,8 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
     let heldJpeg: Buffer | undefined;
     let waitKey = false;
     let lastKeyReq = 0;
+    let newestKeyH264: { frame: BrowserFrame; bytes: Uint8Array } | undefined;
+    let newestJpeg: { frame: BrowserFrame; bytes: Uint8Array } | undefined;
     const pressed = { down: false };
 
     const sendHolder = (type: number, body: Buffer | Uint8Array) => {
@@ -138,7 +140,14 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
     peers = new Peers(
       {
         watch: (f: BrowserWatchFrame) => {
-          if (f.key) sendPart(5, Buffer.from([wantH264 ? 1 : 0, 1]));
+          if (f.key) {
+            if (wantVideo && newestKeyH264) {
+              peers?.frame(attachBytes({ ...newestKeyH264.frame, control }, newestKeyH264.bytes));
+            } else if (!wantVideo && newestJpeg) {
+              peers?.frame(attachBytes({ ...newestJpeg.frame, control }, newestJpeg.bytes));
+            }
+            sendPart(5, Buffer.from([wantH264 ? 1 : 0, 1]));
+          }
         },
         input: (_id: string, input: BrowserInput) => {
           const dev = deviceInput(input, pressed);
@@ -206,18 +215,19 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
           const sz = jpegSize(jpeg);
           if (sz) size = sz;
           let relay = true;
+          const bf: BrowserFrame = attachBytes(
+            {
+              sessionId: o.sessionId,
+              seq,
+              jpegB64: "",
+              width: Math.max(size?.[0] ?? 576, 1),
+              height: Math.max(size?.[1] ?? 1280, 1),
+              control,
+            },
+            jpeg,
+          );
+          newestJpeg = { frame: bf, bytes: Uint8Array.from(jpeg) };
           if (!wantVideo || !hasH264) {
-            const bf: BrowserFrame = attachBytes(
-              {
-                sessionId: o.sessionId,
-                seq,
-                jpegB64: "",
-                width: Math.max(size?.[0] ?? 576, 1),
-                height: Math.max(size?.[1] ?? 1280, 1),
-                control,
-              },
-              jpeg,
-            );
             relay = peers?.frame(bf) ?? true;
           }
           if (relay || recording) offerHolderFrame(type, body, true);
@@ -232,19 +242,20 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
           const data = new Uint8Array(body.buffer, body.byteOffset + 9, body.byteLength - 9);
           size = [width, height];
           let relay = true;
+          const bf: BrowserFrame = attachBytes(
+            {
+              sessionId: o.sessionId,
+              seq,
+              h264B64: "",
+              key,
+              width: Math.max(width, 1),
+              height: Math.max(height, 1),
+              control,
+            },
+            data,
+          );
+          if (key) newestKeyH264 = { frame: bf, bytes: Uint8Array.from(data) };
           if (wantVideo) {
-            const bf: BrowserFrame = attachBytes(
-              {
-                sessionId: o.sessionId,
-                seq,
-                h264B64: "",
-                key,
-                width: Math.max(width, 1),
-                height: Math.max(height, 1),
-                control,
-              },
-              data,
-            );
             relay = peers?.frame(bf) ?? true;
           }
           if (relay || recording) offerHolderFrame(type, body, key);
