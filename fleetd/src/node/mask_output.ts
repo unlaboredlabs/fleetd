@@ -50,7 +50,7 @@ export function parseEnvScriptSecrets(file: string, allSecrets = false, seen = n
     const sourced = /\.\s+'((?:[^']|'\\'')+)'/.exec(line);
     if (sourced) {
       const target = sourced[1]!.replaceAll("'\\''", "'");
-      out.push(...parseEnvScriptSecrets(target, true, seen));
+      out.push(...parseEnvScriptSecrets(target, !target.endsWith("-vars.sh"), seen));
     }
     i = lineEnd < 0 ? text.length : lineEnd + 1;
   }
