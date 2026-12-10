@@ -815,6 +815,8 @@ export class AcpDriver {
           if (ended) {
             this.#background.delete(id);
             out.events.push({ WatchEnded: { tool_use_id: id } });
+            // agy answers this exit in the turn it woke into, if one is open: that turn's last step is yet to come.
+            this.#wokeDone = false;
           }
           const text = outputOf(u);
           // agy's `rawOutput.exit_code`, fx's `command_result.exit_code`: a command that ran and exited non-zero

@@ -203,3 +203,28 @@ test("a command running as a steer takes its turn over goes on in the background
   expect(names(s.events)).toEqual(["WatchEnded", "Item"]);
   expect(items(s.events)).toEqual([[CALL, "run-1", "completed", false, 0]]);
 });
+
+test("a second command exiting while the agent's own turn for the first is ending keeps that turn open for its answer", () => {
+  const s = session();
+  const suite = (id: string, status: string, extra: Record<string, unknown> = {}) => ({ ...call(status, extra), toolCallId: id, title: id });
+  for (const id of ["bg1", "bg2"]) {
+    s.update(0.2, suite(id, "new"));
+    s.update(0.2, suite(id, "in_progress"));
+  }
+  s.update(1.2, said("Waiting for both suites."));
+  s.promptEnds(1.2);
+  s.events.length = 0;
+  s.update(900.2, suite("bg1", "completed", exited));
+  s.update(900.3, said("Suite 1 passed. "));
+  s.update(900.3, usage);
+  s.update(902.3, suite("bg2", "completed", exited));
+  // agy goes on to answer the second exit: not due, however long the model takes.
+  expect(s.driver.quietAt()).toBeUndefined();
+  s.quiet(907.3);
+  expect(ended(s.events)).toEqual([]);
+  s.update(920, said("Suite 2 passed."));
+  s.update(920, usage);
+  s.quiet(925);
+  expect(names(s.events).filter((n) => n === "WatchEnded").length).toBe(2);
+  expect([ended(s.events), started(s.events), s.driver.hasOpenRun()]).toEqual([[{ Completed: { text: "Suite 2 passed." } }], 1, false]);
+});
