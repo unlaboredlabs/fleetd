@@ -10,6 +10,7 @@
 // Pure (docs/CONTRIBUTING.md "The package"): fleetd cloud stamps its own computers' frames with it. The machine's CPU and
 // memory come from `machine` (./perf_machine.ts on a node), read only where the process is on the screen's machine.
 import type { BrowserFrame, ScreenEncoder, ScreenPerf } from "../../shared/contracts.ts";
+import { rawBytesOf } from "./live.ts";
 
 /** The machine's cores, CPU busy over them and memory in use, percent, now. */
 export type MachineNow = { cores: number; cpuPct?: number; memPct?: number };
@@ -74,7 +75,7 @@ const median = (xs: number[]): number | undefined => {
  * cloud's own link to its computers), they would be another machine's. */
 export function stamp(frame: BrowserFrame, now = performance.now(), machine?: (now: number) => MachineNow): void {
   if (relays.has(frame.sessionId)) return;
-  const bytes = Math.floor((frame.jpegB64 ?? frame.h264B64 ?? "").length / 4) * 3;
+  const bytes = rawBytesOf(frame)?.byteLength ?? Math.floor((frame.jpegB64 ?? frame.h264B64 ?? "").length / 4) * 3;
   const s = seen.get(frame.sessionId);
   if (s === undefined) {
     // The second's rates count the frames after this one.

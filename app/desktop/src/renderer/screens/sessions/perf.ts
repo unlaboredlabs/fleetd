@@ -6,6 +6,7 @@
 // Whether the panel is open is this app's own memory, one choice for every screen, kept across launches.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BrowserFrame, ScreenPerf } from "../../../shared/contracts";
+import { frameBytesOf } from "../../../shared/hub";
 import { useDataLayer } from "../../src/data/react";
 import { FrameCounts, type PerfNow, type ViewerSecond } from "./perfModel";
 
@@ -60,7 +61,7 @@ class Meter {
     this.counts.arrived(
       frame.seq,
       frame.link,
-      Math.floor((frame.jpegB64 ?? frame.h264B64 ?? "").length / 4) * 3,
+      frameBytesOf(frame)?.byteLength ?? Math.floor((frame.jpegB64 ?? frame.h264B64 ?? "").length / 4) * 3,
       now,
       frame.perf,
     );
@@ -113,9 +114,8 @@ export function useScreenPerf(sessionId: string, on: boolean): PerfNow | undefin
     if (!on) return undefined;
     const meter = new Meter();
     meters.set(sessionId, meter);
-    const unsubscribe = layer.store.subscribe((s, prev) => {
-      const f = s.browserFrame;
-      if (f !== undefined && f !== prev.browserFrame && f.sessionId === sessionId) meter.arrived(f, performance.now());
+    const unsubscribe = layer.onScreenFrame((hubFrame) => {
+      if (hubFrame.frame.sessionId === sessionId) meter.arrived(hubFrame.frame, performance.now());
     });
     const tick = window.setInterval(() => {
       const t = performance.now();

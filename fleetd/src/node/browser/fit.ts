@@ -4,6 +4,7 @@
 // frames a second at the kind's own quality wouldn't fit, a frame is encoded again at a lower one first (Bun's
 // libjpeg-turbo, off the event loop). Only the live view's copy: the session's video keeps every frame as it was.
 import type { BrowserFrame } from "../../shared/contracts.ts";
+import { attachBytes, rawBytesOf } from "../screen/live.ts";
 
 const AIM = 0.8;
 const MIN_FPS = 3;
@@ -20,7 +21,7 @@ function tier(perMs: number, full: number): number {
   return SIZES.length - 1;
 }
 
-const bytesOf = (f: BrowserFrame) => Math.floor((f.jpegB64 ?? f.h264B64 ?? "").length / 4) * 3;
+const bytesOf = (f: BrowserFrame) => rawBytesOf(f)?.byteLength ?? Math.floor((f.jpegB64 ?? f.h264B64 ?? "").length / 4) * 3;
 
 /** The frames that went to one watcher: how big the last was, when, and at which tier. */
 export class Pacer {
@@ -41,10 +42,13 @@ export class Pacer {
     // An H.264 frame goes as it is: its encoder took the budget already (its bit rate and frame rate).
     if (t > 0 && frame.jpegB64 !== undefined) {
       try {
-        const jpeg = Buffer.from(frame.jpegB64, "base64");
+        const jpeg = rawBytesOf(frame) ?? Buffer.from(frame.jpegB64, "base64");
         const smaller = await new Bun.Image(jpeg).jpeg({ quality: QUALITIES[t]! }).bytes();
         if (smaller.length < jpeg.length) {
-          out = { ...frame, jpegB64: Buffer.from(smaller).toString("base64") };
+          out = attachBytes(
+            { ...frame, jpegB64: frame.jpegB64 === "" ? "" : Buffer.from(smaller).toString("base64") },
+            smaller,
+          );
           used = t;
         }
       } catch {

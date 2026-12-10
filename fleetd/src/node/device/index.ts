@@ -42,6 +42,7 @@ import { boxes } from "../sandbox/remote/boxes.ts";
 import { recordingsDir, Session, type StreamStarter } from "./session.ts";
 import { commandLine, type DeviceCall, type DeviceDone, isHostKey, ranDone, ranOutput, RUN_WAIT, Work } from "./work.ts";
 import * as perf from "../screen/perf.ts";
+import { toBrowserFrame } from "../screen/live.ts";
 
 /** A session no tool call touched this long is ended (node.json `screenIdleMinutes`, else 30). */
 const IDLE_MINUTES = 30;
@@ -553,11 +554,12 @@ export class Devices implements Screens {
     const switched = session.want(frame.video === true, frame.kbps);
     if (on) {
       on.pump.kbps = frame.kbps;
+      on.pump.relay = frame.relay;
       // A budget told again costs nothing; a switch to JPEG gets the decoder's first frame.
       if (session.wantsVideo() && (frame.key || switched)) session.key();
       return;
     }
-    const pump = new Pump(session.id, () => session.control(), (f) => toHub(this.node, { t: "browser_frame", ...f }), frame.kbps);
+    const pump = new Pump(session.id, () => session.control(), (f) => toHub(this.node, toBrowserFrame(f)), frame.kbps, frame.relay);
     // Android's own encoder makes its H.264, in the emulator (../screen/perf.ts).
     if (session.wantsVideo()) perf.note(session.id, { encoder: "emulator" });
     const stop = session.watch((f) => pump.offer(f));

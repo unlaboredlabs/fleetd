@@ -8,7 +8,7 @@ import { jpegSize, Pacer } from "./fit.ts";
 import { refusal as guardRefusal, type GuardSession } from "./guard.ts";
 import { hostOf } from "./logins.ts";
 import { Scrub } from "../mask.ts";
-import type { Encoded, Input, LiveEncoding, MakeEncoder } from "../screen/live.ts";
+import { attachBytes, carryBytes, rawBytesOf, type Encoded, type Input, type LiveEncoding, type MakeEncoder } from "../screen/live.ts";
 import * as perf from "../screen/perf.ts";
 import type { Recording, Steps } from "./recording.ts";
 
@@ -17,8 +17,9 @@ export const HEIGHT = 800;
 /** What Chrome answers `Page.startScreencast` on a page between renderers, and the longest a start waits it out. */
 const NO_ACTIVE_PAGE = "Not attached to an active page";
 const SCREENCAST_START = 10_000;
-/** The live view's frame rate: at most one frame per this. */
+/** The live view's frame rate: 60 fps when streaming H.264, 30 fps for JPEG fallback. */
 const LIVE_GAP = 33.333;
+const LIVE_GAP_H264 = 16.667;
 /** A page's HTML past this is cut in the DOM trace. */
 const DOM_MAX_BYTES = 2 << 20;
 /** The longest the session's end waits for the DOM captures queued before it. */
@@ -40,9 +41,9 @@ export interface DownloadList {
 export const PAUSED =
   "A person has control of the browser now. You are told the moment they hand it back (carry on with other work meanwhile, or end your turn); your next command after that sees the page as they left it.";
 
-/** Where a watched session's frames go, and the budget the hub last named for it. */
-/** Where a watched session's frames go, the budget the hub last named for it, and whether every watcher decodes H.264. */
-export type Watcher = { send: (frame: BrowserFrame) => void; kbps: number | undefined; video?: boolean };
+/** Where a watched session's frames go, the budget the hub last named for it, whether every watcher decodes H.264,
+ * and whether the hub still relays frames over JSON (`relay !== false`). */
+export type Watcher = { send: (frame: BrowserFrame) => void; kbps: number | undefined; video?: boolean; relay?: boolean };
 
 /** The schemes of this machine's own files and browser pages, which a boxed session's page is closed on: a backstop only,
  * as Chrome's error page (chrome-error:) and an empty URL are left alone. */
@@ -460,18 +461,19 @@ export class Session implements GuardSession {
     if (!watcher) this.encoder?.stop();
     if (watcher && this.last) {
       // As things are now: a still page sends no new frame, so the newest says who drives and where it is.
-      this.offer({ ...this.last, control: this.controlNow, ...this.frameUrl() });
+      this.offer(carryBytes({ ...this.last, control: this.controlNow, ...this.frameUrl() }, this.last));
     }
   }
 
   /** The watchers' budget and whether they all decode H.264, as the hub says it. Only a switch between H.264 and
    * JPEG sends the page anew: a budget told again costs nothing. */
-  setBudget(kbps: number | undefined, video = this.watcher?.video): void {
+  setBudget(kbps: number | undefined, video = this.watcher?.video, relay = this.watcher?.relay): void {
     const w = this.watcher;
     if (!w) return;
     const switched = (w.video === true) !== (video === true);
     w.kbps = kbps;
     w.video = video;
+    w.relay = relay;
     if (switched) this.key();
   }
 
@@ -482,7 +484,7 @@ export class Session implements GuardSession {
     if (!this.watcher || !last) return;
     this.encoder?.key();
     this.seq += 1;
-    this.last = { ...last, seq: this.seq, control: this.controlNow, ...this.frameUrl() };
+    this.last = carryBytes({ ...last, seq: this.seq, control: this.controlNow, ...this.frameUrl() }, last);
     this.sendNewest();
   }
 
@@ -500,7 +502,8 @@ export class Session implements GuardSession {
     const [width, height] = input.jpeg;
     this.seq += 1;
     if (f.ms !== undefined) perf.encoded(this.id, f.ms);
-    w.send({ sessionId: this.id, seq: this.seq, width, height, control: this.controlNow, h264B64: Buffer.from(f.data).toString("base64"), key: f.key, ...this.frameUrl() });
+    const h264B64 = w.relay === false ? "" : Buffer.from(f.data).toString("base64");
+    w.send(attachBytes({ sessionId: this.id, seq: this.seq, width, height, control: this.controlNow, h264B64, key: f.key, ...this.frameUrl() }, f.data));
   }
 
   watched(): boolean {
@@ -522,26 +525,28 @@ export class Session implements GuardSession {
     void this.pacer.fit(w.kbps, frame).then((fitted) => this.watcher?.send(fitted));
   }
 
-  /** One screencast frame of the followed page: the newest, and sent while the hub watches, as LIVE_GAP allows. */
+  /** One screencast frame of the followed page: the newest, and sent while the hub watches, as the frame gap allows. */
   private liveFrame(data: string, metadata: Record<string, unknown>): void {
+    const raw = Buffer.from(data, "base64");
     const video = this.recording?.to.video;
     if (video) {
-      video.frame(Buffer.from(data, "base64"), this.offsetMs());
+      video.frame(raw, this.offsetMs());
       this.tick();
     }
-    const size = jpegSize(Buffer.from(data.slice(0, 4096), "base64"));
+    const size = jpegSize(raw);
     if (!size) return;
     const [width, height] = size;
     this.seq += 1;
     const css = (key: string, or: number) => (typeof metadata[key] === "number" && (metadata[key] as number) > 0 ? (metadata[key] as number) : or);
     this.pageSize = [css("deviceWidth", width), css("deviceHeight", height)];
-    this.last = { sessionId: this.id, seq: this.seq, jpegB64: data, width, height, control: this.controlNow, ...this.frameUrl() };
+    this.last = attachBytes({ sessionId: this.id, seq: this.seq, jpegB64: data, width, height, control: this.controlNow, ...this.frameUrl() }, raw);
     if (!this.watcher) return;
     const now = performance.now();
-    const budgetWait = this.pacer.wait(this.watcher.kbps);
-    const due = this.sent ? Math.max(this.sent.at + LIVE_GAP, now + budgetWait) : now;
+    const gap = this.watcher.video === true && this.encoder !== undefined ? LIVE_GAP_H264 : LIVE_GAP;
+    const budgetWait = this.watcher.video === true && this.encoder !== undefined ? 0 : this.pacer.wait(this.watcher.kbps);
+    const due = this.sent ? Math.max(this.sent.at + gap, now + budgetWait) : now;
     // What gets through holds it where the budget waits longer than its own frame gap (../screen/perf.ts).
-    perf.note(this.id, { capBy: this.sent !== undefined && now + budgetWait > this.sent.at + LIVE_GAP ? "link" : undefined });
+    perf.note(this.id, { capBy: this.sent !== undefined && now + budgetWait > this.sent.at + gap ? "link" : undefined });
     if (due > now) {
       // A frame that waits for its turn goes then, unless a newer one went first.
       this.flushTimer ??= setTimeout(() => {
@@ -557,11 +562,11 @@ export class Session implements GuardSession {
     const w = this.watcher;
     const last = this.last;
     if (!w || !last) return;
-    // Chrome makes the screencast's JPEGs anyway: they go as they are while the watchers' links keep up. Once one is the
-    // bound (the hub named a budget), H.264, at a third of the bytes or less, for ~35% of a core more (Chrome's JPEGs
-    // decoded and encoded again); as JPEG while the encoder can't.
-    const encoded = w.video === true && w.kbps !== undefined && this.encoder !== undefined && last.jpegB64 !== undefined
-      && this.encoder.put({ jpeg: [last.width, last.height] }, Buffer.from(last.jpegB64, "base64"), w.kbps);
+    // Stream H.264 whenever every watcher decodes it (~10x less bandwidth than MJPEG at 60 fps); falls back to JPEG
+    // automatically if the encoder isn't ready yet or fails.
+    const raw = rawBytesOf(last) ?? (last.jpegB64 !== undefined ? Buffer.from(last.jpegB64, "base64") : undefined);
+    const encoded = w.video === true && this.encoder !== undefined && raw !== undefined
+      && this.encoder.put({ jpeg: [last.width, last.height] }, raw, w.kbps);
     if (!encoded) this.encoder?.stop();
     // Chrome makes its screencast at the rate the page paints, which nothing here holds.
     perf.note(this.id, { encoder: encoded ? "x264" : "jpeg" });
@@ -670,7 +675,13 @@ export class Session implements GuardSession {
       }
     }
     const command = cdpInput(input, scaleX, scaleY);
-    if (command) await this.cdp.call(page, command[0], command[1]);
+    if (!command) return;
+    // Stream pointer moves and wheel events without waiting for a CDP round-trip reply; Chrome executes pipe messages in order.
+    if (i.kind === "mouse" && (i.action === "moved" || i.action === "wheel")) {
+      this.cdp.post(page, command[0], command[1]);
+      return;
+    }
+    await this.cdp.call(page, command[0], command[1]);
   }
 
   end(): void {

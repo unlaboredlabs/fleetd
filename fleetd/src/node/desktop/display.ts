@@ -58,6 +58,8 @@ export function tail(path: string, max: number): string {
 /** Waits for the X server behind `socket` to answer, while `alive` says it still runs (throws why it doesn't). */
 async function waitX(socket: string, cookie: Uint8Array, alive: () => Promise<void> | void): Promise<void> {
   const deadline = Date.now() + CONNECT_TIMEOUT;
+  const delays = [5, 10, 15, 25];
+  let attempt = 0;
   for (;;) {
     await alive();
     if (existsSync(socket)) {
@@ -67,7 +69,7 @@ async function waitX(socket: string, cookie: Uint8Array, alive: () => Promise<vo
       } catch {}
     }
     if (Date.now() > deadline) throw new Error(`its X server did not answer within ${CONNECT_TIMEOUT / 1000} s`);
-    await Bun.sleep(25);
+    await Bun.sleep(delays[Math.min(attempt++, delays.length - 1)]!);
   }
 }
 

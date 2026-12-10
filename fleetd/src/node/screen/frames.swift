@@ -88,6 +88,8 @@ final class Wants {
   var panel: String? { read { $0._panel } }
   /// Whether a still waits, without taking it (send takes it).
   var stillWaiting: Bool { read { $0._still } }
+  /// Whether an H.264 keyframe waits, without taking it (encode takes it once VideoToolbox is ready).
+  var keyWaiting: Bool { read { $0._key } }
   /// Whether the next H.264 frame must be a keyframe, once.
   func takeKey() -> Bool { lock.lock(); defer { lock.unlock() }; let k = _key; _key = false; return k }
   func takeStill() -> Bool { lock.lock(); defer { lock.unlock() }; let s = _still; _still = false; return s }
@@ -113,7 +115,19 @@ final class Wants {
 }
 
 let wants = Wants()
-var onCommand: () -> Void = {}
+let commandLock = NSLock()
+var _onCommand: () -> Void = {}
+func setOnCommand(_ fn: @escaping () -> Void) {
+  commandLock.lock()
+  _onCommand = fn
+  commandLock.unlock()
+}
+func fireOnCommand() {
+  commandLock.lock()
+  let fn = _onCommand
+  commandLock.unlock()
+  fn()
+}
 /// A person's input (`touch`, `keyboard`, `button`), on the thread that reads stdin, so it goes in the order it came.
 var onInput: (_ words: [Substring]) -> Void = { _ in }
 if CommandLine.arguments.dropFirst().first != "camera" {
@@ -128,7 +142,7 @@ func readCommands() {
       continue
     }
     wants.command(trimmed)
-    onCommand()
+    fireOnCommand()
   }
   exit(0)
 }
@@ -163,7 +177,15 @@ func fitted(_ w: Int, _ h: Int, _ side: Int) -> (Int, Int) {
   return (max(2, Int((Double(w) * s) / 2) * 2), max(2, Int((Double(h) * s) / 2) * 2))
 }
 
-let ci = CIContext(options: [.cacheIntermediates: false])
+let ciLock = NSLock()
+var _ci: CIContext?
+func ciContext() -> CIContext {
+  ciLock.lock(); defer { ciLock.unlock() }
+  if let c = _ci { return c }
+  let c = CIContext(options: [.cacheIntermediates: false])
+  _ci = c
+  return c
+}
 let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
 /// How often a keyframe comes at least, in seconds of the screen's time: a recording's seek decodes from the one before.
@@ -177,78 +199,158 @@ func upright(_ image: CIImage, _ turn: CGImagePropertyOrientation, _ size: (Int,
   return moved.transformed(by: CGAffineTransform(scaleX: CGFloat(size.0) / moved.extent.width, y: CGFloat(size.1) / moved.extent.height))
 }
 
-func jpeg(_ image: CIImage, _ turn: CGImagePropertyOrientation, _ size: (Int, Int)) -> Data? {
-  ci.jpegRepresentation(of: upright(image, turn, size), colorSpace: srgb, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.7])
+var jpegScaler: VTPixelTransferSession?
+var jpegPool: CVPixelBufferPool?
+var jpegPoolSize = (0, 0)
+
+/// Fast JPEG encode without initializing Metal CIContext when upright (`turn == .up`): hardware scale into BGRA +
+/// ImageIO JPEG (~15 ms cold instead of ~150 ms with CIContext). Falls back to CoreImage when rotated.
+func jpeg(_ pixels: CVPixelBuffer, _ turn: CGImagePropertyOrientation, _ size: (Int, Int)) -> Data? {
+  if turn == .up {
+    if jpegScaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &jpegScaler) }
+    if jpegPool == nil || jpegPoolSize != size {
+      var p: CVPixelBufferPool?
+      let attrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey: size.0, kCVPixelBufferHeightKey: size.1,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+      ]
+      CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &p)
+      jpegPool = p
+      jpegPoolSize = size
+    }
+    var scaled: CVPixelBuffer?
+    if let scaler = jpegScaler, let pool = jpegPool,
+      CVPixelBufferPoolCreatePixelBuffer(nil, pool, &scaled) == kCVReturnSuccess,
+      let scaled,
+      VTPixelTransferSessionTransferImage(scaler, from: pixels, to: scaled) == noErr
+    {
+      var cg: CGImage?
+      if VTCreateCGImageFromCVPixelBuffer(scaled, options: nil, imageOut: &cg) == noErr, let cg {
+        let out = NSMutableData()
+        if let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) {
+          CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+          if CGImageDestinationFinalize(dest) { return out as Data }
+        }
+      }
+    }
+  }
+  return ciContext().jpegRepresentation(of: upright(CIImage(cvPixelBuffer: pixels), turn, size), colorSpace: srgb, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.7])
 }
 
 /// H.264 from VideoToolbox: low-latency rate control, no frame reordering, a keyframe only when asked.
+/// Prepares its VTCompressionSession asynchronously so first-frame JPEG never blocks ~2.2 s on VideoToolbox init.
 final class Encoder {
+  private let stateLock = NSLock()
+  private let vtQueue = DispatchQueue(label: "vt-init")
   private var session: VTCompressionSession?
   private var size = (0, 0)
+  private var preparing: (Int, Int)?
+  private var generation = 0
   private var kbps = 0
-  private var screen = (0, 0)
   private var scaler: VTPixelTransferSession?
   private var pool: CVPixelBufferPool?
 
-  private func make(_ size: (Int, Int)) {
-    if let s = session { VTCompressionSessionInvalidate(s) }
-    session = nil
-    let spec: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true]
-    var s: VTCompressionSession?
-    let made = VTCompressionSessionCreate(
-      allocator: nil, width: Int32(size.0), height: Int32(size.1), codecType: kCMVideoCodecType_H264,
-      encoderSpecification: spec as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
-      outputCallback: nil, refcon: nil, compressionSessionOut: &s)
-    guard made == noErr, let s else { fail("VideoToolbox made no H.264 encoder (\(made))") }
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Main_AutoLevel)
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-    // A keyframe at least every KEY_SECONDS of the screen's time, so a recording seeks from one close by.
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 100_000 as CFNumber)
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: KEY_SECONDS as CFNumber)
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: wants.fps as CFNumber)
-    VTCompressionSessionPrepareToEncodeFrames(s)
-    session = s
-    self.size = size
-    kbps = 0
-    pool = nil
-    var p: CVPixelBufferPool?
-    let attrs: [CFString: Any] = [
-      kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-      kCVPixelBufferWidthKey: size.0, kCVPixelBufferHeightKey: size.1,
-      kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-    ]
-    CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &p)
-    pool = p
+  /// Whether VideoToolbox is already prepared for `screen`'s fitted size.
+  func isReady(for screen: (Int, Int)) -> Bool {
+    let want = fitted(screen.0, screen.1, wants.side)
+    stateLock.lock(); defer { stateLock.unlock() }
+    return session != nil && pool != nil && size == want
   }
 
-  func encode(_ pixels: CVPixelBuffer, turn: CGImagePropertyOrientation, screen: (Int, Int), at: CMTime) {
+  /// Starts preparing a VideoToolbox session for `want` in the background if not already ready or preparing.
+  func warm(_ want: (Int, Int)) {
+    stateLock.lock()
+    if (session != nil && size == want) || (preparing.map { $0 == want } ?? false) {
+      stateLock.unlock()
+      return
+    }
+    preparing = want
+    generation &+= 1
+    let gen = generation
+    let fps = wants.fps
+    stateLock.unlock()
+
+    vtQueue.async { [weak self] in
+      guard let self else { return }
+      let spec: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true]
+      var s: VTCompressionSession?
+      let made = VTCompressionSessionCreate(
+        allocator: nil, width: Int32(want.0), height: Int32(want.1), codecType: kCMVideoCodecType_H264,
+        encoderSpecification: spec as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
+        outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+      guard made == noErr, let s else { fail("VideoToolbox made no H.264 encoder (\(made))") }
+      VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+      VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Main_AutoLevel)
+      VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+      // A keyframe at least every KEY_SECONDS of the screen's time, so a recording seeks from one close by.
+      VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 100_000 as CFNumber)
+      VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: KEY_SECONDS as CFNumber)
+      VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+      VTCompressionSessionPrepareToEncodeFrames(s)
+      var p: CVPixelBufferPool?
+      let attrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferWidthKey: want.0, kCVPixelBufferHeightKey: want.1,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+      ]
+      CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &p)
+
+      self.stateLock.lock()
+      if gen != self.generation {
+        self.stateLock.unlock()
+        VTCompressionSessionInvalidate(s)
+        return
+      }
+      if let old = self.session { VTCompressionSessionInvalidate(old) }
+      self.session = s
+      self.pool = p
+      self.size = want
+      self.kbps = 0
+      self.preparing = nil
+      self.stateLock.unlock()
+      wants.command("key")
+      fireOnCommand()
+    }
+  }
+
+  /// Encodes `pixels` if VideoToolbox is ready for its fitted size; else kicks off background warmup and returns false.
+  func encode(_ pixels: CVPixelBuffer, turn: CGImagePropertyOrientation, screen: (Int, Int), at: CMTime) -> Bool {
     let want = fitted(screen.0, screen.1, wants.side)
-    var key = wants.takeKey()
-    if session == nil || want != size { make(want); key = true }
-    guard let session, let pool else { return }
-    if kbps != wants.kbps {
-      kbps = wants.kbps
-      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: (kbps * 1000) as CFNumber)
+    stateLock.lock()
+    let s = session
+    let p = pool
+    let ready = s != nil && p != nil && want == size
+    let curKbps = kbps
+    stateLock.unlock()
+    if !ready {
+      warm(want)
+      return false
+    }
+    guard let session = s, let pool = p else { return false }
+    let key = wants.takeKey()
+    let targetKbps = wants.kbps
+    if curKbps != targetKbps {
+      stateLock.lock(); kbps = targetKbps; stateLock.unlock()
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: (targetKbps * 1000) as CFNumber)
     }
     // The picture at its size, in the encoder's own format: scaled by the hardware, or turned upright and scaled on the
     // GPU (Core Image) when the screen's UI is turned against its framebuffer.
     var into: CVPixelBuffer?
     CVPixelBufferPoolCreatePixelBuffer(nil, pool, &into)
-    guard let into else { return }
+    guard let into else { return false }
     if turn == .up {
       if scaler == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &scaler) }
-      guard let scaler, VTPixelTransferSessionTransferImage(scaler, from: pixels, to: into) == noErr else { return }
+      guard let scaler, VTPixelTransferSessionTransferImage(scaler, from: pixels, to: into) == noErr else { return false }
     } else {
-      ci.render(upright(CIImage(cvPixelBuffer: pixels), turn, size), to: into, bounds: CGRect(x: 0, y: 0, width: size.0, height: size.1), colorSpace: srgb)
+      ciContext().render(upright(CIImage(cvPixelBuffer: pixels), turn, want), to: into, bounds: CGRect(x: 0, y: 0, width: want.0, height: want.1), colorSpace: srgb)
     }
-    self.screen = screen
     let props = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
-    let size = self.size
     VTCompressionSessionEncodeFrame(session, imageBuffer: into, presentationTimeStamp: at, duration: .invalid, frameProperties: props, infoFlagsOut: nil) { status, _, sample in
       guard status == noErr, let sample, let data = annexB(sample) else { return }
-      emit(kind: 2, key: data.key, screen: screen, picture: size, data.bytes)
+      emit(kind: 2, key: data.key, screen: screen, picture: want, data.bytes)
     }
+    return true
   }
 }
 
@@ -306,24 +408,41 @@ func send(_ pixels: CVPixelBuffer, screen: (Int, Int), turn: CGImagePropertyOrie
   let h264 = wants.h264
   let pictures = !h264 || wants.jpeg
   let still = wants.stillWaiting
-  let videoDue = h264 && (changed || still) && now - lastSent >= 1.0 / wants.fps - 0.002
+  let keyReady = h264 && wants.keyWaiting && encoder.isReady(for: screen)
+  let videoDue = h264 && (changed || still || keyReady) && (keyReady || now - lastSent >= 1.0 / wants.fps - 0.002)
   let jpegDue = still || (pictures && (changed || jpegOwed) && now - lastJpeg >= (h264 ? 1.0 / JPEG_FPS : 1.0 / wants.fps) - 0.002)
   if changed && pictures && !jpegDue { jpegOwed = true }
-  // A still is a new watcher's first picture: its decoder starts at the next H.264 frame, a keyframe.
+  // A still is a new watcher's first picture: emit it immediately before VideoToolbox so the viewer sees a frame right away.
   if still && h264 { wants.command("key") }
-  if videoDue {
-    lastSent = now
-    encoder.encode(pixels, turn: turn, screen: screen, at: CMTime(seconds: now, preferredTimescale: 1000))
-  }
+  var sentJpeg = false
   if jpegDue {
     _ = wants.takeStill()
     lastJpeg = now
     jpegOwed = false
     if !h264 { lastSent = now }
     let size = fitted(screen.0, screen.1, wants.side)
-    if let data = jpeg(CIImage(cvPixelBuffer: pixels), turn, size) { emit(kind: 1, key: true, screen: screen, picture: size, data) }
+    if let data = jpeg(pixels, turn, size) {
+      emit(kind: 1, key: true, screen: screen, picture: size, data)
+      sentJpeg = true
+    }
   }
-  return !changed || (h264 ? videoDue : jpegDue)
+  var sentVideo = false
+  if videoDue {
+    if encoder.encode(pixels, turn: turn, screen: screen, at: CMTime(seconds: now, preferredTimescale: 1000)) {
+      lastSent = now
+      sentVideo = true
+    } else if !sentJpeg && (still || (changed && now - lastJpeg >= 1.0 / JPEG_FPS - 0.002)) {
+      // VideoToolbox is still warming up on a background thread: stream JPEG frames meanwhile so the screen stays live.
+      lastJpeg = now
+      lastSent = now
+      let size = fitted(screen.0, screen.1, wants.side)
+      if let data = jpeg(pixels, turn, size) {
+        emit(kind: 1, key: true, screen: screen, picture: size, data)
+        sentJpeg = true
+      }
+    }
+  }
+  return !changed || (h264 ? (sentVideo || sentJpeg) : jpegDue)
 }
 
 /// Whether a JPEG is owed and due now.
@@ -333,8 +452,16 @@ func jpegDueNow() -> Bool {
   return jpegOwed && Date().timeIntervalSince(clock) - lastJpeg >= 1.0 / JPEG_FPS - 0.002
 }
 
-/// How long until a frame is due again.
-func untilDue() -> Double { max(0, lastSent + 1.0 / wants.fps - Date().timeIntervalSince(clock)) }
+/// How long until a frame is due again: uses `JPEG_FPS` while VideoToolbox warms up, with a small floor so `later()`
+/// never busy-loops if an encode fails transiently.
+func untilDue(for screen: (Int, Int)) -> Double {
+  sending.lock()
+  let now = Date().timeIntervalSince(clock)
+  let warming = wants.h264 && !encoder.isReady(for: screen)
+  let due = warming ? lastJpeg + 1.0 / JPEG_FPS : lastSent + 1.0 / wants.fps
+  sending.unlock()
+  return max(0.005, due - now)
+}
 
 // MARK: an iOS simulator's framebuffer
 
@@ -447,7 +574,7 @@ func simulator(set: String, udid: String) -> Never {
   var lastLook = -1.0
   var lastTold = ""
   let wake = DispatchSemaphore(value: 0)
-  onCommand = { wake.signal() }
+  setOnCommand { wake.signal() }
   while true {
     // Four times a second the displays again: a replaced framebuffer, a turned UI. Between, only their seeds.
     let now = Date().timeIntervalSince(clock)
@@ -483,7 +610,7 @@ func simulator(set: String, udid: String) -> Never {
       if told != lastTold { lastTold = told; tell(told) }
       let seed = IOSurfaceGetSeed(s)
       // A change that isn't due yet waits for its time: seen only once it is sent, so the last one always goes.
-      if seed != shownSeed || wants.stillWaiting || jpegDueNow() {
+      if seed != shownSeed || wants.stillWaiting || (wants.h264 && wants.keyWaiting && encoder.isReady(for: screen)) || jpegDueNow() {
         var pixels: Unmanaged<CVPixelBuffer>?
         if CVPixelBufferCreateWithIOSurface(nil, s, nil, &pixels) == kCVReturnSuccess, let px = pixels?.takeRetainedValue(),
           send(px, screen: screen, turn: turn, changed: seed != shownSeed)
@@ -531,8 +658,9 @@ final class Hid {
   /// device's display was up dies and is held back by launchd for a few seconds: so a few tries.
   func connect() {
     var why = "dtuhidd did not answer"
+    let waits: [Double] = [0.25, 0.5, 1.0, 2.0]
     for attempt in 0..<5 {
-      if attempt > 0 { Thread.sleep(forTimeInterval: 3) }
+      if attempt > 0 { Thread.sleep(forTimeInterval: waits[min(attempt - 1, waits.count - 1)]) }
       guard let c = open(&why) else { continue }
       let answered = DispatchSemaphore(value: 0)
       var ok = false
@@ -546,7 +674,7 @@ final class Hid {
       }
       if answered.wait(timeout: .now() + 4) == .success, ok {
         // The device opens for it just after its answer.
-        Thread.sleep(forTimeInterval: 0.2)
+        Thread.sleep(forTimeInterval: 0.05)
         lock.lock(); connection = c; lock.unlock()
         return tell("input")
       }
@@ -655,6 +783,11 @@ final class Hid {
 }
 
 func xcodeDeveloperDir() -> String {
+  if let env = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !env.isEmpty, FileManager.default.fileExists(atPath: env) {
+    return env
+  }
+  let standard = "/Applications/Xcode.app/Contents/Developer"
+  if FileManager.default.fileExists(atPath: standard) { return standard }
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
   p.arguments = ["-p"]
@@ -663,23 +796,43 @@ func xcodeDeveloperDir() -> String {
   try? p.run()
   p.waitUntilExit()
   let s = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-  return s.isEmpty ? "/Applications/Xcode.app/Contents/Developer" : s
+  return s.isEmpty ? standard : s
 }
 
 // MARK: the Mac's main display
 
 final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
+  private let framesQueue = DispatchQueue(label: "frames")
+  private let lock = NSLock()
   var stream: SCStream?
-  var last: CVPixelBuffer?
-  var screen = (0, 0)
+  private var _last: CVPixelBuffer?
+  private var _screen = (0, 0)
+
+  private func snapshot() -> (CVPixelBuffer, (Int, Int))? {
+    lock.lock(); defer { lock.unlock() }
+    guard let px = _last else { return nil }
+    return (px, _screen)
+  }
+
+  func onCommand() {
+    framesQueue.async { [weak self] in
+      guard let self, let (px, screen) = self.snapshot() else { return }
+      _ = send(px, screen: screen, changed: false)
+    }
+  }
 
   func start() {
-    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
+    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
+      guard let self else { return }
       guard let content else { fail("macOS refused the screen's content: \(error?.localizedDescription ?? "no answer")") }
       let main = CGMainDisplayID()
       guard let display = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else { fail("no display") }
       // Frames at the display's points: CGEvent's coordinates.
-      self.screen = (display.width, display.height)
+      self.lock.lock()
+      self._screen = (display.width, display.height)
+      self.lock.unlock()
+      // Start warming up VideoToolbox in parallel with ScreenCaptureKit startup.
+      encoder.warm(fitted(display.width, display.height, wants.side))
       let config = SCStreamConfiguration()
       config.width = display.width
       config.height = display.height
@@ -689,7 +842,7 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
       config.queueDepth = 4
       let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
       do {
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "frames"))
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.framesQueue)
       } catch { fail("no stream output: \(error.localizedDescription)") }
       stream.startCapture { error in if let error { fail("the screen is not captured: \(error.localizedDescription)") } }
       self.stream = stream
@@ -702,15 +855,18 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
       let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
       let pixels = CMSampleBufferGetImageBuffer(sample)
     else { return }
-    last = pixels
-    if !send(pixels, screen: screen) { later(pixels) }
+    lock.lock()
+    _last = pixels
+    let screen = _screen
+    lock.unlock()
+    if !send(pixels, screen: screen) { later(pixels, screen: screen) }
   }
 
   /// A frame that wasn't due goes when it is, unless a newer one came meanwhile: the screen's last change always shows.
-  func later(_ pixels: CVPixelBuffer) {
-    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue()) {
-      guard self.last === pixels else { return }
-      if !send(pixels, screen: self.screen) { self.later(pixels) }
+  func later(_ pixels: CVPixelBuffer, screen: (Int, Int)) {
+    framesQueue.asyncAfter(deadline: .now() + untilDue(for: screen)) { [weak self] in
+      guard let self, let (cur, curScreen) = self.snapshot(), cur === pixels else { return }
+      if !send(pixels, screen: curScreen) { self.later(pixels, screen: curScreen) }
     }
   }
 
@@ -852,9 +1008,10 @@ final class Phone: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
   /// A frame that wasn't due goes when it is, unless a newer one came meanwhile: the screen's last change always shows.
   func later(_ pixels: CVPixelBuffer) {
-    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue()) {
+    let screen = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue(for: screen)) {
       guard self.last === pixels else { return }
-      if !send(pixels, screen: (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))) { self.later(pixels) }
+      if !send(pixels, screen: screen) { self.later(pixels) }
     }
   }
 }
@@ -874,8 +1031,8 @@ func phone(udid: String, name: String?) -> Never {
   default: fail("macOS doesn't let fleetd capture the iPhone's screen: turn on fleetd-frames in System Settings › Privacy & Security › Camera")
   }
   let captured = Phone(device: device)
-  onCommand = {
-    guard wants.stillWaiting, let p = captured.last else { return }
+  setOnCommand {
+    guard let p = captured.last else { return }
     DispatchQueue.global().async { send(p, screen: (CVPixelBufferGetWidth(p), CVPixelBufferGetHeight(p)), changed: false) }
   }
   captured.start()
@@ -888,10 +1045,9 @@ case "sim" where args.count == 4:
   simulator(set: args[2], udid: args[3])
 case "screen":
   let display = Display()
-  // A still asked for on a screen that isn't changing: the newest frame again.
-  onCommand = {
-    guard wants.stillWaiting, let p = display.last else { return }
-    DispatchQueue.global().async { send(p, screen: display.screen) }
+  // A still or keyframe asked for on a screen that isn't changing: the newest frame again.
+  setOnCommand {
+    display.onCommand()
   }
   display.start()
   dispatchMain()

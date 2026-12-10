@@ -119,49 +119,78 @@ async function setCookies(cdp: Cdp, cookies: SavedCookie[], until: number): Prom
   }
 }
 
-/** Each site's localStorage into the browser, through one hidden page of the broker's own whose every request is
+/** Concurrent hidden tabs used to restore multiple origins' localStorage in parallel. */
+const ORIGIN_WORKERS = 4;
+
+/** Each site's localStorage into the browser, through hidden pages of the broker's own whose every request is
  * answered here with an empty page, so no site is asked for anything. Made and closed before the agent has the
- * browser. */
+ * browser. The first origin runs alone to confirm the browser answers before fanning the rest across concurrent tabs. */
 async function setOrigins(cdp: Cdp, origins: SavedOrigin[], until: number): Promise<void> {
   const todo = origins.filter((o) => o.items.length > 0 && webOrigin(o.origin));
   if (todo.length === 0) return;
-  const { targetId } = (await call(cdp, until, undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
-  // Gone before the agent has the browser, however the restore ended: its agent never takes it for its page.
-  const stop = () => closePage(cdp, targetId, Date.now() + restoreTiming.callMs);
-  try {
-    const page = await by(cdp.attach(targetId), Math.min(until, Date.now() + restoreTiming.callMs), "Target.attachToTarget");
-    const off = cdp.events((e) => {
-      if (e.sessionId !== page || e.method !== "Fetch.requestPaused") return;
-      cdp.post(page, "Fetch.fulfillRequest", {
-        requestId: e.params.requestId,
-        responseCode: 200,
-        responseHeaders: [{ name: "Content-Type", value: "text/html" }],
-        body: "",
-      });
-    });
+  let nextIdx = 1;
+  let fatal: unknown;
+  const runOne = async (page: string, o: SavedOrigin): Promise<void> => {
     try {
-      await call(cdp, until, page, "Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-      for (const o of todo) {
-        if (Date.now() > until) break;
-        try {
-          const nav = (await call(cdp, until, page, "Page.navigate", { url: `${o.origin}/` })) as { errorText?: string };
-          if (nav.errorText) continue;
-          await call(cdp, until, page, "Runtime.evaluate", {
-            expression: `(() => { const items = ${JSON.stringify(o.items)}; for (const [k, v] of items) localStorage.setItem(k, v); })()`,
-            returnByValue: true,
-            silent: true,
-          });
-        } catch (e) {
-          // A site whose storage doesn't go in: it goes on without it. A browser that stopped answering takes no more.
-          if (e instanceof NoAnswer) throw e;
-        }
+      const nav = (await call(cdp, until, page, "Page.navigate", { url: `${o.origin}/` })) as { errorText?: string };
+      if (nav.errorText) return;
+      await call(cdp, until, page, "Runtime.evaluate", {
+        expression: `(() => { const items = ${JSON.stringify(o.items)}; for (const [k, v] of items) localStorage.setItem(k, v); })()`,
+        returnByValue: true,
+        silent: true,
+      });
+    } catch (e) {
+      // A site whose storage doesn't go in: it goes on without it. A browser that stopped answering takes no more.
+      if (e instanceof NoAnswer) {
+        fatal ??= e;
+        throw e;
+      }
+    }
+  };
+  const withTab = async (body: (page: string) => Promise<void>): Promise<void> => {
+    if (fatal !== undefined || Date.now() > until) return;
+    const { targetId } = (await call(cdp, until, undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
+    // Gone before the agent has the browser, however the restore ended: its agent never takes it for its page.
+    const stop = () => closePage(cdp, targetId, Date.now() + restoreTiming.callMs);
+    try {
+      const page = await by(cdp.attach(targetId), Math.min(until, Date.now() + restoreTiming.callMs), "Target.attachToTarget");
+      const off = cdp.events((e) => {
+        if (e.sessionId !== page || e.method !== "Fetch.requestPaused") return;
+        cdp.post(page, "Fetch.fulfillRequest", {
+          requestId: e.params.requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "text/html" }],
+          body: "",
+        });
+      });
+      try {
+        await call(cdp, until, page, "Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+        await body(page);
+      } finally {
+        off();
       }
     } finally {
-      off();
+      await stop();
     }
-  } finally {
-    await stop();
-  }
+  };
+  const drain = async (page: string): Promise<void> => {
+    for (;;) {
+      if (fatal !== undefined || Date.now() > until) break;
+      const o = todo[nextIdx++];
+      if (!o) break;
+      await runOne(page, o);
+    }
+  };
+  await withTab(async (firstPage) => {
+    await runOne(firstPage, todo[0]!);
+    if (fatal !== undefined || Date.now() > until || todo.length <= 1) return;
+    const extra = Math.min(ORIGIN_WORKERS - 1, todo.length - 1);
+    const workers = [drain(firstPage), ...Array.from({ length: extra }, () => withTab(drain))];
+    const results = await Promise.allSettled(workers);
+    if (fatal !== undefined) throw fatal;
+    const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (rejected) throw rejected.reason;
+  });
 }
 
 /** What a session holds of the bot's sign-ins: the epoch they came under, the key a save is sealed to, and what the
@@ -212,11 +241,9 @@ export class SessionSignins {
     let problem: string | undefined;
     if (hasSignins(f.set)) {
       // What doesn't go in by then stays out; the agent gets its browser either way, told how much went in.
-      await setCookies(cdp, live, until)
-        .then(() => setOrigins(cdp, f.set.origins, until))
-        .catch((e: unknown) => {
-          problem = (e as Error).message;
-        });
+      await Promise.all([setCookies(cdp, live, until), setOrigins(cdp, f.set.origins, until)]).catch((e: unknown) => {
+        problem = (e as Error).message;
+      });
     }
     const s = new SessionSignins(f.epoch, f.sealTo);
     await s.baseline(cdp, f.set, now, Math.max(until, Date.now() + restoreTiming.callMs));

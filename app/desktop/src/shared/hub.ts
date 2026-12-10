@@ -5,6 +5,18 @@ import type { BrowserFrame, ChatDelta, FleetStatus, HubEvent, HubInfoOutput, Liv
 export const MAX_CALL_INPUT_BYTES = 1024 * 1024;
 
 export type { BrowserFrame, HubEvent, LiveFrame };
+
+const frameBytes = new WeakMap<BrowserFrame, Uint8Array<ArrayBuffer>>();
+
+/** Attaches decoded binary payload bytes (`h264` or `jpeg`) to a `BrowserFrame` so the WebCodecs decoder and perf
+ * meter read raw bytes directly without base64 round-tripping on WebRTC frames. */
+export function attachFrameBytes(frame: BrowserFrame, bytes: Uint8Array<ArrayBuffer>): BrowserFrame {
+  frameBytes.set(frame, bytes);
+  return frame;
+}
+
+/** The raw binary payload attached to `frame`, when it arrived as binary (WebRTC). */
+export const frameBytesOf = (frame: BrowserFrame): Uint8Array<ArrayBuffer> | undefined => frameBytes.get(frame);
 /** The answer to `snapshot`: fleetd_status's data, with the event cursor to resume from. */
 export type Snapshot = FleetStatus;
 

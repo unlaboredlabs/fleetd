@@ -77,7 +77,9 @@ export class AckFlow {
   private progressAt = 0;
   /** The budget in kbit/s. */
   target = START_KBPS;
-  window = 1;
+  /** Initial window before the first ack: enough for the opening JPEG, keyframe, and first delta to pipeline instead
+   * of stalling a full RTT after frame 1. */
+  window = 3;
   private sampleStart = 0;
   private sampleBytes = 0;
   private sampleAcks = 0;
@@ -202,7 +204,7 @@ export class AckFlow {
 
   /** Called as time passes with frames out (each frame that comes, each ack): the queue's age counts while no ack does. */
   update(now: number): void {
-    this.window = this.acked ? Math.min(Math.max(Math.ceil(this.base() / this.interval) + 2, 2), this.frameLimit()) : 1;
+    this.window = this.acked ? Math.min(Math.max(Math.ceil(this.base() / this.interval) + 2, 2), this.frameLimit()) : 3;
     if (this.inFlight() > 0) {
       this.waiting.push(now, this.oldestAge(now));
       this.depth.forget(now, this.standingWindow());

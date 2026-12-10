@@ -139,7 +139,7 @@ export async function waitBooted(sdk: Sdk, serial: string, emulator: Emulator, t
     const booted = await adb(sdk, serial, ["shell", "getprop", "sys.boot_completed"], 5_000).catch(() => undefined);
     if (booted?.stdout.trim() === "1") return;
     if (Date.now() > deadline) throw new Error(`Android did not finish booting in ${Math.round(timeoutMs / 1000)} s`);
-    await Bun.sleep(200);
+    await Bun.sleep(100);
   }
 }
 

@@ -32,11 +32,13 @@ const enc = (s: string) => new TextEncoder().encode(s);
 export async function pull(box: Pick<Box, "dial">, port: number): Promise<{ port: number; close(): void }> {
   const sockets = new Set<Socket>();
   const server = createServer((sock) => {
+    sock.setNoDelay(true);
     sockets.add(sock);
     sock.once("close", () => sockets.delete(sock));
     sock.pause();
     void box.dial("127.0.0.1", port).then(
       (there: Duplex) => {
+        (there as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
         sock.pipe(there);
         there.pipe(sock);
         const end = () => {
@@ -79,8 +81,10 @@ export async function startInBox(box: AndroidBox, o: { home: string; thread: str
   await sh(box, prepareScript(), 900);
   // The agent's agent-device: the node's pinned copy at the same path, its wrapper pointed at the box's SDK.
   await mirror(box, [join(agentDeviceDir(o.home), "node_modules"), join(agentDeviceDir(o.home), "plugin")]);
-  await box.write(join(binDir(o.home), "agent-device"), enc(wrapperScript(entry(o.home), boxSdk())), 0o755);
-  await box.write(join(sessionDir(o.home, o.thread), "config.json"), enc(`${JSON.stringify({ platform: "android", serial: SERIAL })}\n`), 0o600);
+  await Promise.all([
+    box.write(join(binDir(o.home), "agent-device"), enc(wrapperScript(entry(o.home), boxSdk())), 0o755),
+    box.write(join(sessionDir(o.home, o.thread), "config.json"), enc(`${JSON.stringify({ platform: "android", serial: SERIAL })}\n`), 0o600),
+  ]);
   const pidFile = `${BOX_ROOT}/emulator.pid`;
   await sh(box, startScript(pidFile));
   const deadline = Date.now() + timing.upMs;
@@ -92,7 +96,7 @@ export async function startInBox(box: AndroidBox, o: { home: string; thread: str
       await stopIn(box, pidFile);
       throw new Error(`the emulator in the sandbox didn't boot within ${timing.upMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
     }
-    await Bun.sleep(2_000);
+    await Bun.sleep(400);
   }
   // Settled for automation, as the node's own device is (../device/sdk.ts snapshot).
   await sh(box, ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"].map((k) => `${shq(boxSdk().adb)} -s ${SERIAL} shell settings put global ${k} 0`).join("; "), 60).catch(() => "");

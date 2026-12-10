@@ -43,6 +43,7 @@ import { deliver as deliverSecureInput, fillApproved, request as requestSecureIn
 import { Session, type DownloadList, type SessionState } from "./session.ts";
 import { endWords, type Fetched, SAVE_END_MS, type SaveOutcome, SessionSignins, type SigninsCall, startWords } from "./signins.ts";
 import { SAVE_EVERY_MS } from "../../shared/signins.ts";
+import { toBrowserFrame } from "../screen/live.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { MakeEncoder } from "../screen/live.ts";
 
@@ -332,9 +333,16 @@ export class BrowserBroker {
       if (boxed === "starting") throw new ToolError("invalid", "Your sandbox is still starting.", "try session_start again in a moment");
       // A hosted box's browser runs in the box, with nothing of this machine's: no pool, no egress.
       const inside = boxed?.box;
-      // The bot's saved sign-ins, before the browser: they go into it before its agent has it.
-      const { fetched, why: notFetched } = await this.fetchSignins(thread);
-      const legacy = fetched ? await this.legacyFor(thread, fetched) : undefined;
+      // Start fetching saved sign-ins immediately; when no legacy profile can exist, overlap with browser launch.
+      const needLegacyCheck = this.owners.has(thread) && this.host.legacyProfile !== undefined;
+      const signinsPromise = this.fetchSignins(thread);
+      let fetched: Fetched | undefined;
+      let notFetched: string | undefined;
+      let legacy: LegacyProfile | undefined;
+      if (needLegacyCheck) {
+        ({ fetched, why: notFetched } = await signinsPromise);
+        legacy = fetched ? await this.legacyFor(thread, fetched) : undefined;
+      }
       let browser: Launched;
       let egress: EgressAuth | undefined;
       try {
@@ -362,6 +370,7 @@ export class BrowserBroker {
           `do without it and say so in your result; a person can check this machine's browser screens in ${settingsPath()} › Machines`,
         );
       }
+      if (!needLegacyCheck) ({ fetched, why: notFetched } = await signinsPromise);
       let own: [string, string][];
       try {
         own = secrets ?? this.ownSecrets(thread);
@@ -374,8 +383,6 @@ export class BrowserBroker {
           "try again; if it keeps failing, check the node's log",
         );
       }
-      // The agent's agent-browser may connect to no other browser (agent_browser.rs `write_policy`).
-      await this.policy(thread, false);
       const session = new Session(newId(), thread, browser.cdp, own);
       session.routed = egress !== undefined;
       if (this.host.encoder) session.encodeWith(this.host.encoder);
@@ -389,41 +396,59 @@ export class BrowserBroker {
         ...(legacy ? { legacy } : {}),
         ...(egress ? { egress } : {}),
       };
-      if (fetched) {
-        try {
-          entry.signins = await SessionSignins.restore(browser.cdp, fetched);
-          entry.savedAt = Date.now();
-        } catch (e) {
-          // Never the values: DevTools' refusal names a method, not a cookie.
-          entry.signinsOff = `they didn't go into its browser (${(e as Error).message})`;
-        }
-      } else entry.signinsOff = notFetched;
-      const signins = startWords(entry.signins?.restored, fetched, entry.signinsOff, legacy !== undefined);
-      signinsLog(session.id, "start", signins.log);
+      // Write agent-browser's policy, restore saved sign-ins into Chrome, and open the recording in parallel.
+      const restorePromise = fetched
+        ? SessionSignins.restore(browser.cdp, fetched).then(
+            (s) => {
+              entry.signins = s;
+              entry.savedAt = Date.now();
+            },
+            (e: unknown) => {
+              // Never the values: DevTools' refusal names a method, not a cookie.
+              entry.signinsOff = `they didn't go into its browser (${(e as Error).message})`;
+            },
+          )
+        : Promise.resolve().then(() => {
+            entry.signinsOff = notFetched;
+          });
       let recording: Recording;
       try {
-        recording = await this.host.recordings.open(this.meta(session, purpose));
+        const [, rec] = await Promise.all([
+          this.policy(thread, false),
+          Promise.resolve()
+            .then(() => this.host.recordings.open(this.meta(session, purpose)))
+            .catch((e: unknown) => {
+              throw new ToolError("failed", `The browser's recording didn't start: ${(e as Error).message}`, "try session_start again in a moment");
+            }),
+          restorePromise,
+        ]);
+        recording = rec;
       } catch (e) {
+        await restorePromise.catch(() => {});
         await browser.close?.().catch(() => {});
         legacy?.release();
-        throw new ToolError("failed", `The browser's recording didn't start: ${(e as Error).message}`, "try session_start again in a moment");
+        throw e;
       }
+      const signins = startWords(entry.signins?.restored, fetched, entry.signinsOff, legacy !== undefined);
+      signinsLog(session.id, "start", signins.log);
       if (recording.note) entry.note = recording.note;
       this.attach(thread, entry, recording);
+      // A browser saves its downloads where the person can have them put in the chat: the host says where, in its box
+      // for a hosted one. Run download setup in parallel with following the initial page.
+      const downloads = this.host.downloads?.(session.id, inside);
+      if (downloads !== undefined) session.onDownload = () => void this.report(session, "live");
       try {
-        await session.start();
+        await Promise.all([
+          session.start(),
+          downloads !== undefined
+            ? session.downloadTo(downloads).catch((e: unknown) => console.warn(`browser ${session.id}: its downloads aren't kept: ${(e as Error).message}`))
+            : Promise.resolve(),
+        ]);
       } catch (e) {
         this.sessions.delete(thread);
         await browser.close?.().catch(() => {});
         legacy?.release();
         throw new ToolError("failed", `The browser didn't start: ${(e as Error).message}`);
-      }
-      // A browser saves its downloads where the person can have them put in the chat: the host says where, in its box
-      // for a hosted one.
-      const downloads = this.host.downloads?.(session.id, inside);
-      if (downloads !== undefined) {
-        session.onDownload = () => void this.report(session, "live");
-        await session.downloadTo(downloads).catch((e: unknown) => console.warn(`browser ${session.id}: its downloads aren't kept: ${(e as Error).message}`));
       }
       await this.report(session, "live");
       return { sessionId: session.id, cdp: this.proxy.url(thread), startMs: Math.round(performance.now() - started), signins: signins.words };
@@ -941,23 +966,46 @@ export class BrowserBroker {
     }
     if (!frame.on) return session.setWatcher(undefined);
     if (session.watched()) {
-      session.setBudget(frame.kbps, frame.video === true);
+      session.setBudget(frame.kbps, frame.video === true, frame.relay);
       if (frame.key) session.key();
       return;
     }
     session.setWatcher({
       kbps: frame.kbps,
       video: frame.video === true,
-      send: (f) => this.host.send({ t: "browser_frame", ...f }),
+      relay: frame.relay,
+      send: (f) => this.host.send(toBrowserFrame(f)),
     });
   }
 
   input(frame: BrowserInputFrame): void {
     const session = this.byId(frame.sessionId);
-    // Queued behind what came before it: each input lands in order.
-    if (session) this.inputs = this.inputs.then(() => session.input(frame.input as BrowserInput).catch(() => {}));
+    if (!session) return;
+    const inp = frame.input as BrowserInput & { kind?: string; action?: string };
+    // Coalesce consecutive pointer moves while an earlier input is still in flight so rapid mouse motion never queues up.
+    if (inp.kind === "mouse" && inp.action === "moved" && this.pendingInputs.length > 0) {
+      const tail = this.pendingInputs.at(-1)!;
+      if (tail.session === session && (tail.input as { kind?: string; action?: string }).kind === "mouse" && (tail.input as { action?: string }).action === "moved") {
+        tail.input = frame.input as BrowserInput;
+        return;
+      }
+    }
+    this.pendingInputs.push({ session, input: frame.input as BrowserInput });
+    if (!this.drainingInputs) void this.drainInputs();
   }
-  private inputs: Promise<void> = Promise.resolve();
+  private readonly pendingInputs: { session: Session; input: BrowserInput }[] = [];
+  private drainingInputs = false;
+  private async drainInputs(): Promise<void> {
+    this.drainingInputs = true;
+    try {
+      while (this.pendingInputs.length > 0) {
+        const next = this.pendingInputs.shift()!;
+        await next.session.input(next.input).catch(() => {});
+      }
+    } finally {
+      this.drainingInputs = false;
+    }
+  }
 
   /** A person takes a session over, or hands it back; the hub waits for the node to say who drives, changed or not. */
   control(frame: BrowserControlFrame): void {
