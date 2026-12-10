@@ -892,31 +892,40 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
         run: .github/release/mobile-update.sh sign "$RUNNER_TEMP/export" "$CHANNEL" "$RUNNER_TEMP/mobile-updates.tar.gz"
       - name: Publish
-        id: publish
         if: steps.key.outputs.sign == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="${GITHUB_REF_NAME:?}"
-          tar -xzOf "$RUNNER_TEMP/mobile-updates.tar.gz" ./updates.txt > "$RUNNER_TEMP/updates.txt"
-          cat "$RUNNER_TEMP/updates.txt"
-          # When the JavaScript is the same, the release keeps what it has.
-          if gh release download "$tag" -p mobile-updates.tar.gz -O "$RUNNER_TEMP/held.tar.gz" 2>/dev/null &&
-            tar -xzOf "$RUNNER_TEMP/held.tar.gz" ./updates.txt 2>/dev/null | cmp -s - "$RUNNER_TEMP/updates.txt"; then
-            echo "$tag already holds these updates"
-          else
-            gh release upload "$tag" "$RUNNER_TEMP/mobile-updates.tar.gz" --clobber
-            echo "uploaded=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Upload to R2
-        # fleetd.sh serves /updates straight from R2: no site redeploy needed.
-        if: steps.publish.outputs.uploaded == 'true'
-        env:
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CHANNEL: ${{ inputs.channel }}
         run: |
-          mkdir -p "$RUNNER_TEMP/mobile-updates"
-          tar -xzf "$RUNNER_TEMP/mobile-updates.tar.gz" -C "$RUNNER_TEMP/mobile-updates" --no-same-owner
-          node site/mobile-updates.mjs upload "$CHANNEL" "$RUNNER_TEMP/mobile-updates"
+          tag="${GITHUB_REF_NAME:?}"
+          tar -xzOf "$RUNNER_TEMP/mobile-updates.tar.gz" ./updates.txt > "$RUNNER_TEMP/updates.txt"
+          cat "$RUNNER_TEMP/updates.txt"
+          release_ok=false
+          if gh release download "$tag" -p mobile-updates.tar.gz -O "$RUNNER_TEMP/held.tar.gz" 2>/dev/null &&
+            tar -xzOf "$RUNNER_TEMP/held.tar.gz" ./updates.txt 2>/dev/null | cmp -s - "$RUNNER_TEMP/updates.txt"; then
+            release_ok=true
+          fi
+          r2_state=needed
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::notice::Mobile updates R2 upload skipped: R2 credentials not set."
+            r2_state=skip
+          elif curl -fsS --max-time 15 -H 'Cache-Control: no-cache' "https://media.unlabored.net/updates/$CHANNEL/updates.txt" 2>/dev/null | cmp -s - "$RUNNER_TEMP/updates.txt"; then
+            r2_state=current
+          fi
+          # Upload to R2 before updating the release tarball so a failed R2 upload is always retried on re-run.
+          if [ "$r2_state" = needed ]; then
+            rm -rf "$RUNNER_TEMP/mobile-updates"
+            mkdir -p "$RUNNER_TEMP/mobile-updates"
+            tar -xzf "$RUNNER_TEMP/mobile-updates.tar.gz" -C "$RUNNER_TEMP/mobile-updates" --no-same-owner
+            node site/mobile-updates.mjs upload "$CHANNEL" "$RUNNER_TEMP/mobile-updates" --require-r2
+          elif [ "$r2_state" = current ]; then
+            echo "R2 ($CHANNEL) already holds these updates"
+          fi
+          if [ "$release_ok" = false ]; then
+            gh release upload "$tag" "$RUNNER_TEMP/mobile-updates.tar.gz" --clobber
+          else
+            echo "$tag already holds these updates"
+          fi
