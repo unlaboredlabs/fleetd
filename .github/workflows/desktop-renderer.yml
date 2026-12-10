@@ -8,7 +8,7 @@
 # The merge train ran CI in full on the merged tree before the merge, and CI's run on main still gates every full build
 # (edge.yml). The page's version and whether it still may go out are renderer-plan.sh's: a page never replaces a newer
 # commit's, nor goes out once a build that holds its commit is tagged (that app carries it). The build that carries the
-# page lists its version (rollout.ts `add`), so pulling that build pulls the page too.
+# page lists its commit (rollout.ts `add`: `appCommits`), so pulling that build pulls the page too.
 #
 # Pull requests that change it build and check the page, and publish nothing.
 name: Desktop renderer

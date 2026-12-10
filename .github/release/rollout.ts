@@ -466,28 +466,16 @@ function writeFeeds(r: Rollout, now: number, work: string, filesOf: (build: stri
   }
 }
 
-/** The version of the renderer hot update a renderer.json names (its signed payload's), if it names one. */
-export function pageVersion(text: string): string | undefined {
-  try {
-    const payload = (JSON.parse(text) as { payload?: unknown }).payload;
-    const version = typeof payload === "string" ? (JSON.parse(payload) as { version?: unknown }).version : undefined;
-    return typeof version === "string" && version !== "" ? version : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
- * The renderer hot update versions a build carries, of `page` (the one edge serves as the build is listed): it, when
- * its commit (its version's `+day.commit`) is one of the build's own `commits` (those since the build listed before
- * it). The page went out ahead of its full build (desktop-renderer.yml) and can have another version than the build's
- * app: a build of an older commit took its number first, a newer commit's build carries it, or the day turned. Listed
- * here, a pull of the build pulls the page too (app/desktop/src/main/update-stage.ts `pulled`).
+ * The commits of a build's own range (those since the build listed before it) that changed the app (changes.json's
+ * `areas`), full: the renderer hot updates of the range went out from them (desktop-renderer.yml), each under a
+ * version whose metadata ends in its commit (`+day.commit`) but whose number and day can differ from the build's own
+ * app's, and several can go out in one range. The app matches a hot update to the builds that hold its commit
+ * (app/desktop/src/main/update-stage.ts `pulled`), so a pull of the build, or an app-pull of any build carrying its
+ * app, pulls every page of its range.
  */
-export function carriedPages(page: string | undefined, commits: string[]): string[] {
-  const commit = page?.includes("+") ? page.slice(page.lastIndexOf(".") + 1) : "";
-  if (page === undefined || !/^[0-9a-f]{7,40}$/.test(commit)) return [];
-  return commits.some((c) => c.startsWith(commit)) ? [page] : [];
+export function appCommits(changes: { commit: string; areas?: string[] }[]): string[] {
+  return changes.filter((c) => c.areas === undefined || c.areas.includes("app")).map((c) => c.commit);
 }
 
 function add(): void {
@@ -501,8 +489,7 @@ function add(): void {
     console.log("this build has no pinned CLI builds; rollout.json stays as it is");
     return;
   }
-  const changes = existsSync("changes.json") ? ((JSON.parse(readFileSync("changes.json", "utf8")) as { changes?: { commit: string; subject: string }[] }).changes ?? []) : [];
-  const page = readJson("renderer.json", pageVersion, undefined);
+  const changes = existsSync("changes.json") ? ((JSON.parse(readFileSync("changes.json", "utf8")) as { changes?: { commit: string; subject: string; areas?: string[] }[] }).changes ?? []) : [];
   const now = Date.now();
   const r = update(
     (r) => {
@@ -511,12 +498,12 @@ function add(): void {
       if (listed !== undefined && listed.commit !== commit) throw new Error(`${build} is already listed as ${listed.commit}'s build, not ${commit}'s`);
       if (listed !== undefined) return false;
       const since = r.builds[0]?.commit;
-      const fresh: { commit: string; subject: string }[] = [];
+      const fresh: { commit: string; subject: string; areas?: string[] }[] = [];
       for (const c of changes) {
         if (c.commit === since) break;
         fresh.push(c);
       }
-      const pages = carriedPages(page, fresh.map((c) => c.commit));
+      const app = appCommits(fresh);
       const entry: RolloutBuild = {
         build,
         version,
@@ -525,7 +512,7 @@ function add(): void {
         sha256,
         ...(release.appVersion !== undefined ? { appVersion: release.appVersion } : {}),
         notes: plainNotes(fresh.map((c) => c.subject)).slice(0, 100),
-        ...(pages.length > 0 ? { pages } : {}),
+        ...(app.length > 0 ? { appCommits: app } : {}),
       };
       r.builds = [entry, ...r.builds];
       return true;

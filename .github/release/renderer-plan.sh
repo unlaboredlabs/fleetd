@@ -14,10 +14,11 @@
 # and drops it once it runs that build. The two versions can still differ: an edge build of an older commit already
 # running takes the number first (the page then shows on that older build's number until its own build), a newer
 # commit's build can carry this one (edge builds the newest waiting commit only), or the day turns between the two
-# plans. So the build that carries the page lists its exact version (rollout.ts `add`: `pages`, from the page edge
-# serves when the build is listed), and a pull of that build pulls the page too (app/desktop/src/main/update-stage.ts
-# `pulled`). That is also why the page never goes out once a build that holds its commit has a tag: publish.sh tags a
-# build before it lists it, and the listing must see the page.
+# plans, and several pages can go out before one build. So the build that carries the page lists the app commits of its
+# range (rollout.ts `add`: `appCommits`), and the app matches a page to the builds that hold its commit, its version's
+# last part: a pull of that build, or an app-pull of any build carrying its app, pulls the page too
+# (app/desktop/src/main/update-stage.ts `pulled`). Nor does the page go out once a build that holds its commit has a
+# tag (publish.sh tags a build before it lists it): that build's app carries it already.
 #
 # Commits are compared through GitHub (the compare API), so the checkout needs no history beyond RELEASE_SHA.
 #
@@ -82,7 +83,7 @@ case "${1:-}" in
       echo "edge's build already holds $RELEASE_SHA ($edge_commit): not publishing" >&2
       exit 1
     fi
-    # The newest build tagged: publish.sh tags it before it lists it, and the listing names the page its build carries.
+    # The newest build tagged: publish.sh tags it before it lists it, and its app carries this page once it holds it.
     tags="$(build_tags)"
     tagged="$(tail -1 <<< "$tags" | cut -s -d' ' -f1)"
     if [ -n "$tagged" ]; then

@@ -24,15 +24,38 @@ describe("update stage", () => {
     expect(pulled(null, v)).toBe(false);
   });
 
-  it("pulls a renderer hot update with the build that lists it, whatever that build's own version", () => {
+  it("pulls a renderer hot update with the build that holds its commit, whatever that build's own version", () => {
     // The page went out as 0.9.7 of commit c; the build that carries it is 0.9.7 of commit d, the next day.
     const page = "0.9.7+20261210.ccccccc";
-    const build = { appVersion: "0.9.7+20261211.ddddddd", pages: [page] };
+    const build = { appVersion: "0.9.7+20261211.ddddddd", appCommits: ["d".repeat(40), "c".repeat(40)] };
     const at = "2026-12-11T10:00:00Z";
     expect(pulled({ builds: [build] }, page)).toBe(false);
     expect(pulled({ builds: [{ ...build, pulledAt: at }] }, page)).toBe(true);
     expect(pulled({ builds: [{ ...build, appPulledAt: at }] }, page)).toBe(true);
     // Another build's pull leaves it.
-    expect(pulled({ builds: [build, { appVersion: "0.9.6+20261210.bbbbbbb", pulledAt: at }] }, page)).toBe(false);
+    expect(pulled({ builds: [build, { appVersion: "0.9.6+20261210.bbbbbbb", appCommits: ["b".repeat(40)], pulledAt: at }] }, page)).toBe(false);
+  });
+
+  it("pulls every hot update of a build's range, not only the last one out", () => {
+    // Pages of b, then c went out before their build 0.9.13 was listed; c's replaced b's on edge, and Macs still run b's.
+    const build = { appVersion: "0.9.13+20261210.ccccccc", appCommits: ["c".repeat(40), "b".repeat(40)], pulledAt: "2026-12-10T18:00:00Z" };
+    expect(pulled({ builds: [build] }, "0.9.13+20261210.bbbbbbb")).toBe(true);
+    expect(pulled({ builds: [build] }, "0.9.13+20261210.ccccccc")).toBe(true);
+  });
+
+  it("pulls a hot update with its app when the app-pull names a later build that kept that app", () => {
+    // 0.9.13 built the app (and carries c's page, out under the day before); 0.9.14 changed only the hub and kept it.
+    const page = "0.9.13+20261210.ccccccc";
+    const app = "0.9.13+20261211.ddddddd";
+    const r = {
+      builds: [
+        { appVersion: app, appCommits: [], appPulledAt: "2026-12-11T12:00:00Z" },
+        { appVersion: app, appCommits: ["d".repeat(40), "c".repeat(40)] },
+        { appVersion: "0.9.12+20261210.aaaaaaa", appCommits: ["a".repeat(40)] },
+      ],
+    };
+    expect(pulled(r, app)).toBe(true);
+    expect(pulled(r, page)).toBe(true);
+    expect(pulled(r, "0.9.12+20261210.aaaaaaa")).toBe(false);
   });
 });
