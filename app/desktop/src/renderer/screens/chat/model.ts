@@ -238,20 +238,33 @@ export function chatRows(i: RowsInput): Row[] {
   const out: Row[] = [{ kind: "top", key: "top", state: top }];
   let lastDay: string | undefined;
   let prev: ChatItem | undefined;
+  let prevMs = 0;
+  let prevLabel = "";
   let inHistory = false;
   const turn = i.worked;
   const inTurn = (item: ChatItem) => {
-    const at = Date.parse(item.at);
+    const at = stampOf(item.at, i.nowMs, i.timeZone).ms;
     return turn !== undefined && at >= turn.since && at <= turn.until + REPLY_SLACK_MS;
   };
-  const reply = i.items.findLastIndex((item) => item.author === "lead" && item.kind === "message" && item.state !== "streaming" && inTurn(item));
+  const reply = turn === undefined ? -1 : i.items.findLastIndex((item) => item.author === "lead" && item.kind === "message" && item.state !== "streaming" && inTurn(item));
   const worked = turn === undefined ? undefined : `Worked for ${workedFor(turn.ms ?? turn.until - turn.since)}`;
+  // Compute today/yesterday keys once per call instead of per day divider.
+  const todayDay = formatter("day", i.timeZone).format(i.nowMs);
+  const yesterdayDay = formatter("day", i.timeZone).format(i.nowMs - 86_400_000);
+  const todayYear = todayDay.slice(0, 4);
+  const fastDayLabel = (at: Stamp): string => {
+    if (at.day === todayDay) return "Today";
+    if (at.day === yesterdayDay) return "Yesterday";
+    return formatter(at.day.slice(0, 4) === todayYear ? "label" : "labelYear", i.timeZone)
+      .format(at.ms)
+      .replace(",", "");
+  };
   // A day's line and a pause's say the same: the day and the time ("Today 10:27 AM"), never a day and then a time.
-  const stampLabel = (iso: string, clock: string) => (clock === "" ? dayLabel(iso, i.nowMs, i.timeZone) : `${dayLabel(iso, i.nowMs, i.timeZone)} ${clock}`);
-  const day = (iso: string, at: Stamp) => {
+  const stampLabel = (at: Stamp) => (at.clock === "" ? fastDayLabel(at) : `${fastDayLabel(at)} ${at.clock}`);
+  const day = (at: Stamp) => {
     const d = at.day;
     if (d === lastDay) return;
-    out.push({ kind: "day", key: `day:${d}`, label: stampLabel(iso, at.clock) });
+    out.push({ kind: "day", key: `day:${d}`, label: stampLabel(at) });
     lastDay = d;
     prev = undefined;
   };
@@ -262,14 +275,16 @@ export function chatRows(i: RowsInput): Row[] {
     seen === undefined || (i.hasOlder && !i.items.some((item) => (item.message?.seq ?? Infinity) <= seen))
       ? -1
       : i.items.findIndex((item) => !isMine(item, i.me) && (item.message?.seq ?? -Infinity) > seen);
-  i.items.forEach((item, n) => {
+  for (let n = 0; n < i.items.length; n++) {
+    const item = i.items[n];
+    if (item === undefined) continue;
     const history = isHistory(item);
     if (history && !inHistory) out.push({ kind: "history", key: `history:${item.id}` });
     inHistory = history;
     const at = stampOf(item.at, i.nowMs, i.timeZone);
-    day(item.at, at);
+    day(at);
     if (before !== undefined && at.clock !== "" && lastDay === before.day && at.ms - before.ms > PAUSE_MS) {
-      out.push({ kind: "time", key: `time:${rowKeyOf(item)}`, label: stampLabel(item.at, at.clock) });
+      out.push({ kind: "time", key: `time:${rowKeyOf(item)}`, label: stampLabel(at) });
       prev = undefined;
     }
     before = at;
@@ -281,16 +296,12 @@ export function chatRows(i: RowsInput): Row[] {
     const theirs = !isMine(item, i.me);
     const label = authorLabel(item, i.me, i.names);
     if (history && item.author !== "system") {
-      const run = prev === undefined || authorLabel(prev, i.me, i.names) !== label || Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS;
+      const run = prev === undefined || prevLabel !== label || at.ms - prevMs > GROUP_MS;
       out.push({ kind: "message", key: item.id, item, run, end: true, head: run && theirs, history: true, ...(by === undefined ? {} : { by }) });
     } else if (item.kind === "event") out.push({ kind: "event", key: item.id, item });
     else if (item.kind === "secret" || item.kind === "gated") out.push({ kind: "inline", key: item.id, item });
     else {
-      const run =
-        prev === undefined ||
-        prev.kind !== "message" ||
-        authorLabel(prev, i.me, i.names) !== label ||
-        Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS;
+      const run = prev === undefined || prev.kind !== "message" || prevLabel !== label || at.ms - prevMs > GROUP_MS;
       const closed = item.message?.closed;
       const mentioned = mentionsMe(item, i.me);
       out.push({
@@ -308,12 +319,15 @@ export function chatRows(i: RowsInput): Row[] {
       });
     }
     prev = item;
-  });
+    prevMs = at.ms;
+    prevLabel = label;
+  }
   // A bubble ends its stack unless the next row is the next bubble of the same run.
-  out.forEach((r, n) => {
+  for (let n = 0; n < out.length - 1; n++) {
+    const r = out[n];
     const next = out[n + 1];
-    if (r.kind === "message" && next?.kind === "message" && !next.run) out[n] = { ...r, end: false };
-  });
+    if (r?.kind === "message" && next?.kind === "message" && !next.run) out[n] = { ...r, end: false };
+  }
   if (i.newer !== undefined) out.push({ kind: "bottom", key: "bottom", loading: i.newer.loading });
   return out;
 }
@@ -346,11 +360,16 @@ function extras(items: readonly ChatItem[], n: number): Pick<Extract<Row, { kind
   const item = items[n];
   if (item === undefined) return {};
   if (item.author === "human") {
+    // Fast skip: replies always begin with "> ".
+    if (!item.text.startsWith("> ")) return {};
     const r = replyOf(item.text);
     // The bubble the hub was told it answers; an older app's reply is found by its quote.
     return r === undefined ? {} : { reply: { ...r, target: item.message?.replyTo?.messageId ?? quoted(items, n, r.quote) } };
   }
   if (item.author !== "lead") return {};
+  // Fast skip: only lead messages with structured `parts` can hold an `ask` block.
+  const parts = item.message?.parts;
+  if (parts === undefined || parts.length === 0) return {};
   const answered: Record<string, string> = {};
   for (const b of bubblesOf(item)) {
     if (b.kind !== "block" || b.block.kind !== "ask") continue;
@@ -426,6 +445,14 @@ const phaseKey = (i: ChatItem): string => (i.state === "streaming" ? `${rowKeyOf
 const enters = (i: ChatItem): boolean => i.kind !== "event" && !isHistory(i);
 
 export function arrivalsOf(prev: Arrivals | undefined, items: readonly ChatItem[], live: boolean, nowMs: number): Arrivals {
+  // O(1) fast path for streaming deltas on an already-known tail message when no entrance animations are active.
+  if (prev !== undefined && prev.live === live && prev.entering.size === 0 && items.length === prev.items.length && items.length > 0) {
+    const tail = items[items.length - 1];
+    const prevTail = prev.items[prev.items.length - 1];
+    if (tail !== undefined && prevTail !== undefined && items[0] === prev.items[0] && tail.id === prevTail.id && prev.known.has(phaseKey(tail))) {
+      return { ...prev, items };
+    }
+  }
   const known = new Set(prev?.known);
   const entering = new Map([...(prev?.entering ?? [])].filter(([, a]) => nowMs - a.at < ENTER_MS));
   // Only while it was current before and still is: the first view, a held one and the page after it come in still.

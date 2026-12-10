@@ -89,10 +89,13 @@ export function useGlide(list: RefObject<Virtualizer<HTMLDivElement, Element> | 
     });
     let was = look();
     // The reader scrolling. A scroll that came with the list growing (the virtualizer following the end) is left to
-    // the observer, which still has to see where it was before.
+    // the observer, which still has to see where it was before. Avoid re-reading measurementsCache on every scroll tick
+    // when the list's height hasn't changed: only top moves while scrolling.
     const onScroll = () => {
-      const now = look();
-      if (now.height === was.height) was = now;
+      const height = el.scrollHeight;
+      if (height === was.height) {
+        was = { ...was, top: el.scrollTop, view: el.clientHeight, width: el.clientWidth };
+      }
     };
     const ro = new ResizeObserver(() => {
       const before = was;

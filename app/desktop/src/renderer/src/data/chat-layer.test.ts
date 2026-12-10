@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubError, HubFrame } from "../../../shared/hub";
+import { CHAT_PAGE } from "./chat";
 import type { ChatMessage } from "./chat-contract";
 import { live, snapshot } from "./fixtures.test-util";
 import { createDataLayer, type Batch, type HubApi } from "./queries";
@@ -229,5 +230,27 @@ describe("sending", () => {
     expect(items(layer)?.at(-1)).toEqual(["c2", "failed"]);
     layer.chat.discard(KEY, "c2");
     expect(items(layer)?.some(([id]) => id === "c2")).toBe(false);
+  });
+
+  it("trims deeply paged history when switching away to another bot while keeping the latest page instant on return", async () => {
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub, Date.now);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    layer.chat.open(KEY);
+    await Promise.resolve();
+    const total = CHAT_PAGE * 2 + 20;
+    const all = Array.from({ length: total }, (_, i) => msg(i + 1));
+    fake.of("chat_history")[0]?.answer(page(all, { moreBefore: false }));
+    await vi.waitFor(() => expect(layer.store.getState().chats[KEY]?.messages).toHaveLength(total));
+
+    // Switching to another bot trims the off-screen chat back to its latest CHAT_PAGE messages with hasOlder: true.
+    layer.chat.open("devbox/other");
+    const trimmed = layer.store.getState().chats[KEY];
+    expect(trimmed?.messages).toHaveLength(CHAT_PAGE);
+    expect(trimmed?.messages[0]?.seq).toBe(total - CHAT_PAGE + 1);
+    expect(trimmed?.messages.at(-1)?.seq).toBe(total);
+    expect(trimmed?.hasOlder).toBe(true);
   });
 });

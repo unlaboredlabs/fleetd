@@ -17,9 +17,8 @@ import { registerCommands, useCommands, useSource } from "./registry";
 import { closeOverlay, paletteOpen, useOverlay } from "./state";
 
 const NewScreenHost = preloadable(() => import("../sessions/NewScreen").then((m) => m.NewScreenHost));
-if (onWeb()) preloadWhenIdle(NewScreenHost);
-else NewScreenHost.preload().catch(() => undefined);
-/** On the web, the picker mounts once the first chat has shown (or this long), so it never shares the first load. */
+preloadWhenIdle(NewScreenHost);
+/** The picker mounts once the first chat has shown (or this long), so it never shares the first load. */
 const PICKER_AFTER_CHAT_MAX_MS = 30_000;
 
 const Palette = preloadable(() => import("./Palette").then((m) => m.Palette));
@@ -27,7 +26,7 @@ const ShortcutsSheet = preloadable(() => import("./ShortcutsSheet").then((m) => 
 
 export function PaletteHost() {
   const overlay = useOverlay();
-  const picker = useShownYet(PICKER_AFTER_CHAT_MAX_MS) || !onWeb();
+  const picker = useShownYet(onWeb() ? PICKER_AFTER_CHAT_MAX_MS : 5_000);
   const hubs = useHubSet();
   useSource(useMemo(() => (hubs === undefined ? null : projectSource(hubs)), [hubs]));
   useSource(useMemo(() => (hubs === undefined ? null : agentSource(hubs)), [hubs]));

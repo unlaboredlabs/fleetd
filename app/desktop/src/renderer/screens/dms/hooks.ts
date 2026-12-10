@@ -4,6 +4,7 @@
 import { useCallback, useMemo } from "react";
 import type { ToolOutput } from "../../../shared/contracts";
 import { useData, useToolPages, useToolQuery } from "../../src/data/react";
+import { useShownYet } from "../../ui";
 import type { ProjectKey } from "../shell/routes";
 import type { AgentMessage } from "./model";
 
@@ -72,5 +73,7 @@ export function useAgentDms(project: ProjectKey, taskId: string | undefined): re
 
 /** How many DMs `project`'s agents have sent each other; undefined until read. */
 export function useDmTotal(project: ProjectKey): number | undefined {
-  return useToolQuery("agent_messages", { projectRef: projectRef(project), limit: 1 }, { enabled: useDmsServed() }).data?.total;
+  const served = useDmsServed();
+  const shown = useShownYet(5_000);
+  return useToolQuery("agent_messages", { projectRef: projectRef(project), limit: 1 }, { enabled: served && shown }).data?.total;
 }

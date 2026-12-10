@@ -3,16 +3,18 @@
 // ones on a read-only line (with the way to Every project for an owner or admin only); Hub › Every project › Agents is
 // where the hub-wide ones are installed, updated and removed, and a member never reaches it.
 import { act } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { SkillSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { SettingsScreen } from "./SettingsScreen";
+import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import { ProjectSkills } from "./Skills";
 import { chooseFromAdd } from "./rowMenu.testing";
 import { click, domRoot, settle } from "../dom.test-util";
+
+beforeAll(() => preloadSettingsTab("hub.agents"));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

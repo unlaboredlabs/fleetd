@@ -330,11 +330,16 @@ export const selectOfflineAsOf = (s: DataState): number | undefined => (s.fresh 
 /** A screen's "Not live: reconnecting": no fresh connection, past the first connect's quiet seconds. */
 export const selectNotLive = (s: DataState): boolean => !s.fresh && !s.starting;
 
+const selectProjectRowMap = memo(
+  (s) => [selectProjectList(s)],
+  (rows): ReadonlyMap<ProjectKey, ProjectRow> | undefined => (rows === undefined ? undefined : new Map(rows.map((r) => [r.key, r]))),
+);
+
 /** One project's row: what the sidebar dot, the chat's top bar and the Status row read. */
 export const selectProjectRow = perKey((key) =>
   memo(
-    (s) => [selectProjectList(s)],
-    (rows): ProjectRow | undefined => rows?.find((r) => r.key === key),
+    (s) => [selectProjectRowMap(s)],
+    (map): ProjectRow | undefined => map?.get(key),
   ),
 );
 

@@ -5,10 +5,10 @@
 // secondary.
 // notes/electron-routes.md has the table. With several hubs, a route names its hub as `?at=<id>` (navigation.ts).
 import { HUB_ID, type HubId } from "../../../shared/hubs";
-import { isPanelTab, type PanelTab } from "../panel/tabs";
+import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import { onWeb } from "../../src/web";
 
-export type { PanelTab } from "../panel/tabs";
+export type { PanelTab } from "../panel/tabIds";
 
 /** A project is (machine, project): the same repo can be checked out on two machines. */
 export interface ProjectKey {

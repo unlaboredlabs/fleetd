@@ -44,23 +44,25 @@ window.addEventListener("unhandledrejection", (e) => reportError("Unhandled reje
 const initial = window.fleetd.hubs.initial;
 const hubs = createHubSet(window.fleetd, initial.length > 0 ? initial : [{ id: FIRST_HUB, label: "" }]);
 const first = hubs.getState().hubs[0]?.layer;
-// Settings' palette commands, a chunk of their own: the desktop asks for them at once, the web once the first chat has
-// shown, so they never share its first load.
+// Settings' palette commands, a chunk of their own: loaded once the first chat has shown so they never share its first load.
 const settingsCommands = () => void import("../screens/settings/commands").then((m) => first !== undefined && m.registerSettingsCommands(first));
-if (onWeb()) afterShown(settingsCommands);
-else settingsCommands();
+afterShown(settingsCommands);
 // Chat reactions stayed on this device and nothing read them, so they're gone: so is what an older build kept of them.
 try {
   window.localStorage.removeItem("fleetd.tapbacks");
 } catch {
   // Storage off: there is nothing kept to clear.
 }
-// Checklist removals the last run quit before sending, each to its own hub: a chunk of its own, the web's once the first
-// chat has shown, so it never shares its first load.
-const sendKeptRemovals = () =>
+// Checklist removals the last run quit before sending, each to its own hub: only imported when storage actually holds one.
+const sendKeptRemovals = () => {
+  try {
+    if (window.localStorage.getItem("fleetd.checklistRemovals") === null) return;
+  } catch {
+    return;
+  }
   void import("../screens/checklist/removal").then((m) => m.sendKept((hub) => hubs.getState().hubs.find((h) => h.id === hub)?.layer));
-if (onWeb()) afterShown(sendKeptRemovals);
-else sendKeptRemovals();
+};
+afterShown(sendKeptRemovals);
 
 // The chat's messages are markdown. On the desktop its parser loads alongside the first render and the hub's first data
 // (from disk, at once), asked for before the render so it is handled first. On the web it loads once the first chat

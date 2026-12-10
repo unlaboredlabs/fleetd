@@ -246,7 +246,7 @@ const componentsWithMentions = (blocks: boolean, mentions: readonly MarkdownMent
  * scrolled back into view) reuses its block's elements instead of parsing it again. react-markdown's Markdown is a plain
  * function with no hooks, and its elements hold no state, so one tree serves every mount.
  */
-const PARSED_MAX = 500;
+const PARSED_MAX = 2000;
 const parsed = new Map<string, ReactElement>();
 
 const mentionCacheKey = (mentions: readonly MarkdownMention[] | undefined): string =>

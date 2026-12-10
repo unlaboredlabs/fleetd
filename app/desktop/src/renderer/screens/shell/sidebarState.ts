@@ -2,7 +2,7 @@
 // width in a small window; its toggle still shows it there, until the window is narrowed again. Above it, each shows
 // as you last left it.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { isPanelTab, type PanelTab } from "../panel/tabs";
+import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import type { HeldRow } from "./pins";
 
 export const NARROW_PX = 1000;

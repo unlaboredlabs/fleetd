@@ -5,14 +5,16 @@
 // Each device but this one signs out once confirmed (device_revoke), and leaves the list; the confirm says how many hub
 // links made on it go with it.
 import { act } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { AgentKeyInfo, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { SettingsScreen } from "./SettingsScreen";
+import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import { click, domRoot, settle } from "../dom.test-util";
+
+beforeAll(() => preloadSettingsTab("hubs"));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {

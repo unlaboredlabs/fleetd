@@ -178,6 +178,17 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       const item = items[i];
       return item === undefined ? i : getKey(item, i);
     },
+    // Reuse ResizeObserver's borderBoxSize when available to avoid forcing a synchronous getBoundingClientRect().
+    measureElement: (el, entry, instance) => {
+      const box = entry?.borderBoxSize[0];
+      const measured = Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
+      if (props.heights) {
+        const index = instance.indexFromElement(el);
+        const item = items[index];
+        if (item !== undefined) remember(props.heights, getKey(item, index), measured);
+      }
+      return measured;
+    },
     overscan: props.overscan ?? 8,
     gap,
     paddingStart,
@@ -189,15 +200,50 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   // What sits at the view's top, marked as the reader scrolls and after each change, for keepsPlace. A mark is taken
   // only from a layout the list has measured: while the row at the top has changed unmeasured, the one before stays.
   const mark = useRef<TopMark>(undefined);
+  const remarkRaf = useRef(0);
+  const lastRemarkKey = useRef("");
   const remark = useRef(() => {
     const scroller = scrollRef.current;
     const list = rowsRef.current;
-    const next = scroller && list ? topMark(scroller, list, (row) => virtualizer.measurementsCache[Number((row as HTMLElement).dataset["index"])]?.size) : undefined;
-    if (next !== "pending") mark.current = next;
+    if (!scroller || !list) {
+      mark.current = undefined;
+      return;
+    }
+    const next = topMark(scroller, list, (row) => virtualizer.measurementsCache[Number((row as HTMLElement).dataset["index"])]?.size);
+    if (next !== "pending") {
+      mark.current = next;
+      lastRemarkKey.current = `${String(Math.round(scroller.scrollTop))}:${String(virtualizer.getTotalSize())}`;
+    }
   });
+  const scheduleRemark = () => {
+    if (remarkRaf.current !== 0) return;
+    remarkRaf.current = requestAnimationFrame(() => {
+      remarkRaf.current = 0;
+      remark.current();
+    });
+  };
+  useEffect(
+    () => () => {
+      if (remarkRaf.current !== 0) {
+        cancelAnimationFrame(remarkRaf.current);
+        remarkRaf.current = 0;
+      }
+    },
+    [],
+  );
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, delta, v) => {
-    const keep = keepsPlace(item, delta, v.scrollOffset ?? 0, movedSince(mark.current, v.elementsCache.get(item.key)));
-    requestAnimationFrame(remark.current);
+    const offset = v.scrollOffset ?? 0;
+    // Fast path: rows wholly above or below the viewport top never need movedSince()'s DOM reads.
+    if (item.end <= offset) {
+      scheduleRemark();
+      return true;
+    }
+    if (item.start >= offset) {
+      scheduleRemark();
+      return false;
+    }
+    const keep = keepsPlace(item, delta, offset, movedSince(mark.current, v.elementsCache.get(item.key)));
+    scheduleRemark();
     return keep;
   };
 
@@ -235,35 +281,73 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const onScroll = remark.current;
+    // Coalesce topMark reads to at most once per animation frame while scrolling: running getBoundingClientRect
+    // synchronously on every wheel/scroll event was the single largest CPU cost during long-chat scrolling.
+    let raf = 0;
+    const onScroll = () => {
+      if (raf !== 0) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        remark.current();
+      });
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (raf !== 0) cancelAnimationFrame(raf);
+    };
   }, []);
-  useLayoutEffect(() => remark.current());
 
   // TanStack skips measuring rows that mount while the list is scrolling (and for 150 ms after) and leaves them to
   // its ResizeObserver, whose re-render lands a frame or more later; until then the list's height and the first
-  // row's start count those rows at their estimates. Measuring every rendered row after each commit makes any frame
-  // that paints consistent: a size change re-renders synchronously, before paint, and stops once nothing moves.
-  // Each row on screen is measured once, by its first element: two keys alike leave React an element it no longer
-  // tracks, still marked with its old index, and two elements of one row at different heights took turns resizing it,
-  // each re-render undoing the last, until React stopped the pane (maximum update depth).
+  // row's start count those rows at their estimates. Measuring newly mounted or changed rows after each commit makes
+  // any frame that paints consistent without re-measuring every unchanged row on every scroll frame (TanStack's own
+  // ResizeObserver handles async size changes such as images or fonts loading).
+  const measuredNodes = useRef(new WeakMap<Element, { readonly item: T; readonly width: number }>());
+  const widthRef = useRef(-1);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    widthRef.current = el.clientWidth;
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentBoxSize[0];
+      const next = box !== undefined ? Math.round(box.inlineSize) : el.clientWidth;
+      widthRef.current = next;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const list = rowsRef.current;
     if (!list) return;
-    const sizes = new Map(virtualizer.getVirtualItems().map((v) => [v.index, v.size]));
-    for (const child of list.children) {
+    const width = widthRef.current;
+    const vItems = virtualizer.getVirtualItems();
+    const sizes = new Map<number, number>();
+    for (const v of vItems) sizes.set(v.index, v.size);
+    const resizes: Array<[number, number]> = [];
+    for (let i = 0; i < list.children.length; i++) {
+      const child = list.children[i];
       if (!(child instanceof HTMLElement)) continue;
       const index = Number(child.dataset["index"]);
       const size = sizes.get(index);
       if (size === undefined) continue;
       sizes.delete(index);
-      const measured = Math.round(child.getBoundingClientRect().height);
       const item = items[index];
-      if (props.heights && item !== undefined) remember(props.heights, getKey(item, index), measured);
-      if (size !== measured) virtualizer.resizeItem(index, measured);
+      const prev = measuredNodes.current.get(child);
+      if (prev !== undefined && item !== undefined && prev.item === item && (width < 0 || prev.width === width)) continue;
+      const measured = Math.round(child.getBoundingClientRect().height);
+      if (item !== undefined) {
+        measuredNodes.current.set(child, { item, width });
+        if (props.heights) remember(props.heights, getKey(item, index), measured);
+      }
+      if (size !== measured) resizes.push([index, measured]);
     }
+    for (const [index, measured] of resizes) virtualizer.resizeItem(index, measured);
     props.onLayout?.();
+    if (resizes.length === 0) {
+      const key = `${String(Math.round(virtualizer.scrollOffset ?? 0))}:${String(virtualizer.getTotalSize())}`;
+      if (key !== lastRemarkKey.current) remark.current();
+    }
   });
 
   useLayoutEffect(() => {

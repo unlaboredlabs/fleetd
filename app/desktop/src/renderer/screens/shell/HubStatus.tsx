@@ -8,7 +8,7 @@ import { ArrowUp } from "lucide-react";
 import { Suspense } from "react";
 import { useData, useDataLayer, useHub, useSeveralHubs, useToolQuery } from "../../src/data/react";
 import { selectMachines } from "../../src/data/selectors";
-import { Dot, MenuItem } from "../../ui";
+import { Dot, MenuItem, useShownYet } from "../../ui";
 import { useHubState } from "./hubFeed";
 import { useServes, useSettledAdministers } from "../admin/role";
 import { revealNext } from "../settings/reveal";
@@ -125,8 +125,9 @@ const useHosted = (): readonly SlotHosted[] | undefined => useData((s) => (s.liv
 /** How many of the hub's required setup steps are left, for an admin; 0 for anyone else and a hub before setup steps. */
 const useSetupLeft = (admin: boolean): number => {
   const served = useServes("setup_list");
+  const shown = useShownYet(5_000);
   const steps = admin && served;
-  const setup = useToolQuery("setup_list", noInput, { enabled: steps });
+  const setup = useToolQuery("setup_list", noInput, { enabled: steps && shown });
   return steps ? (setup.data?.requiredLeft ?? 0) : 0;
 };
 

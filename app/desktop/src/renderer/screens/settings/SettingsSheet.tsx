@@ -61,7 +61,7 @@ import {
 } from "./route";
 import { openItem } from "./reveal";
 import { openOption, optionsFor, searchSettings, whereOf } from "./search";
-import { SettingsScreen } from "./SettingsScreen";
+import { preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import { vaultServed } from "./vaultModel";
 import n from "./sheet.module.css";
 
@@ -284,6 +284,9 @@ function useEntries(startLeft: number | null) {
 }
 
 function Item({ entry }: { entry: Entry }) {
+  const warm = () => {
+    void preloadSettingsTab(entry.key);
+  };
   return (
     <button
       type="button"
@@ -294,6 +297,8 @@ function Item({ entry }: { entry: Entry }) {
         if (entry.current) openItem.close?.();
         entry.go();
       }}
+      onPointerEnter={warm}
+      onFocus={warm}
     >
       <span className={n.itemIcon} aria-hidden>
         {entry.icon}

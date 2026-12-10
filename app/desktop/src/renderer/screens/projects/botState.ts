@@ -4,14 +4,14 @@
 import { useEffect, useState } from "react";
 import { botStateOf, type BotIn, type BotState } from "../../../shared/bot";
 import { useData } from "../../src/data/react";
-import { selectProjectList } from "../../src/data/selectors";
+import { selectProjectRow } from "../../src/data/selectors";
 import { leadDoing } from "../chat/activity";
 import { useWake } from "../chat/wake";
 import { startOf } from "../../../shared/wake";
 
 /** The bot of the project `key` ("machineId/projectId"), with what the caller knows over the row's own. */
 export const useBotState = (key: string, own: Partial<BotIn> = {}): BotState => {
-  const row = useData((s) => selectProjectList(s)?.find((r) => r.key === key));
+  const row = useData(selectProjectRow(key));
   const doing = useData((s) => leadDoing(s, key));
   // A cloud bot sleeps with its computer, and wakes while it starts (shared/wake.ts).
   const wake = useWake(key);
