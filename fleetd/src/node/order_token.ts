@@ -4,10 +4,14 @@
 // (secrets/env.ts), which a Claude or Antigravity session's shell sources before each command. fx runs its commands
 // under `zsh -f`, which reads no such script, so its commands kept the token of its spawn: once that ended, every push
 // and `gh` call was refused for the rest of the session. A `git` and a `gh` wrapper first on every order's session's
-// PATH read the order's token now, whatever harness runs the command, and say so plainly when it is a placeholder
-// GitHub refuses, rather than leave the agent with GitHub's "Invalid username or token".
+// PATH read the order's token now, whatever harness runs the command. One that is a placeholder because the workspace
+// has no token for the order yet asks it for one now (`fleetd github-token renew`, the hub's `github_token_renew`)
+// before a call that reaches GitHub, rather than leave the agent until the hub's next sweep; and what is still a
+// placeholder is said plainly, rather than GitHub's "Invalid username or token".
 import { join } from "node:path";
 import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../shared/github_placeholders.ts";
+import type { Node } from "./api.ts";
+import { hubCall, onLocal } from "./browser/node.ts";
 import { writeWrapper } from "./build_slots.ts";
 import type { Env } from "./util.ts";
 
@@ -30,7 +34,7 @@ const quoted = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 
 /** What the agent reads when its order holds a placeholder GitHub refuses. */
 export const UNRENEWED_LINE =
-  "fleetd: this order's GitHub token ended or never came, and the workspace hasn't renewed it yet, so GitHub refuses " +
+  "fleetd: this order's GitHub token ended or never came, and the workspace couldn't renew it just now, so GitHub refuses " +
   "GH_TOKEN (\"Invalid username or token\"). Your work is safe: keep it committed, go on with what doesn't need GitHub, " +
   "and push again in a few minutes; if it still fails, tell your lead.";
 export const BLOCKED_LINE =
@@ -38,9 +42,10 @@ export const BLOCKED_LINE =
   "Keep your work committed and tell your lead: they connect GitHub again in Settings › Account › GitHub.";
 
 /** The wrapper for `name` on a node whose home is `home`: the first `name` on PATH outside its folder that isn't a
- * fleetd wrapper, run with the order's `GH_TOKEN` as it is now. */
-export function script(home: string, name: (typeof WRAPPED)[number]): string {
-  const warnWhen = name === "gh" ? "warn=1" : `warn=\nfor a in "$@"; do\n  case "$a" in ${GIT_REMOTE.join("|")}) warn=1; break ;; esac\ndone`;
+ * fleetd wrapper, run with the order's `GH_TOKEN` as it is now, renewed first through `fleetd` (`exe`, its argv) when
+ * it is a placeholder for want of one. */
+export function script(home: string, name: (typeof WRAPPED)[number], exe: string[]): string {
+  const remote = name === "gh" ? "remote=1" : `remote=\nfor a in "$@"; do\n  case "$a" in ${GIT_REMOTE.join("|")}) remote=1; break ;; esac\ndone`;
   return `#!/bin/sh
 ${MARK}
 skip=${quoted(binDir(home))}
@@ -61,18 +66,26 @@ if [ -z "$real" ]; then
   exit 127
 fi
 order=\${${ORDER_SCRIPT_ENV}:-}
-if [ -n "$order" ] && [ -r "$order" ]; then
+current() {
+  [ -n "$order" ] && [ -r "$order" ] || return 0
   now=$(unset GH_TOKEN; . "$order" >/dev/null 2>&1; printf '%s' "\${GH_TOKEN:-}")
   if [ -n "$now" ]; then
     GH_TOKEN=$now
     export GH_TOKEN
   fi
-fi
+}
+current
 case "\${GH_TOKEN:-}" in
   ${quoted(UNRENEWED_TOKEN)}|${quoted(BLOCKED_TOKEN)})
-    ${warnWhen}
-    if [ -n "$warn" ]; then
-      if [ "$GH_TOKEN" = ${quoted(BLOCKED_TOKEN)} ]; then echo ${quoted(BLOCKED_LINE)} >&2; else echo ${quoted(UNRENEWED_LINE)} >&2; fi
+    ${remote}
+    if [ -n "$remote" ]; then
+      if [ "$GH_TOKEN" = ${quoted(UNRENEWED_TOKEN)} ] && [ -n "\${FLEETD_NODE_SOCK:-}" ] && [ -n "$order" ]; then
+        ${exe.map(quoted).join(" ")} github-token renew </dev/null >/dev/null && current
+      fi
+      case "$GH_TOKEN" in
+        ${quoted(BLOCKED_TOKEN)}) echo ${quoted(BLOCKED_LINE)} >&2 ;;
+        ${quoted(UNRENEWED_TOKEN)}) echo ${quoted(UNRENEWED_LINE)} >&2 ;;
+      esac
     fi
     ;;
 esac
@@ -82,9 +95,9 @@ exec "$real" "$@"
 
 /** Writes the wrappers (unless they already say the same), puts their folder first on `env`'s PATH and names the
  * order's script for them. Left as it is when they can't be written: commands then keep the token of their shell. */
-export function addToPath(home: string, env: Env, orderScript: string): void {
+export function addToPath(home: string, env: Env, orderScript: string, exe: string[]): void {
   try {
-    for (const name of WRAPPED) writeWrapper(home, name, script(home, name), binDir(home));
+    for (const name of WRAPPED) writeWrapper(home, name, script(home, name, exe), binDir(home));
   } catch (error) {
     console.warn(`${new Date().toISOString()} WARN agents' git and gh keep the GitHub token of their shell: the wrappers were not written: ${(error as Error).message}`);
     return;
@@ -92,4 +105,13 @@ export function addToPath(home: string, env: Env, orderScript: string): void {
   const path = env.PATH ?? process.env.PATH ?? "";
   env.PATH = path ? `${binDir(home)}:${path}` : binDir(home);
   env[ORDER_SCRIPT_ENV] = orderScript;
+}
+
+/** How long the node waits for the hub's renewal: it asks GitHub, then hands the token here. */
+const RENEW_WAIT_MS = 45_000;
+
+/** `github_token_renew` for a session's `fleetd github-token renew`: the hub renews the session's order's token now. */
+export function start(node: Node): void {
+  // "/" is in no bot's workspace: the hub knows the call's task by its session.
+  onLocal(node, "github_token_renew", (session) => hubCall(node, "github_token_renew", {}, { threadId: session, cwd: "/", waitMs: RENEW_WAIT_MS }));
 }

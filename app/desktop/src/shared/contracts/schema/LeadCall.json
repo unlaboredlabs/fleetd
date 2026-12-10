@@ -1280,6 +1280,10 @@
       ],
       "type": "object"
     },
+    "GithubTokenRenewCall": {
+      "description": "`github_token_renew`: an agent's `git` or `gh` found its order's `GH_TOKEN` a placeholder GitHub refuses (the hub\nhanded none yet, or the last one ended unrenewed). The hub renews the token of the agent's order on its machine now,\nhanding it to the machine before it answers, rather than at its next sweep.",
+      "type": "object"
+    },
     "ItemKind": {
       "description": "What a run did, one tool call or event per item. Outputs over 8 KB are cut to their tail with `outputOmitted`.",
       "oneOf": [
@@ -2287,6 +2291,20 @@
           "properties": {
             "op": {
               "const": "mcp_oauth_renew",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/GithubTokenRenewCall",
+          "description": "Made by the node for its agent's `git` or `gh`, which found the order's GitHub token a placeholder GitHub refuses.",
+          "properties": {
+            "op": {
+              "const": "github_token_renew",
               "type": "string"
             }
           },

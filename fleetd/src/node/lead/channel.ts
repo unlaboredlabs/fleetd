@@ -40,7 +40,7 @@ export const NODE_OPS = [
   "browser_session", "browser_recording_part", "browser_takeover", "browser_signins_get", "browser_signins_put",
   "purchase_open", "purchase_claim", "purchase_filled",
   "secure_input_open", "secure_input_claim", "secure_input_filled", "sign_in_open", "vault_fill", "vault_filled", "session_route", "session_step", "mac_where",
-  "mac_send", "mcp_oauth_renew",
+  "mac_send", "mcp_oauth_renew", "github_token_renew",
 ];
 
 /** The node's own calls a box's session sends itself: in a hosted box, the node's half of `fleetd mac` runs in the box,

@@ -2091,7 +2091,7 @@ export class SessionService {
     // Its git and gh read the order's GitHub token as it is at each call, whatever harness runs them: fx's shell
     // keeps the environment of its spawn, where a token renewed since never reaches.
     const orderToken = row.local.orderId ? orderScriptPath(this.home, row.summary.projectId, row.local.orderId) : undefined;
-    if (orderToken) orderTokens.addToPath(this.home, env, orderToken);
+    if (orderToken) orderTokens.addToPath(this.home, env, orderToken, selfArgv());
     try {
       heavySlots.install(this.home, selfArgv());
     } catch (error) {
