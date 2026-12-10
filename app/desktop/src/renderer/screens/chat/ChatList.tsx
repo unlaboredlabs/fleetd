@@ -7,6 +7,7 @@ import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from "react-dom";
 import { afterShown, Button, cx, holdScroll, preloadable, preloadWhenIdle, Text, VirtualList } from "../../ui";
 import { onWeb } from "../../src/web";
+import { holdOnReload } from "../../src/held";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
@@ -32,6 +33,11 @@ import { RelayGroup } from "./RelayGroup";
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
 if (onWeb()) preloadWhenIdle(VaultImportCardView);
 else VaultImportCardView.preload().catch(() => undefined);
+// Lists scrolled back from the newest message, or opened far back (a search hit, a pin): the reader's place there is
+// theirs, and a reload or an update's restart would put them back at the end, so the window waits (held.ts) until they
+// are at the end again. At the end it reopens at the end, as it was.
+const readingBack = new Set<object>();
+holdOnReload(() => readingBack.size > 0);
 // The list's keys (one Tab stop, the arrows between bubbles: keys.ts) come as a chunk: at once on the desktop, on the
 // web once the chat has shown, out of its first load. Until then the list has the browser's own keys.
 let chatKeys: typeof Keys | undefined;
@@ -535,6 +541,12 @@ export const ChatList = memo(function ChatList(props: {
   // A reply sent from up the chat stays there, until the reader is back at the end; one sent at the end goes to it.
   const { replied } = props;
   const away = awayFrom !== undefined || inWindow !== undefined;
+  useEffect(() => {
+    if (!away) return;
+    const me = {};
+    readingBack.add(me);
+    return () => void readingBack.delete(me);
+  }, [away]);
   const [sentFrom, setSentFrom] = useState<string>();
   const [repliedWas, setRepliedWas] = useState(replied);
   if (replied !== repliedWas) {

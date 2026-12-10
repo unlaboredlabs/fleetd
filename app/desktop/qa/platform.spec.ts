@@ -1,8 +1,12 @@
-// What the DOM checks can't see: the macOS app menu, and an HTML artifact's sandbox (no network, no reach into the app).
+// What the DOM checks can't see: the macOS app menu, an HTML artifact's sandbox (no network, no reach into the app), and
+// a chat draft outliving what an update does to the window (a reload onto a renderer hot update, a restart).
 
 import { createSocket } from "node:dgram";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { launch, show } from "./harness.ts";
 
@@ -115,5 +119,47 @@ test("an HTML artifact runs its scripts with no network and no reach into the ap
     await close();
     server.close();
     udp.close();
+  }
+});
+
+// An update reloads a window onto a renderer hot update, or restarts the app into a new build, once fleetd isn't in use
+// (main/in-use.ts), without asking about the chat composer's words: the page keeps them itself (chat/drafts.ts), so they
+// hold nothing (held.ts). Here they come back after both, in the real app: a reload, then a quit and a start again on
+// the same data, as a quiet restart does.
+test("a chat draft's words come back after a reload and after a restart, and hold no update back", async () => {
+  const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
+  const words = "Half a thought, typed before the update";
+  const userData = mkdtempSync(path.join(tmpdir(), "fleetd-qa-draft-"));
+  const composer = '[data-composer] textarea';
+  try {
+    const first = await launch("typical", undefined, { realClock: true, userData });
+    try {
+      await first.settled();
+      await show(first.page, "shell", CHAT);
+      const box = first.page.locator(composer);
+      await box.click();
+      await first.page.keyboard.type(words);
+      await expect(box).toHaveValue(words);
+      // The words are the page's to keep: nothing holds a reload or a restart for them.
+      expect(await first.page.evaluate(() => (globalThis as { fleetdHeldOnReload?: () => boolean }).fleetdHeldOnReload?.())).toBe(false);
+      // A renderer hot update's reload, as main's (renderer-hot-app.ts reloadUnlessHeld).
+      await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
+      await first.page.waitForEvent("load");
+      await show(first.page, "shell", CHAT);
+      await expect(first.page.locator(composer)).toHaveValue(words);
+    } finally {
+      await first.close();
+    }
+    // A restart into a new build: the app quits, and starts again on the same data.
+    const again = await launch("typical", undefined, { realClock: true, userData });
+    try {
+      await again.settled();
+      await show(again.page, "shell", CHAT);
+      await expect(again.page.locator(composer)).toHaveValue(words);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
   }
 });

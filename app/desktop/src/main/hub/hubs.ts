@@ -140,6 +140,7 @@ export class Hubs {
   /** Said beside each hub until the app quits, e.g. that the list was lost and its hubs found again. */
   #note: string | null = null;
   #started = false;
+  readonly #liveListeners = new Set<(id: HubId) => void>();
 
   constructor(mode: HubsMode) {
     this.#mode = mode;
@@ -156,7 +157,7 @@ export class Hubs {
         ...(c === undefined ? {} : { color: c }),
         ...(cloud === true ? { cloud: true as const } : {}),
       }));
-      for (const f of files) this.#services.set(f.id, new HubService({ kind: "fixture", id: f.id, fixture: f.fixture }));
+      for (const f of files) this.#services.set(f.id, this.#heard(new HubService({ kind: "fixture", id: f.id, fixture: f.fixture })));
       return;
     }
     const scripted = fromEnv(mode.vars);
@@ -176,7 +177,7 @@ export class Hubs {
   #service(id: HubId, loaded: Loaded): HubService {
     if (this.#mode.kind !== "hub") throw new Error("a fixture's workspaces are fixed");
     const { credentials, transport, cacheDir } = this.#mode;
-    const service = new HubService({ kind: "hub", id, credentials, loaded, ephemeral: this.#ephemeral, transport, cache: new HubCacheFile(join(cacheDir, cacheFileName(id))) });
+    const service = this.#heard(new HubService({ kind: "hub", id, credentials, loaded, ephemeral: this.#ephemeral, transport, cache: new HubCacheFile(join(cacheDir, cacheFileName(id))) }));
     if (this.#started) service.start();
     return service;
   }
@@ -189,6 +190,24 @@ export class Hubs {
   start(): void {
     this.#started = true;
     for (const service of this.all()) service.start();
+  }
+
+  /** `listener` hears each workspace's link become live, by its id: a first link, a reconnect, a re-pair. */
+  onLive(listener: (id: HubId) => void): () => void {
+    this.#liveListeners.add(listener);
+    return () => this.#liveListeners.delete(listener);
+  }
+
+  /** The workspaces whose link is live now. */
+  live(): HubId[] {
+    return [...this.#services.values()].filter((s) => s.state().phase === "live").map((s) => s.id);
+  }
+
+  #heard(service: HubService): HubService {
+    service.onLive(() => {
+      for (const listener of this.#liveListeners) listener(service.id);
+    });
+    return service;
   }
 
   /** In sidebar order, each with its label: the person's, else its host name until they pick one. */

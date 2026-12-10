@@ -7,7 +7,7 @@
 //   is empty, its form is submitted, or it leaves the page. A search box doesn't count, nor a field marked
 //   `data-kept-on-reload`, whose words the page keeps itself (the chat composer's, chat/drafts.ts);
 // - a part of the page says so (`holdOnReload`): a chat draft's files, a message waiting on its upload, a Settings
-//   draft kept while its page is closed.
+//   draft kept while its page is closed, a chat scrolled back from its newest message (its place would be lost).
 const holds = new Set<() => boolean>();
 
 /** `holding` says, when asked, whether its part of the window holds anything now. */

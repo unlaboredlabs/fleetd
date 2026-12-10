@@ -1,7 +1,7 @@
 // Renderer hot updates' wiring to Electron (renderer-hot.ts says what they do): which builds take them, the checks,
 // each window's page, and reloading open windows at a quiet moment.
 import { join } from "node:path";
-import { app, BrowserWindow, powerMonitor, type WebContents } from "electron";
+import { app, BrowserWindow, type WebContents } from "electron";
 import { asError } from "../shared/scrub";
 import type { AppLog } from "./applog";
 import { RELEASE_BUILD } from "./build";
@@ -14,7 +14,7 @@ import { readJson } from "./update-release";
 import { CHECK_EVERY_MS, FOCUS_GAP_MS } from "./updater";
 
 /** While a window waits for its quiet moment, how often it looks again (besides its blur, hide and minimize). */
-const SETTLE_EVERY_MS = 30_000;
+const SETTLE_EVERY_MS = 10_000;
 const TICK_MS = 60_000;
 /** How long a page has to say whether it holds something a reload would lose (updater.ts asks the same). */
 const HELD_ASK_MS = 5_000;
@@ -44,11 +44,18 @@ export interface HotApp {
   readonly focused: () => void;
 }
 
+/** Whether fleetd is in use now (in-use.ts): one of its windows in front, and the seconds since they last took input. */
+export interface InUse {
+  readonly focused: boolean;
+  readonly idleSeconds: number;
+}
+
 /**
  * Renderer hot updates, for a packaged release build that holds the signing certificate (MAIN_VITE_FLEETD_RENDERER_CERT)
- * and runs no fixture; null for any other. Call once the app is ready, before the first window.
+ * and runs no fixture; null for any other. Call once the app is ready, before the first window. `use` says whether
+ * fleetd is in use, which a shown window's reload waits on.
  */
-export const rendererHot = (log: AppLog): HotApp | null => {
+export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
   const certificate = import.meta.env.MAIN_VITE_FLEETD_RENDERER_CERT ?? "";
   if (!RELEASE_BUILD || !app.isPackaged || certificate.trim() === "" || process.env["FLEETD_FIXTURE"] !== undefined) return null;
   const write = (what: string, error?: unknown) => log.write({ source: "main", what, ...(error === undefined ? {} : { error: asError(error) }) });
@@ -105,11 +112,11 @@ export const rendererHot = (log: AppLog): HotApp | null => {
   /** Reloads each window whose page isn't the new one, when it can without disturbing anyone (quietNow). */
   const settle = () => {
     const windows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-    const idle = powerMonitor.getSystemIdleTime();
+    const { focused, idleSeconds } = use();
     let waiting = false;
     for (const win of windows) {
       if (!hot.stale(win.webContents.id)) continue;
-      if (quietNow({ visible: win.isVisible(), minimized: win.isMinimized() }, idle)) void reloadUnlessHeld(win.webContents);
+      if (quietNow({ visible: win.isVisible(), minimized: win.isMinimized() }, focused, idleSeconds)) void reloadUnlessHeld(win.webContents);
       waiting = true;
     }
     if (waiting && settling === undefined) settling = setInterval(settle, SETTLE_EVERY_MS).unref();

@@ -9,6 +9,7 @@ import { AT, live, project as baseProject, snapshot } from "../../src/data/fixtu
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, hubKey } from "../../src/data/react";
 import { markSeen } from "../../src/data/seen";
+import { heldOnReload } from "../../src/held";
 import { projectKey } from "../../src/data/store";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
@@ -421,4 +422,54 @@ it("does not trigger Top's IntersectionObserver to load older history while Chat
   render(true);
   await flush(2);
   expect(onLoadOlder).toHaveBeenCalledTimes(1);
+});
+
+it("holds a reload while the chat is open far back, so an update never loses the reader's place, and not at the end", async () => {
+  const rows: readonly Row[] = [
+    {
+      kind: "message",
+      key: "m1",
+      item: { id: "m1", author: "lead", kind: "message", state: "sent", text: "hello", at: AT, attachments: [] },
+      run: false,
+      end: true,
+      head: true,
+      history: false,
+    },
+  ];
+  const layer = createDataLayer({
+    call: () => Promise.resolve({ ok: true, output: {} } as never),
+    subscribe: () => () => undefined,
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+  });
+  const back = { onLoadNewer: () => undefined, onLatest: () => undefined };
+  root = createRoot(host);
+  const render = (window: typeof back | undefined) =>
+    act(() => {
+      root?.render(
+        <DataProvider layer={layer}>
+          <TooltipProvider>
+            <ChatList rows={rows} project={botA} onLoadOlder={() => undefined} window={window} />
+          </TooltipProvider>
+        </DataProvider>,
+      );
+    });
+
+  render(undefined);
+  await flush(2);
+  expect(heldOnReload()).toBe(false);
+  render(back);
+  await flush(2);
+  expect(heldOnReload()).toBe(true);
+  // Back at the end (Latest): it lets go.
+  render(undefined);
+  await flush(2);
+  expect(heldOnReload()).toBe(false);
+  // Open far back, then gone (another screen): it lets go too.
+  render(back);
+  await flush(2);
+  act(() => root?.unmount());
+  root = undefined;
+  expect(heldOnReload()).toBe(false);
 });
