@@ -125,3 +125,26 @@ test("H.264 and JPEG frames with relay:false keep their raw bytes through toBrow
   materializeBase64(wrapped);
   expect(wrapped.jpegB64).toBe(Buffer.from(jpegBytes).toString("base64"));
 });
+
+test("cached H.264 keyframe is sent only to a newly opened peer, never replayed to existing peers", async () => {
+  const h = harness();
+  h.peers.fromHub({ sessionId: "s1", on: true, video: true, relay: false });
+
+  // An H.264 keyframe arrives before any peer is open.
+  const keyBytes = new Uint8Array([0, 0, 0, 1, 0x65, 9, 8]);
+  h.peers.frame(attachBytes(frame(10, { jpegB64: undefined, h264B64: "", key: true }), keyBytes));
+
+  // Peer 1 opens on the still screen: it immediately receives the cached keyframe (seq 10).
+  const p1 = await app(h);
+  await until(() => p1.got.length === 1);
+  expect(p1.got[0]!.head.seq).toBe(10);
+  expect(p1.got[0]!.head.kind).toBe("h264");
+
+  // Peer 2 opens: Peer 2 receives the cached keyframe (seq 10), while Peer 1 does NOT receive a duplicate/stale replay.
+  const p2 = await app(h, "p2");
+  await until(() => p2.got.length === 1);
+  expect(p2.got[0]!.head.seq).toBe(10);
+  expect(p1.got.length).toBe(1);
+
+  h.peers.closeAll();
+});
