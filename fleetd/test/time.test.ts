@@ -8,7 +8,8 @@ import { closePrefix, ingestNode, type SpanWire, writeHub } from "../src/hub/tim
 import type { Row } from "../src/hub/time/model.ts";
 import { criticalPath } from "../src/hub/time/path.ts";
 import { projectSome } from "../src/hub/time/project.ts";
-import { cursor } from "../src/hub/time/store.ts";
+import { answer } from "../src/hub/time/reads.ts";
+import { cursor, write } from "../src/hub/time/store.ts";
 import { exclusive, tile } from "../src/shared/tiles.ts";
 import type { Category, CriticalPath, SpanKind } from "../src/shared/contracts.ts";
 import { caller, testHub } from "./hub-helpers.ts";
@@ -164,4 +165,30 @@ test("one projector step is at least one event and at most a page, the cursor at
   expect(openQueues(hub)).toBe(150);
   expect(projectSome(hub, Number.POSITIVE_INFINITY)).toBe(false);
   done();
+});
+
+test("time_breakdown cache invalidates on in-place span closure, order closure, and settings updates within the same minute", () => {
+  const c = HubDb.memory().conn;
+  const now = Date.UTC(2026, 11, 10, 12, 0, 10);
+  const admin = caller("admin");
+  c.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (1, 'm1', 'p1', 'running', '{}')").run();
+  c.query("INSERT INTO time_orders (workstream_id, machine_id, project_id, start_ms) VALUES (?1, ?2, ?3, ?4)").run("W1", "m1", "p1", now - 20_000);
+  const ids = { machineId: "m1", projectId: "p1", workstreamId: "W1", taskId: "T1" };
+  write(c, { src: "hub", srcKey: "s0", kind: "tool.bash", startMs: now - 15_000, endMs: now - 10_000, status: "ok", lane: "thread:m1:th1", ids });
+  write(c, { src: "hub", srcKey: "s1", kind: "tool.bash", startMs: now - 4_000, status: "incomplete", lane: "thread:m1:th1", ids });
+
+  const input = { scope: { kind: "order" as const, workstreamId: "W1" }, since: new Date(now - 60_000).toISOString() };
+  const before = answer(c, { tool: "time_breakdown", input, caller: admin, now }) as { wallMs: number; agentMs: number; storedBytes?: number };
+  expect([before.wallMs, before.agentMs]).toEqual([20_000, 9_000]);
+
+  // Close the running span and order in-place within the same minute bucket.
+  write(c, { src: "hub", srcKey: "s1", kind: "tool.bash", startMs: now - 4_000, endMs: now + 2_000, status: "ok", lane: "thread:m1:th1", ids });
+  c.query("UPDATE time_orders SET end_ms = ?2 WHERE workstream_id = ?1").run("W1", now + 2_000);
+  const after = answer(c, { tool: "time_breakdown", input, caller: admin, now: now + 5_000 }) as { wallMs: number; agentMs: number };
+  expect([after.wallMs, after.agentMs]).toEqual([22_000, 11_000]);
+
+  // Changing time_settings also invalidates the cached answer.
+  c.query("INSERT INTO time_settings (key, value) VALUES ('stored_bytes', 12345) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+  const afterSettings = answer(c, { tool: "time_breakdown", input, caller: admin, now: now + 5_000 }) as { storedBytes?: number };
+  expect(afterSettings.storedBytes).toBe(12345);
 });

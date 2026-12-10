@@ -688,16 +688,20 @@ const answerCache = new WeakMap<Database, Map<string, { sig: string; value: unkn
 
 function timeSignature(c: Database, now: number): string {
   const row = c
-    .query<{ s: number; o: number; p: number; d: number; r: number }, []>(
+    .query<{ s: number; so: number; o: string; p: string; ci: string; h: string; r: string; lr: number; st: string | null }, []>(
       `SELECT
          (SELECT COALESCE(MAX(id), 0) FROM time_spans) AS s,
-         (SELECT COUNT(*) FROM time_orders) AS o,
-         (SELECT COALESCE(MAX(computed_ms), 0) FROM time_paths) AS p,
-         (SELECT COALESCE(MAX(hour), 0) FROM time_hours) AS d,
-         (SELECT COUNT(*) FROM time_rollups) AS r`,
+         (SELECT COUNT(*) FROM time_spans WHERE end_ms IS NULL) AS so,
+         (SELECT COUNT(*) || ',' || COUNT(end_ms) || ',' || COALESCE(SUM(end_ms), 0) FROM time_orders) AS o,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(computed_ms), 0) || ',' || COALESCE(SUM(computed_ms), 0) FROM time_paths) AS p,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(computed_ms), 0) || ',' || COALESCE(SUM(done), 0) FROM time_order_ci) AS ci,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(version), 0) || ',' || COALESCE(SUM(reset), 0) || ',' || COALESCE(MAX(built_ms), 0) FROM time_hours) AS h,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(n), 0) || ',' || COALESCE(SUM(ms), 0) FROM time_rollups) AS r,
+         (SELECT COUNT(*) FROM time_lead_runs) AS lr,
+         (SELECT GROUP_CONCAT(key || '=' || value, ',') FROM (SELECT key, value FROM time_settings ORDER BY key)) AS st`,
     )
     .get();
-  return `${row?.s},${row?.o},${row?.p},${row?.d},${row?.r}|${Math.floor(now / 60_000)}`;
+  return `${row?.s},${row?.so}|${row?.o}|${row?.p}|${row?.ci}|${row?.h}|${row?.r}|${row?.lr}|${row?.st ?? ""}|${Math.floor(now / 60_000)}`;
 }
 
 function callerKey(caller: Caller): string {

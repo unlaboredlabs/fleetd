@@ -121,7 +121,7 @@ function setupEmail(home: string): string | undefined {
 const readsEverywhere = (caller: Caller) => caller.revokedAt === undefined && caller.grants.some((g) => g.machines === "*");
 
 /** Lightweight per-hub cache of `metrics_get` answers, invalidated whenever metric tables or source freshness change. */
-const metricsCache = new WeakMap<Hub, Map<string, { sig: string; out: MetricsGetOutput }>>();
+const metricsCache = new WeakMap<Hub, Map<string, { sig: string; repos: string[]; out: MetricsGetOutput }>>();
 
 function callerScopeKey(caller: Caller): string {
   if (readsEverywhere(caller)) return "*";
@@ -133,24 +133,44 @@ function callerScopeKey(caller: Caller): string {
 
 function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownSince: number | undefined, now: number): string {
   const stats = c
-    .query<{ m: number; t: number; p: number; rc: number; re: number; ids: number; ch: number; tr: number; mpr: number; mm: number; mt: number; mp: number }, []>(
+    .query<
+      {
+        m: string;
+        t: string;
+        p: string;
+        rc: string;
+        rv: string;
+        rf: string;
+        re: string;
+        ids: string;
+        ch: string;
+        tr: string;
+        mpr: string;
+      },
+      []
+    >(
       `SELECT
-         (SELECT COUNT(*) FROM metric_merges) AS m,
-         (SELECT COUNT(*) FROM metric_touches) AS t,
-         (SELECT COUNT(*) FROM metric_pipeline) AS p,
-         (SELECT COUNT(*) FROM metric_review_changes) AS rc,
-         (SELECT COUNT(*) FROM metric_escapes) AS re,
-         (SELECT COUNT(*) FROM metric_identities) AS ids,
-         (SELECT COUNT(*) FROM changes) AS ch,
-         (SELECT COUNT(*) FROM trains) AS tr,
-         (SELECT COUNT(*) FROM metric_project_repos) AS mpr,
-         (SELECT COALESCE(MAX(merged_ms), 0) FROM metric_merges) AS mm,
-         (SELECT COALESCE(MAX(at_ms), 0) FROM metric_touches) AS mt,
-         (SELECT COALESCE(MAX(merged_ms), 0) FROM metric_pipeline) AS mp`,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(CASE WHEN route = 'train' THEN 1 WHEN route = 'skipped' THEN 2 ELSE 0 END), 0)
+            || ',' || COALESCE(SUM(requested_ms), 0) || ',' || COALESCE(SUM(review_passed_ms), 0)
+            || ',' || COALESCE(SUM(merged_ms), 0) || ',' || COALESCE(SUM(additions), 0) || ',' || COALESCE(SUM(deletions), 0)
+            || ',' || COUNT(change_id) || ',' || COUNT(workstream_id) FROM metric_merges) AS m,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(at_ms), 0) || ',' || COALESCE(SUM(credit_ms), 0) || ',' || COALESCE(SUM(end_ms), 0) FROM metric_touches) AS t,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(known), 0) || ',' || COALESCE(SUM(review_ms + back_ms + queue_ms + ci_ms + merge_ms), 0)
+            || ',' || COALESCE(SUM(conflicts + red_ci + reviews + blocking), 0) FROM metric_pipeline) AS p,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(panel), 0) || ',' || COALESCE(SUM(reviews), 0) || ',' || COALESCE(SUM(checked), 0) FROM metric_review_changes) AS rc,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(verdicts), 0) || ',' || COALESCE(SUM(blocking), 0) || ',' || COALESCE(SUM(tokens), 0) FROM metric_reviews) AS rv,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(blocking), 0) || ',' || COUNT(outcome) FROM metric_findings) AS rf,
+         (SELECT COUNT(*) || ',' || COALESCE(SUM(flagged), 0) || ',' || COALESCE(MAX(found_ms), 0) FROM metric_escapes) AS re,
+         (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(identity || ':' || src, ','), '') FROM (SELECT identity, src FROM metric_identities ORDER BY identity)) AS ids,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(rowid), 0) FROM changes) AS ch,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(rowid), 0) FROM trains) AS tr,
+         (SELECT COUNT(*) || ',' || COALESCE(MAX(checked_ms), 0) FROM metric_project_repos) AS mpr`,
     )
     .get();
   const fresh = hub.peek<Fresh>("status_fresh");
-  const repoSig = stored.map((r) => `${r.repo}:${r.lastOkMs ?? ""}:${r.lastError ?? ""}:${r.backfilledMs ?? ""}`).join(";");
+  const repoSig = stored
+    .map((r) => `${r.repo}:${r.host}:${r.defaultBranch ?? ""}:${r.lastOkMs ?? ""}:${r.lastError ?? ""}:${r.backfilledMs ?? ""}:${r.partlyRead ? 1 : 0}`)
+    .join(";");
   const freshSig = stored
     .map((r) => {
       const tr = store.trainRepo(r.repo);
@@ -159,7 +179,7 @@ function metricsSignature(hub: Hub, c: Database, stored: store.RepoRow[], knownS
     })
     .filter(Boolean)
     .join(";");
-  return `${stats?.m},${stats?.t},${stats?.p},${stats?.rc},${stats?.re},${stats?.ids},${stats?.ch},${stats?.tr},${stats?.mpr}|${stats?.mm},${stats?.mt},${stats?.mp}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
+  return `v${store.metricsVersion(c)}|${stats?.m}|${stats?.t}|${stats?.p}|${stats?.rc}|${stats?.rv}|${stats?.rf}|${stats?.re}|${stats?.ids}|${stats?.ch}|${stats?.tr}|${stats?.mpr}|${knownSince ?? ""}|${repoSig}|${freshSig}`;
 }
 
 export async function metricsGet(hub: Hub, caller: Caller, input: import("../../shared/contracts.ts").MetricsGetInput): Promise<MetricsGetOutput> {
@@ -184,6 +204,8 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   let map = metricsCache.get(hub);
   const cached = map?.get(cacheKey);
   if (cached && cached.sig === sig) {
+    // Still nudge the sweep on cache hits so revisiting Factory requests fresh reads for these repos.
+    sweepArea(hub).want(cached.repos);
     return input.until === undefined ? { ...cached.out, until: isoMs(until) } : cached.out;
   }
   const projects = repoProjects(c);
@@ -274,7 +296,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     metricsCache.set(hub, map);
   }
   if (map.size >= 24) map.clear();
-  map.set(cacheKey, { sig, out });
+  map.set(cacheKey, { sig, repos, out });
   return out;
 }
 
