@@ -2738,6 +2738,16 @@ export type ChatStatusLine = {
 };
 
 /**
+ * An actionable notice that ended the person's wait without a lead reply (out of credit, expired sign-in,
+ * lead stalled/stuck, declined); stays visible across reloads and devices until the person sends again or the lead works or replies.
+ */
+export type ChatWaitNotice = {
+  at: Timestamp;
+  label: string;
+  tone: "warning" | "danger";
+};
+
+/**
  * One bubble of a lead message: `text.slice(start, end)` (UTF-16 offsets, like `ChatDelta.offset`), shown as
  * markdown, or as `block` when it has one (the slice is then the block's fence, its readable fallback).
  */
@@ -7957,6 +7967,12 @@ export type ProjectChatState = {
    * didn't answer). Absent when none ended a wait.
    */
   waitEndedAt?: Timestamp;
+  /**
+   * Latest actionable failure notice that ended the person's wait (credit/auth failure, stalled/stuck lead, declined,
+   * unanswered). Persisted on chat state so reloads and other devices still show what needs fixing until the person sends
+   * again or the lead works/replies.
+   */
+  waitEndedNotice?: ChatWaitNotice;
 };
 
 /** The key a project was created with: its id, and the person's or device's name the key carries. */

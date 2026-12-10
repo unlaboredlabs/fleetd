@@ -30,7 +30,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { botNamed, chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { botNamed, chatItems, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
@@ -212,10 +212,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const lastWake = useRef<Wake | undefined>(undefined);
   if (waking !== undefined) lastWake.current = waking;
   const wake = slot.shown ? (waking ?? lastWake.current) : undefined;
-  // Live transient `chat.activity` status shown under the lead's bubble until done.
-  const rawStatus = state.chatActivity?.[chatKey];
+  // Live transient `chat.activity` status (or persisted wait-ending failure notice) shown under the lead's bubble until done.
+  const rawStatus = useMemo(
+    () => pickTransientStatus(state.chatActivity?.[chatKey], state.chatStates[chatKey]?.waitEndedNotice),
+    [state.chatActivity, state.chatStates, chatKey],
+  );
   const [expiredStatusSeq, setExpiredStatusSeq] = useState<number>();
-  const statusExpiry = rawStatus === undefined || (rawStatus.endsWait === true && (rawStatus.tone === "warning" || rawStatus.tone === "danger")) ? undefined : rawStatus.receivedAtMs + 4_500;
+  const statusExpiry = transientStatusExpiryMs(rawStatus);
   useEffect(() => {
     if (rawStatus === undefined || statusExpiry === undefined) return;
     const timer = setTimeout(() => setExpiredStatusSeq(rawStatus.seq), Math.max(0, statusExpiry - Date.now()));

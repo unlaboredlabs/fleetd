@@ -88,7 +88,7 @@ export function tidied(text: string, refreshed: MemoryRefreshed): string {
   return `Memory tidied: ${parts.join(", ")}`;
 }
 
-function useUndo(project: ProjectRef, message: ChatMessage, onUndone?: () => void) {
+function useUndo(project: ProjectRef, message: ChatMessage, onUndone?: (item?: number) => void) {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -98,7 +98,7 @@ function useUndo(project: ProjectRef, message: ChatMessage, onUndone?: () => voi
     const input = item === undefined ? { projectRef: project, messageId: message.messageId } : { projectRef: project, messageId: message.messageId, item };
     void layer.call("memory_undo", input).then((out) => {
       setBusy(false);
-      if (out.ok) onUndone?.();
+      if (out.ok) onUndone?.(item);
       else setFailed(out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
     });
   };
@@ -213,7 +213,7 @@ export function RefreshedBody({
   project: ProjectRef;
   message: ChatMessage;
   refreshed: MemoryRefreshed;
-  onUndone?: () => void;
+  onUndone?: (item?: number) => void;
 }) {
   const { busy, failed, undo } = useUndo(project, message, onUndone);
   const total = refreshed.total ?? refreshed.items.length;

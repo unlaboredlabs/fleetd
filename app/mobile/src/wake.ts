@@ -15,6 +15,7 @@ import {
   heldWords,
   latestLeadAt,
   leadWaitingFor,
+  pickTransientStatus,
   replied,
   START_STALE_MS,
   startOf,
@@ -112,14 +113,16 @@ export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chat
   return followUpBy !== undefined && followUpBy - skew > nowMs ? Math.min(followUpBy - skew, stale) : stale;
 };
 
-/** The active transient `chat.activity` status for `key` at `nowMs`, or undefined once expired or superseded. */
-export const transientStatusIn = (s: Partial<Pick<State, "chatStates" | "chats" | "chatActivity">>, key: Key, nowMs = Date.now()): TransientStatus | undefined => {
-  const status = s.chatActivity?.[key];
+/** The active transient `chat.activity` status (or persisted wait-ending failure notice) for `key` at `nowMs`. */
+export const transientStatusIn = (s: Partial<Pick<State, "chatStates" | "chats" | "sends" | "chatActivity">>, key: Key, nowMs = Date.now()): TransientStatus | undefined => {
+  const status = pickTransientStatus(s.chatActivity?.[key], s.chatStates?.[key]?.waitEndedNotice);
   if (status === undefined) return undefined;
   const messages = s.chats?.[key]?.messages;
+  const sending = (s.sends?.[key] ?? []).some((r) => r.state.t !== "failed");
   return activeTransientStatus(status, {
     nowMs,
     working: s.chatStates?.[key]?.leadWorking === true,
+    sending,
     askedMs: askedAt(messages),
     latestLeadMs: latestLeadAt(messages),
   });

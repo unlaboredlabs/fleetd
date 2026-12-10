@@ -155,6 +155,9 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
     },
     [memoryRead],
   );
+  const refreshMemory = useCallback(() => {
+    void memoryRead.refetch();
+  }, [memoryRead]);
   const toggleMemory = useCallback(
     (id: string) =>
       setExpandedMemory((prev) => {
@@ -272,6 +275,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
                 expandedMemory={expandedMemory}
                 onToggleMemory={toggleMemory}
                 onUndone={markUndone}
+                onRefreshMemory={refreshMemory}
               />
             )}
             estimateSize={30}
@@ -293,6 +297,7 @@ function ItemView({
   expandedMemory,
   onToggleMemory,
   onUndone,
+  onRefreshMemory,
 }: {
   item: Item;
   project: ProjectKey;
@@ -303,6 +308,7 @@ function ItemView({
   expandedMemory: ReadonlySet<string>;
   onToggleMemory: (id: string) => void;
   onUndone: (id: string) => void;
+  onRefreshMemory: () => void;
 }) {
   switch (item.t) {
     case "day":
@@ -334,6 +340,7 @@ function ItemView({
           memoryOpen={undo !== undefined && expandedMemory.has(undo.id)}
           onToggleMemory={onToggleMemory}
           onUndone={onUndone}
+          onRefreshMemory={onRefreshMemory}
         />
       );
     }
@@ -376,6 +383,7 @@ const LineRow = memo(function LineRow({
   memoryOpen,
   onToggleMemory,
   onUndone,
+  onRefreshMemory,
 }: {
   line: Line;
   project: ProjectKey;
@@ -385,10 +393,12 @@ const LineRow = memo(function LineRow({
   memoryOpen: boolean;
   onToggleMemory: (id: string) => void;
   onUndone: (id: string) => void;
+  onRefreshMemory: () => void;
 }) {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
-  const undo = line.undo;
+  // Dropped held memory rules were never written to memory and have nothing to undo.
+  const undo = memoryChange?.remembered?.hold === "dropped" ? undefined : line.undo;
   const expandableRefreshed = undo?.kind === "memory" && undo.refreshed === true && memoryChange?.memoryRefreshed !== undefined;
   const runUndo = () => {
     if (undo === undefined || busy) return;
@@ -474,7 +484,10 @@ const LineRow = memo(function LineRow({
             project={{ machineId: project.machineId, projectId: project.projectId }}
             message={syntheticMessage(memoryChange)}
             refreshed={memoryChange.memoryRefreshed}
-            onUndone={() => onUndone(undo.id)}
+            onUndone={(item) => {
+              if (item === undefined) onUndone(undo.id);
+              else onRefreshMemory();
+            }}
           />
         </div>
       ) : null}

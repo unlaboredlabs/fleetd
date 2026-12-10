@@ -1755,6 +1755,32 @@
       ],
       "type": "object"
     },
+    "ChatWaitNotice": {
+      "additionalProperties": false,
+      "description": "An actionable notice that ended the person's wait without a lead reply (out of credit, expired sign-in, lead stalled/stuck, declined); stays visible across reloads and devices until the person sends again or the lead works or replies.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "label": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "warning",
+            "danger"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "tone",
+        "at"
+      ],
+      "type": "object"
+    },
     "CheckerNote": {
       "description": "What a project's approval checker said of an action it didn't let through.",
       "properties": {
@@ -3799,6 +3825,10 @@
         "waitEndedAt": {
           "$ref": "#/$defs/Timestamp",
           "description": "When the wait on the person's newest message ended without a lead reply (Stop, a failed turn, or a quiet turn that didn't answer). Absent when none ended a wait."
+        },
+        "waitEndedNotice": {
+          "$ref": "#/$defs/ChatWaitNotice",
+          "description": "Latest actionable failure notice that ended the person's wait (credit/auth failure, stalled/stuck lead, declined, unanswered). Persisted on chat state so reloads and other devices still show what needs fixing until the person sends again or the lead works/replies."
         }
       },
       "required": [

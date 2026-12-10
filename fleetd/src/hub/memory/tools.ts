@@ -93,7 +93,8 @@ function undoRefreshed(
   refreshed: MemoryRefreshed,
   index: number | undefined,
   // The line as its chat (or the Memory page, for a tidy's own line) shows it, marked.
-  shown: (refreshed: MemoryRefreshed) => void = (now) => chat(hub).setMemoryRefreshed(message, now),
+  shown: (refreshed: MemoryRefreshed, meta: { allUndone: boolean; undoneItems: RememberedItem[] }) => void = (now) =>
+    chat(hub).setMemoryRefreshed(message, now),
 ) {
   const r = message.projectRef;
   const id = message.messageId;
@@ -107,7 +108,7 @@ function undoRefreshed(
       changed(hub, undefined, undefined, caller.name);
       const undone = items.map((i) => ({ ...i, undone: true }));
       putLineItems(hub.db, r, id, undone);
-      shown(listed(undone));
+      shown(listed(undone), { allUndone: true, undoneItems: undone });
       return { ok: true as const };
     }
   }
@@ -119,7 +120,7 @@ function undoRefreshed(
   } else picked = items.map((_, i) => i).reverse();
   const memory = Memory.of(hub);
   let failed: unknown;
-  let done = 0;
+  const undoneItems: RememberedItem[] = [];
   for (const i of picked) {
     const item = items[i] as RememberedItem;
     let allowed = true;
@@ -138,14 +139,14 @@ function undoRefreshed(
     }
     changed(hub, item.scope === "project" ? r : undefined, item.topic, caller.name);
     items[i] = { ...item, undone: true };
-    done += 1;
+    undoneItems.push(item);
   }
-  if (done > 0) {
+  if (undoneItems.length > 0) {
     putLineItems(hub.db, r, id, items);
-    shown(listed(items));
+    shown(listed(items), { allUndone: items.every((i) => i.undone === true), undoneItems });
   }
   if (failed !== undefined) throw failed;
-  return { ok: true as const, ...(done === 0 ? { next: "Already undone." } : {}) };
+  return { ok: true as const, ...(undoneItems.length === 0 ? { next: "Already undone." } : {}) };
 }
 
 /** A person's edit of a bot's memory file: each line it adds is theirs (lines.ts). */
@@ -253,7 +254,8 @@ export function register(tools: Registry): void {
     if (!input.keep) {
       const dropped = `Not kept by ${name}: ${item.text}`;
       chat(hub).setRemembered(message, { ...item, hold: "dropped" }, dropped);
-      chat(hub).activity(r, { kind: "memory", label: dropped, memoryId: message.messageId });
+      // Dropped rules were never written to memory, so omit memoryId to avoid attaching a dead Undo button in Activity.
+      chat(hub).activity(r, { kind: "memory", label: dropped });
       state(hub, r);
       // Memory is as it was, but its waiting list is shorter: an open Instructions & memory reads it again.
       changed(hub, r, item.topic, caller.name);
@@ -285,16 +287,37 @@ export function register(tools: Registry): void {
         chat(hub).activity(r, { kind, memoryId, undone: true, label });
       }
     };
+    const emitRefreshedUndo = (
+      r: ProjectRef,
+      memoryId: string,
+      lineText: string,
+      meta: { allUndone: boolean; undoneItems: RememberedItem[] },
+    ) => {
+      if (!store(hub).projectGet(r)) return;
+      if (meta.allUndone) {
+        chat(hub).activity(r, { kind: "memory_refreshed", memoryId, undone: true, label: `Undid: ${lineText}` });
+      } else {
+        const one = meta.undoneItems.length === 1 ? meta.undoneItems[0] : undefined;
+        const label =
+          one !== undefined
+            ? one.forgotten === true
+              ? `Restored: ${one.text}`
+              : `Undid: ${one.text}`
+            : `Undid ${meta.undoneItems.length} memory changes`;
+        // Partial undo keeps the parent refresh active (with Undo all), so omit memoryId and undone on the parent.
+        chat(hub).activity(r, { kind: "memory", label });
+      }
+    };
     // A tidy's line on its person's Memory page: theirs to undo, whatever their grants on its machine.
     const page = pageLine(hub, input.messageId);
     if (page) {
       if (caller.person?.personId !== page.person) throw theirs(hub, page.person);
       const { line, person } = page;
       const stored = getMemoryChange(hub.db, line.messageId)?.change;
-      return undoRefreshed(hub, caller, line, line.memoryRefreshed as MemoryRefreshed, input.item, (now) => {
+      return undoRefreshed(hub, caller, line, line.memoryRefreshed as MemoryRefreshed, input.item, (now, meta) => {
         setPageLine(hub, person, { ...line, memoryRefreshed: now });
         if (stored) updateMemoryChange(hub.db, line.messageId, { ...stored, memoryRefreshed: now });
-        emitUndone(line.projectRef, "memory_refreshed", line.messageId, `Undid: ${line.text}`);
+        emitRefreshedUndo(line.projectRef, line.messageId, line.text, meta);
       });
     }
     const r = input.projectRef;
@@ -315,9 +338,9 @@ export function register(tools: Registry): void {
           state: "final",
           memoryRefreshed: stored.memoryRefreshed,
         } as ChatMessage;
-        return undoRefreshed(hub, caller, synthetic, stored.memoryRefreshed, input.item, (now) => {
+        return undoRefreshed(hub, caller, synthetic, stored.memoryRefreshed, input.item, (now, meta) => {
           updateMemoryChange(hub.db, stored.messageId, { ...stored, memoryRefreshed: now });
-          emitUndone(r, "memory_refreshed", stored.messageId, `Undid: ${stored.text}`);
+          emitRefreshedUndo(r, stored.messageId, stored.text, meta);
         });
       }
       const item = stored.remembered;
@@ -333,9 +356,9 @@ export function register(tools: Registry): void {
     const message = chat(hub).byId(input.messageId);
     if (!message || message.projectRef.machineId !== r.machineId || message.projectRef.projectId !== r.projectId) throw notFound();
     if (message.memoryRefreshed) {
-      return undoRefreshed(hub, caller, message, message.memoryRefreshed, input.item, (now) => {
+      return undoRefreshed(hub, caller, message, message.memoryRefreshed, input.item, (now, meta) => {
         chat(hub).setMemoryRefreshed(message, now);
-        emitUndone(r, "memory_refreshed", message.messageId, `Undid: ${message.text}`);
+        emitRefreshedUndo(r, message.messageId, message.text, meta);
       });
     }
     const item = message.remembered;

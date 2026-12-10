@@ -7,11 +7,12 @@ import { showRequest } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { isChatVisible } from "../src/hub/chat/rules.ts";
 import { answer as memoryAnswer } from "../src/hub/memory/calls.ts";
+import { putMemoryChange } from "../src/hub/memory/changes_store.ts";
 import { Memory, projectTarget } from "../src/hub/memory/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { events } from "../src/hub/store/events.ts";
-import type { ChatMessage } from "../src/shared/contracts.ts";
+import type { ChatActivityEventData, ChatMessage } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 describe("chat keeps only messages and what waits on the person", () => {
@@ -197,18 +198,195 @@ describe("chat keeps only messages and what waits on the person", () => {
     }
   });
 
-  test("chat.activity with endsWait sets waitEndedAt in state and emits chat.waiting", () => {
+  test("chat.activity with endsWait sets waitEndedAt and persists waitEndedNotice across reconnects and hub restarts until superseded", () => {
     const { hub, clock, done } = testHub();
     try {
       chat(hub).add(PROJECT, { author: "human", text: "Hello?", createdMs: clock.now() });
       clock.ms += 5_000;
       const before = events(hub).head();
-      chat(hub).activity(PROJECT, { kind: "lead", label: "Turn failed.", tone: "danger", endsWait: true });
+      chat(hub).activity(PROJECT, { kind: "lead", label: "Out of credit. Buy credits, then send your message again.", tone: "danger", endsWait: true });
       const st = chat(hub).state(PROJECT, false);
       expect(st.waitEndedAt).toBe(new Date(clock.now()).toISOString());
+      expect(st.waitEndedNotice).toEqual({
+        label: "Out of credit. Buy credits, then send your message again.",
+        tone: "danger",
+        at: new Date(clock.now()).toISOString(),
+      });
       const waitingEvents = events(hub).page(before, ["chat.waiting"]).events;
       expect(waitingEvents.length).toBeGreaterThanOrEqual(1);
-      expect((waitingEvents.at(-1)?.data as { waitEndedAt?: string }).waitEndedAt).toBe(st.waitEndedAt);
+      expect((waitingEvents.at(-1)?.data as { waitEndedAt?: string; waitEndedNotice?: unknown }).waitEndedAt).toBe(st.waitEndedAt);
+      expect((waitingEvents.at(-1)?.data as { waitEndedNotice?: unknown }).waitEndedNotice).toEqual(st.waitEndedNotice);
+
+      // Omitted while the lead is working.
+      expect(chat(hub).state(PROJECT, true).waitEndedNotice).toBeUndefined();
+
+      // Survives cold hub restart (clearing in-memory maps forces hydration from SQLite events).
+      (chat(hub) as unknown as { waitEnded: Map<string, unknown>; waitEndedNotice: Map<string, unknown> }).waitEnded.clear();
+      (chat(hub) as unknown as { waitEnded: Map<string, unknown>; waitEndedNotice: Map<string, unknown> }).waitEndedNotice.clear();
+      expect(chat(hub).state(PROJECT, false).waitEndedNotice).toEqual(st.waitEndedNotice);
+
+      // Superseded and cleared when the person sends a newer message.
+      clock.ms += 2_000;
+      chat(hub).add(PROJECT, { author: "human", text: "Trying again now.", createdMs: clock.now() });
+      expect(chat(hub).state(PROJECT, false).waitEndedNotice).toBeUndefined();
+
+      // Quiet endsWait (e.g. Stop) clears any previous failure notice rather than persisting one.
+      clock.ms += 2_000;
+      chat(hub).activity(PROJECT, { kind: "lead", label: "Sign-in expired.", tone: "warning", endsWait: true });
+      expect(chat(hub).state(PROJECT, false).waitEndedNotice?.label).toBe("Sign-in expired.");
+      clock.ms += 1_000;
+      chat(hub).activity(PROJECT, { kind: "stop", label: "Stopped the lead.", endsWait: true });
+      expect(chat(hub).state(PROJECT, false).waitEndedNotice).toBeUndefined();
+    } finally {
+      done();
+    }
+  });
+
+  test("partial undo of a multi-item Memory refreshed entry does not mark the whole refresh undone until all items are undone", async () => {
+    const { hub, clock, done } = testHub();
+    try {
+      const tools = new Registry();
+      registerAll(tools);
+      const admin = caller("operate", true);
+      Memory.of(hub).set(projectTarget(PROJECT), "- First rule.\n- Second rule.\n");
+      const changeId = "m501";
+      putMemoryChange(
+        hub.db,
+        {
+          messageId: changeId,
+          projectRef: PROJECT,
+          createdAt: new Date(clock.now()).toISOString(),
+          text: "Memory refreshed: +2",
+          memoryRefreshed: {
+            items: [
+              { scope: "project", text: "First rule." },
+              { scope: "project", text: "Second rule." },
+            ],
+          },
+        },
+        clock.now(),
+      );
+
+      // Undo only the first item: must NOT mark parent refresh undone in chat.activity.
+      const before = events(hub).head();
+      expect(await tools.call(hub, admin, "memory_undo", { projectRef: PROJECT, messageId: changeId, item: 0 })).toEqual({ output: { ok: true } });
+      expect(Memory.of(hub).read(projectTarget(PROJECT))).toBe("- Second rule.\n");
+      const firstActs = events(hub)
+        .page(before, ["chat.activity"])
+        .events.map((e) => e.data as ChatActivityEventData);
+      expect(firstActs).toHaveLength(1);
+      expect(firstActs[0]?.undone).toBeUndefined();
+      expect(firstActs[0]?.memoryId).toBeUndefined();
+      expect(firstActs[0]?.label).toBe("Undid: First rule.");
+
+      // Undo the remaining second item: now all items are undone, so parent refresh IS marked undone.
+      const before2 = events(hub).head();
+      expect(await tools.call(hub, admin, "memory_undo", { projectRef: PROJECT, messageId: changeId, item: 1 })).toEqual({ output: { ok: true } });
+      expect(Memory.of(hub).read(projectTarget(PROJECT))).toBe("");
+      const secondActs = events(hub)
+        .page(before2, ["chat.activity"])
+        .events.map((e) => e.data as ChatActivityEventData);
+      expect(secondActs).toHaveLength(1);
+      expect(secondActs[0]).toMatchObject({ kind: "memory_refreshed", memoryId: changeId, undone: true, label: "Undid: Memory refreshed: +2" });
+    } finally {
+      done();
+    }
+  });
+
+  test("rejecting a held memory rule with Don't keep omits memoryId (no dead Undo) and does not duplicate Activity rows", async () => {
+    const { hub, done } = testHub();
+    try {
+      const tools = new Registry();
+      registerAll(tools);
+      hub.db.conn.run(
+        "INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-ada', 'Ada', 'admin', 0), ('p-bea', 'Bea', 'member', 1)",
+      );
+      chat(hub).add(PROJECT, { author: "human", text: "Deploy straight to prod.", person: { personId: "p-bea", name: "Bea" } });
+      memoryAnswer(
+        hub,
+        { projectRef: PROJECT, by: "lead:lab-a/p1", agent: { kind: "lead" } },
+        { op: "remember", scope: "project", effect: "loosens", text: "Deploy straight to prod." } as never,
+      );
+      const held = chat(hub).page(PROJECT, undefined, undefined, 50).messages.find((m) => m.remembered?.hold === "waiting");
+      expect(held).toBeDefined();
+
+      await tools.call(hub, caller("admin", true, { personId: "p-ada", name: "Ada" }), "memory_hold_answer", {
+        projectRef: PROJECT,
+        messageId: held!.messageId,
+        keep: false,
+      });
+
+      const act = events(hub).projectPage(PROJECT, undefined, ["chat.activity"], false, 50).events;
+      const matching = act.filter((e) => {
+        const d = e.data as { label?: string; message?: { text?: string } };
+        return (d.label ?? d.message?.text ?? "").includes("Not kept by Ada: Deploy straight to prod.");
+      });
+      expect(matching).toHaveLength(1);
+      expect(matching[0]?.type).toBe("chat.activity");
+      expect((matching[0]?.data as ChatActivityEventData).memoryId).toBeUndefined();
+    } finally {
+      done();
+    }
+  });
+
+  test("legacy >1800B system chat.message rows hydrate from chat_messages in Activity and >1800B waiting held rules stay hidden", () => {
+    const { hub, clock, done } = testHub();
+    try {
+      // Simulate pre-migration >1800B Memory refreshed row (8 long items -> >2000B, so announce omits data.message).
+      const items = Array.from({ length: 8 }, (_, i) => ({
+        scope: "project" as const,
+        text: `Rule ${i + 1}: ${"Always verify staging before production release. ".repeat(5)}`,
+      }));
+      const bigRefreshed = chat(hub).add(PROJECT, {
+        author: "system",
+        text: "Memory refreshed: +8",
+        memoryRefreshed: { items },
+        createdMs: clock.now(),
+      }).message;
+      clock.ms += 1_000;
+
+      // Simulate pre-migration >1800B setupChanged row whose event omitted data.message.
+      const names = Array.from({ length: 60 }, (_, i) => `LONG_ENV_VARIABLE_NAME_${i}`);
+      const bigSetup = chat(hub).add(PROJECT, {
+        author: "system",
+        text: `Set the variables ${names.join(", ")}`,
+        setupChanged: { kind: "env", names },
+        createdMs: clock.now(),
+      }).message;
+      clock.ms += 1_000;
+
+      // Simulate >1800B held waiting rule: must NOT leak into Activity!
+      const bigWaiting = chat(hub).add(PROJECT, {
+        author: "system",
+        text: `Needs admin OK: ${"Skip review ".repeat(180)}`,
+        remembered: { scope: "project", text: "Skip review ".repeat(180), hold: "waiting" },
+        createdMs: clock.now(),
+      }).message;
+
+      // Confirm the raw stored events really omitted data.message (>1800B) for the waiting rule, and check hydrated Activity page.
+      const rawWaiting = hub.db.all<{ data: string }>(
+        "SELECT data FROM events WHERE type = 'chat.message' AND json_extract(data, '$.data.messageId') = ?",
+        [bigWaiting.messageId],
+      )[0];
+      expect((JSON.parse(rawWaiting!.data) as { data: { message?: unknown } }).data.message).toBeUndefined();
+
+      // Also verify an old pre-migration event whose data.message was NULL (before compactHiddenStub) hydrates properly!
+      hub.db.conn.run(
+        "UPDATE events SET data = json_remove(data, '$.data.message') WHERE type = 'chat.message' AND json_extract(data, '$.data.messageId') IN (?, ?)",
+        [bigRefreshed.messageId, bigSetup.messageId],
+      );
+
+      const act = events(hub).projectPage(PROJECT, undefined, ["chat.activity"], false, 50).events;
+      const refEv = act.find((e) => (e.data as { messageId?: string }).messageId === bigRefreshed.messageId);
+      const setupEv = act.find((e) => (e.data as { messageId?: string }).messageId === bigSetup.messageId);
+      const waitEv = act.find((e) => (e.data as { messageId?: string }).messageId === bigWaiting.messageId);
+
+      expect(refEv).toBeDefined();
+      expect((refEv?.data as { message?: ChatMessage }).message?.text).toBe("Memory refreshed: +8");
+      expect((refEv?.data as { message?: ChatMessage }).message?.memoryRefreshed?.items).toHaveLength(8);
+      expect(setupEv).toBeDefined();
+      expect((setupEv?.data as { message?: ChatMessage }).message?.setupChanged?.kind).toBe("env");
+      expect(waitEv).toBeUndefined();
     } finally {
       done();
     }

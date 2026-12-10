@@ -3,6 +3,7 @@ import {
   activeTransientStatus,
   isChatVisible,
   latestLeadAt,
+  pickTransientStatus,
   TRANSIENT_STATUS_MS,
   transientStatusExpiryMs,
   type TransientStatus,
@@ -87,6 +88,18 @@ describe("activeTransientStatus", () => {
     expect(activeTransientStatus(fail, { nowMs: T0 + 600_000, working: true })).toBeUndefined();
     expect(activeTransientStatus(fail, { nowMs: T0 + 600_000, askedMs: T0 + 1_000 })).toBeUndefined();
     expect(activeTransientStatus(fail, { nowMs: T0 + 600_000, latestLeadMs: T0 + 1_000 })).toBeUndefined();
+  });
+
+  test("persisted waitEndedNotice survives reload/snapshot without live events and clears on sending, working, or newer message", () => {
+    const notice = { label: "Out of credit. Buy credits, then send again.", tone: "danger" as const, at: new Date(T0).toISOString() };
+    const picked = pickTransientStatus(undefined, notice);
+    expect(picked).toMatchObject({ label: notice.label, tone: "danger", endsWait: true, eventMs: T0 });
+    expect(transientStatusExpiryMs(picked)).toBeUndefined();
+    expect(activeTransientStatus(picked, { nowMs: T0 + 3_600_000 })).toEqual(picked);
+    expect(activeTransientStatus(picked, { nowMs: T0 + 3_600_000, sending: true })).toBeUndefined();
+    expect(activeTransientStatus(picked, { nowMs: T0 + 3_600_000, working: true })).toBeUndefined();
+    expect(activeTransientStatus(picked, { nowMs: T0 + 3_600_000, askedMs: T0 + 1_000 })).toBeUndefined();
+    expect(activeTransientStatus(picked, { nowMs: T0 + 3_600_000, latestLeadMs: T0 + 1_000 })).toBeUndefined();
   });
 
   test("latestLeadAt ignores open cards and streaming bubbles", () => {

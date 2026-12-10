@@ -84,4 +84,45 @@ describe("mobile chat keeps only messages and open waits, and shows transient st
     });
     expect(s.chatStates[KEY]?.lastSeq).toBe(1);
   });
+
+  test("persisted waitEndedNotice in snapshot stays visible on mobile after reconnect/reopen until superseded", () => {
+    const failAt = new Date(T0 + 5_000).toISOString();
+    const s = reduce(
+      {
+        ...initial({ phase: "live", hub: "http://127.0.0.1:4790", protocol: 1, version: "0.1.0" }),
+        chats: { [KEY]: { ...emptyChat, messages: [msg(1, "human", "Ship it?")] } },
+      },
+      {
+        t: "frame",
+        nowMs: T0 + 60_000,
+        frame: {
+          t: "snapshot",
+          snapshot: {
+            cursor: 50,
+            machines: [],
+            projects: [],
+            attention: [],
+            chats: [
+              {
+                projectRef: REF,
+                needsYou: false,
+                leadWorking: false,
+                lastSeq: 1,
+                lastMessageAt: new Date(T0 + 1_000).toISOString(),
+                waitEndedAt: failAt,
+                waitEndedNotice: { label: "Sign in to Claude again in Settings › AI.", tone: "danger", at: failAt },
+              },
+            ],
+          },
+        },
+      },
+    );
+    expect(s.chatActivity).toBeUndefined();
+    expect(transientStatusIn(s, KEY, T0 + 3_600_000)).toMatchObject({
+      label: "Sign in to Claude again in Settings › AI.",
+      tone: "danger",
+      endsWait: true,
+    });
+    expect(chatWakeIn(s, KEY, false, T0 + 60_000)).toBeUndefined();
+  });
 });

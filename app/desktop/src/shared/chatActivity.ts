@@ -2,7 +2,7 @@
 // Chat keeps only messages (human, lead, agent/relay) and items waiting on the person (open approval cards,
 // open sign-in/secret forms, open 1Password import cards, and held memory rules waiting for an admin's OK).
 // Every other system line passes as a transient status under the lead's bubble and lives in Activity.
-import type { ChatActivityKind, ChatMessage } from "./contracts";
+import type { ChatActivityKind, ChatMessage, ChatWaitNotice } from "./contracts";
 
 /** How long a quiet transient status (e.g. "Remembered: …", "Stopped the lead.") stays visible before clearing. */
 export const TRANSIENT_STATUS_MS = 4_500;
@@ -56,6 +56,30 @@ export const isStickyStatus = (s: Pick<TransientStatus, "endsWait" | "tone">): b
 export const transientStatusExpiryMs = (s: TransientStatus | undefined): number | undefined =>
   s === undefined || isStickyStatus(s) ? undefined : s.receivedAtMs + TRANSIENT_STATUS_MS;
 
+/** Projects a hub-persisted `ProjectChatState.waitEndedNotice` into a sticky `TransientStatus`. */
+export function noticeStatusOf(notice: ChatWaitNotice | undefined): TransientStatus | undefined {
+  if (notice === undefined) return undefined;
+  const eventMs = ms(notice.at);
+  if (eventMs === undefined) return undefined;
+  return {
+    seq: 0,
+    label: notice.label,
+    kind: "lead",
+    tone: notice.tone,
+    endsWait: true,
+    eventMs,
+    receivedAtMs: eventMs,
+  };
+}
+
+/** Chooses the newest transient status between a live `chat.activity` event and a persisted `waitEndedNotice`. */
+export function pickTransientStatus(live: TransientStatus | undefined, persisted: ChatWaitNotice | undefined): TransientStatus | undefined {
+  const fallback = noticeStatusOf(persisted);
+  if (live === undefined) return fallback;
+  if (fallback === undefined) return live;
+  return live.eventMs >= fallback.eventMs ? live : fallback;
+}
+
 /**
  * Returns `status` while it should currently show under the lead's bubble, or undefined once superseded or expired.
  */
@@ -64,12 +88,14 @@ export function activeTransientStatus(
   opts: {
     readonly nowMs: number;
     readonly working?: boolean | undefined;
+    readonly sending?: boolean | undefined;
     readonly askedMs?: number | undefined;
     readonly latestLeadMs?: number | undefined;
   },
 ): TransientStatus | undefined {
   if (status === undefined) return undefined;
-  // A newer message from the person supersedes any earlier status.
+  // An in-flight send or newer message from the person supersedes any earlier status.
+  if (opts.sending === true) return undefined;
   if (opts.askedMs !== undefined && opts.askedMs > status.eventMs) return undefined;
   if (isStickyStatus(status)) {
     if (opts.working === true) return undefined;

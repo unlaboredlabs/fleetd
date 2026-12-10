@@ -148,7 +148,14 @@ const VERSIONS = `CREATE TEMP TABLE IF NOT EXISTS chat_versions (machine_id TEXT
     INSERT OR REPLACE INTO chat_versions VALUES (OLD.machine_id, OLD.project_id, random()); END;`;
 
 /** What a project's chat state takes from its messages, kept until they change (`Chat.state`). */
-type StateParts = { version: number | null | undefined; last?: ChatMessage; openItems: ChatOpenItem[]; waiting: (PersonId | undefined)[]; humanMs?: number };
+type StateParts = {
+  version: number | null | undefined;
+  last?: ChatMessage;
+  openItems: ChatOpenItem[];
+  waiting: (PersonId | undefined)[];
+  humanMs?: number;
+  leadMs?: number;
+};
 
 /** The hub's chat, `chat(hub)`. */
 export const chat = (hub: Hub) => hub.area("chat", (h) => new Chat(h));
@@ -169,8 +176,10 @@ export class Chat {
   private readonly states = new Map<string, StateParts>();
   /** Per project, its lead's status line as kept (`checklist`'s `status`), read once; null for none. */
   private readonly statuses = new Map<string, { line: string; atMs: number } | null>();
-  /** Per project, when the hub last ended a wait on the person's message without a lead reply (`endsWait`). */
-  private readonly waitEnded = new Map<string, number>();
+  /** Per project, when the hub last ended a wait on the person's message without a lead reply (`endsWait`); null if hydrated and none. */
+  private readonly waitEnded = new Map<string, number | null>();
+  /** Per project, latest actionable warning/danger notice that ended a wait (survives reconnects/reloads/other devices). */
+  private readonly waitEndedNotice = new Map<string, { label: string; tone: "warning" | "danger"; atMs: number } | null>();
   /** Recent activity `source` dedupe keys (`<project>\0<source>`), bounded. */
   private readonly seenActivity = new Set<string>();
 
@@ -353,6 +362,13 @@ export class Chat {
   add(r: ProjectRef, n: NewMessage): { message: ChatMessage; created: boolean } {
     const { message, created } = this.insertQuiet(r, n);
     if (created) {
+      if (
+        message.history === undefined &&
+        (message.author === "human" ||
+          (message.author === "lead" && message.state === "final" && message.item === undefined && message.vaultImport === undefined))
+      ) {
+        this.waitEndedNotice.set(key(r), null);
+      }
       this.landed(n.source, n.nudge, message);
       this.announce(message);
       this.mirrorMentionReply(message);
@@ -388,7 +404,15 @@ export class Chat {
       ...(input.skillName !== undefined ? { skillName: jsTake(input.skillName, 120) } : {}),
     };
     const now = this.now();
-    if (input.endsWait === true) this.waitEnded.set(key(r), now);
+    if (input.endsWait === true) {
+      const k = key(r);
+      this.waitEnded.set(k, now);
+      if (input.tone === "warning" || input.tone === "danger") {
+        this.waitEndedNotice.set(k, { label, tone: input.tone, atMs: now });
+      } else {
+        this.waitEndedNotice.set(k, null);
+      }
+    }
     events(this.hub).append({
       at: isoMs(now),
       type: "chat.activity",
@@ -672,6 +696,9 @@ export class Chat {
       if (m.author === "lead") {
         if (leadParts) m.parts = leadParts;
         else delete m.parts;
+        if (m.item === undefined && m.vaultImport === undefined && m.history === undefined) {
+          this.waitEndedNotice.set(key(m.projectRef), null);
+        }
       }
       m.text = final;
       m.state = "final";
@@ -940,14 +967,31 @@ export class Chat {
       for (const m of held) for (const a of admins) if (openItems.length < CHAT_OPEN_ITEMS_MAX) openItems.push({ messageId: m.messageId, kind: "memory_hold", for: a });
       const waiting = [...waiters(this.asked(r), open), ...held.flatMap(() => admins)];
       const human = parseMs(this.lastHuman(r)?.createdAt ?? "");
-      parts = { version, ...(recent.length > 0 ? { last: recent[recent.length - 1] } : {}), openItems, waiting, ...(human !== undefined ? { humanMs: human } : {}) };
+      const leadMs = this.lastLeadReplyMs(r);
+      parts = {
+        version,
+        ...(recent.length > 0 ? { last: recent[recent.length - 1] } : {}),
+        openItems,
+        waiting,
+        ...(human !== undefined ? { humanMs: human } : {}),
+        ...(leadMs !== undefined ? { leadMs } : {}),
+      };
       if (version !== undefined) this.states.set(k, parts);
     }
     const { last, openItems } = parts;
     const waits = waitsFor(parts.waiting, (p) => this.onHub(p));
     const nudges = this.nudgesListed(r);
     const status = statusShown(this.statusOf(r), parts.humanMs);
-    const waitEnded = this.waitEnded.get(k);
+    this.loadWaitEnded(r);
+    const waitEnded = this.waitEnded.get(k) ?? undefined;
+    const rawNotice = this.waitEndedNotice.get(k) ?? undefined;
+    const waitEndedNotice =
+      !leadWorking &&
+      rawNotice !== undefined &&
+      (parts.humanMs === undefined || rawNotice.atMs >= parts.humanMs) &&
+      (parts.leadMs === undefined || rawNotice.atMs >= parts.leadMs)
+        ? { label: rawNotice.label, tone: rawNotice.tone, at: isoMs(rawNotice.atMs) }
+        : undefined;
     return {
       projectRef: r,
       needsYou: waits.needsYou,
@@ -961,7 +1005,53 @@ export class Chat {
       ...(nudges.length > 0 ? { nudges } : {}),
       ...(status ? { status: { line: status.line, at: isoMs(status.atMs) } } : {}),
       ...(waitEnded !== undefined ? { waitEndedAt: isoMs(waitEnded) } : {}),
+      ...(waitEndedNotice !== undefined ? { waitEndedNotice } : {}),
     } as ProjectChatState;
+  }
+
+  /** Lazily hydrates the latest `endsWait` `chat.activity` from SQLite after a hub restart. */
+  private loadWaitEnded(r: ProjectRef): void {
+    const k = key(r);
+    if (this.waitEnded.has(k)) return;
+    const row = this.db.conn
+      .query<{ created_ms: number; data: string }, [string, string]>(
+        `SELECT created_ms, data FROM events
+          WHERE machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
+            AND type = 'chat.activity' AND json_extract(data, '$.data.endsWait') = 1
+          ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(r.machineId, r.projectId);
+    if (!row) {
+      this.waitEnded.set(k, null);
+      this.waitEndedNotice.set(k, null);
+      return;
+    }
+    this.waitEnded.set(k, row.created_ms);
+    let notice: { label: string; tone: "warning" | "danger"; atMs: number } | null = null;
+    try {
+      const parsed = JSON.parse(row.data) as { data?: { label?: unknown; tone?: unknown } };
+      const d = parsed.data;
+      if (typeof d?.label === "string" && d.label.length > 0 && (d.tone === "warning" || d.tone === "danger")) {
+        notice = { label: d.label, tone: d.tone, atMs: row.created_ms };
+      }
+    } catch {}
+    this.waitEndedNotice.set(k, notice);
+  }
+
+  /** Hub epoch ms of the newest visible final lead reply (ignoring open cards/history), or undefined. */
+  private lastLeadReplyMs(r: ProjectRef): number | undefined {
+    const row = this.db.conn
+      .query<{ ms: number | null }, [string, string]>(
+        `SELECT MAX(created_ms) AS ms FROM chat_messages
+          WHERE machine_id = ?1 AND project_id = ?2
+            AND json_extract(data, '$.author') = 'lead'
+            AND json_extract(data, '$.state') = 'final'
+            AND json_extract(data, '$.item') IS NULL
+            AND json_extract(data, '$.vaultImport') IS NULL
+            AND json_extract(data, '$.history') IS NULL`,
+      )
+      .get(r.machineId, r.projectId);
+    return row?.ms ?? undefined;
   }
 
   /** The project's status line as its lead last wrote it (status_line.ts), whether or not a person wrote since. */
@@ -1131,6 +1221,8 @@ export class Chat {
       (state.nudges ?? []).map((n) => n.messageId),
       state.status?.line ?? null,
       state.waitEndedAt ?? null,
+      state.waitEndedNotice?.at ?? null,
+      state.waitEndedNotice?.label ?? null,
     ]);
     const k = key(state.projectRef);
     const before = this.said.get(k);
