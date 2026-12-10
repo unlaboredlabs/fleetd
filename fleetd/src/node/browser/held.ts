@@ -55,6 +55,7 @@ export const localBox: KeptBox = {
   dial: (host, port) =>
     new Promise<Duplex>((resolve, reject) => {
       const s = connect(port, host);
+      s.setNoDelay(true);
       s.once("connect", () => resolve(s)).once("error", reject);
     }),
 };

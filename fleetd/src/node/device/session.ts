@@ -9,7 +9,6 @@ import type { BrowserAction, BrowserControl } from "../../shared/contracts.ts";
 import { RECORDING_FILES } from "../../shared/screens_wire.ts";
 import { appendAction, files as recordedFiles, type Meta, Mp4Sink, Scrub, type Steps, writeMeta } from "../browser/record.ts";
 import { mkdirPrivate } from "../config.ts";
-import { LINK_SHARE, MAX_KBPS } from "../screen/live.ts";
 import { controlPath, release } from "./agent_device.ts";
 import type { Lent } from "./emulator.ts";
 import { type Frame, type Input, Stream } from "./scrcpy.ts";
@@ -21,10 +20,9 @@ const RESULT_CHARS = 500;
 /** Where the node keeps device recordings until the hub has them. */
 export const recordingsDir = (home: string) => join(deviceDir(home), "recordings");
 
-/** The watchers' slowest link must carry this much (kbit/s, the hub's word) for the device's H.264 to go to them as it
- * comes: its bit rate (scrcpy_wire.ts VIDEO_BIT_RATE) at the share of a link H.264 may take. A slower one gets JPEGs
- * fitted to it. */
-export const PASSTHROUGH_KBPS = Math.ceil(MAX_KBPS / LINK_SHARE);
+/** The watchers' slowest link must carry this much (kbit/s, the hub's word) for the device's native H.264 to go to
+ * them as it comes; slower links get JPEGs fitted to them. */
+export const PASSTHROUGH_KBPS = 1_000;
 /** Once on H.264, the watchers keep it down to this share of PASSTHROUGH_KBPS: a link that wavers around it doesn't flip
  * between the two, each flip a reset of the device's encoder or a decoder started. */
 export const KEEP_SHARE = 0.8;

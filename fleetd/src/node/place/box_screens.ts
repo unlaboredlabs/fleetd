@@ -49,6 +49,8 @@ export class BoxDisplay implements Lent {
   readonly backend = "box";
   readonly inBox = true;
   #dropped = false;
+  /** The initial X11 connection verified during `start`, handed straight to the first `connect()` without a second handshake. */
+  #initialX: X | undefined;
 
   private constructor(
     private readonly box: ScreenBox,
@@ -61,37 +63,49 @@ export class BoxDisplay implements Lent {
 
   /** A new display in the box. Throws at once, before it waits on anything, when the box lacks what it needs. */
   static async start(box: ScreenBox): Promise<BoxDisplay> {
-    const lacks = await missingIn(box);
-    if (lacks) throw new Error(lacks);
     const dir = `/tmp/fleetd-desktop-${hex(6)}`;
     const n = 100 + (randomBytes(2).readUInt16LE(0) % 400);
     const at = port();
     const cookie = new Uint8Array(randomBytes(16));
     const d = new BoxDisplay(box, dir, `:${n}`, at, cookie);
     const socket = `/tmp/.X11-unix/X${n}`;
+    // Check required programs and create the display folder in one box RPC.
+    const checkAndMkdir = await sh(
+      box,
+      `lacks=""; for p in ${NEEDS.join(" ")}; do command -v "$p" >/dev/null 2>&1 || lacks="$lacks $p"; done; if [ -n "$lacks" ]; then echo "MISSING:$lacks"; else mkdir -p ${shq(`${dir}/home`)} && chmod 700 ${shq(dir)}; fi`,
+    );
+    const missingLine = checkAndMkdir
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.startsWith("MISSING:"));
+    if (missingLine) {
+      const lacks = missingLine.slice("MISSING:".length).trim().split(/\s+/).filter((l) => NEEDS.includes(l));
+      if (lacks.length) throw new Error(`the agent's box has no ${lacks.join(", ")}, which a desktop needs there`);
+    }
     try {
-      await sh(box, `mkdir -p ${shq(`${dir}/home`)} && chmod 700 ${shq(dir)}`);
-      await box.write(`${dir}/xauth`, xauth(cookie), 0o600);
       const env = Object.entries(d.env())
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ");
-      await box.write(
-        `${dir}/start.sh`,
-        enc(
-          [
-            `cd ${shq(dir)}`,
-            `Xvfb :${n} -screen 0 ${SIZE[0]}x${SIZE[1]}x24 -nolisten tcp -noreset -auth ${shq(`${dir}/xauth`)} >xvfb.log 2>&1 &`,
-            `i=0; while [ ! -S ${socket} ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done`,
-            `${env} openbox >wm.log 2>&1 &`,
-            `exec socat TCP-LISTEN:${at},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:${socket}`,
-            "",
-          ].join("\n"),
+      await Promise.all([
+        box.write(`${dir}/xauth`, xauth(cookie), 0o600),
+        box.write(
+          `${dir}/start.sh`,
+          enc(
+            [
+              `cd ${shq(dir)}`,
+              `Xvfb :${n} -screen 0 ${SIZE[0]}x${SIZE[1]}x24 -nolisten tcp -noreset -auth ${shq(`${dir}/xauth`)} >xvfb.log 2>&1 &`,
+              `i=0; while [ ! -S ${socket} ] && [ $i -lt 2000 ]; do sleep 0.01; i=$((i+1)); done`,
+              `${env} openbox >wm.log 2>&1 &`,
+              `exec socat TCP-LISTEN:${at},bind=127.0.0.1,fork,reuseaddr,nodelay UNIX-CONNECT:${socket}`,
+              "",
+            ].join("\n"),
+          ),
+          0o700,
         ),
-        0o700,
-      );
+      ]);
       await detach(box, `${dir}/start.sh`, `${dir}/session.pid`);
-      // Answers once Xvfb took its socket: the first connect checks the cookie too.
-      (await d.connect()).close();
+      // Answers once Xvfb took its socket: keep this verified connection for the immediate `connect()` call.
+      d.#initialX = await d.connect();
     } catch (e) {
       const said = await sh(box, `tail -c 600 ${shq(`${dir}/xvfb.log`)} 2>/dev/null || true`).catch(() => "");
       await sweep(box, dir);
@@ -129,6 +143,11 @@ export class BoxDisplay implements Lent {
 
   /** The node's own X11 connection to it. */
   connect(): Promise<X> {
+    if (this.#initialX) {
+      const x = this.#initialX;
+      this.#initialX = undefined;
+      return Promise.resolve(x);
+    }
     return X.connect(() => dialUntil(this.box, this.at), this.cookie);
   }
 
@@ -173,6 +192,8 @@ export class BoxDisplay implements Lent {
   async drop(): Promise<void> {
     if (this.#dropped) return;
     this.#dropped = true;
+    this.#initialX?.close();
+    this.#initialX = undefined;
     await sweep(this.box, this.dir);
   }
 }

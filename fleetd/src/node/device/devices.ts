@@ -46,6 +46,7 @@ import {
 } from "../place/box_emulator.ts";
 import { deviceInput, Pump } from "./live.ts";
 import { type Frame, messages } from "./scrcpy_wire.ts";
+import { toBrowserFrame } from "../screen/live.ts";
 
 /** A session no step touched this long ends (DeviceHost `idleMinutes`, else 30). */
 const IDLE_MINUTES = 30;
@@ -122,8 +123,14 @@ type Open = {
   touched: number;
   link?: PartLink;
   newest?: Frame;
+  newestH264?: Frame;
   size?: [number, number];
   pump?: Pump;
+  wantVideo: boolean;
+  /** True when the session's recording video needs JPEG frames (no `.h264`, or `.h264` returned false). */
+  needRecordJpeg: boolean;
+  /** True once native H.264 packets have arrived from the part (false for JPEG-only parts). */
+  hasH264: boolean;
   pressed: boolean;
   ticker?: Timer;
   /** Set once it ends or this holder lets go: a late frame or drop starts nothing. */
@@ -292,6 +299,9 @@ export class AndroidSessions {
       recording,
       scrub: new Scrub(this.host.secrets(s.thread)),
       touched: Date.now(),
+      wantVideo: true,
+      needRecordJpeg: recording.video !== undefined && typeof recording.video.h264 !== "function",
+      hasH264: false,
       pressed: false,
       over: false,
       redials: 0,
@@ -311,6 +321,11 @@ export class AndroidSessions {
     this.host.changed?.(entry.thread);
   }
 
+  /** Whether the box part can skip decoding JPEGs (neither the recording nor the live watcher needs JPEG). */
+  private h264Only(entry: Open): boolean {
+    return !entry.needRecordJpeg && (entry.pump === undefined || entry.wantVideo);
+  }
+
   /** Dials the session's part, its frames into the recording and to whoever watches. */
   private async connect(entry: Open, ms?: number): Promise<void> {
     const events: PartEvents = {
@@ -322,7 +337,25 @@ export class AndroidSessions {
         const frame: Frame = { seq, jpeg, width: size[0], height: size[1], atMs: this.offsetMs(entry) };
         entry.newest = frame;
         entry.recording.video?.frame(jpeg, frame.atMs);
-        entry.pump?.offer(frame);
+        // Feed JPEGs to the live watcher when it wants JPEG, or when the part is JPEG-only (no H.264 received).
+        if (!entry.wantVideo || !entry.hasH264) entry.pump?.offer(frame);
+      },
+      h264: (seq, key, width, height, data) => {
+        if (entry.over) return;
+        entry.hasH264 = true;
+        entry.size = [width, height];
+        const atMs = this.offsetMs(entry);
+        const frame: Frame = { seq, jpeg: new Uint8Array(0), width, height, atMs, video: { data, key } };
+        if (key) entry.newestH264 = frame;
+        if (entry.recording.video && !entry.needRecordJpeg) {
+          const took = entry.recording.video.h264?.(data, key, [width, height], atMs);
+          if (took !== true) {
+            // Recording only accepts JPEGs: keep H.264 flowing for live viewers while enabling JPEG decode for recording.
+            entry.needRecordJpeg = true;
+            entry.link?.want(false, false);
+          }
+        }
+        if (entry.wantVideo) entry.pump?.offer(frame);
       },
       note: (text) => {
         if (!entry.over) this.addNote(entry, `no video or live view: ${text}`);
@@ -341,6 +374,7 @@ export class AndroidSessions {
     if (!link.open) return void this.redial(entry);
     entry.link = link;
     entry.linkedAt = Date.now();
+    link.want(this.h264Only(entry), entry.pump !== undefined);
   }
 
   /**
@@ -502,14 +536,22 @@ export class AndroidSessions {
     if (!frame.on) {
       entry.pump?.stop();
       entry.pump = undefined;
+      entry.link?.want(this.h264Only(entry), false);
       return;
     }
+    const wantVideo = frame.video === true;
+    const switched = entry.wantVideo !== wantVideo;
+    entry.wantVideo = wantVideo;
     if (entry.pump) {
       entry.pump.kbps = frame.kbps;
+      entry.pump.relay = frame.relay;
+      if (switched || frame.key) entry.link?.want(this.h264Only(entry), frame.key === true || wantVideo);
       return;
     }
-    entry.pump = new Pump(entry.id, () => entry.control, (f) => this.host.send({ t: "browser_frame", ...f }), frame.kbps);
-    if (entry.newest) entry.pump.offer(entry.newest);
+    entry.pump = new Pump(entry.id, () => entry.control, (f) => this.host.send(toBrowserFrame(f)), frame.kbps, frame.relay);
+    entry.link?.want(this.h264Only(entry), true);
+    const initial = wantVideo && entry.hasH264 ? entry.newestH264 : entry.newest;
+    if (initial) entry.pump.offer(initial);
   }
 
   /** A person's input, while they have control: one finger, a scroll, a key or text, to the part. */

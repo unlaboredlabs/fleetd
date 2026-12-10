@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HubFrame } from "../../../shared/hub";
+import { frameBytesOf, type HubFrame } from "../../../shared/hub";
 import type { DataLayer } from "../../src/data/queries";
 import { RETRY_MS, RTC_FEATURE, RtcViewer, watchPeer, type RtcSeams } from "./rtc";
 
@@ -118,7 +118,9 @@ describe("a screen's peer", () => {
     expect(h.viewer.input({ kind: "key", action: "down", key: "a" })).toBe(false);
     p.deliver(head(5, 5));
     p.deliver(new Uint8Array([0, 0, 0, 1, 0x67]).buffer);
-    expect(h.frames).toEqual([{ t: "browser_frame", rtc: true, frame: { sessionId: S, seq: 5, width: 800, height: 600, control: "agent", key: true, link: -1, h264B64: btoa("\u0000\u0000\u0000\u0001g") } }]);
+    expect(h.frames).toEqual([{ t: "browser_frame", rtc: true, frame: { sessionId: S, seq: 5, width: 800, height: 600, control: "agent", key: true, link: -1, h264B64: "" } }]);
+    const firstFrame = there(h.frames[0]);
+    expect(firstFrame.t === "browser_frame" ? [...(frameBytesOf(firstFrame.frame) ?? [])] : []).toEqual([0, 0, 0, 1, 0x67]);
     expect(h.watches).toEqual([peer]);
     expect(p.channel("input").sent).toEqual([JSON.stringify({ t: "ack", seq: 5 })]);
     // A JPEG in two pieces, a heartbeat between.

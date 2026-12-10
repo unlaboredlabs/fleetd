@@ -40,6 +40,7 @@ import type { Simctl } from "./simctl.ts";
 import type { SimDevice } from "./controls.ts";
 import { iosDir } from "./wrapper.ts";
 import * as perf from "../../screen/perf.ts";
+import { toBrowserFrame } from "../../screen/live.ts";
 
 /** The start of a result's text the action log keeps. */
 const RESULT_CHARS = 500;
@@ -587,13 +588,14 @@ export class SimScreens {
     const on = this.pumps.get(screen.id);
     if (on) {
       on.pump.kbps = frame.kbps;
+      on.pump.relay = frame.relay;
       // A new H.264 watcher (the hub's `key`), a lost frame, or a switch to H.264: the screen now, then a keyframe. A
       // JPEG watcher that may be new gets the newest picture; a budget told again costs nothing more.
       if (frame.key || (switched && frame.video)) return screen.key();
       if (!frame.video && screen.newest) on.pump.offer(screen.newest);
       return;
     }
-    const pump = new Pump(screen.id, () => screen.control(), (f) => this.link.send({ t: "browser_frame", ...f }), frame.kbps);
+    const pump = new Pump(screen.id, () => screen.control(), (f) => this.link.send(toBrowserFrame(f)), frame.kbps, frame.relay);
     // The Mac's VideoToolbox makes a simulator's H.264 (../../screen/perf.ts).
     if (frame.video) perf.note(screen.id, { encoder: "hardware" });
     const stop = screen.watch((f) => pump.offer(f));

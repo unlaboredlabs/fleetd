@@ -24,6 +24,7 @@ import { createServer, type Socket } from "node:net";
 import type { BrowserControl, BrowserFrame } from "../../shared/contracts.ts";
 import type { Recording, Video } from "../browser/recording.ts";
 import { machineLoad } from "../screen/load.ts";
+import { materializeBase64 } from "../screen/live.ts";
 import { liveEncoder } from "../screen/x264.ts";
 import { lines, send } from "./picture_link.ts";
 import type { LiveFrame, Lent, VideoKind, Watching } from "./screen.ts";
@@ -68,6 +69,7 @@ export async function serve(o: ServeOptions): Promise<void> {
   const done = Promise.withResolvers<void>();
   const server = createServer((s) => {
     if (taken) return void s.destroy();
+    s.setNoDelay(true);
     let authed = false;
     let session: Served | undefined;
     const end = () => {
@@ -165,8 +167,20 @@ export async function serve(o: ServeOptions): Promise<void> {
     const watchAs = (f: BrowserWatchFrame) => {
       if (!f.on) return session.setWatcher(undefined);
       const fps = f.fps === undefined ? {} : { fps: f.fps };
-      if (!session.watched()) session.setWatcher({ kbps: f.kbps, video: f.video === true, ...fps, send: (frame) => peers.frame(frame) && send(s, { live: liveOf(frame) }) });
-      else session.setBudget(f.kbps, f.video === true, f.fps);
+      const relay = f.relay === false ? { relay: false as const } : {};
+      if (!session.watched()) {
+        session.setWatcher({
+          kbps: f.kbps,
+          video: f.video === true,
+          ...fps,
+          ...relay,
+          send: (frame) => {
+            if (!peers.frame(frame)) return;
+            materializeBase64(frame);
+            send(s, { live: liveOf(frame) });
+          },
+        });
+      } else session.setBudget(f.kbps, f.video === true, f.fps, f.relay);
       if (f.key) session.key();
     };
     session.open();

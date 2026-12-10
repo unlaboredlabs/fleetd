@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { attachFrameBytes } from "../../../shared/hub";
 import { chunkOf, CODEC, unread } from "./video";
 
 const base = { sessionId: "B68722f97b065412024c7cda6c636fd9a", width: 1206, height: 2622, control: "agent" as const };
@@ -15,6 +16,10 @@ describe("a live screen's H.264", () => {
     expect([...(first?.data as Uint8Array)]).toEqual([0, 0, 0, 1, 0x67]);
     expect(chunkOf(delta, true)?.type).toBe("delta");
     expect(chunkOf({ ...base, seq: 6, jpegB64: "AA==" }, true)).toBeUndefined();
+    // Raw bytes attached from WebRTC go straight into EncodedVideoChunk without base64 decoding.
+    const raw = new Uint8Array([0, 0, 0, 1, 0x65, 0x88]);
+    const rawChunk = chunkOf(attachFrameBytes({ ...base, seq: 7, h264B64: "", key: true }, raw), false);
+    expect(rawChunk?.data).toBe(raw);
     // A High profile decoder: it takes what VideoToolbox (Main) and x264 (High) make.
     expect(CODEC.startsWith("avc1.64")).toBe(true);
   });

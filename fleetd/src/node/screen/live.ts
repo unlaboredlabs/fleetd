@@ -27,6 +27,39 @@ export type Command =
  * (`picture`, where the stream says it) may be smaller. */
 export type StreamFrame = { kind: "jpeg" | "h264"; key: boolean; screen: [number, number]; picture?: [number, number]; data: Uint8Array };
 
+const rawPayloads = new WeakMap<object, Uint8Array>();
+
+/** Attaches the raw binary payload (`jpeg` or `h264`) to a `BrowserFrame` so in-process consumers (WebRTC `Peers`,
+ * `perf.stamp`) read it directly without base64-encoding and immediately decoding it back. */
+export function attachBytes<T extends object>(frame: T, data: Uint8Array): T {
+  rawPayloads.set(frame, data);
+  return frame;
+}
+
+/** The raw binary payload attached to `frame`, if its producer attached it. */
+export const rawBytesOf = (frame: object): Uint8Array | undefined => rawPayloads.get(frame);
+
+/** Copies any attached raw binary payload from `from` onto `to` and returns `to`. */
+export function carryBytes<T extends object>(to: T, from: object): T {
+  const raw = rawPayloads.get(from);
+  if (raw !== undefined) rawPayloads.set(to, raw);
+  return to;
+}
+
+/** Wraps a `BrowserFrame` as a node-to-hub `{ t: "browser_frame", ...frame }` message while preserving its attached raw bytes. */
+export function toBrowserFrame<T extends object>(frame: T): { t: "browser_frame" } & T {
+  return carryBytes({ t: "browser_frame", ...frame }, frame);
+}
+
+/** Fills `h264B64` / `jpegB64` from the attached raw payload when a producer left it empty for a direct-only peer
+ * (`relay: false`) and the frame now needs to cross the JSON socket. */
+export function materializeBase64(frame: { h264B64?: string; jpegB64?: string }): void {
+  const raw = rawPayloads.get(frame);
+  if (raw === undefined) return;
+  if (frame.h264B64 === "") frame.h264B64 = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("base64");
+  else if (frame.jpegB64 === "") frame.jpegB64 = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("base64");
+}
+
 /** A running stream: `still` asks for the screen now (a JPEG), changed or not; `tell` gives it a command; `ended`
  * says why it stopped by itself; `input` whether it takes a person's input itself now, `inputPending` whether a
  * simulator's helper hasn't said yet if it will. */

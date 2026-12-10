@@ -367,22 +367,29 @@ export class SimDevice {
     return this.state.fold ? panelOf(this.device, this.state.fold) : undefined;
   }
 
-  /** Reads the simulator's appearance and text size, and puts a foldable in the pose fleetd keeps for it (closed). */
+  /** Reads the simulator's appearance and text size in parallel, and puts a foldable in the pose fleetd keeps for it (closed). */
   async settle(): Promise<void> {
-    try {
-      const said = (await this.tools.simctl(["ui", this.udid, "appearance"], CONTROL_WAIT)).trim();
-      if (said === "dark" || said === "light") this.state = { ...this.state, appearance: said };
-    } catch {
-      // Light, as a fresh simulator is.
-    }
-    try {
-      const said = (await this.tools.simctl(["ui", this.udid, "content_size"], CONTROL_WAIT)).trim();
-      const size = TEXT_SIZES.find((t) => t === said);
-      if (size) this.state = { ...this.state, textSize: size };
-    } catch {
-      // Unknown until it is set.
-    }
-    if (this.state.fold) await this.apply("fold", this.state.fold).catch(() => {});
+    const readAppearance = this.tools
+      .simctl(["ui", this.udid, "appearance"], CONTROL_WAIT)
+      .then((out) => {
+        const said = out.trim();
+        if (said === "dark" || said === "light") this.state = { ...this.state, appearance: said };
+      })
+      .catch(() => {
+        // Light, as a fresh simulator is.
+      });
+    const readTextSize = this.tools
+      .simctl(["ui", this.udid, "content_size"], CONTROL_WAIT)
+      .then((out) => {
+        const said = out.trim();
+        const size = TEXT_SIZES.find((t) => t === said);
+        if (size) this.state = { ...this.state, textSize: size };
+      })
+      .catch(() => {
+        // Unknown until it is set.
+      });
+    const fold = this.state.fold ? this.apply("fold", this.state.fold).catch(() => {}) : Promise.resolve();
+    await Promise.all([readAppearance, readTextSize, fold]);
   }
 
   /** Runs `control`, one at a time; a screenshot comes back as its PNG. */

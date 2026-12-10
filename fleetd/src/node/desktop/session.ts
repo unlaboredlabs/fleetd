@@ -25,7 +25,7 @@ import type { BrowserAction, BrowserControl, BrowserFrame, BrowserInput } from "
 import { Pacer } from "../browser/fit.ts";
 import type { Meta, Recording, Steps } from "../browser/recording.ts";
 import { Scrub } from "../mask.ts";
-import { capBy, type Encoded, fpsFor, HARDWARE_FPS, type Input, kbpsFor, type LiveEncoding, type MakeEncoder, MAX_KBPS, Pace, type StreamFrame, type StreamRun } from "../screen/live.ts";
+import { attachBytes, capBy, carryBytes, type Encoded, fpsFor, HARDWARE_FPS, type Input, kbpsFor, type LiveEncoding, type MakeEncoder, MAX_KBPS, Pace, type StreamFrame, type StreamRun } from "../screen/live.ts";
 import { Nv12 } from "../screen/nv12.ts";
 import * as perf from "../screen/perf.ts";
 import type { BrowserRtcFrame } from "../../shared/screens_wire.ts";
@@ -41,12 +41,15 @@ const RESULT_CHARS = 500;
  * last one started, or at once when it took longer. */
 export const FRAME_EVERY = 100;
 /** A screen that says when it changes (an X display's DAMAGE) is read as soon as it does, at most this many frames a
- * second while someone watches (x264's: the frames are encoded in software), and this many for the video alone. */
-export const LIVE_FPS = 30;
+ * second while someone watches, and this many for the video alone. */
+export const LIVE_FPS = 60;
 export const RECORD_FPS = 10;
-/** Reading and encoding take at most this share of the time, so a screen changing all over (a video) costs a third of
- * a core, at fewer frames, rather than a whole one. */
-const WORK_SHARE = 1 / 3;
+/** Reading and encoding take at most this share of the time, so a screen changing all over stays smooth at 60 fps
+ * without monopolizing a full core. */
+const WORK_SHARE = 0.5;
+/** How long a screen's own hardware stream (fleetd-frames screen) stays warm after the last watcher leaves, so
+ * switching views doesn't pay ScreenCaptureKit + VideoToolbox cold-start again. */
+const STREAM_GRACE_MS = 15_000;
 /** How long the first grab waits to know whether the video can be H.264 (the encoder's ffmpeg fetched): past it, the
  * video is JPEG's for the session. */
 const READY_MS = 10_000;
@@ -117,6 +120,7 @@ export class Session {
   private watcher: Watcher | undefined;
   /** The screen's own stream (the Mac's, fleetd-frames) while someone watches: the live view's frames, not the grabs'. */
   private streaming: StreamRun | undefined;
+  private streamIdle: Timer | undefined;
   private starting = false;
   /** Why the stream failed, once it has: the grabs' frames from then on. */
   private streamFailed: string | undefined;
@@ -281,7 +285,7 @@ export class Session {
     if (control === "human") this.logStep("takeover", { by }, true);
     else if (before === "human") this.logStep("handback", { by }, true);
     // The watcher's next frame says who drives now.
-    if (this.last) this.last = { ...this.last, control };
+    if (this.last) this.last = carryBytes({ ...this.last, control }, this.last);
     this.sendLive(true);
   }
 
@@ -291,19 +295,31 @@ export class Session {
     if (this.picture) return this.picture.watch(this.watching());
     this.liveEncoder()?.key();
     if (!watcher) {
-      this.streaming?.stop();
-      this.streaming = undefined;
+      if (this.streaming && !this.streamIdle) {
+        // Keep the hardware stream warm briefly across view switches; closed immediately on session close/detach.
+        this.streamIdle = setTimeout(() => {
+          this.streamIdle = undefined;
+          if (!this.watcher) {
+            this.streaming?.stop();
+            this.streaming = undefined;
+          }
+        }, STREAM_GRACE_MS);
+      }
       this.stopSlow();
       // The video's encoding goes on.
       if (!this.videoH264) this.encoder?.stop();
       return;
     }
+    if (this.streamIdle) {
+      clearTimeout(this.streamIdle);
+      this.streamIdle = undefined;
+    }
     if (this.streaming) {
-      // Another watcher: the screen now, then (with H.264) a keyframe.
+      // Another watcher (or returning within grace): the screen now, then (with H.264) a keyframe.
       this.tellStream();
       return this.streaming.still();
     }
-    if (this.last) this.last = { ...this.last, control: this.controlNow };
+    if (this.last) this.last = carryBytes({ ...this.last, control: this.controlNow }, this.last);
     this.sendLive(true);
     void this.startStream();
   }
@@ -331,7 +347,7 @@ export class Session {
     if (this.picture) return this.picture.key();
     if (this.streaming) return this.streaming.still();
     this.liveEncoder()?.key();
-    if (this.last) this.last = { ...this.last, seq: ++this.liveSeq, control: this.controlNow };
+    if (this.last) this.last = carryBytes({ ...this.last, seq: ++this.liveSeq, control: this.controlNow }, this.last);
     this.sendLive(true);
   }
 
@@ -427,7 +443,8 @@ export class Session {
       this.keyWanted = false;
     }
     if (f.ms !== undefined) perf.encoded(this.id, f.ms);
-    w.send({ sessionId: this.id, seq: ++this.liveSeq, width, height, control: this.controlNow, h264B64: Buffer.from(f.data).toString("base64"), key: f.key });
+    const h264B64 = w.relay === false ? "" : Buffer.from(f.data).toString("base64");
+    w.send(attachBytes({ sessionId: this.id, seq: ++this.liveSeq, width, height, control: this.controlNow, h264B64, key: f.key }, f.data));
   }
 
   /** The least time between frames now (fpsFor's rules). */
@@ -492,14 +509,21 @@ export class Session {
     const w = this.watcher;
     if (this.closed || !w) return;
     const [width, height] = f.screen;
-    const frame: BrowserFrame = {
-      sessionId: this.id,
-      seq: ++this.liveSeq,
-      width,
-      height,
-      control: this.controlNow,
-      ...(f.kind === "h264" ? { h264B64: Buffer.from(f.data).toString("base64"), key: f.key } : { jpegB64: Buffer.from(f.data).toString("base64") }),
-    };
+    const payload =
+      f.kind === "h264"
+        ? { h264B64: w.relay === false ? "" : Buffer.from(f.data).toString("base64"), key: f.key }
+        : { jpegB64: w.relay === false ? "" : Buffer.from(f.data).toString("base64") };
+    const frame: BrowserFrame = attachBytes(
+      {
+        sessionId: this.id,
+        seq: ++this.liveSeq,
+        width,
+        height,
+        control: this.controlNow,
+        ...payload,
+      },
+      f.data,
+    );
     if (f.kind === "h264" || w.video) return w.send(frame);
     this.last = frame;
     this.pending = true;
@@ -725,11 +749,35 @@ export class Session {
     return seq;
   }
 
+  /** Pending person inputs queued while the screen is busy: consecutive pointer moves coalesce to the newest. */
+  private readonly inputQueue: BrowserInput[] = [];
+  private inputDraining = false;
+
   /** A person's input, in order, if they have control as it comes; once queued it goes, even when they hand back
    * before it is done. */
   queueInput(input: BrowserInput): void {
     if (this.controlNow !== "human") return;
-    void this.screen.serial(() => personInput(this.screen, input)).catch(() => {});
+    if (input.kind === "mouse" && input.action === "moved" && this.inputQueue.length > 0) {
+      const tail = this.inputQueue.at(-1)!;
+      if (tail.kind === "mouse" && tail.action === "moved") {
+        this.inputQueue[this.inputQueue.length - 1] = input;
+        return;
+      }
+    }
+    this.inputQueue.push(input);
+    if (!this.inputDraining) void this.drainInputs();
+  }
+
+  private async drainInputs(): Promise<void> {
+    this.inputDraining = true;
+    try {
+      while (this.inputQueue.length > 0) {
+        const next = this.inputQueue.shift()!;
+        await this.screen.serial(() => personInput(this.screen, next)).catch(() => {});
+      }
+    } finally {
+      this.inputDraining = false;
+    }
   }
 
   /** Does one `desktop` action of the agent's, and logs it. */
@@ -795,6 +843,10 @@ export class Session {
     this.closed = true;
     this.watcher = undefined;
     clearInterval(this.ticker);
+    clearTimeout(this.streamIdle);
+    this.streamIdle = undefined;
+    this.streaming?.stop();
+    this.streaming = undefined;
     this.picture?.stop();
     await this.capturing;
     this.encoder?.stop();
@@ -813,6 +865,10 @@ export class Session {
     this.closed = true;
     this.watcher = undefined;
     clearInterval(this.ticker);
+    clearTimeout(this.streamIdle);
+    this.streamIdle = undefined;
+    this.streaming?.stop();
+    this.streaming = undefined;
     this.picture?.stop();
     await this.capturing;
     this.encoder?.stop();
@@ -947,7 +1003,8 @@ export async function personInput(x: Screen, input: BrowserInput): Promise<void>
           break;
         }
       }
-      return x.sync();
+      // X11 XTEST and macOS CGEventPost execute events in stream order; no round-trip sync/sleep needed per live event.
+      return;
     }
     case "key": {
       // A key that types goes by its character; the rest by name. Modifiers come as keys of their own.
@@ -956,7 +1013,7 @@ export async function personInput(x: Screen, input: BrowserInput): Promise<void>
       const sym = typed ?? keysym(input.key);
       if (sym === undefined) throw new Error(`no key ${input.key}`);
       await x.keySym(sym, input.action === "down", false);
-      return x.sync();
+      return;
     }
     case "text":
       return x.typeText(input.text);

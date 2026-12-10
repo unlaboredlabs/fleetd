@@ -257,20 +257,33 @@ export class MacSims {
       dev,
       ...(as.person !== undefined ? { label: as.person } : {}),
     });
-    // Its appearance read, and a foldable put in the pose fleetd keeps for it, before anyone sees it.
-    await dev.settle();
-    // Ended meanwhile (mac sim end, or its idle end): it has no screen to show.
-    if (screen && this.held.get(agent.name)?.dev === dev) {
-      this.screens?.open({
-        screen,
-        agent: agent.name,
-        udid: lent.udid,
-        device: named,
-        scale: lent.scale,
-        runner,
-        controlFile: controlPath(this.home, key),
-        dev,
-        ...(as.person !== undefined ? { label: as.person } : {}),
+    // A foldable must be put in its pose before anyone sees it; a standard device's appearance/text size are read
+    // off the critical path so `mac sim start` returns immediately once the clone is ready.
+    const openScreen = () => {
+      if (screen && this.held.get(agent.name)?.dev === dev) {
+        this.screens?.open({
+          screen,
+          agent: agent.name,
+          udid: lent.udid,
+          device: named,
+          scale: lent.scale,
+          runner,
+          controlFile: controlPath(this.home, key),
+          dev,
+          ...(as.person !== undefined ? { label: as.person } : {}),
+        });
+      }
+    };
+    if (foldable(named)) {
+      await dev.settle();
+      openScreen();
+    } else {
+      openScreen();
+      void dev.settle().then(() => {
+        if (this.held.get(agent.name)?.dev !== dev) return;
+        this.save();
+        const s = this.screens?.of(agent.name);
+        if (s) void this.screens?.report(s, "live");
       });
     }
     this.save();

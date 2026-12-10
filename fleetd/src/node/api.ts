@@ -21,6 +21,7 @@
 //   screens, and what the sessions ask of them;
 // - `node.config`: node.json, its screens' sections typed by their areas.
 import type { BrowserFrame, NodeLoad } from "../shared/contracts.ts";
+import { materializeBase64 } from "./screen/live.ts";
 import type { ThreadItem } from "./sessions/types.ts";
 import type { Masker } from "./mask.ts";
 import type { NodeConfig } from "./config.ts";
@@ -59,7 +60,11 @@ export class LinkArea {
 
   /** Queues a frame on the link that is up; false when none is (the frame is dropped). */
   send(frame: NodeFrame): boolean {
-    if (frame.t === "browser_frame" && this.#screens?.(frame as unknown as BrowserFrame) === false) return true;
+    if (frame.t === "browser_frame") {
+      const f = frame as unknown as BrowserFrame;
+      if (this.#screens?.(f) === false) return true;
+      materializeBase64(f);
+    }
     if (!this.#current) return false;
     this.#current.send(frame);
     return true;

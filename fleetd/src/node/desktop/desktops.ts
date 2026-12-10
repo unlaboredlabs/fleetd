@@ -21,7 +21,7 @@ import { Scrub } from "../mask.ts";
 import { BoxDisplay, type DisplayHandle, type ScreenBox } from "../place/box_screens.ts";
 import type { PeerReport } from "./screen.ts";
 import { type DesktopCall, Session } from "./session.ts";
-import type { MakeEncoder } from "../screen/live.ts";
+import { type MakeEncoder, toBrowserFrame } from "../screen/live.ts";
 
 /** A session no step touched this long ends, while the agent drives it (DesktopHost `idleMinutes`, else 30). */
 export const IDLE_MINUTES = 30;
@@ -332,7 +332,7 @@ export class DesktopSessions {
         video: frame.video === true,
         ...(frame.fps === undefined ? {} : { fps: frame.fps }),
         ...(frame.relay === false ? { relay: false } : {}),
-        send: (f) => this.host.send({ t: "browser_frame", ...f }),
+        send: (f) => this.host.send(toBrowserFrame(f)),
       });
     } else {
       session.setBudget(frame.kbps, frame.video === true, frame.fps, frame.relay === false ? false : undefined);
