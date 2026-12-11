@@ -3,8 +3,7 @@
 // and in Settings, the workspaces this phone keeps with a tap to switch, and the fleetd account with Sign In or Sign Out
 // (a new workspace is made on the desktop or the web).
 // Only a build given the cloud's two values (cloud/config.ts) shows any of it; any other is the self-hosted app alone.
-// Back from the sign-in page, iOS's own alerts name the account ("Signed in as <email>", Sign Out or Continue), then
-// ask about each invitation, Join or Not Now, before anything pairs (decision hosted.invites-need-accept). Paired into
+// Back from the sign-in page, iOS's own alerts ask about each invitation, Join or Not Now, before anything pairs (decision hosted.invites-need-accept). Paired into
 // more than one workspace, fleetd's own picker sheet asks which to open (WorkspacePicker.tsx), the one used last checked. Under the two
 // ways, a quiet Review code, last on the Terms · Privacy line, opens App Review's way in (D737): the demo address and its fixed code, sent
 // in place of the page, then the same questions and pairing. Signed in, Delete Account (App Store 5.1.1(v)) says what
@@ -51,20 +50,15 @@ const ports = (config: CloudConfig): SignInPorts => ({
   local: typeof __DEV__ !== "undefined" && __DEV__,
   fetch,
   // iOS's ASWebAuthenticationSession, Android's Custom Tab: the system's own sign-in sheet, never a web view of ours.
-  authSession: (url, redirect) => WebBrowser.openAuthSessionAsync(url, redirect),
+  // Ephemeral: it shares no cookies with Safari, so iOS doesn't first ask "fleetd Wants to Use… to Sign In" (the page
+  // asks for a fresh sign-in anyway, decision hosted.signin-forced-prompt), and nothing of it stays behind.
+  authSession: (url, redirect) => WebBrowser.openAuthSessionAsync(url, redirect, { preferEphemeralSession: true }),
   random: getRandomBytes,
   deviceName: deviceName(),
 });
 
 /** The questions after the page, as iOS's alerts: neither can be dismissed without an answer. */
 const alertAsk: AfterSignInAsk = {
-  signedInAs: (email) =>
-    new Promise((resolve) =>
-      Alert.alert(`Signed in as ${email}`, "Not you? Sign out.", [
-        { text: "Sign Out", style: "destructive", onPress: () => resolve(false) },
-        { text: "Continue", style: "default", isPreferred: true, onPress: () => resolve(true) },
-      ], { cancelable: false }),
-    ),
   invitation: (invitation) =>
     new Promise((resolve) =>
       Alert.alert(invitationTitle(invitation), invitationLine(invitation), [
