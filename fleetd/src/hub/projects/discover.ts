@@ -29,7 +29,6 @@ import { githubApps } from "../github_app/index.ts";
 import { sealedTo } from "../github_app/sessions.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
 import { eligibleLeadMachines } from "../leads/placement.ts";
-import { githubApps } from "../github_app/index.ts";
 import { link } from "../link/index.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { store } from "../store/hub_store.ts";
