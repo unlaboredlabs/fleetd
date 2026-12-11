@@ -1,0 +1,199 @@
+// Codex app-server v2 tool items and server-initiated requests. Only fleetd decides approvals;
+// never accept a session-wide grant, an execpolicy amendment, or an arbitrary MCP form.
+import type { ItemKind, PermissionDecision, ThreadItem } from "../../../shared/sessions.ts";
+import { headUtf16 } from "../../util.ts";
+import { GATEWAY } from "../antigravity_spec.ts";
+import { matchesRule, type AcpOut } from "./acp.ts";
+import type { DecidedBy } from "./events.ts";
+import type { Now } from "./mapper.ts";
+import type { SpanBuilder } from "./spans.ts";
+
+type Wire = Record<string, any>;
+type Policy = { deny: string[]; allow: string[]; ask: string[]; approval: boolean; allowedOnly?: boolean };
+type Call = { toolName: string; input: unknown; summary: string; target?: string };
+type Ask = { id: string | number; call: Call; result: (allow: boolean) => unknown };
+type Open = { item: ThreadItem; wire: Wire };
+const MAX = 16_000;
+
+// A gateway call is subject to the inner server's rules, not the gateway's.
+function mcp(server: string, tool: string, input: any) {
+  if (server === GATEWAY && tool === "call" && typeof input?.server === "string" && typeof input?.tool === "string") {
+    server = input.server;
+    tool = input.tool;
+    input = input.arguments ?? {};
+  }
+  return { toolName: `mcp__${server}__${tool}`, input, summary: `${server} ${tool}`, server, tool };
+}
+
+// Codex quotes the complete command for its login shell. Do not match allow rules against a
+// single parsed commandAction: it may represent just the first command in a pipeline.
+function command(raw: string): string {
+  const match = /^(?:\/[^ ]*\/)?(?:bash|zsh|sh) -l?c (.+)$/s.exec(raw);
+  if (!match) return raw;
+  const arg = match[1]!;
+  return /^'(?:[^']|'\\'')*'$/s.test(arg) ? arg.slice(1, -1).replaceAll("'\\''", "'") : arg;
+}
+
+function files(item: Wire): Call[] {
+  const calls: Call[] = [];
+  for (const change of item.changes ?? []) {
+    for (const path of [change.path, change.kind?.move_path]) {
+      if (typeof path !== "string") continue;
+      calls.push({ toolName: change.kind?.type === "add" ? "Write" : "Edit", input: { file_path: path }, summary: path, target: path });
+    }
+  }
+  return calls;
+}
+
+function describe(item: Wire): { name: string; title: string; kind: ItemKind; input: unknown } | undefined {
+  switch (item.type) {
+    case "commandExecution": {
+      const cmd = command(item.command);
+      return { name: "Bash", title: cmd, input: { command: cmd }, kind: { type: "command", command: cmd } };
+    }
+    case "fileChange": {
+      const changes = files(item);
+      const first = changes[0];
+      if (!first) return;
+      return { name: first.toolName, title: changes.map((c) => c.summary).join(", "), input: first.input, kind: { type: "file_change", toolName: first.toolName, path: first.summary } };
+    }
+    case "mcpToolCall": {
+      const { toolName, input, server, tool, summary } = mcp(item.server, item.tool, item.arguments);
+      return { name: toolName, title: summary, input, kind: { type: "tool", toolName, input, class: { type: "mcp", server, tool } } };
+    }
+    case "imageView": {
+      const input = { file_path: item.path };
+      return { name: "Read", title: item.path, input, kind: { type: "tool", toolName: "Read", input, class: { type: "read", path: item.path } } };
+    }
+  }
+}
+
+function output(item: Wire): string {
+  if (typeof item.aggregatedOutput === "string") return item.aggregatedOutput;
+  if (typeof item.error?.message === "string") return item.error.message;
+  const text = item.result?.content?.flatMap((c: Wire) => typeof c.text === "string" ? [c.text] : []).join("\n");
+  return text || (item.result?.structuredContent != null ? JSON.stringify(item.result.structuredContent) : "");
+}
+
+export class CodexTools {
+  readonly #open = new Map<string, Open>();
+  readonly #asks = new Map<string, Ask>();
+  calls = 0;
+
+  constructor(readonly runId: string, readonly policy: Policy, readonly spans: SpanBuilder) {}
+
+  running(): string | null {
+    return this.#open.values().next().value?.item.title ?? null;
+  }
+
+  item(wire: Wire, done: boolean, now: Now, out: AcpOut): void {
+    const id = wire.id;
+    let open = this.#open.get(id);
+    if (!open) {
+      const desc = describe(wire);
+      if (!desc) return;
+      const item: ThreadItem = { id, runId: this.runId, title: headUtf16(desc.title, 500), kind: desc.kind, status: "running", startedAt: now.at, updatedAt: now.at };
+      open = { item, wire };
+      this.calls++;
+      this.spans.toolUse(id, desc.name, desc.input, now.ms);
+      if (!done) {
+        this.#open.set(id, open);
+        out.events.push({ Item: item });
+      }
+    }
+    if (!done) return;
+    this.#open.delete(id);
+    const exit = typeof wire.exitCode === "number" ? wire.exitCode : undefined;
+    const failed = wire.status === "declined" || (wire.status === "failed" && exit === undefined) || wire.error != null || wire.result?.isError === true;
+    const text = output(wire);
+    const result = { output: headUtf16(text, MAX), outputOmitted: text.length > MAX };
+    let kind = open.item.kind;
+    if (kind.type === "tool") kind = { ...kind, ...result };
+    if (kind.type === "command") kind = { ...kind, ...result, exitCode: exit };
+    this.spans.toolResult(id, text, failed ? "failed" : "ok", exit, undefined, now.ms);
+    out.events.push({ Item: { ...open.item, kind, status: failed ? "failed" : "completed", completedAt: now.at, updatedAt: now.at } });
+  }
+
+  request(id: number | string, method: string, p: Wire, now: Now, out: AcpOut): void {
+    let itemId = p.itemId;
+    let calls: Call[] = [];
+    let result: Ask["result"] = (allow) => ({ decision: allow ? "accept" : "decline" });
+    switch (method) {
+      case "item/commandExecution/requestApproval": {
+        if (typeof p.command === "string" && !p.additionalPermissions && !p.networkApprovalContext && (!p.kind || p.kind === "command")) {
+          const cmd = command(p.command);
+          calls = [{ toolName: "Bash", target: cmd, input: { command: cmd, cwd: p.cwd }, summary: cmd }];
+        }
+        break;
+      }
+      case "item/fileChange/requestApproval": {
+        const wire = this.#open.get(itemId)?.wire;
+        if (wire?.type === "fileChange" && !p.grantRoot) calls = files(wire);
+        break;
+      }
+      case "mcpServer/elicitation/request": {
+        result = (allow) => ({ action: allow ? "accept" : "decline", content: allow ? {} : null, _meta: null });
+        const meta = p._meta;
+        if (p.mode === "form" && meta?.codex_approval_kind === "mcp_tool_call" && typeof meta.tool_name === "string") {
+          const match = [...this.#open.values()].find(({ wire }) => wire.type === "mcpToolCall" && wire.server === p.serverName && wire.tool === meta.tool_name);
+          if (match) {
+            itemId = match.item.id;
+            calls = [mcp(p.serverName, meta.tool_name, meta.tool_params ?? match.wire.arguments)];
+          }
+        }
+        break;
+      }
+      case "item/permissions/requestApproval":
+        // A broad network or filesystem grant can bypass subsequent per-tool questions.
+        out.replies.push({ id, result: { permissions: {}, scope: "turn" } });
+        return;
+      default:
+        out.replies.push({ id, error: { code: -32601, message: "Unsupported Codex server request" } });
+        return;
+    }
+    const matches = (rules: string[]) => (c: Call) => matchesRule(rules, c.toolName, c.target);
+    if (!calls.length || calls.some(matches(this.policy.deny)) || (this.policy.allowedOnly && !calls.every(matches(this.policy.allow)))) {
+      out.replies.push({ id, result: result(false) });
+      return;
+    }
+    if (!calls.some(matches(this.policy.ask)) && (!this.policy.approval || calls.every(matches(this.policy.allow)))) {
+      out.replies.push({ id, result: result(true) });
+      return;
+    }
+    const call = calls[0]!;
+    if (calls.length > 1) {
+      call.summary = calls.map((c) => c.summary).join(", ");
+      call.input = { changes: calls.map((c) => c.input) };
+    }
+    const requestId = `${this.runId}:codex:${id}`;
+    this.#asks.set(requestId, { id, call, result });
+    this.spans.permission(requestId, itemId, call.toolName, now.ms);
+    out.events.push({ PermissionRequest: { request_id: requestId, tool_use_id: itemId, tool_name: call.toolName, input: call.input, summary: call.summary } });
+  }
+
+  answer(requestId: string, decision: PermissionDecision, by: DecidedBy | undefined, now: Now): AcpOut | undefined {
+    const ask = this.#asks.get(requestId);
+    if (!ask) return;
+    this.#asks.delete(requestId);
+    this.spans.answered(requestId, by, now.ms);
+    return { events: [], replies: [{ id: ask.id, result: ask.result(decision.behavior === "allow") }] };
+  }
+
+  cancel(now: Now, out: AcpOut): void {
+    for (const [requestId, ask] of this.#asks) {
+      this.spans.withdrawn(requestId, now.ms);
+      const { toolName, summary } = ask.call;
+      const kind: ItemKind = { type: "permission", requestId, toolName, summary };
+      out.events.push({ Item: { id: requestId, runId: this.runId, title: summary, status: "cancelled", kind, startedAt: now.at, updatedAt: now.at, completedAt: now.at } });
+      out.replies.push({ id: ask.id, result: ask.result(false) });
+    }
+    this.#asks.clear();
+  }
+
+  finish(now: Now, out: AcpOut): void {
+    this.cancel(now, out);
+    for (const { item } of this.#open.values()) {
+      out.events.push({ Item: { ...item, status: "cancelled", completedAt: now.at, updatedAt: now.at } });
+    }
+  }
+}

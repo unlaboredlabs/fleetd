@@ -1,0 +1,205 @@
+import { expect, test } from "bun:test";
+import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex.ts";
+import type { AcpOut } from "../../src/node/runner/host/acp.ts";
+import { systemNow } from "../../src/node/runner/host/mapper.ts";
+
+type Wire = Record<string, any>;
+const spec = { config: {}, cwd: "/w", model: "gpt-6.3-astra", effort: "high", approval: true, deny: ["Bash(git push *--no-verify*)", "Write"], allow: ["mcp__fleetd"], ask: ["mcp__fleetd__confirm_step"] };
+const opened = { modelProvider: "fleetd", model: spec.model, approvalPolicy: "untrusted", approvalsReviewer: "user", thread: { id: "t", cliVersion: "1" } };
+const final = { type: "agentMessage", id: "msg", phase: "final_answer", text: "answer" };
+const usage = { totalTokens: 110, inputTokens: 100, cachedInputTokens: 75, cacheWriteInputTokens: 2, outputTokens: 10, reasoningOutputTokens: 6 };
+const threadUsage = (n: number) => ({ tokenUsage: { last: usage, total: Object.fromEntries(Object.entries(usage).map(([k, v]) => [k, v * n])) } });
+
+function session(options: Partial<CodexOptions> = {}, resume?: string) {
+  const kept: string[] = [];
+  const driver = new CodexDriver({ ...spec, ...options }, resume, (id) => kept.push(id), "sess");
+  const events: Wire[] = [];
+  const requests: Wire[] = [];
+  function take(out: AcpOut | undefined) {
+    if (!out) return;
+    events.push(...out.events);
+    requests.push(...out.replies as Wire[]);
+    return out;
+  }
+  const line = (msg: Wire) => take(driver.line(JSON.stringify(msg), systemNow()));
+  const event = (method: string, params: Wire, id?: number) => line({ id, method, params: { threadId: "t", turnId: "turn", ...params } });
+  const send = (run: string, mode: "plain" | "boundary" | "now" = "plain") => take(driver.send(run, run, mode));
+  const start = () => {
+    take(driver.start());
+    send("one");
+    line({ id: 1, result: {} });
+    line({ id: 2, result: opened });
+    line({ id: 3, result: { turn: { id: "turn" } } });
+  };
+  const ends = () => events.flatMap((e) => e.RunEnded ? [e.RunEnded] : []);
+  const finish = (status = "completed", items: Wire[] = []) => event("turn/completed", { turn: { id: "turn", status, items } });
+  return { driver, kept, events, requests, line, event, take, send, start, ends, finish };
+}
+
+test("resume supplies the current instructions and effort, never replays text or historical usage, counts reasoning once", () => {
+  const s = session({ systemPrompt: "current", serviceTier: "priority" }, "t");
+  s.start();
+  expect(s.kept).toEqual([]);
+  expect(s.requests[2]).toMatchObject({ method: "thread/resume", params: { threadId: "t", excludeTurns: true, approvalPolicy: "untrusted" } });
+  expect(s.requests[3]).toMatchObject({ method: "turn/start", params: { serviceTier: "priority", effort: "high" } });
+  expect(s.requests[3]?.params.additionalContext.fleetd.value).toContain("current");
+  s.event("thread/tokenUsage/updated", { turnId: "old", ...threadUsage(7) });
+  for (const n of [8, 8, 9]) s.event("thread/tokenUsage/updated", threadUsage(n));
+  s.event("item/completed", { item: final, turnId: "old" });
+  const commentary = { ...final, id: "intro", phase: "commentary", text: "working" };
+  s.event("item/started", { item: commentary });
+  s.event("item/agentMessage/delta", { itemId: "intro", delta: "working" });
+  s.event("item/completed", { item: commentary });
+  s.event("item/started", { item: final });
+  s.event("item/agentMessage/delta", { itemId: final.id, delta: "ans" });
+  s.event("item/completed", { item: final });
+  s.finish("completed", [final]);
+  s.finish("completed", [final]);
+  expect(s.events.flatMap((e) => e.Delta ?? [])).toEqual([{ message_id: "one:msg", append: "ans" }]);
+  expect(s.events.flatMap((e) => e.AssistantText ?? [])).toEqual([{ message_id: "one:msg", text: "answer" }]);
+  expect(s.events.flatMap((e) => e.Usage?.usage.inputTokens ?? [])).toEqual([100, 200]);
+  expect(s.ends()).toEqual([{ run_id: "one", outcome: { Completed: { text: "answer" } }, usage: { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 150, cacheCreationInputTokens: 4 }, tool_calls: 0 }]);
+  const spans = s.events.flatMap((e) => e.Spans ?? []);
+  expect(spans.flatMap((span) => span.extra?.thinkingTokens ?? [])).toEqual([6, 6]);
+});
+
+test("a steer delivered at a boundary takes over the running turn; a rejected steer is sent once as a new turn", () => {
+  const s = session();
+  s.start();
+  s.send("two", "boundary");
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/steer", params: { expectedTurnId: "turn", clientUserMessageId: "two" } });
+  s.line({ id: 4, result: { turnId: "turn" } });
+  expect(s.ends()).toHaveLength(0);
+  s.event("thread/tokenUsage/updated", threadUsage(1));
+  s.event("item/completed", { item: { type: "userMessage", clientId: "two", id: "user" } });
+  expect(s.events.at(-1)).toEqual({ Seen: { run_ids: ["two"] } });
+  s.send("three", "boundary");
+  s.line({ id: 5, error: { message: "no active turn" } });
+  s.event("thread/tokenUsage/updated", threadUsage(1)); // repeated across a steer
+  s.event("thread/tokenUsage/updated", threadUsage(2));
+  s.finish("completed", [final]);
+  expect(s.ends().map((e) => [e.outcome, e.usage.inputTokens])).toEqual([[{ Superseded: { by: "two" } }, 100], [{ Completed: { text: "answer" } }, 100]]);
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "three" } });
+  s.line({ id: 6, result: { turn: { id: "next" } } });
+  s.finish("completed", [final]); // stale completion
+  s.event("turn/completed", { turnId: "next", turn: { id: "next", items: [final], status: "completed" } });
+  expect(s.ends().map((e) => e.run_id)).toEqual(["one", "two", "three"]);
+});
+
+test("now interrupts exactly once; a stop before turn/start and a process exit settle every outstanding run", () => {
+  const s = session();
+  s.start();
+  s.send("urgent", "now");
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/interrupt", params: { threadId: "t", turnId: "turn" } });
+  expect(s.driver.interrupt()).toEqual([]);
+  s.finish("interrupted", [final]);
+  expect(s.events.some((e) => e.AssistantText)).toBeFalse();
+  s.send("later");
+  s.take(s.driver.stop());
+  s.line({ id: 5, result: { turn: { id: "urgent-turn" } } });
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/interrupt", params: { turnId: "urgent-turn" } });
+  s.events.push(...s.driver.exited({ code: 1, signal: null, stderr_tail: "" }, systemNow()));
+  expect(s.ends().map((e) => [e.run_id, e.outcome])).toEqual([["one", { Superseded: { by: "urgent" } }], ["later", "Interrupted"], ["urgent", "Interrupted"]]);
+  expect(s.driver.hasOpenRun()).toBeFalse();
+});
+
+test("command and each patch path are fenced, including shell quoting, with no persistent permissions", () => {
+  const s = session();
+  s.start();
+  const ask = "item/commandExecution/requestApproval";
+  s.event(ask, { itemId: "bad", command: "/bin/bash -lc 'git push origin --no-verify'" }, 0);
+  expect(s.requests.at(-1)).toEqual({ id: 0, result: { decision: "decline" } });
+  s.event("item/started", { item: { type: "fileChange", id: "patch", changes: [{ path: "ok", kind: { type: "update" } }, { path: "denied", kind: { type: "add" } }] } });
+  s.event("item/fileChange/requestApproval", { itemId: "patch" }, 1);
+  expect(s.requests.at(-1)?.result).toEqual({ decision: "decline" });
+  s.event("item/permissions/requestApproval", { itemId: "broad", permissions: { network: { enabled: true } } }, 2);
+  expect(s.requests.at(-1)?.result).toEqual({ permissions: {}, scope: "turn" });
+  s.event(ask, { itemId: "shell", command: "/bin/bash -lc 'touch hi'" }, 3);
+  const req = s.events.at(-1)?.PermissionRequest;
+  expect(req).toMatchObject({ tool_name: "Bash", input: { command: "touch hi" } });
+  s.take(s.driver.answer(req.request_id, { behavior: "allow" }, "human", systemNow()));
+  expect(s.requests.at(-1)).toEqual({ id: 3, result: { decision: "accept" } });
+  s.event("item/completed", { item: { type: "commandExecution", id: "shell", command: "touch hi", status: "failed", exitCode: 2, aggregatedOutput: "denied" } });
+  expect(s.events.at(-1)?.Item).toMatchObject({ status: "completed", kind: { type: "command", exitCode: 2, output: "denied" } });
+});
+
+test("MCP asks beat allowed server, cancellation closes prompts; gateway and monitor results keep their real names and inputs", () => {
+  const s = session();
+  s.start();
+  const confirm = { type: "mcpToolCall", id: "c", server: "fleetd", tool: "confirm_step", arguments: { charged: 3 } };
+  s.event("item/started", { item: confirm });
+  s.event("mcpServer/elicitation/request", { serverName: "fleetd", mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "confirm_step", tool_params: confirm.arguments } }, 0);
+  const req = s.events.at(-1)?.PermissionRequest;
+  expect(req).toMatchObject({ tool_name: "mcp__fleetd__confirm_step", input: confirm.arguments });
+  s.take(s.driver.stop());
+  expect(s.requests.at(-1)).toMatchObject({ id: 0, result: { action: "decline" } });
+  expect(s.driver.answer(req.request_id, { behavior: "allow" }, "human", systemNow())).toBeUndefined();
+  s.finish("interrupted");
+  const active = session();
+  active.start();
+  const result = { content: [{ type: "text", text: "armed" }] };
+  active.event("item/completed", { item: { ...confirm, tool: "monitor", arguments: { command: "check" }, result } });
+  expect(active.events.at(-1)?.Item.kind).toMatchObject({ toolName: "mcp__fleetd__monitor", input: { command: "check" }, output: "armed" });
+  active.event("item/completed", { item: { ...confirm, id: "g", server: "servers", tool: "call", arguments: { server: "chat", tool: "send", arguments: { message: "test" } }, error: { message: "offline" } } });
+  expect(active.events.at(-1)?.Item).toMatchObject({ status: "failed", kind: { toolName: "mcp__chat__send", input: { message: "test" }, output: "offline" } });
+});
+
+test("a transient provider error can recover, but a plan rejection reports the reset and a refusal is never a successful verdict", () => {
+  const s = session();
+  s.start();
+  s.event("error", { willRetry: true, error: { codexErrorInfo: "serverOverloaded", message: "try again" } });
+  expect(s.events.at(-1)?.Item.kind.type).toBe("api_retry");
+  s.finish("completed", [final]);
+  expect(s.ends()[0]?.outcome).toEqual({ Completed: { text: "answer" } });
+  const limited = session();
+  limited.start();
+  limited.event("account/rateLimits/updated", { rateLimits: { primary: { usedPercent: 100, resetsAt: 2_000_000_000 } } });
+  limited.event("error", { willRetry: false, error: { codexErrorInfo: "usageLimitExceeded", message: "plan limit" } });
+  limited.finish("failed");
+  expect(limited.ends()[0]?.outcome.Failed).toMatchObject({ class: "usage_limit", resetAt: "2033-05-18T03:33:20.000Z" });
+  const refused = session();
+  refused.start();
+  refused.finish("completed", [{ ...final, phase: "commentary" }]);
+  expect(refused.ends()[0]?.outcome.Failed.class).toBe("refused");
+});
+
+test("no implicit account, thread or model substitution, and no credentials echoed in errors", () => {
+  for (const response of [{ result: { ...opened, model: "different" } }, { error: { message: "resume failure" } }, { result: { ...opened, approvalPolicy: "never" } }]) {
+    const s = session({}, "t");
+    s.take(s.driver.start());
+    s.line({ id: 1, result: {} });
+    s.line({ id: 2, ...response });
+    expect(s.send("one")?.close).toBe(true);
+    expect(s.ends()[0]?.outcome.Failed).toBeDefined();
+    expect(s.requests.some((r) => r.method === "thread/start")).toBe(false);
+  }
+  const auth = session({ apiKey: true });
+  auth.start();
+  auth.event("error", { error: { codexErrorInfo: "unauthorized", message: "incorrect api key sk-fakevalue" } });
+  auth.finish("failed");
+  expect(auth.ends()[0]?.outcome.Failed.class).toBe("auth");
+  expect(JSON.stringify(auth.events)).not.toContain("fakevalue");
+});
+
+test("a subagent stops the process; unknown requests cannot block the server", () => {
+  const s = session();
+  s.start();
+  s.event("unknown", {}, 7);
+  expect(s.requests.at(-1)?.error.code).toBe(-32601);
+  expect(s.event("item/started", { item: { type: "collabAgentToolCall", id: "nested" } })?.close).toBe(true);
+  expect(s.requests.at(-1)?.method).toBe("turn/interrupt");
+  s.finish("interrupted");
+  expect(s.ends()[0]?.outcome.Failed.message).toContain("subagent");
+});
+
+test("only-tools sessions cannot get native shell or image access or grant themselves extra permissions", () => {
+  const s = session({ allowedOnly: true, allow: [] });
+  s.start();
+  expect(s.requests[2]?.params.config.features).toMatchObject({ shell_tool: false, view_image: false, multi_agent_v2: false });
+  s.event("item/commandExecution/requestApproval", { command: "pwd", itemId: "cmd" }, 12);
+  expect(s.requests.at(-1)).toMatchObject({ id: 12, result: { decision: "decline" } });
+  const out = s.event("account/chatgptAuthTokens/refresh", { previousAccountId: "dummy" }, 21);
+  expect(out?.close).toBe(true);
+  expect(s.ends()[0]?.outcome.Failed.class).toBe("auth");
+  expect(JSON.stringify(out)).not.toContain("dummy");
+});

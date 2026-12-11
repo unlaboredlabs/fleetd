@@ -1,4 +1,4 @@
-// An Agent Client Protocol agent's stdio (Antigravity's `agy acp`, fx.sh's `fx acp`), both ways, as a pure state machine like
+// Antigravity's `agy acp` stdio, both ways, as a pure state machine like
 // ./mapper.ts: JSON-RPC lines in, RunnerEvents out, and the lines fleetd writes back. No I/O and no clock: the session
 // feeds it lines and the time.
 //
@@ -10,12 +10,7 @@
 // its `session/prompt` answer, or from the process exit. A plain send while a turn runs waits for it (Queued). A
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
 // turn on as the new one, so the running run ends superseded by it, as Claude's turn does at its next
-// tool call. fx takes no prompt while one runs, so there a mode-`boundary` send waits as a plain one. A mode-`now` send
-// cancels the turn, which ends superseded by it too.
-//
-// A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
-// LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does. On an
-// API key (`spec.apiKey`) fx's tries ride out a rate limit of seconds; past KEY_LIMIT_WAIT_MS it ends as the key's rate limit.
+// tool call. A mode-`now` send cancels the turn, which ends superseded by it too.
 import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
@@ -26,7 +21,6 @@ import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
 import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, refusalWords, saidNothing } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -104,17 +98,16 @@ export function gaveUp(reply: string, last = ""): { text: string; status?: numbe
 /** A glob as Claude's permission rules read one: `*` is any run of characters. */
 const glob = (pattern: string, text: string) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "s").test(text);
 
-/** The MCP tool an agent's call runs, with its arguments. agy 1.5 and fx name one `mcp_<server>_<tool>`, its input the
+/** The MCP tool an agent's call runs, with its arguments. agy 1.5 names one `mcp_<server>_<tool>`, its input the
  * tool's arguments (and agy's a `toolSummary` of its own); a session's agent has fleetd's own server and fleetd's
  * gateway (../antigravity_spec.ts `mcpServers`), or the session's servers, `servers`, so the name says which. An input
- * naming `ServerName` and `ToolName` (agy), or fx's `_meta.fx.toolCall.mcp`, says so outright. Through the gateway,
+ * naming `ServerName` and `ToolName` says so outright. Through the gateway,
  * `call` names the server's own tool, which is what the rules, the asks and the thread name. */
 function mcpTool(call: Record<string, any>, servers: string[] = []): { server: string; tool: string; args: unknown } | undefined {
   const input = rec(call.rawInput) ?? rec(call.args) ?? {};
-  const fx = rec(call._meta?.fx?.toolCall?.mcp);
-  let server = str(input.ServerName) ?? str(fx?.server);
-  let tool = str(input.ToolName) ?? str(fx?.tool);
-  let args: unknown = str(fx?.server) ? input : input.Arguments;
+  let server = str(input.ServerName);
+  let tool = str(input.ToolName);
+  let args: unknown = input.Arguments;
   if (!server || !tool) {
     const name = str(call.name) ?? "";
     const own = [FLEETD, GATEWAY, ...servers].sort((a, b) => b.length - a.length).find((s) => name.startsWith(`mcp_${s}_`));
@@ -138,10 +131,9 @@ export function ruleName(call: Record<string, any>, servers: string[] = []): [st
   const mcp = mcpTool(call, servers);
   if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, undefined];
   const name = str(call.name) ?? "";
-  // agy's run_command (`CommandLine`), fx's shell (`command`).
   if (call.kind === "execute" || name === "run_command" || name === "shell") return ["Bash", str(input.CommandLine) ?? str(input.command) ?? ""];
   if (name === "write_file") return ["Write", str(input.Path) ?? str(input.path)];
-  // view_file, list_dir, read_file and the rest of agy's and fx's reads: Claude's Read, which a lead's allowed rules name.
+  // view_file, list_dir, read_file and the rest of agy's reads: Claude's Read, which a lead's allowed rules name.
   if (call.kind === "read") return ["Read", str(input.Path) ?? str(input.path) ?? str(input.AbsolutePath) ?? str(input.DirectoryPath) ?? str(rec(call.locations?.[0])?.path)];
   if (call.kind === "edit") return ["Edit", str(input.Path) ?? str(input.path) ?? str(input.TargetFile)];
   if (call.kind === "fetch") return ["WebFetch", str(input.Url) ?? str(input.url)];
@@ -150,8 +142,8 @@ export function ruleName(call: Record<string, any>, servers: string[] = []): [st
 }
 
 /** The agent's own subagent tool: agy's invoke_subagent, manage_subagents, define_subagent, browser_subagent and the
- * like, its swarm (parallel worker conversations) and run_workflow (agents in a pipeline), fx's subagent. Neither agent
- * can switch these off, so fleetd refuses every call to one (`#agentRequest`) and cancels the turn of one that ran
+ * like, its swarm (parallel worker conversations) and run_workflow (agents in a pipeline). Antigravity
+ * cannot switch these off, so fleetd refuses every call to one (`#agentRequest`) and cancels the turn of one that ran
  * unasked: every helper is a fleetd agent, started with fleetd's own tools. */
 export function harnessSubagent(call: Record<string, any>, servers: string[] = []): boolean {
   if (mcpTool(call, servers)) return false;
@@ -173,7 +165,11 @@ export const CLOSED_TEXT = "fleetd ended the agent's process to stop the subagen
 /** True when one of `rules` names the call, as Claude reads them: `Edit`, `Bash(git *)`, and `mcp__fleetd` for every
  * tool of the server. */
 export function fenced(rules: string[], call: Record<string, any>, servers: string[] = []): boolean {
-  const [name, target] = ruleName(call, servers);
+  return matchesRule(rules, ...ruleName(call, servers));
+}
+
+/** Both app-server and ACP use the same permission rules. */
+export function matchesRule(rules: string[], name: string, target?: string): boolean {
   return rules.some((rule) => {
     const open = rule.indexOf("(");
     if (open < 0) return rule === name || (rule.startsWith("mcp__") && !rule.slice(5).includes("__") && name.startsWith(`${rule}__`));
@@ -258,7 +254,7 @@ export const WOKE_QUIET_MS = 5_000;
  * (`used`): a fall from at least this many tokens to under half is a compaction, recorded as claude's are. */
 export const COMPACTED_FROM = 50_000;
 
-/** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
+/** Built-in turn-discipline line appended to every ACP session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
 /**
@@ -266,10 +262,9 @@ export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only wh
  * tells a claude session its own. A lead asked what model or harness it is answers from this, never from a Leads pick,
  * an instruction or a memory that says what it was meant to run on.
  */
-export function identityText(spec: Pick<AcpSpec, "agent" | "model">, asked?: string): string {
-  const fx = spec.agent === "fx";
-  const id = (fx ? fxModel(spec.model) : agyModel(spec.model)) ?? spec.model;
-  const harness = fx ? "fx, fleetd's agent harness for OpenAI's models" : "Google Antigravity's agent (agy)";
+export function identityText(spec: { model: string; agent?: string }, asked?: string): string {
+  const id = agyModel(spec.model) ?? spec.model;
+  const harness = "Google Antigravity's agent (agy)";
   const instead = asked && asked !== spec.model ? `${asked} was asked for, but this account isn't offered it. ` : "";
   const model = id ? `You are powered by the model named ${shortName(id)}. The exact model ID is ${id}. ` : "";
   // agy runs Claude's models too (`antigravity/claude-opus-5-5`): the harness is never Claude Code, the model may be Claude.
@@ -342,10 +337,6 @@ export class AcpDriver {
   #stderrTail = "";
   #runStderr = "";
   #startError: string | undefined;
-  /** fx's tries on a limit in the running turn: how many, since when, and what it last said. */
-  #limit: { tries: number; since: number; said: string } | undefined;
-  /** The turn was cancelled on a limit fx kept trying: it ends Failed with this, never Interrupted. */
-  #limited: string | undefined;
   /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd compacts
    * it at the turn's next call, else before the next turn's prompt. agy alone compacts a Gemini conversation only
    * near 540k, whatever AGY_CLI_AUTO_COMPACT_OVERRIDE says (`agy acp` never reads it). */
@@ -361,12 +352,10 @@ export class AcpDriver {
   #ranSubagent = false;
   /** The subagent calls fleetd refused: their end is the refusal, not a run. */
   readonly #refusedCalls = new Set<string>();
-  /** The turn that ran a subagent ended, and the agent's input closed: the subagent lives in the agent's process (fx's
-   * goes on calling the model after the turn, and hands its report to the next one), so the process ends with it.
+  /** The turn that ran a subagent ended, and the agent's input closed: the subagent lives in the agent's process,
+   * so the process ends with it.
    * No prompt goes to it any more; the next message starts another, which resumes the session. */
   #closed = false;
-  readonly #fx: boolean;
-  readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
   readonly #servers: string[];
   readonly #spans: SpanBuilder;
@@ -398,8 +387,6 @@ export class AcpDriver {
     readonly lastPromptSha?: string,
     readonly keepPromptSha: (sha: string) => void = () => {},
   ) {
-    this.#fx = spec.agent === "fx";
-    this.#name = this.#fx ? "fx" : "Antigravity";
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
@@ -433,7 +420,7 @@ export class AcpDriver {
     if (this.#active !== undefined) {
       out.events.push({ Queued: { run_id: runId } });
       // A turn the agent woke into by itself has no prompt of fleetd's to steer: the send waits for it, as a plain one.
-      if (mode === "boundary" && !this.#fx && !this.#cancelled && this.#steering === undefined && this.#compacting === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
+      if (mode === "boundary" && !this.#cancelled && this.#steering === undefined && this.#compacting === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
         this.#waiting.pop();
         this.#steering = runId;
         out.replies.push(this.#prompt(runId, text));
@@ -606,23 +593,23 @@ export class AcpDriver {
         }
         this.#sessionId = this.resumeId;
         this.#resumed = true;
-        // Both harnesses persist `session/new`'s system prompt across fresh processes, but neither replaces it on
-        // `session/resume` (fx ignores `systemPrompt` on resume; agy's `session/resume` `_meta` append is ephemeral
+        // agy persists `session/new`'s system prompt across fresh processes but doesn't replace it on
+        // `session/resume` (agy's `session/resume` `_meta` append is ephemeral
         // per process). When the rendered prompt changed — or no hash exists yet for a pre-existing session — prepend
         // one superseding block to the next user turn so it lives in conversation history, and record `.prompt-sha`
         // only once that turn completes (#ready, once it knows the model the session runs on).
         return this.#ready(result, now, out);
       case "new":
-        if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
-        if (failed) return this.#startFailed(`${this.#name} didn't start a session: ${failed}`, now, out);
+        if (failed && error?.code === -32000) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
+        if (failed) return this.#startFailed(`Antigravity didn't start a session: ${failed}`, now, out);
         this.#sessionId = str(result?.sessionId);
-        if (!this.#sessionId) return this.#startFailed(`${this.#name} started a session with no id`, now, out);
+        if (!this.#sessionId) return this.#startFailed("Antigravity started a session with no id", now, out);
         this.keep(this.#sessionId);
         this.#sentSha = this.#promptSha;
         this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
-        if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
+        if (failed) this.warn(`Antigravity refused a session option: ${failed}`);
         this.#nextSetting(out);
         return this.#next(now, out);
       case "prompt":
@@ -642,20 +629,14 @@ export class AcpDriver {
   }
 
   #newSession(): unknown {
-    // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
-    const meta = this.#fx
-      ? { systemPrompt: [{ type: "text", text: this.#renderedPrompt }], systemPromptMode: "append" }
-      : { _meta: { antigravity: { systemPrompt: { append: this.#renderedPrompt } } } };
-    return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...meta });
+    return this.#request("session/new", { what: "new" }, { ...this.#setup(), _meta: { antigravity: { systemPrompt: { append: this.#renderedPrompt } } } });
   }
 
   /** The session is up: its model and thinking level, then the first waiting send. */
   #ready(result: Record<string, any> | undefined, now: Now, out: AcpOut): void {
     const options: Record<string, any>[] = Array.isArray(result?.configOptions) ? result!.configOptions : [];
-    // By its id first: fx files its `provider` and `fast` under the category `model` too, `provider` before `model`.
     const option = (id: string) => options.find((o) => o?.id === id) ?? options.find((o) => o?.category === id);
     const values = (o: Record<string, any> | undefined) => (Array.isArray(o?.options) ? o!.options.flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).map((v: any) => v?.value) : []);
-    // By the option's own id: fx's thinking level is `effort`, of the category `thought_level`.
     const set = (o: Record<string, any>, value: string) => this.#settings.push({ configId: (str(o.id) ?? str(o.category))!, value });
     const model = option("model");
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
@@ -699,8 +680,8 @@ export class AcpDriver {
   }
 
   /** The agent refused its start: each waiting send fails in its words, then its input closes so the next message
-   * starts it afresh. With none waiting yet it stays until one comes, which then fails the same: fx answers in a
-   * moment, and gone before the node's first send reached it, that send would only read "the agent exited". */
+   * starts it afresh. With none waiting yet it stays until one comes, which then fails the same: if it were
+   * gone before the node's first send reached it, that send would only read "the agent exited". */
   #startFailed(message: string, now: Now, out: AcpOut): void {
     this.#startError = message;
     if (this.#waiting.length > 0) out.close = true;
@@ -716,7 +697,7 @@ export class AcpDriver {
     if (!w) return;
     this.#begin(w.runId, now, out);
     // The context grew past the role's size in the turn before: it compacts first, and this prompt goes once it has.
-    if (this.#over && !this.#fx && !w.text.trimStart().startsWith("/")) this.#compact(w.runId, w.text, false, out);
+    if (this.#over && !w.text.trimStart().startsWith("/")) this.#compact(w.runId, w.text, false, out);
     else out.replies.push(this.#prompt(w.runId, w.text));
   }
 
@@ -725,7 +706,7 @@ export class AcpDriver {
    * goes on from its summary (CARRY_ON). Never a turn agy woke into by itself, which no prompt of fleetd's ends, nor
    * one being cancelled or steered. */
   #compactMidTurn(runId: string, out: AcpOut): void {
-    if (!this.#over || this.#fx || this.#compacting !== undefined || runId !== this.#active || runId === this.#woken) return;
+    if (!this.#over || this.#compacting !== undefined || runId !== this.#active || runId === this.#woken) return;
     if (this.#cancelled || this.#steering !== undefined || this.#superseding !== undefined || this.#asks.size > 0) return;
     if ([...this.#tools.values()].some((t) => t.runId === runId)) return;
     if (this.#refused?.runId === runId && this.#refused.n >= COMPACT_REFUSALS) return;
@@ -746,7 +727,7 @@ export class AcpDriver {
     c.done = true;
     this.#carry(c.runId, result);
     if (failed) {
-      this.warn(`${this.#name} refused to compact its conversation: ${failed}`);
+      this.warn(`Antigravity refused to compact its conversation: ${failed}`);
       this.#refused = { runId: c.runId, n: (this.#refused?.runId === c.runId ? this.#refused.n : 0) + 1 };
       if (c.running) {
         this.#compacting = undefined;
@@ -774,7 +755,7 @@ export class AcpDriver {
     this.#carried = { runId, usage: was ? addUsage(was, usage) : usage };
   }
 
-  /** A prompt's answer's usage: agy's token counts, fx's names for them, and this prompt's USD cost. */
+  /** A prompt's answer's usage: agy's token counts and this prompt's USD cost. */
   #usageOf(result: Record<string, any> | undefined): RunUsage | undefined {
     const u = rec(result?.usage);
     const reportedCost = this.#runCostUsd(u, result);
@@ -783,9 +764,8 @@ export class AcpDriver {
         ...emptyUsage(),
         inputTokens: Number(u.inputTokens) || 0,
         outputTokens: Number(u.outputTokens) || 0,
-        // agy's `cachedReadTokens`, fx's `cacheReadTokens`.
-        cacheReadInputTokens: Number(u.cachedReadTokens ?? u.cacheReadTokens) || 0,
-        cacheCreationInputTokens: Number(u.cachedWriteTokens ?? u.cacheWriteTokens) || 0,
+        cacheReadInputTokens: Number(u.cachedReadTokens) || 0,
+        cacheCreationInputTokens: Number(u.cachedWriteTokens) || 0,
         ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
       }
     );
@@ -814,8 +794,6 @@ export class AcpDriver {
     this.#runStderr = "";
     this.#reply = "";
     this.#lastChunk = "";
-    this.#limit = undefined;
-    this.#limited = undefined;
     this.#ranSubagent = false;
     this.#refusedCalls.clear();
     this.#sessionCostUsd = undefined;
@@ -863,12 +841,6 @@ export class AcpDriver {
       c.running = false;
       if (c.done) this.#compacting = undefined;
     }
-    // fx 0.0.18 sends a streamed provider failure as a final text chunk, then fails session/prompt with just
-    // “ModelError”. Use that notice, not an earlier reply already flushed before a tool call.
-    if (this.#fx && (failed === "ModelError" || reason === "refused") && this.#text.text.trim()) {
-      this.#text.text = refusalWords(this.#text.text);
-      if (failed === "ModelError") failed = this.#text.text;
-    }
     this.#flush(now, out);
     const own = this.#usageOf(result);
     const carried = this.#carried?.runId === runId ? this.#carried.usage : undefined;
@@ -879,12 +851,9 @@ export class AcpDriver {
     const steer = this.#steering !== runId ? this.#steering : undefined;
     let outcome: RunOutcome;
     if (this.#ranSubagent && this.#active === runId) outcome = { Failed: this.#failure(evidence({ isError: true, text: SUBAGENT_TEXT, nowMs: now.ms })) };
-    else if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
     else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
     else if (failed) outcome = { Failed: this.#failure(evidence({ isError: true, text: failed, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
-    // fx ends a turn its provider refused (a key it wouldn't take, no credit left) `refused`, its reply saying why.
-    else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
     else outcome = steer !== undefined ? { Superseded: { by: steer } } : this.#replied(now);
     this.#superseding = undefined;
     if (this.#deliveringPromptRuns.delete(runId)) {
@@ -940,7 +909,7 @@ export class AcpDriver {
       // `WaitMsBeforeAsync`), and agy wakes the agent by itself when it exits; so does one a steer took the turn over
       // from. Its call ends as Claude's
       // `run_in_background` does, so the node keeps agy up for it (sessions `#watching`); any other call is cut off.
-      if (!this.#fx && completed && tool.kind.type === "command") {
+      if (completed && tool.kind.type === "command") {
         this.#background.set(id, tool);
         this.#spans.toolResult(id, "", "ok", undefined, undefined, now.ms);
         const kind: ItemKind = { ...tool.kind, output: BACKGROUND_OUTPUT, outputOmitted: false, background: true };
@@ -970,7 +939,7 @@ export class AcpDriver {
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
   #replied(now: Now): RunOutcome {
-    const notice = this.#fx ? undefined : gaveUp(this.#reply, this.#lastChunk);
+    const notice = gaveUp(this.#reply, this.#lastChunk);
     if (notice === undefined) return { Completed: { text: this.#reply } };
     const failure = this.#failure(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms }));
     // A notice in words nothing classes is still agy giving up on the model: tried again, as a dropped call is.
@@ -978,17 +947,11 @@ export class AcpDriver {
   }
 
   #failure(e: FailureEvidence): RunFailure {
-    const fx = this.#fx ? fxClassify(`${e.text}\n${e.stderr}`) : undefined;
-    if (fx) return { ...fx, message: headUtf16(fx.message, MESSAGE_MAX) };
-    // fx's words named nothing ("ModelError"): which model failed and where to look, not the bare word alone.
-    const known = this.classify({ ...e, runner: e.runner ?? this.#name });
-    if (this.#fx && !e.exit && saidNothing(e.text) && (known === undefined || known.class === "other")) {
-      return { ...(known ?? { retries: 0 }), class: "other", message: bareText(this.#model, e.text.trim()) };
-    }
+    const known = this.classify({ ...e, runner: e.runner ?? "Antigravity" });
     return (
       known ?? {
         class: e.exit ? "process_exited" : "other",
-        message: headUtf16(e.text.trim(), MESSAGE_MAX) || `${this.#name} ended the run with an error`,
+        message: headUtf16(e.text.trim(), MESSAGE_MAX) || "Antigravity ended the run with an error",
         retries: 0,
       }
     );
@@ -1002,9 +965,8 @@ export class AcpDriver {
   /** The model speaks while a command of its turn still runs: agy moved it to the background (past its
    * `WaitMsBeforeAsync`), and holds the turn open until it exits, however long that is. It shows as a command in the
    * background, which the hub's watchdog gives a background command's time (thread_view.ts `openTool`) rather than
-   * taking the quiet wait for a stall. fx runs no command past its call. */
+   * taking the quiet wait for a stall. */
   #backgrounded(now: Now, out: AcpOut): void {
-    if (this.#fx) return;
     for (const [id, tool] of this.#tools) {
       if (tool.runId !== this.#active || tool.status !== "in_progress" || tool.kind.type !== "command" || tool.kind.background) continue;
       tool.kind = { ...tool.kind, background: true };
@@ -1105,13 +1067,11 @@ export class AcpDriver {
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
         if (status) tool.status = status;
-        // A subagent call that runs though fleetd never allowed it (the agent didn't ask): the turn ends, failed. fx's
-        // names it only in its first frame, `pending`, and says it runs in a later one with no name: what the first
-        // said is kept on the tool. agy's run_workflow starts `in_progress` and asks after: its first frame isn't one.
+        // agy's run_workflow starts in_progress and asks after: its first frame isn't a run.
         const runs = status === "in_progress" || status === "completed";
         const said = kind === "tool_call_update" || !ASKED_AFTER_START.has(tool.toolName);
         if (runs && said && tool.subagent === true && !this.#refusedCalls.has(id) && this.#active === runId && !this.#ranSubagent) {
-          this.warn(`${this.#name} ran its own subagent (${tool.toolName}) unasked: the turn is cancelled`);
+          this.warn(`Antigravity ran its own subagent (${tool.toolName}) unasked: the turn is cancelled`);
           this.#ranSubagent = true;
           if (!this.#cancelled) this.#cancel(out, now);
         }
@@ -1125,11 +1085,8 @@ export class AcpDriver {
             this.#wokeDone = false;
           }
           const text = outputOf(u);
-          // agy's `rawOutput.exit_code`, fx's `command_result.exit_code`: a command that ran and exited non-zero
-          // completed, as Claude's Bash does; fx marks it failed.
-          const exit = [u.rawOutput?.exit_code, u.command_result?.exit_code].find((c): c is number => typeof c === "number");
-          const ran = exit !== undefined && u.command_result?.timed_out !== true && u.command_result?.signal == null;
-          const itemStatus: ItemStatus = status === "completed" || (this.#fx && ran) ? "completed" : this.#cancelled ? "cancelled" : "failed";
+          const exit = typeof u.rawOutput?.exit_code === "number" ? u.rawOutput.exit_code : undefined;
+          const itemStatus: ItemStatus = status === "completed" ? "completed" : this.#cancelled ? "cancelled" : "failed";
           const spanStatus: SpanStatus = itemStatus === "completed" ? "ok" : itemStatus === "cancelled" ? "cancelled" : "failed";
           this.#spans.toolResult(id, text ?? "", spanStatus, exit, undefined, now.ms);
           let k = tool.kind;
@@ -1145,9 +1102,6 @@ export class AcpDriver {
         }
         return;
       }
-      case "session_info_update":
-        this.#recovery(u, now, out);
-        return;
       case "usage_update": {
         const amount = usdAmount(u.cost);
         if (amount !== undefined) this.#sessionCostUsd = amount;
@@ -1170,27 +1124,6 @@ export class AcpDriver {
     if (before === undefined || before < COMPACTED_FROM || used >= before / 2) return;
     const kind: ItemKind = { type: "compaction", trigger: "auto", preTokens: before, postTokens: used };
     out.events.push({ Item: this.#item(`compact-${now.ms}-${++this.#minted}`, "completed", "Compacted the context (auto)", now.at, now, kind) });
-  }
-
-  /** fx trying a request again (`_meta.fx.modelResponseRecovery`, null once one went through): on a ChatGPT plan's
-   * limit, past LIMIT_TRIES tries or LIMIT_WAIT_MS, the turn is cancelled and ends as the limit (#promptEnded); on an
-   * API key's, past KEY_LIMIT_WAIT_MS, as the key's rate limit. */
-  #recovery(u: Record<string, any>, now: Now, out: AcpOut): void {
-    const fx = rec(rec(u._meta)?.fx);
-    if (!fx || !("modelResponseRecovery" in fx)) return;
-    const r = rec(fx.modelResponseRecovery);
-    if (!r || r.cause !== "rate_limited") {
-      this.#limit = undefined;
-      return;
-    }
-    if (this.#active === undefined || this.#cancelled || this.#limited !== undefined) return;
-    const said = str(r.message) ?? "";
-    const tries = typeof r.attempt === "number" ? r.attempt : (this.#limit?.tries ?? 0) + (r.state === "retrying" ? 1 : 0);
-    this.#limit = { tries, since: this.#limit?.since ?? now.ms, said };
-    const waited = now.ms - this.#limit.since;
-    if (this.spec.apiKey ? waited < KEY_LIMIT_WAIT_MS : tries < LIMIT_TRIES && waited < LIMIT_WAIT_MS) return;
-    this.#limited = `${this.spec.apiKey ? KEY_RATE_TEXT : PLAN_LIMIT_TEXT}\n${said || "fx: rate limited"}`;
-    this.#cancel(out, now);
   }
 
   #flush(now: Now, out: AcpOut): void {
