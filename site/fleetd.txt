@@ -14,20 +14,14 @@ GitHub:      https://github.com/unlaboredlabs/fleetd
 
 
 WHAT IS A SOFTWARE FACTORY?
-With most AI coding tools, you work with one agent at a time: you prompt it,
-wait, read what it wrote, fix what it missed and merge it yourself. A software
-factory runs that whole loop for you, so your time goes into deciding what to
-build rather than supervising each change.
-  1. You say what you want. Each project is a bot with one chat, and its lead
-     agent answers you there.
-  2. The lead splits it into work. It plans the pieces and starts an agent on
-     each one.
-  3. Agents write the code in parallel. Each works on its own branch, on your
-     machines or fleetd's computers, and opens a pull request.
-  4. Every change is reviewed and tested. Another agent reviews each pull
-     request, and your tests run before it can merge.
-  5. It merges and ships by itself. Approved changes land on their own. You
-     step in only when a decision is yours.
+Most AI coding tools give you one agent to prompt, wait on, check and merge
+yourself. A software factory turns one request into parallel work that's
+reviewed, tested and merged for you.
+  You ask: "Let shoppers save their cart and pick it up on the web or the
+  iPhone app." Three agents start at once, one on each part. Each opens a pull
+  request, tested and in review. Then the lead says: "#230 to #233 merged as
+  one batch. Saved carts now follow shoppers between the web and the iPhone
+  app."
 
 
 OTHERS CHASE COMPLEXITY. WE CHASE SIMPLICITY.

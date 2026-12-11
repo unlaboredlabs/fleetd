@@ -11,6 +11,10 @@
 // And the still beside the section without a clip: site/showcase-relay-<theme>.jpg, at 2x, with a -small twin at 1x.
 // - relay: storefront's chat, its lead texting billing's lead and hearing back (showcase-relay).
 //
+// And the pieces of the loop the section "What is a software factory?" draws: `showcase still factory <theme>` cuts
+// the lead's bubbles, the agents' rows and their pull requests out of the app (showcase-order) at 2x, as PNGs that
+// become site/factory/<piece>-<theme>.webp (site/README.md).
+//
 // Each clip is one run of the app at a person's pace, from which it keeps its takes, a few seconds each, cut together
 // tight; what QA does between them (taking the phone over for the lead's clip, opening the phone for the screens') is
 // left out. Each clip loops: its last moments fade into the moments before its first take, so the end runs into the
@@ -25,7 +29,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { devNull, homedir } from "node:os";
 import path from "node:path";
-import { type ElectronApplication, type Page, test } from "@playwright/test";
+import { type ElectronApplication, type Locator, type Page, test } from "@playwright/test";
 import { CODE } from "../fixtures/showcase/pages.ts";
 import { DIGIT_MS, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
@@ -761,7 +765,68 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-// The landing page's first section after the hero (site/home.html): the app in a small window, as on a Mac (traffic
+// The landing page's "What is a software factory?" (site/home.html): the loop drawn with the app's own pieces, each cut
+// out of the real app at 2x on a transparent ground (site/factory/, made from these PNGs as site/README.md says).
+// On showcase-order with no motion: you ask to save carts; the lead's bubble, its three agents' rows, then on the
+// Shipping tab each agent's pull request in review as it opens, and the lead's bubble once the batch merged.
+const FACTORY_AGENTS = ["Save carts per shopper", "Bring the saved cart back on the web", "Bring the saved cart back in the iPhone app"];
+const FACTORY_PRS = ["Carts are saved per shopper", "The web cart comes back at sign-in", "The iPhone app picks up the saved cart"];
+/** One piece: the element alone, every ancestor's background and shadow cleared so only it shows. */
+async function piece(page: Page, target: Locator, file: string) {
+  await target.waitFor({ state: "visible", timeout: 10_000 });
+  const clip = await target.evaluate((el) => {
+    for (let n = el.parentElement; n; n = n.parentElement) n.classList.add("qa-bare");
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+  await page.screenshot({ path: file, clip, omitBackground: true, animations: "disabled", caret: "hide", type: "png" });
+  await page.evaluate(() => {
+    for (const n of document.querySelectorAll(".qa-bare")) n.classList.remove("qa-bare");
+  });
+  console.log(`factory: ${file} (${String(Math.round(clip.width))}x${String(Math.round(clip.height))} css px)`);
+}
+for (const theme of ["light", "dark"] as const) {
+  test(`showcase still factory ${theme}`, async () => {
+    test.setTimeout(120_000);
+    if (scale !== 2) throw new Error("cut the factory's pieces at QA_SCALE=2: the page shows them at 2x");
+    const { app, page, settled, close } = await launch("showcase-order", appMain, { realClock: true });
+    try {
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-order.json"));
+      await page.clock.install({ time: new Date(now ?? Date.now()) });
+      await page.reload();
+      await setView(app, page, "medium", theme);
+      await show(page, "chat", `${CHAT}/agents`);
+      await settled();
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.addStyleTag({ content: ".qa-bare, .qa-bare::before, .qa-bare::after { background: transparent !important; box-shadow: none !important; }" });
+      await settle(page);
+      const field = page.locator("[data-composer] textarea");
+      await field.click();
+      await field.fill(REQUEST);
+      await page.keyboard.press("Enter");
+      const sent = Date.now();
+      await page.mouse.move(2, 2);
+      const out = (name: string) => test.info().outputPath(`${name}-${theme}.png`);
+      const row = (text: string) => page.getByText(text, { exact: true }).first().locator("xpath=ancestor::a[1]");
+      const bubble = (text: string | RegExp) =>
+        page.getByText(text, { exact: true }).first().locator('xpath=ancestor::div[contains(@class,"bubble")][1]');
+      await sleepUntil(sent + 2700);
+      await piece(page, bubble(REQUEST), out("ask"));
+      for (const [i, text] of FACTORY_AGENTS.entries()) await piece(page, row(text), out(`agent-${String(i + 1)}`));
+      await page.getByRole("tab", { name: /^Shipping/u }).or(page.getByRole("radio", { name: /^Shipping/u })).click();
+      for (const [i, at] of [STEPS.pr231, STEPS.pr232, STEPS.pr233].entries()) {
+        await sleepUntil(sent + at + 900);
+        await piece(page, row(FACTORY_PRS[i] ?? ""), out(`pr-${String(i + 1)}`));
+      }
+      await sleepUntil(sent + STEPS.merged + 1200);
+      await piece(page, bubble(/merged as one batch/u), out("done"));
+    } finally {
+      await close();
+    }
+  });
+}
+
+// The landing page's section "Others chase complexity" (site/home.html): the app in a small window, as on a Mac (traffic
 // lights, ⌘ shortcuts), on storefront's chat (the showcase-simple fixture: a morning of short asks, no screens). The
 // sidebar closes with the app's own slide (⌘B), then the panel with its own (⌥⌘B), the chat gliding to the middle,
 // leaving the conversation alone. Every frame is the app drawn at that frame's time on one clock: the page's own

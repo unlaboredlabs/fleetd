@@ -220,16 +220,48 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .shot.on:hover .play,.shot.ready .play,.play:focus-visible{opacity:1;visibility:visible}
 
 /* What a software factory is: the question set big, the answer in two sentences set large (the first a step quieter),
-   then its five steps in a row, each numbered, its name and a line under it; a column of them where a row doesn't fit. */
-.fac{padding-top:0;padding-bottom:clamp(56px,6.5vw,96px)}
-.fac p{margin-top:clamp(22px,2.4vw,34px);max-width:760px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
+   then the loop itself, shown with the app's own pieces (qa/showcase.spec.ts's "showcase still factory"): your message,
+   the three agents the lead starts on it, each one's pull request in review with its checks passed, and the lead's
+   word that they merged. Each piece is cut out of the app at 2x with nothing behind it, so it sits on the page as it
+   sits in the app. Quiet wires join them: the message fans out to the agents down the left, each agent leads across to
+   its PR, and the PRs come together down the right into the lead's answer. */
+.fac{padding-top:0;padding-bottom:clamp(64px,7.5vw,120px)}
+.fac p{margin-top:clamp(22px,2.4vw,34px);max-width:700px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
 .fac p .then{color:var(--dim)}
-.steps{list-style:none;margin:clamp(40px,4.6vw,64px) 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:28px clamp(20px,2.4vw,36px);counter-reset:step}
-/* Each step's number, name and line on rows shared across the five (subgrid), so every line under a name starts level. */
-.steps li{counter-increment:step;display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:0}
-.steps li::before{content:counter(step);display:block;margin-bottom:12px;font:500 13px/1 var(--mono);color:var(--faint)}
-.steps b{display:block;font-weight:600;font-size:18px;line-height:1.25;letter-spacing:-.02em;text-wrap:balance}
-.steps span{display:block;margin-top:8px;font-size:15px;line-height:1.45;color:var(--grey);text-wrap:pretty}
+/* On the app's own chat background (light: white, where the lead's grey reply shows as it does in the app), framed as
+   the page frames a window. */
+.loop{--in:44px;--chat:#121316;--wire:#38383c;position:relative;display:grid;grid-template-columns:var(--in) 396px minmax(56px,1fr) 404px var(--in);grid-template-rows:auto 72px auto 40px auto;margin:clamp(40px,4.4vw,64px) 0 0;padding:clamp(32px,3.4vw,48px) clamp(28px,3vw,44px);border-radius:12px;background:var(--chat);box-shadow:0 0 0 1px var(--ring),var(--drop)}
+[data-theme="light"] .loop{--chat:#fff;--wire:#d2d2ce}
+.loop .pc,.loop img{display:block;width:100%;height:auto}
+.loop .ask{grid-column:1/4;grid-row:1;width:474px}
+.loop .done{grid-column:3/6;justify-self:end;width:494px}
+.loop .agents{grid-column:2;grid-row:3}
+.loop .prs{grid-column:4;grid-row:3}
+.loop .done{grid-row:5}
+/* What each column is, over it, in the page's words: level with the wire's way down, under the message. */
+.loop .lab{grid-row:2;align-self:end;padding:0 0 6px 8px;font-size:14px;line-height:1.3;color:var(--faint);letter-spacing:-.006em}
+.loop .lab.a{grid-column:2}
+.loop .lab.p{grid-column:4}
+/* A row for each agent and its PR, side by side at the same height. */
+.loop .rows{display:grid;grid-auto-rows:64px;align-items:center}
+.loop svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.loop path{fill:none;stroke:var(--wire);stroke-width:1;stroke-linecap:round}
+/* Shown once, 500 ms after the whole of it is in view: the message, then each wire drawn at one speed and each piece as
+   its wire reaches it (home.html's script sets the delays). With reduced motion, or without the script, all at once. */
+.loop[data-at="wait"] .pc{opacity:0;transform:translateY(6px)}
+.loop[data-at="wait"] path{stroke-dashoffset:var(--len)}
+.loop .pc{transition:opacity .45s var(--snap),transform .6s var(--snap);transition-delay:var(--d,0ms)}
+.loop path{stroke-dasharray:var(--len) var(--len);transition:var(--now,stroke-dashoffset var(--t,0ms) linear var(--d,0ms))}
+/* Narrower than the loop (its least width and the frame's padding): its pieces one under another, at most their own width, without wires. */
+@media (max-width:1139px){
+  .loop{display:flex;flex-direction:column;gap:6px;padding:clamp(16px,4vw,32px)}
+  .loop .ask,.loop .done{width:auto;max-width:474px}
+  .loop .done{align-self:flex-end;max-width:494px;margin-top:22px}
+  .loop .rows{display:flex;flex-direction:column;gap:4px;max-width:404px}
+  .loop .lab{padding:22px 0 4px 8px}
+  .loop .ask{order:1}.loop .lab.a{order:2}.loop .agents{order:3}.loop .lab.p{order:4}.loop .prs{order:5}.loop .done{order:6}
+  .loop svg{display:none}
+}
 /* the philosophy: three lines set big, then the paragraph at a reading measure */
 .phil{padding-top:clamp(64px,7.5vw,120px);padding-bottom:clamp(64px,7.5vw,120px)}
 .say{font-weight:600;font-size:clamp(30px,4.03vw,58px);line-height:1;letter-spacing:-.044em;text-wrap:balance}
@@ -388,10 +420,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 }
 
 @media (max-width:1000px){
-  .steps{grid-template-columns:minmax(0,1fr);gap:22px;max-width:34em}
-  .steps li{grid-row:auto;grid-template-rows:none;grid-template-columns:28px minmax(0,1fr)}
-  .steps li::before{grid-row:span 2;margin:4px 0 0}
-  .steps b,.steps span{grid-column:2}
   .sec{grid-template-columns:minmax(0,1fr)}
   .sec p{max-width:34em}
 }
@@ -501,18 +529,21 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </div>
 </section>
 
-<!-- What a software factory is, for a reader who hasn't met the term: what other tools leave to you, what fleetd does
-     instead and why, then the loop it runs, a step at a time. Words only: the sections under it show each step. -->
+<!-- What a software factory is, for a reader who hasn't met the term: what other tools leave to you, what a factory
+     does instead, then that loop shown with the app's own pieces (the showcase's request, its three writers, their PRs and
+     the lead's word that they merged; site/README.md). -->
 <section class="w fac" aria-labelledby="fac">
   <h2 class="say" id="fac">What is a software factory?</h2>
-  <p><span class="then">With most AI coding tools, you work with one agent at a time: you prompt it, wait, read what it wrote, fix what it missed and merge it yourself.</span> A software factory runs that whole loop for you, so your time goes into deciding what to build rather than supervising each change.</p>
-  <ol class="steps">
-    <li><b>You say what you want.</b> <span>Each project is a bot with one chat, and its lead agent answers you there.</span></li>
-    <li><b>The lead splits it into work.</b> <span>It plans the pieces and starts an agent on each one.</span></li>
-    <li><b>Agents write the code in parallel.</b> <span>Each works on its own branch, on your machines or fleetd’s computers, and opens a pull request.</span></li>
-    <li><b>Every change is reviewed and tested.</b> <span>Another agent reviews each pull request, and your tests run before it can merge.</span></li>
-    <li><b>It merges and ships by itself.</b> <span>Approved changes land on their own. You step in only when a decision is yours.</span></li>
-  </ol>
+  <p><span class="then">Most AI coding tools give you one agent to prompt, wait on, check and merge yourself.</span> A software factory turns one request into parallel work that’s reviewed, tested and merged for you.</p>
+  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request, shown in review with 6 checks passed: Carts are saved per shopper, The web cart comes back at sign-in, The iPhone app picks up the saved cart. Then the lead says: “#230 to #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
+    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("loop").dataset.at="wait"</script>
+    <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="474" height="62" alt="" decoding="async" loading="lazy"></picture>
+    <span class="lab a pc">Three agents, in parallel</span>
+    <span class="lab p pc">Their pull requests, tested and in review</span>
+    <div class="rows agents"><picture class="pc"><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div>
+    <div class="rows prs"><picture class="pc"><source data-light srcset="/factory/pr-1-light.webp" media="not all"><img src="/factory/pr-1-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/pr-2-light.webp" media="not all"><img src="/factory/pr-2-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/pr-3-light.webp" media="not all"><img src="/factory/pr-3-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div>
+    <picture class="pc done"><source data-light srcset="/factory/done-light.webp" media="not all"><img src="/factory/done-dark.webp" width="494" height="62" alt="" decoding="async" loading="lazy"></picture>
+  </figure>
 </section>
 
 <!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
@@ -1280,6 +1311,90 @@ var fleetdMedia={};
     }, { threshold: [0, 0.99, 1] });
     watch.observe(duo);
     calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); opened(); } });
+  }
+
+  // ---- What is a software factory: the wires between the loop's pieces, drawn from where the pieces are (again on a
+  // resize), and the loop shown once, 500 ms after the whole of it is in view. Each wire is drawn at one speed, so the
+  // three that share the left trunk run down it together; each piece shows as its wire reaches it.
+  {
+    const loop = document.getElementById("loop");
+    const SPEED = 0.4; // px per ms
+    const R = 10; // a wire's turn
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("aria-hidden", "true");
+    loop.append(svg);
+    const pcs = (sel) => [...loop.querySelectorAll(sel)];
+    const draw = () => {
+      svg.replaceChildren();
+      // A new wire takes its length once it is in the page: without a transition, so it starts where it is to be.
+      svg.style.setProperty("--now", "none");
+      if (getComputedStyle(svg).display === "none") return;
+      const o = loop.getBoundingClientRect();
+      const box = (el) => { const r = el.querySelector("img").getBoundingClientRect(); return { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, y: (r.top + r.bottom) / 2 - o.top }; };
+      const ask = box(loop.querySelector(".ask")), done = box(loop.querySelector(".done"));
+      const agents = pcs(".agents .pc").map(box), prs = pcs(".prs .pc").map(box);
+      // Whole pixels and a half, so a 1 px wire lands on one row of device pixels at 1x and two at 2x.
+      const h = (v) => Math.round(v) + 0.5;
+      const x1 = h(agents[0].l - 22), x2 = h(prs[0].r + 22);
+      const wire = (d, delay) => {
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        p.setAttribute("d", d);
+        svg.append(p);
+        const len = Math.ceil(p.getTotalLength()) + 1;
+        p.style.setProperty("--len", String(len));
+        p.style.setProperty("--t", `${Math.round(len / SPEED)}ms`);
+        p.style.setProperty("--d", `${Math.round(delay)}ms`);
+        return len / SPEED;
+      };
+      const at = (el, ms) => el.style.setProperty("--d", `${Math.round(ms)}ms`);
+      at(loop.querySelector(".ask"), 0);
+      // Down from the message and into each agent.
+      const fan = 380;
+      at(loop.querySelector(".lab.a"), fan);
+      let last = 0;
+      agents.forEach((a, i) => {
+        const y = h(a.y);
+        const took = wire(`M${x1} ${Math.round(ask.b + 8)}V${y - R}Q${x1} ${y} ${x1 + R} ${y}H${Math.round(a.l - 6)}`, fan);
+        at(pcs(".agents .pc")[i], fan + took - 120);
+        last = Math.max(last, fan + took);
+      });
+      // Across from each agent to its PR, one after another.
+      const across = last + 260;
+      at(loop.querySelector(".lab.p"), across - 100);
+      agents.forEach((a, i) => {
+        const y = h(a.y), start = across + i * 160;
+        const took = wire(`M${Math.round(a.r + 8)} ${y}H${Math.round(prs[i].l - 8)}`, start);
+        at(pcs(".prs .pc")[i], start + took - 120);
+        last = start + took;
+      });
+      // Out of each PR and down into the lead's answer, together.
+      const join = last + 380;
+      let end = 0;
+      prs.forEach((p) => {
+        const y = h(p.y);
+        end = Math.max(end, join + wire(`M${Math.round(p.r + 8)} ${y}H${x2 - R}Q${x2} ${y} ${x2} ${y + R}V${Math.round(done.t - 8)}`, join));
+      });
+      at(loop.querySelector(".done"), end - 120);
+      getComputedStyle(svg.lastChild).strokeDashoffset;
+      svg.style.removeProperty("--now");
+    };
+    draw();
+    let w = innerWidth;
+    addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; draw(); } });
+    addEventListener("load", draw, { once: true });
+    if (document.fonts) document.fonts.ready.then(draw);
+    if (loop.dataset.at === "wait") {
+      const show = () => { delete loop.dataset.at; };
+      const watch = new IntersectionObserver((es) => {
+        if (es[es.length - 1].intersectionRatio < 0.99) return;
+        watch.disconnect();
+        const start = performance.now();
+        const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((d) => addEventListener("load", d, { once: true }));
+        ready.then(() => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(show)), Math.max(0, 500 - (performance.now() - start))));
+      }, { threshold: [0, 0.99, 1] });
+      watch.observe(loop);
+      calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); show(); } });
+    }
   }
 
   // ---- Others chase complexity. We chase simplicity: the window closes its sidebar, then its panel, once, 500 ms after
