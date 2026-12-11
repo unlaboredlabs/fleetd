@@ -10,7 +10,8 @@
 // `call-model` asks the key's endpoint ($GOOGLE_GEMINI_BASE_URL) for the session's model as agy does, and says its answer.
 // `drop-once` ends its first turn as agy 1.5.14 does once its tries at a call that got no answer run out (its words as
 // the turn's last text, then `end_turn`), and every later turn as any other; `notice <words>` ends its turn on a notice
-// in those words, after a tool call, as agy does.
+// in those words, after a tool call, as agy does. `swarm` adds a worker unasked, then waits for session/cancel;
+// `workflow` asks for run_workflow after announcing it in progress, as agy 1.5.29 does.
 // `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
@@ -95,6 +96,28 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chosen } });
     reply(id, { stopReason: "end_turn" });
     return;
+  }
+  if (text === "swarm") {
+    // agy 1.5.29's swarm adds a worker conversation unasked; its frames after the first name no tool.
+    const call = { toolCallId: "call-w", name: "swarm", kind: "other", title: "swarm", rawInput: { action: "add", name: "scout" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+    await new Promise<void>((resolve) => (cancelled = () => resolve()));
+    cancelled = undefined;
+    return void reply(id, { stopReason: "cancelled" });
+  }
+  if (text === "workflow") {
+    // agy 1.5.29's run_workflow: announced in progress, then pending, then asked for; refused, it runs and fails.
+    const call = { toolCallId: "call-f", name: "run_workflow", kind: "other", title: "run_workflow", rawInput: { script: "agent('scout')" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "pending" });
+    const rpc = `perm-${++asked}`;
+    write({ jsonrpc: "2.0", id: rpc, method: "session/request_permission", params: { sessionId, toolCall: call, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+    const chosen = await new Promise<string>((resolve) => answers.set(rpc, resolve));
+    if (chosen === "cancelled") return void reply(id, { stopReason: "cancelled" });
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "in_progress" });
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: chosen === "allow" ? "completed" : "failed" });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chosen } });
+    return void reply(id, { stopReason: "end_turn" });
   }
   if (text === "drop-once" && !dropped) {
     dropped = true;
