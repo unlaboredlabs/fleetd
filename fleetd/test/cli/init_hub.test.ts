@@ -23,7 +23,7 @@ test("a bare PATH: init lists what needs you and exits 1", async () => {
   expect(said).toContain("commit author fleetd until GitHub is connected");
   expect(said).not.toContain("--git-identity");
   // Its installer's own output stays hidden: the row says what it lacks.
-  expect(said).toContain("Claude Code didn't install: it needs curl, which isn't installed");
+  expect(said).toContain("Claude Code didn't install: it needs curl and bash, which aren't installed");
   // The workspace isn't running, so no pairing code is minted for an address nothing answers at.
   expect(said).toContain("app pairs once the workspace runs");
   expect(said).not.toMatch(/pairing code|fleetd pair /i);
