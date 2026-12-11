@@ -5,7 +5,7 @@ import type { Brief, Decision, MachineId, Task, TaskKind, TaskRecovery, TaskResu
 import type { WorktreeSource } from "../../shared/sessions.ts";
 import { jsPrefix, jsSuffix } from "../../shared/text.ts";
 import { type Ended, renderEvent } from "../leads/events.ts";
-import { stepsLines } from "../leads/steps.ts";
+import { stepsLines } from "../leads/steps_text.ts";
 import type { PromptSet } from "../prompts/set.ts";
 import { line as baseLine } from "./base.ts";
 
