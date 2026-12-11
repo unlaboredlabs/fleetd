@@ -890,14 +890,14 @@ test("a Google or OpenAI model ID behind a routing prefix takes its runner's pre
   expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
 });
 
-test("A newer version in an older model's row is on at once: GPT-6.3 Astra takes GPT-6.2 Astra's switch, else starts on", () => {
+test("A newer version in an older model's row is on at once: GPT-6.3 Astra starts on whatever GPT-6.2 Astra's switch says", () => {
   const openai = catalogOf("openai");
   const astra = (overrides: [string, boolean][]) => enabledOf(openai, new Map(overrides)).has("gpt-6.3-astra");
   // A workspace that kept the defaults, or had GPT-6.2 Astra on, has GPT-6.3 Astra on without touching anything.
   expect(astra([])).toBe(true);
   expect(astra([["gpt-6.2-astra", true]])).toBe(true);
-  // One that switched GPT-6.2 Astra off keeps Astra off; its own switch wins over the older one's.
-  expect(astra([["gpt-6.2-astra", false]])).toBe(false);
+  // One that switched GPT-6.2 Astra off has it on too: that was no choice about the new release. Only its own switch wins.
+  expect(astra([["gpt-6.2-astra", false]])).toBe(true);
   expect(astra([["gpt-6.2-astra", false], ["gpt-6.3-astra", true]])).toBe(true);
   expect(astra([["gpt-6.2-astra", true], ["gpt-6.3-astra", false]])).toBe(false);
   // Nothing else of OpenAI's list starts on but its flagship.
