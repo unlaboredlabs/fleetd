@@ -1883,10 +1883,12 @@ export class SessionService {
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
       stateFile: join(dir, "agy-session"),
+      role: row.local.role ?? "plain",
     });
     // It holds the MCP servers' secrets, as mcp.json does.
     writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
     const env = antigravity.spawnEnv(spec.env, auth);
+    Object.assign(env, antigravity.compactEnv(row.local.role ?? "plain", env));
     const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
     if (envFile) {
       env.BASH_ENV = envFile;

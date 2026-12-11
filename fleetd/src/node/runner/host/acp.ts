@@ -42,13 +42,21 @@ const THINKING_TITLE_MAX = 120;
 const CLIENT = { name: "fleetd", title: "fleetd", version: "1" };
 
 type Pending =
-  | { what: "initialize" | "authenticate" | "resume" | "new" | "config" }
+  | { what: "initialize" | "authenticate" | "resume" | "new" | "config" | "compact" }
   | { what: "prompt"; runId: string };
 /** `status`: the agent's latest word on the call (`pending` while it asks, `in_progress` once it runs). */
 type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string };
 type Ask = { rpcId: string | number; allow: string; deny: string; toolName: string; summary: string };
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
+const addUsage = (a: RunUsage, b: RunUsage): RunUsage => ({
+  ...a,
+  inputTokens: a.inputTokens + b.inputTokens,
+  outputTokens: a.outputTokens + b.outputTokens,
+  cacheReadInputTokens: a.cacheReadInputTokens + b.cacheReadInputTokens,
+  cacheCreationInputTokens: a.cacheCreationInputTokens + b.cacheCreationInputTokens,
+  ...(a.costUsd !== undefined || b.costUsd !== undefined ? { costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0) } : {}),
+});
 const rec = (v: unknown): Record<string, any> | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
@@ -229,6 +237,15 @@ export const COMPACTED_FROM = 50_000;
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
+/** agy's own command that compacts its conversation now: it asks the model for a continuation summary and goes on from
+ * that alone. Sent while a turn runs, agy ends that turn's prompt after the step under way, then compacts. */
+export const COMPACT = "/compact";
+/** The prompt a turn a mid-turn compaction ended goes on with, as the same run. */
+export const CARRY_ON = "fleetd compacted your conversation to save context. Carry on with the task from where you left off; if it is already done, end your turn.";
+/** How often agy may refuse a run's `/compact` (it refuses one while the turn waits on a permission's answer) before
+ * that run tries no other. */
+const COMPACT_REFUSALS = 3;
+
 export class AcpDriver {
   #nextId = 0;
   #pending = new Map<number, Pending>();
@@ -285,6 +302,17 @@ export class AcpDriver {
   #limit: { tries: number; since: number; said: string } | undefined;
   /** The turn was cancelled on a limit fx kept trying: it ends Failed with this, never Interrupted. */
   #limited: string | undefined;
+  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd compacts
+   * it at the turn's next call, else before the next turn's prompt. agy alone compacts a Gemini conversation only
+   * near 540k, whatever AGY_CLI_AUTO_COMPACT_OVERRIDE says (`agy acp` never reads it). */
+  #over = false;
+  /** A `/compact` fleetd sent for run `runId`: `then` goes as that run's prompt once the compaction and the run's
+   * prompt it ended (`running` until it answers) have both answered (`done`), so the run goes on as one. */
+  #compacting: { runId: string; then: string; running: boolean; done: boolean } | undefined;
+  /** The usage of run `runId`'s prompts and compactions so far, added to its last prompt's at its end. */
+  #carried: { runId: string; usage: RunUsage } | undefined;
+  /** How often agy refused run `runId`'s `/compact`: past COMPACT_REFUSALS it tries no other. */
+  #refused: { runId: string; n: number } | undefined;
   readonly #fx: boolean;
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
@@ -343,7 +371,7 @@ export class AcpDriver {
     if (this.#active !== undefined) {
       out.events.push({ Queued: { run_id: runId } });
       // A turn the agent woke into by itself has no prompt of fleetd's to steer: the send waits for it, as a plain one.
-      if (mode === "boundary" && !this.#fx && !this.#cancelled && this.#steering === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
+      if (mode === "boundary" && !this.#fx && !this.#cancelled && this.#steering === undefined && this.#compacting === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
         this.#waiting.pop();
         this.#steering = runId;
         out.replies.push(this.#prompt(runId, text));
@@ -537,6 +565,8 @@ export class AcpDriver {
         return this.#next(now, out);
       case "prompt":
         return this.#promptEnded(p.runId, result, failed, now, out);
+      case "compact":
+        return this.#compacted(result, failed, now, out);
     }
   }
 
@@ -599,11 +629,84 @@ export class AcpDriver {
 
   /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
   #next(now: Now, out: AcpOut): void {
-    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#startError !== undefined) return;
+    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined) return;
     const w = this.#waiting.shift();
     if (!w) return;
     this.#begin(w.runId, now, out);
-    out.replies.push(this.#prompt(w.runId, w.text));
+    // The context grew past the role's size in the turn before: it compacts first, and this prompt goes once it has.
+    if (this.#over && !this.#fx && !w.text.trimStart().startsWith("/")) this.#compact(w.runId, w.text, false, out);
+    else out.replies.push(this.#prompt(w.runId, w.text));
+  }
+
+  /** A call of the running turn ended with its context past the role's size, and none other is open (one may wait on
+   * a permission's answer, when agy takes no prompt): agy compacts once the step it takes next is done, and the turn
+   * goes on from its summary (CARRY_ON). Never a turn agy woke into by itself, which no prompt of fleetd's ends, nor
+   * one being cancelled or steered. */
+  #compactMidTurn(runId: string, out: AcpOut): void {
+    if (!this.#over || this.#fx || this.#compacting !== undefined || runId !== this.#active || runId === this.#woken) return;
+    if (this.#cancelled || this.#steering !== undefined || this.#superseding !== undefined || this.#asks.size > 0) return;
+    if ([...this.#tools.values()].some((t) => t.runId === runId)) return;
+    if (this.#refused?.runId === runId && this.#refused.n >= COMPACT_REFUSALS) return;
+    this.#compact(runId, CARRY_ON, true, out);
+  }
+
+  #compact(runId: string, then: string, running: boolean, out: AcpOut): void {
+    this.#compacting = { runId, then, running, done: false };
+    out.replies.push(this.#request("session/prompt", { what: "compact" }, { sessionId: this.#sessionId, prompt: [{ type: "text", text: COMPACT }] }));
+  }
+
+  /** agy answered fleetd's `/compact`: its summary call's usage is the run's, and the run goes on once the prompt the
+   * compaction ended has answered too. One agy refused ended nothing: the context is as it was, and a turn still
+   * running goes on and ends by itself (a later call may try again). */
+  #compacted(result: Record<string, any> | undefined, failed: string | undefined, now: Now, out: AcpOut): void {
+    const c = this.#compacting;
+    if (!c) return;
+    c.done = true;
+    this.#carry(c.runId, result);
+    if (failed) {
+      this.warn(`${this.#name} refused to compact its conversation: ${failed}`);
+      this.#refused = { runId: c.runId, n: (this.#refused?.runId === c.runId ? this.#refused.n : 0) + 1 };
+      if (c.running) {
+        this.#compacting = undefined;
+        return this.#next(now, out);
+      }
+    } else if (str(result?.stopReason) !== "cancelled") this.#over = false;
+    if (!c.running) this.#afterCompact(now, out);
+  }
+
+  /** The compaction and the prompt it ended have both answered: the run goes on with its prompt, or ends as a stop or
+   * a `now` send cancelled it meanwhile. */
+  #afterCompact(now: Now, out: AcpOut): void {
+    const c = this.#compacting!;
+    this.#compacting = undefined;
+    if (this.#active !== c.runId) return this.#next(now, out);
+    if (this.#cancelled) return this.#promptEnded(c.runId, { stopReason: "cancelled" }, undefined, now, out);
+    out.replies.push(this.#prompt(c.runId, c.then));
+  }
+
+  /** A prompt's or compaction's usage, kept for run `runId`'s end. */
+  #carry(runId: string, result: Record<string, any> | undefined): void {
+    const usage = this.#usageOf(result);
+    if (!usage) return;
+    const was = this.#carried?.runId === runId ? this.#carried.usage : undefined;
+    this.#carried = { runId, usage: was ? addUsage(was, usage) : usage };
+  }
+
+  /** A prompt's answer's usage: agy's token counts, fx's names for them, and this prompt's USD cost. */
+  #usageOf(result: Record<string, any> | undefined): RunUsage | undefined {
+    const u = rec(result?.usage);
+    const reportedCost = this.#runCostUsd(u, result);
+    return (
+      u && {
+        ...emptyUsage(),
+        inputTokens: Number(u.inputTokens) || 0,
+        outputTokens: Number(u.outputTokens) || 0,
+        // agy's `cachedReadTokens`, fx's `cacheReadTokens`.
+        cacheReadInputTokens: Number(u.cachedReadTokens ?? u.cacheReadTokens) || 0,
+        cacheCreationInputTokens: Number(u.cachedWriteTokens ?? u.cacheWriteTokens) || 0,
+        ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
+      }
+    );
   }
 
   #queueSystemNote(): void {
@@ -622,6 +725,7 @@ export class AcpDriver {
 
   #begin(runId: string, now: Now, out: AcpOut): void {
     if (!this.#open.includes(runId)) this.#open.push(runId);
+    if (this.#carried?.runId !== runId) this.#carried = undefined;
     this.#active = runId;
     this.#cancelled = false;
     this.#interrupted = false;
@@ -659,19 +763,27 @@ export class AcpDriver {
       for (const [id, p] of this.#pending) if (p.what === "prompt" && p.runId === steered) this.#pending.delete(id);
       this.#promptEnded(steered, { stopReason: "end_turn" }, undefined, now, out);
     }
-    this.#flush(now, out);
-    const u = rec(result?.usage);
-    const reportedCost = this.#runCostUsd(u, result);
-    const usage: RunUsage | undefined = u && {
-      ...emptyUsage(),
-      inputTokens: Number(u.inputTokens) || 0,
-      outputTokens: Number(u.outputTokens) || 0,
-      // agy's `cachedReadTokens`, fx's `cacheReadTokens`.
-      cacheReadInputTokens: Number(u.cachedReadTokens ?? u.cacheReadTokens) || 0,
-      cacheCreationInputTokens: Number(u.cachedWriteTokens ?? u.cacheWriteTokens) || 0,
-      ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
-    };
     const reason = str(result?.stopReason);
+    // The prompt fleetd's mid-turn `/compact` ended: the run goes on once the compaction is done (#afterCompact).
+    const c = this.#compacting;
+    if (c?.runId === runId && c.running && !failed && reason !== "cancelled" && !this.#cancelled) {
+      c.running = false;
+      this.#flush(now, out);
+      this.#carry(runId, result);
+      if (c.done) this.#afterCompact(now, out);
+      return;
+    }
+    // A stop, a `now` send or a failure ended it instead: the run ends here, and the compaction, once it answers (or
+    // now, if it has), only lets the next send go (#afterCompact).
+    if (c?.runId === runId && c.running) {
+      c.running = false;
+      if (c.done) this.#compacting = undefined;
+    }
+    this.#flush(now, out);
+    const own = this.#usageOf(result);
+    const carried = this.#carried?.runId === runId ? this.#carried.usage : undefined;
+    if (carried) this.#carried = undefined;
+    const usage = carried && own ? addUsage(carried, own) : (own ?? carried);
     // The running prompt answered because a steer took its turn over: the turn goes on as the steer's, a give-up
     // notice of agy's included, as the steer's prompt asks the model again.
     const steer = this.#steering !== runId ? this.#steering : undefined;
@@ -918,6 +1030,7 @@ export class AcpDriver {
           if (k.type === "command") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false, ...(exit !== undefined ? { exitCode: exit } : {}) };
           else if (k.type === "tool") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false };
           out.events.push({ Item: { ...this.#item(id, itemStatus, tool.title, tool.startedAt, now, k), runId: tool.runId } });
+          if (runId !== undefined && tool.runId === runId) this.#compactMidTurn(runId, out);
         }
         return;
       }
@@ -931,6 +1044,7 @@ export class AcpDriver {
         // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
         // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
         if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
+        if (this.spec.compactAt !== undefined && typeof u.used === "number") this.#over = u.used >= this.spec.compactAt;
         return;
       }
     }
