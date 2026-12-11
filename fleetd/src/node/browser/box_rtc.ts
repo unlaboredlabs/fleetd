@@ -84,6 +84,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
     let head: Buffer = Buffer.alloc(0);
     let control: BrowserControl = "agent";
     let recording = false;
+    let watched = false;
     let localVideo: MkvVideo | undefined;
     let localVideoSock: Socket | undefined;
     let localVideoTicker: ReturnType<typeof setInterval> | undefined;
@@ -182,6 +183,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         if (typeof msg.url === "string") url = msg.url;
         if ("watch" in msg) {
           const w = msg.watch as BrowserWatchFrame | null;
+          watched = Boolean(w?.on);
           if (w) peers?.fromHub(w);
           else peers?.fromHub({ sessionId: o.sessionId, on: false });
         }
@@ -231,7 +233,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
               );
               relay = peers?.frame(bf) ?? true;
             }
-            if (!relay && !recording) {
+            if ((!relay || (!watched && localVideo !== undefined)) && !recording) {
               if (parsed.params.sessionId !== undefined && parsed.sessionId) {
                 const id = bridgeId++;
                 pendingBridgeIds.add(id);
@@ -246,6 +248,13 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
               }
               return;
             }
+          }
+        } catch {}
+      } else if (text.includes('"Target.targetInfoChanged"')) {
+        try {
+          const parsed = JSON.parse(text) as { method?: string; params?: { targetInfo?: { type?: string; url?: string } } };
+          if (parsed.method === "Target.targetInfoChanged" && parsed.params?.targetInfo?.type === "page" && typeof parsed.params.targetInfo.url === "string") {
+            url = parsed.params.targetInfo.url;
           }
         } catch {}
       } else if (pendingBridgeIds.size > 0 && text.includes('"id":')) {

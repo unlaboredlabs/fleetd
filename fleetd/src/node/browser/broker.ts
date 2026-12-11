@@ -619,8 +619,21 @@ export class BrowserBroker {
       void this.report(session, "live");
     };
     session.outgoingHook = outgoing;
-    session.recording = { to: recording, steps: this.steps_ };
-    if (recording.boxVideoPort) entry.browser.rtcLink?.recordPort(recording.boxVideoPort, session.offsetMs() > 0, session.offsetMs());
+    const localVideo = Boolean(entry.browser.rtcLink && recording.boxVideoPort);
+    session.recording = {
+      to: localVideo
+        ? {
+            key: recording.key,
+            note: recording.note,
+            boxVideoPort: recording.boxVideoPort,
+            append: (file, line) => recording.append(file, line),
+            filled: (count) => recording.filled(count),
+            end: (ended, scrub, atMs) => recording.end(ended, scrub, atMs),
+          }
+        : recording,
+      steps: this.steps_,
+    };
+    if (localVideo) entry.browser.rtcLink?.recordPort(recording.boxVideoPort!, session.offsetMs() > 0, session.offsetMs());
     else entry.browser.rtcLink?.record(Boolean(recording.video));
     entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
