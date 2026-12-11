@@ -65,12 +65,11 @@ const row = (company: string, id: string, name: string, efforts: string[], hint:
 });
 /**
  * Each company's whole list (shared/ai_models.ts): the newest Opus, Fable, Neon and GPT Sol on, Sonnet switched on,
- * and a model ID added behind a proxy's routing prefix.
+ * a model ID added behind a proxy's routing prefix, and each model's faster speeds, on a workspace with an OpenAI key.
  */
 const CATALOG: JsonObject[] = [
-  row("claude", "claude-opus-5-5", "Opus 5.5", ALL, "best for UI and taste", true),
-  row("claude", "claude-opus-5-5", "Opus 5.5 Fast", ALL, "quicker replies, costly", false, { fast: true }),
-  row("claude", "claude-opus-5", "Opus 5", ALL, "best for UI and taste", false),
+  row("claude", "claude-opus-5-5", "Opus 5.5", ALL, "best for UI and taste", true, { speeds: ["fast"] }),
+  row("claude", "claude-opus-5", "Opus 5", ALL, "best for UI and taste", false, { speeds: ["fast"] }),
   row("claude", "claude-fable-5-2", "Fable 5.2", ALL, "for critical work, costly", true),
   row("claude", "claude-sonnet-5-5", "Sonnet 5.5", ALL, "quick, everyday work", true),
   row("claude", "claude-haiku-5-5", "Haiku 5.5", ALL, "fastest, cheapest", false),
@@ -79,10 +78,10 @@ const CATALOG: JsonObject[] = [
   row("google", "gemini-4-argon", "Gemini 4 Argon", TO_HIGH, "strong and quicker", false),
   row("google", "gemini-4-hydrogen", "Gemini 4 Hydrogen", TO_XHIGH, "fast", false),
   row("google", "gemini-3.8-flash", "Gemini 3.8 Flash", TO_HIGH, "fastest, cheapest", false),
-  row("openai", "gpt-6.2-sol", "GPT-6.2 Sol", ALL, "deep reasoning", true),
-  row("openai", "gpt-6.3-astra", "GPT-6.3 Astra", ALL, "strong and quicker", false),
-  row("openai", "gpt-6.1-terra", "GPT-6.1 Terra", ALL, "fast", false),
-  row("openai", "gpt-6-luna", "GPT-6 Luna", ALL, "fastest, cheapest", false),
+  row("openai", "gpt-6.2-sol", "GPT-6.2 Sol", ALL, "deep reasoning", true, { speeds: ["fast", "ultrafast"] }),
+  row("openai", "gpt-6.3-astra", "GPT-6.3 Astra", ALL, "strong and quicker", false, { speeds: ["fast"] }),
+  row("openai", "gpt-6.1-terra", "GPT-6.1 Terra", ALL, "fast", false, { speeds: ["fast"] }),
+  row("openai", "gpt-6-luna", "GPT-6 Luna", ALL, "fastest, cheapest", false, { speeds: ["fast"] }),
 ];
 
 /** The models switched on, as ai_picks_get answers them. */
@@ -96,7 +95,7 @@ export function answerAiModels(f: Fixture, canEdit = true): void {
       company,
       connected: true,
       source: company === "claude" ? "live" : "fallback",
-      models: CATALOG.filter((m) => m["company"] === company).map(({ company: _c, ...m }) => (m["id"] === "claude-opus-5-5" && m["fast"] === undefined ? { ...m, pinned: true } : m)),
+      models: CATALOG.filter((m) => m["company"] === company).map(({ company: _c, ...m }) => (m["id"] === "claude-opus-5-5" ? { ...m, pinned: true } : m)),
     })),
   });
 }
