@@ -79,8 +79,12 @@ export function start(hub: Hub): void {
   });
   // The landing scanner found git on a machine lose or regain GitHub: its agents hear it once per flip.
   work(hub).onGithubReach = (machineId, reached) => t.githubReach(machineId, reached);
-  // A node back from a restart has reported every run it cut off: their tasks resume now, not after the settle.
-  executors(hub).sinks.caughtUp = () => t.retrySoon();
+  // A node back from a restart has reported every run it cut off: stop any threads of tasks that moved off it
+  // before they can act or push, then resume tasks waiting for it.
+  executors(hub).sinks.caughtUp = (machineId) => {
+    t.stopStaleThreadsOn(machineId);
+    t.retrySoon();
+  };
   sweep(hub).register({ name: "unreachable-tasks", run: () => t.unreachable() });
   // Orphaned tasks, sessions nobody owns, and breakers whose quiet spell is over.
   sweep(hub).register({ name: "tasks", run: () => t.sweep() });

@@ -1610,8 +1610,18 @@ export class Tasks {
     if (!stored) return;
     const task = stored.task;
     // A thread the task was restarted fresh from: whatever it reports, the task has moved on.
+    // Stop it if it is still running so a task never has two live threads acting or pushing.
     if (!sameThread(task.threadRef, threadRef)) {
       console.info(`task event for an earlier thread ignored (${task.taskId}, seq ${event.seq})`);
+      if (event.type === "thread.started") {
+        spawnInBackground(
+          "stopping a moved task's earlier thread",
+          this.ports.stop(threadRef).catch((error) => {
+            const e = portError(error);
+            if (!e.gone) console.warn(`moved task's earlier thread not stopped (${task.taskId}, ${threadRef.threadId}):`, e.message);
+          }),
+        );
+      }
       return;
     }
     // An earlier run's end is not this run's: the task goes on.
@@ -2721,6 +2731,23 @@ export class Tasks {
       // The lead says so in plain words before it spawns (decision M): a new agent, not the old one picked up again.
       "Tell the person in one plain line that you'll start a new agent for it, since a finished agent in a closed order can't be picked up again, then spawn it in an open order with a short handoff of what the old one did.",
     ];
+  }
+
+  /**
+   * Stops any earlier threads on `machineId` whose tasks have since moved to a newer thread (e.g. on another machine),
+   * so a reconnecting machine never lets an orphan thread act or push alongside the task's current thread.
+   */
+  stopStaleThreadsOn(machineId: MachineId): void {
+    const all = this.tryDb(() => this.list({ limit: SCAN_LIMIT })) ?? [];
+    for (const thread of recovery.staleThreadsOn(all, machineId)) {
+      spawnInBackground(
+        "stopping a moved task's stale thread on reconnect",
+        this.ports.stop(thread).catch((error) => {
+          const e = portError(error);
+          if (!e.gone) console.warn(`stale thread not stopped on reconnect (${thread.machineId}/${thread.threadId}):`, e.message);
+        }),
+      );
+    }
   }
 
   /**

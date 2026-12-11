@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { Breakers, QUIET_MS } from "../src/hub/tasks/breaker.ts";
 import { headRead, SETTLE_MS } from "../src/hub/tasks/ci_wait.ts";
 import { forWriter, judge } from "../src/hub/tasks/duplicates.ts";
-import { death, decide, machineMoveNotice, queuedReason, refused, type Action } from "../src/hub/tasks/recovery.ts";
+import { death, decide, machineMoveNotice, queuedReason, refused, staleThreadsOn, type Action } from "../src/hub/tasks/recovery.ts";
 import { parseMs } from "../src/hub/store/time.ts";
 import type { TaskRecovery, WorkMatch } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -90,6 +90,27 @@ describe("recovery", () => {
 
     const reader = machineMoveNotice("devbox", "hosted-runner", undefined, "unknown");
     expect(reader).toContain("Local scratch files");
+  });
+
+  test("staleThreadsOn finds only previous threads on the reconnecting machine that are no longer current", () => {
+    const tasks = [
+      // Moved from devbox to hosted-runner: old devbox thread must be stopped on reconnect.
+      {
+        threadRef: { machineId: "hosted-runner", threadId: "new-1" },
+        previousThreads: [{ machineId: "devbox", threadId: "old-1" }],
+      },
+      // Still running on devbox (no move): must not be stopped.
+      {
+        threadRef: { machineId: "devbox", threadId: "live-2" },
+        previousThreads: [],
+      },
+      // Moved from another machine: ignored when devbox reconnects.
+      {
+        threadRef: { machineId: "hosted-runner", threadId: "new-3" },
+        previousThreads: [{ machineId: "other-box", threadId: "old-3" }],
+      },
+    ];
+    expect(staleThreadsOn(tasks, "devbox")).toEqual([{ machineId: "devbox", threadId: "old-1" }]);
   });
 });
 

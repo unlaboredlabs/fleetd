@@ -5,7 +5,7 @@
 //
 // A full context is compacted in its thread, then the note follows; full again, or a thread that can't resume, and the
 // task restarts fresh: a new thread on its branch and worktree, with its brief and a handoff from the last one.
-import type { HubEventType, RecoveryMode, RunEnd, TaskRecovery } from "../../shared/contracts.ts";
+import type { HubEventType, RecoveryMode, RunEnd, TaskRecovery, ThreadRef } from "../../shared/contracts.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { oneLine } from "./render.ts";
 import { endpointNameOf } from "../../shared/ai_models.ts";
@@ -379,4 +379,28 @@ export function machineMoveNotice(
     commitLine = `${oldMachine} could not be reached to check its local git state: any unpushed commits or uncommitted changes left on ${oldMachine} did not come along — only commits already pushed to ${branch} on the remote are here. Check \`git log\` and \`git status\` before continuing.`;
   }
   return `${lostEnv}\n${commitLine}`;
+}
+
+/**
+ * Threads on `machineId` that belong to tasks which have since moved to a newer thread
+ * (typically on another machine): each must be stopped when `machineId` reconnects so a task
+ * never has two live threads acting or pushing on the same branch.
+ */
+export function staleThreadsOn(
+  tasks: readonly { threadRef?: ThreadRef; previousThreads?: readonly ThreadRef[] }[],
+  machineId: string,
+): ThreadRef[] {
+  const out: ThreadRef[] = [];
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    const current = task.threadRef;
+    for (const prev of task.previousThreads ?? []) {
+      if (prev.machineId !== machineId) continue;
+      if (current && current.machineId === prev.machineId && current.threadId === prev.threadId) continue;
+      if (seen.has(prev.threadId)) continue;
+      seen.add(prev.threadId);
+      out.push(prev);
+    }
+  }
+  return out;
 }
