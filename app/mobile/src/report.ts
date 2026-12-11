@@ -3,7 +3,7 @@
 // width fits them. A chart fits the width (no sideways scroll: that is the table view's), its x labels thinned to what
 // fits, its end labels kept only where they don't collide, and a finger's x (or y, on sideways bars) read as the point
 // nearest it.
-import { formatTick, SERIES, STATUS, type ReportChart, type ReportTheme } from "../../desktop/src/shared/reportBlocks";
+import { formatTick, niceTicks, SERIES, STATUS, type ReportChart, type ReportTheme } from "../../desktop/src/shared/reportBlocks";
 
 export * from "../../desktop/src/shared/reportBlocks";
 
@@ -167,17 +167,48 @@ export const endLabels = (ys: readonly number[], pitch: number, lo: number, hi: 
  */
 export const stackGap = (length: number, gap: number): number => (length <= 0 ? 0 : Math.min(gap, length / 2));
 
-/** A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up. */
-export const barPath = (x: number, y: number, w: number, h: number, r: number, horizontal: boolean): string => {
+/**
+ * A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up;
+ * sideways ones grow right, or left with `back` (a negative value, its end at the left).
+ */
+export const barPath = (x: number, y: number, w: number, h: number, r: number, horizontal: boolean, back = false): string => {
   if (w <= 0 || h <= 0) return "";
   const f = (v: number) => (Math.round(v * 10) / 10).toString();
   if (horizontal) {
     const k = Math.min(r, w, h / 2);
+    if (back) return `M${f(x + w)},${f(y)}H${f(x + k)}Q${f(x)},${f(y)} ${f(x)},${f(y + k)}V${f(y + h - k)}Q${f(x)},${f(y + h)} ${f(x + k)},${f(y + h)}H${f(x + w)}Z`;
     return `M${f(x)},${f(y)}H${f(x + w - k)}Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + k)}V${f(y + h - k)}Q${f(x + w)},${f(y + h)} ${f(x + w - k)},${f(y + h)}H${f(x)}Z`;
   }
   const k = Math.min(r, h, w / 2);
   return `M${f(x)},${f(y + h)}V${f(y + k)}Q${f(x)},${f(y)} ${f(x + k)},${f(y)}H${f(x + w - k)}Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + k)}V${f(y + h)}Z`;
 };
+
+/**
+ * Sideways bars across `width`: the names down the left, then room for the values of bars running left of 0, the
+ * plot, and room for the values of bars running right. Its ticks run through 0 and cover every value, negative ones
+ * too; `sx` is a value's x on the row.
+ */
+export const sideways = (values: readonly number[], o: { nameW: number; gap: number; tipW: number; tips: boolean; width: number }) => {
+  const min = Math.min(0, ...values);
+  const max = Math.max(0, ...values);
+  const ticks = niceTicks(min, max, 3);
+  const lo = ticks[0] ?? 0;
+  const hi = ticks[ticks.length - 1] ?? 1;
+  const left = o.nameW + o.gap + (o.tips && min < 0 ? o.tipW : 0);
+  const plotW = Math.max(40, o.width - left - (o.tips && max > 0 ? o.tipW : 8));
+  const sx = (v: number) => left + ((v - lo) / (hi - lo || 1)) * plotW;
+  return { ticks, left, plotW, sx };
+};
+
+/** A sideways bar's value label's left edge: past the bar's end, on its side of 0. */
+export const tipLeft = (v: number, end: number, w: number): number => (v >= 0 ? end + 6 : end - 6 - w);
+
+/**
+ * The tapped point, if it's still there: a pick is kept with how many points it was made among, so a range chip
+ * changing them forgets it rather than reading out a point that isn't there.
+ */
+export const pointIn = (picked: { i: number; n: number } | undefined, n: number): number | undefined =>
+  picked !== undefined && picked.n === n && picked.i >= 0 && picked.i < n ? picked.i : undefined;
 
 /** A heatmap's values' range, past nulls. */
 export const heatExtent = (values: readonly (readonly (number | null)[])[]): { min: number; max: number } => {

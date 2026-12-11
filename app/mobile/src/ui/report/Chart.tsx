@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Svg, { Circle, Line, Path } from "react-native-svg";
-import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "../../report";
+import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, pointIn, rangeChips, seriesColor, shownLabels, sideways, stackGap, textWidth, tipLeft, valueExtent, type ReportChart } from "../../report";
 import { space, type } from "../../theme";
 import type { Inline } from "../../markdown";
 import { haptics } from "../haptics";
@@ -114,11 +114,26 @@ const readoutRows = (c: ReportChart, i: number, colors: readonly string[]) => {
   return c.stacked ? rows.slice().reverse() : rows;
 };
 
+/**
+ * The tapped point, as an index into the `n` points drawn now. A range chip changing them forgets it, so the readout
+ * never shows a point that isn't there and no bar stays dimmed.
+ */
+function usePoint(n: number) {
+  const [picked, setPicked] = useState<{ i: number; n: number } | undefined>(undefined);
+  if (picked !== undefined && picked.n !== n) setPicked(undefined);
+  const setAt = (next: number | undefined | ((a: number | undefined) => number | undefined)) =>
+    setPicked((p) => {
+      const i = typeof next === "function" ? next(pointIn(p, n)) : next;
+      return i === undefined ? undefined : { i, n };
+    });
+  return [pointIn(picked, n), setAt] as const;
+}
+
 /** Line, area and upright bars. */
 function Plot({ c, labels, colors, width }: PlotProps) {
   const { t, look } = useLook();
-  const [at, setAt] = useState<number | undefined>(undefined);
   const n = c.x.length;
+  const [at, setAt] = usePoint(n);
   const bar = c.chart === "bar";
   const ext = valueExtent(c);
   const ticks = niceTicks(ext.min, ext.max, 4, axisFromZero(c, ext));
@@ -264,22 +279,20 @@ function Plot({ c, labels, colors, width }: PlotProps) {
 /** Sideways bars: the categories down the left, each bar's value at its tip. */
 function Bars({ c, labels, colors, width }: PlotProps) {
   const { t, look } = useLook();
-  const [at, setAt] = useState<number | undefined>(undefined);
   const n = c.x.length;
+  const [at, setAt] = usePoint(n);
   const k = c.stacked ? 1 : c.series.length;
   const thick = k === 1 ? 20 : Math.max(8, Math.min(14, 28 / k));
   const rowH = k * thick + (k - 1) * GAP + 12;
-  const ext = valueExtent(c);
-  const ticks = niceTicks(ext.min, ext.max, 3);
-  const hi = ticks[ticks.length - 1] ?? 1;
   const nameW = Math.min(Math.max(...labels.short.map((s) => textWidth(s, 13))) + 4, width * 0.38);
-  const left = nameW + space.sm;
   const tip = (v: number) => formatValue(v, c.unit);
   const totals = c.x.map((_, i) => (c.stacked ? c.series.reduce((s, x) => s + (x.values[i] ?? 0), 0) : Math.max(...c.series.map((s) => s.values[i] ?? 0))));
   const tipW = Math.max(...totals.map((v) => textWidth(tip(v), TICK))) + 8;
   const showTips = k === 1 || c.stacked;
-  const plotW = Math.max(40, width - left - (showTips ? tipW : 8));
-  const sx = (v: number) => (v / (hi || 1)) * plotW;
+  // Every value a bar reaches: a stack's running sums, else each value, negative ones running left of 0.
+  const reach = c.stacked ? c.x.flatMap((_, i) => c.series.map((_, j) => c.series.slice(0, j + 1).reduce((s, x) => s + (x.values[i] ?? 0), 0))) : c.series.flatMap((s) => s.values.slice());
+  const { ticks, sx } = sideways(reach, { nameW, gap: space.sm, tipW, tips: showTips, width });
+  const scale = Math.max(...ticks.map(Math.abs));
   const height = n * rowH + X_ROOM;
 
   const marks: React.ReactNode[] = [];
@@ -290,12 +303,18 @@ function Bars({ c, labels, colors, width }: PlotProps) {
     c.series.forEach((s, j) => {
       const v = s.values[i] ?? 0;
       const isEnd = !c.stacked || c.series.slice(j + 1).every((r) => (r.values[i] ?? 0) === 0);
-      const from = left + sx(acc);
-      const x0 = from + (c.stacked && j > 0 && acc > 0 ? stackGap(sx(acc + v) - sx(acc), GAP) : 0);
-      const w = left + sx(acc + v) - x0;
       const y0 = c.stacked ? top : top + j * (thick + GAP);
-      if (c.stacked) acc += v;
-      const d = isEnd ? barPath(x0, y0, w, thick, RADIUS, true) : w > 0 ? `M${String(x0)},${String(y0)}h${String(w)}v${String(thick)}h${String(-w)}Z` : "";
+      let d: string;
+      if (c.stacked) {
+        const from = sx(acc);
+        const x0 = from + (j > 0 && acc > 0 ? stackGap(sx(acc + v) - sx(acc), GAP) : 0);
+        const w = sx(acc + v) - x0;
+        acc += v;
+        d = isEnd ? barPath(x0, y0, w, thick, RADIUS, true) : w > 0 ? `M${String(x0)},${String(y0)}h${String(w)}v${String(thick)}h${String(-w)}Z` : "";
+      } else {
+        // From 0 to the value: right of the axis, or left of it with its end rounded there.
+        d = barPath(sx(Math.min(0, v)), y0, Math.abs(sx(v) - sx(0)), thick, RADIUS, true, v < 0);
+      }
       if (d !== "") marks.push(<Path key={`${String(i)}:${String(j)}`} d={d} fill={colors[j] ?? ""} opacity={dim ? 0.4 : 1} />);
     });
   }
@@ -325,7 +344,7 @@ function Bars({ c, labels, colors, width }: PlotProps) {
       >
         <Svg width={width} height={height}>
           {ticks.map((v) => (
-            <Line key={v} x1={left + sx(v)} x2={left + sx(v)} y1={0} y2={n * rowH} stroke={v === 0 ? look.rule : look.grid} strokeWidth={1} />
+            <Line key={v} x1={sx(v)} x2={sx(v)} y1={0} y2={n * rowH} stroke={v === 0 ? look.rule : look.grid} strokeWidth={1} />
           ))}
           {marks}
         </Svg>
@@ -336,22 +355,22 @@ function Bars({ c, labels, colors, width }: PlotProps) {
         ))}
         {showTips
           ? totals.map((v, i) => (
-              <Text key={i} maxFontSizeMultiplier={1} style={[styles.tick, { color: t.secondary, left: left + sx(v) + 6, top: i * rowH + rowH / 2 - 7, opacity: at !== undefined && at !== i ? 0.4 : 1 }]}>
+              <Text key={i} maxFontSizeMultiplier={1} style={[styles.tick, { color: t.secondary, left: tipLeft(v, sx(v), textWidth(tip(v), TICK)), top: i * rowH + rowH / 2 - 7, opacity: at !== undefined && at !== i ? 0.4 : 1 }]}>
                 {tip(v)}
               </Text>
             ))
           : null}
         {ticks.map((v) => {
-          const s = formatTick(v, c.unit, hi);
+          const s = formatTick(v, c.unit, scale);
           const w = textWidth(s, TICK) + 8;
           return (
-            <Text key={v} maxFontSizeMultiplier={1} style={[styles.tick, styles.xTick, { color: t.quiet, left: Math.min(left + sx(v) - w / 2, width - w), width: w, top: n * rowH + 6 }]}>
+            <Text key={v} maxFontSizeMultiplier={1} style={[styles.tick, styles.xTick, { color: t.quiet, left: Math.max(0, Math.min(sx(v) - w / 2, width - w)), width: w, top: n * rowH + 6 }]}>
               {s}
             </Text>
           );
         })}
         {at === undefined || (k === 1 && !c.stacked) ? null : (
-          <Readout title={labels.long[at] ?? ""} rows={rows} unit={c.unit} total={c.stacked} shape="box" anchor={left + sx(totals[at] ?? 0)} width={width} top={Math.min(at * rowH + rowH, Math.max(0, n * rowH - 120))} />
+          <Readout title={labels.long[at] ?? ""} rows={rows} unit={c.unit} total={c.stacked} shape="box" anchor={sx(totals[at] ?? 0)} width={width} top={Math.min(at * rowH + rowH, Math.max(0, n * rowH - 120))} />
         )}
       </View>
     </Scrub>

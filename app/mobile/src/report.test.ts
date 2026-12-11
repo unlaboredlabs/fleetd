@@ -1,7 +1,7 @@
 // The phone's report geometry: which x labels draw (never two on top of each other, the newest always), where a
 // finger lands, how end labels nudge apart or give way to the legend, a bar's rounded data end, and a range chip's slice.
 import { describe, expect, it } from "vitest";
-import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "./report";
+import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, pointIn, shownLabels, sideways, stackGap, tipLeft, textWidth, valueExtent, type ReportChart } from "./report";
 
 const TICK = 11;
 
@@ -92,6 +92,63 @@ describe("barPath", () => {
 
   it("draws nothing for a zero or negative size", () => {
     expect(barPath(0, 0, 20, 0, 4, false)).toBe("");
+  });
+});
+
+describe("sideways bars with negative values", () => {
+  const values = [120, -40, 75, -85];
+  const tipW = textWidth("-85", 11) + 8;
+  const o = { nameW: 90, gap: 8, tipW, tips: true, width: 320 };
+  const { ticks, sx } = sideways(values, o);
+
+  it("runs the axis through 0 and past the lowest value", () => {
+    expect(ticks).toContain(0);
+    expect(ticks[0]).toBeLessThanOrEqual(-85);
+    expect(ticks[ticks.length - 1]).toBeGreaterThanOrEqual(120);
+  });
+
+  it("draws a negative bar left of 0, clear of the names, and every tick on screen", () => {
+    for (const v of values.filter((x) => x < 0)) {
+      expect(sx(v)).toBeLessThan(sx(0));
+      expect(sx(v)).toBeGreaterThanOrEqual(o.nameW + o.gap);
+      // The bar's path, drawn from its value to 0, is a real bar with its rounded end at the value.
+      expect(barPath(sx(v), 0, sx(0) - sx(v), 20, 4, true, true)).toMatch(new RegExp(`^M${(Math.round(sx(0) * 10) / 10).toString()},`));
+    }
+    for (const t of ticks) {
+      expect(sx(t)).toBeGreaterThanOrEqual(o.nameW + o.gap);
+      expect(sx(t)).toBeLessThanOrEqual(o.width);
+    }
+  });
+
+  it("puts each value past its bar's end, on its side of 0, inside the row and off the names", () => {
+    for (const v of values) {
+      const w = textWidth(String(v), 11);
+      const l = tipLeft(v, sx(v), w);
+      expect(l).toBeGreaterThanOrEqual(o.nameW + o.gap);
+      expect(l + w).toBeLessThanOrEqual(o.width);
+      if (v < 0) expect(l + w).toBeLessThan(sx(v));
+      else expect(l).toBeGreaterThan(sx(v));
+    }
+  });
+
+  it("leaves no room left of 0 when nothing is negative", () => {
+    expect(sideways([10, 20], o).sx(0)).toBe(o.nameW + o.gap);
+  });
+});
+
+describe("a tapped point", () => {
+  it("stays while the points are the same", () => {
+    expect(pointIn({ i: 3, n: 12 }, 12)).toBe(3);
+  });
+
+  it("is forgotten when a range chip changes how many points there are, even one still in range", () => {
+    expect(pointIn({ i: 10, n: 12 }, 4)).toBeUndefined();
+    expect(pointIn({ i: 2, n: 12 }, 4)).toBeUndefined();
+  });
+
+  it("is nothing out of range or unpicked", () => {
+    expect(pointIn({ i: 4, n: 4 }, 4)).toBeUndefined();
+    expect(pointIn(undefined, 4)).toBeUndefined();
   });
 });
 
