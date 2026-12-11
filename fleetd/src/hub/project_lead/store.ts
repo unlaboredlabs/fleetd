@@ -99,11 +99,30 @@ export function proofByUseOn(db: Database, r: ProjectRef): boolean {
   return row?.v === 1;
 }
 
+/**
+ * Whether the bot's writers may start Haiku helpers and its routine jobs start on Sonnet (tasks/ladder.ts): off unless
+ * turned on.
+ */
+export function cheapHelpersOn(db: Database, r: ProjectRef): boolean {
+  const row = db
+    .query<{ v: number | null }, [string, string]>("SELECT cheap_helpers AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId);
+  return row?.v === 1;
+}
+
 /** Turns the bot's check-changes-on-screens switch on or off; off, the default, is kept as none. */
 export function setProofByUse(db: Database, r: ProjectRef, on: boolean): void {
   db.query(
     `INSERT INTO project_settings (machine_id, project_id, proof_by_use) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET proof_by_use = excluded.proof_by_use`,
+  ).run(r.machineId, r.projectId, on ? 1 : null);
+}
+
+/** Turns the bot's cheap-helpers switch on or off; off, the default, is kept as none. */
+export function setCheapHelpers(db: Database, r: ProjectRef, on: boolean): void {
+  db.query(
+    `INSERT INTO project_settings (machine_id, project_id, cheap_helpers) VALUES (?1, ?2, ?3)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET cheap_helpers = excluded.cheap_helpers`,
   ).run(r.machineId, r.projectId, on ? 1 : null);
 }
 

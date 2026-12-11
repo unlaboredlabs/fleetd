@@ -1,10 +1,12 @@
-// lead_start, project_set (the profiles a bot's agents may run on, its lead's own, who merges and how) and workstream_list.
+// lead_start, project_set (the profiles a bot's agents may run on, its lead's own, who merges and how, its cheap-helpers
+// switch) and workstream_list.
 import { allows } from "../auth/index.ts";
 import { mergeModeNext, setHowItMerges, setWhoMerges, whoMergesNext } from "../projects/settings.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
 import { leadProfileOf, picks } from "../projects/picks.ts";
+import { cheapHelpersOn, setCheapHelpers } from "../project_lead/store.ts";
 import { runsOnLabel } from "../projects/profiles.ts";
 import { store } from "../store/hub_store.ts";
 import { leads } from "./index.ts";
@@ -28,6 +30,7 @@ export function register(tools: Registry): void {
     const project = store(hub).projectGet(r);
     if (!project) throw unknownProject(r);
     if (input.merges !== undefined || input.mergeMode !== undefined) requireBotAdmin(hub, caller, r, "merges");
+    if (input.cheapHelpers !== undefined) requireBotAdmin(hub, caller, r, "models");
     const area = leads(hub);
     const said: string[] = [];
     if (input.merges !== undefined) {
@@ -37,6 +40,17 @@ export function register(tools: Registry): void {
     if (input.mergeMode !== undefined) {
       setHowItMerges(hub, caller, project, input.mergeMode);
       said.push(mergeModeNext(input.mergeMode));
+    }
+    if (input.cheapHelpers !== undefined && input.cheapHelpers !== cheapHelpersOn(hub.db.conn, r)) {
+      setCheapHelpers(hub.db.conn, r, input.cheapHelpers);
+      console.info(`projects: ${r.projectId}'s cheap helpers turned ${input.cheapHelpers ? "on" : "off"}`);
+    }
+    if (input.cheapHelpers !== undefined) {
+      said.push(
+        input.cheapHelpers
+          ? "Its writers may start Haiku helpers, and its routine jobs start on Sonnet, moving up to Opus on a failure."
+          : "Its cheap helpers are off: every job runs on its Agents pick.",
+      );
     }
     // An app from before Settings › AI still sends what a bot allows: every model may run now, so it changes nothing.
     const allowed = area.allowedProfiles(r);

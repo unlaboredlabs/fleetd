@@ -4179,6 +4179,10 @@
           "$ref": "defs.json#/$defs/RepoName",
           "description": "The project's repo it works in, by name: its worktree, branch, setup and PR are that repo's. Absent: the\nrepo of `pr` when the project has it, else the project's own repo, or its plain directory."
         },
+        "routine": {
+          "description": "A routine job (a rebase, a conflict fix, PR text): it starts on Sonnet while the bot's cheap-helpers switch is\non, and moves up to its Agents pick if its run fails there.",
+          "type": "boolean"
+        },
         "title": {
           "maxLength": 80,
           "minLength": 1,
