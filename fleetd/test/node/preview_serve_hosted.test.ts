@@ -40,7 +40,7 @@ test("a Restart of a hosted session's preview whose box is gone says it stopped,
   // The session ran in a hosted box, now gone: only its record is left in its host folder.
   const dir = join(config.home, "hosts", "th9");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "place.json"), JSON.stringify({ kind: "hosted", boxId: "box-1", session: "th9", provider: "e2b" }));
+  writeFileSync(join(dir, "place.json"), JSON.stringify({ kind: "hosted", boxId: "box-1", session: "th9", provider: "boat" }));
   const marker = join(home!.dir, "ran-here");
   const reply = await call("preview_serve", { thread: "th9", port: freePort(), start: true, command: `touch ${marker}`, cwd: home!.dir });
   expect(reply.result).toEqual({
@@ -52,7 +52,7 @@ test("a Restart of a hosted session's preview whose box is gone says it stopped,
 
 test("on the hub's runner, a hosted session's Restart runs nothing on this machine, and a link without a session isn't checked here", async () => {
   const { call } = await node();
-  useRunner(() => "e2b");
+  useRunner(() => "boat");
   const marker = join(home!.dir, "ran-here");
   const port = freePort();
   const reply = await call("preview_serve", { thread: "th8", port, start: true, command: `touch ${marker}`, cwd: home!.dir });
