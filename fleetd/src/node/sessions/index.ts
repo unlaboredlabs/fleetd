@@ -1584,12 +1584,12 @@ export class SessionService {
         throw error;
       }
     };
-    // A hosted session with no claude running makes its box first (a template's first build takes minutes): the
-    // launch or send answers now, and the run fails with the provider's words if no box comes up. A send while its
-    // start ahead still makes the box shows that start's steps, from the one it is at.
+    // A session with no live process (a hosted box being created or woken from sleep, or a local claude/agy process
+    // being spawned) answers the launch/send RPC immediately once the run is recorded, so the hub records the lead's
+    // thread and marks it working right away instead of leaving the app on "Waiting for the lead to start".
     const provider = hostedOf(row?.local.hosted);
     const joining = this.#ahead.has(id);
-    if (!this.#live.has(id) && provider !== undefined && (joining || !hasBox(id))) {
+    if (provider !== undefined && state.shouldAsyncHostedStart(this.#live.has(id), true)) {
       const end = this.#hostedProgress(id, runId, provider, joining ? stepNow(id) : undefined);
       void send().then(
         () => end(true),
@@ -2781,13 +2781,21 @@ export class SessionService {
     return false;
   }
 
-  /** Closes the processes idle for idleReapMs; one with a Monitor that may still fire waits for its deadline. */
+  /** Closes the processes idle for idleReapMs (60 min for local leads, matching LEAD_FRESH_AFTER_MS); one with a
+   * Monitor that may still fire waits for its deadline. */
   #reap(): void {
     const now = Date.now();
     for (const [id, live] of this.#live) {
-      if (live.closing || now - live.lastActive < this.#idleReapMs) continue;
+      const row = this.store.session(id);
+      const limitMs = state.idleReapLimitMs(
+        this.config.idleReapMs,
+        this.#idleReapMs,
+        hostedOf(row?.local.hosted) !== undefined,
+        row?.local.role,
+      );
+      if (live.closing || now - live.lastActive < limitMs) continue;
       if ([...live.watching.values()].some((until) => until > this.#now())) continue;
-      if (this.store.session(id)?.summary.activeRunId) continue;
+      if (row?.summary.activeRunId) continue;
       // A screen it holds waits for its next turn, until the screen's own idle limit ends it.
       if (this.screens?.holdsScreen(id)) continue;
       console.log(`${nowIso()} INFO reaping an idle claude process {"sessionId":"${id}"}`);
