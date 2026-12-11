@@ -18,11 +18,12 @@ import { executors } from "../executor/index.ts";
 import { projectRemove } from "../executor/projects.ts";
 import { fromExecutor } from "../executor/tools.ts";
 import { link } from "../link/index.ts";
-import { asked, erase, type EraseAsk, stillAsked } from "../project_lead/erase.ts";
+import { asked, beingDeleted, erase, type EraseAsk, stillAsked } from "../project_lead/erase.ts";
 import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import { projectAt } from "./discover.ts";
 import { otherCheckouts } from "./repos.ts";
 import { tooOld } from "./settings.ts";
 
@@ -197,11 +198,43 @@ export function follow(hub: Hub): void {
     }
   };
   const unsubscribe = events(hub).subscribe((event) => {
-    // Degraded is linked too: its runner's trouble doesn't keep its node from taking a bot out.
-    if (event.type === "machine.online" || event.type === "machine.degraded") queueMicrotask(again);
+    // Degraded is linked too: its runner's trouble doesn't keep its node from taking a bot out. The machine is announced
+    // before its node has taken the hub's subscription (`isConnected`), and no second announcement follows once it has:
+    // the pickup waits for that.
+    if ((event.type === "machine.online" || event.type === "machine.degraded") && event.machineId !== undefined) {
+      executors(hub)
+        .awaitLive(event.machineId, hub.shutdown.signal)
+        .then(again, () => undefined);
+    }
   });
   hub.shutdown.signal.addEventListener("abort", unsubscribe, { once: true });
   again();
+}
+
+/** How long adding a folder again waits for the delete of the bot that had it to finish. */
+const READD_WAIT_MS = 30_000;
+
+/**
+ * Before `path` on `m` is added as a bot: when the bot that has it is being deleted, waits for that delete to finish
+ * (its agents take a few seconds to stop), so the folder becomes a new bot rather than the one going. A delete that
+ * doesn't finish in time (its machine went away) is refused, nothing added.
+ */
+export async function untilDeleted(hub: Hub, m: string, path: string): Promise<void> {
+  const projectId = projectAt(hub, m, path);
+  if (projectId === undefined) return;
+  const r = { machineId: m, projectId };
+  if (!beingDeleted(hub, r)) return;
+  const title = store(hub).projectGet(r)?.title ?? projectId;
+  const going = inFlight.get(key(r));
+  if (going !== undefined) await Promise.race([going, pause(READD_WAIT_MS)]);
+  const now = projectAt(hub, m, path);
+  if (now !== undefined && beingDeleted(hub, { machineId: m, projectId: now })) {
+    throw new ToolError(
+      "invalid",
+      `${path} on ${m} is still the bot ${title}, which is being deleted, so nothing was added`,
+      `Add the folder again once ${m} has finished deleting ${title}.`,
+    );
+  }
 }
 
 /** The wait before each background try after the first (times its count). Tests shorten it. */

@@ -45,6 +45,11 @@ export function asked(hub: Hub, r: ProjectRef, ask?: EraseAsk): void {
     .run(r.machineId, r.projectId, hub.clock.now(), ask === undefined ? null : JSON.stringify(ask));
 }
 
+/** Whether the bot's delete was asked for and hasn't finished: no list shows it, and it is not there to add again. */
+export function beingDeleted(hub: Hub, r: ProjectRef): boolean {
+  return hub.db.conn.query("SELECT 1 FROM project_erases WHERE machine_id = ? AND project_id = ?").get(r.machineId, r.projectId) !== null;
+}
+
 /** The deletes asked for whose bot the hub still has: its node hasn't taken it out yet. A mark from before keeps its
  * worktrees' removal and its folder. */
 export function stillAsked(hub: Hub): Array<{ r: ProjectRef; ask: EraseAsk }> {
