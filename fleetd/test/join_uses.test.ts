@@ -5,6 +5,9 @@ import { expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { companies, githubRepos, joinUses, usesClaude } from "../src/hub/link/join_uses.ts";
 import { verdictOf } from "../src/hub/link/server.ts";
+import { Hub } from "../src/hub/api/hub.ts";
+import { signedInAgain } from "../src/hub/leads/signed_in.ts";
+import { systemClock } from "../src/shared/clock.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { JOIN_USES_ALL, joinUsesOf } from "../src/shared/node_link.ts";
 
@@ -88,4 +91,15 @@ test("a workspace that runs no Claude isn't held back by a machine's missing or 
 test("a machine that installs Claude Code at its first Claude session, holding the workspace's account, is ready", () => {
   expect(verdictOf({ problem: "claude is not installed on this machine", installsOnUse: true })).toBeUndefined();
   expect(verdictOf({ login: "logged_in" })).toBeUndefined();
+});
+
+test("connecting OpenAI or Google asks every linked machine again, so one held for Claude's login comes online at once", () => {
+  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), systemClock);
+  // A hub with no link yet makes none.
+  signedInAgain(hub);
+  expect(hub.peek("link")).toBeUndefined();
+  let asked = 0;
+  hub.area("link", () => ({ recheckRunners: () => void asked++ }));
+  signedInAgain(hub);
+  expect(asked).toBe(1);
 });

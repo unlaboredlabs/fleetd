@@ -974,6 +974,12 @@ export class Link {
     }
   }
 
+  /** Asks every linked node how its runner is now: the workspace's models changed (a company connected or removed), so
+   * a machine held back for a login it no longer needs comes online at once, not at its next heartbeat's check. */
+  recheckRunners(): void {
+    for (const machineId of this.links.keys()) this.checkRunner(machineId);
+  }
+
   /** Asks the node how its runner is, and announces the machine online or degraded by the answer. */
   private checkRunner(machineId: string): void {
     // Through the executor, as the Rust hub's `executors.runner_info`: its session call, and its read timeout.

@@ -27,6 +27,8 @@ import { localWorkspace } from "./login.ts";
 import { ensureOwner, openWorkspace } from "./store.ts";
 import { GITHUB_APP_USAGE } from "./usages.ts";
 import { settingsPath } from "../shared/settings_path.ts";
+import { isatty } from "node:tty";
+import { terminal } from "./tty.ts";
 export { GITHUB_APP_USAGE };
 
 function usage(message: string): number {
@@ -231,22 +233,24 @@ const systemOpen = (url: string): boolean => {
   }
 };
 
-/** Resolves once the person presses Enter at the terminal; `stop` stops listening. */
+/**
+ * Resolves once the person presses Enter at the terminal; `stop` stops listening. Read by a child at the terminal's own
+ * fd (tty.ts's terminal()), never through process.stdin: Bun's stream reader registers /dev/tty with kqueue, which macOS
+ * refuses (EINVAL), and `curl … | sh` hands init `</dev/tty`. Without a terminal it never resolves.
+ */
 function enterPressed(): { pressed: Promise<void>; stop: () => void } {
-  let done: () => void = () => {};
-  const pressed = new Promise<void>((resolve) => (done = resolve));
-  const onData = (chunk: Buffer) => {
-    if (chunk.includes(10) || chunk.includes(13)) done();
-  };
-  process.stdin.on("data", onData);
-  process.stdin.resume();
-  return {
-    pressed,
-    stop: () => {
-      process.stdin.off("data", onData);
-      process.stdin.pause();
-    },
-  };
+  const fd = terminal();
+  if (!isatty(fd)) return { pressed: new Promise<void>(() => {}), stop: () => {} };
+  let reader: ReturnType<typeof Bun.spawn> | undefined;
+  let pressed: Promise<void>;
+  try {
+    const child = Bun.spawn(["/bin/sh", "-c", "IFS= read -r line"], { stdin: fd, stdout: "ignore", stderr: "ignore" });
+    reader = child;
+    pressed = child.exited.then((code) => (code === 0 ? undefined : new Promise<void>(() => {})));
+  } catch {
+    pressed = new Promise<void>(() => {});
+  }
+  return { pressed, stop: () => reader?.kill("SIGKILL") };
 }
 
 async function oneTrip(apps: GithubApps, home: string, opts: OneTripOptions): Promise<OneTrip> {
@@ -327,9 +331,10 @@ async function oneTrip(apps: GithubApps, home: string, opts: OneTripOptions): Pr
   } catch (error) {
     return { ok: false, line: `fleetd can't listen on 127.0.0.1:${String(opts.port ?? 0)}: ${(error as Error).message}` };
   }
-  const enter = opts.interactive ? enterPressed() : undefined;
+  let enter: ReturnType<typeof enterPressed> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    enter = opts.interactive ? enterPressed() : undefined;
     const trip = await githubTrip({ base: `http://127.0.0.1:${String(server.port)}`, start, calls, done: (e) => finish(e) });
     if (!("handle" in trip)) return { ok: false, line: trip.kind === "ok" ? "" : trip.line };
     route.handle = trip.handle;
