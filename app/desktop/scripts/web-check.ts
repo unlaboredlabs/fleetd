@@ -23,9 +23,9 @@ const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
  * session were read without zod and Medium and SemiBold came after the chat (W793), 383 KB / 22 once the app's shared
  * modules came as one chunk and the icons chunk held only the first chat's (scripts/firstLoadChunks.ts), 359 KB / 20
  * once New bot's flow, Get started's model and the chart card came after the chat, 366 KB / 23 with the page's first
- * script (src/web/first.ts) and the error reports (shared/errorReport.ts), 390 KB / 21 by December, 380 KB / 23 once
- * toasts, dialogs, right-click menus and checkboxes came on use (the first chat draws none open) and the overlays it
- * does draw came as one file (scripts/firstLoadChunks.ts). A change that needs more moves what the first chat doesn't
+ * script (src/web/first.ts) and the error reports (shared/errorReport.ts), 390 KB / 21 by December, 381 KB / 16 once
+ * toasts, dialogs, right-click menus and checkboxes came on use (the first chat draws none open), and the overlays it
+ * does draw and the page's modules later chunks share came as a file each (scripts/firstLoadChunks.ts). A change that needs more moves what the first chat doesn't
  * draw out of it (a chunk loaded on use, or once the chat has shown: ui/lib/idle.ts), rather than raising these.
  */
 const FIRST_LOAD_KB = 390;

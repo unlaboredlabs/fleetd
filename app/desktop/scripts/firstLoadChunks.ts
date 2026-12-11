@@ -12,6 +12,8 @@
 // - `overlays`: Radix's tooltip, dropdown menu and popover, whose closed triggers the first chat draws, with the
 //   libraries they import, in one file. The overlays loaded on use (a dialog, a toast, a right-click menu) share them
 //   with it: left to Rolldown, each set of chunks sharing some of them was a file of its own, six in the first load.
+// - `shared`: the page's own modules that a chunk loaded later imports too (cx, idle, the overlays' styles), in one
+//   file: left to Rolldown, each was a file of a few hundred bytes in both first loads.
 import type { Plugin } from "vite";
 
 /** Every icon of lucide-react's index, by each name it exports: `ChevronRight` → its module's path's end. */
@@ -52,6 +54,7 @@ export interface FirstLoadChunks {
 export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
   const inApp = new Set<string>();
   const overlays = new Set<string>();
+  const shared = new Set<string>();
   const firstIcons = new Set<string>();
   let allIcons = false;
   const plugin: Plugin = {
@@ -90,6 +93,9 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
       // From the packages themselves: through radix-ui's index every Radix package is reachable, used or not.
       overlays.clear();
       for (const id of statics(ids.filter((i) => DRAWN_CLOSED.test(i)))) if (OVERLAYS.test(id)) overlays.add(id);
+      shared.clear();
+      for (const id of page)
+        if (!id.includes("node_modules") && (this.getModuleInfo(id)?.importers ?? []).some((by) => !page.has(by))) shared.add(id);
 
       firstIcons.clear();
       allIcons = false;
@@ -122,6 +128,7 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
     // Only the modules found above: Rolldown's default would add their imports too, the page's own among them.
     { name: "main", test: (id: string) => inApp.has(id), includeDependenciesRecursively: false },
     { name: "overlays", test: (id: string) => overlays.has(id), includeDependenciesRecursively: false },
+    { name: "shared", test: (id: string) => shared.has(id), includeDependenciesRecursively: false },
   ];
   return { plugin, groups };
 };

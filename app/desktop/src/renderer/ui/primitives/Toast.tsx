@@ -63,7 +63,11 @@ preloadWhenIdle(ToastList);
 /** Loads the toasts' part now (a test that shows one at once). */
 export const preloadToasts = (): Promise<void> => ToastList.preload().then(() => undefined);
 
-/** Mounted once by <UiProvider>: the toasts beside the app, from the first one on. */
+/**
+ * Mounted once by <UiProvider>: the toasts beside the app, from the first one on. Their place is there from the start,
+ * marked to stay over modals (ui/lib/under.ts): a modal opened before the first toast holds the app around it, not the
+ * whole page, so a toast shown while it is open isn't trapped under its scrim.
+ */
 export function Toaster({ children }: { children: ReactNode }) {
   const any = useToasts().length > 0;
   const [on, setOn] = useState(any);
@@ -71,11 +75,13 @@ export function Toaster({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
-      {on ? (
-        <Suspense fallback={null}>
-          <ToastList />
-        </Suspense>
-      ) : null}
+      <div data-over-modal="" style={{ display: "contents" }}>
+        {on ? (
+          <Suspense fallback={null}>
+            <ToastList />
+          </Suspense>
+        ) : null}
+      </div>
     </>
   );
 }
