@@ -486,14 +486,14 @@ export function sourceNote(from: Source, branch: string): string {
   }
 }
 
-/** The remote that holds `branch` as pushed, `origin` first, after fetching it from each. A remote that can't be
- * reached keeps its last fetched copy, which still holds what was pushed by then. */
-async function pushed(root: string, branch: string): Promise<string | undefined> {
+/** The remote that holds `branch` as pushed, `origin` first, after fetching it from each with `token` (the order's).
+ * A remote that can't be reached keeps its last fetched copy, which still holds what was pushed by then. */
+async function pushed(root: string, branch: string, token?: string): Promise<string | undefined> {
   const remotes = ((await tryGit(root, ["remote"])) ?? "").split("\n").filter(Boolean);
   remotes.sort((a, b) => Number(a !== "origin") - Number(b !== "origin"));
   for (const r of remotes) {
     try {
-      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${branch}:refs/remotes/${r}/${branch}`], FETCH_TIMEOUT_MS);
+      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${branch}:refs/remotes/${r}/${branch}`], FETCH_TIMEOUT_MS, token);
     } catch {}
     if (await refSha(root, `refs/remotes/${r}/${branch}`)) return r;
   }
@@ -501,14 +501,14 @@ async function pushed(root: string, branch: string): Promise<string | undefined>
 }
 
 /** Where a lost worktree of `branch` comes back from: the local branch, else the branch as pushed, else a fresh fetch
- * of the default branch `baseRef` names, as a new task starts. */
-export async function source(root: string, branch: string, baseRef: string): Promise<Source> {
+ * of the default branch `baseRef` names, as a new task starts. Fetched with `token`, the order's. */
+export async function source(root: string, branch: string, baseRef: string, token?: string): Promise<Source> {
   if (await branchExists(root, branch)) return { kind: "local" };
-  const r = await pushed(root, branch);
+  const r = await pushed(root, branch, token);
   if (r) return { kind: "remote", remote: r };
   const rem = await remote(root);
   const name = rem && baseRef.startsWith(`${rem}/`) ? baseRef.slice(rem.length + 1) : baseRef;
-  const base = await freshBase(root, name);
+  const base = await freshBase(root, name, undefined, token);
   return { kind: "base", baseRef: base.baseRef, sha: base.sha };
 }
 
@@ -522,9 +522,9 @@ export async function restore(root: string, path: string, branch: string, from: 
 
 /**
  * Creates a writer's worktree on `branch`, starting from `<remote>/<branch>` if that branch was already pushed
- * (e.g. when a task moved from another machine after auto-push), else from `baseSha`.
+ * (e.g. when a task moved from another machine after auto-push), else from `baseSha`. Fetched with `token`, the order's.
  */
-export async function ensureFromRemoteOrBase(root: string, path: string, branch: string, baseSha: string): Promise<void> {
-  const r = (await branchExists(root, branch)) ? undefined : await pushed(root, branch);
+export async function ensureFromRemoteOrBase(root: string, path: string, branch: string, baseSha: string, token?: string): Promise<void> {
+  const r = (await branchExists(root, branch)) ? undefined : await pushed(root, branch, token);
   await ensure(root, path, branch, r ? `refs/remotes/${r}/${branch}` : baseSha);
 }
