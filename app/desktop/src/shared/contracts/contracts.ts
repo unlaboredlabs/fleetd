@@ -508,6 +508,8 @@ export type AgentLane = {
   taskId?: TaskId;
   threadRef?: ThreadRef;
   title: string;
+  /** Queued or idle: since when it has waited (queued since it was made, idle since its turn ended), when the hub knows. Absent from older hubs. */
+  waitingSince?: Timestamp;
 };
 
 /** One agent's message to others of its project, for the person to read and audit (`agent_messages`). */
@@ -593,6 +595,8 @@ export type AgentRow = {
   taskId?: TaskId;
   threadRef?: ThreadRef;
   title: string;
+  /** Queued or idle: since when it has waited (queued since it was made, idle since its turn ended), when the hub knows. Absent from older hubs. */
+  waitingSince?: Timestamp;
   /** The work it belongs to; `live { focus }` with it streams this agent's text too. Absent for a lead. */
   workstreamId?: WorkstreamId;
 };

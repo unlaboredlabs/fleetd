@@ -26,6 +26,7 @@ import { workstreamGet } from "../../orders/workstreams.ts";
 import { state as slotState } from "../../slots/index.ts";
 import { store } from "../../store/hub_store.ts";
 import { type TaskFilter, TaskRecords } from "../../tasks/records.ts";
+import { stillWaiting } from "../../tasks/still_waits.ts";
 import type { LaneNow } from "./pump.ts";
 
 /** A focused order's lanes stay in scope this long after they end, so the app sees them settle. */
@@ -121,10 +122,21 @@ function threadStatus(hub: Hub, r: ThreadRef): string | undefined {
   return executors(hub).tracked(r)?.summary.status ?? store(hub).threadGet(r)?.thread.status;
 }
 
-function taskLane(hub: Hub, task: Task, focus: boolean): LaneNow {
+/** The done tasks that still wait on a job of their own (hub/tasks/still_waits.ts), by id: their lanes are idle. */
+function stillIds(hub: Hub): Map<string, Task> {
+  try {
+    return new Map([...stillWaiting(hub.db.conn, isoMs(hub.clock.now()))].map(([id, { task }]) => [id, task]));
+  } catch (error) {
+    console.warn("live: agents that still wait not read:", error);
+    return new Map();
+  }
+}
+
+/** `still`: a done task that still waits on a job of its own, idle meanwhile (orders' taskLane says the same). */
+function taskLane(hub: Hub, task: Task, focus: boolean, still = false): LaneNow {
   // Only a running, unparked task consults threadStatus; skipping it for ended/queued/idle/parked tasks avoids N SQL queries per board tick.
   const needsThreadStatus = task.state === "running" && !task.parked && task.threadRef !== undefined;
-  const status = taskLaneStatus(task, needsThreadStatus ? threadStatus(hub, task.threadRef!) : undefined);
+  const status = still && task.state === "done" ? "idle" : taskLaneStatus(task, needsThreadStatus ? threadStatus(hub, task.threadRef!) : undefined);
   const parts = task.threadRef ? activity(hub).live(task.threadRef) : undefined;
   return {
     lane: liveLane(task.taskId, status, parts, task.parked),
@@ -148,16 +160,18 @@ function leadLanes(hub: Hub, projects: ProjectRef[], focus: boolean): LaneNow[] 
   return out;
 }
 
-/** The focused order's lanes: its live tasks, those that ended in the last minute, and its project's lead. */
+/** The focused order's lanes: its live tasks and those that still wait, those that ended in the last minute, and its
+ * project's lead. */
 export function focusLanes(hub: Hub, caller: Caller, id: WorkstreamId): LaneNow[] {
   const w = workstreamGet(hub.db.conn, id);
   if (!w) return [];
   const project = w.projectRef;
   if (!allows(caller, "read", project.machineId)) return [];
   const cutoff = isoMs(hub.clock.now() - ENDED_GRACE_MS);
+  const still = stillIds(hub);
   const lanes = tasksList(hub, { workstreamId: id, limit: ORDER_TASKS })
-    .filter((t) => t.state === "queued" || t.state === "running" || t.state === "idle" || (t.endedAt !== undefined && t.endedAt >= cutoff))
-    .map((t) => taskLane(hub, t, true));
+    .filter((t) => t.state === "queued" || t.state === "running" || t.state === "idle" || still.has(t.taskId) || (t.endedAt !== undefined && t.endedAt >= cutoff))
+    .map((t) => taskLane(hub, t, true, still.has(t.taskId)));
   lanes.push(...leadLanes(hub, [project], true));
   return lanes;
 }
@@ -177,16 +191,18 @@ function readableTasks(hub: Hub, caller: Caller, tasks: Task[]): Task[] {
 }
 
 /**
- * Every agent the agents view lists: each queued, running or idle task the key may read, those that ended in the
- * last few seconds, and each readable lead that is working.
+ * Every agent the agents view lists: each queued, running or idle task the key may read, each done one that still
+ * waits on a job of its own (idle), those that ended in the last few seconds, and each readable lead that is working.
  */
 export function boardLanes(hub: Hub, caller: Caller): LaneNow[] {
   const live = (["running", "queued", "idle"] as const).flatMap((state) => tasksList(hub, { state, limit: TASK_SCAN }));
   const lanes = readableTasks(hub, caller, live).map((t) => taskLane(hub, t, false));
+  const still = stillIds(hub);
+  lanes.push(...readableTasks(hub, caller, [...still.values()]).map((t) => taskLane(hub, t, false, true)));
   const cutoff = isoMs(hub.clock.now() - BOARD_ENDED_GRACE_MS);
   const ended = (["done", "failed", "cancelled"] as const)
     .flatMap((state) => tasksList(hub, { state, endedSince: cutoff, limit: BOARD_ENDED_SCAN }))
-    .filter((t) => t.endedAt !== undefined && t.endedAt >= cutoff);
+    .filter((t) => t.endedAt !== undefined && t.endedAt >= cutoff && !still.has(t.taskId));
   lanes.push(...readableTasks(hub, caller, ended).map((t) => taskLane(hub, t, false)));
   const readable = new Set(readableProjects(hub, caller).map(refKey));
   // chat/flow.rs `lead_working`: the lead's own state says it works; a lead parked at a usage limit is mid-turn too,
@@ -212,7 +228,7 @@ export function agentLanes(hub: Hub, caller: Caller, laneId: string): LaneNow[] 
   }
   const task = taskGet(hub, laneId);
   if (!task || !allows(caller, "read", task.projectRef.machineId)) return [];
-  return [taskLane(hub, task, true)];
+  return [taskLane(hub, task, true, task.state === "done" && stillIds(hub).has(task.taskId))];
 }
 
 /** Every machine the key may read, with its load, its running threads and when its link came up. */

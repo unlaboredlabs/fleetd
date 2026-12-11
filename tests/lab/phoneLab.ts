@@ -1,7 +1,8 @@
 // `node phoneLab.ts <run dir> <host>`, run by scripts/phone-lab.sh up: a throwaway fleet for the phone app to pair with,
 // the factory lab's hub, node and offline claude stand-in (factory/kit.ts) with the hub listening on `host` (the
 // tailnet's address, which the agents' Mac reaches), seeded with what the app shows: four projects (two with a
-// picture), chats with the person's messages and the lead's replies, and one order waiting on an approval. It writes
+// picture), chats with the person's messages and the lead's replies, one order waiting on an approval, and agents
+// that wait (on their own checks, on their PR's merge, for a free slot). It writes
 // <run dir>/lab.json once seeded and keeps the fleet up until SIGTERM (`phone-lab.sh down`), then stops every process
 // it started by PID. No real claude runs: every lead is the stand-in, which answers new messages `lab-ok`. With
 // PHONE_LAB_BUSY set it keeps the workspace busy too (busy, below).
@@ -124,6 +125,27 @@ const busy = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], must: (
   }
 };
 
+/**
+ * Inventory's agents that wait, as its Agents tab shows them: two whose turn ended on a Monitor of their own (their
+ * checks before a push, their PR's merge), and, with the machine set to one agent at a time, one at work and one queued
+ * for the free slot. Not in a busy lab, whose writers need the machine's slots.
+ */
+const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], must: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>) => {
+  const w = f.workstream("Show what each agent waits for.");
+  const id = (t: Record<string, unknown>) => t.taskId as string;
+  for (const [title, watch] of [
+    ["Receipts show the order date", "pre-push check"],
+    ["Coupons apply before tax", "PR #18 merges"],
+  ] as const) {
+    await f.waitTask(id(f.spawnWriter(w, title, `lab-monitor: ${watch}\n`)), ["done"], 60_000);
+  }
+  if (BUSY_MS > 0) return;
+  await must("cap_set", { machine: { machineId: MACHINE, maxAgents: 1 } });
+  await f.waitTask(id(f.spawnWriter(w, "Export resumes where it stopped", "lab-run: sleep 86400\n")), ["running"]);
+  await f.waitTask(id(f.spawnWriter(w, "Locale tests cover every currency", "lab-run: sleep 60\n")), ["queued"]);
+  ok("inventory's agents wait: two on a Monitor of their own, one queued for a free slot");
+};
+
 /** A square PNG, a diagonal blend of two colours: a project picture with no file to ship. */
 const picture = ([from, to]: readonly [Rgb, Rgb], size = 256) => {
   const raw = Buffer.alloc((size * 3 + 1) * size);
@@ -242,6 +264,7 @@ await withFactory(
       ok(`approval ${gated.result?.requestId} waits in inventory's chat`);
       // What inventory's agents wrote to each other, with every outcome, for the DM views.
       await seedAgentMessages(f);
+      await seedWaits(f, must);
 
       const refs = [...seeded];
       if (BUSY_MS > 0) {

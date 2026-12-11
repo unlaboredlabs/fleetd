@@ -47,7 +47,23 @@ export type Lookups = {
   hosted?(taskId: string): string | undefined;
   /** The model a profile runs, and whether in its fast mode. */
   profileRuns?(name: string): { model: string; fast: boolean; ultrafast?: boolean | undefined } | undefined;
+  /** What a done task still waits on, when it does (hub/tasks/still_waits.ts): its lane is idle meanwhile. */
+  stillWaits?(taskId: string): StillWaits | undefined;
 };
+
+/** What an ended task still waits on, which wakes it by itself: its open wait_ci's (each a URL, "(until it merges)"
+ * for a merge), and a Monitor of its own (what each watches, as it described it), if one may still fire. */
+export type StillWaits = { readonly ci: readonly string[]; readonly watching?: readonly string[] | undefined };
+
+/** What a still-waiting lane says it waits on, in the lead's terms (the cloud's `upReason` words for a Monitor): a
+ * Monitor of its own first, as the agent named what it watches, else its wait_ci's. The apps word it plainly. */
+export function stillWaitingReason(w: StillWaits): string {
+  if (w.watching !== undefined) {
+    const named = w.watching.map((x) => `"${x}"`).join(", ");
+    return `waiting on its Monitor${named ? ` ${named}` : ""}`;
+  }
+  return `waiting on wait_ci for ${w.ci.join(", ")}`;
+}
 
 export const text = (s: string, max: number) => jsPrefix(s, max);
 export const model = (s: string | undefined) => (s === undefined || s === "" ? undefined : jsPrefix(s, 80));
@@ -156,6 +172,17 @@ export function reasonOf(task: Task, status: LaneStatus): string | undefined {
 }
 
 /**
+ * Since when a lane has waited, for the apps' "· 6 min": a queued task since it was made, when it never started (one
+ * queued again after it ran has no time the task keeps); an idle one since its turn ended, when its task says (an
+ * ended agent its hub still shows waiting on a job of its own).
+ */
+export function waitingSince(task: Task, status: LaneStatus): string | undefined {
+  if (status === "queued") return task.startedAt === undefined ? task.createdAt : undefined;
+  if (status === "idle") return task.endedAt;
+  return undefined;
+}
+
+/**
  * A checker's lane names what it checks, "review #113", "QA #114"; their task titles are long and alike. Other lanes
  * keep their task's title.
  */
@@ -173,14 +200,17 @@ export function laneTitle(task: Task, laneRole: AgentRole, num: number | undefin
 /** A task as one agent lane. */
 export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): AgentLane {
   const thread = task.threadRef ? look.thread(task.threadRef) : undefined;
-  const status = taskLaneStatus(task, thread?.status);
+  // A done task that still waits on a job of its own is at work for the person: idle, saying on what.
+  const still = task.state === "done" ? look.stillWaits?.(task.taskId) : undefined;
+  const status = still ? "idle" : taskLaneStatus(task, thread?.status);
   const laneRole = role(task.kind, task.qa === true);
   const prUrl = task.result?.prUrl ?? task.pr;
   const pr =
     prs.find(([c]) => c.taskId !== undefined && c.taskId === task.taskId)?.[1] ??
     (prUrl !== undefined ? prs.find(([c]) => c.prUrl === prUrl)?.[1] : undefined);
   const parts = task.threadRef ? look.live(task.threadRef) : undefined;
-  const reason = reasonOf(task, status);
+  const reason = still ? stillWaitingReason(still) : reasonOf(task, status);
+  const since = waitingSince(task, status);
   const hosted = look.hosted?.(task.taskId);
   const m = model(thread?.model);
   const e = effortOf(thread?.effort);
@@ -204,6 +234,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
     ...(task.branch !== undefined ? { branch: task.branch } : {}),
     ...(pr ? { pr } : {}),
     ...(parts ? { live: liveLane(task.taskId, status, parts) } : {}),
+    ...(since !== undefined ? { waitingSince: since } : {}),
   } as AgentLane;
 }
 

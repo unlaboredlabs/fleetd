@@ -4,8 +4,9 @@
 #
 #   scripts/screen-check.sh start   on the desktop that runs it (`desktop launch`): a window that says how the start goes,
 #                                   while it builds this checkout's app and fleetd, starts a throwaway hub with sample
-#                                   data (tests/lab/phoneLab.ts: four bots, their chats, an order waiting on an approval)
-#                                   and opens the app signed in to it; it stays until the desktop session ends
+#                                   data (tests/lab/phoneLab.ts: four bots, their chats, an order waiting on an approval,
+#                                   agents that wait) and opens the app signed in to it; it stays until the desktop
+#                                   session ends
 #   scripts/screen-check.sh build   only the build (a few seconds with warm caches): the check's setup runs it before
 #                                   its agent starts, with this machine's caches, so `start` finds it built
 #

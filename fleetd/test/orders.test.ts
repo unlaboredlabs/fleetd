@@ -1,6 +1,7 @@
 // The board join (phase.rs's tests), and orders_board, order_get and
 // agents_list over a hub's rows.
 import { expect, test } from "bun:test";
+import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { key, kit, project, workstream as storedWorkstream } from "./work-kit.ts";
@@ -67,4 +68,65 @@ test("an agent's row says the profile it runs on: its own, else the workspace's 
     ["T1", "high"],
     ["T2", "opus"],
   ]);
+});
+
+test("a waiting agent's row says since when it has waited: queued since it was made, idle since its turn ended", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  project(k.hub, r, { title: "App" });
+  const w = storedWorkstream(k.hub, r, "fix: the cart totals");
+  const made = "2026-10-18T09:40:00.000Z";
+  TaskRecords.create(k.hub.db.conn, { ...task("T1", "write", "queued", { threadRef: null, startedAt: null, createdAt: made, queuedReason: "fleet cap: 4 of 4 running" }), projectRef: r, workstreamId: w.workstreamId });
+  // One queued again after it ran: the task keeps no time for that, so its row says none.
+  TaskRecords.create(k.hub.db.conn, { ...task("T2", "write", "queued", { threadRef: null, queuedReason: "fleet cap: 4 of 4 running" }), projectRef: r, workstreamId: w.workstreamId });
+  const agents = await k.ok(key("read"), "agents_list", {});
+  const since = (id: string) => agents.agents.find((a: { laneId: string }) => a.laneId === id)?.waitingSince;
+  expect([since("T1"), since("T2")]).toEqual([made, undefined]);
+});
+
+test("a done agent that still waits on a job of its own is listed at work, idle, saying on what, since its turn ended", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  project(k.hub, r, { title: "App" });
+  const w = storedWorkstream(k.hub, r, "fix: the cart totals");
+  const ended = "2026-10-17T09:20:00.000Z";
+  const done = (id: string) => ({
+    ...task(id, "write", "done", { threadRef: { machineId: "devbox", threadId: `s-${id}` }, endedAt: ended }),
+    projectRef: r,
+    workstreamId: w.workstreamId,
+  });
+  // T1 waits on its Monitor, T2 on its PR's merge (wait_ci), T3 on nothing: long ended, it isn't listed.
+  for (const id of ["T1", "T2", "T3"]) TaskRecords.create(k.hub.db.conn, done(id));
+  store(k.hub).threadUpsert({
+    thread: {
+      machineId: "devbox",
+      projectId: "app",
+      threadId: "s-T1",
+      title: "t",
+      status: "completed",
+      headline: "",
+      latestMessageTail: "",
+      stale: false,
+      asOf: AT,
+      lastProgressAt: AT,
+      watchingUntil: "2099-01-01T00:00:00.000Z",
+      watching: ["pre-push check"],
+    } as never,
+  });
+  k.hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms, merged) VALUES ('T2', ?, ?, '')").run("https://github.com/acme/app/pull/7", k.clock.ms);
+  const agents = await k.ok(key("read"), "agents_list", {});
+  const rows = Object.fromEntries(
+    agents.agents.filter((a: { taskId?: string }) => a.taskId).map((a: { laneId: string; status: string; statusReason?: string; waitingSince?: string }) => [a.laneId, [a.status, a.statusReason, a.waitingSince]]),
+  );
+  expect(rows).toEqual({
+    T1: ["idle", 'waiting on its Monitor "pre-push check"', ended],
+    T2: ["idle", "waiting on wait_ci for https://github.com/acme/app/pull/7 (until it merges)", ended],
+  });
+  // Its order shows it at work too, not among the done.
+  const got = await k.ok(key("read"), "order_get", { workstreamId: w.workstreamId });
+  expect(got.order.lanes.map((l: { laneId: string; status: string }) => [l.laneId, l.status]).sort()).toEqual([
+    ["T1", "idle"],
+    ["T2", "idle"],
+  ]);
+  expect(got.doneLanes.map((l: { laneId: string }) => l.laneId)).toEqual(["T3"]);
 });

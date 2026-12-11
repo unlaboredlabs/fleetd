@@ -3,6 +3,7 @@
 import type { AgentLane, AgentRole, LaneStatus } from "./contracts";
 import { activityWords } from "../../src/stepWords";
 import { fmtElapsed, parseMs } from "./format";
+import { idleWords, queuedWords, STUCK_AFTER_MS, waitedWords } from "./waits";
 
 export type Tone = "quiet" | "loud" | "warning" | "danger" | "success";
 
@@ -21,7 +22,24 @@ export interface Line {
   readonly machine?: string;
   readonly tone: Tone;
   readonly thinking: boolean;
+  /** When the wait it says began (epoch ms): `atTime` adds how long it has waited. */
+  readonly since?: number | undefined;
+  /** It waits on a job of its own (its checks, a deploy): past STUCK_AFTER_MS it stands out. */
+  readonly ownJob?: boolean | undefined;
 }
+
+/**
+ * The line as it reads at `now`: a wait with how long it has lasted ("running its checks before pushing · 6 min"),
+ * in the warning tone once a wait on its own job has lasted past STUCK_AFTER_MS. Any other line as it is.
+ */
+export const atTime = (line: Line, now: number): Line => {
+  if (line.since === undefined) return line;
+  const waited = now - line.since;
+  const words = waitedWords(waited);
+  const stuck = line.ownJob === true && waited > STUCK_AFTER_MS;
+  if (words === undefined && !stuck) return line;
+  return { ...line, words: words === undefined ? line.words : `${line.words} · ${words}`, ...(stuck ? { tone: "warning" as const } : {}) };
+};
 
 /** A label's first word as the lane's line has it, lowercase, as its other words are; a name ("GitHub") keeps its case. */
 const lowerFirst = (words: string): string => (/^[A-Z][a-z]/u.test(words) ? `${words.charAt(0).toLowerCase()}${words.slice(1)}` : words);
@@ -37,25 +55,35 @@ const stepLine = (text: string): Line => {
 const say = (words: string, tone: Tone = "quiet"): Line => ({ words, tone, thinking: false });
 
 /**
- * Whether a lane at work runs on a machine that is offline now (`status`: the machine's, as the snapshot has it): its
- * last word ("thinking") is stale until the machine is back. A lane in a hosted sandbox has no machine of its own here.
+ * Whether a lane at work, or waiting on a job of its own, runs on a machine that is offline now (`status`: the
+ * machine's, as the snapshot has it): its last word ("thinking") is stale, and nothing it waits on goes on, until the
+ * machine is back. A lane in a hosted sandbox has no machine of its own here.
  */
 export const onOfflineMachine = (lane: AgentLane, status: (machineId: string) => string | undefined): boolean =>
-  isWorking(lane.status) && lane.sandbox === undefined && lane.threadRef !== undefined && status(lane.threadRef.machineId) === "offline";
+  (isWorking(lane.status) || lane.status === "idle") && lane.sandbox === undefined && lane.threadRef !== undefined && status(lane.threadRef.machineId) === "offline";
 
-/** What a working lane says while its machine is offline, in place of its last word. */
-export const MACHINE_OFFLINE = "Machine offline";
+/** What a lane says while its machine is offline, in place of its last word: stuck until it is back. */
+export const MACHINE_OFFLINE = "its machine is offline";
 
 /**
  * What a lane is doing now, in literal present tense. With nothing specific to say, it says no more than the status.
- * `offline`: its machine is (onOfflineMachine), so a lane at work says so, not "thinking" (S9).
+ * `offline`: its machine is (onOfflineMachine), so a lane at work says so, not "thinking" (S9), in the warning tone.
+ * A wait says what it waits for in plain words (./waits.ts), and when it began (`since`, for atTime).
+ *
+ * Only a stuck lane takes the warning tone: one that stalled, one whose machine is offline (or that waits for an
+ * offline machine to start on), one that can't start until an admin changes a setting, and one that has waited on its
+ * own job past STUCK_AFTER_MS (atTime), its PR's checks and merge aside. Waiting on you is the attention color, as
+ * ever; every other wait is quiet.
  */
 export const describe = (lane: AgentLane, offline = false): Line => {
-  if (offline && isWorking(lane.status)) return say(MACHINE_OFFLINE);
+  if (offline && (isWorking(lane.status) || lane.status === "idle")) return say(MACHINE_OFFLINE, "warning");
   const reason = lane.statusReason?.trim() ? lane.statusReason : undefined;
+  const since = parseMs(lane.waitingSince);
   switch (lane.status) {
-    case "queued":
-      return say(reason ? `queued · ${reason}` : "queued");
+    case "queued": {
+      const q = queuedWords(reason);
+      return { ...say(q.words, q.stuck ? "warning" : "quiet"), since };
+    }
     case "waiting":
       return say(reason ? `waiting on you: ${reason}` : "waiting on you", "warning");
     case "parked":
@@ -66,10 +94,13 @@ export const describe = (lane: AgentLane, offline = false): Line => {
       return say("cancelled");
     case "failed":
       return say(reason ? `failed: ${reason}` : "failed", "danger");
-    case "idle":
-      // What it idles on, when its hub says (an agent whose turn ended while its own Monitor or box still runs:
-      // "waiting on its Monitor …", "its box is still up"): its own wait, never the person's, so in the quiet tone.
-      return say(reason ?? "idle");
+    case "idle": {
+      // What it idles on, when its hub says (an agent whose turn ended while its own Monitor, wait_ci or box still
+      // runs): its own wait, never the person's, so in the quiet tone until it has lasted too long (atTime).
+      if (reason === undefined) return say("idle");
+      const w = idleWords(reason);
+      return { ...say(w.words), since, ownJob: w.ownJob };
+    }
     case "done": {
       const a = parseMs(lane.startedAt);
       const b = parseMs(lane.endedAt);
