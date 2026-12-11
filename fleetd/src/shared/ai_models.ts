@@ -14,7 +14,9 @@ import { effortsOf, nearestBelow } from "./efforts.ts";
 /** How strong a model is for the lead's guide: strongest, strong, fast or fastest. */
 export type Tier = "strongest" | "strong" | "fast" | "fastest";
 
-type Entry = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; fast?: boolean };
+/** `replaces`: the older model this one took the row of in fleetd's list (`CURRENT`); it starts on, and a person's switch
+ * on the older one carries over to it (`enabledOf`). */
+type Entry = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; fast?: boolean; replaces?: string };
 
 /** A model of a company's list (`catalogOf`): fleetd's own, one its live list serves, or a custom ID a person added. */
 export type AiCatalogModel = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; fast?: true; custom?: true };
@@ -48,6 +50,10 @@ const entry = (id: string, name: string, company: AiCompany, fast = false): Entr
   return { id, name, company, tier: family?.tier ?? "strong", ...(fast ? { fast: true, hint: FAST_HINT } : family ? { hint: family.hint } : {}) };
 };
 
+/** A newer version of a model fleetd listed (`replaced`), in its row: on as soon as fleetd lists it, unless a person
+ * switched the older one off. */
+const newVersion = (id: string, name: string, company: AiCompany, replaced: string): Entry => ({ ...entry(id, name, company), replaces: replaced });
+
 /**
  * fleetd's own list: each company's current models a person should pick, strongest first, newest first within a tier.
  * Settings › AI lists only these (`listed`), whatever a provider's live list names; any other model a person adds by
@@ -63,7 +69,7 @@ const CURRENT: readonly Entry[] = [
   entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google"),
   entry("gemini-4-carbon", "Gemini 4 Carbon", "google"),
   entry("gpt-6.2-sol", "GPT-6.2 Sol", "openai"),
-  entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai"),
+  newVersion("gpt-6.3-astra", "GPT-6.3 Astra", "openai", "gpt-6.2-astra"),
   entry("gpt-6.1-terra", "GPT-6.1 Terra", "openai"),
   entry("gpt-6-luna", "GPT-6 Luna", "openai"),
 ];
@@ -80,6 +86,7 @@ const UNLISTED: readonly Entry[] = [
   entry("claude-fable-5", "Fable 5", "claude"),
   entry("claude-sonnet-5", "Sonnet 5", "claude"),
   entry("gemini-3.8-flash", "Gemini 3.8 Flash", "google"),
+  entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai"),
   entry("gpt-6.1-sol", "GPT-6.1 Sol", "openai"),
   entry("gpt-6-sol", "GPT-6 Sol", "openai"),
   entry("gpt-6-astra", "GPT-6 Astra", "openai"),
@@ -287,14 +294,18 @@ export function catalogOf(company: AiCompany, live?: readonly string[], custom: 
   return out.sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || newer(a.id, b.id) || (a.fast === true ? 1 : 0) - (b.fast === true ? 1 : 0) || index(a) - index(b));
 }
 
+/** The older model `id` took the row of in fleetd's list (`newVersion`), if any. */
+const replacedBy = (id: string): string | undefined => FALLBACK.find((e) => e.id === id && e.fast !== true)?.replaces;
+
 /** The families whose newest model starts on: Opus, Fable and Gemini Neon. */
 const ON_BY_DEFAULT: readonly RegExp[] = [/^claude-opus-/u, /^claude-fable-/u, /^(antigravity\/)?gemini-[\d.]+-neon$/u];
 
 /**
  * The keys of the models on until a person switches them: the newest Opus, Fable and Gemini Neon of `models`, and
  * each company's newest flagship (the newest of its strongest models: for OpenAI the newest GPT Sol), so a company
- * connected always has one model on, and the review council keeps a reviewer of each. A person who switches one off
- * drops it on purpose.
+ * connected always has one model on, and the review council keeps a reviewer of each; and a newer version of a model
+ * fleetd listed (`newVersion`), so a person can pick it as soon as fleetd lists it. A person who switches one off drops
+ * it on purpose.
  */
 export function defaultEnabled(models: readonly { id: string; fast?: boolean | undefined; custom?: boolean | undefined }[]): Set<string> {
   const out = new Set<string>();
@@ -310,6 +321,7 @@ export function defaultEnabled(models: readonly { id: string; fast?: boolean | u
     const id = newest(theirs.filter((m) => TIER_RANK[tierOf(m.id)] === top).map((m) => m.id));
     if (id !== undefined) out.add(modelKey(id));
   }
+  for (const m of own) if (replacedBy(m.id) !== undefined) out.add(modelKey(m.id));
   return out;
 }
 
@@ -317,10 +329,22 @@ export function defaultEnabled(models: readonly { id: string; fast?: boolean | u
 export const isEnabled = (key: string, overrides: ReadonlyMap<string, boolean>, defaults: ReadonlySet<string>): boolean =>
   overrides.get(key) ?? defaults.has(key);
 
-/** The keys of `models` that are on, by a person's switches over the defaults. */
+/**
+ * The keys of `models` that are on, by a person's switches over the defaults. A newer version with no switch of its own
+ * (`newVersion`) takes the switch of the model it replaced: a person who had GPT-6.2 Astra on or off has GPT-6.3 Astra
+ * the same, one who never touched it has it on.
+ */
 export function enabledOf(models: readonly AiCatalogModel[], overrides: ReadonlyMap<string, boolean>): Set<string> {
   const defaults = defaultEnabled(models);
-  return new Set(models.map((m) => modelKey(m.id, m.fast)).filter((k) => isEnabled(k, overrides, defaults)));
+  return new Set(
+    models
+      .filter((m) => {
+        const key = modelKey(m.id, m.fast);
+        const older = m.fast === true || m.custom === true ? undefined : replacedBy(m.id);
+        return overrides.get(key) ?? (older === undefined ? undefined : overrides.get(modelKey(older))) ?? defaults.has(key);
+      })
+      .map((m) => modelKey(m.id, m.fast)),
+  );
 }
 
 /**

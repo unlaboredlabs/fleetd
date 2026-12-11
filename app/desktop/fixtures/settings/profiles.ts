@@ -27,7 +27,7 @@ const MODELS: JsonObject[] = [
   ["gemini-4-hydrogen", "Gemini 4 Hydrogen (Antigravity)", false],
   ["gemini-3.8-flash", "Gemini 3.8 Flash (Antigravity)", false],
   ["gpt-6.2-sol", "GPT-6.2 Sol (OpenAI)", false],
-  ["gpt-6.2-astra", "GPT-6.2 Astra (OpenAI)", false],
+  ["gpt-6.3-astra", "GPT-6.3 Astra (OpenAI)", false],
   ["gpt-6-luna", "GPT-6 Luna (OpenAI)", false],
 ].map(([id, displayName, fast]) => ({ id, displayName, fast }) as JsonObject);
 
@@ -80,7 +80,7 @@ const CATALOG: JsonObject[] = [
   row("google", "gemini-4-hydrogen", "Gemini 4 Hydrogen", TO_XHIGH, "fast", false),
   row("google", "gemini-3.8-flash", "Gemini 3.8 Flash", TO_HIGH, "fastest, cheapest", false),
   row("openai", "gpt-6.2-sol", "GPT-6.2 Sol", ALL, "deep reasoning", true),
-  row("openai", "gpt-6.2-astra", "GPT-6.2 Astra", ALL, "strong and quicker", false),
+  row("openai", "gpt-6.3-astra", "GPT-6.3 Astra", ALL, "strong and quicker", false),
   row("openai", "gpt-6.1-terra", "GPT-6.1 Terra", ALL, "fast", false),
   row("openai", "gpt-6-luna", "GPT-6 Luna", ALL, "fastest, cheapest", false),
 ];
