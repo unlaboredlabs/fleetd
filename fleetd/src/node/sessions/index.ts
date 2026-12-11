@@ -1584,12 +1584,12 @@ export class SessionService {
         throw error;
       }
     };
-    // A session with no live process (a hosted box being created or woken from sleep, or a local claude/agy process
-    // being spawned) answers the launch/send RPC immediately once the run is recorded, so the hub records the lead's
-    // thread and marks it working right away instead of leaving the app on "Waiting for the lead to start".
+    // A hosted session with no claude running makes its box first (a template's first build takes minutes): the
+    // launch or send answers now, and the run fails with the provider's words if no box comes up. A send while its
+    // start ahead still makes the box shows that start's steps, from the one it is at.
     const provider = hostedOf(row?.local.hosted);
     const joining = this.#ahead.has(id);
-    if (provider !== undefined && state.shouldAsyncHostedStart(this.#live.has(id), true)) {
+    if (!this.#live.has(id) && provider !== undefined && (joining || !hasBox(id))) {
       const end = this.#hostedProgress(id, runId, provider, joining ? stepNow(id) : undefined);
       void send().then(
         () => end(true),
