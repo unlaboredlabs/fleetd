@@ -86,6 +86,13 @@ export class Ui {
   line(list: Checklist, prompt: string, hint: string): Promise<string | undefined> {
     return this.ask<string | undefined>(list, undefined, async () => (await tty.ask(prompt, hint))?.trim());
   }
+  /** `line`, unless `ended` answers true first (a login that finished in its browser): then "ended". */
+  lineUntil(list: Checklist, prompt: string, hint: string, ended: () => Promise<boolean>): Promise<string | undefined | "ended"> {
+    return this.ask<string | undefined | "ended">(list, undefined, async () => {
+      const got = await tty.askUntil(prompt, hint, ended);
+      return got.ended ? "ended" : got.typed?.trim();
+    });
+  }
   /** A secret typed with no echo; empty when nobody is at the terminal. */
   secret(list: Checklist, prompt: string): Promise<string> {
     return this.ask(list, "", async () => {
@@ -220,7 +227,6 @@ async function steps(opts: InitOptions, ui: Ui, list: Checklist): Promise<number
   list.sectionHeader("This machine");
   // A new machine is the workspace, asked nothing: a worker joins with the line Add machine prints (--join), which
   // never comes here.
-  if (role === "ask") list.note(`Joining a workspace you already have instead? Use the line from its ${settingsPath("Machines")} › Add machine.`);
   return (await import("./hub_wizard.ts")).hubSteps(opts, ui, list);
 }
 

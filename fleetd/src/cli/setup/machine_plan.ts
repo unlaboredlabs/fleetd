@@ -208,6 +208,8 @@ export type MachineAddInput = {
   machineId: string;
   hubUrl: string;
   gitIdentity?: GitIdentity;
+  /** setup derived `gitIdentity` (setup.json's gitIdentityDerived): the workspace may replace it with GitHub's. */
+  gitIdentityDerived?: boolean;
   binaryDigest: string;
   binaryTarget: [string, string];
   version: string;
@@ -293,7 +295,9 @@ export function verdictFix(v: Verdict): string {
   return "";
 }
 
-const gitIdentityEnv = (id?: GitIdentity): [string, string][] =>
+/** The author a node's agents commit as. `derived`: setup derived it (not the person's --git-identity), so the
+ * workspace may replace it with the GitHub account connected later. */
+export const gitIdentityEnv = (id?: GitIdentity, derived = false): [string, string][] =>
   id === undefined
     ? []
     : [
@@ -301,6 +305,7 @@ const gitIdentityEnv = (id?: GitIdentity): [string, string][] =>
         ["GIT_AUTHOR_EMAIL", id.email],
         ["GIT_COMMITTER_NAME", id.name],
         ["GIT_COMMITTER_EMAIL", id.email],
+        ...(derived ? ([["FLEETD_GIT_IDENTITY_DERIVED", "1"]] as [string, string][]) : []),
       ];
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -339,7 +344,7 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
     ["HOME", facts.home],
     ["PATH", pathDirs.join(":")],
     ["LANG", "C.UTF-8"],
-    ...gitIdentityEnv(input.gitIdentity),
+    ...gitIdentityEnv(input.gitIdentity, input.gitIdentityDerived === true),
   ];
   const nodeSpec: ServiceSpec = {
     role: "node",
@@ -423,7 +428,7 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   const runByHand = input.service
     ? undefined
     : `${env
-        .filter(([k]) => k.startsWith("GIT_"))
+        .filter(([k]) => k.startsWith("GIT_") || k.startsWith("FLEETD_GIT_"))
         .map(([k, v]) => `${k}=${q(v)}`)
         .join(" ")} ${q(l.bin)} node run --home ${q(l.nodeHome)}`.trimStart();
   // Linger, and systemd starting the user's manager again when it stops (a SIGTERM to it): only root can arrange

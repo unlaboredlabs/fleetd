@@ -416,10 +416,13 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     throw Stop.fail(`machine add copies the running fleetd to the machine, and ${exe} is unreadable: ${(error as Error).message}`);
   }
   const gitIdentity = a.gitIdentity ?? state?.gitIdentity;
+  // setup.json marks an author it derived (cli/common.ts once it keeps the field); one given here never is.
+  const derived = a.gitIdentity === undefined && (state as { gitIdentityDerived?: unknown } | undefined)?.gitIdentityDerived === true;
   const input: MachineAddInput = {
     machineId,
     hubUrl,
     ...(gitIdentity === undefined ? {} : { gitIdentity }),
+    ...(derived ? { gitIdentityDerived: true } : {}),
     binaryDigest: new Bun.CryptoHasher("sha256").update(binary).digest("hex"),
     binaryTarget: localTarget(),
     // As the Rust binary names it: its crate version.
