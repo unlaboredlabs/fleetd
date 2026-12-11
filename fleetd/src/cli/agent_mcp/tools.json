@@ -78,10 +78,6 @@
       "pattern": "^[a-z0-9-]{1,32}$",
       "type": "string"
      },
-     "routine": {
-      "description": "A routine job (a rebase, a conflict fix, PR text): it starts on Sonnet while the bot's cheap helpers are on, and moves up to the Agents pick if its run fails there.",
-      "type": "boolean"
-     },
      "title": {
       "maxLength": 80,
       "minLength": 1,
@@ -2886,9 +2882,6 @@
    "/repo": {
     "expected": "a string",
     "pattern": "expected a string matching ^[a-z0-9-]{1,32}$, got {got}"
-   },
-   "/routine": {
-    "expected": "a boolean"
    },
    "/title": {
     "expected": "a string"

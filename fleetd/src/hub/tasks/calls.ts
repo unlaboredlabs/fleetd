@@ -10,6 +10,7 @@ import { notes as botNotes } from "../steer/dm.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { line as baseLine } from "./base.ts";
 import { openCiWaits, waitCi, waitsNote } from "./ci_wait.ts";
+import { ledRoutine } from "./ladder.ts";
 import { type SpawnInput, type Tasks, tasks as tasksOf } from "./index.ts";
 
 const TASK_LIST_LIMIT = 50;
@@ -88,6 +89,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
+      if (ledRoutine(hub.db.conn, r, spawn)) spawn.routine = true;
       const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawned = await t.spawnNoted(lead, spawn);
       const task = spawned.task;

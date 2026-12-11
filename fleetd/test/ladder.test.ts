@@ -5,7 +5,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import { LADDER_MODEL } from "../src/hub/tasks/ladder.ts";
+import { LADDER_MODEL, ledRoutine } from "../src/hub/tasks/ladder.ts";
 import { hubTaskPorts, spawnProfile } from "../src/hub/tasks/ports.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -40,7 +40,11 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   const ports = hubTaskPorts(t.hub);
   const onSonnet = spawnProfile(t.hub, PROJECT, { kind: "write", routine: true, model: LADDER_MODEL });
   expect(ports.climbProfile?.(PROJECT, onSonnet)).toBeUndefined();
+  // A lead's job on Sonnet is routine only while the switch is on, and a review never.
+  const led = (kind: string) => ledRoutine(t.hub.db.conn, PROJECT, { kind, model: LADDER_MODEL });
+  expect(led("write")).toBe(false);
   await set(true);
+  expect([led("write"), led("read"), led("review"), ledRoutine(t.hub.db.conn, PROJECT, { kind: "write" })]).toEqual([true, true, false, false]);
   expect(modelOf({ kind: "write", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "review", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "write" })).toBe(pick);

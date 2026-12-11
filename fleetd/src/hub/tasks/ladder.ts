@@ -1,6 +1,6 @@
 // The routine ladder, behind a bot's cheap-helpers switch (`project_set` cheapHelpers, off by default): a routine job
 // (a rebase or conflict fix the train hands a fresh writer, a re-review of a PR whose rebase only conflicted, a job a
-// lead marks routine: a rebase, PR text) starts on Sonnet. Its run failing there restarts it once, fresh, on the bot's
+// lead names Sonnet for: a rebase, PR text) starts on Sonnet. Its run failing there restarts it once, fresh, on the bot's
 // Agents pick. It is one rule in the spawn's model pick (`spawnProfile`) and one in a dead run's end (`died`).
 import type { Database } from "bun:sqlite";
 import type { AiModel, ProjectRef } from "../../shared/contracts.ts";
@@ -22,6 +22,10 @@ export function ladderOff(models: readonly AiModel[]): string | undefined {
   if (sonnet.refused !== undefined) return `Claude refused ${sonnet.name}: ${sonnet.refused}`;
   return undefined;
 }
+
+/** Whether a lead's spawn is routine: a job other than a review it names Sonnet for while the bot's switch is on. */
+export const ledRoutine = (db: Database, r: ProjectRef, ask: { kind?: string; model?: string }): boolean =>
+  ask.kind !== "review" && ask.model === LADDER_MODEL && cheapHelpersOn(db, r);
 
 /**
  * The profile a routine spawn of `r` starts on: Sonnet while the bot's switch is on and the workspace offers it; else
