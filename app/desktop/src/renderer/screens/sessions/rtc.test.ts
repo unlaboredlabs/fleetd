@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { frameBytesOf, type HubFrame } from "../../../shared/hub";
 import type { DataLayer } from "../../src/data/queries";
-import { RETRY_MS, RTC_FEATURE, RtcViewer, watchPeer, type RtcSeams } from "./rtc";
+import { FIRST_FRAME_MS, RETRY_MS, RTC_FEATURE, RtcViewer, watchPeer, type RtcSeams } from "./rtc";
 
 const S = "B68722f97b065412024c7cda6c636fd9a";
 
@@ -177,5 +177,18 @@ describe("a window's peer for a screen", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(made).toHaveLength(1);
     stop();
+  });
+
+  it("falls back promptly when a connected peer sends no first frame within FIRST_FRAME_MS", async () => {
+    const h = harness();
+    h.viewer.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const p = there(h.peers[0]);
+    p.connectionState = "connected";
+    p.onconnectionstatechange?.();
+    await vi.advanceTimersByTimeAsync(FIRST_FRAME_MS + 1);
+    expect(p.closed).toBe(true);
+    expect(h.watches).toEqual([]);
+    h.viewer.stop();
   });
 });
