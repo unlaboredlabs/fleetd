@@ -23,11 +23,13 @@ export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
 };
 
 /**
- * New bot's who-merges switch (AddProjectScreen.tsx, the phone's New Bot): its name, off for a new bot (You merge),
- * and the line under it saying what its state means. A switch rather than a link in the sentence, so its on or off
- * shows: a link's words read as the state, or the next row's "On" as the link's.
+ * New bot's who-merges switch (AddProjectScreen.tsx, Get started, the phone's New Bot): its name, off for a new bot
+ * (You merge), and the line under it saying what it does, the same on or off: under "Let fleetd merge", a line that
+ * said the off state ("You merge…") read as what switching it on does. A switch rather than a link in the sentence, so
+ * its on or off shows. `NEW_BOT_MERGES`: the state in words, where a person who may not switch it reads it.
  */
 export const NEW_BOT_MERGES_SWITCH = "Let fleetd merge";
+export const NEW_BOT_MERGES_WHAT = "fleetd merges each pull request once it's reviewed and its tests pass. Off, you merge them on GitHub.";
 export const NEW_BOT_MERGES: Readonly<Record<Merger, string>> = {
   people: "You merge its pull requests on GitHub once they're reviewed and their tests pass.",
   fleetd: "fleetd merges its pull requests once they're reviewed and their tests pass.",

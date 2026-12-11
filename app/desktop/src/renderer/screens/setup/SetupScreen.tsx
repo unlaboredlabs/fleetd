@@ -368,7 +368,7 @@ function RepoPane({ item, n, of, onEnd }: { item: Item; n: number; of: number; o
         {item.title}
       </Text>
       <Text as="p" tone="quiet">
-        A bot works on one of your repos. Its lead reads the repo first, then says hello.
+        A bot works on one of your repos. It reads the repo first, then says hello.
       </Text>
       {done ? (
         <Text as="p" size="sm" tone="success">

@@ -8,7 +8,7 @@ import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Bot, Button, copyText, cx, Input, StateGlyph, Switch, Text } from "../../ui";
-import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
+import { NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT } from "../settings/whoMergesModel";
 import {
   botOf,
   connectedProvider,
@@ -17,7 +17,6 @@ import {
   PROVIDER_NAMES,
   matching,
   dollars,
-  repoWords,
   runReady,
   stepDone,
   stepsLeft,
@@ -89,7 +88,7 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
           </Text>
           {view.who === "owner" ? (
             <Text as="p" tone="quiet" className={s.lead}>
-              Pick a repo, and its lead tells you what it would do first.
+              Pick a repo, and fleetd tells you what it would do first.
             </Text>
           ) : null}
         </div>
@@ -110,12 +109,15 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
 }
 
 function Step({ n, id, view, open, actions }: { n: number; id: StepId; view: StartView; open: boolean; actions: StartActions }) {
+  // A repo skipped is passed, not done: its row says "No repo" without a tick.
+  const skipped = id === "repo" && view.who === "owner" && view.repo.at === "picked" && view.repo.repo === null;
   const done = stepDone(view, id);
+  const ticked = done && !skipped;
   return (
     <li className={cx(s.step, open && s.open)} data-step={id} aria-current={open ? "step" : undefined}>
       <div className={s.stepHead}>
-        <span className={cx(s.mark, done && s.markDone, open && s.markOpen)} aria-hidden>
-          {done ? <Check size={12} strokeWidth={2.5} /> : n}
+        <span className={cx(s.mark, ticked && s.markDone, open && s.markOpen)} aria-hidden>
+          {ticked ? <Check size={12} strokeWidth={2.5} /> : n}
         </span>
         <Text strong={open} tone={done || open ? "default" : "quiet"} className={s.stepTitle}>
           {TITLES[id]}
@@ -335,7 +337,7 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
   const blocked = (buying && !run.canBuy) || (run.at === "own" && !runReady(run));
   return (
     <>
-      <Text as="p">{repo === null ? "Its lead starts in a folder of its own. Tell it what you'd like to build." : `Its lead reads ${repoWords(repo)} and tells you what it would do first.`}</Text>
+      <Text as="p">{repo === null ? "Your bot starts empty. Tell it what you'd like to build." : `Your bot reads ${repo} and tells you what it would do first.`}</Text>
       <Merges merges={view.merges} actions={actions} />
       <Run run={run} actions={actions} />
       <Problem>{start.at === "todo" ? start.error : undefined}</Problem>
@@ -360,15 +362,15 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
 }
 
 /**
- * Who merges its PRs: the Let fleetd merge switch, off by default (D828), with the line under it saying what its
- * state means; switched here or later in the bot's settings.
+ * Who merges its PRs: the Let fleetd merge switch, off by default (D828), with the line under it saying what it does;
+ * switched here or later in the bot's settings.
  */
 function Merges({ merges, actions }: { merges: "people" | "fleetd"; actions: StartActions }) {
   return (
     <div data-merges={merges}>
       <Switch
         label={NEW_BOT_MERGES_SWITCH}
-        description={`${NEW_BOT_MERGES[merges]} Switch it later in the bot's settings.`}
+        description={NEW_BOT_MERGES_WHAT}
         checked={merges === "fleetd"}
         onCheckedChange={(on) => actions.onMerges?.(on ? "fleetd" : "people")}
       />

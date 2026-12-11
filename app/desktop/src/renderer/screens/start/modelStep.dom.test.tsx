@@ -113,3 +113,12 @@ it("goes on with the company connected, even when another was picked", async () 
   await click(go);
   expect(use).toHaveBeenCalledWith("claude");
 });
+
+it("passes a skipped repo with a neutral No repo, no tick, and says no lead or folder of its own", async () => {
+  // The cloud walk read a green tick beside "No repo", for a step not done.
+  await render("start-without-repo");
+  const repo = dom.host.querySelector("[data-step='repo']");
+  expect(repo?.textContent).toContain("No repo");
+  expect(repo?.querySelector("svg.lucide-check")).toBeNull();
+  expect(dom.host.textContent).not.toMatch(/\blead\b|folder of its own/);
+});

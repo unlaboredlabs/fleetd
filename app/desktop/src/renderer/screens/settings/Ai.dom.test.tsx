@@ -25,6 +25,8 @@ let claude: ClaudeAccountsGetOutput;
 let google: AntigravityStatusOutput;
 let openai: OpenaiStatusOutput;
 let openaiPlan: string | undefined;
+/** Whether Google takes the key `gemini_key_test` checks. */
+let geminiWorks: boolean;
 /** What the page handed main to seal. */
 let sealed: Record<string, unknown>[];
 /** When set, `claudeAccount` refuses `mine` with this error (mimics the hub's pre-save trial refusal). */
@@ -37,6 +39,7 @@ const dom = domRoot({
     google = { machines: [{ machineId: "devbox", checked: true }], keyIn: [] };
     openai = { keyIn: [] };
     openaiPlan = undefined;
+    geminiWorks = false;
     sealed = [];
     refuseToken = null;
     vi.stubGlobal("fleetd", {
@@ -90,7 +93,7 @@ const answer = (tool: string, input: unknown) => {
       return ok({ settings: claude.settings });
     case "gemini_key_test": {
       // Saved, then checked at once: Google refuses it, and the row says so in Google's words.
-      const test = { at: AT, machineId: "devbox", ok: false, error: "Google refused the key (HTTP 400): API key not valid" };
+      const test = geminiWorks ? { at: AT, machineId: "devbox", ok: true } : { at: AT, machineId: "devbox", ok: false, error: "Google refused the key (HTTP 400): API key not valid" };
       if (google.teamKey !== undefined) google = { ...google, teamKey: { ...google.teamKey, lastTest: test } };
       return ok({ test });
     }
@@ -230,6 +233,22 @@ it("offers one Google sign-in for every place work runs, never one per machine",
   await settle();
   const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem'], [role='menuitemcheckbox']")].map((i) => i.textContent.trim());
   expect(items.filter((i) => i.startsWith("Sign in"))).toEqual([]);
+});
+
+it("marks a key that works with a quiet ✓ beside its words, the test's words on its hover, and no line under the row", async () => {
+  geminiWorks = true;
+  await render();
+  await click(buttonIn(row("google"), "Use an API key"));
+  const field = row("google").querySelector<HTMLInputElement>("input[aria-label='Google Antigravity API key']");
+  if (field === null) throw new Error("no key field");
+  type(field, "AIzaSy-team");
+  await click(buttonIn(row("google"), "Save"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(row("google").querySelector("[role='img'][aria-label='Works']")).not.toBeNull();
+  expect(row("google").querySelector("[role='status']")).toBeNull();
+  // The test's words are the row's hover alone (its screen-reader hint), never a line of their own under it.
+  const seen = [...row("google").querySelectorAll("span, p, div")].filter((e) => e.closest("[data-hint]") === null && e.children.length === 0);
+  expect(seen.some((e) => e.textContent.includes("Worked on"))).toBe(false);
 });
 
 it("turns members' use of the workspace keys off from a keyed row's menu", async () => {

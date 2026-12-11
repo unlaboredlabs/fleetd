@@ -5,7 +5,7 @@
 // for the rest. Whether members' work may run on the key is a check in that menu. A form opens in place under its row.
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
 // (Models.tsx).
-import { MoreHorizontal } from "lucide-react";
+import { Check, MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
@@ -82,6 +82,17 @@ const keyLines = (key: Key, nowMs: number): string[] => [
 
 /** The words for a plan and machines signed in and keys, as each row puts them. */
 const joinWords = (parts: ReadonlyArray<string | null>): string | undefined => parts.filter((p) => p !== null).join(" · ") || undefined;
+
+/**
+ * A row's last Test when it passed, in words (its ✓'s hover): the one just run, else the account's last. A test that
+ * passed is a quiet ✓ beside the row's words, not a line under it; one that failed stays a notice (`failedOnly`).
+ */
+const passed = (tried: Tried | undefined, last: ClaudeTest | undefined, nowMs: number): string | undefined => {
+  const test = tried === undefined ? last : "test" in tried ? tried.test : undefined;
+  return test?.ok === true ? testLine(test, nowMs).text : undefined;
+};
+
+const failedOnly = (tried: Tried | undefined): Tried | undefined => (tried !== undefined && "test" in tried && tried.test.ok ? undefined : tried);
 
 const signOutWords = (team: boolean) =>
   team
@@ -168,6 +179,8 @@ function CompanyRow(props: {
   /** Its reads answered: until then, no control. */
   ready: boolean;
   words: string | undefined;
+  /** Its last Test passed: a quiet ✓ after its words, these words on its hover. */
+  works?: string | undefined;
   hint: string;
   connected: boolean;
   /** Sign in with your own plan: there while you aren't signed in. */
@@ -248,7 +261,20 @@ function CompanyRow(props: {
     <SettingsListRow
       name={co.name}
       label={co.name}
-      meta={props.words}
+      meta={
+        props.works === undefined || props.words === undefined ? (
+          props.words
+        ) : (
+          <span className={a.works}>
+            {props.words}
+            <Tooltip content={props.works}>
+              <span className={a.tick} role="img" aria-label="Works" tabIndex={0}>
+                <Check size={13} strokeWidth={2.5} aria-hidden />
+              </span>
+            </Tooltip>
+          </span>
+        )
+      }
       hint={props.panelOpen ? undefined : props.hint}
       data={{ "data-company": props.company, "data-form-open": props.panelOpen ? "" : undefined }}
       controls={control}
@@ -501,6 +527,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       company="claude"
       ready
       words={view.words}
+      works={passed(activeTried, key?.lastTest ?? sub?.lastTest, nowMs)}
       hint={view.hint}
       connected={sub !== undefined || key !== undefined}
       signIn={signIn}
@@ -513,7 +540,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       notices={
         <>
           {view.notices}
-          <TestResult tried={activeTried} nowMs={nowMs} />
+          <TestResult tried={failedOnly(activeTried)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }
@@ -668,6 +695,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
       company="google"
       ready={status !== undefined || plan.answered}
       words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
+      works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
       hint={hint}
       connected={connected}
       signIn={signIn}
@@ -684,7 +712,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
               <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
             </Notice>
           ) : null}
-          <TestResult tried={row.tried ?? (admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
+          <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }
@@ -764,6 +792,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
       company="openai"
       ready={status !== undefined || plan.answered}
       words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
+      works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
       hint={hint}
       connected={connected}
       signIn={signIn}
@@ -780,7 +809,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
               <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
             </Notice>
           ) : null}
-          <TestResult tried={row.tried ?? (admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
+          <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }

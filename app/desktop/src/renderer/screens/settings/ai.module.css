@@ -65,3 +65,21 @@
 .codeRow > button {
   min-width: 96px;
 }
+
+/* A row whose last Test passed: a quiet ✓ after its words, the test's words on hover. */
+.works {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.tick {
+  display: inline-flex;
+  color: var(--success);
+  border-radius: var(--radius-sm);
+}
+
+.tick:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
