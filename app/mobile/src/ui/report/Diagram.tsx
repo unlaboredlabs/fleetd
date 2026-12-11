@@ -1,16 +1,17 @@
 // A report's ```diagram: boxes, arrows, labels and group bands, laid out by the desktop's own layout
-// (reportBlocks/diagramLayout) from the nodes and edges alone. Left to right when that fits the width, else top to
-// bottom; still too wide, it scales down to fit, so the report never scrolls sideways. A tap on a box picks out its
-// arrows and the boxes they reach, the phone's hover; a tap on it again, or off the boxes, puts them all back.
+// (reportBlocks/diagramLayout) from the nodes and edges alone, a highlighted box in the first series colour as there.
+// Left to right when that fits the width, else top to bottom; still too wide, it scales down to fit, so the report
+// never scrolls sideways. A tap on a box picks out its arrows and the boxes they reach, the phone's hover; a tap on it
+// again, or off the boxes, puts them all back.
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
-import { layoutDiagram, seriesColor, textWidth, type DiagramLayout, type DiagramNode, type ReportDiagram } from "../../report";
+import { layoutDiagram, seriesColor, textWidth, tint, type DiagramLayout, type DiagramNode, type ReportDiagram } from "../../report";
 import { space } from "../../theme";
 import { haptics } from "../haptics";
 import { Heading, useLook } from "./parts";
 
-const NAME = 14;
+const NAME = 13;
 const SUB = 12;
 const PAD_X = 12;
 const MIN_W = 96;
@@ -29,7 +30,8 @@ export function Diagram({ block, ground }: { block: ReportDiagram; ground: strin
     return ids;
   }, [picked, block.edges]);
   const border = t.dark ? "#3a3d44" : "#d5d8dd";
-  const strong = seriesColor(1, theme);
+  const strong = seriesColor(0, theme);
+  const hot = tint(strong, look.card, 0.09);
   const said = `Diagram${block.title === undefined ? "" : `, ${block.title}`}: ${block.edges.map((e) => `${label(block, e.from)} to ${label(block, e.to)}${e.label === undefined ? "" : `, ${e.label}`}`).join("; ")}`;
 
   return (
@@ -65,7 +67,7 @@ export function Diagram({ block, ground }: { block: ReportDiagram; ground: strin
                     key={`l${String(i)}`}
                     maxFontSizeMultiplier={1}
                     numberOfLines={1}
-                    style={[styles.edgeLabel, { color: t.secondary, backgroundColor: ground, left: e.label.x - e.label.w / 2, top: e.label.y - e.label.h / 2, width: e.label.w, opacity: picked === undefined || e.edge.from === picked || e.edge.to === picked ? 1 : 0.3 }]}
+                    style={[styles.edgeLabel, { color: t.quiet, backgroundColor: ground, left: e.label.x - e.label.w / 2, top: e.label.y - e.label.h / 2, width: e.label.w, opacity: picked === undefined || e.edge.from === picked || e.edge.to === picked ? 1 : 0.3 }]}
                   >
                     {e.label.text}
                   </Text>
@@ -87,7 +89,7 @@ export function Diagram({ block, ground }: { block: ReportDiagram; ground: strin
                         top: p.y,
                         width: p.w,
                         height: p.h,
-                        backgroundColor: look.card,
+                        backgroundColor: p.node.highlight ? hot : look.card,
                         borderColor: p.node.highlight ? strong : picked === p.node.id ? t.label : border,
                         borderWidth: p.node.highlight || picked === p.node.id ? 1.5 : 1,
                         opacity: dim ? 0.35 : 1,
@@ -98,7 +100,7 @@ export function Diagram({ block, ground }: { block: ReportDiagram; ground: strin
                       {p.node.label}
                     </Text>
                     {p.node.sub === undefined ? null : (
-                      <Text maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.sub, { color: t.secondary }]}>
+                      <Text maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.sub, { color: t.quiet }]}>
                         {p.node.sub}
                       </Text>
                     )}
@@ -132,7 +134,7 @@ const styles = StyleSheet.create({
   canvas: { position: "absolute", top: 0, transformOrigin: "top left" },
   band: { position: "absolute", fontSize: 11, lineHeight: 14, fontWeight: "600", letterSpacing: 0.8 },
   node: { position: "absolute", borderRadius: 8, borderCurve: "continuous", alignItems: "center", justifyContent: "center", paddingHorizontal: PAD_X - 2 },
-  name: { fontSize: NAME, lineHeight: 18, fontWeight: "600" },
+  name: { fontSize: NAME, lineHeight: 17, fontWeight: "600" },
   sub: { fontSize: SUB, lineHeight: 15 },
   edgeLabel: { position: "absolute", fontSize: SUB, lineHeight: 16, textAlign: "center" },
 });
