@@ -49,6 +49,7 @@ import {
   REVERT_DAYS,
   RISKY_LINES,
   samePlace,
+  UNCHECKED,
 } from "./panel_rules.ts";
 import { oneLine, revertBar, type RevertOf, reviewPrompt, reviewTitle, stepsPart, unsureLine } from "./rules.ts";
 import { chosenMembers, COMPANY_DISPLAY, type CouncilMember, councilPlan, familyOf } from "./second.ts";
@@ -217,6 +218,24 @@ const laneOf = (v: string | null | undefined): Lane => (v === "breaker" || v ===
 const councilLaneOf = (v: string | null | undefined): CouncilLane => (isCouncilLane(v) ? v : "reviewer");
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Who runs a lane, as a person reads it: "OpenAI's reviewer", "the failing-test check". */
+/**
+ * The companies whose lane on the patch was dropped as it couldn't run (`dropLane`): they no longer count among the
+ * council's companies, and no proof of the patch goes to them.
+ */
+export function droppedCompanies(db: Database, changeId: string, patchId: string): Set<AiCompany> {
+  const rows = db
+    .query<{ lane: string | null; company: string | null }, [string, string]>(
+      "SELECT DISTINCT lane, company FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'dropped'",
+    )
+    .all(changeId, patchId);
+  const out = new Set<AiCompany>();
+  for (const r of rows) {
+    if (isCompanyLane(r.lane)) out.add(r.lane);
+    else if (isCompanyLane(r.company) && r.lane !== "check" && r.lane !== "breaker") out.add(r.company);
+  }
+  return out;
+}
+
 const whose = (lane: CouncilLane): string => (isCompanyLane(lane) ? `${laneWord(lane)}'s reviewer` : laneWord(lane));
 /** Why a lane has no model to run on. */
 const unpicked = (lane: CouncilLane): string =>
@@ -825,7 +844,9 @@ export class Panel {
     const ctx = this.contexts.get(this.contextKey(changeId, patchId));
     const companyCount = row.lanes.filter((l) => isCompanyLane(l)).length;
     const merged = this.mergeCouncilVerdicts(verdicts, proofs, {
-      connectedCompanies: opts?.connectedCompanies ?? ctx?.connectedCompanies ?? Math.max(companyCount, 1),
+      connectedCompanies:
+        opts?.connectedCompanies ??
+        (ctx !== undefined ? Math.max(ctx.connectedCompanies - droppedCompanies(this.db, changeId, patchId).size, 1) : Math.max(companyCount, 1)),
       ...opts,
     });
     const missing: { lane: CouncilLane; why: string }[] = [];
@@ -1063,6 +1084,7 @@ export class Panel {
       if (last === undefined) continue;
       const cant = this.cantRun(last);
       let member: CouncilMember | undefined;
+      let reset: string | undefined;
       if (cant === undefined) {
         if (tasks.some((t) => this.live(t.taskId))) continue;
         if (tasks.filter((t) => t.role === "panel").length >= LANE_TRIES) {
@@ -1091,6 +1113,7 @@ export class Panel {
           // Nothing else can review it: once the limit resets, its own pick again.
           if (this.g.train.nowMs() < (this.limitedUntil.get(last.taskId) ?? 0)) continue;
           member = this.memberFor(lane, picked, ctx);
+          reset = why;
         }
         if (member === undefined) {
           await this.hold(change, patchId, lane, why);
@@ -1122,6 +1145,7 @@ export class Panel {
             : councilTitle(pull?.title, change.prNumber, member.companyName);
       const res = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
       if (!res.ok) await this.giveUp(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+      else if (reset !== undefined && res.taskId !== undefined) this.g.note(change.changeId, `review: ${reset}; it has reset: ${res.taskId} reviews it now`);
     }
 
     // Wait until every member lane has reported (or been held) so cross-company agreement resolves before spawning proofs.
@@ -1133,7 +1157,10 @@ export class Panel {
       const state = this.stateCouncil(change.changeId, patchId, opts);
       if (state) {
         const pending = this.proofPending(state.merged as CouncilMerged[]);
-        if (pending.length > 0) await this.proofBatch(change, patchId, pending, picked.length > 0 ? picked : [...new Set(ctx?.members.values() ?? [])], ctx);
+        // Never a company whose lane was dropped as it couldn't run: its proof would wait on it as long.
+        const out = droppedCompanies(this.db, change.changeId, patchId);
+        const checkers = (picked.length > 0 ? picked : [...new Set(ctx?.members.values() ?? [])]).filter((m) => !out.has(m.company));
+        if (pending.length > 0) await this.proofBatch(change, patchId, pending, checkers, ctx);
       }
     }
 
@@ -1451,7 +1478,8 @@ export class Panel {
 
   /**
    * Starts ONE checker agent (or breaker when only one company is connected) for all pending single-company
-   * blockers of a round, returning per-finding verdicts by id and merging duplicates.
+   * blockers of a round, returning per-finding verdicts by id and merging duplicates. A blocker no picked model can
+   * check, or whose proof can't start, stands: it is never refuted unchecked.
    */
   private async proofBatch(
     change: Change,
@@ -1492,6 +1520,13 @@ export class Panel {
       fresh.push({ ...m, needsProof: need });
     }
     if (fresh.length === 0) return;
+    if (members.length === 0) {
+      for (const m of fresh) {
+        this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n);
+        this.answer(m.taskId, m.n, "upheld", UNCHECKED, { blocking: true });
+      }
+      return;
+    }
 
     const batches = planChecks(fresh, members);
     const set = this.g.train.prompts.current(change.projectRef);
@@ -1546,7 +1581,7 @@ export class Panel {
 
       const res = await this.spawnCouncilTask(change, patchId, batch.kind, title, prompt, batch.member);
       if (!res.ok || res.taskId === undefined) {
-        for (const item of inserted) this.answer(item.taskId, item.n, "refuted", "its proof step couldn't start");
+        for (const item of inserted) this.answer(item.taskId, item.n, "upheld", UNCHECKED, { blocking: true });
         continue;
       }
       for (const item of inserted) {
@@ -1555,7 +1590,7 @@ export class Panel {
     }
   }
 
-  /** Starts one legacy check for all extra-lane findings needing confirmation; failure to start refutes them. */
+  /** Starts one legacy check for all extra-lane findings needing confirmation; if it can't start, they stand. */
   private async checkBatch(change: Change, patchId: string, pending: readonly Merged[]): Promise<void> {
     const inserted: (Merged & { checkId: string })[] = [];
     for (const m of pending) {
@@ -1607,7 +1642,7 @@ export class Panel {
     const started = await this.start1(change, patchId, "check", title, prompt, undefined);
     const task = this.tasks(change.changeId, patchId, "check").find((t) => !before.includes(t.taskId))?.taskId;
     if (!started || task === undefined) {
-      for (const item of inserted) this.answer(item.taskId, item.n, "refuted", "its check couldn't start");
+      for (const item of inserted) this.answer(item.taskId, item.n, "upheld", UNCHECKED, { blocking: true });
       return;
     }
     for (const item of inserted) {
@@ -1787,7 +1822,7 @@ export class Panel {
     const limited = this.tasks(change.changeId, patchId, lane).filter((t) => t.role === "panel_limited").length;
     const at = limit.resetMs ?? this.g.train.nowMs() + checkAfterMs(limited - 1);
     this.limitedUntil.set(taskId, at);
-    this.g.note(change.changeId, `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit`);
+    this.g.note(change.changeId, `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}`);
   }
 
   /**

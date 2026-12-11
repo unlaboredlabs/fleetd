@@ -41,6 +41,10 @@ export const LANE_WORDS: Record<Lane, string> = {
 /** Hard round limit before stopping and waking the bot's lead. */
 export const MAX_ROUNDS = 3;
 
+/** A blocker's proof answer when no model could check it (its proof couldn't start, or no picked model can run one):
+ * the blocker stands as a must-fix, never refuted unchecked. */
+export const UNCHECKED = "no model could check it, so it stands";
+
 /** Legacy constant kept for imports; person paths now trigger the council at any size. */
 export const RISKY_KIND_LINES = 50;
 /** Any PR gets the council past this many changed lines. */
@@ -1107,6 +1111,10 @@ export function mergeCouncil(
     const need: ProofNeed = { kind: connectedCompanies > 1 ? "check" : "breaker", excludeCompany: finderCompany };
 
     if (proof?.outcome === "upheld") {
+      if (proof.why === UNCHECKED) {
+        const mustFixId = inheritEarlierId();
+        return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "upheld", proof };
+      }
       if (proof.outOfScope === true) {
         return { ...base, bucket: "followup", counts: false, why: "out_of_scope", proof };
       }

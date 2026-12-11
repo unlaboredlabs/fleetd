@@ -5,9 +5,11 @@
 // starts again on its model.
 import { afterEach, expect, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { picks } from "../src/hub/projects/picks.ts";
 import { Panel } from "../src/hub/reviews/panel.ts";
-import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
+import { withReviews } from "../src/hub/reviews/service.ts";
+import type { CheckVerdict, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import { listModels, type RunsOn } from "../src/shared/ai_models.ts";
 import type { Change } from "../src/shared/contracts.ts";
@@ -141,6 +143,22 @@ test("a lane whose sign-in is gone is dropped rather than tried again on its mod
   expect(panel.stateCouncil(change.changeId, change.patchId!)?.complete).toBe(true);
 });
 
+test("a blocker beside a dropped lane is proven by a picked model that can run, never the dropped company's; a proof that can't start leaves it standing", async () => {
+  const { k, panel, spawned, verdict } = lab([opus, astra]);
+  const change = await risky(k);
+  await start(panel, change);
+  // OpenAI's lane loses its sign-in and is dropped; Claude's reviewer finds a blocker, and Claude's proof can't start.
+  Object.assign(k.host.tasks.get("T51")!, { state: "failed", resultTail: "OpenAI: not signed in on this machine" });
+  k.host.reviewSpawnFails = () => "no machine can run claude-opus-5-5 now";
+  verdict("T50", change, [{ severity: "blocking", path: "src/billing/invoice.ts", line: 1, claim: "total() drops the tax line" }]);
+  await panel.advanceCouncil(change, change.patchId!);
+
+  expect(spawned().slice(2)).toEqual([["breaker", "claude-opus-5-5"]]);
+  const state = panel.stateCouncil(change.changeId, change.patchId!);
+  expect(state?.blocks).toBe(true);
+  expect(state?.merged.filter((m) => m.counts).map((m) => m.why)).toEqual(["upheld"]);
+});
+
 test("the only reviewer that can't run moves to the next pick, never the same model again", async () => {
   const { k, panel, spawned } = lab([opus, astra]);
   const change = await plain(k);
@@ -223,6 +241,24 @@ test("a bot's reviewers are its Agents pick, then its Leads pick, as each runs n
   }
 });
 
+test("an OpenAI-only workspace on Auto reviews on GPT-6.3 Astra, never GPT-6.2 Sol", () => {
+  const t = testHub();
+  try {
+    // Only the workspace's OpenAI key on the devbox, which is signed out of Claude; Agents and Leads both on Auto.
+    t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
+    executors(t.hub).rememberRunner(PROJECT.machineId, { runner: "claude", supported: ">=2", versionOk: true, login: "logged_out" });
+    new ClaudeAccountStore(t.hub.db).putOpenaiKey(key);
+    picks(t.hub).set(PROJECT, "agents", { auto: true });
+    picks(t.hub).set(undefined, "leads", { auto: true });
+    expect(new HubHost(t.hub).reviewModels(PROJECT)).toEqual([
+      { model: "gpt-6.3-astra", fast: false, effort: "high" },
+      { model: "gpt-6.3-astra", fast: false, effort: "high" },
+    ]);
+  } finally {
+    t.done();
+  }
+});
+
 test("with OpenAI not connected (no workspace key, no one's sign-in), a pick of an OpenAI model gets no lane", async () => {
   const t = testHub();
   try {
@@ -244,4 +280,84 @@ test("with OpenAI not connected (no workspace key, no one's sign-in), a pick of 
   } finally {
     t.done();
   }
+});
+
+/** The train with its reviews over the kit, reviewing on `picked`. */
+function train(picked: RunsOn[]) {
+  const k = new Kit();
+  kits.push(k);
+  k.host.picked = picked;
+  const host = k.host as unknown as Record<string, unknown>;
+  host.offeredModels = () => listModels(["claude", "google", "openai"]);
+  host.profileFor = (on: RunsOn) => `${on.model}-${on.effort}`;
+  const reviews = withReviews(k.train, k.host);
+  const ended = async (taskId: string, state: "cancelled" | "failed", tail = "") => {
+    Object.assign(k.host.tasks.get(taskId)!, { state, resultTail: tail });
+    await reviews.handle({ seq: 0, eventType: `task.${state}`, data: { taskId } });
+  };
+  const report = async (taskId: string, sha: string, findings: ReviewFinding[], checks?: CheckVerdict[]) => {
+    const blocking = checks ? checks.filter((c) => c.verdict === "upheld" && c.blocking !== false).length : findings.filter((f) => f.severity === "blocking").length;
+    const { company, model } = k.host.tasks.get(taskId) ?? {};
+    const data = { taskId, prHeadSha: sha, blocking, nonBlocking: 0, summary: "ran the tests", ...(checks ? { checks } : { findings }), company, model };
+    k.db.conn.query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)").run(taskId, sha, blocking, JSON.stringify(data));
+    await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking: 0, company, model } });
+  };
+  /** Each review task the train started: its lane and model. A reviewer nobody picked has neither. */
+  const spawned = () => k.host.spawns.map((s) => [(s as { lane?: string }).lane, (s as { model?: string }).model]);
+  return { k, ended, report, spawned };
+}
+
+/** A reviewer's result on 2026-11-12: a usage limit. */
+const LIMIT = "[invalid_request] API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after 4m15s)";
+
+test("with no pick that can run, no reviewer starts on a model nobody picked: the PR waits, saying why", async () => {
+  const { k, spawned } = train([]);
+  k.pr(31, "fleetd/T31-a", { "src/format.ts": "export const trim = (s: string) => s.trim();\n" });
+  await k.enqueue(31);
+  await k.train.step("acme/storefront");
+  await k.train.step("acme/storefront");
+  expect(spawned()).toEqual([]);
+  expect(k.change(31).lastError).toContain("no model picked in Settings › AI can review it");
+});
+
+test("a stopped reviewer of a low-risk PR hands it to the next pick, never to a reviewer nobody picked", async () => {
+  const { k, ended, spawned } = train([opus, astra]);
+  k.pr(32, "fleetd/T32-a", { "src/format.ts": "export const trim = (s: string) => s.trim();\n" });
+  await k.enqueue(32);
+  expect(spawned()).toEqual([["reviewer", "claude-opus-5-5"]]);
+  await ended("T50", "cancelled");
+  await k.train.step("acme/storefront");
+  expect(spawned()).toEqual([
+    ["reviewer", "claude-opus-5-5"],
+    ["reviewer", "gpt-6.3-astra"],
+  ]);
+});
+
+test("a usage limit on the reviewer of a low-risk PR moves it to the next pick at once, not after the reset", async () => {
+  const { k, ended, spawned } = train([opus, astra]);
+  k.pr(33, "fleetd/T33-a", { "src/format.ts": "export const trim = (s: string) => s.trim();\n" });
+  await k.enqueue(33);
+  await ended("T50", "failed", LIMIT);
+  expect(spawned()).toEqual([
+    ["reviewer", "claude-opus-5-5"],
+    ["reviewer", "gpt-6.3-astra"],
+  ]);
+  expect(k.change(33).lastError).toContain("so GPT-6.3 Astra reviews instead");
+});
+
+test("a blocker beside a dropped OpenAI lane is proven on Claude's pick, never sent to OpenAI's: it reaches the writer", async () => {
+  const { k, ended, report, spawned } = train([opus, astra]);
+  k.pr(34, "fleetd/T34-a", { "src/billing/invoice.ts": "export const total = (a: number) => a;\n" });
+  const change = await k.enqueue(34);
+  expect(spawned()).toEqual([
+    ["claude", "claude-opus-5-5"],
+    ["openai", "gpt-6.3-astra"],
+  ]);
+  await ended("T51", "failed", "OpenAI: not signed in on this machine");
+  await report("T50", change.headSha, [{ severity: "blocking", path: "src/billing/invoice.ts", line: 1, claim: "total() drops the tax" }]);
+  // OpenAI's lane was dropped: Claude's own pick proves the blocker with a failing test.
+  expect(spawned().slice(2)).toEqual([["breaker", "claude-opus-5-5"]]);
+  await report("T52", change.headSha, [], [{ id: "F1", verdict: "upheld", blocking: true, evidence: "invoice.test.ts fails", repro: { command: "bun test invoice.test.ts", output: "expected 110, got 100" } }]);
+  expect(k.change(34).state).toBe("reviewing");
+  expect(k.host.sends.map(([to, text]) => [to, text.includes("total() drops the tax")])).toEqual([["T34", true]]);
 });

@@ -532,10 +532,11 @@ export const pinned = (p: { model: string; fast?: boolean; ultrafast?: boolean; 
 export const resolvePick = (bot: AiPick | undefined, workspace: AiPick | undefined): AiPick => bot ?? workspace ?? { auto: true };
 
 /**
- * What Auto runs on: the strongest model on (`enabled`, every one when not given) of the first connected company
- * (Claude, then Google, then OpenAI) that Claude hasn't refused, never a fast mode, at its default level. None on of a
- * connected company: the strongest of any, as before there were switches. Nothing connected or everything refused:
- * Opus 5.5, which a machine's own Claude login runs.
+ * What Auto runs on: the newest top model (of the two strongest tiers) on (`enabled`, every one when not given) of the
+ * first connected company (Claude, then Google, then OpenAI) that Claude hasn't refused, never a fast mode, at its
+ * default level: Opus 5.5 on Claude, GPT-6.3 Astra on OpenAI, never the older GPT-6.2 Sol. A company with no top model
+ * on: its first model on. None on of a connected company: the newest top model of any, as before there were switches.
+ * Nothing connected or everything refused: Opus 5.5, which a machine's own Claude login runs.
  */
 export function autoModel(
   companies: readonly AiCompany[],
@@ -545,9 +546,13 @@ export function autoModel(
   custom: readonly string[] = [],
 ): RunsOn {
   const all = catalogs(companies, served, custom).filter((m) => !refused.has(m.id));
-  const found = all.find((m) => enabled === undefined || enabled.has(modelKey(m.id))) ?? all[0];
-  if (found) return { model: found.id, fast: false, effort: defaultEffortOf(found.id) };
-  return { model: "claude-opus-5-5", fast: false, effort: "high" };
+  const on = all.filter((m) => enabled === undefined || enabled.has(modelKey(m.id)));
+  const pool = on.length > 0 ? on : all;
+  const first = pool[0];
+  if (first === undefined) return { model: "claude-opus-5-5", fast: false, effort: "high" };
+  const top = pool.filter((m) => m.company === first.company && (m.tier === "strongest" || m.tier === "strong") && !custom.includes(m.id));
+  const found = [...top].sort((a, b) => newer(a.id, b.id))[0] ?? first;
+  return { model: found.id, fast: false, effort: defaultEffortOf(found.id) };
 }
 
 /** What a resolved pick runs on: a pin's model, or Auto's. */
