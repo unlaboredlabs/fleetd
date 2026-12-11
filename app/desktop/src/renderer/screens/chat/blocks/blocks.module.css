@@ -311,6 +311,7 @@
   width: min(100%, 340px);
 }
 .fileRow {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -367,6 +368,30 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
+}
+/* A file on its way: a 2 px bar along the card's foot, inside its border and clipped to its corners, so the card
+   keeps its size. Drawn at each count main sends (every tenth of a second at most), eased between them. */
+.fileTrack {
+  position: absolute;
+  inset: 0;
+  border-radius: calc(var(--radius-md) - 1px);
+  overflow: hidden;
+  pointer-events: none;
+}
+.fileBar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: var(--accent-fill);
+  transform-origin: left;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .fileBar {
+    transition: none;
+  }
 }
 .fact[data-needs-you] {
   color: var(--warning);
