@@ -66,6 +66,10 @@ describe("task machine moves", () => {
       expect(moved.state).toBe("running");
       expect(moved.threadRef?.machineId).toBe("lab-b");
       expect(k.ports.launches.map((l) => l.machineId)).toEqual(["lab-a", "lab-b"]);
+
+      // When lab-a reconnects, stopStaleThreadsOn("lab-a") stops the old lab-a thread before subscribe can wake it.
+      await k.t.stopStaleThreadsOn("lab-a");
+      expect(k.ports.stops).toContainEqual({ machineId: "lab-a", threadId: task.threadRef!.threadId });
     } finally {
       k.hub.shutdown.abort();
     }

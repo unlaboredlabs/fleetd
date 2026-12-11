@@ -647,11 +647,11 @@ export class SessionService {
     return service;
   }
 
-  /** Wakes, once, each session whose Monitors were lost in the restart before this node: at the hub's first
-   * subscription, which comes once the hub has handed out fresh GitHub tokens, or HELD_WAKE_MS after the start. One
-   * a turn reached meanwhile (a lead's message) has heard from claude itself that its Monitor didn't finish. */
+  /** Wakes, once, each session whose Monitors were lost in the restart before this node: only after the hub has
+   * subscribed (which happens after `beforeSubscribe` has stopped any moved/stale threads and renewed GitHub tokens). */
   #wakeHeld(): void {
     clearTimeout(this.#heldTimer);
+    if (!this.#subscribed) return;
     for (const id of this.#held.splice(0)) {
       const row = this.store.session(id);
       const armed = row?.local.monitors ?? [];
@@ -3242,6 +3242,8 @@ export class SessionService {
   }
 
   async #stop(id: string, removeWorktree: boolean, why = "stopped"): Promise<SessionOutput> {
+    // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
+    this.#held = this.#held.filter((h) => h !== id);
     // A run still in its worktree's setup ends with it: its command is killed and no claude starts.
     const settingUp = this.#cancelSetup(id);
     if (settingUp) {
