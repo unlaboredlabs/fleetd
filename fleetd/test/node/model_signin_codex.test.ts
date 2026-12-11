@@ -59,7 +59,7 @@ test("a fresh ChatGPT sign-in binds the pasted callback to this person's workspa
   expect(out).toEqual({ signedIn: "ChatGPT Plus", fingerprint: fingerprintOf(grant(1).refresh_token) });
   expect(form.get("code")).toBe("ok");
   expect(form.get("client_id")).toBe(url.searchParams.get("client_id"));
-  expect(createHash("sha256").update(form.get("code_verifier")!).digest("base64url")).toBe(url.searchParams.get("code_challenge"));
+  expect(url.searchParams.get("code_challenge")).toBe(createHash("sha256").update(form.get("code_verifier")!).digest("base64url"));
   expect(requests).toBe(1);
   expect(statSync(a.file).mode & 0o777).toBe(0o600);
   expect(readdirSync(a.dir)).toEqual(["chatgpt-auth.json"]);
