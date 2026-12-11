@@ -25,10 +25,10 @@ const CONFIG = JSON.stringify({ paths: ["app/**", "!**/*.test.ts"], build: "scri
 
 type Finding = { severity: "blocking" | "nonBlocking"; claim: string };
 
-function lab(steps: UserStep[] | null = STEPS) {
+function lab(steps: UserStep[] | null = STEPS, config = CONFIG) {
   const k = new Kit();
   kits.push(k);
-  k.commitMain({ ".fleetd/screen-check.json": CONFIG });
+  k.commitMain({ ".fleetd/screen-check.json": config });
   (k.host as TrainHost).proofSteps = () => steps;
   const reviews = withReviews(k.train, k.host);
   const ids = (screens: boolean) => k.host.spawns.flatMap((s: ReviewSpawn, i) => ((s.screens !== undefined) === screens ? [`T${50 + i}`] : []));
@@ -124,6 +124,16 @@ test("a check that couldn't run says so on the PR and holds nothing; one still a
   await k.train.step("acme/storefront");
   expect(["ready", "rebasing", "ci", "merging", "merged"]).toContain(k.change(8).state);
   expect(check8).toBeDefined();
+});
+
+test("a config the check can't use says so on the PR and holds nothing, where it used to skip without a word", async () => {
+  const { k, checks, reviewers, verdict, body } = lab(STEPS, JSON.stringify({ paths: ["app/**"] }));
+  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
+  const seven = await k.enqueue(7);
+  expect(checks().length).toBe(0);
+  expect(body(7)).toContain('Checked on screens: couldn\'t run it: .fleetd/screen-check.json needs "start": the command that opens the app.');
+  await verdict(reviewers()[0]!, seven.headSha);
+  expect(k.change(7).state).toBe("ready");
 });
 
 test("a run past its time is stopped on the gate's next look, and counts as one that couldn't run", async () => {

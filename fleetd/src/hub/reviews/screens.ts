@@ -74,7 +74,7 @@ const parse = (text: string): State => {
 };
 
 export class Screens {
-  private readonly configs = new Map<string, [number, Config | undefined]>();
+  private readonly configs = new Map<string, [number, Config | { why: string } | undefined]>();
 
   constructor(
     private readonly train: Train,
@@ -100,19 +100,21 @@ export class Screens {
     this.train.records.setWait(changeId, KIND, patch, JSON.stringify(s));
   }
 
-  /** The base's config, read at most every CONFIG_TTL_MS: undefined without one, or when it can't be used. */
-  private async config(repo: string, base: string): Promise<Config | undefined> {
+  /**
+   * The base's config, read at most every CONFIG_TTL_MS: undefined without one, and what is wrong with one that can't
+   * be used. It throws when GitHub can't be read, so the next look tries again.
+   */
+  private async config(repo: string, base: string): Promise<Config | { why: string } | undefined> {
     const key = `${repo}\u0000${base}`;
     const now = this.train.nowMs();
     const cached = this.configs.get(key);
     if (cached && now - cached[0] < CONFIG_TTL_MS) return cached[1];
-    let config: Config | undefined;
+    const text = await this.train.github.file(repo, CONFIG_PATH, base);
+    let config: Config | { why: string } | undefined;
     try {
-      const text = await this.train.github.file(repo, CONFIG_PATH, base);
       config = text === undefined ? undefined : parseConfig(text);
     } catch (error) {
-      this.train.warnHourly([`screens: ${CONFIG_PATH} on ${repo} ${base}`], (error as Error).message, `screens: ${CONFIG_PATH} not used on ${repo} ${base}: ${(error as Error).message}`);
-      config = undefined;
+      config = { why: (error as Error).message };
     }
     this.configs.set(key, [now, config]);
     return config;
@@ -139,9 +141,24 @@ export class Screens {
       console.warn(`screens: ${change.prUrl} not read: ${(error as Error).message}`);
       return;
     }
-    const config = await this.config(change.repo, pull.base.ref);
+    let config;
+    try {
+      config = await this.config(change.repo, pull.base.ref);
+    } catch (error) {
+      // GitHub away: the next look tries again.
+      this.train.warnHourly([`screens: ${CONFIG_PATH} on ${change.repo} ${pull.base.ref}`], (error as Error).message, `screens: ${CONFIG_PATH} not read on ${change.repo} ${pull.base.ref}: ${(error as Error).message}`);
+      return;
+    }
     if (!config) {
       begin({ patches, runs: [], skip: "untouched" });
+      return;
+    }
+    // A config that can't be used says so on every PR whose order has steps, and holds none.
+    if ("why" in config) {
+      const final: Settled = { kind: "couldnt", why: config.why };
+      begin({ patches, runs: [], final });
+      await this.post(change, line(steps, final));
+      this.statusNote(change, line(steps, final));
       return;
     }
     const files = await this.train.github.pullFiles(change.repo, change.prNumber).catch(() => undefined);
@@ -161,6 +178,7 @@ export class Screens {
     else state.final = { kind: "couldnt", why: task.why };
     begin(state);
     await this.post(change, state.final ? line(steps, state.final) : runningLine(steps));
+    if (state.final) this.statusNote(change, line(steps, state.final));
   }
 
   /** An earlier patch's check: its run at work is cancelled, and a hold it put on the Change goes. */
@@ -281,8 +299,10 @@ export class Screens {
     const steps = this.steps(change) ?? [];
     let settled = settle(s.runs.map((r) => r.seen));
     if (settled?.kind === "rerun") {
-      const config = await this.config(change.repo, (await this.train.github.pull(change.repo, change.prNumber).catch(() => undefined))?.base.ref ?? "");
-      const again = config ? await this.spawn(change, config) : { why: `${CONFIG_PATH} is gone from the base` };
+      const unread = { why: "its checker didn't start: GitHub couldn't be read" };
+      const base = (await this.train.github.pull(change.repo, change.prNumber).catch(() => undefined))?.base.ref;
+      const config = base === undefined ? unread : await this.config(change.repo, base).catch(() => unread);
+      const again = !config ? { why: `${CONFIG_PATH} is gone from the base` } : "why" in config ? config : await this.spawn(change, config);
       if (typeof again === "string") s.runs.push({ task: again, atMs: this.train.nowMs() });
       else {
         s.runs.push({ task: "", seen: noVerdict(again.why) });
