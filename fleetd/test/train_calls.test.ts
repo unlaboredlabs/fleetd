@@ -175,12 +175,10 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   // Before reporting, reviewer2 calling review_read must still see the prior round's blocking findings from head1
   // even though head1 and head2 share the same patch id (while active siblings on head2 stay blinded).
   const readByR2 = (await leadCalls(hub).handler("review_read")!(reviewer2, { op: "review_read" })) as {
-    prs: { pr: string; reviews: { taskId: string; prHeadSha?: string; items?: { severity: string; claim: string }[] }[] }[];
+    prs: { reviews: unknown[]; open: { id: string; claim: string }[] }[];
   };
-  expect(readByR2.prs[0]!.reviews).toHaveLength(1);
-  expect(readByR2.prs[0]!.reviews[0]).toMatchObject({ taskId: "T50", prHeadSha: head1 });
-  expect(readByR2.prs[0]!.reviews[0]!.items?.map((i) => i.claim)).toEqual(["a.md:1 leaks the key"]);
-  // Reviewer on head2 raises a single-company finding without repro, spawning a proof task (breaker/check) on head2.
+  expect(readByR2.prs[0]!.reviews).toEqual([]);
+  expect(readByR2.prs[0]!.open).toMatchObject([{ id: "M1", claim: "a.md:1 leaks the key" }]);
   const v2 = (await leadCalls(hub).handler("review_verdict")!(reviewer2, {
     op: "review_verdict",
     summary: "potential leak of the key at a.md:1, not yet confirmed",
@@ -189,31 +187,8 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   })) as { verdict: { prHeadSha?: string } };
   expect(v2.verdict.prHeadSha).toBe(head2);
   await reviews.handle({ seq: 1, eventType: "review.verdict", data: { taskId: secondTaskId, prHeadSha: head2, blocking: 1, nonBlocking: 0 } });
-  expect(k.host.spawns.length).toBe(3);
-  const checkerTaskId = "T52";
-  task(checkerTaskId, "review", url);
-  const checker: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: checkerTaskId } };
-  // An active sibling/checker on the same round still cannot read reviewer2's active verdict on head2, only prior round's head1.
-  const readByChecker = (await leadCalls(hub).handler("review_read")!(checker, { op: "review_read" })) as {
-    prs: { pr: string; reviews: { taskId: string; prHeadSha?: string }[] }[];
-  };
-  expect(readByChecker.prs[0]!.reviews.map((r) => [r.taskId, r.prHeadSha])).toEqual([["T50", head1]]);
-  const vCheck = (await leadCalls(hub).handler("review_verdict")!(checker, {
-    op: "review_verdict",
-    summary: "refuted on head2: the key is redacted before it is written",
-    checks: [{ id: "F1", verdict: "refuted", blocking: false, evidence: "fixed on main" }],
-  })) as { verdict: { prHeadSha?: string } };
-  expect(vCheck.verdict.prHeadSha).toBe(head2);
-  const storedSha = k.db.conn
-    .query<{ sha: string }, [string]>("SELECT sha FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1")
-    .get(checkerTaskId)?.sha;
-  expect(storedSha).toBe(head2);
-
-  // Conversely, if a reviewer started on head1 reports AFTER head2 was seen with the same patch id, it still records head1!
-  const v1Late = (await leadCalls(hub).handler("review_verdict")!(reviewer1, {
-    op: "review_verdict",
-    summary: "late update on head1, sent after head2 was reviewed",
-    findings: [],
-  })) as { verdict: { prHeadSha?: string } };
-  expect(v1Late.verdict.prHeadSha).toBe(head1);
+  expect(k.host.spawns).toHaveLength(2); // no extra checker
+  await expect(leadCalls(hub).handler("review_verdict")!(reviewer1, {
+    op: "review_verdict", summary: "late update on head1, sent after head2 was reviewed", findings: [],
+  })).rejects.toThrow("Only the current reviewer");
 });

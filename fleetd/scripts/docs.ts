@@ -323,7 +323,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
   [
     "Working with agents",
     [
-      ["spawn_agent", "Start an agent."],
+      ["spawn_agent", "Start an agent and assign reviewers for a writer’s pull requests."],
       ["message_agent", "Send an agent a message, while it runs or after it ended."],
       ["stop_agent", "Stop an agent."],
       ["agents", "List the bot's agents, with each one's state, branch and PR."],
@@ -336,6 +336,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["start_helper", "Hand a question to a cheap helper agent that looks and reports back."],
       ["monitor", "Run a background command and wake on output, exit, or timeout."],
       ["review_read", "Read the review findings on its PRs."],
+      ["review_plan", "Choose missing reviewers, retry a failed review, group findings or request a recheck."],
       ["review_choose", "Grant one more round when a PR's review stops at the round limit."],
       ["change_enqueue", "Put a PR on the merge train."],
     ],

@@ -112,8 +112,7 @@ export function check(agent: CallerAgent, op: string): void {
           "forbidden",
           "review_verdict is a review task's own verdict, and a lead records none: the train's review checks the " +
             "lead's own work.",
-          "Let the review task report its verdict. To act on its findings, have a writer fix them, or resolve them " +
-            "with change_enqueue.",
+          "Have the writer fix open findings, or request an independent recheck. Only reviewers can confirm fixes.",
         );
       }
       if (op === "brief_read") {

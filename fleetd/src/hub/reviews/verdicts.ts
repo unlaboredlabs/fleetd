@@ -5,6 +5,8 @@ import type { AiCompany, Task } from "../../shared/contracts.ts";
 import { companyOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
+import { runOf } from "./run.ts";
+import { evaluateRound } from "./plan.ts";
 import { profiles } from "../projects/profiles.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
@@ -49,6 +51,24 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
     if (head !== undefined) recorded.prHeadSha = head;
   }
   const sha = recorded.prHeadSha ?? "";
+  // Only the assigned task can report for a slot. Recheck after the asynchronous head lookup;
+  // never bind a superseded task, a fabricated model, or a second answer replacing a blocker.
+  const bound = hub.db.conn.query<{change_id:string; role:string},[string]>("SELECT change_id, role FROM review_tasks WHERE task_id = ?").get(taskId);
+  if (bound) {
+    const run = runOf(hub.db.conn, bound.change_id);
+    if (run) {
+      const slot = run.slots.find(s => s.taskId === taskId);
+      if (!slot || slot.failure || caller.task !== taskId || bound.role !== "reviewer" || sha !== run.headSha || run.settled ||
+          task.state === "failed" || task.state === "cancelled" || hub.db.conn.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(taskId)) {
+        throw new ToolError("forbidden", "Only the current reviewer may report once on its assigned head.");
+      }
+      recorded.model = slot.model;
+      recorded.company = companyOf(slot.model);
+      if (recorded.checks || !recorded.findings || evaluateRound([{ taskId, lane: "reviewer", findings: recorded.findings, resolved: recorded.resolved }], run.earlier).incomplete.length) {
+        throw new ToolError("invalid", "List findings (empty when clean) and answer every earlier id exactly once in resolved.");
+      }
+    }
+  }
   const now = hub.clock.now();
   // A check on screens's verdict is its own (reviews/screens.ts): the PR's reviews and their counts leave it out.
   const key = task.pr === undefined || task.screens !== undefined ? null : prKey(task.pr);

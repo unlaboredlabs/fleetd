@@ -10,6 +10,7 @@ export type RecordedChoice = {
   choice: ReviewChoice;
   by: string;
   isPerson: boolean;
+  headSha?: string;
   patchId: string;
   atMs: number;
 };
@@ -180,7 +181,7 @@ export function setRound(db: Database, changeId: string, round: number, nowMs: n
   ).run(changeId, round, nowMs);
 }
 
-/** Records a settled review round (idempotent per `(change_id, patch_id, head_sha)`: updates the same round if already stored). */
+/** Append once in the transaction settling the run. A requested recheck is another round, even on the same head. */
 export function putRound(
   db: Database,
   changeId: string,
@@ -191,12 +192,10 @@ export function putRound(
   nowMs: number,
 ): StoredRound {
   const rounds = listRounds(db, changeId);
-  const existing = rounds.find((r) => r.patchId === patchId && r.headSha === headSha);
-  const round = existing ? existing.round : rounds.length + 1;
-  const prior = rounds.filter((r) => r.round < round);
-  const withIds = assignMustFixIds(findings, prior);
+  const round = (rounds.at(-1)?.round ?? 0) + 1;
+  const withIds = assignMustFixIds(findings, rounds);
   db.query(
-    `INSERT OR REPLACE INTO review_rounds (change_id, round, patch_id, head_sha, diff_size, findings, at_ms)
+    `INSERT INTO review_rounds (change_id, round, patch_id, head_sha, diff_size, findings, at_ms)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
   ).run(changeId, round, patchId, headSha, diffSize ?? null, JSON.stringify(withIds), nowMs);
   setRound(db, changeId, round, nowMs);

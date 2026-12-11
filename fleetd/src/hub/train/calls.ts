@@ -5,6 +5,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
+import type { ReviewDecision } from "../reviews/plan.ts";
 import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
 import { leadReviewVerdict } from "../reviews/verdicts.ts";
@@ -61,5 +62,9 @@ export function registerLeadCalls(hub: Hub): void {
     leadReviewVerdict(hub, { projectRef: caller.projectRef, by: caller.by, ...(caller.agent.kind === "task" ? { task: caller.agent.taskId } : {}) }, call),
   );
   calls.register("review_read", (caller, call) => reviewRead(hub, caller, call as { pr?: unknown }));
+  calls.register("review_plan", (caller, call) => {
+    if (caller.agent.kind !== "lead") throw new ToolError("forbidden", "Only the bot's lead can answer a review request.");
+    return trainArea(hub).reviews.decide(caller.projectRef, call as unknown as ReviewDecision);
+  });
   calls.register("review_choose", (caller, call) => leadReviewChoose(hub, caller, call));
 }

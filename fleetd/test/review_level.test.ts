@@ -1,17 +1,12 @@
-// A bot's Review setting: its level (standard, auto, thorough) and the model of its panel's second opinion
-// (hub/reviews/second.ts); the migrations (a picked profile becomes its model); the migration that keeps every bot a workspace has on Standard while a new one gets Auto;
-// and project_settings_set: a person sets any level and picks the second opinion, a lead only a deeper level.
+// Compatibility with older review settings and stored picks.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { reviewLevelOf, reviewSecondOf, setReviewSecond } from "../src/hub/project_lead/store.ts";
-import { NO_SECOND, secondOpinion } from "../src/hub/reviews/second.ts";
-import { listModels } from "../src/shared/ai_models.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { ProjectSettingsSetOutput } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -64,20 +59,6 @@ test("review level and second opinion settings are removed; older apps sending t
 
   await call("project_settings_set", { ...PROJECT, reviewSecondOpinion: "medium" }, true);
   await call("project_settings_set", { ...PROJECT, reviewSecondOpinionAuto: true }, true);
-
-  // Even when an existing database row had review_level='standard' or 'thorough', HubHost always runs by risk ("auto").
-  t.hub.db.conn.query("INSERT OR REPLACE INTO project_settings (machine_id, project_id, review_level) VALUES (?1, ?2, 'standard')").run(PROJECT.machineId, PROJECT.projectId);
-  const host = new HubHost(t.hub);
-  expect(host.reviewLevel(PROJECT)).toBe("auto");
-});
-
-test("a pick the workspace no longer offers falls back to fleetd's, and says so; with no model, no second opinion", () => {
-  const reviewer = { model: "claude-opus-5-5", fast: false, effort: "high" } as const;
-  const models = listModels(["claude", "google"], new Map());
-  const gone = secondOpinion(models, reviewer, { model: "gpt-6.2-sol", reasoning: "high" });
-  expect(gone).toMatchObject({ model: "gemini-4-neon", picked: false });
-  expect(gone.line).toBe("Your pick GPT-6.2 Sol can't be used now, so fleetd picked Gemini 4 Neon, the strongest on Google, as the reviewer runs on Claude.");
-  expect(secondOpinion([], reviewer, undefined)).toEqual({ picked: false, line: NO_SECOND });
 });
 
 test("the migration makes a bot's picked second-opinion profile its model, fast mode and level", () => {

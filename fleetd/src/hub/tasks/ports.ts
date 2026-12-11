@@ -530,7 +530,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 }
 
 /**
- * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a routine job the
+ * The profile a spawn runs on: an assigned reviewer on its exact profile; a routine job the
  * ladder's first step while its bot's switch is on (tasks/ladder.ts); a lead's profile from before Settings › AI, when
  * it names no model, on it while the workspace has it; else what `resolveRunsOn` says, made when no profile has its
  * model and level yet.
@@ -546,10 +546,9 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   };
   if (ask.kind === "review" && ask.reviewProfile !== undefined) {
     const reviewProfile = profiles(hub).byName(ask.reviewProfile);
-    if (reviewProfile !== undefined) {
-      const why = unservedReason(reviewProfile.model, served);
-      if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
-    }
+    if (!reviewProfile) throw new Error("The assigned reviewer profile no longer exists.");
+    const why = unservedReason(reviewProfile.model, served);
+    if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return ask.reviewProfile;
   }
   if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined) {

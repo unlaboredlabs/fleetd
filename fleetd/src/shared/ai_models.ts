@@ -678,7 +678,7 @@ export const pickWords = (on: RunsOn): string => `${shortName(on.model, speedOf(
  */
 export function modelsText(pick: AiPick, on: RunsOn, offered: readonly AiModel[], hasGuide = false): string {
   if ("model" in pick) {
-    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it.`;
+    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it. Available review choices:\n${autoGuide(offered)}`;
   }
   const guide = autoGuide(offered);
   const choices = offered.filter((m) => m.refused === undefined && m.fast !== true).length;

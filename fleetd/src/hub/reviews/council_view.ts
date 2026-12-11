@@ -45,6 +45,7 @@ export type StoredFinding = {
   endLine?: number;
   by: string;
   why: string;
+  evidence?: string;
   repro?: Repro;
   proofKind?: "test" | "check";
 };
@@ -100,8 +101,8 @@ export type BuildCouncilInput = {
 
 /** Converts a live `Merged` finding from `mergeCouncil` into a `StoredFinding`. */
 export function toStoredFinding(m: Merged): StoredFinding {
-  const repro = m.proof?.repro ?? m.finding.repro;
-  const proofKind = m.why === "repro" ? "test" : m.why === "upheld" ? "check" : undefined;
+  const repro = m.finding.repro;
+  const proofKind = m.why === "repro" ? "test" : undefined;
   return {
     ...(m.mustFixId !== undefined ? { id: m.mustFixId } : {}),
     bucket: m.bucket,
@@ -110,6 +111,7 @@ export function toStoredFinding(m: Merged): StoredFinding {
     ...(m.finding.line !== undefined ? { line: m.finding.line } : {}),
     ...(m.finding.endLine !== undefined ? { endLine: m.finding.endLine } : {}),
     by: attributionOf(m),
+    ...(m.finding.evidence ? { evidence: redact(m.finding.evidence) } : {}),
     why: m.why,
     ...(repro !== undefined ? { repro: { command: redact(repro.command), output: redact(repro.output), ...(repro.test !== undefined ? { test: redact(repro.test) } : {}) } } : {}),
     ...(proofKind !== undefined ? { proofKind } : {}),

@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start a fleetd agent (a task). title is what the human sees: a short plain outcome (\"Saved carts survive a sign-out\"), never an id, status or PR number. kind write (its own worktree and branch), read, or review (needs pr). repo: which of the bot's repos; absent, pr's, else the bot's own. model, reasoning: see Models in your first message. A full board queues it. A writer that repeats work in flight is refused; when it is different work, call again with notDuplicateOf and notDuplicateWhy. Its result comes in a later wake: end your turn.",
+   "description": "Start a fleetd agent (a task). title is what the human sees: a short plain outcome (\"Saved carts survive a sign-out\"), never an id, status or PR number. kind write (its own worktree and branch), read, or review (needs pr). repo: which of the bot's repos; absent, pr's, else the bot's own. model, reasoning: see Models in your first message. A full board queues it. A writer that repeats work in flight is refused; when it is different work, call again with notDuplicateOf and notDuplicateWhy. Its result comes in a later wake: end your turn. For a writer, set reviewers for all its PRs: exact model ids and effort from Models, following the person’s instructions. The train runs them independently in parallel.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -87,6 +87,35 @@
      "workstreamId": {
       "pattern": "^W[1-9][0-9]*$",
       "type": "string"
+     },
+     "reviewers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+       "type": "object",
+       "properties": {
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "effort": {
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "model",
+        "effort"
+       ]
+      }
      }
     },
     "required": [
@@ -2010,6 +2039,108 @@
    }
   },
   {
+   "name": "review_plan",
+   "op": "review_plan",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Answer a pending decision from review_read on this head. plan: supply reviewers for a missing or unavailable plan. retry: restart failed reviews unchanged. fix: send every open defect to the writer; optionally group duplicate ids. recheck: give a reason and ask the same independent reviewers to reassess all open claims. Never waive a blocker or relax the person’s requirements.",
+   "inputSchema": {
+    "properties": {
+     "repo": {
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "type": "string"
+     },
+     "number": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "headSha": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+     },
+     "request": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "plan",
+       "retry",
+       "fix",
+       "recheck"
+      ]
+     },
+     "reviewers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+       "type": "object",
+       "properties": {
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "effort": {
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "model",
+        "effort"
+       ]
+      }
+     },
+     "groups": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "ids": {
+         "type": "array",
+         "minItems": 2,
+         "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+         }
+        }
+       },
+       "required": [
+        "ids"
+       ]
+      }
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+     }
+    },
+    "required": [
+     "repo",
+     "number",
+     "headSha",
+     "request",
+     "action"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "review_choose",
    "op": "review_choose",
    "lead": true,
@@ -2923,6 +3054,29 @@
    "/workstreamId": {
     "expected": "a string",
     "pattern": "expected a string matching ^W[1-9][0-9]*$, got {got}"
+   },
+   "/reviewers": {
+    "expected": "a sequence"
+   },
+   "/reviewers/*": {
+    "fields": [
+     "model",
+     "effort"
+    ],
+    "expected": "struct Reviewer"
+   },
+   "/reviewers/*/model": {
+    "expected": "a string"
+   },
+   "/reviewers/*/effort": {
+    "variants": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "expected": "string or map"
    }
   },
   "message_agent": {
@@ -4124,6 +4278,72 @@
    },
    "/timeout_ms": {
     "expected": "a number"
+   }
+  },
+  "review_plan": {
+   "/repo": {
+    "expected": "a string",
+    "pattern": "expected owner/repo, got {got}"
+   },
+   "/number": {
+    "expected": "a positive integer",
+    "range": "expected at least 1"
+   },
+   "/reviewers": {
+    "expected": "a sequence"
+   },
+   "/reviewers/*": {
+    "fields": [
+     "model",
+     "effort"
+    ],
+    "expected": "struct Reviewer"
+   },
+   "/reviewers/*/model": {
+    "expected": "a string"
+   },
+   "/reviewers/*/effort": {
+    "variants": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "expected": "string or map"
+   },
+   "/request": {
+    "expected": "a string"
+   },
+   "/headSha": {
+    "expected": "a string"
+   },
+   "/action": {
+    "expected": "a string",
+    "variants": [
+     "plan",
+     "retry",
+     "fix",
+     "recheck"
+    ]
+   },
+   "/reason": {
+    "expected": "a string"
+   },
+   "/groups": {
+    "expected": "a sequence"
+   },
+   "/groups/*": {
+    "fields": [
+     "ids"
+    ],
+    "expected": "struct ReviewGroup"
+   },
+   "/groups/*/ids": {
+    "expected": "a sequence"
+   },
+   "/groups/*/ids/*": {
+    "expected": "a string"
    }
   }
  }

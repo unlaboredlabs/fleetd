@@ -9,7 +9,6 @@ import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { leadCalls as answerer } from "../src/hub/lead_calls/index.ts";
 import { workstreamsList } from "../src/hub/orders/workstreams.ts";
 import { setProofByUse } from "../src/hub/project_lead/store.ts";
-import { memberPrompt } from "../src/hub/reviews/panel.ts";
 import { reviewPrompt } from "../src/hub/reviews/rules.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -63,7 +62,7 @@ test("a hidden step never reaches a writer's prompt, its brief_read or a reviewe
   expect(steps).toHaveLength(3);
   const set = prompts(k.hub.db).current(P);
   const change = { prUrl: "https://github.com/acme/shop/pull/7", repo: "acme/shop", prNumber: 7, headSha: "abc" } as Change;
-  for (const text of [reviewPrompt(set, change, undefined, "", undefined, { goal: brief.goal, steps }), memberPrompt(set, change, { mode: "single", goal: brief.goal, steps })]) {
+  for (const text of [reviewPrompt(set, change, undefined, "", undefined, { goal: brief.goal, steps })]) {
     expect(text).toContain("1. open Settings › AI");
     expect(text).not.toContain("400 characters");
   }

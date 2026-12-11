@@ -10,7 +10,8 @@ import { githubApps } from "../github_app/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { readCouncilSnapshots, reviewCommentUrl } from "../reviews/council_store.ts";
 import { buildCouncil, toStoredFinding } from "../reviews/council_view.ts";
-import { type Lane, type LaneVerdict, mergeCouncil } from "../reviews/panel_rules.ts";
+import { type Lane, type LaneVerdict } from "../reviews/panel_rules.ts";
+import { evaluateRound } from "../reviews/plan.ts";
 import { openOf } from "../reviews/people.ts";
 import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
 import { ChangeRecords } from "../train/records.ts";
@@ -136,7 +137,7 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
           model = profiles(hub).byName(t.profile)?.model;
         } catch {}
       }
-      model ??= "claude-opus-5-5";
+      model ??= "unknown";
       const company: AiCompany = v.verdict.company ?? companyOf(model);
       const lane: Lane = company === "claude" ? "claude" : company === "google" ? "google" : company === "openai" ? "openai" : "reviewer";
       const findings = Array.isArray(v.verdict.findings)
@@ -147,7 +148,7 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
       laneVerdicts.push({ taskId: v.taskId, lane, company, model, findings });
       lanes.push({ company, model, verdict: v.verdict.blocking > 0 ? "blocked" : "approved" });
     }
-    const merged = mergeCouncil(laneVerdicts, []);
+    const merged = evaluateRound(laneVerdicts, []).merged;
     const stored = merged.map(toStoredFinding);
     const commentUrl = reviewCommentUrl(hub.db.conn, c.repo, c.prNumber, prKey(c.prUrl));
     ctx.councils.set(
