@@ -26,7 +26,7 @@ import { type Provider, providerFor } from "./providers.ts";
 const STARTED_NEXT = "Agents started from now on run this way; a running agent keeps the account it started on.";
 
 /** Where each person's sign-in waits for its code: the machine it started on, by `provider/person`. */
-const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, string>());
+const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, { machine: string }>());
 
 export function register(tools: Registry): void {
   tools.add("model_accounts_get", (hub, caller, input) => {
@@ -61,17 +61,22 @@ export function register(tools: Registry): void {
     const code = input.code?.trim();
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
     const key = `${s.provider.name}/${p.personId}`;
-    const m = code !== undefined ? waiting(hub).get(key) : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, p.personId);
+    const current = waiting(hub).get(key);
+    const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, p.personId);
     if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
     if (!ready(hub, m)) {
       throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press ${s.provider.signIn} again while ${m} is online.`);
     }
+    // A replacement login or logout while this node call is in flight must win, even on
+    // the same machine. Compare attempts, not just machine ids.
+    const attempt = current && code !== undefined ? current : { machine: m };
+    waiting(hub).set(key, attempt);
     const out = await sessionCall(hub, m, { op: "model_signin", provider: s.provider.name, personId: p.personId, ...(code !== undefined ? { code } : {}) });
+    if (waiting(hub).get(key) !== attempt) throw new ToolError("invalid", "That sign-in was cancelled.");
     const loginUrl = typeof out.loginUrl === "string" ? out.loginUrl : undefined;
     const signedIn = typeof out.signedIn === "string" ? out.signedIn : undefined;
     const fingerprint = typeof out.fingerprint === "string" ? out.fingerprint : undefined;
     if (loginUrl !== undefined && code === undefined) {
-      waiting(hub).set(key, m);
       return {
         loginUrl,
         next: `Open loginUrl and sign in; then call model_signin again with ${s.provider.code}. The sign-in waits 10 minutes.`,
@@ -104,9 +109,8 @@ export function register(tools: Registry): void {
     const s = store_(hub, input.provider);
     const p = me(hub, caller, s.provider);
     const before = s.subscription(p.personId);
+    await disconnect(hub, s, p.personId);
     if (before) {
-      s.removeSubscription(p.personId);
-      await forgetOn(hub, s.provider, p.personId, before.sealedOn.map((x) => x.machineId));
       accountRemoved(hub, refOf(p), `${s.provider.title} sign-in`);
       signedInAgain(hub);
     }
@@ -179,12 +183,20 @@ async function forgetOn(hub: Hub, provider: Provider, personId: string, machines
   }
 }
 
+/** Cancel the waiting sign-in too: it may be on a machine that never held the old one. */
+async function disconnect(hub: Hub, s: ModelAccountStore, personId: string): Promise<void> {
+  const key = `${s.provider.name}/${personId}`;
+  const machines = new Set(s.subscription(personId)?.sealedOn.map((x) => x.machineId));
+  const attempt = waiting(hub).get(key);
+  if (attempt) machines.add(attempt.machine);
+  waiting(hub).delete(key);
+  s.removeSubscription(personId);
+  await forgetOn(hub, s.provider, personId, [...machines]);
+}
+
 /** Forgets a removed person's sign-ins and picks on every provider (`person_remove`): nobody's work runs on them again. */
 export async function forgetPerson(hub: Hub, personId: string, providers: readonly Provider[]): Promise<void> {
   for (const provider of providers) {
-    const s = new ModelAccountStore(hub.db, provider);
-    const held = s.subscription(personId)?.sealedOn;
-    if (held) await forgetOn(hub, provider, personId, held.map((x) => x.machineId));
-    s.removeSubscription(personId);
+    await disconnect(hub, new ModelAccountStore(hub.db, provider), personId);
   }
 }

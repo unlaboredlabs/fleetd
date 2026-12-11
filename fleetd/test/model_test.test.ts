@@ -1,13 +1,12 @@
 // Add a model ID's test call on a node (`model_test`): one tiny request on the workspace's key, or on a person's ChatGPT
 // sign-in, refused in the provider's own words and never with the key or the sign-in's token in them.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { personDir } from "../src/node/actions/model_signin.ts";
 import { testModel } from "../src/node/actions/model_test.ts";
-import { fxBinary, version, versionOk } from "../src/node/runner/fx.ts";
-import { CODEX_RESPONSES_URL, signinTry } from "../src/node/runner/fx_spec.ts";
+import { CODEX_RESPONSES_URL, signinTry } from "../src/node/runner/codex_auth.ts";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -31,8 +30,8 @@ test("a model ID the provider refuses says its words, never the key; one it serv
     return new Response(JSON.stringify({ error: { message: `The model gpt-9 does not exist for key ${key}` } }), { status: 404 });
   }) as unknown as typeof fetch;
   await testModel(home, "openai", "openai/gpt-7", undefined, fetcher);
-  expect(asked[0]!.url).toBe("https://proxy.test/v1/chat/completions");
-  expect(JSON.parse(asked[0]!.body)).toMatchObject({ model: "gpt-7", max_completion_tokens: 16 });
+  expect(asked[0]!.url).toBe("https://proxy.test/v1/responses");
+  expect(JSON.parse(asked[0]!.body)).toMatchObject({ model: "gpt-7", max_output_tokens: 16, store: false });
   const refused = testModel(home, "openai", "gpt-9", undefined, fetcher);
   await expect(refused).rejects.toThrow("OpenAI refused it (HTTP 404): The model gpt-9 does not exist for key …");
 });
@@ -61,7 +60,7 @@ const answered = () => {
   );
 };
 
-test("an OpenAI model ID tested on a person's ChatGPT sign-in: ChatGPT's turn as fx asks it, its refusal in its words, never the token", async () => {
+test("an OpenAI model ID tested on a person's ChatGPT sign-in: Codex Responses, its refusal in its words, never the token", async () => {
   const home = newHome();
   // The workspace's key is here too: the sign-in is what the hub asked for.
   writeFileSync(join(home, "openai-key.json"), JSON.stringify({ value: "sk-spent", endpoint: "https://api.openai.com/v1" }));
@@ -79,7 +78,7 @@ test("an OpenAI model ID tested on a person's ChatGPT sign-in: ChatGPT's turn as
   }) as unknown as typeof fetch;
   await testModel(home, "openai", "openai/gpt-6.3-astra", undefined, fetcher, PERSON);
   expect(asked[0]!.url).toBe(CODEX_RESPONSES_URL);
-  expect(asked[0]!.headers).toMatchObject({ authorization: `Bearer ${JSON.parse(text).access_token}`, "chatgpt-account-id": "acct-1", originator: "fx" });
+  expect(asked[0]!.headers).toMatchObject({ authorization: `Bearer ${JSON.parse(text).access_token}`, "chatgpt-account-id": "acct-1", originator: "fleetd" });
   expect(asked[0]!.body).toMatchObject({ model: "gpt-6.3-astra", store: false, stream: true });
   await expect(testModel(home, "openai", "gpt-astra-6.3", undefined, fetcher, PERSON)).rejects.toThrow(
     "OpenAI refused it (HTTP 400): The 'gpt-astra-6.3' model is not supported when using Codex with a ChatGPT account. Bearer …",
@@ -91,45 +90,3 @@ test("an OpenAI model ID tested on a person's ChatGPT sign-in: ChatGPT's turn as
   expect(await signinTry(signin(Date.now() - 1), "gpt-6.3-astra", fetcher)).toMatch(/^the ChatGPT sign-in's access has ended/);
   expect(asked.length).toBe(2);
 });
-
-// fx on PATH or where fx installs, never a stand-in another test file named.
-const real = process.env.FLEETD_FX_BIN ? undefined : [fxBinary()].find((b) => existsSync(b));
-const runs = real !== undefined && versionOk((await version(real)) ?? "");
-
-test.skipIf(!runs)("the test's turn on a ChatGPT sign-in is shaped as the real fx asks ChatGPT for one", async () => {
-  const seen: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
-  const server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      if (new URL(req.url).pathname !== "/codex/responses") return new Response("{}", { status: 404 });
-      seen.push({ headers: Object.fromEntries(req.headers), body: (await req.json()) as Record<string, unknown> });
-      return answered();
-    },
-  });
-  try {
-    const home = newHome();
-    const dir = keep(home, signin());
-    const at = `http://127.0.0.1:${server.port}`;
-    const fx = Bun.spawn([real!, "ask", "--model", "gpt-6.3-astra", "OK"], {
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, FX_HOME: dir, FX_PROVIDER: "codex", FX_AUTO_UPGRADE: "0", FX_TEST_CHATGPT_TOKEN_URL: `${at}/oauth/token`, FX_TEST_CHATGPT_ORIGIN: at, FX_TEST_CHATGPT_ISSUER_URL: at, FX_TEST_OPENAI_CODEX_RESPONSES_URL: `${at}/codex/responses`, FX_TEST_OPENAI_CODEX_MODELS_URL: `${at}/codex/models` },
-      cwd: home,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(await fx.exited).toBe(0);
-    // fx's shortest turn, the one that titles a conversation: the same headers and the same fields as ours.
-    const fxTurn = seen.find((s) => s.body.tool_choice === "none")!;
-    expect(await signinTry(signin(), "gpt-6.3-astra", fetch, `${at}/codex/responses`)).toBeUndefined();
-    const ours = seen.at(-1)!;
-    // What the transport adds by itself (Bun's fetch asks for compression) is no part of the request.
-    const shape = (s: { headers: Record<string, string>; body: Record<string, unknown> }) => ({
-      headers: Object.keys(s.headers).filter((h) => !["accept-encoding", "connection", "content-length", "host"].includes(h)).sort(),
-      body: Object.keys(s.body).sort(),
-      fixed: { ...s.body, model: undefined, input: undefined },
-    });
-    expect(shape(ours)).toEqual(shape(fxTurn));
-    expect(ours.headers["user-agent"]).toBe(fxTurn.headers["user-agent"]!);
-  } finally {
-    server.stop(true);
-  }
-}, 60_000);

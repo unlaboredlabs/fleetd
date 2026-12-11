@@ -1,10 +1,10 @@
 // The model providers beside Claude that a person signs in to with their own subscription (Google's for Antigravity,
-// OpenAI's for fx.sh), each run by the same rules as Claude (index.ts): what they are called, the workspace's key for
+// OpenAI's for Codex), each run by the same rules as Claude (index.ts): what they are called, the workspace's key for
 // them, and which models they run. A provider is one entry here, its node's sign-in (node/actions/model_signin.ts) and
 // its row in the app's Settings.
 import type { ClaudeHubApi, ModelProvider } from "../../shared/contracts.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
-import { fxModel } from "../../node/runner/fx_spec.ts";
+import { codexModel } from "../../node/runner/codex_auth.ts";
 import type { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { GOOGLE_WORDS, OPENAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
 import { CAP_MODEL_ACCOUNTS, CAP_MODEL_SIGNIN_RENEW } from "../../shared/node_link.ts";
@@ -46,7 +46,7 @@ export const PROVIDERS: readonly Provider[] = [
     title: "OpenAI",
     words: OPENAI_WORDS,
     hubKey: (claude) => claude.openaiKey(),
-    runs: (model) => fxModel(model) !== undefined,
+    runs: (model) => codexModel(model) !== undefined,
     signIn: "Sign in with ChatGPT",
     code: "the whole address your browser ends on (it starts http://localhost:1455 and doesn't load)",
     spreadsWith: CAP_MODEL_SIGNIN_RENEW,
