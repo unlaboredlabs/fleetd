@@ -6,7 +6,7 @@
 // the app.
 import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Bot, Button, copyText, cx, Input, StateGlyph, Switch, Text } from "../../ui";
 import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
 import {
@@ -75,6 +75,8 @@ export interface StartActions {
 }
 
 const TITLES: Record<StepId, string> = { repo: "Pick a repo", model: "Connect a model", start: "Start", github: "Connect GitHub", project: "Open a bot" };
+/** A plan's sign-in left for later, on the model step's done line: until when. */
+const LATER_WORDS = { checkout: "sign in after you subscribe", computer: "sign in once your computer is linked" } as const;
 
 export function StartPage({ view, actions = {} }: { view: StartView; actions?: StartActions }) {
   const open = currentStep(view);
@@ -140,10 +142,10 @@ function Ended({ id, view, actions }: { id: StepId; view: StartView; actions: St
         </span>
       );
     }
-    if (id === "model" && (stepDone(view, id) || view.model.later === true)) {
+    if (id === "model" && (stepDone(view, id) || view.model.later !== undefined)) {
       return (
         <span className={s.ended}>
-          <Text tone="quiet">{view.model.later === true ? `${PROVIDER_NAMES[view.model.picked]} · sign in after you subscribe` : modelWhat(view.model)}</Text>
+          <Text tone="quiet">{view.model.later === undefined ? modelWhat(view.model) : `${PROVIDER_NAMES[view.model.picked]} · ${LATER_WORDS[view.model.later]}`}</Text>
           <Button variant="link" onClick={actions.onModelChange}>
             Change
           </Button>
@@ -340,13 +342,15 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
       <Run run={run} actions={actions} />
       <Problem>{start.at === "todo" ? start.error : undefined}</Problem>
       {adding ? (
-        <Waiting glyph="working">{`Starting ${start.what}`}</Waiting>
+        <Waiting glyph="working">
+          <Starting what={start.what} />
+        </Waiting>
       ) : confirming ? (
         <Waiting>Confirming your payment with Stripe</Waiting>
       ) : blocked ? null : (
         <div className={s.actions}>
           <Button variant="primary" size="md" disabled={checkout} onClick={actions.onStart}>
-            {checkout ? "Opening checkout…" : buying ? "Subscribe and start" : "Start"}
+            {checkout ? "Opening checkout…" : buying ? "Subscribe and start" : start.at === "todo" && start.error !== undefined ? "Try again" : "Start"}
           </Button>
           {buying ? (
             <Button variant="quiet" size="md" disabled={checkout} onClick={() => actions.onOwn?.(true)}>
@@ -604,7 +608,19 @@ function Joined({ children }: { children: string }) {
 }
 
 /** What the page waits on: the walking ring and its words, quiet. */
-function Waiting({ children, glyph = "thinking" }: { children: string; glyph?: "thinking" | "working" }) {
+/** "Starting storefront", and how long it's been once that's more than a moment, so a slow start reads as working. */
+function Starting({ what }: { what: string }) {
+  const [since] = useState(() => Date.now());
+  const [now, setNow] = useState(since);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - since) / 1000);
+  return <>{seconds < 5 ? `Starting ${what}` : `Starting ${what} · ${seconds} s`}</>;
+}
+
+function Waiting({ children, glyph = "thinking" }: { children: ReactNode; glyph?: "thinking" | "working" }) {
   return (
     <div className={s.waiting} role="status">
       <StateGlyph state={glyph} />
