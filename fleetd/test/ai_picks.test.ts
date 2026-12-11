@@ -16,7 +16,7 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, catalogOf, companyOf, defaultEnabled, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason, validModelId } from "../src/shared/ai_models.ts";
+import { autoModel, catalogOf, companyOf, defaultEnabled, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
@@ -74,7 +74,7 @@ test("Auto runs the strongest model of the first connected company that Claude h
   expect(autoModel(["claude", "google"])).toMatchObject({ model: "claude-opus-5-5", fast: false });
   expect(autoModel(["openai", "google"])).toMatchObject({ model: "gemini-4-neon" });
   expect(autoModel(["openai"])).toMatchObject({ model: "gpt-6.2-sol" });
-  expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]))).toMatchObject({ model: "claude-opus-5" });
+  expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]))).toMatchObject({ model: "claude-fable-5-2" });
   // Only models switched on, when they are given; none of a company on: its strongest still.
   const on = new Set(["claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"]);
   expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]), undefined, on)).toMatchObject({ model: "claude-fable-5-2" });
@@ -83,15 +83,21 @@ test("Auto runs the strongest model of the first connected company that Claude h
   expect(autoModel([])).toEqual({ model: "claude-opus-5-5", fast: false, effort: "high" });
 });
 
+test("a Gemini model without a family word of its own is strong with no hint: the 'mini' in 'gemini' isn't a mini", () => {
+  expect([tierOf("gemini-4-carbon"), hintOf("gemini-4-carbon")]).toEqual(["strong", undefined]);
+  expect([tierOf("gemini-5-ultra"), hintOf("gemini-5-ultra")]).toEqual(["strong", undefined]);
+  expect([tierOf("gpt-6-mini"), hintOf("gpt-6-mini")]).toEqual(["fastest", "fastest, cheapest"]);
+  expect(tierOf("gpt-6-luna")).toBe("fastest");
+});
+
 test("the model list is every model of the connected companies, each with its own levels, short name, hint and refusal", () => {
   const models = listModels(["claude"], new Map([["claude-haiku-5-5", "not on this plan"]]));
-  expect(models.map((m) => m.name)).toEqual(["Opus 5.5", "Opus 5.5 Fast", "Opus 5", "Opus 4.8", "Fable 5.2", "Fable 5.1", "Fable 5", "Sonnet 5.5", "Sonnet 5", "Haiku 5.5"]);
+  expect(models.map((m) => m.name)).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
   expect(models.find((m) => m.id === "claude-opus-5-5")?.hint).toBe("best for UI and taste");
   // Only the ones switched on, when given.
-  expect(listModels(["claude"], new Map(), undefined, new Set(["claude-sonnet-5-5", "claude-opus-5-5+fast"])).map((m) => m.name)).toEqual(["Opus 5.5 Fast", "Sonnet 5.5"]);
+  expect(listModels(["claude"], new Map(), undefined, new Set(["claude-sonnet-5-5", "claude-opus-5-5+fast"])).map((m) => m.name)).toEqual(["Sonnet 5.5"]);
   for (const m of models) expect(m.efforts).toEqual(effortsOf(m.id));
   expect(models.find((m) => m.id === "claude-haiku-5-5")?.refused).toBe("not on this plan");
-  expect(models.find((m) => m.fast)?.id).toBe("claude-opus-5-5");
   expect([shortName("claude-opus-5-5", true), shortName("openai/gpt-7"), shortName("claude-opus-5")]).toEqual(["Opus 5.5 Fast", "GPT-7", "Opus 5"]);
 });
 
@@ -444,14 +450,8 @@ test("served model filtering matches proxy level suffixes and dated snapshots, d
 
   const served = { google: proxyGoogle };
   const offered = listModels(["claude", "google"], new Map(), served);
-  // The live list's own models come too; fleetd's own ones it doesn't serve don't.
-  expect(offered.filter((m) => m.company === "google").map((m) => m.id)).toEqual([
-    "gemini-4-neon",
-    "gemini-pro-orchestrator-argon",
-    "gemini-4-hydrogen",
-    "gemini-4-carbon",
-    "gemini-3.8-flash-tiered",
-  ]);
+  // fleetd's own models the live list serves; none it doesn't, and none of the live list's own.
+  expect(offered.filter((m) => m.company === "google").map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]);
   expect(autoModel(["google"], new Map(), { google: new Set(["gemini-4-hydrogen-high"]) })).toMatchObject({ model: "gemini-4-hydrogen" });
   expect(unservedReason("gemini-4-argon", served)).toBe("Gemini 4 Argon is not served by this workspace's Gemini endpoint");
 
@@ -473,6 +473,71 @@ test("served model filtering matches proxy level suffixes and dated snapshots, d
   expect(() => resolveRunsOn({ kind: "review" }, pinnedArgon, offered, undefined, served)).toThrow(
     /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
   );
+});
+
+test("Settings › AI lists only fleetd's own current models: a live list hides the ones it doesn't serve and never adds a row", () => {
+  // A workspace proxy's live lists: aliases (reversed, routed), effort copies, internal variants, old generations.
+  const live = {
+    claude: [
+      "claude-opus-5-5", "claude-opus-5-5-high", "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5", "claude-opus-4-8",
+      "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-1-20250805", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+      "claude-fable-5-dd-dereit-hsalf-8.3-inimeg", "claude-fable-5-dd-hgih-noen-4-inimeg", "claude-fable-5-dd-5-5-supo-edualc/rebyc",
+      "claude-sonnet-5-5", "claude-sonnet-5-5-high", "claude-sonnet-4-6", "claude-3-7-sonnet-20250219", "claude-haiku-4-5-20251001",
+    ],
+    google: [
+      "gemini-4-neon", "gemini-4-neon-high", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon", "gemini-4-hydrogen-xhigh",
+      "gemini-4-hydrogen-tiered", "gemini-4-hydrogen-sonar", "gemini-4-carbon-medium", "gemini-3.8-flash", "gemini-3-flash", "gemini-embedding-2",
+    ],
+    openai: ["gpt-6.2-sol-2026-11-01", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-6.2-realtime", "gpt-image-2"],
+  };
+  const names = (company: "claude" | "google" | "openai") => catalogOf(company, live[company]).map((m) => m.name);
+  expect(names("claude")).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5"]);
+  expect(names("google")).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen"]);
+  expect(names("openai")).toEqual(["GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra"]);
+  // With no live list, fleetd's own current models, no fast mode and no older generation.
+  expect(catalogOf("claude").map((m) => m.name)).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
+  expect(catalogOf("google").map((m) => m.name)).toEqual(["Gemini 4 Neon", "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen"]);
+  expect(catalogOf("openai").map((m) => m.name)).toEqual(["GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra", "GPT-6 Luna"]);
+  const served = new Set(live.claude);
+  for (const id of ["claude-opus-5-5-high", "claude-opus-4-8", "claude-fable-5-dd-dereit-hsalf-8.3-inimeg", "claude-haiku-5-5"]) {
+    expect(listed("claude", id, false, served)).toBe(false);
+  }
+  expect(listed("claude", "claude-opus-5-5", true)).toBe(false);
+  // Anything else stays reachable as a model ID a person adds.
+  expect(catalogOf("claude", live.claude, ["claude-opus-4-8"]).map((m) => [m.name, m.custom ?? false])).toEqual([
+    ["Opus 5.5", false],
+    ["Opus 4.8", true],
+    ["Fable 5.2", false],
+    ["Sonnet 5.5", false],
+  ]);
+});
+
+test("a pin on a model no longer listed keeps running on it, shown off, and takes a new level", async () => {
+  const t = hub([]);
+  picks(t.hub).set(PROJECT, "agents", { model: "claude-opus-4-7", reasoning: "high" });
+  picks(t.hub).set(PROJECT, "leads", { model: "claude-opus-5-5", fast: true, reasoning: "high" });
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("claude-opus-4-7-high");
+  const got = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
+  expect(got.models.filter((m) => m.off === true).map((m) => [m.name, m.fast ?? false])).toEqual([
+    ["Opus 5.5 Fast", true],
+    ["Opus 4.7", false],
+  ]);
+  const lower = await t.call<AiPicksSetOutput>("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "claude-opus-4-7", reasoning: "low" } });
+  expect(lower.bot?.agents).toEqual({ model: "claude-opus-4-7", reasoning: "low" });
+  // Another scope can't newly pick it.
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-4-7", reasoning: "high" } })).rejects.toThrow(/not a model fleetd offers/);
+});
+
+test("Opus 5.5 Fast and an older model fleetd no longer lists get one plain answer from both the pick and its switch", async () => {
+  const t = hub([]);
+  const fast = { model: "claude-opus-5-5", fast: true, reasoning: "high" };
+  await expect(t.call("ai_picks_set", { part: "leads", pick: fast })).rejects.toThrow("Opus 5.5 Fast isn't offered any more; pick Opus 5.5.");
+  await expect(t.call("ai_model_set", { model: "claude-opus-5-5", fast: true, enabled: true })).rejects.toThrow("Opus 5.5 Fast isn't offered any more; pick Opus 5.5.");
+  const old = /^Opus 5 isn't listed in Settings › AI any more; add it there with Add a model ID\.$/;
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-5", reasoning: "high" } })).rejects.toThrow(old);
+  await expect(t.call("ai_model_set", { model: "claude-opus-5", enabled: true })).rejects.toThrow(old);
+  // A listed model switched off still says to switch it on.
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-haiku-5-5", reasoning: "high" } })).rejects.toThrow(/Haiku 5.5 is switched off in Settings › AI/);
 });
 
 test("a model the Gemini proxy stops serving disappears from pickers and leadModels and is refused up front by spawn_agent", async () => {
@@ -560,8 +625,8 @@ test("Settings › AI's switches: only models switched on feed the pickers, the 
   expect(listed.companies.find((c) => c.company === "google")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gemini-4-neon"]);
   // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer.
   expect(listed.companies.find((c) => c.company === "openai")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gpt-6.2-sol"]);
-  expect([...defaultEnabled(catalogOf("openai", ["gpt-7-sol", "gpt-6.2-sol", "gpt-7-luna"]))]).toEqual(["gpt-7-sol"]);
-  expect([...defaultEnabled(catalogOf("openai", ["gpt-7", "gpt-6.2-astra", "gpt-7-luna"]))]).toEqual(["gpt-7"]);
+  expect([...defaultEnabled([{ id: "gpt-7-sol" }, { id: "gpt-6.2-sol" }, { id: "gpt-7-luna" }])]).toEqual(["gpt-7-sol"]);
+  expect([...defaultEnabled([{ id: "gpt-7" }, { id: "gpt-6.2-astra" }, { id: "gpt-7-luna" }])]).toEqual(["gpt-7"]);
 
   const got = await t.call<AiPicksGetOutput>("ai_picks_get", {});
   expect(got.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);

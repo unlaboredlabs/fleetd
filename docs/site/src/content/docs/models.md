@@ -53,8 +53,9 @@ Enter picks. A model Claude refused for your account says so until you pick it a
 
 ### Which models are on {#models-on}
 
-**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see every model it
-offers: what the workspace's key lists live where there is one, else fleetd's own list. Each model has a switch. Only
+**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see its current models
+from fleetd's own list, only those the workspace's key can use where the company lists them. Older models, aliases and
+routing variants aren't listed; add any of them by ID (below). Each model has a switch. Only
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
 Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
 
@@ -65,7 +66,8 @@ Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-
 ID runs even when the provider's models list leaves it out. **Remove** beside an added ID takes it off the list.
 
 Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
-keeps running on it, and its row says so; one on a company no longer connected says that instead.
+keeps running on it, and its row says so, as does one on a model no longer listed; one on a company no longer
+connected says that instead.
 
 ### One bot's own {#bot-models}
 
