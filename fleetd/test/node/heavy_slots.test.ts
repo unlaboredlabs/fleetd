@@ -4,7 +4,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HELD, install } from "../../src/node/heavy_slots.ts";
+import { callerSlice, HELD, install, quotaArgs } from "../../src/node/heavy_slots.ts";
+import { AGENTS_SLICE } from "../../src/node/runner/scope.ts";
 
 const SRC = join(import.meta.dir, "../../src/main.ts");
 const ROOT = join(import.meta.dir, "../../..");
@@ -132,4 +133,25 @@ describe("scripts/check.sh", () => {
       expect(out.stderr.toString()).toContain("unknown check: nope");
     });
   }
+});
+
+describe("shared agents slice", () => {
+  test("heavy runs join fleetd-agents.slice when the caller is in it or the user manager activated it", () => {
+    const cg = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-heavy-cg-"));
+    homes.push(cg);
+    // Test preload sets FLEETD_AGENTS_SLICE="" so tests never touch the live machine's slice unless passed explicitly.
+    expect(callerSlice(`/user.slice/user-1000.slice/user@1000.service/fleetd.slice/${AGENTS_SLICE}/run-p1.scope`, cg)).toBeUndefined();
+    expect(callerSlice(`/user.slice/user-1000.slice/user@1000.service/fleetd.slice/${AGENTS_SLICE}/run-p1.scope`, cg, AGENTS_SLICE)).toBe(AGENTS_SLICE);
+    expect(callerSlice("/user.slice/user-1000.slice/user@1000.service/app.slice/run-p1.scope", cg, AGENTS_SLICE)).toBeUndefined();
+    expect(callerSlice("/system.slice/foo.service", cg, AGENTS_SLICE)).toBeUndefined();
+    // systemd nests dashed slice names: fleetd-agents.slice lives under fleetd.slice/fleetd-agents.slice.
+    mkdirSync(join(cg, "user.slice/user-1000.slice/user@1000.service/fleetd.slice", AGENTS_SLICE), { recursive: true });
+    expect(callerSlice("/user.slice/user-1000.slice/user@1000.service/app.slice/run-p1.scope", cg, AGENTS_SLICE)).toBe(AGENTS_SLICE);
+
+    const withSlice = quotaArgs({ cpus: 4, shortPeriod: true, slice: AGENTS_SLICE, unit: "run-p1.scope" });
+    expect(withSlice).toContain(`--slice=${AGENTS_SLICE}`);
+    expect(withSlice).toContain("--property=CPUQuota=400%");
+    const withoutSlice = quotaArgs({ cpus: 4, shortPeriod: false });
+    expect(withoutSlice.some((a) => a.startsWith("--slice="))).toBe(false);
+  });
 });

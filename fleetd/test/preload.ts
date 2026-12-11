@@ -37,6 +37,10 @@ class NoSync extends sqlite.Database {
 }
 mock.module("bun:sqlite", () => ({ ...sqlite, Database: NoSync, default: NoSync }));
 
+// Tests never rewrite the live machine's `fleetd-agents.slice` runtime properties (e.g. when a test probes systemd
+// inside a CPU-capped heavy slot). Tests that exercise real slice configuration opt into a unique temporary slice.
+process.env.FLEETD_AGENTS_SLICE ??= "";
+
 // Each test file's own $TMPDIR, removed when the file ends: what its tests and the processes they start make there
 // (homes a test never removed, a hub's vault key beside its home) goes with it, and two runs on one machine never
 // share a path. It is made under the run's $TMPDIR, kept in FLEETD_TEST_TMPDIR for the next file in this process.

@@ -10,6 +10,7 @@
 // since that the kernel would pick first (most memory, plus its OOM score's share of the cap).
 import { type FSWatcher, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
+import { basename, dirname } from "node:path";
 import { nowIso } from "../../util.ts";
 
 /** Where the host in `dir` leaves the note: beside the dir, which the session's next host starts afresh. */
@@ -36,6 +37,17 @@ function read(path: string): string | undefined {
 
 /** `oom_kill` in a cgroup's `memory.events`. */
 export const oomKills = (events: string | undefined) => Number(/^oom_kill (\d+)$/m.exec(events ?? "")?.[1] ?? 0);
+
+/** `oom` in a cgroup's `memory.events`: increments when this cgroup's own cap hit, not an enclosing slice's. */
+export const ooms = (events: string | undefined) => Number(/^oom (\d+)$/m.exec(events ?? "")?.[1] ?? 0);
+
+/** The enclosing slice's cgroup dir and cap when `cgroup` sits under a capped `.slice` (e.g. `fleetd-agents.slice`). */
+export function parentSlice(cgroup: string): { dir: string; max: number } | undefined {
+  const dir = dirname(cgroup);
+  if (!dir || dir === cgroup || !basename(dir).endsWith(".slice")) return undefined;
+  const max = Number(read(`${dir}/memory.max`)?.trim());
+  return Number.isFinite(max) && max > 0 ? { dir, max } : undefined;
+}
 
 /** One of the scope's processes as last seen. */
 export type Seen = { pid: number; command: string; bytes: number; adj: number };
@@ -75,13 +87,15 @@ const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 const MAX_COMMAND = 160;
 
 /** The words the agent reads: what was killed, why, and that nothing else was. */
-export function words(victim: Seen | undefined, max: number, at: string, machine = totalmem()): string {
+export function words(victim: Seen | undefined, max: number, at: string, machine = totalmem(), shared = false): string {
   const what = victim
     ? `\`${victim.command.length > MAX_COMMAND ? `${victim.command.slice(0, MAX_COMMAND)}…` : victim.command}\` (pid ${victim.pid}, ${gb(victim.bytes)})`
     : "a process of this session";
+  const why = shared
+    ? `agents on this machine went past their shared memory cap of ${gb(max)} (this machine's ${gb(machine)} less what it keeps for the system and fleetd)`
+    : `this session went past its memory cap of ${gb(max)} (this machine's ${gb(machine)} less what it keeps for the system, fleetd and other agents)`;
   return (
-    `fleetd: at ${at.slice(11, 19)} UTC the kernel killed ${what}: this session went past its memory cap of ${gb(max)} ` +
-    `(this machine's ${gb(machine)} less what it keeps for the system, fleetd and other agents). Only that process was killed; the rest of the session runs on. ` +
+    `fleetd: at ${at.slice(11, 19)} UTC the kernel killed ${what}: ${why}. Only that process was killed; the rest of the session runs on. ` +
     `Run it again with less memory (fewer workers or a smaller input), or find what grew.`
   );
 }
@@ -103,27 +117,39 @@ function note(file: string, line: string): void {
  * its scope with it. Never from inside: at the kill the cgroup is still full, and a host that wakes there to read /proc
  * and write its note was often killed as well. */
 export function watchMemory(file: string, cgroup = ownCgroup(), tick = TICK_MS, outside = false): () => void {
-  const max = Number(cgroup ? read(`${cgroup}/memory.max`)?.trim() : NaN);
-  if (!cgroup || !Number.isFinite(max) || max <= 0) return () => {};
-  let kills = oomKills(read(`${cgroup}/memory.events`));
+  if (!cgroup) return () => {};
+  const ownMax = Number(read(`${cgroup}/memory.max`)?.trim());
+  const parent = parentSlice(cgroup);
+  const max = Number.isFinite(ownMax) && ownMax > 0 ? ownMax : parent?.max;
+  if (max === undefined) return () => {};
+  const initEvents = read(`${cgroup}/memory.events`);
+  let kills = oomKills(initEvents);
+  let scopeOoms = ooms(initEvents);
   let before: Seen[] = [];
   const check = () => {
-    const now = oomKills(read(`${cgroup}/memory.events`));
+    const events = read(`${cgroup}/memory.events`);
+    const now = oomKills(events);
     if (now > kills) {
-      const victim = killed(before, (pid) => !exited(pid), max);
+      const nowOoms = ooms(events);
+      const shared = (nowOoms === scopeOoms || !(Number.isFinite(ownMax) && ownMax > 0)) && parent !== undefined;
+      const cap = shared ? parent.max : max;
+      const victim = killed(before, (pid) => !exited(pid), cap);
       try {
-        note(file, words(victim, max, nowIso()));
+        note(file, words(victim, cap, nowIso(), totalmem(), shared));
       } catch (error) {
         process.stderr.write(`${nowIso()} WARN a memory kill was not noted: ${(error as Error).message}\n`);
       }
-      process.stderr.write(`${nowIso()} WARN the session's memory cap killed ${victim ? `pid ${victim.pid}` : "a process"} {"cap":${max}}\n`);
+      process.stderr.write(`${nowIso()} WARN the ${shared ? "agents' shared" : "session's"} memory cap killed ${victim ? `pid ${victim.pid}` : "a process"} {"cap":${cap}}\n`);
       kills = now;
+      scopeOoms = nowOoms;
     }
   };
   const timer = setInterval(() => {
     check();
     const current = Number(read(`${cgroup}/memory.current`)?.trim() ?? 0);
-    before = current * 4 >= max ? pids(cgroup).flatMap((pid) => seen(pid) ?? []) : [];
+    const parentCurrent = parent ? Number(read(`${parent.dir}/memory.current`)?.trim() ?? 0) : 0;
+    const near = (Number.isFinite(ownMax) && ownMax > 0 && current * 4 >= ownMax) || (parent !== undefined && parentCurrent * 4 >= parent.max);
+    before = near ? pids(cgroup).flatMap((pid) => seen(pid) ?? []) : [];
   }, tick);
   timer.unref();
   let changed: FSWatcher | undefined;
