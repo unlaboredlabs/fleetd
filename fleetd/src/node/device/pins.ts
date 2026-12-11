@@ -107,6 +107,7 @@ export const AGENT_DEVICE_VERSION = "0.21.31";
 export const AGENT_DEVICE_URL = "https://registry.npmjs.org/agent-device/-/agent-device-0.21.31.tgz";
 export const AGENT_DEVICE_INTEGRITY =
   "sha512-541X/tXHqQS3Xg5PutPSek1nQFLgEJEXFdLPiZ9jTvSb+SMHr/Z4kzVCnBkGza59R+EHO1atLWx0ZAW5vK84IQ==";
+export const AGENT_DEVICE_SHA256 = "7b4868deead00ec9188629c66dd9ca6e15708f1d767d58f02ebb4c9e8cdd1698";
 
 /** Its skill, from the same tag (the npm package leaves it out), checked by digest. */
 export const AGENT_DEVICE_SKILL_URL = "https://raw.githubusercontent.com/callstack/agent-device/v0.21.31/skills/agent-device/SKILL.md";

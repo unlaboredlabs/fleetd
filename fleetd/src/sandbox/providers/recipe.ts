@@ -6,7 +6,19 @@
 // provider: boat (which builds no images) replays them on a fresh box before saving it as a snapshot, and a provider
 // with a build API would take them as its steps.
 import base from "../image/Dockerfile" with { type: "text" };
-import { ADB_SERVER_PORT, AVD, AVD_CONFIG, EMULATOR_PACKAGES, type Package } from "../../node/device/pins.ts";
+import {
+  ADB_SERVER_PORT,
+  AGENT_DEVICE_SHA256,
+  AGENT_DEVICE_SKILL_SHA256,
+  AGENT_DEVICE_SKILL_URL,
+  AGENT_DEVICE_URL,
+  AVD,
+  AVD_CONFIG,
+  CLIENT_PACKAGES,
+  EMULATOR_PACKAGES,
+  type Package,
+  wrapperScript,
+} from "../../node/device/pins.ts";
 import { TESTED } from "../../node/runner/claude_pins.ts";
 import { noQuery, shq } from "./shell.ts";
 
@@ -111,11 +123,11 @@ const ANDROID_SNAPSHOT = `${ANDROID_BAKED}/avd/${AVD}.avd/snapshots/default_boot
 
 /** What a template must hold before it is saved, run as the box's own user (the one a session runs as) in the build's
  * box, its last step (each provider's `build`, BuildOptions.check): the Claude Code a start runs, at CLAUDE_PATH and
- * at `claude`'s version, the Bun a box's bootstrap runs under, and the baked Android Quick Boot snapshot. A build that
- * fails it saves nothing, so a template a start couldn't run in is never one to start from (W756: one without
- * CLAUDE_PATH was, on 2026-11-20). */
+ * at `claude`'s version, and the Bun a box's bootstrap runs under. The Android snapshot bake is best-effort, so it is
+ * not required here. A build that fails it saves nothing, so a template a start couldn't run in is never one to start
+ * from (W756: one without CLAUDE_PATH was, on 2026-11-20). */
 export function templateCheck(claude: string): string {
-  return `test -x ${word(CLAUDE_PATH)} && ${word(CLAUDE_PATH)} --version | grep -q ${versionLine(claude)} && bun --version >/dev/null && test -d ${word(ANDROID_SNAPSHOT)}`;
+  return `test -x ${word(CLAUDE_PATH)} && ${word(CLAUDE_PATH)} --version | grep -q ${versionLine(claude)} && bun --version >/dev/null`;
 }
 
 /** `v` as one word of a recipe's shell line, quoted for sh: every value a line here takes (a URL, a path, a version)
@@ -147,20 +159,26 @@ export const TUNNEL = {
   path: "/usr/local/bin/hev-socks5-tunnel",
 } as const;
 
-/** Shell fragment that fetches and unpacks one Android SDK package into `$R`, leaving the `.done` marker `box_emulator`
- * checks so a box's own `prepareScript()` skips it. */
+/** Shell fragment that fetches and unpacks one Android package into `ANDROID_ROOT`, leaving the `.done` marker
+ * `box_emulator` checks so `prepareScript()` / `toolsScript()` skips it. */
 function androidPackageStep(p: Package): string {
   const name = p.url.split("/").at(-1) ?? "pkg";
   const done = `${ANDROID_ROOT}/.${name}.done`;
   const dl = `${ANDROID_ROOT}/dl/${name}`;
   const check = p.sha256 ? `echo ${word(`${p.sha256}  ${dl}`)} | sha256sum -c - >/dev/null` : `echo ${word(`${p.sha1}  ${dl}`)} | sha1sum -c - >/dev/null`;
   const dest = `${ANDROID_ROOT}/${p.dest}`;
-  const unpack = `mkdir -p ${word(dest)} && unzip -q -o ${word(dl)} -d ${word(dest)}`;
+  const unpack =
+    p.unpack === "zip"
+      ? `mkdir -p ${word(dest)} && unzip -q -o ${word(dl)} -d ${word(dest)}`
+      : p.unpack === "tar.xz"
+        ? `mkdir -p ${word(dest)} && tar -xJf ${word(dl)} -C ${word(dest)}`
+        : `cp ${word(dl)} ${word(dest)}`;
   return `curl -fsSL -o ${word(dl)} ${word(p.url)} && ${check} && ${unpack} && rm -f ${word(dl)} && touch ${word(done)}`;
 }
 
-/** RUN steps that install the pinned Android SDK and AVD into `ANDROID_ROOT`, boot it cold once, settle animations,
- * and quit cleanly to save the `default_boot` Quick Boot snapshot. */
+/** RUN steps that install the pinned Android SDK, AVD, and tools (scrcpy, ffmpeg, agent-device) into `ANDROID_BAKED`
+ * (symlinked at `ANDROID_ROOT`), then best-effort cold-boot once to save the `default_boot` Quick Boot snapshot. If
+ * KVM is absent or the bake fails, the template still builds cleanly and `bootIn` falls back to cold boot. */
 function androidBakeSteps(): string {
   const sdk = `${ANDROID_ROOT}/sdk`;
   const avdHome = `${ANDROID_ROOT}/avd`;
@@ -168,10 +186,18 @@ function androidBakeSteps(): string {
   const emuHome = `${ANDROID_ROOT}/emulator-home`;
   const adb = `${sdk}/platform-tools/adb`;
   const emu = `${sdk}/emulator/emulator`;
+  const agentDir = `${ANDROID_ROOT}/agent-device`;
+  const agentEntry = `${agentDir}/node_modules/agent-device/bin/agent-device.mjs`;
   const serial = "emulator-5554";
   const avdIni = `avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`;
   const configIni = `AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`;
-  const pkgSteps = EMULATOR_PACKAGES().map(androidPackageStep).join(" \\\n && ");
+  const manifest = JSON.stringify({
+    name: "agent-device",
+    description: "agent-device's skill, for the Android session fleetd opens with session_start kind android.",
+  });
+  const wrapper = wrapperScript(agentEntry, { root: sdk, adb });
+  const pkgs = [...EMULATOR_PACKAGES(), ...CLIENT_PACKAGES().filter((p) => p.dest !== "sdk")];
+  const pkgSteps = pkgs.map(androidPackageStep).join(" \\\n && ");
   // Single-line printf escapes (\n) so the Dockerfile RUN stays free of raw newlines (parse() rule).
   const esc = (s: string) => s.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("%", "%%");
   const envExports = [
@@ -183,31 +209,39 @@ function androidBakeSteps(): string {
     `ANDROID_TMP=${word(`${emuHome}/tmp`)}`,
     `ANDROID_ADB_SERVER_PORT=${ADB_SERVER_PORT}`,
   ].join(" ");
+  const agentTgz = `${ANDROID_ROOT}/dl/agent-device.tgz`;
+  const skillPath = `${agentDir}/plugin/skills/agent-device/SKILL.md`;
   return [
     `RUN mkdir -p ${word(ANDROID_BAKED)} && ln -sfn ${word(ANDROID_BAKED)} ${word(ANDROID_ROOT)} \\`,
-    ` && mkdir -p ${word(`${ANDROID_ROOT}/dl`)} ${word(`${emuHome}/tmp`)} ${word(avdDir)} \\`,
+    ` && mkdir -p ${word(`${ANDROID_ROOT}/dl`)} ${word(`${emuHome}/tmp`)} ${word(avdDir)} ${word(`${agentDir}/node_modules/agent-device`)} ${word(`${agentDir}/plugin/skills/agent-device`)} ${word(`${agentDir}/plugin/.claude-plugin`)} ${word(`${agentDir}/bin`)} \\`,
     ` && ${pkgSteps} \\`,
+    ` && curl -fsSL -o ${word(agentTgz)} ${word(AGENT_DEVICE_URL)} && echo ${word(`${AGENT_DEVICE_SHA256}  ${agentTgz}`)} | sha256sum -c - >/dev/null && tar -xzf ${word(agentTgz)} -C ${word(`${agentDir}/node_modules/agent-device`)} --strip-components=1 && rm -f ${word(agentTgz)} \\`,
+    ` && curl -fsSL -o ${word(skillPath)} ${word(AGENT_DEVICE_SKILL_URL)} && echo ${word(`${AGENT_DEVICE_SKILL_SHA256}  ${skillPath}`)} | sha256sum -c - >/dev/null \\`,
+    ` && printf '%s\\n' ${word(manifest)} > ${word(`${agentDir}/plugin/.claude-plugin/plugin.json`)} \\`,
+    ` && printf ${word(esc(wrapper))} > ${word(`${agentDir}/bin/agent-device`)} && chmod 755 ${word(`${agentDir}/bin/agent-device`)} && touch ${word(`${agentDir}/.done`)} \\`,
     ` && printf ${word(esc(avdIni))} > ${word(`${avdHome}/${AVD}.ini`)} \\`,
-    ` && printf ${word(esc(configIni))} > ${word(`${avdDir}/config.ini`)}`,
-    `RUN test -r /dev/kvm && test -w /dev/kvm; \\`,
-    ` export ${envExports}; \\`,
-    ` ${word(adb)} start-server; \\`,
-    ` booted=0; ep=""; \\`,
-    ` for attempt in 1 2; do \\`,
-    `   ${word(emu)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -accel on -no-snapshot-load -port 5554 </dev/null >${word(`${ANDROID_ROOT}/bake.log`)} 2>&1 & ep=$!; \\`,
-    `   for i in $(seq 1 180); do [ "$(${word(adb)} -s ${serial} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ] && { booted=1; break; }; kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
-    `   [ "$booted" = "1" ] && break; \\`,
-    `   kill -9 "$ep" 2>/dev/null || true; wait "$ep" 2>/dev/null || true; \\`,
-    ` done; \\`,
-    ` [ "$booted" = "1" ] || { tail -n 40 ${word(`${ANDROID_ROOT}/bake.log`)} >&2; exit 1; }; \\`,
-    ` for cmd in "settings put global window_animation_scale 0" "settings put global transition_animation_scale 0" "settings put global animator_duration_scale 0" "settings put global stay_on_while_plugged_in 7" "svc power stayon true"; do ${word(adb)} -s ${serial} shell $cmd || true; done; \\`,
-    ` ${word(adb)} -s ${serial} emu kill || true; \\`,
-    ` for i in $(seq 1 120); do kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
-    ` ! kill -0 "$ep" 2>/dev/null || { kill -9 "$ep" 2>/dev/null || true; exit 1; }; \\`,
-    ` ${word(adb)} kill-server || true; \\`,
-    ` test -d ${word(ANDROID_SNAPSHOT)}; \\`,
+    ` && printf ${word(esc(configIni))} > ${word(`${avdDir}/config.ini`)} \\`,
+    ` && chmod -R a+rwX ${word(ANDROID_BAKED)}`,
+    `RUN if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then echo "fleetd: skipping Android snapshot bake (no KVM)" >&2; exit 0; fi; \\`,
+    ` if ! ( export ${envExports} \\`,
+    `   && ${word(adb)} start-server \\`,
+    `   && { booted=0; ep=""; \\`,
+    `     for attempt in 1 2; do \\`,
+    `       ${word(emu)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -accel on -no-snapshot-load -port 5554 </dev/null >${word(`${ANDROID_ROOT}/bake.log`)} 2>&1 & ep=$!; \\`,
+    `       for i in $(seq 1 180); do [ "$(${word(adb)} -s ${serial} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ] && { booted=1; break; }; kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
+    `       [ "$booted" = "1" ] && break; \\`,
+    `       kill -9 "$ep" 2>/dev/null || true; wait "$ep" 2>/dev/null || true; \\`,
+    `     done; \\`,
+    `     [ "$booted" = "1" ] || { tail -n 40 ${word(`${ANDROID_ROOT}/bake.log`)} >&2; false; }; } \\`,
+    `   && { for cmd in "settings put global window_animation_scale 0" "settings put global transition_animation_scale 0" "settings put global animator_duration_scale 0" "settings put global stay_on_while_plugged_in 7" "svc power stayon true"; do ${word(adb)} -s ${serial} shell $cmd || true; done; \\`,
+    `     ${word(adb)} -s ${serial} emu kill || true; \\`,
+    `     for i in $(seq 1 120); do kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
+    `     ! kill -0 "$ep" 2>/dev/null || { kill -9 "$ep" 2>/dev/null || true; false; }; } \\`,
+    `   && { ${word(adb)} kill-server || true; test -d ${word(ANDROID_SNAPSHOT)}; } \\`,
+    ` ); then echo "fleetd: Android snapshot bake failed; continuing without snapshot" >&2; rm -rf ${word(ANDROID_SNAPSHOT)}; fi; \\`,
     ` rm -f ${word(`${ANDROID_ROOT}/bake.log`)}; \\`,
-    ` chmod -R a+rwX ${word(ANDROID_BAKED)}`,
+    ` chmod -R a+rwX ${word(ANDROID_BAKED)} 2>/dev/null || true; \\`,
+    ` chmod 644 ${word(`${ANDROID_BAKED}/emulator-home/adbkey`)} ${word(`${ANDROID_BAKED}/emulator-home/adbkey.pub`)} 2>/dev/null || true`,
   ].join("\n");
 }
 

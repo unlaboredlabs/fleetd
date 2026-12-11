@@ -266,11 +266,34 @@ export function startScript(pidFile: string, options: { cold?: boolean } = {}): 
 const booted = async (box: AndroidBox) =>
   (await sh(box, `${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null || true`, 30).catch(() => "")).trim() === "1";
 
-const emulatorAlive = async (box: AndroidBox) =>
-  (await sh(box, `if [ -f ${shq(PID_FILE)} ] && kill -0 "$(cat ${shq(PID_FILE)})" 2>/dev/null; then echo alive; fi`, 15).catch(() => "")).trim() === "alive";
+const emulatorAlive = async (box: AndroidBox, pidFile = PID_FILE) =>
+  (await sh(box, `if [ -f ${shq(pidFile)} ] && kill -0 "$(cat ${shq(pidFile)})" 2>/dev/null; then echo alive; fi`, 15).catch(() => "")).trim() === "alive";
 
 const hasQuickBootSnapshot = async (box: AndroidBox) =>
   (await sh(box, `if [ -d ${shq(`${boxSdk().avdHome}/${AVD}.avd/snapshots/default_boot`)} ]; then echo yes; fi`, 15).catch(() => "")).trim() === "yes";
+
+/** Starts the emulator from the baked Quick Boot snapshot when present (falling back to a clean cold boot if the
+ * snapshot is missing or rejected) and waits until `sys.boot_completed=1`. */
+export async function bootEmulator(box: AndroidBox, pidFile = PID_FILE, upMs = timing.upMs): Promise<void> {
+  let tryingSnapshot = await hasQuickBootSnapshot(box);
+  await sh(box, startScript(pidFile, { cold: !tryingSnapshot }));
+  const deadline = Date.now() + upMs;
+  while (!(await booted(box))) {
+    if (tryingSnapshot && !(await emulatorAlive(box, pidFile))) {
+      // Snapshot load failed and the emulator exited; fall back to a clean cold boot.
+      tryingSnapshot = false;
+      await stopEmulator(box);
+      await sh(box, startScript(pidFile, { cold: true }));
+      continue;
+    }
+    if (Date.now() > deadline) {
+      const log = await sh(box, `tail -c 800 ${shq(`${BOX_ROOT}/emulator.log`)} 2>/dev/null || true`).catch(() => "");
+      await stopEmulator(box);
+      throw new Error(`the emulator in the sandbox didn't boot within ${upMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
+    }
+    await Bun.sleep(timing.pollMs);
+  }
+}
 
 /**
  * The box's emulator, booted, with everything that drives it fetched: if the hosted image baked the AVD and its
@@ -289,24 +312,7 @@ export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> 
   ).catch(() => "");
   if (upAndBooted.trim() === "ready") return { reattached: true };
   await stopEmulator(box);
-  let tryingSnapshot = await hasQuickBootSnapshot(box);
-  await sh(box, startScript(PID_FILE, { cold: !tryingSnapshot }));
-  const deadline = Date.now() + timing.upMs;
-  while (!(await booted(box))) {
-    if (tryingSnapshot && !(await emulatorAlive(box))) {
-      // Snapshot load failed and the emulator exited; fall back to a clean cold boot.
-      tryingSnapshot = false;
-      await stopEmulator(box);
-      await sh(box, startScript(PID_FILE, { cold: true }));
-      continue;
-    }
-    if (Date.now() > deadline) {
-      const log = await sh(box, `tail -c 800 ${shq(`${BOX_ROOT}/emulator.log`)} 2>/dev/null || true`).catch(() => "");
-      await stopEmulator(box);
-      throw new Error(`the emulator in the sandbox didn't boot within ${timing.upMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
-    }
-    await Bun.sleep(timing.pollMs);
-  }
+  await bootEmulator(box, PID_FILE, timing.upMs);
   // Settled for automation, as the node's own device is (../device/sdk.ts snapshot).
   const adb = shq(boxSdk().adb);
   await sh(box, ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"].map((k) => `${adb} -s ${SERIAL} shell settings put global ${k} 0`).join("; "), 60).catch(() => "");
