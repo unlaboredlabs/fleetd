@@ -167,7 +167,7 @@ export const SUBAGENT_TEXT =
   "The agent started a subagent of its own, which fleetd doesn't allow: fleetd ended the turn. Agents start helpers only with fleetd's own tools.";
 
 /** Why a send still waiting when the agent's process ended for its subagent fails: the node keeps it for the next. */
-const CLOSED_TEXT = "fleetd ended the agent's process to stop the subagent it ran; the next message starts it again.";
+export const CLOSED_TEXT = "fleetd ended the agent's process to stop the subagent it ran; the next message starts it again.";
 
 /** True when one of `rules` names the call, as Claude reads them: `Edit`, `Bash(git *)`, and `mcp__fleetd` for every
  * tool of the server. */

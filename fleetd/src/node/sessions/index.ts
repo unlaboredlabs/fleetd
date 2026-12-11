@@ -82,6 +82,7 @@ import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
+import { CLOSED_TEXT } from "../runner/host/acp.ts";
 import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
@@ -2431,6 +2432,10 @@ export class SessionService {
       // message itself.
       const unread = failure.apiStatus === undefined && this.store.runs(id).some((r) => r.id === runId && r.status === "starting");
       if (unread && claude.sessionInUse(failure.message) && this.#resendRefused(id, live, runId)) return;
+      // The agent's process ended for the subagent the turn before it ran (host/acp.ts): its message goes again at once,
+      // in a new one, as the same run.
+      const waiting = this.store.runs(id).some((r) => r.id === runId && (r.status === "queued" || r.status === "starting"));
+      if (waiting && failure.message.includes(CLOSED_TEXT) && this.#resendRefused(id, live, runId)) return;
       // A claude older than the flag: the start goes again, the rules in the message.
       if (unread && claude.promptFileUnknown(failure.message)) {
         this.#noPromptFile = true;
