@@ -267,17 +267,6 @@ export class AcpDriver {
    * comes, wakes the agent by itself. */
   #background = new Map<string, Tool>();
   #toolCalls = new Map<string, number>();
-  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd compacts
-   * it at the turn's next call, else before the next turn's prompt. agy alone compacts a Gemini conversation only
-   * near 540k, whatever AGY_CLI_AUTO_COMPACT_OVERRIDE says (`agy acp` never reads it). */
-  #over = false;
-  /** A `/compact` fleetd sent for run `runId`: `then` goes as that run's prompt once the compaction and the run's
-   * prompt it ended (`running` until it answers) have both answered (`done`), so the run goes on as one. */
-  #compacting: { runId: string; then: string; running: boolean; done: boolean } | undefined;
-  /** The usage of run `runId`'s prompts and compactions so far, added to its last prompt's at its end. */
-  #carried: { runId: string; usage: RunUsage } | undefined;
-  /** A run whose compaction agy refused tries no other. */
-  #noCompact: string | undefined;
   #asks = new Map<string, Ask>();
   /** Session options still to set, in order: agy applies a set as it comes, so one sent before the last is answered
    * lands on the model as it was (a thinking level set before the model's switch picked another model). */
@@ -304,6 +293,17 @@ export class AcpDriver {
   #limit: { tries: number; since: number; said: string } | undefined;
   /** The turn was cancelled on a limit fx kept trying: it ends Failed with this, never Interrupted. */
   #limited: string | undefined;
+  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd compacts
+   * it at the turn's next call, else before the next turn's prompt. agy alone compacts a Gemini conversation only
+   * near 540k, whatever AGY_CLI_AUTO_COMPACT_OVERRIDE says (`agy acp` never reads it). */
+  #over = false;
+  /** A `/compact` fleetd sent for run `runId`: `then` goes as that run's prompt once the compaction and the run's
+   * prompt it ended (`running` until it answers) have both answered (`done`), so the run goes on as one. */
+  #compacting: { runId: string; then: string; running: boolean; done: boolean } | undefined;
+  /** The usage of run `runId`'s prompts and compactions so far, added to its last prompt's at its end. */
+  #carried: { runId: string; usage: RunUsage } | undefined;
+  /** A run whose compaction agy refused tries no other. */
+  #noCompact: string | undefined;
   readonly #fx: boolean;
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
