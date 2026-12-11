@@ -28,7 +28,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { Host } from "./host.ts";
+import { Host, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
 import { installShim, launchEnv, refreshForwarders } from "./shim.ts";
@@ -56,9 +56,18 @@ export function startedIn(node: Node, session: string): string | undefined {
 export const host = (node: Node, given?: Host) =>
   node.area("mac_tool.host", (n) => {
     if (given) return given;
-    if (!isAgentsMac(n)) return new Host(join(n.home, "mac", "work"), loadOrCreateBoxKey(n.home));
+    if (!isAgentsMac(n)) {
+      const h = new Host(join(n.home, "mac", "work"), loadOrCreateBoxKey(n.home));
+      if (process.platform === "darwin") h.pruneTaskSims = (tasks, recorded, skip) => pruneTaskSimulators(tasks, recorded, skip);
+      return h;
+    }
     const h = new Host(join(homeDir(), "work"), loadOrCreateBoxKey(n.home));
     h.xcodeData = join(homeDir(), "Library", "Developer", "Xcode", "DerivedData");
+    h.cacheHome = homeDir();
+    if (process.platform === "darwin") {
+      h.pruneUnavailableSims = () => pruneUnavailableSims();
+      h.pruneTaskSims = (tasks, recorded, skip) => pruneTaskSimulators(tasks, recorded, skip);
+    }
     return h;
   });
 export const client = (node: Node) =>

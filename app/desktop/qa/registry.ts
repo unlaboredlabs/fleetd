@@ -120,6 +120,10 @@ export const fixtures = [
   // ...and with each bot in its own colour and body: the landing page's hero (W847).
   "showcase-hero",
   "showcase-simple",
+  // ...and its lead texting billing's: the landing page's Agents message each other section.
+  "showcase-relay",
+  // ...and its three PRs reviewed by three models, each at its own time: the landing page's What is a software factory?
+  "showcase-factory",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
   "reviews-council",
 ] as const;
