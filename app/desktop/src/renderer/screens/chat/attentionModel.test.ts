@@ -25,6 +25,16 @@ const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
 
 describe("what the lead waits on", () => {
+  it("counts a new bot's first message, three tasks then one ask, as one question", () => {
+    const first =
+      "ledger is bookkeeping in Go.\n\n1. Lay out the module. Medium.\n2. Add CI. Small.\n3. Write the quick start. Small.\n\n" +
+      '```fleetd-block\n{"v":1,"kind":"ask","question":"Start on one?","options":["Do #1","Do #2","Do #3"]}\n```';
+    // As the hub splits it: its words, the list, the block.
+    const list = first.indexOf("1."), fence = first.indexOf("```");
+    const parts = [{ start: 0, end: list }, { start: list, end: fence }, { start: fence, end: first.length, block: { v: 1, kind: "ask", question: "Start on one?", options: ["Do #1", "Do #2", "Do #3"] } }];
+    const split = item("i", "lead", first, at(19, 9, 2), { message: { parts } as unknown as ChatMessage });
+    expect(waitingOn([split], LOADED, NOW, "UTC")).toEqual({ what: "1 question, asked at 09:02", targets: [{ id: "i", part: "2" }], question: "i" });
+  });
 
   it("puts an open approval or secret first, and goes to each in turn from the oldest", () => {
     const items = [item("b", "lead", QUESTIONS), inline("g1", "gated", "open"), inline("s1", "secret", "open"), inline("g2", "gated", "open"), inline("g0", "gated", "ran")];

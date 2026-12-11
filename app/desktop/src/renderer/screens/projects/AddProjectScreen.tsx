@@ -17,7 +17,7 @@ import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useTool
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
 import { useBotLocked } from "../settings/botAdmin";
-import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
+import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT } from "../settings/whoMergesModel";
 import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
@@ -340,7 +340,7 @@ function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
       ) : (
         <Switch
           label={NEW_BOT_MERGES_SWITCH}
-          description={NEW_BOT_MERGES[merges]}
+          description={NEW_BOT_MERGES_WHAT}
           checked={merges === "fleetd"}
           onCheckedChange={(on) => setMerges(on ? "fleetd" : "people")}
         />

@@ -4,7 +4,7 @@
 import { ioMessage } from "../cli/common.ts";
 import { refreshOwnUnit } from "../cli/setup/units.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { runNodeAction } from "./actions/index.ts";
@@ -43,7 +43,7 @@ import { broker, screenHooks } from "./browser/index.ts";
 import { router as screens } from "./device/router.ts";
 import { sandboxesOf } from "./sandbox/hosted.ts";
 import { keepTokens, useGithubTokens } from "./repos/github.ts";
-import { CAP_AGENTS_MAC } from "../shared/node_link.ts";
+import { CAP_AGENTS_MAC, JOIN_USES_FILE } from "../shared/node_link.ts";
 import { CAP_RUNNER, RUNNER_NAME } from "../shared/sandbox.ts";
 import { router as sessionRoute } from "./session_route/index.ts";
 import { ANSWER_WAIT_MS, HEALTH_WAIT_SECS, markAnswered, markUp } from "../update/finish.ts";
@@ -74,7 +74,7 @@ const runnerNoCommands = (): string =>
 
 /** What the hub's runner leaves out of the core's capabilities: installing, signing in to or updating a Claude Code or
  * fleetd of its machine's (its boxes have their own, and it updates with the hub that starts it). */
-const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN];
+const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY];
 
 /** Every capability the Bun node lists in its hello: what its modules take. */
 export const CAPABILITIES = [
@@ -84,7 +84,7 @@ export const CAPABILITIES = [
   CAP.LANDED_LOG, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.FX, CAP.ONEPASSWORD,
   CAP.ONEPASSWORD_CARDS, CAP.CLAUDE_MODELS, CAP.PROVIDER_MODELS, CAP.MODEL_TEST, CAP.BUILD_BUN, CAP.VAULT, CAP.LAUNCH_AHEAD, CAP.REJOIN, CAP.MCP_TAILNET,
   CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN,
-  CAP.BACKGROUND_UNTIL,
+  CAP.BACKGROUND_UNTIL, CAP.GIT_IDENTITY,
 ];
 
 /** A hash of the OS's id for this computer (fingerprint.rs): the hub never enrolls a second computer under one id. */
@@ -369,7 +369,15 @@ async function enrollNode(home: string, config: NodeConfig, enrollToken: string)
       machineFingerprint: machineFingerprint(),
       enrollToken,
       joinWithinMs: JOIN_WAIT_MS,
-      onEnrolled: (machineId) => {
+      onEnrolled: (machineId, uses) => {
+        // What the workspace said this machine sets up, for the fleetd init --join that ran this (cli/setup/wizard.ts).
+        // A hub too old to say leaves none, so an earlier join's answer isn't read as this one's.
+        try {
+          if (uses !== undefined) writeFileSync(join(home, JOIN_USES_FILE), `${JSON.stringify(uses)}\n`);
+          else rmSync(join(home, JOIN_USES_FILE), { force: true });
+        } catch (error) {
+          console.warn(`cannot keep what the workspace uses: ${String(error)}`);
+        }
         const renamed = machineId !== config.machineId && isMachineId(machineId);
         const name = renamed && config.name === config.machineId ? machineId : config.name;
         try {
@@ -723,6 +731,7 @@ export async function startNode(
           if (sandboxes) return void sandboxes.check(frame as unknown as NodeAction).then((r) => ctx.send({ t: "node_action_result", ...r }), logFailed("node_action"));
         }
         void runNodeAction(frame as unknown as NodeAction, {
+          sessionEnv: sessions.config.baseEnv,
           hold: () => sessions.hold(),
           unhostedMidStep: () => sessions.unhostedMidStep(),
           scoped: async () => (await currentScope()) !== undefined,

@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import type { ToolInput, ToolName, ToolOutput } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer } from "../../src/data/react";
-import { sentence } from "../onboarding/form";
+import { sentence } from "../onboarding/reach";
 
 /** A call's refusal as Settings shows it: what happened, then what to do, each a sentence of its own. */
 export const errorText = (e: unknown): string => {

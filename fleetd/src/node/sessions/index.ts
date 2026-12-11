@@ -27,6 +27,8 @@ import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
+import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
+import { ensureGh, ghMissing, githubCheckout } from "../runner/gh_first.ts";
 import * as fx from "../runner/fx.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
@@ -45,7 +47,7 @@ import * as orderTokens from "../order_token.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVarsForSpawn, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
+import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderVar, orderVarsForSpawn, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -105,6 +107,14 @@ import {
   type ThreadMessage,
   type FailureClass,
 } from "./types.ts";
+import { isGithubToken } from "../repos/github.ts";
+
+/** The order's GH_TOKEN (hub/github_app/sessions.ts) when it is one GitHub takes, not a placeholder: what the node's
+ * own fetches and pushes for the order's sessions go with, so a joined machine needs no GitHub login of its own. */
+function orderGithubToken(home: string, projectId: string, orderId: string): string | undefined {
+  const token = orderVar(home, projectId, orderId, "GH_TOKEN");
+  return isGithubToken(token) ? token : undefined;
+}
 
 const SNAPSHOT_WINDOW = 200;
 const DELTA_EVERY_MS = 100;
@@ -1257,7 +1267,12 @@ export class SessionService {
   async #projectRemove(projectId: string, removeWorktrees: boolean, erase: boolean, removeFolder: boolean): Promise<SessionOutput> {
     const project = this.store.project(projectId);
     const ids = this.store.sessions().filter((r) => r.summary.projectId === projectId);
-    for (const row of ids) if (this.#live.has(row.summary.sessionId)) await this.#stop(row.summary.sessionId, false, "the bot was removed");
+    // All at once: a busy agent's claude takes its few seconds' grace to stop, and one after another a bot with many
+    // took that many times as long.
+    const stopping = ids.filter((row) => this.#live.has(row.summary.sessionId)).map((row) => this.#stop(row.summary.sessionId, false, "the bot was removed"));
+    const stopped = await Promise.allSettled(stopping);
+    const failed = stopped.find((s): s is PromiseRejectedResult => s.status === "rejected");
+    if (failed) throw failed.reason;
     // Its agents' tasks end with it, and what their sessions left running too: after the answer, one at a time, so a
     // bot with hundreds of agents' sessions answers its delete at once rather than past the hub's wait.
     // Its worktrees and folder go after them, as before.
@@ -1376,20 +1391,23 @@ export class SessionService {
     const earlier = ws.type === "worktree" && ws.fromSession ? this.store.session(ws.fromSession) : undefined;
     const taken = earlier?.local.baseRef && ws.type === "worktree" && earlier.local.branch === ws.branch ? earlier : undefined;
     stages.done("checks");
+    // The order's GitHub token, which the workspace hands this machine at the task's launch: its fetches go with it, so
+    // a private repo's base is fresh on a machine with no GitHub login of its own.
+    const githubToken = launch.orderId ? orderGithubToken(this.home, launch.projectId, launch.orderId) : undefined;
     // A review reads its PR's head when the remote publishes it, else the base; its prompt has it check. The head the
     // hub named needs no remote when this machine has its commit (its writer pushed from here); else the remote is
     // asked while the base fetches.
     const head =
       ws.type === "detached" && ws.pr
         ? Promise.resolve(ws.head ? worktree.knownCommit(root, ws.head) : undefined)
-            .then((known) => known ?? worktree.prHead(root, ws.pr!))
+            .then((known) => known ?? worktree.prHead(root, ws.pr!, githubToken))
             .catch((error: Error) => {
               console.warn(`${nowIso()} WARN worktree at the base, not ${ws.pr}'s head {"sessionId":"${id}","error":${JSON.stringify(error.message)}}`);
               return undefined;
             })
         : undefined;
     let base: worktree.Base | undefined;
-    if (ws.type !== "root" && !taken) base = await worktree.freshBase(root, ws.baseRef);
+    if (ws.type !== "root" && !taken) base = await worktree.freshBase(root, ws.baseRef, undefined, githubToken);
     const prHead = await head;
     stages.done("fetch");
     // A retry that arrived while this one fetched.
@@ -1613,8 +1631,68 @@ export class SessionService {
       );
       return recorded.queued;
     }
+    // A start that first installs its agent program on this machine (the first Claude, Antigravity or OpenAI session
+    // since it joined without it) says so while it does, as a hosted start says its steps.
+    const installing = !this.#live.has(id) && provider === undefined && row !== undefined ? this.#installing(row.summary.model, row.local.cwd) : undefined;
+    if (installing !== undefined) {
+      const end = this.#installProgress(id, runId, installing);
+      void send().then(
+        () => end(true),
+        () => end(false),
+      );
+      return recorded.queued;
+    }
     await send();
     return recorded.queued;
+  }
+
+  /** What a local start of `model` in the checkout `cwd` installs first, by name: its agent program, and gh for a
+   * GitHub checkout (#spawn); undefined when all is here (or can't be installed). */
+  #installing(model: string | undefined, cwd: string): string | undefined {
+    const agent =
+      model !== undefined && antigravity.agyModel(model) !== undefined
+        ? antigravity.found() === undefined
+          ? "Antigravity"
+          : undefined
+        : model !== undefined && fx.fxModel(model) !== undefined
+          ? fx.found() === undefined
+            ? "fx for OpenAI's models"
+            : undefined
+          : claudeAt(this.config.claudeBin) === undefined && installsItself()
+            ? "Claude Code"
+            : undefined;
+    const gh = ghMissing() && githubCheckout(cwd) ? "gh" : undefined;
+    return agent !== undefined && gh !== undefined ? `${agent} and gh` : (agent ?? gh);
+  }
+
+  /** The run's progress line while its start installs `what` on this machine (#installing), as #hostedProgress's. */
+  #installProgress(id: string, runId: string, what: string): (started: boolean) => void {
+    const itemId = `starting-${runId}`;
+    const startedAt = nowIso();
+    const text = `Installing ${what} on this machine (first time)`;
+    const put = (status: "running" | "completed" | "failed") => {
+      try {
+        this.update(id, (c) =>
+          this.#putItem(c, {
+            id: itemId,
+            runId,
+            status,
+            title: "Starting",
+            startedAt,
+            ...(status === "running" ? {} : { completedAt: c.at }),
+            updatedAt: c.at,
+            kind: { type: "starting", text, step: "session", startedAt },
+          }),
+        );
+      } catch {}
+    };
+    put("running");
+    let ended = false;
+    return (started) => {
+      if (ended) return;
+      ended = true;
+      put(started ? "completed" : "failed");
+    };
   }
 
   /** The run's progress line while the session's hosted computer starts (place/hosted_steps.ts): one item whose words
@@ -1744,6 +1822,15 @@ export class SessionService {
     }
     stages.done("worktree");
     if (!existsSync(row.local.cwd)) throw invalid(`the session's workspace ${row.local.cwd} is missing`);
+    // A GitHub repo added after this machine joined without gh: the agent's gh (order_token.ts) needs one to run, so its
+    // first session installs it (the chat shows it, #send), before the session's PATH is read. Not fatal: the agent's
+    // other work goes on, and its gh says it isn't there.
+    if (hostedOf(row.local.hosted) === undefined && ghMissing() && githubCheckout(row.local.cwd)) {
+      await ensureGh().then(
+        () => stages.done("gh install"),
+        (error: Error) => console.warn(`${nowIso()} WARN ${error.message}`),
+      );
+    }
     const spec = await this.#spec(row, resume, env);
     // The agent hears that its worktree was rebuilt before anything else, so it checks what is left; and a claude
     // without the system prompt file, its rules; then which MCP servers this start left out (`#spec`).
@@ -1763,6 +1850,23 @@ export class SessionService {
     if (agy && provider !== undefined) throw new Refusal("runner_unavailable", "Antigravity agents run on this workspace's own machines, not in hosted sandboxes yet");
     if (onFx && provider !== undefined) throw new Refusal("runner_unavailable", "OpenAI agents run on this workspace's own machines, not in hosted sandboxes yet");
     const agent = agy ? await this.#antigravity(row, spec, mark) : onFx ? await this.#fx(row, spec, mark) : undefined;
+    // A machine that joined with only what its workspace's models needed has no Claude Code: its first Claude session
+    // installs it (the chat shows it, #send), never a command for the person to copy.
+    if (!agent && provider === undefined) {
+      const found = claudeAt(this.config.claudeBin);
+      if (found === undefined && installsItself()) {
+        try {
+          this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+        } catch (error) {
+          throw new Refusal("runner_unavailable", (error as Error).message);
+        }
+        stages.done("claude install");
+        void this.runnerInfo().catch(() => {});
+      } else if (found !== undefined && found !== this.config.claudeBin && !this.config.claudeBin.includes("/")) {
+        // The node started before the join installed it: the bare `claude` it looked for is a path now.
+        this.config.claudeBin = found;
+      }
+    }
     const place = pick({ sessionId: id, dir: spec.hostDir!, role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(provider ? { hosted: provider } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     const launch = {
       fleetd: this.config.fleetd,
@@ -3478,6 +3582,17 @@ export class SessionService {
         if (onAccount.login === "logged_in") info = onAccount;
       } catch {}
     }
+    // No Claude Code here (the machine joined for another company's models, or before `fleetd init --join` installed
+    // it). With a Claude account the workspace sealed it, its first Claude session installs Claude Code and runs on
+    // that account, so nothing holds it back now. Without one, what it lacks is a Claude login, not a command to run:
+    // read as logged out, the apps ask to connect a model (hub/link/server.ts verdictOf).
+    if (info.version === undefined && installsItself() && claudeAt(this.config.claudeBin) === undefined) {
+      if (held(this.home)) info.installsOnUse = true;
+      else {
+        info.login = "logged_out";
+        delete info.problem;
+      }
+    }
     // Behind a proxy the login is the proxy's, fixed where nothing here changes: any probe that finds it logged in
     // clears a refusal, as before.
     this.#healthChanged((h) => h.probed(info, started, info.proxy === undefined ? key : undefined));
@@ -3680,7 +3795,7 @@ export class SessionService {
         await checkpoint(id);
         if (!(await boxReadyToPush(id, branch))) return;
       }
-      const outcome = await pushTaskBranch(cwd, branch);
+      const outcome = await pushTaskBranch(cwd, branch, row.local.orderId ? orderGithubToken(this.home, row.summary.projectId, row.local.orderId) : undefined);
       if (outcome === "pushed") {
         console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${branch}"}`);
       }

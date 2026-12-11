@@ -11,7 +11,7 @@
 import type { AgentLane, LiveLane, Machine, MachineLive, PrRef, ProjectChatState, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { AgentRow } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
-import { chatItems, emptyChat, type ChatItem, type ChatSend } from "./chat";
+import { chatItems, emptyChat, retrying, type ChatItem, type ChatSend } from "./chat";
 import { projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { leadLaneId } from "../../../shared/turnWords";
 
@@ -402,8 +402,8 @@ const noSends: readonly ChatSend[] = [];
  */
 export const selectChat = perKey((key) =>
   memo(
-    (s) => [s.fresh, s.chats[key], s.chatSends[key] ?? noSends, s.asOf, s.chatWindows?.[key]],
-    (fresh, chat, sends, asOf, w): ChatView | undefined => {
+    (s) => [s.fresh, s.chats[key], s.chatSends[key] ?? noSends, s.asOf, s.chatWindows?.[key], retrying(s.chatStates[key])],
+    (fresh, chat, sends, asOf, w, again): ChatView | undefined => {
       if (chat === undefined || (!chat.loaded && chat.cached !== true)) return undefined;
       const held = !fresh || !chat.loaded;
       if (w !== undefined && !held) {
@@ -418,7 +418,7 @@ export const selectChat = perKey((key) =>
         };
       }
       return {
-        items: chatItems(chat, sends),
+        items: chatItems(chat, sends, again),
         hasOlder: chat.hasOlder,
         loadingOlder: chat.loadingOlder,
         error: chat.error,

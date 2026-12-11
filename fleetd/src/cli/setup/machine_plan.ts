@@ -208,6 +208,8 @@ export type MachineAddInput = {
   machineId: string;
   hubUrl: string;
   gitIdentity?: GitIdentity;
+  /** setup derived `gitIdentity` (setup.json's gitIdentityDerived): the workspace may replace it with GitHub's. */
+  gitIdentityDerived?: boolean;
   binaryDigest: string;
   binaryTarget: [string, string];
   version: string;
@@ -215,6 +217,9 @@ export type MachineAddInput = {
   service: boolean;
   claudeConfigDir?: string;
   mac: boolean;
+  /** A machine joining by itself (`fleetd init --join`): Claude Code may be missing. The join installs it when the
+   * workspace runs Claude (cli/setup/wizard.ts), else its node does at the first Claude session (runner/claude_first.ts). */
+  claudeLater?: boolean;
 };
 
 export type Stdin = { kind: "text"; label: string; text: string } | { kind: "binary" } | { kind: "enrollToken" };
@@ -293,7 +298,9 @@ export function verdictFix(v: Verdict): string {
   return "";
 }
 
-const gitIdentityEnv = (id?: GitIdentity): [string, string][] =>
+/** The author a node's agents commit as. `derived`: setup derived it (not the person's --git-identity), so the
+ * workspace may replace it with the GitHub account connected later. */
+export const gitIdentityEnv = (id?: GitIdentity, derived = false): [string, string][] =>
   id === undefined
     ? []
     : [
@@ -301,6 +308,7 @@ const gitIdentityEnv = (id?: GitIdentity): [string, string][] =>
         ["GIT_AUTHOR_EMAIL", id.email],
         ["GIT_COMMITTER_NAME", id.name],
         ["GIT_COMMITTER_EMAIL", id.email],
+        ...(derived ? ([["FLEETD_GIT_IDENTITY_DERIVED", "1"]] as [string, string][]) : []),
       ];
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -321,7 +329,7 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   }
   if (/\s/.test(facts.home)) throw new Error(`the machine's home (${facts.home}) must not contain spaces`);
   const claude = input.mac ? undefined : facts.claude;
-  if (!input.mac && claude === undefined) {
+  if (!input.mac && claude === undefined && input.claudeLater !== true) {
     throw new Error(
       `claude is not installed on the machine; fleetd runs its agents through it. Fix: on the machine, run ${CLAUDE_INSTALL}`,
     );
@@ -333,13 +341,14 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   const unitFile = (role: Role) => unitPath(platform, dirs, role);
   const services = new ServiceManager(platform, facts.uid, unitFile);
   // ~/.local/bin holds the gh the join installs (gh_join.ts), ahead of an older one of the machine's.
-  const pathDirs = [l.binDir, claude !== undefined ? dirname(claude) : `${l.nodeHome}/mac/node/bin`];
+  // Without claude yet, ~/.local/bin (below) is where Claude Code's installer puts it.
+  const pathDirs = [l.binDir, ...(claude !== undefined ? [dirname(claude)] : input.mac ? [`${l.nodeHome}/mac/node/bin`] : [])];
   for (const d of [`${facts.home}/.local/bin`, ...facts.path.split(":")]) if (d !== "" && !pathDirs.includes(d)) pathDirs.push(d);
   const env: [string, string][] = [
     ["HOME", facts.home],
     ["PATH", pathDirs.join(":")],
     ["LANG", "C.UTF-8"],
-    ...gitIdentityEnv(input.gitIdentity),
+    ...gitIdentityEnv(input.gitIdentity, input.gitIdentityDerived === true),
   ];
   const nodeSpec: ServiceSpec = {
     role: "node",
@@ -423,7 +432,7 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   const runByHand = input.service
     ? undefined
     : `${env
-        .filter(([k]) => k.startsWith("GIT_"))
+        .filter(([k]) => k.startsWith("GIT_") || k.startsWith("FLEETD_GIT_"))
         .map(([k, v]) => `${k}=${q(v)}`)
         .join(" ")} ${q(l.bin)} node run --home ${q(l.nodeHome)}`.trimStart();
   // Linger, and systemd starting the user's manager again when it stops (a SIGTERM to it): only root can arrange

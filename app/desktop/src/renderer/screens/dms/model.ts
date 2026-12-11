@@ -176,6 +176,5 @@ export function withDms<S extends { readonly at: string; readonly kind: string }
   return out;
 }
 
-/** "8 DMs between agents", or nothing when there are none. */
-export const countWords = (total: number | undefined): string | undefined =>
-  total === undefined || total <= 0 ? undefined : `${total.toLocaleString("en-US")} ${total === 1 ? "DM" : "DMs"} between agents`;
+// The chat's island says the count from the first chat on, without the rest of this module.
+export { countWords } from "./count";

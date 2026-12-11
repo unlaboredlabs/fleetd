@@ -1,6 +1,7 @@
 // A status row's keys, the events that change one, its clock text and its state word, without the hub (rows.ts reads
 // the facts).
-import type { HubEventType, MachineStatus, ProjectRef, ProjectRowState } from "../../shared/contracts.ts";
+import type { BlockedFix, HubEventType, MachineStatus, ProjectRef, ProjectRowState } from "../../shared/contracts.ts";
+import { CONNECT_MODEL } from "../leads/placement.ts";
 import { isoMs } from "../store/time.ts";
 
 export const DAY_MS = 24 * 3_600_000;
@@ -78,6 +79,11 @@ export type MachineFacts = {
   leadMoved?: boolean | undefined;
   /** No eligible machine in the workspace is online to run leads right now (self-hosted waiting state). */
   noMachine?: boolean | undefined;
+  /**
+   * What stops its lead is that no model is connected (placement.ts leadBlocker "model", or its machine degraded with
+   * `degradedCause` "claude_login"): the machine itself is online, and connecting a model is all it takes.
+   */
+  needsModel?: boolean | undefined;
 };
 
 /**
@@ -86,6 +92,7 @@ export type MachineFacts = {
  */
 export function machineBlock(f: MachineFacts): string | undefined {
   if (f.leadMoved === true) return undefined;
+  if (f.needsModel === true && (f.noMachine === true || f.status === "degraded")) return CONNECT_MODEL;
   if (f.noMachine === true) return "No machine is online";
   const why = f.degradedReason?.trim();
   const cant = why ? `${f.name} can't run agents: ${why.replace(/\.+$/, "")} (see Machines)` : `${f.name} can't run agents (see Machines)`;
@@ -94,4 +101,18 @@ export function machineBlock(f: MachineFacts): string | undefined {
   if (f.usagePaused !== undefined) return f.usagePaused;
   if (f.usageHit !== undefined) return f.usageHit === null ? `usage limit reached on ${f.name}` : `usage limit reached on ${f.name} until ${f.usageHit}`;
   return f.paused;
+}
+
+/**
+ * The one action that fixes `machineBlock`'s reason, for the button beside it: Connect for a model, Open machine for one
+ * offline or degraded, Resume for a usage pause. Undefined while nothing blocks, or nothing the person does fixes it
+ * (a usage window claude rejected resets by itself).
+ */
+export function machineFix(f: MachineFacts): BlockedFix | undefined {
+  const reason = machineBlock(f);
+  if (reason === undefined) return undefined;
+  if (reason === CONNECT_MODEL) return "connect_model";
+  if (f.noMachine === true || f.status === "offline" || f.status === "degraded") return "open_machine";
+  if (f.usagePaused !== undefined) return "resume";
+  return undefined;
 }

@@ -50,6 +50,8 @@ const mount = async (
   const answers: Readonly<Record<string, unknown>> = {
     status_get: { rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...row }] },
     orders_board: { orders: [] },
+    // Get started's count, which Connect reads (start/state).
+    antigravity_status: { machines: [] },
     ...(at.hubInfo === undefined ? {} : { hub_info: at.hubInfo }),
     ...(at.dms === undefined ? {} : { agent_messages: { messages: [], total: at.dms, more: false } }),
     ...(at.screens === undefined ? {} : { browser_sessions: { sessions: at.screens, retention: { retentionDays: 30, maxGbPerProject: 20 } }, agents_list: { at: AT, agents: [] } }),
@@ -131,6 +133,21 @@ it("opens the machine from the blocked pill while its machine is offline, for an
   await mount({ state: "blocked", blockedReason: "devbox is offline" }, undefined, { machine: "offline", hubInfo: { admin: false } });
   expect(line()).toBe("Blocked: devbox is offline");
   expect(host.querySelector("[data-attention] button")).toBeNull();
+});
+
+it("says Connect a model, with Connect, when no model is what blocks it: never Open machine for a machine that is fine", async () => {
+  window.location.hash = "";
+  await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded" });
+  expect(line()).toBe("Blocked: Connect a model to start" + "Connect");
+  for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
+  act(() => host.querySelector<HTMLButtonElement>("[data-attention] button")?.click());
+  expect(["start", "settings"]).toContain(parseHash(window.location.hash).id);
+  // A bot that has said nothing yet says it on its card, Connect under it, and no starters to send into the block.
+  act(() => root?.unmount());
+  await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded", messages: [], open: true });
+  const card = host.querySelector("[data-entry=empty]");
+  expect(card?.querySelector("h2")?.textContent).toMatch(/^Connect a model (and I’ll start|to start)$/u);
+  expect(card?.querySelector("button")?.textContent).toBe("Connect");
 });
 
 it("takes a chat's place kept across a restart only from the live chat, not the cached page shown while the hub connects", async () => {

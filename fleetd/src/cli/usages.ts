@@ -94,10 +94,11 @@ export const AUDIT_USAGE = `  audit [--person <name|personId>] [--bot <name>] [-
 export const GITHUB_APP_USAGE = `  github-app
              the workspace's own GitHub App: where it is installed and how its last test went
   github-app create [--org <org>] [--name <name>] [--port <port>]
-             create the App on GitHub with nothing to copy: opens a page on this machine
-             (127.0.0.1) that sends GitHub the App's settings; press Create on GitHub and the
-             workspace keeps its keys, stored encrypted. From another computer, forward the port
-             first: ssh -L <port>:127.0.0.1:<port> <this machine>
+             connect GitHub in one trip: makes the workspace's App, installs it on the repos you
+             pick and signs you in, opening the browser (or printing one link on this machine,
+             127.0.0.1). The workspace keeps the App's keys, stored encrypted, and your account
+             becomes the commit author unless you set one. From another computer, forward the
+             port first: ssh -L <port>:127.0.0.1:<port> <this machine>
   github-app test
              check that the App can sign in to each place it is installed, and list the repos it
              reaches

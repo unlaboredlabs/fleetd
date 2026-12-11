@@ -17,6 +17,8 @@ import {
   capToInput,
   dayWord,
   expiringSoon,
+  freeLine,
+  freeSpent,
   hours,
   money,
   noBuyWhy,
@@ -234,6 +236,8 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
             : undefined;
   const soon = expiringSoon(state, nowMs);
   const credits = money(state.credits.leftCents, state.currency);
+  // A new workspace's free $1, said quietly in its own words: what is left, and when it ends.
+  const free = freeLine(state, nowMs);
   const kept = recordingsKept(state);
   return (
     <>
@@ -250,7 +254,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
           title="Plan"
           hint={<HintLines lines={state.plans.map((p) => [p.name, planTerms(p, state.currency, state.rates)] as const)} />}
           line={[planWord(state), planLine(state, nowMs)].filter((w) => w !== null).join(" · ")}
-          control={!can ? undefined : state.plan === null ? <Plans state={state} busy={busy} open={open} /> : portal("Change plan")}
+          control={!can ? undefined : state.plan === null ? <Plans state={state} busy={busy} open={open} label={freeSpent(state) ? "Subscribe" : "Pick a plan"} /> : portal("Change plan")}
           data={{ "data-plan": state.plan?.key ?? "none" }}
         />
         {kept === null ? null : <SettingsRow reveal="hub.billing.recordings" title="Recordings" line={kept} />}
@@ -258,7 +262,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
           reveal="hub.billing.credits"
           title="Credits"
           hint="Money paid ahead for time on fleetd's computers. Your plan's included time is used first and runs out at the end of each month; credits you buy last a year."
-          line={soon === null ? `${credits} left` : `${credits} left · ${money(soon.cents, state.currency)} expire ${dayWord(soon.at, nowMs)}`}
+          line={free ?? (soon === null ? `${credits} left` : `${credits} left · ${money(soon.cents, state.currency)} expire ${dayWord(soon.at, nowMs)}`)}
           control={can ? <TopUps state={state} busy={busy} open={open} label="Add credits" /> : undefined}
         />
         {can ? (
@@ -295,18 +299,21 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
   );
 }
 
-/** Pick a plan: each the service offers, its price and agents at once beside it; one opens Stripe's checkout for it. */
-function Plans({ state, busy, open }: { state: BillingState; busy: string | null; open: (what: BillingOpen, label: string) => void }) {
+/**
+ * Pick a plan (Subscribe once the free $1 is spent): each the service offers, its price and agents at once beside it;
+ * one opens Stripe's checkout for it.
+ */
+function Plans({ state, busy, open, label }: { state: BillingState; busy: string | null; open: (what: BillingOpen, label: string) => void; label: string }) {
   return (
     <Menu>
       <MenuTrigger asChild disabled={busy !== null}>
         <Button size="sm" variant="primary">
-          {busy === "Pick a plan" ? "Opening…" : "Pick a plan"}
+          {busy === label ? "Opening…" : label}
         </Button>
       </MenuTrigger>
       <MenuContent align="end">
         {state.plans.map((p) => (
-          <MenuItem key={p.key} hint={planChoice(p, state.currency)} onSelect={() => open({ plan: p.key }, "Pick a plan")}>
+          <MenuItem key={p.key} hint={planChoice(p, state.currency)} onSelect={() => open({ plan: p.key }, label)}>
             {p.name}
           </MenuItem>
         ))}

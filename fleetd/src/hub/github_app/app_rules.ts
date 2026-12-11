@@ -27,18 +27,40 @@ export const USER_CALLBACK = "http://127.0.0.1/github/callback";
 export type Endpoints = { api: string; web: string };
 export const DEFAULT_ENDPOINTS: Endpoints = { api: "https://api.github.com", web: "https://github.com" };
 
-/** The manifest for an App named `name`, whose homepage is the hub and which sends the admin back to `redirect`. */
-export function manifest(name: string, hubUrl: string, redirect: string): Record<string, unknown> {
+/**
+ * The manifest for an App named `name`, whose homepage is the hub and which sends the admin back to `redirect`. Installing
+ * it asks the installer to sign in to it at once (`request_oauth_on_install`), so creating, installing and linking is one
+ * trip: GitHub sends that sign-in to the first callback URL, `callback` (the trip's own loopback port) when given; the
+ * port-less `USER_CALLBACK` stays for later sign-ins on any port.
+ */
+export function manifest(name: string, hubUrl: string, redirect: string, callback?: string): Record<string, unknown> {
   return {
     name,
     url: hubUrl,
     redirect_url: redirect,
-    callback_urls: [USER_CALLBACK],
-    request_oauth_on_install: false,
+    callback_urls: callback === undefined || callback === USER_CALLBACK ? [USER_CALLBACK] : [callback, USER_CALLBACK],
+    request_oauth_on_install: true,
     public: false,
     default_permissions: Object.fromEntries(GITHUB_APP_PERMISSIONS),
     default_events: [],
   };
+}
+
+/** GitHub's slug for an App's name: lowercase, each run of other characters one hyphen. */
+export const slugOf = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/** `name`, then `name 2`, `name 3`…, each within GitHub's 34 characters. */
+export function nameTries(name: string, count = 6): string[] {
+  const out = [name];
+  for (let n = 2; out.length < count; n++) {
+    const tail = ` ${n}`;
+    out.push(`${[...name].slice(0, 34 - tail.length).join("").trimEnd()}${tail}`);
+  }
+  return out;
 }
 
 /** GitHub's page that takes the manifest: an organization's, or the admin's own account's. */

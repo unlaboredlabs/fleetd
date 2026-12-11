@@ -3,7 +3,8 @@
 // read Username" after the person had already connected GitHub (launch sweep, blocker 4). So the join puts GitHub's
 // own gh release in ~/.local/bin when the machine has none, or one too old for the merge train, with no root needed,
 // and offers `gh auth login` while a person is at the terminal. Nothing here stops the join: a step that can't be done
-// is left on the list with its fix line.
+// is left on the list with its fix line. A machine that joined without gh (its workspace had no GitHub repo then)
+// gets it from the same installer at its first need (node/runner/gh_first.ts).
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,7 +138,7 @@ export const checksumFor = (sums: string, name: string) =>
     .map((l) => l.trim().split(/\s+/))
     .find((p) => p[1] === name)?.[0];
 
-async function installGh(platform: string, arch: string): Promise<{ bin: string } | { why: string }> {
+export async function installGh(platform: string, arch: string): Promise<{ bin: string } | { why: string }> {
   const asset = ghAsset(platform, arch);
   if (asset === undefined) return { why: `GitHub has no gh build fleetd installs for ${platform}-${arch}` };
   const base = `https://github.com/cli/cli/releases/download/v${GH_VERSION}`;

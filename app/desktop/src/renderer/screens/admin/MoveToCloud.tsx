@@ -393,7 +393,7 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
             : "Sign in to fleetd cloud to choose the workspace this one moves into."}
         </Text>
       ) : local.at === "signing" ? (
-        <Text tone="quiet">Finish signing in in your browser…</Text>
+        <Text tone="quiet">Continue in your browser…</Text>
       ) : local.at === "handing" ? (
         <Text tone="quiet">Starting…</Text>
       ) : (
