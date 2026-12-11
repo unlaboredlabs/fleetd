@@ -1,7 +1,7 @@
 // The workspace's OpenAI API key: openai_key_set, openai_key_test and openai_key_remove, for an owner's or admin's device,
 // kept the way the team's Gemini key is (./gemini.ts). The app seals the key to each machine's box key; the hub relays
 // each box to its node (`openai_key`) and records the fingerprint it answers, never the key. Agents on OpenAI that run on
-// the workspace's key (a lead, unrequested work, or a person who chose it) take it (node/sessions `#fx`). openai_status
+// the workspace's key (a lead, unrequested work, or a person who chose it) take it. openai_status
 // says where it is held, for the Providers page.
 import type { ClaudeSealedOn, ClaudeTest, OpenaiKey } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -106,7 +106,7 @@ const missingOn = (hub: Hub, held: ClaudeSealedOn[]) =>
     .filter((m) => !held.some((s) => s.machineId === m));
 
 /**
- * Asks the first machine online that holds `key` whether OpenAI takes it (one model list at its endpoint), and keeps the
+ * Asks the first machine online that holds `key` whether OpenAI takes it (a model list and short Responses probe at its endpoint), and keeps the
  * answer as the key's lastTest (on the key as it is now: one replaced meanwhile keeps its own). Throws a ToolError when
  * no such machine is online.
  */

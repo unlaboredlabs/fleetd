@@ -15,9 +15,9 @@ import type { ApiModel, ClaudeSecretSet } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
-import { tlsMismatch } from "../../shared/model_endpoint.ts";
+import { endpointProblem, tlsMismatch } from "../../shared/model_endpoint.ts";
 import { ENDPOINT_ENV as GEMINI_ENDPOINT_ENV, KEY_ENV as GEMINI_KEY_ENV } from "../runner/antigravity_spec.ts";
-import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KEY_ENV as OPENAI_KEY_ENV } from "../runner/fx_spec.ts";
+import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KEY_ENV as OPENAI_KEY_ENV } from "../runner/codex_auth.ts";
 import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from "../runner/claude.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Vars } from "../secrets/env.ts";
@@ -27,7 +27,7 @@ import { hasControl, ioWhy, openB64, readIfThere, removeIfThere, utf8 } from "./
 
 const DIR = "claude-accounts";
 /** A key or token is one line; anything longer is no credential. */
-const VALUE_MAX = 4096;
+const VALUE_MAX_KIB = 4;
 
 export const OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 export const API_KEY_ENV = "ANTHROPIC_API_KEY";
@@ -116,8 +116,8 @@ function writeSecret(file: string, what: string, saved: AccountFile): string {
   return fingerprintOf(saved.value);
 }
 
-/** A secret sealed to this machine's box key, opened: one line of at most 4 KiB, or an error naming `what`. */
-export function opened(sealed: string, what: string, boxKey: NodeBoxKey | undefined): string {
+/** A secret sealed to this machine's box key, opened: one line (a ChatGPT sign-in with both JWTs can exceed the normal 4 KiB). */
+export function opened(sealed: string, what: string, boxKey: NodeBoxKey | undefined, maxKiB = VALUE_MAX_KIB): string {
   if (!boxKey) throw new Error("this node takes no secrets: it has no box key");
   const plain = openB64(boxKey, sealed);
   if (!plain) throw new Error(`${what} was not sealed to this machine's current box key: seal it to its boxPubKey again`);
@@ -126,7 +126,7 @@ export function opened(sealed: string, what: string, boxKey: NodeBoxKey | undefi
   if (text === undefined) throw new Error(`${what} is not UTF-8 text`);
   const value = text.trim();
   if (!value) throw new Error(`${what} is empty`);
-  if (Buffer.byteLength(value) > VALUE_MAX || hasControl(value)) throw new Error(`${what} is not one line of at most 4 KiB`);
+  if (Buffer.byteLength(value) > maxKiB * 1024 || hasControl(value)) throw new Error(`${what} is not one line of at most ${maxKiB} KiB`);
   return value;
 }
 
@@ -287,7 +287,7 @@ export async function geminiModels(home: string, fetcher: Fetcher = fetch): Prom
 
 /** The models the workspace's OpenAI key offers: `GET /models` at its endpoint, else OpenAI's API. */
 export async function openaiModels(home: string, fetcher: Fetcher = fetch): Promise<ApiModel[]> {
-  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  const file = openaiFile(home);
   if (!file) throw new Error("this machine holds no OpenAI key");
   const base = (file.endpoint ?? OPENAI_API).replace(/\/+$/, "");
   const masker = new Masker([[OPENAI_KEY_ENV, file.value]]);
@@ -295,12 +295,13 @@ export async function openaiModels(home: string, fetcher: Fetcher = fetch): Prom
   try {
     response = await fetcher(`${base}/models`, {
       headers: { authorization: `Bearer ${file.value}` },
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
     throw new Error(masker.text(unanswered(`the OpenAI Models API at ${base}`, base, error)));
   }
-  if (!response.ok) throw new Error(`the OpenAI Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
+  if (!response.ok) throw new Error(masker.text(`the OpenAI Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd()));
   let page: { data?: { id?: unknown }[] };
   try {
     page = (await response.json()) as typeof page;
@@ -320,7 +321,7 @@ export function keyFileOf(home: string, provider: AiCompany): { value: string; e
     return file && { value: file.value, endpoint: (file.endpoint ?? GEMINI_API).replace(/\/+$/, "") };
   }
   if (provider === "openai") {
-    const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+    const file = openaiFile(home);
     return file && { value: file.value, endpoint: (file.endpoint ?? OPENAI_API).replace(/\/+$/, "") };
   }
   const file = read(home, { kind: "hub" });
@@ -562,8 +563,21 @@ export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Prom
 const OPENAI_FILE = "openai-key.json";
 const OPENAI_SHOWN = "the workspace's OpenAI API key";
 
-export const applyOpenaiKey = (home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined =>
-  applySecret(join(home, OPENAI_FILE), OPENAI_SHOWN, set, boxKey);
+function checkOpenaiEndpoint(endpoint?: string) {
+  const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
+  if (problem) throw new Error(`The OpenAI endpoint ${problem}.`);
+}
+
+function openaiFile(home: string) {
+  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  checkOpenaiEndpoint(file?.endpoint);
+  return file;
+}
+
+export function applyOpenaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+  checkOpenaiEndpoint(set?.endpoint);
+  return applySecret(join(home, OPENAI_FILE), OPENAI_SHOWN, set, boxKey);
+}
 
 /** The workspace's OpenAI key this node holds; undefined for none. */
 export const openaiKey = (home: string): string | undefined => readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN)?.value;
@@ -571,32 +585,32 @@ export const openaiKey = (home: string): string | undefined => readSecret(join(h
 /** The workspace's OpenAI key as a session's variables (`OPENAI_API_KEY`, and `OPENAI_BASE_URL` with an endpoint);
  * none while this node holds none. */
 export function openaiVars(home: string): Vars {
-  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  const file = openaiFile(home);
   if (!file) return [];
   return [[OPENAI_KEY_ENV, file.value], ...(file.endpoint !== undefined ? ([[OPENAI_ENDPOINT_ENV, file.endpoint]] as Vars) : [])];
 }
 
 /**
  * Whether OpenAI (or the endpoint saved with the key) takes the workspace's OpenAI key this node holds: its model list,
- * then one real reply of one token on the cheapest model it lists (`tryReply`), which a key with no credit left, or past
+ * then one short reply on the cheapest model it lists (`tryReply`), which a key with no credit left, or past
  * its spending limit, is refused. Throws in plain words, the key never in them: EndpointRefused when the endpoint
  * answered with an error (401 for a key it doesn't know, 403; 429 with OPENAI_NO_CREDIT or OPENAI_SPEND_LIMIT). Gemini's
  * stays a model list: Google says no credit as it says a rate limit.
  */
 export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Promise<void> {
-  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  const file = openaiFile(home);
   if (!file) throw new Error("this machine holds no OpenAI key: save it again while it is online");
   const base = (file.endpoint ?? OPENAI_API).replace(/\/+$/, "");
   const mask = (text: string) => text.split(file.value).join("…");
   let response: Response;
   try {
-    response = await fetcher(`${base}/models`, { headers: { authorization: `Bearer ${file.value}` }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
+    response = await fetcher(`${base}/models`, { headers: { authorization: `Bearer ${file.value}` }, redirect: "error", signal: AbortSignal.timeout(GEMINI_TRY_MS) });
   } catch (error) {
     throw new Error(mask(unanswered(base, base, error)));
   }
   const body = await response.text();
   if (response.ok) return tryReply(base, file.value, tryModel(body), fetcher);
-  throw new EndpointRefused(mask(openaiRefusal(response.status, body)), response.status);
+  throw new EndpointRefused(mask(openaiRefusal(response.status, mask(body))), response.status);
 }
 
 /** What an OpenAI key's Test says of a key whose account has no credit left. */
@@ -640,7 +654,7 @@ export function tryModel(listBody: string): string {
 }
 
 /**
- * One reply of one token on the key, after its model list answered: the list answers for a key with no credit left or
+ * One short reply on the key, after its model list answered: the list answers for a key with no credit left or
  * past its spending limit, a billed call is refused. Only a refusal of the key or its account fails the Test (401, 403,
  * no credit, a limit): any other answer (an endpoint without this model, a rate limit) says nothing new of a key it
  * already listed models for.
@@ -648,10 +662,11 @@ export function tryModel(listBody: string): string {
 async function tryReply(base: string, key: string, model: string, fetcher: Fetcher): Promise<void> {
   let response: Response;
   try {
-    response = await fetcher(`${base}/chat/completions`, {
+    response = await fetcher(`${base}/responses`, {
       method: "POST",
+      redirect: "error",
       headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: "OK" }], max_completion_tokens: 1 }),
+      body: JSON.stringify({ model, input: "OK", max_output_tokens: 16, store: false }),
       signal: AbortSignal.timeout(GEMINI_TRY_MS),
     });
   } catch {
@@ -661,6 +676,6 @@ async function tryReply(base: string, key: string, model: string, fetcher: Fetch
   const body = await response.text();
   const mask = (text: string) => text.split(key).join("…");
   if (SPEND_LIMIT.test(body) || NO_CREDIT.test(body) || response.status === 401 || response.status === 403) {
-    throw new EndpointRefused(mask(openaiRefusal(response.status, body)), response.status);
+    throw new EndpointRefused(mask(openaiRefusal(response.status, mask(body))), response.status);
   }
 }

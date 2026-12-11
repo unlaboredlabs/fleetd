@@ -1,10 +1,10 @@
 // Add a model ID's test (Settings › AI, `model_test`): one tiny call on the model, so a person's typo or a model the
 // provider doesn't serve them is refused before it is saved. For OpenAI with `personId`, on that person's ChatGPT sign-in
-// held here (the hub sends one when the workspace has no OpenAI key it can use: fx_spec.ts `signinTry`); else on the
+// held here (the hub sends one when the workspace has no OpenAI key it can use: codex_auth.ts `signinTry`); else on the
 // workspace's key for its company when this machine holds one (one token out, through the key's endpoint); for Claude
 // without one, `claude -p` on the machine's own login. What fails says the provider's own words, never the key or token.
 import type { AiCompany } from "../../shared/contracts.ts";
-import { signinTry } from "../runner/fx_spec.ts";
+import { signinTry } from "../runner/codex_auth.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Env } from "../util.ts";
 import { keyFileOf, tryModelCli } from "./accounts.ts";
@@ -38,8 +38,8 @@ function request(company: AiCompany, base: string, key: string, model: string): 
   if (company === "openai") {
     const id = model.replace(/^openai\//u, "");
     return [
-      `${base}/chat/completions`,
-      { method: "POST", headers: { ...json, authorization: `Bearer ${key}` }, body: JSON.stringify({ model: id, max_completion_tokens: 16, messages: [{ role: "user", content: "OK" }] }) },
+      `${base}/responses`,
+      { method: "POST", headers: { ...json, authorization: `Bearer ${key}` }, body: JSON.stringify({ model: id, max_output_tokens: 16, input: "OK", store: false }) },
     ];
   }
   return [
@@ -77,11 +77,11 @@ export async function testModel(
   const [url, init] = request(company, key.endpoint, key.value, model);
   let response: Response;
   try {
-    response = await fetcher(url, { ...init, signal: AbortSignal.timeout(TEST_MS) });
+    response = await fetcher(url, { ...init, ...(company === "openai" ? { redirect: "error" as const } : {}), signal: AbortSignal.timeout(TEST_MS) });
   } catch (error) {
     throw new Error(mask(`${key.endpoint} didn't answer: ${(error as Error).message}`));
   }
   const body = await response.text();
   if (response.ok) return;
-  throw new Error(mask(`${NAME[company] ?? company} refused it (HTTP ${response.status}): ${providerWords(body)}`));
+  throw new Error(mask(`${NAME[company] ?? company} refused it (HTTP ${response.status}): ${providerWords(mask(body))}`));
 }

@@ -392,7 +392,7 @@ test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace th
   // Due within the day while mac is away: renewed once, on lab; mac holds it no more, so nothing runs on its spent copy.
   for (const [m, c] of copies) copies.set(m, { ...c, exp: now + 3_600_000 });
   link.online.delete("mac");
-  await renewSignins(hub);
+  await Promise.all([renewSignins(hub), renewSignins(hub)]);
   expect(renewing()).toEqual(["lab"]);
   expect(sealedOn()).toEqual(["lab=s1'"]);
   expect(gpt("mac")).toMatchObject({ message: "The ChatGPT sign-in this runs on isn't on mac." });
@@ -403,7 +403,7 @@ test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace th
   expect(sealedOn()).toEqual(["lab=s1'", "mac=s1'"]);
   expect(renewing()).toEqual(["lab"]);
 
-  // A copy fx renewed by itself on mac is the newest: the next sweep brings it to lab, renewing nothing.
+  // An earlier node renewed its copy on mac and it is the newest: the next sweep brings it to lab, renewing nothing.
   copies.set("mac", { fp: "s1''", exp: now + 20 * 86_400_000 });
   await renewSignins(hub);
   expect(copies.get("lab")?.fp).toBe("s1''");
@@ -425,6 +425,12 @@ test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace th
   link.can = (_m, cap) => link.caps.has(cap);
   await spread(hub);
   expect(sealedOn()).toEqual(["lab=s2", "mac=s2"]);
+  // Removing the account invalidates an outstanding callback, even when it was started anew.
+  await call(bob, "model_signin", { provider: "openai" });
+  await call(bob, "model_signin_remove", { provider: "openai" });
+  await expect(call(bob, "model_signin", { provider: "openai", code: callback })).rejects.toMatchObject({ code: "invalid" });
+  expect(sealedOn()).toBeUndefined();
+  expect(copies.size).toBe(0);
   await expect(call(bob, "model_signin", { provider: "openai", machineId: "nowhere" })).rejects.toMatchObject({ code: "invalid" });
 });
 
@@ -455,8 +461,7 @@ test("each provider runs a person's work on their own plan first, then the works
   await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   expect(runs()).toEqual({ claude: anns, google: { provider: "google", account: anns }, openai: { provider: "openai", account: anns } });
 
-  // Each plan removed moves its own provider alone: to its key, or with nothing set up for OpenAI, to the machine's own
-  // fx as before.
+  // Removing a plan affects only that provider. No OpenAI account is selected until a key is set.
   await call(ann, "claude_subscription_remove", {});
   await call(ann, "model_signin_remove", { provider: "openai" });
   expect(runs()).toEqual({ claude: hubKey, google: { provider: "google", account: anns }, openai: undefined });

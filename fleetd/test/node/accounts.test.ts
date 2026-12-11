@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { applyOpenaiKey, geminiVars, held, hubModels, OPENAI_KEY_UNKNOWN, OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT, tried, tryModel, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
+import { applyOpenaiKey, geminiVars, held, hubModels, openaiVars, OPENAI_KEY_UNKNOWN, OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT, tried, tryModel, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
 import { KEY_NO_CREDIT, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -398,7 +398,7 @@ test("an OpenAI key whose account has no credit fails its Test, though OpenAI li
   }
 });
 
-test("an OpenAI key's Test makes one real reply of one token, and says a spending limit or an unknown key in plain words", async () => {
+test("an OpenAI key's Test makes one short Responses request, and says a spending limit or an unknown key in plain words", async () => {
   const limit = '{"error":{"message":"You have exceeded the spending limit set for this API key.","type":"insufficient_quota","code":"api_key_spend_limit_exceeded"}}';
   const seen: { path: string; model?: string; max?: number }[] = [];
   const api = Bun.serve({
@@ -410,8 +410,8 @@ test("an OpenAI key's Test makes one real reply of one token, and says a spendin
         seen.push({ path });
         return auth === "Bearer sk-oa-gone" ? new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 }) : Response.json({ data: [{ id: "gpt-6" }, { id: "gpt-4o-mini" }, { id: "o9" }] });
       }
-      const body = (await req.json()) as { model: string; max_completion_tokens: number };
-      seen.push({ path, model: body.model, max: body.max_completion_tokens });
+      const body = (await req.json()) as { model: string; max_output_tokens: number };
+      seen.push({ path, model: body.model, max: body.max_output_tokens });
       if (auth === "Bearer sk-oa-limit") return new Response(limit, { status: 429 });
       // A model the endpoint doesn't run says nothing of the key: the Test passes.
       if (auth === "Bearer sk-oa-gateway") return new Response('{"error":{"message":"model not found"}}', { status: 404 });
@@ -429,10 +429,10 @@ test("an OpenAI key's Test makes one real reply of one token, and says a spendin
     await tryOpenaiKey(dir.dir);
     applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-good"), endpoint }, boxKey);
     await tryOpenaiKey(dir.dir);
-    expect(seen.filter((s) => s.path === "/chat/completions")).toEqual([
-      { path: "/chat/completions", model: "gpt-4o-mini", max: 1 },
-      { path: "/chat/completions", model: "gpt-4o-mini", max: 1 },
-      { path: "/chat/completions", model: "gpt-4o-mini", max: 1 },
+    expect(seen.filter((s) => s.path === "/responses")).toEqual([
+      { path: "/responses", model: "gpt-4o-mini", max: 16 },
+      { path: "/responses", model: "gpt-4o-mini", max: 16 },
+      { path: "/responses", model: "gpt-4o-mini", max: 16 },
     ]);
   } finally {
     api.stop(true);
@@ -445,4 +445,31 @@ test("an OpenAI key's Test replies on the cheapest model the key lists", () => {
   expect(tryModel('{"data":[{"id":"gpt-6"},{"id":"gpt-6-mini"}]}')).toBe("gpt-6-mini");
   expect(tryModel('{"data":[{"id":"o9"},{"id":"gpt-6"}]}')).toBe("gpt-6");
   expect(tryModel("not json")).toBe("gpt-4.1-nano");
+});
+
+
+test("the OpenAI key's network endpoint is validated on save and use; removal clears both", async () => {
+  const dir = tempHome();
+  try {
+    const bad = "http://public.example/v1";
+    const privateBase = "http://100.64.1.7:8080/v1";
+    const key = "sk-oa-ephemeral";
+    applyOpenaiKey(dir.dir, { sealed: sealed(key), endpoint: privateBase }, boxKey);
+    expect(() => applyOpenaiKey(dir.dir, { endpoint: bad }, boxKey)).toThrow("own network");
+    expect(openaiVars(dir.dir)).toEqual([["OPENAI_API_KEY", key], ["OPENAI_BASE_URL", privateBase]]);
+    const urls: string[] = [];
+    await tryOpenaiKey(dir.dir, async (url, init) => {
+      urls.push(url);
+      expect(init?.headers?.authorization).toBe(`Bearer ${key}`);
+      expect(init?.redirect).toBe("error");
+      return Response.json({ data: [{ id: "gpt-6.3-astra" }] });
+    });
+    expect(urls).toEqual([`${privateBase}/models`, `${privateBase}/responses`]);
+    writeFileSync(join(dir.dir, "openai-key.json"), JSON.stringify({ value: key, endpoint: bad }));
+    expect(() => openaiVars(dir.dir)).toThrow("own network");
+    applyOpenaiKey(dir.dir, undefined, boxKey);
+    expect(openaiVars(dir.dir)).toEqual([]);
+  } finally {
+    dir.done();
+  }
 });
