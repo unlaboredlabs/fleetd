@@ -99,6 +99,8 @@ test("hosted recipe bakes Android SDK, tools, and best-effort Quick Boot snapsho
   expect(dockerfile).toContain("-no-snapshot-load");
   expect(dockerfile).toContain("scrcpy-server-v5.0.1");
   expect(dockerfile).toContain("agent-device");
+  expect(dockerfile).toContain("ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL=120");
+  expect(dockerfile).toContain("default_boot/snapshot.pb");
   expect(dockerfile).toContain("chmod 644 '/opt/fleetd-android/emulator-home/adbkey'");
   expect(templateCheck(TESTED)).not.toContain("snapshots/default_boot");
 

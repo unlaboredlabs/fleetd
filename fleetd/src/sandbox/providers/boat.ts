@@ -52,6 +52,10 @@ export const APT_OWN = `for f in /etc/apt/sources.list.d/*; do [ -e "$f" ] || co
 mkdir -p /etc/apt/apt.conf.d && printf 'Acquire::AllowReleaseInfoChange "true";\\n' > /etc/apt/apt.conf.d/99fleetd-release-info
 printf 'Acquire::Retries "10";\\nAcquire::IndexTargets::deb::CNF::DefaultEnabled "false";\\n' > /etc/apt/apt.conf.d/99fleetd-fetch`;
 
+/** Minimum size for a template build box: baking the Android 35 Quick Boot snapshot needs >2.5 GiB free RAM for the
+ * emulator + lavapipe, which sits on the OOM/swap cliff on `small` (2 vCPU / 4 GB). Saved snapshots are size-independent. */
+export const BUILD_SIZE: Size = { cpu: 4, memGb: 8 };
+
 /** The boat type of exactly `size`; a size boat has no type of is refused, never rounded up to a larger one. */
 export function typeFor(size: Size): string {
   const t = TYPES.find((t) => sameSize(t, size));
@@ -283,8 +287,9 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
       // One key per build: boat keeps a key 24 hours and answers its box again, so a key reused after a failed build
       // would answer the box that build already deleted. Retries inside this call share it, and make no second box.
       const key = `build-${crypto.randomUUID().slice(0, 8)}-${b.name}`.slice(0, 63).replace(/-+$/, "");
+      const buildSize = b.size && b.size.cpu >= BUILD_SIZE.cpu && b.size.memGb >= BUILD_SIZE.memGb ? b.size : BUILD_SIZE;
       const s = await create(
-        { type: typeFor(b.size ?? DEFAULT_SIZE), ttlSeconds: 2 * 3600, labels: { ...b.labels, [LABEL]: "1", "fleetd-build": b.name }, name: `fleetd build ${b.name}`, noEnv: true },
+        { type: typeFor(buildSize), ttlSeconds: 2 * 3600, labels: { ...b.labels, [LABEL]: "1", "fleetd-build": b.name }, name: `fleetd build ${b.name}`, noEnv: true },
         key,
         b.signal,
       );

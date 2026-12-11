@@ -65,6 +65,24 @@ for (const id of ["boat"] as const) {
       expect(new TextDecoder().decode(s.files.get(at))).toBe(envFile({ FLEETD_BOX_SECRET: "s3cret value'x", GH_TOKEN: "ghs_abc" }));
     });
 
+    test("template build uses at least 4 vCPU / 8 GB (default) so Android snapshot bake has RAM headroom", async () => {
+      const { s } = make(id);
+      const types: string[] = [];
+      const wrappedFetch = ((input: string | Request | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (init?.method === "POST" && /\/sandboxes$/.test(url) && typeof init.body === "string") {
+          types.push(JSON.parse(init.body).type);
+        }
+        return fetch(input, init);
+      }) as typeof fetch;
+      const api = `${s.url}/api/v1`;
+      const p2 = provider(id, { key: KEY }, { fetch: wrappedFetch, urls: { api, sandbox: (box, port) => `${s.url}/box/${box}/${port}` }, pollMs: 5 });
+      await p2.build("FROM ubuntu:24.04\nRUN true", { name: "tpl-default" });
+      await p2.build("FROM ubuntu:24.04\nRUN true", { name: "tpl-small", size: { cpu: 2, memGb: 4 } });
+      await p2.build("FROM ubuntu:24.04\nRUN true", { name: "tpl-large", size: { cpu: 8, memGb: 16 } });
+      expect(types).toEqual(["default", "default", "large"]);
+    });
+
   });
 }
 
