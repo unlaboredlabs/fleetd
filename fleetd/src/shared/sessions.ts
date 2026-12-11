@@ -169,7 +169,10 @@ export type SessionLaunch = {
   profile?: ProfileName;
   model?: string;
   effort?: Effort;
+  /** Fast: Claude Code's fast mode, OpenAI's Fast service tier. Also set with `ultrafast`, for nodes from before it. */
   fast?: boolean;
+  /** OpenAI's Ultrafast service tier; `fast` is set too. */
+  ultrafast?: boolean;
   /** Older nodes read this for ANTHROPIC_DEFAULT_HAIKU_MODEL; newer nodes follow `model` directly. */
   helperModel?: string;
   runtimeMode: RuntimeMode;
@@ -332,13 +335,21 @@ export type SessionCall =
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
   | { op: "repo_inspect"; path: string }
-  | { op: "repo_clone"; addId: string; url: string; dest: string }
+  /** `token`: the workspace's GitHub App token for a GitHub repo the App reaches, sealed to the node's box key
+   * (base64): the clone reads a private repo with it, so a joined machine needs no `gh auth login` of its own. */
+  | { op: "repo_clone"; addId: string; url: string; dest: string; token?: string }
   | { op: "folder_make"; path: string; gitInit?: boolean; dryRun?: boolean }
   | { op: "gh_repo_list" }
   | { op: "landed_log"; projectId: ProjectId; branch: string; sinceMs: number; stopAt?: string }
   | { op: "skills_list"; projectId: ProjectId }
   | { op: "put_file"; projectId: ProjectId; relPath: string; dataB64: string }
   | { op: "has_file"; projectId: ProjectId; relPath: string; sha256: string }
+  /**
+   * A shared port's server (node/share/serve.ts): whether `port` answers for session `thread` (a person's link: none, only checked), and with `start`, when it
+   * doesn't, `command` started by fleetd in `cwd` (the session's worktree when absent), kept until `untilMs`. Only
+   * nodes listing CAP_PREVIEW_SERVE take it.
+   */
+  | { op: "preview_serve"; thread?: ThreadId; port: number; start: boolean; command?: string; cwd?: string; untilMs?: number }
   | { op: "read_image"; sessionId: ThreadId; path: string; offset?: number; file?: boolean }
   /** A piece of a file a screen's browser downloaded (node/browser/downloads.ts), by its name in the session's list. */
   | { op: "read_download"; sessionId: BrowserSessionId; name: string; offset?: number }
@@ -459,6 +470,9 @@ export type RunnerInfo = {
   /** The file the machine's own Claude key comes from (`~/.fleetd/claude.env`), when one sets it: a refused key is
    * fixed there, not with `claude auth login`. */
   loginFile?: string;
+  /** Claude Code isn't on the machine, and its node installs it at the first Claude session (runner/claude_first.ts),
+   * which then runs on the Claude account the workspace sealed to it: nothing holds the machine back. */
+  installsOnUse?: boolean;
 };
 
 export type BaseErrorKind = "offline" | "auth" | "no_access" | "no_ssh" | "no_default_branch" | "no_remote" | "failed";
@@ -510,6 +524,9 @@ export type SessionOutput =
   | { kind: "window"; entries: WindowEntry[]; focus?: number }
   | { kind: "withdrawn"; cancelled: boolean }
   | { kind: "has_file"; has: boolean }
+  /** `preview_serve`'s answer: whether the port answers now, whether fleetd started it, its log, why it doesn't
+   * answer, and the folder a start runs in. */
+  | { kind: "preview_serve"; answering: boolean; started?: boolean; log?: string; why?: string; cwd?: string }
   | { kind: "files"; paths: string[]; truncated: boolean }
   | { kind: "repos"; cloneRoot: string; repos: ScannedRepo[]; projectsRoot?: string }
   | ({ kind: "repo_facts" } & RepoFacts)

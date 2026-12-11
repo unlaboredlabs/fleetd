@@ -233,7 +233,7 @@ fleetd github-app
 
 ### fleetd github-app create {#github-app-create}
 
-Create the App on GitHub with nothing to copy.
+Connect GitHub in one trip: makes the workspace's App, installs it on the repos you pick and signs you in, opening the browser (or printing one link on this machine, 127.0.0.1).
 
 ```text
 fleetd github-app create [--org <org>] [--name <name>] [--port <port>]

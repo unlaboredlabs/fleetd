@@ -1,7 +1,7 @@
 // `fleetd init`'s Claude login. Handed the person's terminal, claude's own "Paste code here" prompt never ended: each
 // empty Enter printed "Invalid code" again, and Ctrl-D, Esc and Ctrl-C did nothing. The wizard now runs it on a
-// terminal of its own and asks for the code itself: an empty Enter hints once, a second one or Ctrl-D skips, a wrong
-// code can be pasted again, and a sign-in in the browser it opened ends it alone.
+// terminal of its own and asks for the code itself, in one trip: the link once, a single Enter (or Ctrl-D) skips, a
+// wrong code can be pasted again, and a sign-in in the browser it opened ends it alone.
 import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +31,7 @@ function fakeClaude(dir: string): string {
 }
 
 /** claudeLogin in a fresh bun with `typed` on its stdin; what it printed, what it answered and how long it took. */
-async function run(typed: string, env: Record<string, string> = {}) {
+async function run(typed: string | undefined, env: Record<string, string> = {}, onTerminal = false) {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-claude-login-"));
   const bin = fakeClaude(dir);
   writeFileSync(
@@ -47,20 +47,43 @@ console.log("RESULT " + JSON.stringify(await claudeLogin(new Ui(true), new Check
   delete base.DISPLAY;
   delete base.WAYLAND_DISPLAY;
   delete base.BROWSER;
-  const proc = Bun.spawn(["bun", join(dir, "child.ts")], { cwd: dir, stdin: new Blob([typed]), stdout: "pipe", stderr: "pipe", env: { ...base, ...env } });
+  const argv = onTerminal ? ["script", "-qec", `bun ${join(dir, "child.ts")}`, "/dev/null"] : ["bun", join(dir, "child.ts")];
+  const proc = Bun.spawn(argv, { cwd: dir, stdin: typed === undefined ? "pipe" : new Blob([typed]), stdout: "pipe", stderr: "pipe", env: { ...base, ...env } });
   const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { said: stderr, result: JSON.parse(/RESULT (.*)/.exec(stdout)?.[1] ?? "null"), exit, ms: Date.now() - started };
+  // On script's terminal its stderr comes out on stdout.
+  return { said: onTerminal ? stdout : stderr, result: JSON.parse(/RESULT (.*)/.exec(stdout)?.[1] ?? "null"), exit, ms: Date.now() - started };
 }
 
 /** Linux, whose screen is only DISPLAY's: macOS always has one, so a browser always opens there. */
 const linux = process.platform === "linux";
 const count = (text: string, part: string) => text.split(part).length - 1;
 
-test.skipIf(!linux)("an empty Enter hints once and a second (or Esc) skips, never claude's Invalid code loop", async () => {
-  const ran = await run("\n\x1b\n");
-  expect(ran.said).toContain("https://claude.com/cai/oauth/authorize?code=true&x=1");
-  expect(count(ran.said, "No code yet: paste the code the page shows once you've signed in, or press Enter again to skip")).toBe(1);
+test.skipIf(!linux)("headless: the link once, and a single Enter skips, never claude's Invalid code loop", async () => {
+  const ran = await run("\n");
+  expect(count(ran.said, "https://claude.com/cai/oauth/authorize?code=true&x=1")).toBe(1);
+  expect(ran.said).toContain("Open this link and sign in to Claude");
   expect(ran.said).not.toContain("Invalid code");
-  expect(ran.result).toBe(false);
+  expect(ran.result).toBe("skipped");
   expect(ran.exit).toBe(0);
+}, 20_000);
+
+test.skipIf(!linux)("Ctrl-D, or nobody at the terminal, skips too", async () => {
+  const ran = await run("");
+  expect(ran.result).toBe("skipped");
+}, 20_000);
+
+test.skipIf(!linux)("a wrong code can be pasted again; the right one signs in", async () => {
+  const ran = await run("bad-code\ngood-code\n");
+  expect(count(ran.said, "Paste it again, or press Enter to skip.")).toBe(1);
+  expect(ran.result).toBe("in");
+}, 20_000);
+
+// On a terminal of its own (script's), as a person's: there the prompt reads on a child process the sign-in can end.
+const script = Bun.which("script");
+test.skipIf(!linux || script === null)("with a screen, the sign-in in the browser ends the wait by itself", async () => {
+  // Nothing typed: only the browser's sign-in (the stand-in's, 50 ms in) can end it.
+  const ran = await run(undefined, { DISPLAY: ":99" }, true);
+  expect(ran.said).toContain("Sign in to Claude in the browser that opened, or open:");
+  expect(ran.result).toBe("in");
+  expect(ran.ms).toBeLessThan(10_000);
 }, 20_000);

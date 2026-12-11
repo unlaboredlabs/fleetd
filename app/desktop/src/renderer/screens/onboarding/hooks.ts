@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { HubState } from "../../../shared/hub";
 import type { KeyStore, Probe } from "../../../shared/pairing";
-import { reaching, type Reaching } from "./form";
+import { reaching, type Reaching } from "./reach";
 
 /** The frame's one hub subscription (each extra subscribe would make main send a fresh snapshot). */
 export { useHubState } from "../shell/hubFeed";

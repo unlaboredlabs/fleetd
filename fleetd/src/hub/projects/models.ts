@@ -29,7 +29,7 @@ import { executors } from "../executor/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { AI_PAGE, connectedCompanies, refusedModels } from "./picks.ts";
+import { AI_PAGE, connectedCompanies, refusedModels, ultrafastRuns } from "./picks.ts";
 import { administrator } from "./profiles.ts";
 import { cachedServed, chatListed, invalidateServed, keyHolder, refreshServed } from "./served.ts";
 
@@ -47,9 +47,12 @@ export class ModelSwitches {
     return this.db.query<Row, []>("SELECT model, fast, company, enabled, custom FROM ai_models").all();
   }
 
-  /** Each switched model's key (`modelKey`) and whether it is on. */
+  /**
+   * Each switched model's key (`modelKey`) and whether it is on. A switch is the model's, whatever speed a pick runs it
+   * at; a fast mode's own switch from before speeds (`fast` 1) no longer counts.
+   */
   overrides(): Map<string, boolean> {
-    return new Map(this.rows().map((r) => [modelKey(r.model, r.fast === 1), r.enabled === 1]));
+    return new Map(this.rows().filter((r) => r.fast === 0).map((r) => [modelKey(r.model), r.enabled === 1]));
   }
 
   /** The IDs a person added, oldest first. */
@@ -58,13 +61,13 @@ export class ModelSwitches {
   }
 
   /** Switches a model on or off. */
-  set(model: string, fast: boolean, enabled: boolean): void {
+  set(model: string, enabled: boolean): void {
     this.db
       .query(
         `INSERT INTO ai_models (model, fast, company, enabled, custom) VALUES (?, ?, ?, ?, 0)
            ON CONFLICT (model, fast) DO UPDATE SET enabled = excluded.enabled`,
       )
-      .run(model, fast ? 1 : 0, companyOf(model), enabled ? 1 : 0);
+      .run(model, 0, companyOf(model), enabled ? 1 : 0);
     this.changed?.(model);
   }
 
@@ -109,16 +112,26 @@ export type ModelsOn = { enabled: Set<string>; custom: string[]; keys: Set<strin
 export function modelsOn(hub: Hub, served: ServedModels = cachedServed(hub)): ModelsOn {
   const s = switches(hub);
   const all = allModels(hub, served);
-  return { enabled: enabledOf(all, s.overrides()), custom: s.custom(), keys: new Set(all.map((m) => modelKey(m.id, m.fast))) };
+  return { enabled: enabledOf(all, s.overrides()), custom: s.custom(), keys: new Set(all.map((m) => modelKey(m.id))) };
 }
 
 /** The keys of the models a workspace's or a bot's pick names. */
 export function pinnedKeys(db: Database): Set<string> {
   return new Set(
     db
-      .query<{ model: string; fast: number }, []>("SELECT DISTINCT model, fast FROM ai_picks WHERE model IS NOT NULL")
+      .query<{ model: string }, []>("SELECT DISTINCT model FROM ai_picks WHERE model IS NOT NULL")
       .all()
-      .map((r) => modelKey(r.model, r.fast === 1)),
+      .map((r) => modelKey(r.model)),
+  );
+}
+
+/** The models a workspace's or a bot's pick names at Ultrafast (`ai_picks.fast` 2). */
+function ultrafastPinned(db: Database): Set<string> {
+  return new Set(
+    db
+      .query<{ model: string }, []>("SELECT DISTINCT model FROM ai_picks WHERE model IS NOT NULL AND fast = 2")
+      .all()
+      .map((r) => r.model),
   );
 }
 
@@ -131,6 +144,9 @@ export function modelsView(hub: Hub, caller: Caller, served: ServedModels = cach
   const pins = pinnedKeys(hub.db.conn);
   const refused = refusedModels(hub.db.conn);
   const connected = connectedCompanies(hub);
+  const ultrafast = ultrafastRuns(hub);
+  // An Ultrafast pin where Ultrafast doesn't run (no workspace OpenAI key) runs in Fast: its row says so.
+  const asFast = ultrafast ? new Set<string>() : ultrafastPinned(hub.db.conn);
   return {
     canEdit: administrator(hub, caller),
     companies: COMPANIES.map((company) => ({
@@ -140,13 +156,14 @@ export function modelsView(hub: Hub, caller: Caller, served: ServedModels = cach
       models: all
         .filter((m) => m.company === company)
         .map((m): AiModelsEntry => {
-          const { company: _c, ...model } = aiModel(m, refused);
-          const key = modelKey(m.id, m.fast);
+          const { company: _c, ...model } = aiModel(m, refused, ultrafast);
+          const key = modelKey(m.id);
           return {
             ...model,
             enabled: enabled.has(key),
-            ...(custom.has(m.id) && m.fast !== true ? { custom: true as const } : {}),
+            ...(custom.has(m.id) ? { custom: true as const } : {}),
             ...(pins.has(key) ? { pinned: true as const } : {}),
+            ...(asFast.has(m.id) && m.speeds?.includes("ultrafast") === true ? { ultrafastAsFast: true as const } : {}),
           };
         }),
     })),
@@ -209,14 +226,11 @@ async function tryModel(hub: Hub, company: AiCompany, model: string): Promise<vo
 }
 
 /**
- * Why a model fleetd knows but no longer lists can't be picked or switched on, in the same words from both: Opus 5.5
- * Fast isn't offered at all; an older model has no switch, but Add a model ID brings it back.
+ * Why a model fleetd knows but no longer lists can't be picked or switched on, in the same words from both: an older
+ * model has no switch, but Add a model ID brings it back.
  */
-export function notListed(model: string, fast: boolean): ToolError | undefined {
-  if (!unlisted(model, fast)) return undefined;
-  if (fast) {
-    return new ToolError("invalid", `${shortName(model, true)} isn't offered any more; pick ${shortName(model)}.`, `Pick ${shortName(model)} at the reasoning level you want.`);
-  }
+export function notListed(model: string): ToolError | undefined {
+  if (!unlisted(model)) return undefined;
   return new ToolError(
     "invalid",
     `${shortName(model)} isn't listed in ${AI_PAGE} any more; add it there with Add a model ID.`,
@@ -234,16 +248,16 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate");
     requireAdmin(hub, caller);
     const served = await refreshServed(hub);
-    const fast = input.fast === true;
-    const key = modelKey(input.model, fast);
+    // An app from before speeds sends `fast` for a fast mode's own row: the switch is the model's.
+    const key = modelKey(input.model);
     if (!modelsOn(hub, served).keys.has(key)) {
       throw (
-        notListed(input.model, fast) ??
-        new ToolError("invalid", `${shortName(input.model, fast)} is not in this workspace's model lists.`, "Pick one of ai_models_get's models, or add its ID.")
+        notListed(input.model) ??
+        new ToolError("invalid", `${shortName(input.model)} is not in this workspace's model lists.`, "Pick one of ai_models_get's models, or add its ID.")
       );
     }
-    switches(hub).set(input.model, fast, input.enabled);
-    const name = shortName(input.model, fast);
+    switches(hub).set(input.model, input.enabled);
+    const name = shortName(input.model);
     const pinned = pinnedKeys(hub.db.conn).has(key);
     const next = input.enabled
       ? `${name} is on: the pickers, the lead's Models list and Auto may use it.`
@@ -260,9 +274,9 @@ export function register(tools: Registry): void {
     const why = validModelId(company, model);
     if (why !== undefined) throw new ToolError("invalid", `Not added: ${why}`, "Type the provider's own model ID.");
     const served = await refreshServed(hub);
-    const listed = allModels(hub, served).find((m) => m.id === model && m.fast !== true);
+    const listed = allModels(hub, served).find((m) => m.id === model);
     if (listed !== undefined && listed.custom !== true) {
-      switches(hub).set(model, false, true);
+      switches(hub).set(model, true);
       return { ...modelsView(hub, caller, served), next: `${listed.name} was already listed; it is on now.` };
     }
     // On the key's own models list as a chat model, it's real, this key reaches it and it answers a turn: no call

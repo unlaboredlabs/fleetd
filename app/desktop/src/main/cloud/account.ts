@@ -254,7 +254,7 @@ export class CloudAccount {
         return failed("refused", "The browser came back without signing you in.", "Nothing was changed. Sign in again.");
       }
       const out = await this.#exchange(config, { code: a.code, codeVerifier: verifier, redirectUri: redirect, deviceName: this.#ports.deviceName(), ...(move ? { move: true } : {}) });
-      if (out.ok) finish("Signed in to fleetd", "You can close this tab and go back to fleetd to finish.");
+      if (out.ok) finish("You're signed in", "fleetd carries on in its window. You can close this tab.");
       else if (!out.cancelled) finish("Not signed in", `${out.failure.message} Go back to fleetd to try again.`);
       return out;
     } finally {

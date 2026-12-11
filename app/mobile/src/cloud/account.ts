@@ -3,8 +3,8 @@
 // never a web view of the app's), back on fleetd://signin/callback, then one call to the accounts service
 // (contracts: Accounts.json), which redeems WorkOS's code itself and answers the person's teams, each with its address
 // and a one-time pairing code, and apart from them each invitation they haven't answered. Before anything pairs, the
-// person is shown who signed in ("Signed in as <email>", Not you? Sign out) and asked about each invitation, Join or
-// Not now (decision hosted.invites-need-accept): finish then sends each team's code to that team's own POST /pair, as
+// person is asked about each invitation, Join or Not now (the page already named the account: the email they typed,
+// or Apple's), with nothing more to confirm (decision hosted.invites-need-accept): finish then sends each team's code to that team's own POST /pair, as
 // a typed one does (hub/pair.ts), joins each invitation chosen (POST ACCOUNTS_ACCEPT_PATH) and pairs it the same way,
 // and each key is kept as any hub's (vault.ts); a key it replaces, and a previous account's teams, are revoked there
 // as Sign out does. The app keeps the email and WorkOS's session id, never a WorkOS token, and never the verifier.
@@ -174,8 +174,6 @@ const UNREADABLE: PairFailure = { code: "", message: "fleetd's sign-in answered 
 
 /** The questions after the page, each the person's answer: it's them, and each invitation joined or not. */
 export interface AfterSignInAsk {
-  /** "Signed in as <email>", with Not you? Sign out: false is Sign out. */
-  readonly signedInAs: (email: string) => Promise<boolean>;
   /** "<invitedBy> invited you to <name>", Join or Not now: true is Join. */
   readonly invitation: (invitation: AccountsInvitation) => Promise<boolean>;
   /**
@@ -258,15 +256,14 @@ const heldAccount = (ports: SignInPorts, make: string): HeldAccount => {
   };
 };
 
-/** Asks who signed in, then about each invitation in turn; null when it isn't them. */
+/** Asks about each invitation in turn: the ones joined. */
 export const askAfterSignIn = async (ask: AfterSignInAsk, answer: SignedIn): Promise<number[] | null> => {
-  if (!(await ask.signedInAs(answer.email))) return null;
   const join: number[] = [];
   for (const [at, invitation] of answer.invitations.entries()) if (await ask.invitation(invitation)) join.push(at);
   return join;
 };
 
-/** A whole sign-in: the page, who signed in and each invitation asked, then a key per team and per invitation joined. */
+/** A whole sign-in: the page, each invitation asked, then a key per team and per invitation joined. */
 export const signInAsking = async (ports: SignInPorts, ask: AfterSignInAsk, review?: { email: string; code: string }): Promise<SignInOutcome> => {
   const arrived = review === undefined ? await signIn(ports) : await reviewSignIn(ports, review);
   if (!arrived.ok) return arrived;

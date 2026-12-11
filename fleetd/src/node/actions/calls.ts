@@ -10,6 +10,7 @@ import { readConfig } from "../config.ts";
 import { adopt } from "../secrets/adopt.ts";
 import { exportable, HARNESS_AUTH_VARS, projectSecrets, projectVars } from "../secrets/env.ts";
 import { seal } from "../../shared/sealed_box.ts";
+import { NO_HTTPS } from "../../shared/model_endpoint.ts";
 import type { ClaudeAccount, VaultImportCandidate, VaultImportError } from "../../shared/contracts.ts";
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
@@ -136,6 +137,18 @@ function asInvalid<T>(fn: () => T): T {
   } catch (error) {
     if (error instanceof CallRefusal) throw error;
     throw invalid((error as Error).message);
+  }
+}
+
+/** The workspace's GitHub token a `repo_clone` carries, opened; undefined when it carries none or it doesn't open (the
+ * clone then goes through this machine's own login, as before). */
+function cloneToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+  if (sealed === undefined) return undefined;
+  try {
+    return opened(sealed, "the workspace's GitHub token", boxKey);
+  } catch (error) {
+    console.warn(`${new Date().toISOString()} WARN a clone goes without the workspace's GitHub token: ${(error as Error).message}`);
+    return undefined;
   }
 }
 
@@ -313,7 +326,8 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       const via: { fetcher: Fetcher; ms?: number } = endpoint === undefined ? { fetcher: fetch } : endpointFetch(endpoint);
       const silent = endpoint === undefined ? undefined : await endpointSilent(endpoint, via.fetcher, via.ms);
       if (silent !== undefined) {
-        const hint = await silentHint(endpoint!);
+        // A TLS mismatch says what to change itself: no "check that it runs" after it.
+        const hint = silent.startsWith(NO_HTTPS) ? undefined : await silentHint(endpoint!);
         return { kind: "claude_account_tested", ok: false, error: new Masker(account.secrets).text(hint ? `${silent}: ${hint}` : silent) };
       }
       try {
@@ -432,7 +446,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         return { kind: "model_test", ok: false, error: (error as Error).message };
       }
     case "repo_clone":
-      await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }));
+      await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }), cloneToken(call.token, ctx.boxKey));
       return { kind: "repo_facts", ...(await inspect(call.dest)) };
     case "gh_repo_list":
       return { kind: "gh_repos", ...(await ghRepoList()) };

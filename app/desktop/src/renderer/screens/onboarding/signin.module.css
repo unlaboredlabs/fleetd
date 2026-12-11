@@ -30,6 +30,13 @@
   margin-top: var(--space-1);
 }
 
+/* An email in a line: moved whole to the next line rather than broken at its hyphen, unless it can't fit at all. */
+.email {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .main {
   display: flex;
   flex-direction: column;

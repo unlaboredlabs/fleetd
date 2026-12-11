@@ -18,9 +18,14 @@ export type LeadMachine = {
   agents: boolean;
   /** Usable runner / not paused or degraded. Defaults true when omitted. */
   ready?: boolean;
+  /** Not ready because no model login reaches its runner (`degradedCause` "claude_login"): connecting one fixes it. */
+  needsModel?: boolean;
   /** True for fleetd's computers (`RUNNER_ID`), always ranked after the team's own machines. */
   hosted?: boolean;
 };
+
+/** A bot's blocked reason while no model is connected for any machine that could run its lead. */
+export const CONNECT_MODEL = "Connect a model to start";
 
 /** What placement decides for one bot's lead. */
 export type LeadPlacement =
@@ -42,6 +47,15 @@ export function eligibleLeadMachines(machines: readonly LeadMachine[]): LeadMach
   return machines
     .filter((m) => m.online && m.agents && m.ready !== false)
     .sort(compareLeadMachines);
+}
+
+/**
+ * Why no machine can run a lead, when none can: "model" while a machine is online and takes agents but no model is
+ * connected for it (connecting one is all it needs), else "offline". Undefined while one can.
+ */
+export function leadBlocker(machines: readonly LeadMachine[]): "model" | "offline" | undefined {
+  if (eligibleLeadMachines(machines).length > 0) return undefined;
+  return machines.some((m) => m.online && m.agents && m.needsModel === true) ? "model" : "offline";
 }
 
 /**

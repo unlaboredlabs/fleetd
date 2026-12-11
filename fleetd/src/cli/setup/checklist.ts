@@ -21,6 +21,7 @@ export class Checklist {
   private section = 0;
   private spinner: ReturnType<typeof setInterval> | undefined;
   private barAbove = true;
+  private status = "";
 
   setSections(n: number) {
     this.sections = n;
@@ -81,13 +82,28 @@ export class Checklist {
     return text;
   }
 
-  start(title: string) {
+  /** A spinner with `title`; `timed` adds the seconds it has run, for a wait of a minute or more. */
+  start(title: string, timed = false) {
     this.stopSpinner();
-    if (!this.rich) return;
+    this.status = "";
+    if (!this.rich) {
+      if (timed) this.out(`${title}…`);
+      return;
+    }
     let i = 0;
-    const draw = () => process.stderr.write(`\r\x1b[2K${paint("35", FRAMES[i++ % FRAMES.length]!)}  ${title}…`);
+    const since = Date.now();
+    const draw = () => {
+      const secs = Math.floor((Date.now() - since) / 1000);
+      const tail = [timed && secs > 0 ? `${secs} s` : "", this.status].filter((t) => t !== "").join(" · ");
+      process.stderr.write(`\r\x1b[2K${paint("35", FRAMES[i++ % FRAMES.length]!)}  ${title}…${tail === "" ? "" : dim(`  ${tail}`)}`);
+    };
     draw();
     this.spinner = setInterval(draw, 100);
+  }
+
+  /** What the running spinner is at now ("Downloading", "48 MB"), shown after it. */
+  progress(text: string) {
+    this.status = text.replace(/\s+/g, " ").trim().slice(0, 60);
   }
 
   stopSpinner() {

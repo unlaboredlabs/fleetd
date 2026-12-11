@@ -400,10 +400,39 @@ const sendItem = (r: ChatSend): ChatItem => ({
 });
 
 /**
- * The rows, oldest first: the hub's messages, a stream with no message yet as the lead's (deltas are pushed at once,
- * while its `chat.message` event can wait behind a burst of events or a reconnect's backlog), then the person's sends.
+ * The sends (their ids) that only say the person's last message again while the lead's turn on it failed or it works on
+ * it again (`retrying`): the same words, no files and nothing more, with no lead message after it. The hub keeps the one
+ * message and asks the lead again (its chat/resend.ts), so such a send draws no second bubble and, on its way, doesn't
+ * clear the failure line: that stays until the lead works on it again or replies.
  */
-export const chatItems = (chat: Chat, sends: readonly ChatSend[]): readonly ChatItem[] => {
+export const resendsOf = (sends: readonly ChatSend[], messages: readonly ChatMessage[], retrying: boolean): ReadonlySet<string> => {
+  if (!retrying || sends.length === 0) return noIds;
+  const last = messages.findLast((m) => m.author === "human" || m.author === "lead");
+  if (last?.author !== "human" || (last.attachments?.length ?? 0) > 0 || last.text.trim() === "") return noIds;
+  const again = sends.filter(
+    (r) =>
+      r.state.t !== "failed" &&
+      r.text.trim() === last.text.trim() &&
+      r.attachments.length === 0 &&
+      r.now !== true &&
+      r.replyTo === undefined &&
+      (r.skills?.length ?? 0) === 0 &&
+      (r.mentions?.length ?? 0) === 0,
+  );
+  return again.length === 0 ? noIds : new Set(again.map((r) => r.clientRequestId));
+};
+const noIds: ReadonlySet<string> = new Set();
+
+/** Whether a resend now would ask the lead again (resendsOf): its turn failed (a danger notice ended the wait), or it works. */
+export const retrying = (state: { readonly leadWorking: boolean; readonly waitEndedNotice?: { readonly tone: string } | undefined } | undefined): boolean =>
+  state?.waitEndedNotice?.tone === "danger" || state?.leadWorking === true;
+
+/**
+ * The rows, oldest first: the hub's messages, a stream with no message yet as the lead's (deltas are pushed at once,
+ * while its `chat.message` event can wait behind a burst of events or a reconnect's backlog), then the person's sends,
+ * but for a resend after a failed turn (resendsOf).
+ */
+export const chatItems = (chat: Chat, sends: readonly ChatSend[], retrying = false): readonly ChatItem[] => {
   // Chat keeps only messages and open waits on the person (shared/chatActivity.ts): old stored system lines and
   // settled inline items stay in the hub's data and Activity, never cluttering the chat view.
   const visible = chat.messages.filter(isChatVisible);
@@ -418,5 +447,6 @@ export const chatItems = (chat: Chat, sends: readonly ChatSend[]): readonly Chat
   }
   // A send the hub has (a failed row stays) is its message: one row, as the list keys rows by it.
   const sent = new Set(items.flatMap((i) => i.clientRequestId ?? []));
-  return [...items, ...sends.filter((r) => !sent.has(r.clientRequestId)).map(sendItem)];
+  const again = resendsOf(sends, chat.messages, retrying);
+  return [...items, ...sends.filter((r) => !sent.has(r.clientRequestId) && !again.has(r.clientRequestId)).map(sendItem)];
 };
