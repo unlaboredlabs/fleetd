@@ -6,7 +6,7 @@ import type { Decision, HumanRequest, ProjectRef, ThreadRef, UsageParked } from 
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { listDecisions } from "../ledger/repo.ts";
-import { trainUnlanded } from "../train/digest.ts";
+import { changeRecords, trainArea, trainUnlanded } from "../train/index.ts";
 import type { AgentsLine } from "./events.ts";
 
 /** One lead launch (hub/executor `LaunchInput`), the parts the leads area fills in. */
@@ -107,3 +107,9 @@ export const decisionsInProject = (hub: Hub, r: ProjectRef, limit: number): Deci
 
 /** An order's PRs still in the train: `#<n> <state>` (hooks.rs `unlanded`). */
 export const unlanded = (hub: Hub, r: ProjectRef, workstreamId: string): string[] => trainUnlanded(hub, r, workstreamId);
+
+/** Before refusing a close on the last stored state, check the order's queued PRs against GitHub. */
+export async function checkQueued(hub: Hub, r: ProjectRef, workstreamId: string): Promise<void> {
+  const changes = changeRecords(hub).unlanded(r, workstreamId);
+  if (changes.some((c) => c.state === "queued")) await trainArea(hub).train.reconcileQueued(changes);
+}
