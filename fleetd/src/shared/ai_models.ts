@@ -6,20 +6,50 @@
 // IDs a person added join it. A model is on (`isEnabled`) by a person's switch, else by default: the newest Opus, Fable and Gemini
 // Neon, and each company's newest flagship (`defaultEnabled`). The pickers, the lead's Models list and Auto use only
 // enabled models. A pick is Auto or a model with a
-// reasoning level; a bot's own pick wins over the workspace's, and Auto resolves to the strongest enabled model of a
-// connected company that Claude hasn't refused.
+// reasoning level and a speed (Standard, or Fast or Ultrafast where the model offers it); a bot's own pick wins over the
+// workspace's, and Auto resolves to the strongest enabled model of a connected company that Claude hasn't refused, at
+// Standard.
 import type { AiCompany, AiModel, AiModelRef, AiPick, Effort } from "./contracts.ts";
 import { effortsOf, nearestBelow } from "./efforts.ts";
 
 /** How strong a model is for the lead's guide: strongest, strong, fast or fastest. */
 export type Tier = "strongest" | "strong" | "fast" | "fastest";
 
+/**
+ * A speed a model may offer beside Standard, each the same model answering sooner for a higher price: Claude Code's
+ * fast mode (`fastMode`), OpenAI's Fast and Ultrafast service tiers (`service_tier`).
+ */
+export type Speed = "fast" | "ultrafast";
+
+/** The speeds in the order a picker offers them, after Standard. */
+export const SPEEDS: readonly Speed[] = ["fast", "ultrafast"];
+
+/** A pick's, a ref's, a profile's or a launch's speed, as its flags say: Ultrafast, Fast, else none (Standard). */
+export const speedOf = (p: { fast?: boolean | undefined; ultrafast?: boolean | undefined }): Speed | undefined =>
+  p.ultrafast === true ? "ultrafast" : p.fast === true ? "fast" : undefined;
+
+/** A speed as the flags a pick, a ref or a launch carries: `fast` or `ultrafast`, never both; none for Standard. */
+export const speedFlags = (speed: Speed | undefined): { fast?: true; ultrafast?: true } =>
+  speed === "ultrafast" ? { ultrafast: true } : speed === "fast" ? { fast: true } : {};
+
+/** A speed as the `fast` columns keep it (profiles, ai_picks, a second opinion's): 0 Standard, 1 Fast, 2 Ultrafast. */
+export const speedColumn = (speed: Speed | undefined): number => (speed === "ultrafast" ? 2 : speed === "fast" ? 1 : 0);
+export const columnSpeed = (n: number | string | null | undefined): Speed | undefined =>
+  Number(n) === 2 ? "ultrafast" : Number(n) === 1 ? "fast" : undefined;
+
+/** A speed's word after a model's name: "Fast", "Ultrafast". */
+export const SPEED_WORD: Record<Speed, string> = { fast: "Fast", ultrafast: "Ultrafast" };
+
 /** `replaces`: the older model this one took the row of in fleetd's list (`CURRENT`); it starts on whatever the older
  * one's switch says (`defaultEnabled`): switching an older model off was no choice about its newer version. */
-type Entry = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; fast?: boolean; replaces?: string };
+type Entry = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; speeds?: readonly Speed[]; replaces?: string };
 
-/** A model of a company's list (`catalogOf`): fleetd's own, one its live list serves, or a custom ID a person added. */
-export type AiCatalogModel = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; fast?: true; custom?: true };
+/**
+ * A model of a company's list (`catalogOf`): fleetd's own, one its live list serves, or a custom ID a person added.
+ * One row a model: `speeds` are the ones it offers beside Standard. `fast` is never set: a list from before speeds had
+ * a fast mode as its own row.
+ */
+export type AiCatalogModel = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; speeds?: Speed[]; fast?: true; custom?: true };
 
 const TIER_RANK: Record<Tier, number> = { strongest: 0, strong: 1, fast: 2, fastest: 3 };
 
@@ -42,17 +72,23 @@ const FAMILIES: readonly { word: RegExp; tier: Tier; hint: string }[] = [
 
 const familyOf = (id: string) => FAMILIES.find((f) => f.word.test(id));
 
-/** A fast mode's hint: the same model, answering sooner for more. */
-const FAST_HINT = "quicker replies, costly";
-
-const entry = (id: string, name: string, company: AiCompany, fast = false): Entry => {
+const entry = (id: string, name: string, company: AiCompany, speeds: readonly Speed[] = []): Entry => {
   const family = familyOf(id);
-  return { id, name, company, tier: family?.tier ?? "strong", ...(fast ? { fast: true, hint: FAST_HINT } : family ? { hint: family.hint } : {}) };
+  return { id, name, company, tier: family?.tier ?? "strong", ...(family ? { hint: family.hint } : {}), ...(speeds.length > 0 ? { speeds } : {}) };
 };
 
 /** A newer version of a model fleetd listed (`replaced`), in its row: on as soon as fleetd lists it, until a person
  * switches it off itself. */
-const newVersion = (id: string, name: string, company: AiCompany, replaced: string): Entry => ({ ...entry(id, name, company), replaces: replaced });
+const newVersion = (id: string, name: string, company: AiCompany, replaced: string, speeds: readonly Speed[] = []): Entry => ({ ...entry(id, name, company, speeds), replaces: replaced });
+
+/** Claude Code's fast mode, on the Opus models it offers it on. */
+const CLAUDE_FAST: readonly Speed[] = ["fast"];
+/**
+ * OpenAI's service tiers, by its pricing page (2026-12-11): every current GPT model has Fast (`service_tier: "fast"`, 2×
+ * Standard); GPT-6.2 Sol and Astra, GPT-6.1 Sol and GPT-6 Astra also Ultrafast (`"ultrafast"`, 3× to 6×).
+ */
+const OPENAI_FAST: readonly Speed[] = ["fast"];
+const OPENAI_BOTH: readonly Speed[] = ["fast", "ultrafast"];
 
 /**
  * fleetd's own list: each company's current models a person should pick, strongest first, newest first within a tier.
@@ -60,7 +96,7 @@ const newVersion = (id: string, name: string, company: AiCompany, replaced: stri
  * its ID.
  */
 const CURRENT: readonly Entry[] = [
-  entry("claude-opus-5-5", "Opus 5.5", "claude"),
+  entry("claude-opus-5-5", "Opus 5.5", "claude", CLAUDE_FAST),
   entry("claude-fable-5-2", "Fable 5.2", "claude"),
   entry("claude-sonnet-5-5", "Sonnet 5.5", "claude"),
   entry("claude-haiku-5-5", "Haiku 5.5", "claude"),
@@ -68,33 +104,32 @@ const CURRENT: readonly Entry[] = [
   entry("gemini-4-argon", "Gemini 4 Argon", "google"),
   entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google"),
   entry("gemini-4-carbon", "Gemini 4 Carbon", "google"),
-  entry("gpt-6.2-sol", "GPT-6.2 Sol", "openai"),
-  newVersion("gpt-6.3-astra", "GPT-6.3 Astra", "openai", "gpt-6.2-astra"),
-  entry("gpt-6.1-terra", "GPT-6.1 Terra", "openai"),
-  entry("gpt-6-luna", "GPT-6 Luna", "openai"),
+  entry("gpt-6.2-sol", "GPT-6.2 Sol", "openai", OPENAI_BOTH),
+  newVersion("gpt-6.3-astra", "GPT-6.3 Astra", "openai", "gpt-6.2-astra", OPENAI_FAST),
+  entry("gpt-6.1-terra", "GPT-6.1 Terra", "openai", OPENAI_FAST),
+  entry("gpt-6-luna", "GPT-6 Luna", "openai", OPENAI_FAST),
 ];
 
 /**
- * Models fleetd still knows by name, tier and hint but no longer lists: Opus's fast mode and older generations. A
- * pick on one keeps running on it, shown with a quiet note.
+ * Models fleetd still knows by name, tier and hint but no longer lists: older generations. A pick on one keeps running
+ * on it, shown with a quiet note.
  */
 const UNLISTED: readonly Entry[] = [
-  entry("claude-opus-5-5", "Opus 5.5 Fast", "claude", true),
-  entry("claude-opus-5", "Opus 5", "claude"),
-  entry("claude-opus-4-8", "Opus 4.8", "claude"),
+  entry("claude-opus-5", "Opus 5", "claude", CLAUDE_FAST),
+  entry("claude-opus-4-8", "Opus 4.8", "claude", CLAUDE_FAST),
   entry("claude-fable-5-1", "Fable 5.1", "claude"),
   entry("claude-fable-5", "Fable 5", "claude"),
   entry("claude-sonnet-5", "Sonnet 5", "claude"),
   entry("gemini-3.8-flash", "Gemini 3.8 Flash", "google"),
-  entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai"),
-  entry("gpt-6.1-sol", "GPT-6.1 Sol", "openai"),
-  entry("gpt-6-sol", "GPT-6 Sol", "openai"),
-  entry("gpt-6-astra", "GPT-6 Astra", "openai"),
-  entry("gpt-5.6-luna", "GPT-5.6 Luna", "openai"),
+  entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai", OPENAI_BOTH),
+  entry("gpt-6.1-sol", "GPT-6.1 Sol", "openai", OPENAI_BOTH),
+  entry("gpt-6-sol", "GPT-6 Sol", "openai", OPENAI_FAST),
+  entry("gpt-6-astra", "GPT-6 Astra", "openai", OPENAI_BOTH),
+  entry("gpt-5.6-luna", "GPT-5.6 Luna", "openai", OPENAI_FAST),
 ];
 
-/** Whether `model` (with `fast`) is one fleetd knows but no longer lists: an older generation, or Opus 5.5 Fast. */
-export const unlisted = (model: string, fast = false): boolean => UNLISTED.some((e) => e.id === model && (e.fast ?? false) === fast);
+/** Whether `model` is one fleetd knows but no longer lists: an older generation. `_speed` is kept for older callers. */
+export const unlisted = (model: string, _speed?: Speed | boolean): boolean => UNLISTED.some((e) => e.id === model);
 
 /** Every model fleetd knows without asking a provider: the ones it lists first, then the ones it no longer lists. */
 export const FALLBACK: readonly Entry[] = [...CURRENT, ...UNLISTED];
@@ -112,8 +147,17 @@ export const defaultEffortOf = (model: string): Effort => nearestBelow(effortsOf
 export const tierOf = (model: string): Tier => FALLBACK.find((e) => e.id === model)?.tier ?? familyOf(bareId(model))?.tier ?? "strong";
 
 /** What a model is for, in a few plain words ("best for UI and taste", "fast"); none when fleetd can't tell. */
-export const hintOf = (model: string, fast = false): string | undefined =>
-  fast ? FAST_HINT : (FALLBACK.find((e) => e.id === model)?.hint ?? familyOf(bareId(model))?.hint);
+export const hintOf = (model: string, _speed?: Speed | boolean): string | undefined =>
+  FALLBACK.find((e) => e.id === model)?.hint ?? familyOf(bareId(model))?.hint;
+
+/**
+ * The speeds `model` offers beside Standard, as fleetd knows them: none for a model fleetd doesn't list by name (an ID
+ * a person added, one a runner names itself), as nothing says a provider runs it faster.
+ */
+export const speedsOf = (model: string): readonly Speed[] => FALLBACK.find((e) => e.id === model)?.speeds ?? [];
+
+/** A speed given as before speeds (`true` for fast mode) or as one: the speed. */
+const asSpeed = (speed: Speed | boolean | undefined): Speed | undefined => (speed === true ? "fast" : speed === false ? undefined : speed);
 
 /** A runner's own prefix: Antigravity's or fx's. */
 const RUNNER = /^(antigravity|openai)\//u;
@@ -174,11 +218,14 @@ function bareName(model: string): string {
   return bareId(model);
 }
 
-/** A model's short name ("Opus 5.5", "Opus 5.5 Fast"): fleetd's own, else one made from its id (`nameOf`). */
-export function shortName(model: string, fast = false): string {
-  const found = FALLBACK.find((e) => e.id === model && (e.fast ?? false) === fast) ?? FALLBACK.find((e) => e.id === model);
-  const name = found?.name.replace(/ Fast$/u, "") ?? nameOf(model);
-  return fast ? `${name} Fast` : name;
+/**
+ * A model's short name ("Opus 5.5"), with its speed when not Standard ("Opus 5.5 Fast", "GPT-6.2 Sol Ultrafast"):
+ * fleetd's own, else one made from its id (`nameOf`). `true` is Fast, as callers from before speeds pass it.
+ */
+export function shortName(model: string, speed?: Speed | boolean): string {
+  const name = FALLBACK.find((e) => e.id === model)?.name ?? nameOf(model);
+  const s = asSpeed(speed);
+  return s === undefined ? name : `${name} ${SPEED_WORD[s]}`;
 }
 
 /** What models each company's workspace endpoint actually serves, by id (omitted when not checked or unknown). */
@@ -245,8 +292,21 @@ const newer = (a: string, b: string): number => {
   return 0;
 };
 
-/** The key a model goes by in the enabled set and a picker: its id, `+fast` for its fast mode. */
-export const modelKey = (id: string, fast?: boolean): string => `${id}${fast === true ? "+fast" : ""}`;
+/**
+ * The key a model goes by: its id in the enabled set (a switch is the model's, whatever speed a pick runs it at); in a
+ * picker, with its speed after a `+` (`claude-opus-5-5+fast`, `gpt-6.2-sol+ultrafast`). `true` is Fast.
+ */
+export const modelKey = (id: string, speed?: Speed | boolean): string => {
+  const s = asSpeed(speed);
+  return s === undefined ? id : `${id}+${s}`;
+};
+
+/** A picker's key back to its model and speed; an id with no known speed after its `+` is all model. */
+export function fromModelKey(key: string): { model: string; speed?: Speed } {
+  const at = key.lastIndexOf("+");
+  const speed = key.slice(at + 1);
+  return at > 0 && (SPEEDS as readonly string[]).includes(speed) ? { model: key.slice(0, at), speed: speed as Speed } : { model: key };
+}
 
 const fromEntry = (e: Entry): AiCatalogModel => ({
   id: e.id,
@@ -254,7 +314,7 @@ const fromEntry = (e: Entry): AiCatalogModel => ({
   company: e.company,
   tier: e.tier,
   ...(e.hint !== undefined ? { hint: e.hint } : {}),
-  ...(e.fast === true ? { fast: true as const } : {}),
+  ...(e.speeds !== undefined && e.speeds.length > 0 ? { speeds: [...e.speeds] } : {}),
 });
 
 const added = (id: string, company: AiCompany): AiCatalogModel => {
@@ -263,13 +323,13 @@ const added = (id: string, company: AiCompany): AiCatalogModel => {
 };
 
 /**
- * Whether Settings › AI lists `id` (its fast mode: `fast`) for `company`: only one of fleetd's own current models
- * (`CURRENT`), and when the company's live list is known (`served`, a workspace key's `/models`), only one it serves.
- * A live list never adds a model: its proxy aliases, effort copies, routing and internal variants and older generations
- * reach the pickers only as a model ID a person adds.
+ * Whether Settings › AI lists `id` for `company`: only one of fleetd's own current models (`CURRENT`), and when the
+ * company's live list is known (`served`, a workspace key's `/models`), only one it serves. A live list never adds a
+ * model: its proxy aliases, effort copies, routing and internal variants and older generations reach the pickers only
+ * as a model ID a person adds. `_speed` is kept for older callers: a model's speeds are on its one row.
  */
-export function listed(company: AiCompany, id: string, fast: boolean, served?: ReadonlySet<string>): boolean {
-  const own = CURRENT.some((e) => e.company === company && e.id === id && (e.fast ?? false) === fast);
+export function listed(company: AiCompany, id: string, _speed?: Speed | boolean, served?: ReadonlySet<string>): boolean {
+  const own = CURRENT.some((e) => e.company === company && e.id === id);
   return own && (served === undefined || isModelServed(company, id, served));
 }
 
@@ -280,7 +340,7 @@ export function listed(company: AiCompany, id: string, fast: boolean, served?: R
  */
 export function catalogOf(company: AiCompany, live?: readonly string[], custom: readonly string[] = []): AiCatalogModel[] {
   const served = live === undefined ? undefined : new Set(live);
-  const out = CURRENT.filter((e) => listed(company, e.id, e.fast === true, served)).map(fromEntry);
+  const out = CURRENT.filter((e) => listed(company, e.id, undefined, served)).map(fromEntry);
   const have = new Set(out.map((m) => m.id));
   for (const id of custom) {
     if (companyOf(id) !== company || have.has(id)) continue;
@@ -288,14 +348,14 @@ export function catalogOf(company: AiCompany, live?: readonly string[], custom: 
     out.push(added(id, company));
   }
   const index = (m: AiCatalogModel) => {
-    const i = FALLBACK.findIndex((e) => e.id === m.id && (e.fast ?? false) === (m.fast === true));
+    const i = FALLBACK.findIndex((e) => e.id === m.id);
     return i < 0 ? FALLBACK.length : i;
   };
-  return out.sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || newer(a.id, b.id) || (a.fast === true ? 1 : 0) - (b.fast === true ? 1 : 0) || index(a) - index(b));
+  return out.sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || newer(a.id, b.id) || index(a) - index(b));
 }
 
 /** The older model `id` took the row of in fleetd's list (`newVersion`), if any. */
-const replacedBy = (id: string): string | undefined => FALLBACK.find((e) => e.id === id && e.fast !== true)?.replaces;
+const replacedBy = (id: string): string | undefined => FALLBACK.find((e) => e.id === id)?.replaces;
 
 /** The families whose newest model starts on: Opus, Fable and Gemini Neon. */
 const ON_BY_DEFAULT: readonly RegExp[] = [/^claude-opus-/u, /^claude-fable-/u, /^(antigravity\/)?gemini-[\d.]+-neon$/u];
@@ -332,7 +392,25 @@ export const isEnabled = (key: string, overrides: ReadonlyMap<string, boolean>, 
 /** The keys of `models` that are on, by a person's switches over the defaults. */
 export function enabledOf(models: readonly AiCatalogModel[], overrides: ReadonlyMap<string, boolean>): Set<string> {
   const defaults = defaultEnabled(models);
-  return new Set(models.map((m) => modelKey(m.id, m.fast)).filter((k) => isEnabled(k, overrides, defaults)));
+  return new Set(models.map((m) => modelKey(m.id)).filter((k) => isEnabled(k, overrides, defaults)));
+}
+
+/**
+ * The speeds a pick may run `model` at here: those it offers (`speedsOf`), Ultrafast only when `ultrafast` (it runs
+ * only on the workspace's OpenAI API key: neither a ChatGPT sign-in nor fx's custom providers send it).
+ */
+export const speedsHere = (model: string, ultrafast: boolean): Speed[] => speedsOf(model).filter((s) => s !== "ultrafast" || ultrafast);
+
+/**
+ * The speed `speed` runs `model` at here: itself when the model offers it, Fast for an Ultrafast that can't run here
+ * (`speedsHere`) on a model that has Fast, else Standard. A pin never runs at a speed it doesn't say: what it runs on
+ * (`RunsOn`, `pickWords`) says this one.
+ */
+export function speedHere(model: string, speed: Speed | undefined, ultrafast: boolean): Speed | undefined {
+  if (speed === undefined) return undefined;
+  const here = speedsHere(model, ultrafast);
+  if (here.includes(speed)) return speed;
+  return speed === "ultrafast" && here.includes("fast") ? "fast" : undefined;
 }
 
 /**
@@ -382,8 +460,9 @@ export function validModelId(company: AiCompany, id: string): string | undefined
 }
 
 /**
- * The models of `companies` a pick may name, each with its levels: every one of their lists (`catalogs`), only those
- * on when `enabled` is given; `refused` marks those Claude refused.
+ * The models of `companies` a pick may name, each with its levels and speeds: every one of their lists (`catalogs`),
+ * only those on when `enabled` is given; `refused` marks those Claude refused. `ultrafast`: Ultrafast runs here (the
+ * workspace's OpenAI is an API key), so a model that offers it lists it.
  */
 export function listModels(
   companies: readonly AiCompany[],
@@ -391,45 +470,63 @@ export function listModels(
   served?: ServedModels,
   enabled?: ReadonlySet<string>,
   custom: readonly string[] = [],
+  ultrafast = false,
 ): AiModel[] {
   return catalogs(companies, served, custom)
-    .filter((m) => enabled === undefined || enabled.has(modelKey(m.id, m.fast)))
-    .map((m) => aiModel(m, refused));
+    .filter((m) => enabled === undefined || enabled.has(modelKey(m.id)))
+    .map((m) => aiModel(m, refused, ultrafast));
 }
 
-/** A list's model as the apps read it. */
-export function aiModel(m: AiCatalogModel, refused: ReadonlyMap<string, string> = new Map()): AiModel {
+/** A list's model as the apps read it, with the speeds a pick may run it at here (`speedsHere`). */
+export function aiModel(m: AiCatalogModel, refused: ReadonlyMap<string, string> = new Map(), ultrafast = false): AiModel {
   const why = refused.get(m.id);
+  const speeds = (m.speeds ?? []).filter((s) => s !== "ultrafast" || ultrafast);
   return {
     id: m.id,
-    ...(m.fast === true ? { fast: true as const } : {}),
     name: m.name,
     company: m.company,
     ...(m.hint !== undefined ? { hint: m.hint } : {}),
     efforts: effortsOf(m.id),
     defaultEffort: defaultEffortOf(m.id),
+    ...(speeds.length > 0 ? { speeds } : {}),
     ...(why !== undefined ? { refused: why } : {}),
   };
 }
 
 /**
- * Whether `model` (with `fast`) is one fleetd knows: its own, one a runner names itself (`antigravity/…`, `openai/…`),
- * or one of `also` (`modelKey`s: a live list's, a custom ID).
+ * Whether `model` is one fleetd knows: its own, one a runner names itself (`antigravity/…`, `openai/…`), or one of
+ * `also` (`modelKey`s: a live list's, a custom ID); with a `speed`, only when the model offers it (`speedsOf`). `true`
+ * is Fast.
  */
-export function known(model: string, fast = false, also?: ReadonlySet<string>): boolean {
-  if (/^(antigravity|openai)\/\S+$/u.test(model)) return !fast;
-  return FALLBACK.some((e) => e.id === model && (e.fast ?? false) === fast) || also?.has(modelKey(model, fast)) === true;
+export function known(model: string, speed?: Speed | boolean, also?: ReadonlySet<string>): boolean {
+  const s = asSpeed(speed);
+  if (s !== undefined) return speedsOf(model).includes(s);
+  if (/^(antigravity|openai)\/\S+$/u.test(model)) return true;
+  return FALLBACK.some((e) => e.id === model) || also?.has(modelKey(model)) === true;
 }
 
-/** What a pick runs on, once resolved: a model, fast or not, at a level it takes. */
-export type RunsOn = { model: string; fast: boolean; effort: Effort };
+/**
+ * What a pick runs on, once resolved: a model at a level it takes, at Standard, Fast (`fast`) or Ultrafast (`ultrafast`,
+ * `fast` then false).
+ */
+export type RunsOn = { model: string; fast: boolean; ultrafast?: boolean; effort: Effort };
 
-/** A pick's model at a level it takes. */
-export const pinned = (p: { model: string; fast?: boolean; reasoning: Effort }): RunsOn => ({
-  model: p.model,
-  fast: p.fast === true,
-  effort: nearestBelow(effortsOf(p.model), p.reasoning),
-});
+/** A RunsOn's speed. */
+export const runsSpeed = (on: RunsOn): Speed | undefined => speedOf(on);
+
+/**
+ * A pick's model at a level it takes, at the speed it runs at here (`speedHere`): `ultrafast`, whether Ultrafast runs
+ * here (an OpenAI API key); without it an Ultrafast pin runs in Fast.
+ */
+export const pinned = (p: { model: string; fast?: boolean; ultrafast?: boolean; reasoning: Effort }, ultrafast = false): RunsOn => {
+  const speed = speedHere(p.model, speedOf(p), ultrafast);
+  return {
+    model: p.model,
+    fast: speed === "fast",
+    ...(speed === "ultrafast" ? { ultrafast: true } : {}),
+    effort: nearestBelow(effortsOf(p.model), p.reasoning),
+  };
+};
 
 /** The pick in force: the bot's own, else the workspace's, else Auto. */
 export const resolvePick = (bot: AiPick | undefined, workspace: AiPick | undefined): AiPick => bot ?? workspace ?? { auto: true };
@@ -447,7 +544,7 @@ export function autoModel(
   enabled?: ReadonlySet<string>,
   custom: readonly string[] = [],
 ): RunsOn {
-  const all = catalogs(companies, served, custom).filter((m) => m.fast !== true && !refused.has(m.id));
+  const all = catalogs(companies, served, custom).filter((m) => !refused.has(m.id));
   const found = all.find((m) => enabled === undefined || enabled.has(modelKey(m.id))) ?? all[0];
   if (found) return { model: found.id, fast: false, effort: defaultEffortOf(found.id) };
   return { model: "claude-opus-5-5", fast: false, effort: "high" };
@@ -464,7 +561,7 @@ export const runsOnPick = (
 ): RunsOn => ("model" in pick ? pinned(pick) : autoModel(companies, refused, served, enabled, custom));
 
 /** As a ref the apps show (`autoLead`). */
-export const refOf = (on: RunsOn): AiModelRef => ({ model: on.model, ...(on.fast ? { fast: true as const } : {}) });
+export const refOf = (on: RunsOn): AiModelRef => ({ model: on.model, ...speedFlags(speedOf(on)) });
 
 const TIER_WORDS: Record<Tier, string> = {
   strongest: "the strongest: design, architecture, reviews and anything subtle (concurrency, auth and secrets, data loss)",
@@ -475,7 +572,7 @@ const TIER_WORDS: Record<Tier, string> = {
 
 /**
  * fleetd's own guide for a lead whose agents are on Auto: each model it may name, one line each, strongest first,
- * fast modes left out (a person names one when they want it).
+ * at Standard (a person names a speed when they want one). A fast mode's own entry from an older hub is left out.
  */
 export function autoGuide(models: readonly AiModel[]): string {
   return models
@@ -487,7 +584,7 @@ export function autoGuide(models: readonly AiModel[]): string {
 }
 
 /** A pick as the person reads it: "Auto", or "Opus 5.5, high reasoning". */
-export const pickWords = (on: RunsOn): string => `${shortName(on.model, on.fast)}, ${on.effort} reasoning`;
+export const pickWords = (on: RunsOn): string => `${shortName(on.model, speedOf(on))}, ${on.effort} reasoning`;
 
 /**
  * What a bot's lead is told its agents run on (`lead.models`): under Auto, each model it may name with what it is for,

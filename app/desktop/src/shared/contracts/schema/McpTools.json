@@ -227,6 +227,11 @@
         "title": {
           "maxLength": 80,
           "type": "string"
+        },
+        "ultrafast": {
+          "const": true,
+          "description": "It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -489,6 +494,11 @@
           "maxLength": 80,
           "type": "string"
         },
+        "ultrafast": {
+          "const": true,
+          "description": "It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier).",
+          "type": "boolean"
+        },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId",
           "description": "The work it belongs to; `live { focus }` with it streams this agent's text too. Absent for a lead."
@@ -642,7 +652,7 @@
         },
         "fast": {
           "const": true,
-          "description": "Its fast mode: `id` with fast on, its own entry.",
+          "description": "From older hubs only: its fast mode as an entry of its own, `id` with fast on.",
           "type": "boolean"
         },
         "hint": {
@@ -654,7 +664,7 @@
           "$ref": "#/$defs/ModelName"
         },
         "name": {
-          "description": "Its short name: \"Opus 5.5\", \"Opus 5.5 Fast\", \"GPT-6.2 Sol\".",
+          "description": "Its short name: \"Opus 5.5\", \"GPT-6.2 Sol\".",
           "maxLength": 80,
           "type": "string"
         },
@@ -666,6 +676,14 @@
         "refused": {
           "description": "Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model.",
           "type": "string"
+        },
+        "speeds": {
+          "description": "The speeds a pick may run it at beside Standard, where it offers them and they would run: \"fast\", \"ultrafast\".",
+          "items": {
+            "$ref": "#/$defs/AiSpeed"
+          },
+          "maxItems": 4,
+          "type": "array"
         }
       },
       "required": [
@@ -698,7 +716,7 @@
       "$ref": "#/$defs/AiModelsGetOutput"
     },
     "AiModelRef": {
-      "description": "A model, fast or not.",
+      "description": "A model, at Standard or a speed (`fast` or `ultrafast`, never both).",
       "properties": {
         "fast": {
           "const": true,
@@ -706,6 +724,10 @@
         },
         "model": {
           "$ref": "#/$defs/ModelName"
+        },
+        "ultrafast": {
+          "const": true,
+          "type": "boolean"
         }
       },
       "required": [
@@ -736,7 +758,7 @@
         },
         "fast": {
           "const": true,
-          "description": "Its fast mode's entry.",
+          "description": "Sent by apps from before speeds, for a fast mode's own entry: switches the model itself.",
           "type": "boolean"
         },
         "model": {
@@ -816,7 +838,7 @@
         },
         "fast": {
           "const": true,
-          "description": "Its fast mode: `id` with fast on, its own entry.",
+          "description": "From older hubs only: its fast mode as an entry of its own, `id` with fast on.",
           "type": "boolean"
         },
         "hint": {
@@ -840,6 +862,19 @@
         "refused": {
           "description": "Claude refused it, in Claude's words.",
           "type": "string"
+        },
+        "speeds": {
+          "description": "The speeds a pick may run it at beside Standard, where it offers them and they would run: \"fast\", \"ultrafast\".",
+          "items": {
+            "$ref": "#/$defs/AiSpeed"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "ultrafastAsFast": {
+          "const": true,
+          "description": "A pick names it at Ultrafast, which runs only on the workspace's OpenAI API key: without one it runs in Fast.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -900,13 +935,19 @@
           "properties": {
             "fast": {
               "const": true,
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Its model's Fast speed."
             },
             "model": {
               "$ref": "#/$defs/ModelName"
             },
             "reasoning": {
               "$ref": "#/$defs/Effort"
+            },
+            "ultrafast": {
+              "const": true,
+              "description": "Its model's Ultrafast speed (never with `fast`).",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1019,6 +1060,15 @@
     },
     "AiPicksSetOutput": {
       "$ref": "#/$defs/AiPicksGetOutput"
+    },
+    "AiSpeed": {
+      "description": "A speed a model may offer beside Standard, the same model answering sooner for a higher price.",
+      "enum": [
+        "fast",
+        "ultrafast"
+      ],
+      "type": "string",
+      "x-open": true
     },
     "AntigravityMachine": {
       "properties": {
@@ -11607,6 +11657,18 @@
         "time_spans.output": {
           "$ref": "#/$defs/TimeSpansOutput"
         },
+        "timings_get.input": {
+          "$ref": "#/$defs/TimingsGetInput"
+        },
+        "timings_get.output": {
+          "$ref": "#/$defs/TimingsGetOutput"
+        },
+        "timings_report.input": {
+          "$ref": "#/$defs/TimingsReportInput"
+        },
+        "timings_report.output": {
+          "$ref": "#/$defs/TimingsReportOutput"
+        },
         "usage_resume.input": {
           "$ref": "#/$defs/UsageResumeInput"
         },
@@ -12217,6 +12279,10 @@
         "time_insights.output",
         "time_spans.input",
         "time_spans.output",
+        "timings_get.input",
+        "timings_get.output",
+        "timings_report.input",
+        "timings_report.output",
         "usage_resume.input",
         "usage_resume.output",
         "usage_status.input",
@@ -16215,7 +16281,7 @@
           "$ref": "#/$defs/Effort"
         },
         "fast": {
-          "description": "Claude Code's fast mode (`fastMode`), only on a model that has it.",
+          "description": "Its model's fast mode (Claude Code's `fastMode`, OpenAI's Fast), only on a model that has it.",
           "type": "boolean"
         },
         "id": {
@@ -16242,6 +16308,11 @@
         "refused": {
           "description": "Set by the hub: claude refused `model`, so its agents run on the runner's own model until a person sets the\nmodel again. What claude said, and where.",
           "type": "string"
+        },
+        "ultrafast": {
+          "const": true,
+          "description": "Its model's Ultrafast speed (OpenAI's `ultrafast` service tier), only on a model that has it; `fast` is then false.",
+          "type": "boolean"
         },
         "updatedAt": {
           "$ref": "defs.json#/$defs/Timestamp"
@@ -17698,7 +17769,7 @@
     "ProjectSetInput": {
       "properties": {
         "cheapHelpers": {
-          "description": "Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text) start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in Settings › AI. An owner's or admin's key only; absent: unchanged.",
+          "description": "Its cheap-helpers switch, off by default: its writers may hand looking to helpers on Haiku (`start_helper`), and\nits routine jobs (rebases, conflict fixes, repeat reviews, PR text) start on Sonnet and move up to its Agents pick\non a failure. It turns on only while Sonnet 5.5 and Haiku 5.5 are switched on in Settings › AI. An owner's or\nadmin's key only; absent: unchanged.",
           "type": "boolean"
         },
         "leadDefault": {
@@ -19985,7 +20056,7 @@
       "properties": {
         "fast": {
           "const": true,
-          "description": "Its fast mode.",
+          "description": "Its Fast speed.",
           "type": "boolean"
         },
         "line": {
@@ -20011,6 +20082,11 @@
         "reasoning": {
           "$ref": "#/$defs/Effort",
           "description": "Its reasoning level."
+        },
+        "ultrafast": {
+          "const": true,
+          "description": "Its Ultrafast speed.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -20031,6 +20107,10 @@
         },
         "reasoning": {
           "$ref": "#/$defs/Effort"
+        },
+        "ultrafast": {
+          "const": true,
+          "type": "boolean"
         }
       },
       "required": [
@@ -20684,11 +20764,15 @@
       "type": "object"
     },
     "ShareLinkOpenInput": {
-      "description": "`share_link_open`: the link's address with a one-time code that signs this person in on it for a while.",
+      "description": "`share_link_open`: the link's address with a one-time code that signs this person in on it for a while. The port is\nchecked first: while nothing answers there it says so (`stopped`) instead.",
       "properties": {
         "name": {
           "pattern": "^[a-z0-9]{12}$",
           "type": "string"
+        },
+        "restart": {
+          "description": "Start the link's server again (its agent's `command`) when its port doesn't answer, then open it.",
+          "type": "boolean"
         },
         "to": {
           "description": "A path on the preview to land on; default `/`.",
@@ -20704,14 +20788,23 @@
     },
     "ShareLinkOpenOutput": {
       "properties": {
+        "restartable": {
+          "description": "Whether Restart can start its server again: its agent shared the command that starts it. With `stopped` only.",
+          "type": "boolean"
+        },
+        "stopped": {
+          "description": "Nothing answers on the link's port: the preview stopped, and there is no `url`.",
+          "type": "boolean"
+        },
         "url": {
-          "description": "Good once, for a minute.",
+          "description": "Good once, for a minute; absent while `stopped`.",
+          "type": "string"
+        },
+        "why": {
+          "description": "After a Restart that didn't bring it back, why, in plain words.",
           "type": "string"
         }
       },
-      "required": [
-        "url"
-      ],
       "type": "object"
     },
     "ShareLinkRenewInput": {
@@ -23394,6 +23487,305 @@
       "required": [
         "spans",
         "coverage"
+      ],
+      "type": "object"
+    },
+    "SectionTiming": {
+      "description": "One section an app showed: how long from its open until its data showed, and the calls it waited for.",
+      "properties": {
+        "calls": {
+          "description": "The calls it waited for, slowest first.",
+          "items": {
+            "$ref": "#/$defs/TimingCall"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "ms": {
+          "maximum": 3600000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_.-]*$",
+          "type": "string",
+          "description": "The screen's and the section's names, dotted: `settings.bot.repos`."
+        }
+      },
+      "required": [
+        "name",
+        "ms"
+      ],
+      "type": "object"
+    },
+    "SlowTiming": {
+      "description": "A call or section that took the budget or more, kept with what it waited on.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "calls": {
+          "description": "A section's: the calls it waited for, slowest first.",
+          "items": {
+            "$ref": "#/$defs/TimingCall"
+          },
+          "type": "array"
+        },
+        "ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The tool's name, or the section's.",
+          "type": "string"
+        },
+        "rid": {
+          "description": "A call's request id: the workspace's log line for it names it too.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "A call's: its slowest steps.",
+          "items": {
+            "$ref": "#/$defs/TimingStep"
+          },
+          "type": "array"
+        },
+        "waits": {
+          "$ref": "#/$defs/TimingWaits",
+          "description": "A call's: where its time went."
+        },
+        "what": {
+          "$ref": "#/$defs/TimingWhat"
+        }
+      },
+      "required": [
+        "what",
+        "name",
+        "at",
+        "ms"
+      ],
+      "type": "object"
+    },
+    "TimingCall": {
+      "description": "A call an app made and waited on for a section: its tool, its time, and its request id.",
+      "properties": {
+        "ms": {
+          "maximum": 3600000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rid": {
+          "description": "The call's request id, as the app sent it with the call (`rid`).",
+          "maxLength": 40,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "tool": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "ms"
+      ],
+      "type": "object"
+    },
+    "TimingCount": {
+      "description": "How many calls or sections of one name were timed since `since`, how many took the budget or more, and the worst.",
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "slow": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "what": {
+          "$ref": "#/$defs/TimingWhat"
+        },
+        "worstMs": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "what",
+        "name",
+        "count",
+        "slow",
+        "worstMs"
+      ],
+      "type": "object"
+    },
+    "TimingStep": {
+      "description": "One kind of step a slow call waited on, by name (a computer's operation, a gh subcommand): its share and how many.",
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/TimingStepKind"
+        },
+        "ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "what": {
+          "description": "The step's name, never a value: `read project_worktrees`, `gh api`, `transaction`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "what",
+        "ms",
+        "count"
+      ],
+      "type": "object"
+    },
+    "TimingStepKind": {
+      "description": "What a slow call waited on: the workspace's database (`db`), a free connection to it (`dbQueue`, fleetd's cloud), a\ncomputer's fleetd (`node`), GitHub (`github`), git (`git`).",
+      "enum": [
+        "db",
+        "dbQueue",
+        "node",
+        "github",
+        "git"
+      ],
+      "type": "string"
+    },
+    "TimingWaits": {
+      "description": "Where a call's time went, in ms: each part's own share, overlapping parts counted once.",
+      "properties": {
+        "db": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dbQueue": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "git": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "github": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "other": {
+          "description": "None of those: the workspace's own work, and its turn to do it.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "other"
+      ],
+      "type": "object"
+    },
+    "TimingWhat": {
+      "description": "What was timed: a call an app made, or a section of an app's screen from open until its data showed.",
+      "enum": [
+        "call",
+        "section"
+      ],
+      "type": "string"
+    },
+    "TimingsGetInput": {
+      "properties": {
+        "limit": {
+          "default": 20,
+          "description": "How many slow ones at most (default 20).",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "what": {
+          "$ref": "#/$defs/TimingWhat",
+          "description": "Only calls, or only sections."
+        }
+      },
+      "type": "object"
+    },
+    "TimingsGetOutput": {
+      "properties": {
+        "budgetMs": {
+          "description": "A call or section this slow or slower is kept with what it waited on.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counts": {
+          "description": "Each name timed, the one with the most slow ones first; at most 50.",
+          "items": {
+            "$ref": "#/$defs/TimingCount"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "since": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When the workspace started timing: it keeps them until it restarts."
+        },
+        "slowest": {
+          "description": "The slow ones kept, the slowest first.",
+          "items": {
+            "$ref": "#/$defs/SlowTiming"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "budgetMs",
+        "since",
+        "counts",
+        "slowest"
+      ],
+      "type": "object"
+    },
+    "TimingsReportInput": {
+      "properties": {
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/SectionTiming"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "sections"
+      ],
+      "type": "object"
+    },
+    "TimingsReportOutput": {
+      "properties": {
+        "kept": {
+          "description": "How many were slow enough to keep.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kept"
       ],
       "type": "object"
     },

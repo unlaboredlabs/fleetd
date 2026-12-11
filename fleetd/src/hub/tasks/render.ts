@@ -116,7 +116,13 @@ export type PromptInput = {
   elsewhere: string[];
   /** Write tasks: the memory of whoever started the order and the project's `MEMORY.md`, or empty. */
   memory: string;
+  /** A writer whose bot's cheap helpers are on: its rules end with when to start one (tasks/helpers.ts). */
+  helpers?: boolean;
 };
+
+/** A writer's rule while its bot's cheap helpers are on. */
+export const HELPERS_RULE =
+  "- Cheap helpers are on: hand looking that would fill your context (finding where something is defined or used, reading a long log, running a suite and reading its failures) to `start_helper`, one question each, and carry on meanwhile. Its pointers are leads: open what it points to yourself before you edit or decide.";
 
 /** Where a read or review task works, for its brief's `{{workspace}}`. */
 function workspaceLine(kind: TaskKind, baseBranch: string | undefined): string {
@@ -195,7 +201,7 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   // The template's own heading is the last: the lead's text and the workstream come before it, and may hold one too.
   const at = text.lastIndexOf(RULES);
   const [first, rules] = at >= 0 ? [text.slice(0, at).trimEnd(), text.slice(at + 1)] : [text.trimEnd(), ""];
-  let system = set.withInstructions(rules.trimEnd());
+  let system = set.withInstructions(input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd());
   if (input.memory !== "") system = `${system}\n\n${input.memory}`;
   return { system: system.trimStart(), first };
 }

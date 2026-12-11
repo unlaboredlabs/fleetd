@@ -72,6 +72,8 @@ export type SessionLocal = {
   unsent?: string[];
   profile?: string;
   fast?: boolean;
+  /** OpenAI's Ultrafast service tier (`fast` is set too, as the launch carries it). */
+  ultrafast?: boolean;
   systemPrompt?: string;
   queuedPrompts?: PendingPermission[];
   /** The Monitors the agent armed, until it has been told each ended: `ended` once claude's watch of it is over (its

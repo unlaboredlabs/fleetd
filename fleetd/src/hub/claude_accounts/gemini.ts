@@ -19,6 +19,7 @@ import { administrator, refOf } from "./people.ts";
 import { checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
 import { accounts, forgetSecret, relaySecret, type NodeSecret } from "./tools.ts";
+import { endpointProblem } from "../../shared/model_endpoint.ts";
 
 const GEMINI: NodeSecret = {
   call: (set) => ({ op: "gemini_key", ...(set === undefined ? {} : { set }) }),
@@ -35,9 +36,8 @@ export function register(tools: Registry): void {
     const by = admin(hub, caller);
     const seals = checkSeals(input.sealed ?? []);
     const endpoint = input.endpoint;
-    if (endpoint !== undefined && !/^https?:\/\/[^\s]{1,500}$/.test(endpoint)) {
-      throw new ToolError("invalid", "endpoint must be an http:// or https:// URL of at most 500 characters, no spaces.");
-    }
+    const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
+    if (problem !== undefined) throw new ToolError("invalid", `The endpoint ${problem}.`);
     const s = accounts(hub);
     const before = s.geminiKey();
     if (seals.length === 0 && !before) throw new ToolError("invalid", "The team has no Gemini key to keep.", "Paste the key: the app seals it to each machine.");

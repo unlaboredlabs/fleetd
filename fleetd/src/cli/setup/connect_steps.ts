@@ -8,6 +8,7 @@
 // (`asOwner`).
 import { ANTHROPIC_ENDPOINT, endpointToSave } from "../../../../app/desktop/src/shared/claudeEndpoint.ts";
 import { seal } from "../../shared/sealed_box.ts";
+import { endpointProblem as modelEndpointProblem } from "../../shared/model_endpoint.ts";
 import type { Failure } from "../common.ts";
 import type { McpClient } from "../mcp_client.ts";
 import { createKey, openHub, revokeKey } from "../store.ts";
@@ -44,9 +45,11 @@ export const keyOf = (typed: string | undefined): string | undefined => {
   return v === undefined || v === "" || /\s/u.test(v) || v.includes("\0") ? undefined : v;
 };
 
-/** An endpoint the hub takes: http or https, no spaces. */
-export const endpointProblem = (typed: string): string | undefined =>
-  typed.trim() === "" || /^https?:\/\/\S{1,500}$/u.test(typed.trim()) ? undefined : "an http:// or https:// URL";
+/** An endpoint the hub takes: https, or http on the person's own network (../../shared/model_endpoint.ts). */
+export const endpointProblem = (typed: string): string | undefined => {
+  const problem = typed.trim() === "" ? undefined : modelEndpointProblem(typed.trim());
+  return problem === undefined ? undefined : `the endpoint ${problem}`;
+};
 
 
 /** Runs `use` with a client that speaks for a person who administers the hub: in `fleetd init`, its owner (`asOwner`). */

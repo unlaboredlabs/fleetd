@@ -51,7 +51,7 @@ import { Chats, searchBar } from "./src/screens/Chats";
 import type { OnSignedIn } from "./src/screens/Cloud";
 import { backTo, infoOptions, manageScreens, newChatOptions, pushed, sheet } from "./src/screens/manage";
 import { parseShortcutLink, type ShortcutLink } from "./src/shortcutLink";
-import { openPreview } from "./src/preview";
+import { alertStopped, openPreview } from "./src/preview";
 import { Session } from "./src/session";
 import type { Key, State } from "./src/store";
 import { onHome, openChatKey, splitOf } from "./src/split";
@@ -520,7 +520,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   useEffect(() => {
     if (opened === null) return;
     if (opened.t === "chat") pending.current = { t: "chat", key: opened.key };
-    else if (opened.t === "preview") void openPreview(session, opened.name, opened.to);
+    else if (opened.t === "preview") void openPreview(session, opened.name, opened.to).then((s) => alertStopped(session, opened.name, opened.to, s));
     else approvals.current = true;
     onOpened();
     tryPending();

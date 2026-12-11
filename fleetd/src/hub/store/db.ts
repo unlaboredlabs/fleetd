@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { MIGRATIONS } from "../../gen/migrations.ts";
 import { type Drift, migrate } from "./migrations.ts";
 import { Reader } from "./reader.ts";
+import { step } from "../../shared/timing.ts";
 
 export type Params = SQLQueryBindings[] | Record<string, SQLQueryBindings>;
 
@@ -65,7 +66,7 @@ export class HubDb {
 
   /** Runs `fn` in one `BEGIN IMMEDIATE` transaction: committed when it returns, rolled back when it throws. */
   transaction<T>(fn: (conn: Database) => T): T {
-    return this.conn.transaction(fn).immediate(this.conn);
+    return step("db", "transaction", () => this.conn.transaction(fn).immediate(this.conn));
   }
 
   /**

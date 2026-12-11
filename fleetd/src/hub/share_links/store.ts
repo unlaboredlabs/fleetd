@@ -23,6 +23,8 @@ type Row = {
   created_ms: number;
   expires_ms: number;
   revoked_ms: number | null;
+  command: string | null;
+  cwd: string | null;
 };
 
 /** A link as the workspace holds it: its row's fields, and its secret for the cookies. */
@@ -38,6 +40,9 @@ export type Held = {
   createdMs: number;
   expiresMs: number;
   revokedMs?: number;
+  /** The shell command fleetd starts the server with, and its folder: an agent's share_port that named one. */
+  command?: string;
+  cwd?: string;
 };
 
 const held = (r: Row): Held => ({
@@ -52,6 +57,8 @@ const held = (r: Row): Held => ({
   createdMs: r.created_ms,
   expiresMs: r.expires_ms,
   ...(r.revoked_ms !== null ? { revokedMs: r.revoked_ms } : {}),
+  ...(r.command !== null ? { command: r.command } : {}),
+  ...(r.cwd !== null ? { cwd: r.cwd } : {}),
 });
 
 export const isOpen = (l: Held, now: number) => l.revokedMs === undefined && l.expiresMs > now;
@@ -80,6 +87,8 @@ export type NewLink = {
   projectId?: string;
   threadId?: string;
   expiresMs: number;
+  command?: string;
+  cwd?: string;
 };
 
 export class ShareLinks {
@@ -116,7 +125,7 @@ export class ShareLinks {
     this.db.conn
       .query(
         `INSERT INTO share_links (name, machine_id, port, label, secret, actor_kind, actor_name, person_id, project_id, thread_id,
-           created_ms, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           created_ms, expires_ms, command, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         name,
@@ -131,6 +140,8 @@ export class ShareLinks {
         l.threadId ?? null,
         this.now(),
         l.expiresMs,
+        l.command ?? null,
+        l.cwd ?? null,
       );
     return this.get(name)!;
   }
@@ -140,6 +151,22 @@ export class ShareLinks {
       .query("UPDATE share_links SET expires_ms = ?, label = coalesce(?, label) WHERE name = ? AND revoked_ms IS NULL")
       .run(expiresMs, label ?? null, name);
     return this.get(name);
+  }
+
+  /** The command that starts the link's server, and its folder: an agent's share_port again may name a new one. */
+  setCommand(name: string, command: string, cwd: string | undefined): void {
+    this.db.conn.query("UPDATE share_links SET command = ?, cwd = coalesce(?, cwd) WHERE name = ?").run(command, cwd ?? null, name);
+  }
+
+  /** Where the folder a link's command runs in turned out to be, once its machine said. */
+  setCwd(name: string, cwd: string): void {
+    this.db.conn.query("UPDATE share_links SET cwd = ? WHERE name = ?").run(cwd, name);
+  }
+
+  /** The agents' open links made in the sessions `threads`: what ends with their order or their agent. */
+  openOfThreads(threads: string[]): Held[] {
+    const set = new Set(threads);
+    return set.size === 0 ? [] : this.open().filter((l) => l.createdBy.kind === "agent" && l.threadId !== undefined && set.has(l.threadId));
   }
 
   revoke(name: string): void {

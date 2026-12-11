@@ -189,8 +189,14 @@ async function detach(appId: string, versionId: string): Promise<void> {
 }
 
 /** The review details without the demo password, for the summary. */
-const shown = (attrs: Record<string, unknown> | undefined) =>
-  REVIEW_FIELDS.map((f) => `${f}: ${attrs?.[f] === undefined || attrs?.[f] === null || attrs?.[f] === "" ? "(empty)" : f === "demoAccountPassword" ? "(set)" : f === "notes" ? `${String(attrs[f]).length} characters` : String(attrs[f])}`).join("; ");
+// Says which review details are filled, never their values: the repo is public, so is a run's log, and the contact's
+// name, phone and email, the demo sign-in and the notes stay out of it. Only demoAccountRequired, a yes or no, shows.
+export const shown = (attrs: Record<string, unknown> | undefined) =>
+  REVIEW_FIELDS.map((f) => {
+    const v = attrs?.[f];
+    if (v === undefined || v === null || v === "") return `${f}: (empty)`;
+    return `${f}: ${f === "demoAccountRequired" ? String(v) : "(set)"}`;
+  }).join("; ");
 
 async function main(argv: string[]): Promise<number> {
   const [command, number] = argv;

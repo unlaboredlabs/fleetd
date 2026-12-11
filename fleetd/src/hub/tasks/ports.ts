@@ -11,6 +11,7 @@ import type {
   MachineId,
   ProjectRef,
   RepoId,
+  Task,
   TaskId,
   TaskKind,
   ThreadRef,
@@ -46,7 +47,8 @@ import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projec
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
-import { LADDER_MODEL, routineProfile } from "./ladder.ts";
+import { routineProfile } from "./ladder.ts";
+import { HELPER_TOOLS, LADDER_MODEL } from "./cheap_rules.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
@@ -117,6 +119,8 @@ export type TaskHooks = {
     takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string): HeldSteer | undefined;
     rehold(id: string): void;
     holdUnrun(taskId: TaskId, runId: string): string[];
+    /** A message from one task to another, as `agent_message` sends it. */
+    tell(from: Task, to: TaskId, text: string): Promise<void>;
   };
 };
 
@@ -188,6 +192,8 @@ export interface TaskPorts {
   climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
   wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
+  /** A helper's answer to its writer, as a message from it (tasks/helpers.ts); absent, the lead is woken with it. */
+  tellWriter?(helper: Task, writer: TaskId, text: string): Promise<void>;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
   doneWhenText(brief: Brief): string;
   /** The key of the account a task of `order` on `profile` would run on, on the machine: whose usage pause holds it.
@@ -327,6 +333,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ...(request.size !== undefined ? { size: request.size } : {}),
             // A check on screens works through its desktop alone: no shell, no files, no code.
             ...(request.screens !== undefined ? { onlyTools: CHECKER_TOOLS, desktopStart: request.screens.start } : {}),
+            // A helper looks and runs commands in its own worktree: no tool that edits, no fleetd call.
+            ...(request.helper === true ? { onlyTools: HELPER_TOOLS } : {}),
           },
         );
       }),
@@ -452,6 +460,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         console.warn(`tasks: the ladder's next step not read (${r.projectId}):`, error);
         return undefined;
       }
+    },
+    tellWriter: async (helper, writer, text) => {
+      const steer = hooks().steer;
+      if (steer === undefined) throw new Error("the steer area isn't started");
+      await steer.tell(helper, writer, text);
     },
     wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),

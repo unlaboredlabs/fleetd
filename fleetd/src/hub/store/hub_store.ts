@@ -536,7 +536,8 @@ export class HubStore {
 
   /**
    * `projectsList` as people and leads see it: a checkout another project holds as one of its repos is that
-   * project's, so it is left out (`projectGet` still reads it).
+   * project's, so it is left out (`projectGet` still reads it); and so is a project being deleted (`project_erases`),
+   * which leaves every list the moment Delete is asked, while its machine still takes it out.
    */
   projectsShown(machineId?: MachineId, query?: string): ProjectSummary[] {
     return this.projects(machineId, query, true);
@@ -552,6 +553,8 @@ export class HubStore {
            AND NOT ($shown AND EXISTS (SELECT 1 FROM repos r WHERE r.checkout_machine_id = projects.machine_id
              AND r.checkout_project_id = projects.project_id
              AND NOT (r.machine_id = projects.machine_id AND r.project_id = projects.project_id)))
+           AND NOT ($shown AND EXISTS (SELECT 1 FROM project_erases e WHERE e.machine_id = projects.machine_id
+             AND e.project_id = projects.project_id))
          ORDER BY last_activity_at DESC`,
         { machine: machineId ?? null, query: like, shown: shown ? 1 : 0 },
       ),

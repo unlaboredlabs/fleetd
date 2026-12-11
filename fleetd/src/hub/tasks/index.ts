@@ -32,7 +32,7 @@ import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { checkFanOut } from "../lead_calls/policy.ts";
 import { Memory, youForTask } from "../memory/index.ts";
-import { archived } from "../project_lead/store.ts";
+import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
@@ -91,6 +91,7 @@ import {
 import type { SpawnAsk } from "./resolve.ts";
 import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
 import { requestId, StartError, withPending } from "./launch.ts";
+import { helperAnswer } from "./cheap_rules.ts";
 
 /** Who asks: the project's lead, as the lead-call handler attributes it. */
 export type TaskCaller = { projectRef: ProjectRef; by: string };
@@ -110,6 +111,8 @@ export type SpawnInput = {
   reviewProfile?: string;
   /** A routine job (tasks/ladder.ts): it starts on Sonnet while its bot's cheap-helpers switch is on. */
   routine?: boolean;
+  /** A helper's writer (tasks/helpers.ts); never from a lead's call. */
+  helperOf?: TaskId;
   qa?: boolean;
   /** The review gate's check on screens (reviews/screens.ts); never from a lead's call. */
   screens?: TaskScreens;
@@ -147,6 +150,8 @@ const KEEP_READ_MS = 15_000;
 const KEPT_ROOM = 1_800;
 /** How long the event follower waits on ending threads' whole replies before applying their ends without them. */
 const WHOLE_READ_GRACE_MS = 1_000;
+/** How long a helper's answer waits for its reply read whole before it goes with what its end had. */
+const HELPER_WHOLE_MS = 10_000;
 /** The thread events that may end a task, whose whole reply the follower reads before taking the lock. */
 const ENDING_EVENTS: ReadonlySet<HubEventType> = new Set(["thread.completed", "thread.failed", "thread.interrupted"]);
 /** How long a run a task was continued in may take to show up before the ends of other runs count again. */
@@ -377,12 +382,34 @@ export class Tasks {
   }
 
   /**
+   * Helper `task`'s end, `result`, sent to its writer as a message from it: once `filling` (its reply read whole, when
+   * its end had only the last part) is in, for at most HELPER_WHOLE_MS, so the pointers its answer starts with go too.
+   */
+  private answerWriter(task: Task, result: TaskResult, filling?: Promise<void>): void {
+    const tell = this.ports.tellWriter;
+    const writer = task.helperOf;
+    if (tell === undefined || writer === undefined) return;
+    const send = async () => {
+      if (filling !== undefined) await within(HELPER_WHOLE_MS, filling.catch(() => undefined));
+      const now = this.tryDb(() => TaskRecords.get(this.db, task.taskId)?.task);
+      const said = now !== undefined && now.endedAt === task.endedAt && now.result !== undefined ? now.result : result;
+      await tell(task, writer, helperAnswer(task, said, this.tryDb(() => this.fullResult(task.taskId))));
+    };
+    spawnInBackground(`${task.taskId}'s answer to ${writer}`, send());
+  }
+
+  /**
    * `escalated`: its run died and was not resumed. Its lead is woken with a failure, a final result or the answer to its
    * or a person's message; any other turn a done task ends while it still waits (its wait_ci, a Monitor) rides the
    * lead's next wake. `prBefore`: the PR its
    * lead knew of before this turn, which a PR found for it now is new against.
    */
-  private wakeResult(task: Task, result: TaskResult, escalated: boolean, prBefore?: string): void {
+  private wakeResult(task: Task, result: TaskResult, escalated: boolean, prBefore?: string, filling?: Promise<void>): void {
+    // A helper answers its writer, not the lead (tasks/helpers.ts).
+    if (task.helperOf !== undefined && this.ports.tellWriter !== undefined) {
+      this.answerWriter(task, result, filling);
+      return;
+    }
     const waits = this.waitingOn(task.taskId);
     const fold = `task:${task.taskId}`;
     const asked = this.reportsBack.delete(task.taskId);
@@ -469,6 +496,10 @@ export class Tasks {
       );
     }
     if (write && baseBranch === undefined) throw new StartError(false, `no branch with a commit at ${workspaceRoot}`);
+    // A helper runs commands: only in a worktree of its own, never in the bot's checkout, which is the human's.
+    if (task.helperOf !== undefined && baseBranch === undefined) {
+      throw new StartError(false, `a helper needs a worktree of its own: update ${checkout.machineId}, or ${workspaceRoot} has no commits yet`);
+    }
     const branch = write ? branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
@@ -493,6 +524,7 @@ export class Tasks {
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           elsewhere,
           memory,
+          ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
         });
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
@@ -520,6 +552,7 @@ export class Tasks {
         : {}),
       orderId: task.workstreamId,
       ...(task.screens !== undefined ? { screens: task.screens } : {}),
+      ...(task.helperOf !== undefined ? { helper: true } : {}),
       ...(this.placeOf(task) !== undefined ? { place: this.placeOf(task) } : {}),
       ...(this.sizeOf(task) !== undefined ? { size: this.sizeOf(task) } : {}),
     });
@@ -1149,11 +1182,9 @@ export class Tasks {
     // The PR lookup is marked pending in the same write, so no crash between them loses it.
     TaskRecords.putEnded(this.db, { task: next }, write, fullResult);
     this.releaseAll(task);
-    this.wakeResult(next, result, escalated !== undefined, task.result?.prUrl ?? task.pr);
-    if (whole?.text === undefined && this.ports.latestText) {
-      const read = whole?.read ?? this.ports.latestText(threadRef);
-      spawnInBackground(`${task.taskId}'s whole result`, this.fill(next, text, read, [error, escalation]));
-    }
+    const filling = whole?.text === undefined && this.ports.latestText ? this.fill(next, text, whole?.read ?? this.ports.latestText(threadRef), [error, escalation]) : undefined;
+    this.wakeResult(next, result, escalated !== undefined, task.result?.prUrl ?? task.pr, filling);
+    if (filling !== undefined) spawnInBackground(`${task.taskId}'s whole result`, filling);
     spawnInBackground(`what ${task.taskId} did`, this.keep(next));
     // Last, so whoever waits on it sees the slot and the wake already settled.
     const [type, verb]: [HubEventType, string] = status === "done" ? ["task.completed", "completed"] : ["task.failed", "failed"];
@@ -1832,7 +1863,8 @@ export class Tasks {
     const rawToolCalls = (event.data as Record<string, unknown> | undefined)?.toolCalls;
     const toolCalls = typeof rawToolCalls === "number" ? rawToolCalls : undefined;
     const watchingUntil = store(this.hub).threadGet(threadRef)?.thread.watchingUntil;
-    const hasArmedWait = Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso());
+    const hasArmedWait =
+      Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso()) || this.openHelpers(task).length > 0;
     // Review tasks always have `task.pr` set to the PR under review; only a writer's own PR or worktree changes count.
     let hasPrOrBranchChange = task.kind === "write" && (task.result?.prUrl ?? task.pr) !== undefined;
     if (!hasPrOrBranchChange && task.kind === "write" && toolCalls === 0) {
@@ -1854,7 +1886,8 @@ export class Tasks {
     const thread = this.tryDb(() => store(this.hub).threadGet(threadRef))?.thread;
     const text = thread?.latestMessageTail ?? "";
     const watchingUntil = thread?.watchingUntil;
-    const hasArmedWait = Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso());
+    const hasArmedWait =
+      Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso()) || this.openHelpers(task).length > 0;
     const base = { text, closedOrder: this.closedOrder(task) !== undefined, hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId), hasArmedWait };
     // The thread's steps are read only for a turn that says it waits with nothing else armed.
     if (!isUnarmedWait({ ...base, backgroundRunning: false })) return false;
@@ -2020,6 +2053,7 @@ export class Tasks {
         prompt: input.prompt,
         profile,
         ...(input.routine === true ? { routine: true } : {}),
+        ...(input.helperOf !== undefined ? { helperOf: input.helperOf } : {}),
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),
@@ -2332,13 +2366,23 @@ export class Tasks {
     }
   }
 
-  /** What an ended task still waits on, which may wake it by itself: its wait_ci, or a Monitor its claude keeps
-   * armed, besides its waits on the PR `except`. Undefined for one that isn't done, or waits on nothing. */
+  /** A writer's helpers still at work, whose answers each wake it (tasks/helpers.ts). */
+  openHelpers(writer: Task): Task[] {
+    if (writer.kind !== "write") return [];
+    const live = new Set<Task["state"]>(["queued", "running", "idle"]);
+    return this.tryDb(() => this.list({ projectRef: writer.projectRef, workstreamId: writer.workstreamId, limit: 500 }))?.filter((x) => x.helperOf === writer.taskId && live.has(x.state)) ?? [];
+  }
+
+  /** What an ended task still waits on, which may wake it by itself: its wait_ci, a Monitor its claude keeps
+   * armed or a helper still at work, besides its waits on the PR `except`. Undefined for one that isn't done, or waits on nothing. */
   waitingOn(taskId: TaskId, except?: string): string | undefined {
     const task = this.tryDb(() => TaskRecords.get(this.db, taskId)?.task);
     if (task?.state !== "done") return undefined;
     const ci = openCiWaits(this.db, except).get(taskId);
     if (ci?.length) return `wait_ci on ${ci.join(", ")}`;
+    // Each of its helpers' answers wakes it (tasks/helpers.ts).
+    const helpers = this.openHelpers(task);
+    if (helpers.length > 0) return `${helpers.length === 1 ? "a helper" : "helpers"} (${helpers.map((x) => x.taskId).join(", ")})`;
     const monitor = this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso()));
     if (!monitor) return undefined;
     return monitor.watching.length > 0 ? `a Monitor (${monitor.watching.join(", ")})` : "a Monitor";
@@ -2505,6 +2549,8 @@ export class Tasks {
       } catch (error) {
         throw storeError(error);
       }
+      // A helper's writer may have ended its turn to wait for it: it is told no answer comes.
+      if (next.helperOf !== undefined) this.answerWriter(next, next.result ?? result);
       spawnInBackground(`what ${taskId} did`, this.keep(next));
       if (task.kind !== "write") this.removeWorktree(next);
       await this.retryQueue();

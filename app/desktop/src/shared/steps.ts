@@ -772,6 +772,7 @@ const FLEETD: Readonly<Record<string, Said>> = {
   report: ["Filing its review", "Filed its review"],
   review_read: ["Reading review findings", "Read review findings"],
   wait_ci: ["Waiting on CI", "Waited on CI"],
+  start_helper: ["Starting a helper", "Started a helper"],
   change_enqueue: ["Queueing a PR", "Queued a PR"],
   chat_file: ["Sending a file", "Sent a file"],
   chat_search: ["Searching the chat", "Searched the chat"],
