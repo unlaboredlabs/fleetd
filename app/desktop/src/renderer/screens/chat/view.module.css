@@ -1074,6 +1074,10 @@ a.sentToBot:focus-visible {
   gap: var(--space-2);
   margin-top: var(--space-6);
 }
+/* Connect, under "Connect a model and I’ll start". */
+.emptyAct {
+  margin-top: var(--space-6);
+}
 /* A starter: a quiet box on the sheet, its words left, filling the composer when pressed. */
 .starter {
   display: flex;

@@ -67,7 +67,7 @@ export type LaunchOptions = {
 export type SessionRules = { allow: string[]; deny: string[] };
 
 /** What a node from before named profiles reads: `high` or `medium`, an effort it knows, no fast mode. */
-export const oldNodeLaunch = (c: Chosen): Chosen => ({
+export const oldNodeLaunch = ({ ultrafast: _, ...c }: Chosen): Chosen => ({
   ...c,
   profile: c.profile === "medium" ? "medium" : "high",
   effort: c.effort === "xhigh" ? "high" : c.effort,
@@ -93,6 +93,9 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
   const sessionId = uuidFrom(`session\n${seed}`);
   const model = options.model?.[0] ?? chosen?.model;
   const effort = options.model?.[1] ?? chosen?.effort;
+  // A speed is the pick's: a launch on a model of its own (the approval checker's) runs at Standard, never at a paid
+  // speed the bot's pick chose for another model.
+  const speed = options.model === undefined ? chosen : undefined;
   // Kept on the wire for older nodes that still read launch.helperModel for ANTHROPIC_DEFAULT_HAIKU_MODEL.
   const helperModel = model !== undefined && companyOf(model) === "claude" ? model : undefined;
   const call: SessionLaunch = {
@@ -103,7 +106,10 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     profile: chosen?.profile ?? input.profile,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
-    ...(chosen?.fast ? { fast: true } : {}),
+    // An Ultrafast launch carries `fast` too, so a node from before speeds runs it in Fast; on a person's ChatGPT
+    // sign-in it runs in Fast (fx sends Ultrafast only on an OpenAI API key).
+    ...(speed?.fast || speed?.ultrafast ? { fast: true } : {}),
+    ...(speed?.ultrafast && options.modelAccount?.account.kind !== "person" ? { ultrafast: true } : {}),
     ...(helperModel !== undefined ? { helperModel } : {}),
     runtimeMode: input.runtimeMode,
     workspace: options.workspace ?? { type: "root" },

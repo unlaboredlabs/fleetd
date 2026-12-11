@@ -95,6 +95,15 @@ export const FOLLOW_UP_MS = 15_000;
 /** The bot's words while no eligible machine is online and the hub gave no reason of its own. */
 export const MACHINE_OFFLINE_LINE = "No machine is online.";
 
+/**
+ * The hub's words when what stops the lead is that no model is connected (its machine is online; placement.ts
+ * CONNECT_MODEL): its held reply, chat_send's word and Status's reason all start with them, and Connect goes beside.
+ */
+export const CONNECT_MODEL_LINE = "Connect a model to start";
+
+/** Whether a held reason is the hub's no-model one, which Connect answers. */
+export const needsModel = (reason: string | undefined): boolean => reason?.trim().startsWith(CONNECT_MODEL_LINE) === true;
+
 /** Past this, a start is slow: its word says so, with the time so far. */
 export const SLOW_MS = 30_000;
 /** How long the bot shows still asleep in the reply's place before it stirs, so the wake is seen and not skipped. */
@@ -113,9 +122,7 @@ const ms = (at: string | undefined): number | undefined => {
 
 /** A held start's reason as the bot says it: "The lead can’t start now: this team reached its spend cap." */
 const heldStart = (reason: string): string => {
-  const r = reason.trim();
-  // Lowered only where it is a sentence's first word ("This team…"), never a name or an acronym ("GitHub", "API").
-  return heldWords({ blocked: /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(r) ? `${r.charAt(0).toLowerCase()}${r.slice(1)}` : r }) ?? "The lead can’t start now.";
+  return heldWords({ blocked: reason }) ?? "The lead can’t start now.";
 };
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
@@ -424,7 +431,8 @@ export const followUpUntil = (
 /** A lead whose machine went offline mid-turn, in one line: why (Status's reason), and that it carries on. */
 export const carriesOnWords = (why: string | undefined): string => {
   const reason = why?.trim().replace(/[.\s]+$/u, "") ?? "";
-  // Its words as they come: they start with the machine's name or "No machine is online".
+  // Its words as they come: they start with the machine's name, "No machine is online" or "Connect a model to start".
+  if (needsModel(reason)) return `${reason}. The lead carries on once one is connected.`;
   return `${reason === "" ? "No machine is online" : reason}. The lead carries on when a machine is back.`;
 };
 
@@ -441,5 +449,11 @@ export const heldWords = (why: { readonly leadWaiting?: string | undefined; read
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);
   }
   const reason = why.blocked?.trim().replace(/[.\s]+$/u, "");
-  return reason === undefined ? undefined : reason === "" ? "The lead can’t start now." : `The lead can’t start now: ${reason}.`;
+  if (reason === undefined) return undefined;
+  if (reason === "") return "The lead can’t start now.";
+  // No model: said as itself, so Connect goes beside it (a reload keeps it, when the hub's word on the send is gone).
+  if (needsModel(reason)) return `${reason}.`;
+  // Lowered only where it is a sentence's first word ("No machine…", "This team…"), never a name or an acronym ("GitHub", "API").
+  const lowered = /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(reason) ? `${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : reason;
+  return `The lead can’t start now: ${lowered}.`;
 };

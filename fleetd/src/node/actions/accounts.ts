@@ -15,6 +15,7 @@ import type { ApiModel, ClaudeSecretSet } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
+import { tlsMismatch } from "../../shared/model_endpoint.ts";
 import { ENDPOINT_ENV as GEMINI_ENDPOINT_ENV, KEY_ENV as GEMINI_KEY_ENV } from "../runner/antigravity_spec.ts";
 import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KEY_ENV as OPENAI_KEY_ENV } from "../runner/fx_spec.ts";
 import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from "../runner/claude.ts";
@@ -220,7 +221,7 @@ export async function hubModels(home: string, fetcher: Fetcher = fetch): Promise
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
-    throw new Error(masker.text(`the Models API at ${base} didn't answer: ${(error as Error).message}`));
+    throw new Error(masker.text(unanswered(`the Models API at ${base}`, base, error)));
   }
   if (!response.ok) throw new Error(`the Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
   let page: { data?: { id?: unknown; display_name?: unknown }[] };
@@ -262,7 +263,7 @@ export async function geminiModels(home: string, fetcher: Fetcher = fetch): Prom
     try {
       response = await fetcher(url, { headers: { "x-goog-api-key": file.value }, signal });
     } catch (error) {
-      throw new Error(masker.text(`the Gemini Models API at ${base} didn't answer: ${(error as Error).message}`));
+      throw new Error(masker.text(unanswered(`the Gemini Models API at ${base}`, base, error)));
     }
     if (!response.ok) throw new Error(`the Gemini Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
     let body: { models?: { name?: unknown; displayName?: unknown; supportedGenerationMethods?: unknown }[]; nextPageToken?: unknown };
@@ -297,7 +298,7 @@ export async function openaiModels(home: string, fetcher: Fetcher = fetch): Prom
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
-    throw new Error(masker.text(`the OpenAI Models API at ${base} didn't answer: ${(error as Error).message}`));
+    throw new Error(masker.text(unanswered(`the OpenAI Models API at ${base}`, base, error)));
   }
   if (!response.ok) throw new Error(`the OpenAI Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
   let page: { data?: { id?: unknown }[] };
@@ -360,8 +361,8 @@ export function providerModels(home: string, provider: AiCompany = "claude", fet
 
 export const ENDPOINT_PROBE_MS = 5_000;
 
-/** Why the hub's endpoint `base` doesn't answer at all within `ms`, by its host; none when it answers anything, even an
- * error status. Sends no key: a Test says first whether the endpoint is there, before claude's own words about it. */
+/** Why the hub's endpoint `base` doesn't answer at all within `ms`, by its host (or `tlsMismatch`'s plain words when an
+ * https `base` speaks no TLS); none when it answers anything, even an error status. Sends no key: a Test says first whether the endpoint is there, before claude's own words about it. */
 export async function endpointSilent(base: string, fetcher: Fetcher = fetch, ms = ENDPOINT_PROBE_MS): Promise<string | undefined> {
   let host = base;
   try {
@@ -372,6 +373,8 @@ export async function endpointSilent(base: string, fetcher: Fetcher = fetch, ms 
     await response.body?.cancel();
     return undefined;
   } catch (error) {
+    const tls = tlsMismatch(base, error);
+    if (tls !== undefined) return tls;
     const why = (error as Error).name === "TimeoutError" ? `no answer within ${ms / 1000}s` : (error as Error).message;
     return `the endpoint ${host} doesn't answer (${why})`;
   }
@@ -421,6 +424,12 @@ export async function tryAccount(binary: string, env: Env, accountVars: Vars): P
   tried(code === 0, stdout, stderr);
 }
 
+/** Why a call to `base` got no answer, as `who` "didn't answer", or in plain words when an https `base` speaks no TLS. */
+export const unanswered = (who: string, base: string, error: unknown): string => {
+  const said = error instanceof Error ? error.message : String(error);
+  return tlsMismatch(base, error) ?? `${who} didn't answer: ${said}`;
+};
+
 /** An account's Test where no Claude Code runs (the hub's runner, whose agents' Claude Code is in their boxes): the
  * account's endpoint lists its models for the key or token, then a key (not a subscription's token) sends one message
  * of one token on Haiku (`tryMessage`), which a key with no credit left is refused. `env` holds the account's
@@ -438,7 +447,7 @@ export async function tryAccountApi(env: Env, fetcher: Fetcher = fetch): Promise
   try {
     response = await fetcher(`${base}/v1/models?limit=1`, { headers, signal: AbortSignal.timeout(TRY_TIMEOUT_MS) });
   } catch (error) {
-    throw new Error(`${base} didn't answer: ${(error as Error).message}`);
+    throw new Error(unanswered(base, base, error));
   }
   const body = (await response.text()).slice(0, 300);
   if (!response.ok) throw new EndpointRefused(`${base} refused it (HTTP ${response.status}): ${body}`, response.status);
@@ -537,7 +546,7 @@ export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Prom
   try {
     response = await fetcher(`${base}/v1beta/models?pageSize=1`, { headers: { "x-goog-api-key": file.value }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
   } catch (error) {
-    throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
+    throw new Error(mask(unanswered(base, base, error)));
   }
   if (response.ok) return;
   const body = await response.text();
@@ -568,10 +577,11 @@ export function openaiVars(home: string): Vars {
 }
 
 /**
- * Whether OpenAI (or the endpoint saved with the key) takes the workspace's OpenAI key this node holds: one model list,
- * then one embedding of one word, which a key with no credit left is refused (`tryQuota`). Throws in the endpoint's
- * words, the key never in them: EndpointRefused when it answered with an error (401 for a key it doesn't know, 403;
- * 429 with OPENAI_NO_CREDIT for no credit). Gemini's stays a model list: Google says no credit as it says a rate limit.
+ * Whether OpenAI (or the endpoint saved with the key) takes the workspace's OpenAI key this node holds: its model list,
+ * then one real reply of one token on the cheapest model it lists (`tryReply`), which a key with no credit left, or past
+ * its spending limit, is refused. Throws in plain words, the key never in them: EndpointRefused when the endpoint
+ * answered with an error (401 for a key it doesn't know, 403; 429 with OPENAI_NO_CREDIT or OPENAI_SPEND_LIMIT). Gemini's
+ * stays a model list: Google says no credit as it says a rate limit.
  */
 export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Promise<void> {
   const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
@@ -582,35 +592,66 @@ export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Prom
   try {
     response = await fetcher(`${base}/models`, { headers: { authorization: `Bearer ${file.value}` }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
   } catch (error) {
-    throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
+    throw new Error(mask(unanswered(base, base, error)));
   }
-  if (response.ok) return tryQuota(base, file.value, fetcher);
   const body = await response.text();
-  let said: string | undefined;
-  try {
-    said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message as string | undefined;
-  } catch {}
-  throw new EndpointRefused(mask(`OpenAI refused the key (HTTP ${response.status}): ${typeof said === "string" ? said : body.slice(0, 300)}`), response.status);
+  if (response.ok) return tryReply(base, file.value, tryModel(body), fetcher);
+  throw new EndpointRefused(mask(openaiRefusal(response.status, body)), response.status);
 }
 
-/** The model of an OpenAI key's Test's one call: an embedding of one word, OpenAI's cheapest billed call. */
-export const TRY_EMBEDDING_MODEL = "text-embedding-3-small";
-
 /** What an OpenAI key's Test says of a key whose account has no credit left. */
-export const OPENAI_NO_CREDIT = "This key is out of credit: OpenAI said “You exceeded your current quota”. Add credits in the OpenAI Platform (Billing), then test it again.";
+export const OPENAI_NO_CREDIT = "OpenAI says this account is out of credit. Add credit in OpenAI's platform (Settings › Billing), then test again.";
+/** What it says of a key past the spending limit set on it or its project. */
+export const OPENAI_SPEND_LIMIT = "OpenAI says this key has reached its spending limit. Raise the limit in OpenAI's platform (the key's project › Limits), then test again.";
+/** What it says of a key OpenAI doesn't know. */
+export const OPENAI_KEY_UNKNOWN = "OpenAI doesn't take this key: it is wrong, expired or revoked. Copy it again from OpenAI's platform.";
+
+const SPEND_LIMIT = /spend_limit|spending limit|budget/i;
+const NO_CREDIT = /insufficient_quota|exceeded your current quota|billing_hard_limit|billing_not_active/i;
+
+/** An OpenAI refusal of the key, in plain words: no credit, a spending limit, an unknown key, else OpenAI's own. */
+function openaiRefusal(status: number, body: string): string {
+  if (SPEND_LIMIT.test(body)) return OPENAI_SPEND_LIMIT;
+  if (NO_CREDIT.test(body)) return OPENAI_NO_CREDIT;
+  if (status === 401) return OPENAI_KEY_UNKNOWN;
+  let said: unknown;
+  try {
+    said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message;
+  } catch {}
+  return `OpenAI refused the key (HTTP ${status}): ${typeof said === "string" ? said : body.slice(0, 300)}`;
+}
+
+/** Models a Test's one reply tries first, cheapest first; else any small one the key lists, else its first GPT. */
+const TRY_MODELS = ["gpt-4.1-nano", "gpt-4o-mini", "gpt-4.1-mini"];
+
+/** The model an OpenAI key's Test replies on, from the model list it answered with. */
+export function tryModel(listBody: string): string {
+  let ids: string[] = [];
+  try {
+    const data = (JSON.parse(listBody) as { data?: unknown }).data;
+    if (Array.isArray(data)) ids = data.map((m) => (m as { id?: unknown }).id).filter((id): id is string => typeof id === "string");
+  } catch {}
+  return (
+    TRY_MODELS.find((m) => ids.includes(m)) ??
+    ids.find((id) => /^gpt-.*-(nano|mini)$/.test(id)) ??
+    ids.find((id) => id.startsWith("gpt-")) ??
+    TRY_MODELS[0]!
+  );
+}
 
 /**
- * One embedding of one word on the key, after its model list answered: the list answers for a key whose account has
- * no credit left, a billed call is refused (429 `insufficient_quota`). Only that refusal fails the Test: any other
- * answer (an endpoint without embeddings) says nothing new of a key it already listed models for.
+ * One reply of one token on the key, after its model list answered: the list answers for a key with no credit left or
+ * past its spending limit, a billed call is refused. Only a refusal of the key or its account fails the Test (401, 403,
+ * no credit, a limit): any other answer (an endpoint without this model, a rate limit) says nothing new of a key it
+ * already listed models for.
  */
-async function tryQuota(base: string, key: string, fetcher: Fetcher): Promise<void> {
+async function tryReply(base: string, key: string, model: string, fetcher: Fetcher): Promise<void> {
   let response: Response;
   try {
-    response = await fetcher(`${base}/embeddings`, {
+    response = await fetcher(`${base}/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: TRY_EMBEDDING_MODEL, input: "OK" }),
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "OK" }], max_completion_tokens: 1 }),
       signal: AbortSignal.timeout(GEMINI_TRY_MS),
     });
   } catch {
@@ -618,5 +659,8 @@ async function tryQuota(base: string, key: string, fetcher: Fetcher): Promise<vo
   }
   if (response.ok) return;
   const body = await response.text();
-  if (/insufficient_quota|exceeded your current quota/i.test(body)) throw new EndpointRefused(OPENAI_NO_CREDIT, response.status);
+  const mask = (text: string) => text.split(key).join("…");
+  if (SPEND_LIMIT.test(body) || NO_CREDIT.test(body) || response.status === 401 || response.status === 403) {
+    throw new EndpointRefused(mask(openaiRefusal(response.status, body)), response.status);
+  }
 }

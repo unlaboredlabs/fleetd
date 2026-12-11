@@ -52,7 +52,7 @@ test.skipIf(!runs)("the real fx answers on the workspace's key through the host'
   });
   const home = join(root, "fx");
   mkdirSync(home, { mode: 0o700 });
-  writeFileSync(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor({ kind: "key", key: KEY, endpoint: `http://127.0.0.1:${upstream.port}/v1` }, "gpt-5")), { mode: 0o600 });
+  writeFileSync(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor({ kind: "key", key: KEY, endpoint: `http://127.0.0.1:${upstream.port}/v1` }, "gpt-5", "s1")), { mode: 0o600 });
   const cwd = join(root, "work");
   mkdirSync(cwd);
   const spec = fx.spec({ cwd, addDirs: [], mcpConfig: JSON.stringify({ mcpServers: {} }), model: "gpt-5", effort: "low", approval: false, deny: [], allow: [], ask: [], stateFile: join(root, "fx-session"), apiKey: true });

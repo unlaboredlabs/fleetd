@@ -1,5 +1,5 @@
 // The task lead calls (tools.rs `lead_call`): the lead's spawn_agent,
-// agents, message_agent and stop_agent, and a task's own ask_lead, brief_read and wait_ci.
+// agents, message_agent and stop_agent, and a task's own ask_lead, brief_read, wait_ci and start_helper.
 import type { ProjectRef, Task, TaskState } from "../../shared/contracts.ts";
 import { internalError, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
@@ -10,6 +10,7 @@ import { notes as botNotes } from "../steer/dm.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { line as baseLine } from "./base.ts";
 import { openCiWaits, waitCi, waitsNote } from "./ci_wait.ts";
+import { startHelper } from "./helpers.ts";
 import { ledRoutine } from "./ladder.ts";
 import { type SpawnInput, type Tasks, tasks as tasksOf } from "./index.ts";
 
@@ -17,7 +18,16 @@ const TASK_LIST_LIMIT = 50;
 /** A task's prompt in a list, at most. */
 export const LIST_PROMPT_MAX = 300;
 
-export const LEAD_CALL_OPS = ["task_spawn", "task_list", "task_message", "task_cancel", "ask_lead", "brief_read", "wait_ci"] as const;
+export const LEAD_CALL_OPS = [
+  "task_spawn",
+  "task_list",
+  "task_message",
+  "task_cancel",
+  "ask_lead",
+  "brief_read",
+  "wait_ci",
+  "helper_start",
+] as const;
 
 const sameProject = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
@@ -82,6 +92,9 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       } catch (error) {
         throw internal(error);
       }
+    case "helper_start":
+      if (agent.kind !== "task") return refusedFor(agent, "helper_start");
+      return await startHelper(hub, t, caller, String(c.question));
   }
   const lead = { projectRef: caller.projectRef, by: caller.by };
   const r = lead.projectRef;

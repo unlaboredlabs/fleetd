@@ -2,4 +2,4 @@
 import type { Effort } from "../../shared/contracts.ts";
 
 /** What a launch on one profile sends the node. */
-export type Chosen = { profile: string; model?: string; effort: Effort; fast: boolean };
+export type Chosen = { profile: string; model?: string; effort: Effort; fast: boolean; ultrafast?: boolean };

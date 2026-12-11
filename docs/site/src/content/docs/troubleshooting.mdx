@@ -53,7 +53,7 @@ server with no tailnet, see [Run it on a server](/docs/install#server).
 
 ### PRs wait to land and never merge {#gh-old}
 
-`fleetd doctor` says *gh … is too old for the merge train*, and Status shows the PR landing with *the workspace's gh is
+`fleetd doctor` says *gh … is too old to merge PRs*, and Status shows the PR landing with *the workspace's gh is
 too old for gh pr update-branch*. The merge train needs `gh` 2.53 or newer, and Ubuntu's and Debian's own `gh` package is
 older. Install it from GitHub's own packages; on Ubuntu or Debian:
 
@@ -146,8 +146,8 @@ that machine. See [Machines](/docs/machines#service-manager).
 
 ### The app doesn't open on Linux
 
-"AppImages require FUSE to run" means FUSE 2 is missing. Run `sudo apt install libfuse2t64` (`libfuse2` before
-Ubuntu 24.04).
+"AppImages require FUSE to run" means the AppImage was started by hand on a machine without FUSE 2. Open fleetd from
+your app menu instead: there it runs unpacked, without FUSE. Installed before that, run the installer again.
 
 ## Keep a machine awake {#sleep}
 

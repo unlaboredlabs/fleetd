@@ -59,9 +59,8 @@ export const fixtures = [
   "onboarding-code-refused",
   "onboarding-app-too-old",
   "onboarding-hub-too-old",
-  // fleetd cloud's Sign in, on a build that has it (fixtures/cloud): the first screen and signed in.
+  // fleetd cloud's Sign in, on a build that has it (fixtures/cloud): the first screen, and back with an invitation.
   "cloud-first-screen",
-  "cloud-signed-in",
   // ...in two workspaces, one new and empty: fleetd's own workspace picker after the sign-in.
   "cloud-invited",
   // ...and People on a team, as a member.
@@ -523,19 +522,19 @@ export const screens: readonly Screen[] = [
     variant: "signing-in",
     open: async (page) => {
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.getByText("Finish signing in in your browser").waitFor({ timeout: 10_000 });
+      await page.getByText("Continue in your browser").waitFor({ timeout: 10_000 });
     },
   },
-  // Back from the browser: the account named first ("Signed in as", Not you? Sign out), then each invitation asked
-  // about, Join or Not now, before anything connects.
+  // Back from the browser: straight to each invitation, Join or Not now, before anything connects (the browser already
+  // named the account).
   {
     id: "onboarding",
     route: "#/onboarding",
-    fixtures: ["cloud-signed-in", "cloud-invited"],
-    variant: "signed-in",
+    fixtures: ["cloud-invited"],
+    variant: "invited",
     open: async (page) => {
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.getByText("Signed in as sam@example.com").waitFor({ timeout: 10_000 });
+      await page.getByText("eve@example.com invited you to security").waitFor({ timeout: 10_000 });
     },
   },
   // UX-1 [22]: a code typed in lower case with no dash shows as ABCD-2345, and pressing Connect moves nothing above

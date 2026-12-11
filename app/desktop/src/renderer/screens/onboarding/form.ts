@@ -2,6 +2,8 @@
 import type { LinkHandlerStatus } from "../../../shared/app";
 import type { HubState } from "../../../shared/hub";
 import { hubOrigin, LOCAL_HUB, protocolFit, type PairFailure, type PairStart } from "../../../shared/pairing";
+// What the running app shows of a connection, in a module of its own so the first chat loads it without the form.
+export { needsOnboarding, reaching, sentence, type Reaching } from "./reach";
 
 export interface Form {
   readonly hub: string;
@@ -193,36 +195,6 @@ export const mismatchFailure = (fit: "hub-older" | "app-older", hub: string): Pa
         message: `This app is older than the workspace at ${hub}, so they can't work together.`,
         fix: "Update the app: choose Check for Updates… (in the fleetd menu on macOS, the Help menu on Linux), or run `fleetd update` on this computer.",
       };
-
-/** The connection screens a running app has to show instead of its content. */
-export const needsOnboarding = (state: HubState): boolean =>
-  state.phase === "unpaired" || state.phase === "refused" || (state.phase === "live" && protocolFit(state.protocol) !== "ok");
-
-/**
- * What a connection on its way shows, held steady across retries: E0 goes retrying → connecting → retrying on every
- * attempt, so a retry keeps the last reason instead of flashing back to "Connecting…".
- */
-export interface Reaching {
-  readonly hub: string;
-  /** Null on a first attempt; otherwise why the last one failed. */
-  readonly reason: string | null;
-  /** What to do about `reason`. */
-  readonly fix: string | null;
-  /** Epoch ms of the next attempt; null while one is running. */
-  readonly retryAt: number | null;
-}
-
-export const reaching = (
-  state: Extract<HubState, { phase: "connecting" | "retrying" }>,
-  last: { readonly hub: string; readonly reason: string; readonly fix: string | null } | null,
-): Reaching => {
-  if (state.phase === "retrying") return { hub: state.hub, reason: state.reason, fix: state.fix ?? null, retryAt: state.retryAt };
-  const held = state.attempt > 0 && last?.hub === state.hub ? last : null;
-  return { hub: state.hub, reason: held?.reason ?? null, fix: held?.fix ?? null, retryAt: null };
-};
-
-/** A reason as a sentence: a final period unless it already ends in one, or in ? or !. */
-export const sentence = (text: string): string => (/[.?!…]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /**
  * What to say after a fleetd://pair link's code failed, given whether this app opened fleetd:// links before and

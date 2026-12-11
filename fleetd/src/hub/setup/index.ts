@@ -167,29 +167,27 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       test: "Read each computer's checks",
       ways: [way(undefined, ["*/online", "*/service_manager", "*/as_root"])],
     }),
-    // Any one way is enough (D200): the hub's API key, the owner's subscription, or every machine's own login.
-    step("claude", "accounts", "Claude", "Agents think with Claude: the workspace's API key, your subscription, or each machine's own login.", { kind: "required" }, {
+    // Any one model is enough (D200): Claude by the hub's API key, the owner's subscription or every machine's own
+    // login; or Google's or OpenAI's, by the workspace's key or the owner's sign-in.
+    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google or OpenAI. One is enough.", { kind: "required" }, {
       parts: [
         part(
-          "Give the workspace an API key",
-          "Bots' leads and work nobody started run on it, and so does a person's work once their plan hits its limit, if " +
-            "members may use it. Machines then need no Claude login of their own.",
-          [link("Claude Console › API keys", "https://console.anthropic.com/settings/keys")],
-          [
-            value("Key name", name),
-            plain(
-              "Where",
-              `Paste it in Settings › AI, where the app encrypts it on your device, or give it to fleetd init ` +
-                "--step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's.",
-            ),
-          ],
+          "Sign in with your subscription",
+          "In Settings › AI, press Sign in beside Claude, Google Antigravity or OpenAI. Leads and work nobody started run " +
+            "on the owner's sign-in; each person's work runs on their own.",
+          [],
+          [],
         ),
         part(
-          "Or connect your own subscription",
-          "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in " +
-            "Settings › AI; the app encrypts it on your device.",
-          [],
-          [command("On any computer with claude", "claude setup-token")],
+          "Or use an API key",
+          "Press Use an API key beside the company in Settings › AI: the app encrypts it on your device. Leads and work " +
+            "nobody started run on it, and machines need no sign-in of their own.",
+          [
+            link("Claude Console › API keys", "https://console.anthropic.com/settings/keys"),
+            link("Google AI Studio › API keys", "https://aistudio.google.com/apikey"),
+            link("OpenAI › API keys", "https://platform.openai.com/api-keys"),
+          ],
+          [value("Key name", name)],
         ),
         part(
           "Or log Claude in on each machine",
@@ -199,25 +197,29 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         ),
       ],
       place: "claude",
-      test: "Read the account's last Test and each machine's login",
+      test: "Read each model's last Test and each machine's Claude login",
       ways: [
         way("the workspace's API key", ["hub/claude_key"]),
         way("the owner's subscription", ["hub/claude_owner"]),
         way("each machine's own login", ["*/claude_login"]),
+        way("the workspace's OpenAI key", ["hub/openai_key"]),
+        way("the owner's ChatGPT sign-in", ["hub/openai_owner"]),
+        way("the workspace's Gemini key", ["hub/google_key"]),
+        way("the owner's Google sign-in", ["hub/google_owner"]),
       ],
     }),
     // The hub's own GitHub App (D190) first; gh logged in on the hub still works without one.
-    step("github", "accounts", "GitHub", "The workspace opens PRs, reads their CI and merges them.", { kind: "before", what: "the first PR" }, {
+    step("github", "accounts", "GitHub", "Agents open PRs on your repositories, and fleetd merges them once their checks pass.", { kind: "before", what: "the first PR" }, {
       parts: [
         part(
-          "Create the workspace's GitHub App",
-          `On ${settingsPath("Connections")}: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.`,
+          "Connect GitHub",
+          `In ${settingsPath("Connections")}: one trip to GitHub makes the workspace's own App, installs it on the repositories you pick and signs you in.`,
           [],
-          [command("Or on the workspace's machine, from a terminal", "fleetd github-app create")],
+          [],
         ),
         part(
-          "Install it on the repositories fleetd works on",
-          "Then each person connects their own GitHub in Settings › Account › GitHub, so the PRs of their orders open as them.",
+          "Everyone else connects their own GitHub",
+          "In Settings › Account › GitHub, so the PRs of their orders open as them.",
           [],
           [],
         ),
@@ -407,19 +409,24 @@ function readWay(w: SetupWay, checks: DoctorCheck[]): [SetupStatus, DoctorCheck 
 }
 
 /**
- * Steps whose ways are in the order the hub uses them, the first set up the one that runs: Claude's (claude_accounts
+ * Steps whose Claude ways are in the order the hub uses them, the first set up the one that runs (claude_accounts
  * `runsOn`: the hub's key, else the owner's subscription, else each machine's login). A machine logged in doesn't
- * make a failing hub key work.
+ * make a failing hub key work; a working OpenAI or Google does make the Model step done.
  */
 const FIRST_SET_UP_RUNS = new Set<SetupStepId>(["claude"]);
 
 /** Each step's status is its best way's: one way done is enough, else one set up but failing wants a look, else to do.
- * A step of {@link FIRST_SET_UP_RUNS} reads only its first way that is set up. */
+ * A step of {@link FIRST_SET_UP_RUNS} reads only its first Claude way that is set up, beside its other ways. */
 export function read(steps: HubSetupStep[], checks: DoctorCheck[]): HubSetupStep[] {
   return steps.map((step) => {
     let reads = step.ways.map((w) => [w, ...readWay(w, checks)] as const);
-    const runs = FIRST_SET_UP_RUNS.has(step.id) ? reads.find(([, status]) => status !== "todo") : undefined;
-    if (runs) reads = [runs];
+    if (FIRST_SET_UP_RUNS.has(step.id)) {
+      // Claude's ways in the order the hub uses them: the first set up is the one that runs. Another company's
+      // connected is a model too, whatever Claude's say.
+      const claude = reads.filter(([w]) => w.checks.every((c) => c.includes("claude")));
+      const runs = claude.find(([, status]) => status !== "todo");
+      if (runs) reads = [runs, ...reads.filter((r) => !claude.includes(r))];
+    }
     let best: (typeof reads)[number] | undefined;
     for (const s of ["done", "look", "todo"] as const) {
       best = reads.find(([, status]) => status === s);

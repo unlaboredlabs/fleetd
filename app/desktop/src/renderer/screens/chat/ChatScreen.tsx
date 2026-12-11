@@ -25,6 +25,7 @@ import { ChatList } from "./ChatList";
 import { Island } from "./Island";
 import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
+import { CONNECT_MODEL_FIX } from "./ConnectModel";
 import { EmptyChat } from "./EmptyChat";
 import { foldRuns } from "./systemLines";
 import { pageStorage, takePlace } from "./keptPlace";
@@ -170,7 +171,8 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   const down = data.machineDown;
   const openMachine = down === undefined || !admin ? undefined : () => navigate({ id: "settings", tab: "hub.machines", machine: down });
   // Blocked for billing on fleetd's computers: an admin's way out, Billing, and a machine of their own, which runs free.
-  const fixes = useBlockedFixes(data.blocked !== undefined && down === undefined, admin);
+  const fixes = useBlockedFixes(data.blocked !== undefined && down === undefined && data.fix !== CONNECT_MODEL_FIX, admin);
+  const connect = data.fix === CONNECT_MODEL_FIX;
   const names = usePersonNames();
   const openItems = useData((d) => d.chatStates[key]?.openItems);
   if (view !== undefined && (arrived?.items !== view.items || arrived.live !== live)) {
@@ -607,7 +609,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             </Button>
           </div>
         ) : empty ? (
-          <EmptyChat project={project} title={title} pictured={summary} />
+          <EmptyChat project={project} title={title} pictured={summary} connect={!held && connect} reading={data.leadWorking === true} />
         ) : rows === undefined && offline ? (
           <div className={s.loading} role="status">
             <Text tone="quiet">Offline. The conversation shows once you’re connected.</Text>
@@ -668,6 +670,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                     which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}
                     resume={view?.held === true ? undefined : data.usagePausedOn}
                     onOpenMachine={view?.held === true ? undefined : openMachine}
+                    connect={view?.held !== true && connect}
                     onBilling={view?.held === true ? undefined : fixes.onBilling}
                     onAddMachine={view?.held === true ? undefined : fixes.onAddMachine}
                     onShow={showNext}

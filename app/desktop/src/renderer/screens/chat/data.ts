@@ -1,6 +1,7 @@
 // The chat's data, from E1's layer (one source of hub data): the chat view, what the top bar says needs you (blocked
 // and why, a warning, a usage pause to resume), and the actions that page through its history. The shell opens the chat on screen.
 import { useCallback } from "react";
+import type { BlockedFix } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import {
@@ -28,6 +29,8 @@ export interface ChatData {
   readonly usagePausedOn: string | undefined;
   /** Blocked while its machine is offline or degraded, and its lead waits for it: the one Open machine opens. */
   readonly machineDown: string | undefined;
+  /** Blocked, and what fixes it as the hub says (Status's `blockedFix`): "connect_model" shows Connect. */
+  readonly fix: BlockedFix | undefined;
   /** The newest page couldn't be read (before any page landed): the chat shows why, with retry. */
   readonly loadError: HubError | undefined;
   readonly retry: () => void;
@@ -53,8 +56,10 @@ export function useChatData(project: ProjectRef): ChatData {
   const usagePausedOn = state === "blocked" ? row?.usagePausedOn : undefined;
   const machines = useData((s) => s.machines);
   // Blocked because no eligible machine is online: Open machine opens one that is offline or degraded.
+  const fix = state === "blocked" ? row?.blockedFix : undefined;
+  // Not while what's missing is a model: the machine is fine, and Connect is the way out.
   const downMachine =
-    state === "blocked" && row?.leadMoved !== true
+    state === "blocked" && row?.leadMoved !== true && fix !== "connect_model"
       ? Object.values(machines).find((m) => m.agentsMac !== true && m.runner !== true && m.status !== "online")?.machineId
       : undefined;
   const machineDown = downMachine;
@@ -62,5 +67,5 @@ export function useChatData(project: ProjectRef): ChatData {
   const loadOlder = useCallback(() => layer.chat.loadOlder(key), [layer, key]);
   // open() reads the newest page again while none has landed.
   const retry = useCallback(() => layer.chat.open(key), [layer, key]);
-  return { view, blocked, warning, usagePausedOn, machineDown, leadWorking, loadError, retry, title, missing, loadOlder };
+  return { view, blocked, warning, usagePausedOn, machineDown, fix, leadWorking, loadError, retry, title, missing, loadOlder };
 }

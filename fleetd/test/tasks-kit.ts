@@ -126,6 +126,11 @@ export class FakePorts implements TaskPorts {
   wake = (r: ProjectRef, kind: WakeKind, text: string, fold?: string) => {
     this.wakes.push({ r, kind, text, ...(fold !== undefined ? { fold } : {}) });
   };
+  /** Helpers' answers to their writers. */
+  tells: { from: string; to: string; text: string }[] = [];
+  tellWriter = async (helper: { taskId: string }, writer: string, text: string) => {
+    this.tells.push({ from: helper.taskId, to: writer, text });
+  };
   doneWhenText = (b: { doneWhen: string[] }) => b.doneWhen.map((l, i) => `done:${i} ${l}`).join("; ");
   claudeAccountKey = () => undefined;
   claudeRefusal: (r: ProjectRef, order: string, profile?: string, machine?: string) => [string, string] | undefined = () => undefined;

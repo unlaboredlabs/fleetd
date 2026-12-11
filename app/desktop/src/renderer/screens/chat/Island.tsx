@@ -13,7 +13,7 @@ import { useData } from "../../src/data/react";
 import { leadLaneId, selectLeadAtWork } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { useDmTotal } from "../dms/hooks";
-import { countWords } from "../dms/model";
+import { countWords } from "../dms/count";
 import { HubText } from "../projects/HubText";
 import { panelRoute, toHash } from "../shell/routes";
 import { Lanes, middleEllipsis, selectStrip, stripHeadline, useSteadyLine, type Strip, type StripAgent } from "../live";

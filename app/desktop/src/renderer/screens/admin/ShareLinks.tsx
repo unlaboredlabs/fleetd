@@ -10,7 +10,7 @@ import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { Button, Input, Select, Text, toast } from "../../ui";
-import { untilText, useMachineName, useOpenPreview } from "../chat/blocks/PreviewCard";
+import { toastStopped, untilText, useMachineName, useOpenPreview } from "../chat/blocks/PreviewCard";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { EmptyState, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 import { selectMachines } from "../../src/data/selectors";
@@ -127,7 +127,7 @@ function LinkList({ links, disabled, act }: { links: readonly ShareLink[]; disab
           data={{ "data-share-link": l.name }}
           controls={
             <>
-              <Button variant="secondary" disabled={disabled} onClick={() => void open(l.name)}>
+              <Button variant="secondary" disabled={disabled} onClick={() => void open(l.name).then(toastStopped)}>
                 Open
               </Button>
               <Button variant="ghost" disabled={disabled} onClick={() => void act("The link wasn’t renewed", () => call("share_link_renew", { name: l.name, minutes: RENEW_MINUTES }))}>

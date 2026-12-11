@@ -14,7 +14,7 @@ import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
 import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
-import { autoWords, modelOf, offWords, pickWords } from "./modelsModel";
+import { autoWords, modelOf, offWords, pickWords, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 import s from "./settings.module.css";
 
@@ -182,7 +182,7 @@ function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) 
 
 /**
  * A pick's row's line: why the last change didn't take, in the danger's tone; else, quietly, why its model isn't offered
- * now (off in Settings › AI, or its company not connected).
+ * now (off in Settings › AI, or its company not connected), or that its Ultrafast runs in Fast here (no OpenAI API key).
  */
 function rowLine(
   view: AiPicksGetOutput,
@@ -192,7 +192,9 @@ function rowLine(
 ): { line?: string; lineTone?: "danger" } {
   if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
   const model = pick !== undefined && "model" in pick ? modelOf(view.models, pick) : undefined;
-  return model?.off === true ? { line: offWords(model, unconnected) } : {};
+  if (model?.off === true) return { line: offWords(model, unconnected) };
+  if (pick !== undefined && "model" in pick && pick.ultrafast === true && model !== undefined && !speedsOf(model).includes("ultrafast")) return { line: ULTRAFAST_AS_FAST };
+  return {};
 }
 
 const NONE: ReadonlySet<AiCompany> = new Set();

@@ -8,7 +8,8 @@ import { dirname, isAbsolute } from "node:path";
 import type { ClonePhase } from "../../shared/contracts.ts";
 import type { CloneProgressFrame, GhRepo, GhRepos } from "../../shared/sessions.ts";
 import { PARTIAL } from "../repos/index.ts";
-import { githubTokensOn, withGithubTokens } from "../repos/github.ts";
+import { githubTokensOn, isGithubToken, withGithubTokens } from "../repos/github.ts";
+import { ensureGh, GH_INSTALLING, ghAt, ghMissing, onGithub } from "../runner/gh_first.ts";
 import { CallRefusal, invalid } from "./refusal.ts";
 
 const GH_LIMIT = "100";
@@ -49,13 +50,13 @@ export function parseProgress(line: string): Progress | undefined {
   return { phase, ...(percent !== undefined ? { percent } : {}), ...(detail !== undefined ? { detail } : {}) };
 }
 
-const hasGh = () => (process.env.PATH ?? "").split(":").some((dir) => dir && existsSync(`${dir}/gh`));
-
-async function gitClone(url: string, dest: string, progress: (p: Progress) => void): Promise<void> {
-  // The hub's runner clones with the hub's GitHub token for the repo, never a `gh` login of the machine it is on.
+async function gitClone(url: string, dest: string, progress: (p: Progress) => void, token: string | undefined): Promise<void> {
+  // The hub's runner clones with the hub's GitHub token for the repo, never a `gh` login of the machine it is on. Any
+  // other machine clones with the token the workspace sent for the repo (its GitHub App's), else through gh's login.
   const runner = githubTokensOn();
-  const pre = hasGh() && !runner ? ["-c", "credential.https://github.com.helper=!gh auth git-credential"] : [];
-  const env = withGithubTokens({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } as Record<string, string>);
+  const gh = runner || isGithubToken(token) ? undefined : ghAt();
+  const pre = gh !== undefined ? ["-c", `credential.https://github.com.helper=!'${gh.replaceAll("'", "'\\''")}' auth git-credential`] : [];
+  const env = withGithubTokens({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } as Record<string, string>, token);
   let proc: Bun.Subprocess<"ignore", "ignore", "pipe">;
   try {
     proc = Bun.spawn(["git", ...pre, "clone", "--progress", "--", url, dest], { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
@@ -93,9 +94,27 @@ async function gitClone(url: string, dest: string, progress: (p: Progress) => vo
   throw new Error(last ? [...last].slice(0, 500).join("") : `git clone exited with exit status: ${code}`);
 }
 
-/** Clones `url` into `dest`, through gh's credentials when gh is installed. Never prompts. */
-export async function clone(url: string, dest: string, addId: string, progress: (p: Progress) => void): Promise<void> {
+/** How a clone authenticates: the workspace's GitHub token for the repo (`token`, opened), and what installs gh. */
+export type CloneWith = { token?: string; installGh?: () => Promise<string> };
+
+/**
+ * Clones `url` into `dest`, with the workspace's GitHub token when it sent one, else through gh's credentials when gh
+ * is installed. Never prompts. A GitHub repo on a machine that joined without gh (its workspace had no GitHub repo
+ * then) installs gh first, saying so in the clone's progress (runner/gh_first.ts): its agents' gh runs on their
+ * order's token. The workspace's own runner clones with its GitHub tokens and needs none.
+ */
+export async function clone(url: string, dest: string, addId: string, progress: (p: Progress) => void, using: CloneWith = {}): Promise<void> {
+  const installGh = using.installGh ?? ensureGh;
   if (existsSync(dest)) throw new Error(`${dest} already exists`);
+  let noGh: string | undefined;
+  if (onGithub(url) && !githubTokensOn() && ghMissing()) {
+    progress({ phase: "starting", detail: GH_INSTALLING });
+    // Not fatal: a public repo clones without it, and a private one fails with git's words and this reason.
+    noGh = await installGh().then(
+      () => undefined,
+      (error: Error) => error.message,
+    );
+  }
   try {
     mkdirSync(dirname(dest), { recursive: true });
   } catch (error) {
@@ -105,7 +124,9 @@ export async function clone(url: string, dest: string, addId: string, progress: 
   const partial = `${dest}${PARTIAL}${id}`;
   await rm(partial, { recursive: true, force: true });
   try {
-    await gitClone(url, partial, progress);
+    await gitClone(url, partial, progress, using.token).catch((error: Error) => {
+      throw noGh === undefined ? error : new Error(`${error.message} (${noGh})`);
+    });
     try {
       renameSync(partial, dest);
     } catch (error) {
@@ -117,11 +138,12 @@ export async function clone(url: string, dest: string, addId: string, progress: 
   }
 }
 
-/** `repo_clone`: git's progress as `clone_progress` frames, git's own last line as the refusal. */
-export async function repoClone(addId: string, url: string, dest: string, send: (frame: CloneProgressFrame) => void): Promise<void> {
+/** `repo_clone`: git's progress as `clone_progress` frames, git's own last line as the refusal. `token`: the
+ * workspace's GitHub token for the repo, opened. */
+export async function repoClone(addId: string, url: string, dest: string, send: (frame: CloneProgressFrame) => void, token?: string): Promise<void> {
   if (!isAbsolute(dest)) throw invalid(`${dest} is not an absolute path`);
   try {
-    await clone(url, dest, addId, (p) => send({ addId, ...p }));
+    await clone(url, dest, addId, (p) => send({ addId, ...p }), token === undefined ? {} : { token });
   } catch (error) {
     const message = (error as Error).message;
     throw new CallRefusal("git", message.length > 2000 ? message.slice(message.length - 2000) : message);

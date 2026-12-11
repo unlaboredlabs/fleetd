@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MachineJoinOutput } from "../../../shared/contracts";
 import type { CloudRepo } from "../../../shared/cloud";
-import { topLine } from "../../../shared/billing";
+import { freeRunWord, topLine } from "../../../shared/billing";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { selectShownProjects } from "../../src/data/selectors";
@@ -20,20 +20,17 @@ import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { RUNNER_ID } from "../../../shared/providers";
-import { settingsPath } from "../../../shared/settingsPages";
 import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
 import {
   claudeLoggedOut,
   claudeStepOf,
   defaultProvider,
-  profilePlan,
   runsOnOf,
   dollars,
   companyStepOf,
   modelDone,
   pickedStep,
-  PROVIDER_NAMES,
   lineWithIdentity,
   projectLine,
   pushedWords,
@@ -43,7 +40,6 @@ import {
   type GithubStep,
   type HereChoice,
   type KeyTest,
-  type ModelProvider,
   type ModelStep,
   type PlanChoice,
   type RepoStep,
@@ -223,7 +219,7 @@ export function useStart(
     : own
     ? { at: "own", computer, fleetd: provided !== undefined && listed.length === 0 }
     : held === null && provided !== undefined
-      ? { at: "fleetd", what: provided.plan !== null ? `${provided.plan.name} plan` : `${dollars(Math.max(0, provided.credits.leftCents))} of credits` }
+      ? { at: "fleetd", what: provided.plan !== null ? `${provided.plan.name} plan` : provided.free != null ? freeRunWord(provided.free, provided.currency) : `${dollars(Math.max(0, provided.credits.leftCents))} of credits` }
       : {
           at: "buy",
           plans,
@@ -321,7 +317,14 @@ export function useStart(
     ...steps,
     ...(kept.modelOpen === true ? { open: true as const } : {}),
     ...(laterOk ? { laterOk: true as const } : {}),
-    ...(kept.modelLater === true && laterOk && pickedStep({ picked: provider, ...steps }).at !== "done" ? { later: true as const } : {}),
+    // Left until the checkout; or, the person's own computer picked since, until it links (the sign-in runs there).
+    ...(kept.modelLater === true && pickedStep({ picked: provider, ...steps }).at !== "done"
+      ? laterOk
+        ? { later: "checkout" as const }
+        : !self && own && listed.length === 0
+          ? { later: "computer" as const }
+          : {}
+      : {}),
   };
 
 
@@ -372,9 +375,13 @@ export function useStart(
     }
     return { paths, list };
   }, [discover.data, now]);
+  // A bot made already (by `fleetd init`, or another device) picked its repo: the page goes on to the model.
+  const madeRepo = bots[0] === undefined ? undefined : (bots[0].project.repos?.[0]?.name ?? null);
   const selfRepo: RepoStep =
     kept.repo !== undefined
       ? { at: "picked", repo: kept.repo === "" ? null : kept.repo }
+      : madeRepo !== undefined
+        ? { at: "picked", repo: madeRepo }
       : {
           at: "pick",
           repos: local.list,
@@ -405,50 +412,23 @@ export function useStart(
   const [merges, setMerges] = useState<"people" | "fleetd">("people");
   const [startError, setStartError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  // The workspace's profiles being put on the picked model, before the bot is made.
-  const [preparing, setPreparing] = useState<string | null>(null);
+  // Start pressed here: what New bot's flow says after (its failure, or why it wouldn't go) is this page's to show.
+  const [pressed, setPressed] = useState(false);
   const creating = add?.add.phase.kind === "creating" ? add.add.phase : null;
+  const failed = pressed && add !== undefined ? addFailure(add) : null;
   const start: StartStep =
     bots[0] !== undefined
       ? { at: "made", name: bots[0].project.title }
       : creating !== null
         ? { at: "adding", what: creating.title }
-        : preparing !== null
-          ? { at: "adding", what: preparing }
         : opening
           ? { at: "checkout" }
-          : { at: "todo", ...(startError === null ? {} : { error: startError }) };
+          : { at: "todo", ...((startError ?? failed) === null ? {} : { error: startError ?? failed ?? "" }) };
 
   /**
-   * The new bot on the model picked (Settings › Providers), as `profilePlan` says: on a workspace still on the default it
-   * started with, a profile on it becomes the default and the lead's, so the lead, its agents and their reviews run on
-   * what was connected; on one whose default a person set, nothing of the workspace's changes and only this bot's lead
-   * runs on it (project_add's leadProfile). Returns that profile's name for the bot, else undefined.
+   * The bot made, on the computer it runs on (fleetd's runner, or the person's own). Its lead follows the workspace's
+   * Leads pick (Auto: the strongest model of a company connected), as Settings › AI says: Start pins nothing.
    */
-  const runOn = async (provider: ModelProvider): Promise<string | undefined> => {
-    const list = await call("profiles_list", {});
-    const plan = profilePlan(list.profiles, list.models, provider);
-    if (plan === null) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in ${settingsPath(!self, "Providers")}.`);
-    switch (plan.kind) {
-      case "none":
-        return undefined;
-      case "use":
-        await call("profile_update", { id: plan.id, default: true, lead: true });
-        return undefined;
-      case "bot":
-        return plan.name;
-      case "make":
-        await call(
-          "profile_create",
-          plan.forBot
-            ? { name: plan.name, model: plan.model, effort: "high" }
-            : { name: plan.name, model: plan.model, effort: "high", default: true, lead: true },
-        );
-        return plan.forBot ? plan.name : undefined;
-    }
-  };
-
-  /** The bot made, on the computer it runs on (fleetd's runner, or the person's own), on the model picked. */
   const makeBot = () => {
     const on = self ? selfMachine?.machineId : run.at === "own" ? joined?.machineId : runnerMachine?.machineId;
     if (on === undefined) {
@@ -457,28 +437,17 @@ export function useStart(
     }
     const picked = repo.at === "picked" ? repo.repo : null;
     writeKept(hub.id, { starting: null });
+    setPressed(true);
     // A checkout already on the machine is added where it is; anything else is cloned.
     const path = picked === null ? undefined : local.paths.get(picked);
-    setPreparing(picked ?? NO_REPO_NAME);
-    void runOn(model.picked).then(
-      (leadProfile) => {
-        if (!mounted.current) return;
-        setPreparing(null);
-        startBot(
-          path !== undefined ? on : undefined,
-          picked === null ? null : path !== undefined ? { kind: "folder", path, machineId: on } : { kind: "clone", repo: picked },
-          {
-            ...(picked === null ? {} : { intro: true as const }),
-            ...(leadProfile === undefined ? {} : { leadProfile }),
-            ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
-            ...(picked === null ? { name: NO_REPO_NAME } : {}),
-          },
-        );
-      },
-      (e: unknown) => {
-        if (!mounted.current) return;
-        setPreparing(null);
-        setStartError(`The workspace's profile wasn't put on ${PROVIDER_NAMES[model.picked]}: ${errorText(e)}`);
+    // `on` only says a computer is there: New bot's flow names it to the hub for a folder alone, and the hub places the rest.
+    startBot(
+      on,
+      picked === null ? null : path !== undefined ? { kind: "folder", path, machineId: on } : { kind: "clone", repo: picked },
+      {
+        ...(picked === null ? {} : { intro: true as const }),
+        ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
+        ...(picked === null ? { name: NO_REPO_NAME } : {}),
       },
     );
   };
@@ -613,6 +582,13 @@ export function useStart(
   };
   return { view, actions, later: kept.later === true };
 }
+
+/** Why New bot's flow didn't make the bot, in its words: its create failed, or it wouldn't go; null while neither. */
+const addFailure = (ui: AddUi): string | null => {
+  const p = ui.add.phase;
+  if (p.kind === "failed") return p.fix === undefined ? p.message : `${p.message} ${p.fix}`;
+  return p.kind === "form" ? (ui.refused ?? null) : null;
+};
 
 /** Get started's steps left for the You menu's quiet row and Settings' Setup guide row: a cloud team's, or a self-hosted workspace's owner or admin's; null until its state is read. */
 export const useStartLeft = (): number | null => {

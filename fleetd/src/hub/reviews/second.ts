@@ -4,7 +4,7 @@
 //
 // Also keeps the legacy `secondOpinion` exports while Settings removes the bot's Review level and Second opinion rows.
 import type { AiCompany, AiModel, Effort, ReviewLevel, SecondOpinion, SecondOpinionPick } from "../../shared/contracts.ts";
-import { autoModel, CATALOG, COMPANIES, companyOf, defaultEffortOf, pinned, type RunsOn, shortName, tierOf } from "../../shared/ai_models.ts";
+import { autoModel, CATALOG, COMPANIES, companyOf, defaultEffortOf, pinned, type RunsOn, runsSpeed, shortName, speedFlags, speedOf, tierOf } from "../../shared/ai_models.ts";
 
 const TIER_RANK = { strongest: 0, strong: 1, fast: 2, fastest: 3 } as const;
 
@@ -33,8 +33,8 @@ export function familyOf(model: string): CouncilCompany {
   return "claude";
 }
 
-/** fleetd's ordered list of non-fast coding models, strongest first within each company. */
-export const STRONGEST: readonly string[] = CATALOG.filter((e) => e.fast !== true).map((e) => e.id);
+/** fleetd's ordered list of coding models, strongest first within each company. */
+export const STRONGEST: readonly string[] = CATALOG.map((e) => e.id);
 
 /** One council member (or low-risk reviewer / cross-company check model). */
 export type CouncilMember = {
@@ -87,7 +87,7 @@ const fallbackMember = (): CouncilMember => {
     company,
     companyName: COMPANY_DISPLAY[company],
     model: on.model,
-    modelName: shortName(on.model, on.fast),
+    modelName: shortName(on.model, runsSpeed(on)),
     effort: on.effort,
   };
 };
@@ -181,7 +181,7 @@ function pickedWords(auto: AiModel, models: readonly AiModel[], reviewer: RunsOn
   return `${auto.name}, the strongest on ${companyName(auto.id)}, as no other company has ${others ? "a usable one" : "one connected"}`;
 }
 
-const of = (m: AiModel, on: RunsOn) => ({ model: on.model, ...(on.fast ? { fast: true as const } : {}), reasoning: on.effort, modelName: m.name });
+const of = (m: AiModel, on: RunsOn) => ({ model: on.model, ...speedFlags(runsSpeed(on)), reasoning: on.effort, modelName: m.name });
 
 /**
  * The second opinion a bot's panel gets, with its line: the person's pick while the workspace offers its model, else
@@ -196,7 +196,7 @@ export function secondOpinion(models: readonly AiModel[], reviewer: RunsOn, pick
   return {
     ...of(auto, { model: auto.id, fast: false, effort: defaultEffortOf(auto.id) }),
     picked: false,
-    line: picked === undefined ? `Picked automatically: ${what}.` : `Your pick ${shortName(picked.model, picked.fast === true)} can't be used now, so fleetd picked ${what}.`,
+    line: picked === undefined ? `Picked automatically: ${what}.` : `Your pick ${shortName(picked.model, speedOf(picked))} can't be used now, so fleetd picked ${what}.`,
   };
 }
 
