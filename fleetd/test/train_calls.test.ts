@@ -84,11 +84,11 @@ test("review_verdict refuses a placeholder first report, saying what to send, an
   const recorded = () => k.db.conn.query("SELECT COUNT(*) AS n FROM review_verdicts WHERE task_id = 'T73'").get() as { n: number };
   // What Gemini reviewers sent first: each would have recorded as a clean pass.
   for (const [call, said] of [
-    [{ summary: "PLACEHOLDER", findings: [] }, 'summary: "PLACEHOLDER" reads as a placeholder'],
-    [{ summary: "Placeholder verdict, the real one follows.", findings: [] }, "reads as a placeholder"],
-    [{ summary: "   ", findings: [] }, 'summary: "" reads as a placeholder'],
+    [{ summary: "PLACEHOLDER", findings: [] }, 'summary: "PLACEHOLDER" reads as a stand-in for the verdict: "PLACEHOLDER" in a single word'],
+    [{ summary: "Placeholder verdict, the real one follows.", findings: [] }, 'reads as a stand-in for the verdict: "Placeholder" in only 6 words'],
+    [{ summary: "   ", findings: [] }, 'summary: empty'],
     [{ summary: "Looks good.", findings: [] }, 'summary: 11 characters ("Looks good."), under the 40 a verdict needs'],
-    [{ summary: "Checked the whole diff of a.md and ran its tests.", findings: [{ severity: "blocking", claim: "PLACEHOLDER" }] }, 'findings[0].claim: "PLACEHOLDER" reads as a placeholder'],
+    [{ summary: "Checked the whole diff of a.md and ran its tests.", findings: [{ severity: "blocking", claim: "PLACEHOLDER" }] }, 'findings[0].claim: "PLACEHOLDER" is only a stand-in'],
   ] as const) {
     const refused = await send(call);
     expect(refused).toBeInstanceOf(ToolError);
