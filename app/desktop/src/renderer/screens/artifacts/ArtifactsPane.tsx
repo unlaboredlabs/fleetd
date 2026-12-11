@@ -250,7 +250,7 @@ function ArtifactView({ project, name, version }: { project: ProjectKey; name: s
       ) : (
         <div className={s.scroll}>
           <div className={s.doc}>
-            <Markdown source={got.content} blocks={false} />
+            <Markdown source={got.content} blocks={false} reports />
           </div>
         </div>
       )}

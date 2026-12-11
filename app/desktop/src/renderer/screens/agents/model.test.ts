@@ -1,10 +1,46 @@
 import { describe, expect, it } from "vitest";
-import type { WorkItem } from "../../../shared/contracts";
+import type { LaneStatus, WorkItem } from "../../../shared/contracts";
+import type { LiveAgent } from "../../src/data/selectors";
 import {
   elsewhere,
   nextExpiry,
+  projectList,
   type WorkListAnswer,
 } from "./model";
+
+describe("the Agents tab's list", () => {
+  const ref = { machineId: "devbox", projectId: "api" };
+  const agent = (laneId: string, status: LaneStatus, startedAt: string, more: Partial<LiveAgent["row"]> = {}): LiveAgent => ({
+    id: `devbox/api/${laneId}`,
+    project: "devbox/api",
+    row: { laneId, status, startedAt, title: laneId, role: "implementer", projectRef: ref, projectTitle: "api", workstreamId: `W-${laneId}`, ...more },
+  });
+  const ids = (list: readonly LiveAgent[]) => list.map((a) => a.row.laneId);
+
+  it("is one flat list: waiting on you, then working now, then idle; newest started first in each; no lead", () => {
+    const all = [
+      agent("lead", "working", "2026-12-01T09:00:00Z", { role: "lead" }),
+      agent("old-idle", "idle", "2026-12-01T10:00:00Z"),
+      agent("old-working", "working", "2026-12-01T10:05:00Z"),
+      agent("new-idle", "idle", "2026-12-01T11:00:00Z"),
+      agent("stalled", "stalled", "2026-12-01T11:10:00Z"),
+      agent("new-working", "starting", "2026-12-01T11:20:00Z"),
+      agent("needs-you", "waiting", "2026-12-01T09:30:00Z"),
+      agent("queued", "queued", "2026-12-01T11:30:00Z"),
+    ];
+    expect(ids(projectList(all, "devbox/api"))).toEqual(["needs-you", "new-working", "stalled", "old-working", "queued", "new-idle", "old-idle"]);
+  });
+
+  it("keeps a row in place while its line changes, and moves it only when it starts or stops working", () => {
+    const a = agent("a", "working", "2026-12-01T10:00:00Z");
+    const b = agent("b", "working", "2026-12-01T11:00:00Z");
+    const c = agent("c", "idle", "2026-12-01T12:00:00Z");
+    expect(ids(projectList([a, b, c], "devbox/api"))).toEqual(["b", "a", "c"]);
+    const talking = { ...a, row: { ...a.row, live: { laneId: "a", status: "working" as const, activity: { activity: { kind: "writing" as const } } } } } as LiveAgent;
+    expect(ids(projectList([talking, b, c], "devbox/api"))).toEqual(["b", "a", "c"]);
+    expect(ids(projectList([a, { ...b, row: { ...b.row, status: "idle" } }, c], "devbox/api"))).toEqual(["a", "c", "b"]);
+  });
+});
 
 describe("work elsewhere on the repo", () => {
   const NOW = Date.parse("2026-10-25T12:00:00.000Z");
