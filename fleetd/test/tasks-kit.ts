@@ -121,6 +121,8 @@ export class FakePorts implements TaskPorts {
   workstream = (id: string) => this.workstreamOf(id);
   spawnProfile = (_r: ProjectRef, ask: SpawnAsk) =>
     ask.kind === "review" ? (ask.reviewProfile ?? "high") : ask.model !== undefined ? `${ask.model}-${ask.reasoning ?? "high"}` : (ask.profile ?? (ask.reasoning ?? "high"));
+  /** No ladder unless a test sets one. */
+  climbProfile?: (r: ProjectRef, profile: string | undefined) => string | undefined;
   wake = (r: ProjectRef, kind: WakeKind, text: string, fold?: string) => {
     this.wakes.push({ r, kind, text, ...(fold !== undefined ? { fold } : {}) });
   };

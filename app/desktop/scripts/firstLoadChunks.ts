@@ -9,6 +9,14 @@
 // - `icons`: the icons the first chat's modules import, in one file (each would be ~200 bytes of its own).
 // - `icons-later`: every other icon, in one file too, with the first later screen that draws one: left to Rolldown, an
 //   icon two later screens share was a file of its own, 17 requests of ~200 bytes once the chat had shown.
+// - `overlays`: Radix's tooltip, dropdown menu and popover, whose closed triggers the first chat draws, with the
+//   libraries they import, in one file. The overlays loaded on use (a dialog, a toast, a right-click menu) share them
+//   with it: left to Rolldown, each set of chunks sharing some of them was a file of its own, six in the first load.
+// - `page`: the page's modules that a chunk loaded later imports too (sessions, routes, clipboard, the overlays' styles),
+//   in one file: left to Rolldown, each was a file of a few hundred bytes in both first loads. Only those whose every
+//   import is in it too, or in a group above: the entry's chunk imports it, so it runs first, and one that imported
+//   the entry's chunk back would find its bindings not yet set, a blank page (web-check opens it to be sure). Not all
+//   the page's modules: through a package's index (radix-ui's) a group would take modules nothing uses.
 import type { Plugin } from "vite";
 
 /** Every icon of lucide-react's index, by each name it exports: `ChevronRight` → its module's path's end. */
@@ -35,6 +43,10 @@ const iconNames = (code: string): string[] | null => {
   return names;
 };
 
+/** Radix's overlays the first chat draws closed, whose triggers it renders, and the libraries Radix's overlays use. */
+const DRAWN_CLOSED = /[\\/]node_modules[\\/]@radix-ui[\\/]react-(tooltip|dropdown-menu|popover)[\\/]dist[\\/]index\.mjs$/u;
+const OVERLAYS = /[\\/]node_modules[\\/](@radix-ui|@floating-ui|react-remove-scroll|react-remove-scroll-bar|aria-hidden|use-sidecar|use-callback-ref|react-style-singleton|get-nonce|tslib)[\\/]/u;
+
 export interface FirstLoadChunks {
   /** The page's entry, from app/desktop. */
   readonly entry: string;
@@ -44,8 +56,14 @@ export interface FirstLoadChunks {
 
 export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
   const inApp = new Set<string>();
+  const overlays = new Set<string>();
+  const pageGroup = new Set<string>();
   const firstIcons = new Set<string>();
   let allIcons = false;
+  const icon = (id: string) => {
+    const path = id.replace(/\\/gu, "/");
+    return /lucide-react\/dist\/esm\/icons\//u.test(path) ? path.slice(path.lastIndexOf("/icons/")) : null;
+  };
   const plugin: Plugin = {
     name: "fleetd-first-load-chunks",
     apply: "build",
@@ -79,6 +97,23 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
       // The app's own module stays the chunk the page imports: captured in a group, Rolldown names its exports in the
       // group's chunk and leaves the import() a chunk that exports them undefined (1.2.14).
       for (const id of statics([appId])) if (id !== appId && !page.has(id) && !before.has(id)) inApp.add(id);
+      // From the packages themselves: through radix-ui's index every Radix package is reachable, used or not.
+      overlays.clear();
+      for (const id of statics(ids.filter((i) => DRAWN_CLOSED.test(i)))) if (OVERLAYS.test(id)) overlays.add(id);
+      pageGroup.clear();
+      const entryId = at(entry);
+      for (const id of page)
+        if (id !== entryId && (this.getModuleInfo(id)?.importers ?? []).some((by) => !page.has(by))) pageGroup.add(id);
+      // Closed: only those whose every import is in it, or in a group of its own above (icons, overlays).
+      const elsewhere = (id: string) => overlays.has(id) || icon(id) !== null;
+      for (let dropped = true; dropped; ) {
+        dropped = false;
+        for (const id of pageGroup)
+          if ((this.getModuleInfo(id)?.importedIds ?? []).some((next) => !pageGroup.has(next) && !elsewhere(next))) {
+            pageGroup.delete(id);
+            dropped = true;
+          }
+      }
 
       firstIcons.clear();
       allIcons = false;
@@ -95,10 +130,6 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
       }
     },
   };
-  const icon = (id: string) => {
-    const path = id.replace(/\\/gu, "/");
-    return /lucide-react\/dist\/esm\/icons\//u.test(path) ? path.slice(path.lastIndexOf("/icons/")) : null;
-  };
   const groups = [
     {
       name: "icons",
@@ -110,6 +141,8 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
     { name: "icons-later", test: (id: string) => icon(id) !== null },
     // Only the modules found above: Rolldown's default would add their imports too, the page's own among them.
     { name: "main", test: (id: string) => inApp.has(id), includeDependenciesRecursively: false },
+    { name: "overlays", test: (id: string) => overlays.has(id), includeDependenciesRecursively: false },
+    { name: "page", test: (id: string) => pageGroup.has(id), includeDependenciesRecursively: false },
   ];
   return { plugin, groups };
 };

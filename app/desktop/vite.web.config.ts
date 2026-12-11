@@ -26,7 +26,7 @@ const BOOT = "src/web/first.ts";
  * Primitives only later screens draw. ui/index.ts names every primitive, and a module with styles of its own counts as
  * having side effects, so each would come with the first load whether drawn or not; these come with what draws them.
  */
-const LATER_PRIMITIVES = /[\\/]src[\\/]renderer[\\/]ui[\\/]primitives[\\/](Select|Tabs)\.tsx$/u;
+const LATER_PRIMITIVES = /[\\/]src[\\/]renderer[\\/]ui[\\/]primitives[\\/](Select|Tabs|Choice)\.tsx$/u;
 const first = firstLoadChunks({ entry: "src/web/main.tsx", app: "src/renderer/src/main.tsx" });
 
 export default defineConfig({

@@ -112,10 +112,11 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
     }
   }
 
+  /** boat's answer to a create: the box, and the addresses of the ports asked for (`hostedPorts`). */
   async function create(body: Record<string, unknown>, key: string, signal?: AbortSignal): Promise<any> {
     for (let tries = 0; ; tries++) {
       try {
-        return (await http.call("POST", "/sandboxes", { body, headers: { "Idempotency-Key": key }, signal })).body.sandbox;
+        return (await http.call("POST", "/sandboxes", { body, headers: { "Idempotency-Key": key }, signal })).body;
       } catch (e) {
         if (e instanceof ProviderError && e.code === "idempotency_in_progress" && tries < 10) {
           await pause(pollMs, signal);
@@ -186,7 +187,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
       const bad = badKey(c.key);
       if (bad) throw new ProviderError("failed", bad);
       const labels = labelsFor(c);
-      const s = await createBox(
+      const a = await createBox(
         {
           from: c.template,
           type: typeFor(c.size ?? DEFAULT_SIZE),
@@ -197,11 +198,17 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
           // An image build's box is saved (`snapshot`) once it ran setup; no other box ever is.
           ...(c.keep ? {} : { snapshots: false }),
           monitoring: false,
+          // Written before the box is ready, so a service of its image finds them as it starts.
+          ...(c.files?.length ? { files: c.files } : {}),
+          ...(c.ports?.length ? { hostedPorts: c.ports.map((port) => ({ port })) } : {}),
         },
         c.key,
         c.signal,
       );
-      return { id: String(s.id), labels };
+      const id = String(a.sandbox.id);
+      // The same address `POST /host` answers for the port, its token in it: `connect` asks for none then.
+      for (const h of (a.hostedPorts ?? []) as { port?: unknown; url?: unknown }[]) if (typeof h.url === "string" && h.url && c.ports?.includes(Number(h.port))) hosted.set(`${id}:${Number(h.port)}`, h.url);
+      return { id, labels };
     },
 
     destroy: (id, d = {}) => destroy(id, d.signal),
@@ -288,7 +295,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
       // would answer the box that build already deleted. Retries inside this call share it, and make no second box.
       const key = `build-${crypto.randomUUID().slice(0, 8)}-${b.name}`.slice(0, 63).replace(/-+$/, "");
       const buildSize = b.size && b.size.cpu >= BUILD_SIZE.cpu && b.size.memGb >= BUILD_SIZE.memGb ? b.size : BUILD_SIZE;
-      const s = await create(
+      const { sandbox: s } = await create(
         { type: typeFor(buildSize), ttlSeconds: 2 * 3600, labels: { ...b.labels, [LABEL]: "1", "fleetd-build": b.name }, name: `fleetd build ${b.name}`, noEnv: true },
         key,
         b.signal,

@@ -8544,6 +8544,12 @@ export type KnownProjectRowState = "working" | "waiting_on_you" | "blocked" | "i
 export type ProjectRowState = KnownProjectRowState | (string & {});
 
 export type ProjectSetInput = {
+  /**
+   * Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text)
+   * start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in
+   * Settings › AI. An owner's or admin's key only; absent: unchanged.
+   */
+  cheapHelpers?: boolean;
   /** Drop its lead's own profile: its lead switches back to the hub's lead profile at its next idle moment. */
   leadDefault?: boolean;
   /** The profile its lead runs on, switching at its next idle moment, any of the hub's; absent: unchanged. */
@@ -11097,6 +11103,11 @@ export type Task = {
   /** The project's repo it works in; absent for the project's own directory, and on rows an older hub stored. */
   repoId?: RepoId;
   result?: TaskResult;
+  /**
+   * A routine job (a rebase, a conflict fix, a repeat review, PR text) its bot's cheap-helpers switch started on
+   * Sonnet: a failed run there restarts it once on the bot's Agents pick.
+   */
+  routine?: boolean;
   startedAt?: Timestamp;
   state: TaskState;
   taskId: TaskId;

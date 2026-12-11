@@ -170,8 +170,11 @@ export function boatStandIn(runner?: Runner, step?: Step): StandIn {
           id = nextId("bx_");
           if (k) idem.set(k, id);
           s.boxes.set(id, { id, name: c.body.name, state: "provisioning", labels: c.body.labels ?? {}, req: c.body, ttlSeconds: c.body.ttlSeconds });
+          for (const f of c.body.files ?? []) s.files.set(f.path, new TextEncoder().encode(f.content));
         }
-        return Response.json({ ok: true, type: "sandbox.created", status: "provisioning", ttlSeconds: c.body.ttlSeconds, sandbox: s.boxes.get(id) }, { status: 202 });
+        // The ports asked for, each with the address `POST /host` answers.
+        const hostedPorts = (c.body.hostedPorts ?? []).map((h: { port: number }) => ({ port: h.port, url: `${s.url}/ws/${id}?_token=port-token`, access: "private" }));
+        return Response.json({ ok: true, type: "sandbox.created", status: "provisioning", ttlSeconds: c.body.ttlSeconds, sandbox: s.boxes.get(id), ...(hostedPorts.length ? { hostedPorts } : {}) }, { status: 202 });
       }
       if (c.method === "GET" && p === "/sandboxes") {
         const [k, v] = (c.query.get("label") ?? "").split("=");

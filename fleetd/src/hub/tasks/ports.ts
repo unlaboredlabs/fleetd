@@ -45,6 +45,8 @@ import { switches } from "../projects/models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
+import { cheapHelpersOn } from "../project_lead/store.ts";
+import { LADDER_MODEL, routineProfile } from "./ladder.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
@@ -179,6 +181,11 @@ export interface TaskPorts {
   refreshModels?(): Promise<void>;
   /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
   spawnProfile(r: ProjectRef, ask: SpawnAsk): string;
+  /**
+   * The ladder's next step for a routine task of `r` on `profile` (tasks/ladder.ts): the bot's Agents pick while its
+   * cheap-helpers switch is on and it runs on the first step, else undefined.
+   */
+  climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
   wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
@@ -435,6 +442,17 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       await refreshServed(hub, { waitMs: SERVED_SPAWN_WAIT_MS });
     },
     spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
+    climbProfile: (r, profile) => {
+      // Off, a bot's tasks end as they always have, whatever model a lead named.
+      if (!cheapHelpersOn(hub.db.conn, r) || modelOf(hub, r, profile) !== LADDER_MODEL) return undefined;
+      try {
+        const up = profileFor(hub.db.conn, runsOn(hub, r, "agents"), isoMs(hub.clock.now()));
+        return modelOf(hub, r, up) === LADDER_MODEL ? undefined : up;
+      } catch (error) {
+        console.warn(`tasks: the ladder's next step not read (${r.projectId}):`, error);
+        return undefined;
+      }
+    },
     wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
@@ -499,10 +517,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 }
 
 /**
- * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a lead's profile
- * from before Settings › AI, when it names no model, on it while the workspace has it; else what `resolveRunsOn` says.
+ * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a routine job the
+ * ladder's first step while its bot's switch is on (tasks/ladder.ts); a lead's profile from before Settings › AI, when
+ * it names no model, on it while the workspace has it; else what `resolveRunsOn` says, made when no profile has its
+ * model and level yet.
  */
-/** The profile a spawn runs on (`resolveRunsOn`), made when no profile has its model and level yet. */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   const listed = cachedServed(hub);
   const models = offered(hub, listed);
@@ -519,6 +538,10 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
       if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     }
     return ask.reviewProfile;
+  }
+  if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined) {
+    const routine = routineProfile(hub.db.conn, r, models, isoMs(hub.clock.now()));
+    if (routine !== undefined) return routine;
   }
   const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
   const legacyProfile = legacy !== undefined ? profiles(hub).byName(legacy) : undefined;

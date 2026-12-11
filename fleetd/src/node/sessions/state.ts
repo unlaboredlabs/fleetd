@@ -159,11 +159,13 @@ export function startMode(
 
 /** A permission prompt the node answers itself: every ask of a session held to its allowed tools, tools fleetd never
  * gives an agent, everything under full access. undefined: the hub (a person) answers. A lead's commands in manual
- * mode (claude::role_answer) go to the hub here: the shell guard is the hub's code, not ported to the node. */
-export function autoAnswer(mode: RuntimeMode, allowedOnly: boolean, toolName: string, input: unknown): PermissionDecision | undefined {
+ * mode (claude::role_answer) go to the hub here: the shell guard is the hub's code, not ported to the node. An allow
+ * carries no input, so the session host runs claude's own (its mapper's `answer`): the input the node and the cloud
+ * see is masked, and echoing it ran `***NAME***` in place of the secret. `_input` stays for the cloud's calls. */
+export function autoAnswer(mode: RuntimeMode, allowedOnly: boolean, toolName: string, _input: unknown): PermissionDecision | undefined {
   if (allowedOnly) return { behavior: "deny", message: `fleetd policy: ${toolName} is not one of the tools this session may use` };
   if (ALWAYS_DISALLOWED.includes(toolName)) return { behavior: "deny", message: `fleetd policy: ${toolName} is not available to fleetd sessions` };
-  return mode === "full-access" ? { behavior: "allow", updatedInput: input } : undefined;
+  return mode === "full-access" ? { behavior: "allow" } : undefined;
 }
 
 /** The copy of an item that goes over the link: outputs over OUTPUT_KEPT cut to their tail. */
