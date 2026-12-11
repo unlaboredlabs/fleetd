@@ -101,6 +101,51 @@
   min-width: 0;
 }
 
+/* More: the steps for later, folded under a quiet toggle. */
+.moreToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.moreToggle:hover {
+  background: var(--hover);
+  color: inherit;
+}
+
+.chevron {
+  flex: none;
+  transition: transform 120ms ease;
+}
+
+.chevron[data-open] {
+  transform: rotate(90deg);
+}
+
+/* Loading: where the steps go, faint, so the page never shows blank. */
+.ghost {
+  display: block;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}
+
 .status {
   flex: none;
   white-space: nowrap;

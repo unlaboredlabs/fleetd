@@ -2,8 +2,9 @@
 // scripted Gemini endpoint, trimmed): fleetd waits on it as on a command Claude runs in the background, never cutting
 // it off as the turn ends nor taking the quiet wait for a stall, and the agent's own turn when it exits shows it ended.
 import { expect, test } from "bun:test";
-import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, type AcpOut, BACKGROUND_OUTPUT, COMPACTED_FROM, WOKE_QUIET_MS } from "../../src/node/runner/host/acp.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
+import { classify } from "../../src/node/runner/host/failure.ts";
 import type { ThreadItem } from "../../src/shared/sessions.ts";
 
 const T0 = Date.parse("2026-12-10T12:00:00.000Z");
@@ -305,4 +306,32 @@ test("late cancelled tool_call_update after a watchdog stop never wakes a zombie
   expect(names(ev)).toEqual(["WatchEnded", "Item"]);
   expect(items(ev)).toEqual([[CALL, "run-1", "failed", false, -1]]);
   expect(driver.hasOpenRun()).toBe(false);
+});
+
+test("agy compacting its context, which ACP tells only as the context's fall, is kept as a compaction as claude's is", () => {
+  const s = session();
+  const compactions = () =>
+    s.events.flatMap((e) => ("Item" in (e as object) ? [(e as { Item: ThreadItem }).Item] : [])).filter((i) => i.kind.type === "compaction").map((i) => [i.status, i.kind]);
+  // A small context going down (a new turn's smaller step) is no compaction, nor a large one shrinking by less than half.
+  s.update(1, { sessionUpdate: "usage_update", used: 30_000, size: 1048576 });
+  s.update(2, { sessionUpdate: "usage_update", used: 10_000, size: 1048576 });
+  s.update(3, { sessionUpdate: "usage_update", used: 400_000, size: 1048576 });
+  s.update(4, { sessionUpdate: "usage_update", used: 250_000, size: 1048576 });
+  expect(compactions()).toEqual([]);
+  // A fall from 250k to 60k is.
+  s.update(5, { sessionUpdate: "usage_update", used: 60_000, size: 1048576 });
+  expect(compactions()).toEqual([["completed", { type: "compaction", trigger: "auto", preTokens: 250_000, postTokens: 60_000 }]]);
+  expect(COMPACTED_FROM).toBeLessThan(250_000);
+});
+
+test("agy or fx ending mid-turn is named as itself in the failure, never as claude", () => {
+  for (const [agent, name] of [["agy", "Antigravity"], ["fx", "fx"]] as const) {
+    // As the node makes it (runner/host/session.ts), with failure.ts's classify.
+    const driver = new AcpDriver({ ...(agent === "fx" ? { agent } : {}), cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, classify);
+    for (const r of (driver.start().replies ?? []) as { id?: number; method?: string }[]) if (r.id !== undefined) driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0));
+    driver.send("run-1", "Go.", "plain", at(0));
+    const ended = driver.exited({ code: 3, signal: null, stderr_tail: "" }, at(9));
+    const failed = ended.flatMap((e) => ("RunEnded" in (e as object) ? [(e as { RunEnded: { outcome: { Failed?: { message: string } } } }).RunEnded.outcome.Failed?.message] : []));
+    expect(failed).toEqual([`${name} exited with code 3 before the run finished`]);
+  }
 });

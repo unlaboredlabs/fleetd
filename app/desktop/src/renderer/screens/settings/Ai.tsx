@@ -4,8 +4,8 @@
 // your own plan, Use an API key beside it as a quiet link (the workspace's key, an admin's), and once connected a menu
 // for the rest. Whether members' work may run on the key is a check in that menu. A form opens in place under its row.
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
-// (Models.tsx).
-import { MoreHorizontal } from "lucide-react";
+// (Models.tsx), and the models each company offers, switched on or off (AiModels.tsx).
+import { Check, MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
@@ -23,6 +23,7 @@ import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
+import { AiModels } from "./AiModels";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -83,6 +84,17 @@ const keyLines = (key: Key, nowMs: number): string[] => [
 /** The words for a plan and machines signed in and keys, as each row puts them. */
 const joinWords = (parts: ReadonlyArray<string | null>): string | undefined => parts.filter((p) => p !== null).join(" · ") || undefined;
 
+/**
+ * A row's last Test when it passed, in words (its ✓'s hover): the one just run, else the account's last. A test that
+ * passed is a quiet ✓ beside the row's words, not a line under it; one that failed stays a notice (`failedOnly`).
+ */
+const passed = (tried: Tried | undefined, last: ClaudeTest | undefined, nowMs: number): string | undefined => {
+  const test = tried === undefined ? last : "test" in tried ? tried.test : undefined;
+  return test?.ok === true ? testLine(test, nowMs).text : undefined;
+};
+
+const failedOnly = (tried: Tried | undefined): Tried | undefined => (tried !== undefined && "test" in tried && tried.test.ok ? undefined : tried);
+
 const signOutWords = (team: boolean) =>
   team
     ? "Agents you start after this use the workspace's API key if you may use it. Otherwise, sign in again before you start work."
@@ -98,6 +110,7 @@ export function AiPage() {
           <CompanyList />
         </SettingsSection>
         {live ? <WorkspaceModels /> : null}
+        {live ? <AiModels /> : null}
       </div>
     </div>
   );
@@ -168,6 +181,8 @@ function CompanyRow(props: {
   /** Its reads answered: until then, no control. */
   ready: boolean;
   words: string | undefined;
+  /** Its last Test passed: a quiet ✓ after its words, these words on its hover. */
+  works?: string | undefined;
   hint: string;
   connected: boolean;
   /** Sign in with your own plan: there while you aren't signed in. */
@@ -248,7 +263,20 @@ function CompanyRow(props: {
     <SettingsListRow
       name={co.name}
       label={co.name}
-      meta={props.words}
+      meta={
+        props.works === undefined || props.words === undefined ? (
+          props.words
+        ) : (
+          <span className={a.works}>
+            {props.words}
+            <Tooltip content={props.works}>
+              <span className={a.tick} role="img" aria-label="Works" tabIndex={0}>
+                <Check size={13} strokeWidth={2.5} aria-hidden />
+              </span>
+            </Tooltip>
+          </span>
+        )
+      }
       hint={props.panelOpen ? undefined : props.hint}
       data={{ "data-company": props.company, "data-form-open": props.panelOpen ? "" : undefined }}
       controls={control}
@@ -349,18 +377,19 @@ function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "
       (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
       (e: unknown) => errorText(e),
     );
-    if (failed === null) refetch([read, "model_accounts_get", "setup_list"]);
+    if (failed === null) refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]);
     return failed;
   };
 }
 
-/** A key's Test: the verdict, kept as the key's last test. */
+/** A key's Test, run by its menu and right after the key is saved: the verdict, kept as the key's last test. */
 function useKeyTest(tool: "gemini_key_test" | "openai_key_test", read: "antigravity_status" | "openai_status") {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   return (): Promise<Tried> =>
     hubCall(tool, {}).then(
-      (out): Tried => (refetch([read]), { test: out.test }),
+      // The step it completes (setup) and who runs on it read the verdict too.
+      (out): Tried => (refetch([read, "setup_list", "model_accounts_get"]), { test: out.test }),
       (e: unknown): Tried => ({ error: errorText(e) }),
     );
 }
@@ -500,6 +529,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       company="claude"
       ready
       words={view.words}
+      works={passed(activeTried, key?.lastTest ?? sub?.lastTest, nowMs)}
       hint={view.hint}
       connected={sub !== undefined || key !== undefined}
       signIn={signIn}
@@ -512,7 +542,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       notices={
         <>
           {view.notices}
-          <TestResult tried={activeTried} nowMs={nowMs} />
+          <TestResult tried={failedOnly(activeTried)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }
@@ -655,7 +685,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's Gemini API key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list"])),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
               }),
           },
         ]
@@ -666,7 +696,8 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     <CompanyRow
       company="google"
       ready={status !== undefined || plan.answered}
-      words={words}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
+      works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
       hint={hint}
       connected={connected}
       signIn={signIn}
@@ -683,14 +714,14 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
               <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
             </Notice>
           ) : null}
-          <TestResult tried={row.tried ?? (admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
+          <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
+        <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
@@ -751,7 +782,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's OpenAI API key?",
                 description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list"])),
+                onRemove: () => hubCall("openai_key_remove", {}).then(() => (row.setTried(undefined), refetch(["openai_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
               }),
           },
         ]
@@ -762,7 +793,8 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
     <CompanyRow
       company="openai"
       ready={status !== undefined || plan.answered}
-      words={words}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
+      works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
       hint={hint}
       connected={connected}
       signIn={signIn}
@@ -779,14 +811,14 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
               <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
             </Notice>
           ) : null}
-          <TestResult tried={row.tried ?? (admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
+          <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
+        <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>

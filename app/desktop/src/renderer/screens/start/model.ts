@@ -382,9 +382,6 @@ export const planLine = (p: PlanChoice): string => `${dollars(p.priceCents)} a m
 /** Cents as whole dollars where they are whole: "$20", "$12.50". */
 export const dollars = (cents: number): string => `$${cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)}`;
 
-/** The repo's name for the Start step's line, or the bot's own folder. */
-export const repoWords = (repo: string | null): string => repo ?? "a folder of its own";
-
 /** Repos the field's words match, by name or owner. */
 export const matching = (repos: readonly StartRepo[], query: string): readonly StartRepo[] => {
   const q = query.trim().toLowerCase();

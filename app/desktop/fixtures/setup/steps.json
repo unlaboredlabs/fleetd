@@ -98,35 +98,32 @@
       },
       "parts": [
         {
+          "links": [],
+          "note": "In Settings › AI, press Sign in beside Claude, Google Antigravity or OpenAI. Leads and work nobody started run on the owner's sign-in; each person's work runs on their own.",
+          "title": "Sign in with your subscription",
+          "values": []
+        },
+        {
           "links": [
             {
               "label": "Claude Console › API keys",
               "url": "https://console.anthropic.com/settings/keys"
+            },
+            {
+              "label": "Google AI Studio › API keys",
+              "url": "https://aistudio.google.com/apikey"
+            },
+            {
+              "label": "OpenAI › API keys",
+              "url": "https://platform.openai.com/api-keys"
             }
           ],
-          "note": "Bots' leads and work nobody started run on it, and so does a person's work once their plan hits its limit, if members may use it. Machines then need no Claude login of their own.",
-          "title": "Give the workspace an API key",
+          "note": "Press Use an API key beside the company in Settings › AI: the app encrypts it on your device. Leads and work nobody started run on it, and machines need no sign-in of their own.",
+          "title": "Or use an API key",
           "values": [
             {
               "label": "Key name",
               "value": "fleetd on devbox"
-            },
-            {
-              "label": "Where",
-              "plain": true,
-              "value": "Paste it in Settings › AI, where the app encrypts it on your device, or give it to fleetd init --step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's."
-            }
-          ]
-        },
-        {
-          "links": [],
-          "note": "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in Settings › AI; the app encrypts it on your device.",
-          "title": "Or connect your own subscription",
-          "values": [
-            {
-              "command": true,
-              "label": "On any computer with claude",
-              "value": "claude setup-token"
             }
           ]
         },
@@ -145,8 +142,8 @@
       ],
       "place": "claude",
       "status": "todo",
-      "test": "Read the account's last Test and each machine's login",
-      "title": "Claude",
+      "test": "Read each model's last Test and each machine's Claude login",
+      "title": "Connect a model",
       "ways": [
         {
           "checks": [
@@ -165,9 +162,33 @@
             "*/claude_login"
           ],
           "label": "each machine's own login"
+        },
+        {
+          "checks": [
+            "hub/openai_key"
+          ],
+          "label": "the workspace's OpenAI key"
+        },
+        {
+          "checks": [
+            "hub/openai_owner"
+          ],
+          "label": "the owner's ChatGPT sign-in"
+        },
+        {
+          "checks": [
+            "hub/google_key"
+          ],
+          "label": "the workspace's Gemini key"
+        },
+        {
+          "checks": [
+            "hub/google_owner"
+          ],
+          "label": "the owner's Google sign-in"
         }
       ],
-      "why": "Agents think with Claude: the workspace's API key, your subscription, or each machine's own login."
+      "why": "Agents think with the model you connect: Claude, Google or OpenAI. One is enough."
     },
     {
       "fields": [],

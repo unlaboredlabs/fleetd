@@ -9,6 +9,7 @@ import type {
   DoctorFix,
   DoctorStatus,
   GithubApp,
+  ModelSubscription,
   OnePasswordTest,
 } from "../../shared/contracts.ts";
 import { dirname } from "node:path";
@@ -547,6 +548,20 @@ export type ClaudeSetupView = {
   configured: boolean;
   /** Every machine agents run on. */
   machines: string[];
+  /** The companies beside Claude: any one connected makes the Model step done, as Claude does. */
+  models?: ModelSetupView[];
+};
+
+/** A company beside Claude as the Model step reads it: the workspace's key for it, and the owner's own sign-in. */
+export type ModelSetupView = {
+  /** The checks' name: `hub/<id>_key`, `hub/<id>_owner`. */
+  id: "openai" | "google";
+  /** As a person reads it: "OpenAI", "Google". */
+  title: string;
+  /** Where its keys are made, for the fix: "OpenAI's platform". */
+  keysAt: string;
+  key?: ClaudeHubApi;
+  owner?: [name: string, subscription?: ModelSubscription];
 };
 
 /** One account's state as a check: its last Test failed, machines don't hold it, it is untested, or it works. */
@@ -616,6 +631,39 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
     `${name} signs in with Claude again in Settings › AI`,
   );
 }
+
+/** `hub/openai_key`, `hub/google_key`: the workspace's key for a company beside Claude, as Claude's is read. */
+export function modelKey(setup: ClaudeSetupView, m: ModelSetupView): DoctorCheck {
+  const name = `${m.id}_key`;
+  if (!m.key) return hubEntry(name, "unknown", `The workspace has no ${m.title} API key.`, manual("Add one in Settings › AI"));
+  const what = m.key.endpoint ? `The workspace's ${m.title} API key (through ${m.key.endpoint})` : `The workspace's ${m.title} API key`;
+  return accountEntry(name, what, m.key.sealedOn, m.key.lastTest ?? undefined, setup.machines, `Copy the key again from ${m.keysAt} and save it in Settings › AI`);
+}
+
+/**
+ * `hub/openai_owner`, `hub/google_owner`: the owner's own sign-in to a company beside Claude. Signing in proves it
+ * works (the company named the plan), so one never tested is set up; one whose last Test failed is not.
+ */
+export function modelOwner(setup: ClaudeSetupView, m: ModelSetupView): DoctorCheck {
+  const name = `${m.id}_owner`;
+  if (!setup.owner) return hubEntry(name, "unknown", "The workspace has no owner to sign in.");
+  const [who] = setup.owner;
+  const sub = m.owner?.[1];
+  if (!sub) return hubEntry(name, "unknown", `${who}, the workspace's owner, isn't signed in to ${m.title}.`, manual(`${who} signs in in Settings › AI`));
+  const what = `${who}'s ${m.title} sign-in`;
+  const fix = `${who} signs in to ${m.title} again in Settings › AI`;
+  if (sub.lastTest && !sub.lastTest.ok) return accountEntry(name, what, sub.sealedOn, sub.lastTest, setup.machines, fix);
+  const missing = setup.machines.filter((x) => !sub.sealedOn.some((s) => s.machineId === x));
+  if (missing.length > 0 && missing.length === setup.machines.length) return accountEntry(name, what, sub.sealedOn, undefined, setup.machines, fix);
+  return hubEntry(name, "ok", `${what} works${sub.plan ? ` (${sub.plan})` : ""}.`);
+}
+
+/** The Claude checks and those of the companies beside it, as the Model step reads them. */
+export const modelChecks = (setup: ClaudeSetupView): DoctorCheck[] => [
+  claudeKey(setup),
+  claudeOwner(setup),
+  ...(setup.models ?? []).flatMap((m) => [modelKey(setup, m), modelOwner(setup, m)]),
+];
 
 /** The usage breaker's view (hub/usage/service.rs `UsageBreaker`). */
 export type UsageBreaker = { state: string; until?: string; checkAt?: string; message?: string };
