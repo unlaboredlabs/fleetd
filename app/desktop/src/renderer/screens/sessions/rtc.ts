@@ -19,6 +19,8 @@ const SRFLX_GRACE_MS = 150;
 const HOST_GRACE_MS = 400;
 /** An offer with no answer by then, or channels not open by then, is given up on. */
 export const OPEN_MS = 15_000;
+/** A connected peer that sends no first frame by then is given up on so the viewer falls back to the relay. */
+export const FIRST_FRAME_MS = 3_000;
 /** The waits before each new peer after one failed, the last repeating. */
 export const RETRY_MS = [3_000, 15_000, 60_000] as const;
 
@@ -141,6 +143,11 @@ export class RtcViewer {
     input.onclose = () => this.#failed(peer);
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed" || pc.connectionState === "closed") this.#failed(peer);
+      else if (pc.connectionState === "connected" && !this.#carrying) {
+        this.#after(FIRST_FRAME_MS, () => {
+          if (this.#peer === peer && !this.#carrying) this.#failed(peer);
+        });
+      }
     };
     this.#after(OPEN_MS, () => {
       if (this.#peer === peer && !this.#carrying) this.#failed(peer);
