@@ -4,6 +4,7 @@ import { get } from "../src/hub/browser/store.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { autoSessions, place, type Runner } from "../src/hub/machine_roles/places.ts";
 import { hashToken } from "../src/hub/machine_roles/relay.ts";
+import { applyMacDisk, macScreen } from "../src/node/hosts/index.ts";
 import { addMachine, addProject, agent, caller, testHub } from "./screens_helpers.ts";
 
 const S5 = "B55555555555555555555555555555555";
@@ -160,5 +161,35 @@ test("session_step goes to the runner of the agent's session hosted elsewhere, a
     .run(`B${"3".repeat(32)}`, t.clock.now());
   expect((await t.calls.call(agent("devbox", "p1"), step)).result).toEqual({ forwarded: true });
   expect(t.link.sent("box2").at(-1)).toEqual({ t: "session_step", hostKey: `H${"2".repeat(32)}`, item: step.item });
+});
+
+test("Mac screen placement reports the real reason (low disk or screen gate) instead of generic 'No machine can host'", () => {
+  const readyMac = macScreen(true, () => undefined, true);
+  expect(readyMac.ready).toBe(true);
+  // Below the 20 GB floor, applyMacDisk marks the Mac screen unready with a plain low-disk detail.
+  const lowDiskChecks = applyMacDisk([readyMac], 14.1e9);
+  expect(lowDiskChecks[0]).toMatchObject({
+    host: "mac",
+    ready: false,
+    off: "failed",
+    detail: "low disk: 14.1 GB free, under the 20.0 GB floor",
+  });
+  // At or above the floor, it stays ready.
+  expect(applyMacDisk([readyMac], 25e9)[0]?.ready).toBe(true);
+
+  const devbox = runner({
+    machineId: "devbox",
+    hosts: [{ host: "mac", ready: false, off: "unsupported", detail: "the Mac screen is the agents' Mac's own" }],
+  });
+  const mac = runner({
+    machineId: "mac1",
+    name: "Mac mini",
+    hosts: lowDiskChecks,
+  });
+  expect(() => place("devbox", "mac", [devbox, mac], true)).toThrow(
+    "Mac mini can't host the agents' Mac screen session: low disk: 14.1 GB free, under the 20.0 GB floor.",
+  );
+  // When no machine supports the Mac screen at all, the generic fallback remains.
+  expect(() => place("devbox", "mac", [devbox], true)).toThrow("No machine can host the agents' Mac screen session");
 });
 
