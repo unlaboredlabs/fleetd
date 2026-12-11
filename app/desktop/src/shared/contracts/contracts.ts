@@ -645,7 +645,9 @@ export type AiModel = {
 /** Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked. */
 export type AiModelAddInput = {
   company: AiCompany;
-  /** The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`. */
+  /** The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`. Behind a proxy's routing
+   * prefix, Claude's as it is (`cyber/claude-…`), Google's and OpenAI's after their runner's prefix
+   * (`antigravity/cyber/gemini-…`, `openai/cyber/gpt-…`). */
   model: ModelName;
 };
 

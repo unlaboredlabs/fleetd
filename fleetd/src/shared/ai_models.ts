@@ -325,6 +325,20 @@ export function enabledOf(models: readonly AiCatalogModel[], overrides: Readonly
   return new Set(models.map((m) => modelKey(m.id, m.fast)).filter((k) => isEnabled(k, overrides, defaults)));
 }
 
+/**
+ * `served` with the model IDs added in Settings › AI: each worked on one real call when it was added, so a models list
+ * that leaves it out (a proxy's, behind a routing prefix) doesn't stop a task on it.
+ */
+export function servedWithCustom(served: ServedModels, custom: readonly string[]): ServedModels {
+  const out: ServedModels = { ...served };
+  for (const id of custom) {
+    const company = companyOf(id);
+    const set = out[company];
+    if (set !== undefined && !set.has(id)) out[company] = new Set([...set, id]);
+  }
+  return out;
+}
+
 /** The companies' (in Settings › AI's order) whole lists, by what each one's endpoint serves and the custom IDs. */
 export function catalogs(companies: readonly AiCompany[], served?: ServedModels, custom: readonly string[] = []): AiCatalogModel[] {
   return COMPANIES.filter((c) => companies.includes(c)).flatMap((c) => {
@@ -336,10 +350,13 @@ export function catalogs(companies: readonly AiCompany[], served?: ServedModels,
 /** How a person types a custom model ID, and what each company's start with. */
 const ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/u;
 const ID_START: Record<string, string> = { google: "gemini- or antigravity/", openai: "gpt- or openai/" };
+/** The runner's own prefix a Google or OpenAI model ID behind a routing prefix needs, so it runs on Antigravity or fx. */
+const RUNNER_OF: Record<string, string> = { google: "antigravity/", openai: "openai/" };
 
 /**
  * Why `id` can't be one of `company`'s custom model IDs, in plain words, before any call: empty, a character a model
- * ID never has, too long, or another company's. Undefined when it may be tried.
+ * ID never has, too long, or another company's. Undefined when it may be tried. A Google or OpenAI ID behind a routing
+ * prefix takes its runner's prefix in front (`openai/cyber/gpt-7`): only that runs it on Antigravity or fx, not Claude.
  */
 export function validModelId(company: AiCompany, id: string): string | undefined {
   if (id.trim() === "") return "Type a model ID.";
@@ -348,6 +365,8 @@ export function validModelId(company: AiCompany, id: string): string | undefined
     const start = ID_START[company];
     return start === undefined ? `${id} is another company's model ID.` : `This company's model IDs start with ${start}.`;
   }
+  const runner = RUNNER_OF[company];
+  if (runner !== undefined && routeOf(id) !== undefined) return `Behind a routing prefix, type it as ${runner}${id}.`;
   return undefined;
 }
 

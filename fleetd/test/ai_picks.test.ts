@@ -27,6 +27,9 @@ import { Workstreams } from "../src/hub/leads/workstreams.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import type { AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
+import { agyModel } from "../src/node/runner/antigravity_spec.ts";
+import { fxModel } from "../src/node/runner/fx_spec.ts";
+import { familyOf } from "../src/hub/reviews/second.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -708,4 +711,61 @@ test("a model ID behind a proxy's routing prefix: Claude's by the ID after the l
   expect(profiles(t.hub).byName(profile)?.model).toBe("cyber/claude-mythos-5-2");
   // A routed model never starts on by itself.
   expect([...defaultEnabled(catalogOf("claude", ["claude-opus-5-5", "cyber/claude-opus-5-5"]))]).toEqual(["claude-opus-5-5"]);
+});
+
+test("a model ID added in Settings › AI runs though the endpoint's live list leaves it out: pinned, named, or a review's", async () => {
+  const t = hub([]);
+  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
+  t.hub.area("node_port", () =>
+    fakeNodePort({
+      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
+      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST,
+      async request(_m, frame) {
+        const call = frame.call as { op: string; provider?: string };
+        if (call.op === "model_test") return { id: "1", result: { ok: { kind: "model_test", ok: true } } };
+        const models = call.provider === "google" ? [{ id: "gemini-4-neon" }] : [{ id: "gpt-6.2-sol" }];
+        return { id: "1", result: { ok: { kind: "claude_models", models } } };
+      },
+    }),
+  );
+  const key = {
+    endpoint: "http://proxy.devbox.test:8317",
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  };
+  new ClaudeAccountStore(t.hub.db).putGeminiKey(key);
+  new ClaudeAccountStore(t.hub.db).putOpenaiKey(key);
+  for (const [company, model] of [
+    ["google", "antigravity/gemini-5-neon"],
+    ["google", "gemini-4-argon"],
+    ["openai", "openai/gpt-7-preview"],
+  ] as const) {
+    await t.call("ai_model_add", { company, model });
+  }
+  await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
+
+  // Not added: still refused while the live list leaves it out.
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", model: "gemini-4-hydrogen" })).toThrow(/not served by this workspace's Gemini endpoint/);
+  // Added: named by spawn_agent, as the Agents pick, and a review's own.
+  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write", model: "openai/gpt-7-preview" }))?.model).toBe("openai/gpt-7-preview");
+  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write", model: "gemini-4-argon" }))?.model).toBe("gemini-4-argon");
+  await t.call("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "antigravity/gemini-5-neon", reasoning: "high" } });
+  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write" }))?.model).toBe("antigravity/gemini-5-neon");
+  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "review" }))?.model).toBe("antigravity/gemini-5-neon");
+  const lane = profiles(t.hub).create({ name: "gpt-7-preview-high", model: "openai/gpt-7-preview", effort: "high", default: false }, "2026-11-08T10:00:00.000Z").name;
+  expect(spawnProfile(t.hub, PROJECT, { kind: "review", reviewProfile: lane })).toBe(lane);
+});
+
+test("a Google or OpenAI model ID behind a routing prefix takes its runner's prefix, so it runs on Antigravity or fx", () => {
+  expect(validModelId("openai", "cyber/gpt-7")).toBe("Behind a routing prefix, type it as openai/cyber/gpt-7.");
+  expect(validModelId("google", "cyber/gemini-5-neon")).toBe("Behind a routing prefix, type it as antigravity/cyber/gemini-5-neon.");
+  expect(validModelId("openai", "openai/cyber/gpt-7")).toBeUndefined();
+  expect(validModelId("google", "antigravity/cyber/gemini-5-neon")).toBeUndefined();
+  expect(fxModel("openai/cyber/gpt-7")).toBe("cyber/gpt-7");
+  expect(agyModel("antigravity/cyber/gemini-5-neon")).toBe("cyber/gemini-5-neon");
+  expect(familyOf("openai/cyber/gpt-7")).toBe("openai");
+  expect(familyOf("antigravity/cyber/gemini-5-neon")).toBe("google");
+  // Claude's stays as typed: Claude Code calls the endpoint with it whole.
+  expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
 });
