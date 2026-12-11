@@ -1,7 +1,7 @@
 // Get started (model.ts): one page, the bot and a line of what fleetd is about to do for the person, then three steps,
 // one open at a time: a repo, a model (Settings › AI's company rows), Start. A step done is its title and what it ended on, one still to come its
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
-// (a computer of the person's own joining; `claude setup-token` only behind Claude's Paste a token…). Skip for now goes to the app; the
+// (a computer of the person's own joining; `claude setup-token` only behind Claude's failed Sign in). Skip for now goes to the app; the
 // You menu keeps a quiet Finish setting up until no step is left. Opened again with every step done, it says Back to
 // the app.
 import { settingsPath } from "../../../shared/settingsPages";

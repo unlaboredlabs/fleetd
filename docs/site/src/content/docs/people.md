@@ -91,20 +91,19 @@ if members may use it. Both are connected in **Settings › AI**.
 
 ### Connect your subscription {#subscription}
 
-1. Open **Settings › AI** and use **Sign in with Claude** on the Claude row (under **Connect** when you may also add
-   the workspace's key).
+1. Open **Settings › AI** and press **Sign in** on the Claude row.
 2. Open the page it shows, sign in with the Claude account you want your work to use, and paste the code that page
    shows back into the row.
 
 One of the workspace's machines makes the sign-in, and fleetd brings it to every machine that runs your agents. To
-sign in with another account, use **Sign in again** in the row's **⋯** menu.
+sign in with another account, use **Sign in with another account** in the row's **⋯** menu.
 
-If a machine's fleetd is too old to sign in this way, use **Paste a token** instead (in **Connect**, or the **⋯** menu
-once connected): run `claude setup-token` on any computer signed in to Claude and paste the token it prints.
+If the sign-in fails (a machine's fleetd too old for it, say), the row offers **Sign in with Claude Code instead**: run
+`claude setup-token` on any computer with Claude Code, sign in, and paste the code it prints.
 
 ### The workspace's API key {#workspace-key}
 
-Owners and admins add it in **Settings › AI**: **Add a workspace key** on the Claude row. It can point at another API address of yours (a custom endpoint).
+Owners and admins add it in **Settings › AI**: **Use an API key** on the Claude row (in its **⋯** menu once you're signed in). It can point at another API address of yours (a custom endpoint).
 
 **Members can use workspace keys** is on by default. It is in the row's **⋯** menu and covers every company's key. Turn it off to make each member connect their own plan.
 

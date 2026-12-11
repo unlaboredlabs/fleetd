@@ -1,16 +1,17 @@
 // Settings › AI (#/settings/ai; Workspace › Providers' links land here too): what agents think with, for everyone in
 // the workspace. On top the three companies as equals, Claude, Google Antigravity and OpenAI, each one row: its name,
-// how it is connected beside it (your plan, the workspace key), who runs on what in its hover, and one control: the way
-// to connect, or its menu once connected. Your own plan is a sign-in; the workspace key is an admin's, and whether
-// members' work may run on it is a check in the menu. A form opens in place under its row. Get started and the setup
-// guide show the same rows (CompanyList). Under them Models: what leads and agents think with (Models.tsx).
+// how it is connected beside it (signed in, the API key), who runs on what in its hover, and its controls: Sign in with
+// your own plan, Use an API key beside it as a quiet link (the workspace's key, an admin's), and once connected a menu
+// for the rest. Whether members' work may run on the key is a check in that menu. A form opens in place under its row.
+// Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
+// (Models.tsx).
 import { MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
-import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput } from "../../ui";
+import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput, Tooltip } from "../../ui";
 import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { PauseNotice } from "../admin/PauseNotice";
@@ -62,6 +63,14 @@ const keyLines = (key: Key, nowMs: number): string[] => [
   ...(key.lastTest === undefined ? [] : [testLine(key.lastTest, nowMs).text]),
 ];
 
+/** The words for a plan and machines signed in and keys, as each row puts them. */
+const joinWords = (parts: ReadonlyArray<string | null>): string | undefined => parts.filter((p) => p !== null).join(" · ") || undefined;
+
+const signOutWords = (team: boolean) =>
+  team
+    ? "Agents you start after this use the workspace's API key if you may use it. Otherwise, sign in again before you start work."
+    : "Each machine forgets your sign-in. Agents you start after this use the workspace's API key if you may use it. Otherwise, sign in again before your next order.";
+
 export function AiPage() {
   const live = useLive();
   return (
@@ -79,8 +88,8 @@ export function AiPage() {
 
 /**
  * The three companies, as equals: Settings › AI's rows, and Get started's and the setup guide's. `planLater`: a cloud
- * workspace whose computers aren't bought yet, where a plan's sign-in has nowhere to run: each row's sign-in says it
- * comes after the subscription, and picking it calls this instead (Get started goes on to Start's checkout).
+ * workspace whose computers aren't bought yet, where a plan's sign-in has nowhere to run: each row's Sign in, its hover
+ * saying it comes after you subscribe, calls this instead (Get started goes on to Start's checkout).
  */
 export function CompanyList({ planLater }: { planLater?: ((company: Company) => void) | undefined } = {}) {
   const live = useLive();
@@ -94,9 +103,12 @@ export function CompanyList({ planLater }: { planLater?: ((company: Company) => 
   );
 }
 
-/** A row's own-plan sign-in among its ways to connect: its panel, or after the subscription (CompanyList's `planLater`). */
-const planWay = (company: Company, planLater: ((company: Company) => void) | undefined, open: () => void): Item =>
-  planLater === undefined ? { label: COMPANY[company].signIn, onSelect: open } : { label: `${COMPANY[company].signIn} after you subscribe`, onSelect: () => planLater(company) };
+/**
+ * A row's Sign in: its form under the row, or on a cloud workspace not subscribed yet, on to the subscription first
+ * (CompanyList's `planLater`): the sign-in follows it.
+ */
+const signInPress = (company: Company, planLater: ((company: Company) => void) | undefined, open: () => void): (() => void) =>
+  planLater === undefined ? open : () => planLater(company);
 
 /** What every row shares: the workspace's members switch and the bots with a key of their own. */
 function useShared() {
@@ -129,8 +141,10 @@ const membersLine = (members: boolean | undefined): string | null =>
   members === undefined ? null : members ? "Members' work may run on the workspace keys." : "Only owners' and admins' work runs on the workspace keys.";
 
 /**
- * One company's row: its name, how it is connected, and one control: the way to connect (Connect's menu when there are
- * two), or once connected its menu. While a form is open under it, the form has the row's say.
+ * One company's row: its name, how it is connected, and its controls. Not signed in, Sign in is the one button, with
+ * Use an API key a quiet link beside it while the workspace has none (an admin's). Connected, a menu (⋯) holds the
+ * rest: sign in with another account, test, the key, sign out. While a form is open under it, the form has the row's
+ * say, and Cancel puts a sign-in away.
  */
 function CompanyRow(props: {
   company: Company;
@@ -139,12 +153,16 @@ function CompanyRow(props: {
   words: string | undefined;
   hint: string;
   connected: boolean;
-  /** Ways to connect not taken yet: your plan's sign-in, the workspace's key. */
-  ways: Item[];
+  /** Sign in with your own plan: there while you aren't signed in. */
+  signIn?: (() => void) | undefined;
+  /** The sign-in comes after the subscription (CompanyList's `planLater`): Sign in's hover says so. */
+  later?: boolean | undefined;
+  /** Add the workspace's API key: there for an admin while it has none. */
+  addKey?: (() => void) | undefined;
   more: Item[];
   removes: Item[];
-  /** While a sign-in runs under the row, Close puts it away. */
-  onClose?: (() => void) | undefined;
+  /** While a sign-in runs under the row, Cancel puts it away. */
+  onCancel?: (() => void) | undefined;
   panelOpen: boolean;
   notices?: ReactNode;
   children?: ReactNode;
@@ -160,43 +178,65 @@ function CompanyRow(props: {
         {i.label}
       </MenuItem>
     );
-  const only = props.ways.length === 1 ? props.ways[0] : undefined;
-  const control = !props.ready ? undefined : props.panelOpen ? (
-    props.onClose === undefined ? undefined : (
-      <Button size="sm" variant="ghost" onClick={props.onClose}>
-        Close
-      </Button>
-    )
-  ) : !props.connected ? (
-    props.ways.length === 0 ? undefined : only !== undefined && !("checked" in only) ? (
-      <Button size="sm" onClick={only.onSelect}>
-        {only.label}
-      </Button>
-    ) : (
+  // Connected, an API key yet to add is the menu's, not a link beside it.
+  const more: Item[] = [...props.more, ...(props.connected && props.addKey !== undefined ? [{ label: "Add an API key…", onSelect: props.addKey }] : [])];
+  const menu =
+    !props.connected || more.length + props.removes.length === 0 ? null : (
       <Menu>
-        <MenuTrigger asChild>
-          <Button size="sm">Connect</Button>
-        </MenuTrigger>
-        <MenuContent align="end">{props.ways.map(item)}</MenuContent>
+        <Tooltip content="More">
+          <MenuTrigger asChild>
+            <Button size="sm" variant="ghost" iconOnly aria-label={`${co.name}'s menu`}>
+              <MoreHorizontal size={16} aria-hidden />
+            </Button>
+          </MenuTrigger>
+        </Tooltip>
+        <MenuContent align="end">
+          {more.map(item)}
+          {props.removes.length === 0 || more.length === 0 ? null : <MenuSeparator />}
+          {props.removes.map(item)}
+        </MenuContent>
       </Menu>
+    );
+  const control = !props.ready ? undefined : props.panelOpen ? (
+    props.onCancel === undefined ? undefined : (
+      <Button size="sm" variant="ghost" onClick={props.onCancel}>
+        Cancel
+      </Button>
     )
-  ) : props.ways.length + props.more.length + props.removes.length === 0 ? undefined : (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button size="sm" variant="ghost" iconOnly aria-label={`${co.name}'s menu`} title={`${co.name}'s menu`}>
-          <MoreHorizontal size={16} aria-hidden />
+  ) : props.signIn === undefined && (props.connected || props.addKey === undefined) ? (
+    (menu ?? undefined)
+  ) : (
+    <>
+      {props.connected || props.addKey === undefined ? null : props.signIn === undefined ? (
+        <Button size="sm" onClick={props.addKey}>
+          Add an API key
         </Button>
-      </MenuTrigger>
-      <MenuContent align="end">
-        {props.ways.map(item)}
-        {props.more.map(item)}
-        {props.removes.length === 0 || props.ways.length + props.more.length === 0 ? null : <MenuSeparator />}
-        {props.removes.map(item)}
-      </MenuContent>
-    </Menu>
+      ) : (
+        <Button size="sm" variant="link" className={a.useKey} onClick={props.addKey}>
+          Use an API key
+        </Button>
+      )}
+      {props.signIn === undefined ? null : (
+        <Tooltip content={props.later === true ? "You sign in after you subscribe" : null}>
+          <Button size="sm" onClick={props.signIn}>
+            Sign in
+          </Button>
+        </Tooltip>
+      )}
+      {menu}
+    </>
   );
   return (
-    <SettingsListRow name={co.name} label={co.name} meta={props.words} hint={props.hint} data={{ "data-company": props.company }} controls={control} notices={props.notices}>
+    // While a form is open under it, no hover hint: it would cover the rows below while the person types.
+    <SettingsListRow
+      name={co.name}
+      label={co.name}
+      meta={props.words}
+      hint={props.panelOpen ? undefined : props.hint}
+      data={{ "data-company": props.company, "data-form-open": props.panelOpen ? "" : undefined }}
+      controls={control}
+      notices={props.notices}
+    >
       {props.children}
     </SettingsListRow>
   );
@@ -358,7 +398,6 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
         words={undefined}
         hint=""
         connected={false}
-        ways={[]}
         more={[]}
         removes={[]}
         panelOpen={false}
@@ -377,25 +416,18 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
         : row.tried;
   const activeTarget = activeTried === undefined ? undefined : triedTarget;
   const view = claudeView(claude, { admin, members, nowMs, noMachine, usage: usage ?? [], skipTest: activeTarget });
-  const ways: Item[] = [
-    ...(me !== undefined && sub === undefined
-      ? [
-          planWay("claude", planLater, () => row.setPanel({ kind: "plan" })),
-          { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
-        ]
-      : []),
-    ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
-  ];
+  const signIn = me !== undefined && sub === undefined ? signInPress("claude", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
+  const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
   const more: Item[] = [
-    ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your plan", onSelect: () => testClaude("mine") }]),
+    // Each press starts a new sign-in: again, or with another account.
     ...(sub === undefined
       ? []
       : [
-          { label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) },
-          { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
+          { label: "Sign in with another account", onSelect: () => row.setPanel({ kind: "plan" }) },
+          { label: row.testing ? "Testing…" : "Test your sign-in", onSelect: () => testClaude("mine") },
         ]),
     ...(admin && key !== undefined
-      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => testClaude("hub_api") }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => testClaude("hub_api") }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
@@ -403,14 +435,12 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       ? []
       : [
           {
-            label: "Sign out of your plan",
+            label: "Sign out",
             danger: true as const,
             onSelect: () =>
               row.setRemoving({
-                title: "Sign out of your Claude plan?",
-                description: team
-                  ? "Agents started after this run on the workspace's key if you may use it; otherwise you connect again before you start work."
-                  : "Every machine deletes the token. Agents started after this run on the workspace's key if you may use it; otherwise you connect again before your next order.",
+                title: "Sign out of Claude?",
+                description: signOutWords(team),
                 action: "Sign out",
                 onRemove: () =>
                   hubCall("claude_subscription_remove", {}).then(() => {
@@ -422,14 +452,14 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
     ...(admin && key !== undefined
       ? [
           {
-            label: "Remove the workspace key",
+            label: "Remove the API key",
             danger: true as const,
             onSelect: () =>
               row.setRemoving({
-                title: "Remove the workspace's Claude key?",
+                title: "Remove the workspace's Claude API key?",
                 description: team
-                  ? "Leads and automations run on the workspace owner's plan from their next start; members who used the key connect their own plan."
-                  : "Every machine deletes it. From their next start, leads and automations run on the workspace owner's plan, or else each machine's own Claude sign-in; members who used the key connect their own plan.",
+                  ? "Leads and automations run on the workspace owner's sign-in from their next start. Members who used the key sign in themselves."
+                  : "Every machine deletes it. From their next start, leads and automations run on the workspace owner's sign-in, or else each machine's own. Members who used the key sign in themselves.",
                 action: "Remove",
                 onRemove: () =>
                   hubCall("claude_hub_api_remove", {}).then(() => {
@@ -455,11 +485,13 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       words={view.words}
       hint={view.hint}
       connected={sub !== undefined || key !== undefined}
-      ways={ways}
+      signIn={signIn}
+      later={planLater !== undefined}
+      addKey={addKey}
       more={more}
       removes={removes}
       panelOpen={row.panel !== undefined}
-      onClose={row.panel?.kind === "plan" ? () => row.setPanel(undefined) : undefined}
+      onCancel={row.panel?.kind === "plan" || row.panel?.kind === "token" ? () => row.setPanel(undefined) : undefined}
       notices={
         <>
           {view.notices}
@@ -493,9 +525,8 @@ export function claudeView(
   const key = data.hubApi;
   const people = (data.people ?? []).map((p) => p.person);
   const myId = me?.person.personId;
-  const words = [sub === undefined ? null : "Your plan", key === undefined ? null : "Workspace key"].filter((w) => w !== null).join(" · ") || undefined;
+  const words = joinWords([sub === undefined ? null : "Signed in", key === undefined ? null : "API key"]);
   const hint = [
-    sub === undefined && key === undefined ? `Sign in with your own Claude plan, or ${opts.admin ? "add" : "an admin adds"} the workspace's API key from ${COMPANY.claude.keysAt}.` : null,
     runsOnSaid("Your work runs", me?.runsOn, people, myId, opts.noMachine),
     sub === undefined ? null : sealedLine(sub.sealedOn),
     runsOnSaid("Leads and automations run", data.leadsRunOn, people, myId, opts.noMachine),
@@ -548,14 +579,6 @@ function usePlan(provider: KnownModelProvider) {
   };
 }
 
-/** The words for a plan and machines signed in and keys, as each row puts them. */
-const joinWords = (parts: ReadonlyArray<string | null>): string | undefined => parts.filter((p) => p !== null).join(" · ") || undefined;
-
-const signOutWords = (team: boolean) =>
-  team
-    ? "Agents started after this run on the workspace's key if you may use it; otherwise you sign in again before you start work."
-    : "Each machine forgets your sign-in. Agents started after this run on the workspace's key if you may use it; otherwise you sign in again before your next order.";
-
 function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const { members, setMembers, problem, botNames } = useShared();
   const admin = useAdministers();
@@ -577,14 +600,11 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
   const keyIn = status?.keyIn ?? [];
   const connected = sub !== undefined || key !== undefined || signed.length > 0 || keyIn.length > 0;
   const words = joinWords([
-    sub === undefined ? null : "Your plan",
-    signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`,
-    key !== undefined ? "Workspace key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
+    sub === undefined ? (signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`) : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
+    key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
   const hint = [
-    connected ? null : `Sign in with your own Google plan, or ${admin ? "add" : "an admin adds"} the workspace's API key from ${COMPANY.google.keysAt}.`,
     runsOnSaid("Your work runs", plan.me?.runsOn, [], plan.me?.person.personId, noMachine),
-    sub?.plan === undefined ? null : `Your plan: ${sub.plan}.`,
     signed.length === 0 ? null : `Signed in on ${signed.map((m) => `${name(m.machineId)} (${m.signedIn ?? ""})`).join(", ")}.`,
     runsOnSaid("Leads and automations run", plan.leadsRunOn, [], plan.me?.person.personId, noMachine),
     ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
@@ -592,30 +612,28 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
   ]
     .filter((l) => l !== null)
     .join(" ");
-  const ways: Item[] = [
-    ...(plan.me !== undefined && sub === undefined ? [planWay("google", planLater, () => row.setPanel({ kind: "plan" }))] : []),
-    ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
-  ];
+  const signIn = plan.me !== undefined && sub === undefined ? signInPress("google", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
+  const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
   const more: Item[] = [
     // One sign-in for every place work runs: the workspace brings it to each machine and to fleetd's computers. Each
     // press starts a new one, to sign in again or with another account.
-    ...(sub === undefined ? [] : [{ label: COMPANY.google.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(sub === undefined ? [] : [{ label: "Sign in with another account", onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
-      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => row.test(keyTest) }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
     ...(sub === undefined
       ? []
-      : [{ label: "Sign out of your plan", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of your Google plan?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
+      : [{ label: "Sign out", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of Google?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
     ...(admin && key !== undefined
       ? [
           {
-            label: "Remove the workspace key",
+            label: "Remove the API key",
             danger: true as const,
             onSelect: () =>
               row.setRemoving({
-                title: "Remove the workspace's Gemini key?",
+                title: "Remove the workspace's Gemini API key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
                 onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list"])),
@@ -632,11 +650,13 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
       words={words}
       hint={hint}
       connected={connected}
-      ways={ways}
+      signIn={signIn}
+      later={planLater !== undefined}
+      addKey={addKey}
       more={more}
       removes={removes}
       panelOpen={row.panel !== undefined}
-      onClose={row.panel?.kind === "key" ? undefined : close}
+      onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
           {plan.me?.runsOn.kind === "refused" ? (
@@ -676,13 +696,11 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
   const keyIn = status?.keyIn ?? [];
   const connected = sub !== undefined || key !== undefined || keyIn.length > 0;
   const words = joinWords([
-    sub === undefined ? null : "Your plan",
-    key !== undefined ? "Workspace key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
+    sub === undefined ? null : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
+    key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
   const hint = [
-    connected ? null : `Sign in with your own ChatGPT plan, or ${admin ? "add" : "an admin adds"} the workspace's API key from ${COMPANY.openai.keysAt}.`,
     runsOnSaid("Your work runs", plan.me?.runsOn, [], plan.me?.person.personId, noMachine),
-    sub?.plan === undefined ? null : `Your plan: ${sub.plan}.`,
     sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
     runsOnSaid("Leads and automations run", plan.leadsRunOn, [], plan.me?.person.personId, noMachine),
     ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
@@ -690,30 +708,28 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
   ]
     .filter((l) => l !== null)
     .join(" ");
-  const ways: Item[] = [
-    ...(plan.me !== undefined && sub === undefined ? [planWay("openai", planLater, () => row.setPanel({ kind: "plan" }))] : []),
-    ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
-  ];
+  const signIn = plan.me !== undefined && sub === undefined ? signInPress("openai", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
+  const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
   // One ChatGPT sign-in per person: the workspace brings it to every machine their work runs on and renews it there.
   const more: Item[] = [
-    ...(sub === undefined ? [] : [{ label: COMPANY.openai.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(sub === undefined ? [] : [{ label: "Sign in with another account", onSelect: () => row.setPanel({ kind: "plan" }) }]),
     ...(admin && key !== undefined
-      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => row.test(keyTest) }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
     ...(sub === undefined
       ? []
-      : [{ label: "Sign out of your plan", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of your ChatGPT plan?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
+      : [{ label: "Sign out", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of ChatGPT?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
     ...(admin && key !== undefined
       ? [
           {
-            label: "Remove the workspace key",
+            label: "Remove the API key",
             danger: true as const,
             onSelect: () =>
               row.setRemoving({
-                title: "Remove the workspace's OpenAI key?",
-                description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT plan from their next start.",
+                title: "Remove the workspace's OpenAI API key?",
+                description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
                 onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list"])),
               }),
@@ -729,11 +745,13 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
       words={words}
       hint={hint}
       connected={connected}
-      ways={ways}
+      signIn={signIn}
+      later={planLater !== undefined}
+      addKey={addKey}
       more={more}
       removes={removes}
       panelOpen={row.panel !== undefined}
-      onClose={row.panel?.kind === "key" ? undefined : close}
+      onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
           {plan.me?.runsOn.kind === "refused" ? (
