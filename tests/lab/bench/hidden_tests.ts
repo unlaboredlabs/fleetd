@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { BENCH_HOME, type Case } from "./cases.ts";
+import { sh } from "./procs.ts";
 import { git, mirrorDir } from "./repos.ts";
 
 export interface TestOutcome {
@@ -63,11 +64,10 @@ export const passedIn = (xml: string, file: string): Set<string> => {
 };
 
 /** Installs the group's dependencies and runs its files under `root`; the tests that passed. */
-const runGroup = (root: string, g: Group, env: Record<string, string>, log: string): Set<string> => {
+const runGroup = async (root: string, g: Group, env: Record<string, string>, log: string): Promise<Set<string>> => {
   const cwd = path.join(root, g.cwd);
   const install = g.runner === "bun" ? "bun install --frozen-lockfile" : "pnpm install --frozen-lockfile --prefer-offline";
-  const done = spawnSync("sh", ["-c", `${install} >>'${log}' 2>&1`], { cwd, env, timeout: 15 * 60_000 });
-  if (done.status !== 0) throw new Error(`${install} failed in ${g.cwd}: see ${log}`);
+  if ((await sh(install, { cwd, env, log, timeoutMs: 15 * 60_000 })) !== 0) throw new Error(`${install} failed in ${g.cwd}: see ${log}`);
   const passed = new Set<string>();
   for (const file of g.files) {
     if (!fs.existsSync(path.join(cwd, file))) continue;
@@ -76,7 +76,7 @@ const runGroup = (root: string, g: Group, env: Record<string, string>, log: stri
       g.runner === "bun"
         ? `bun test '${file}' --reporter=junit --reporter-outfile='${xml}'`
         : `pnpm exec vitest run '${file}' --reporter=junit --outputFile='${xml}'`;
-    spawnSync("sh", ["-c", `${run} >>'${log}' 2>&1`], { cwd, env, timeout: 15 * 60_000 });
+    await sh(run, { cwd, env, log, timeoutMs: 15 * 60_000 });
     if (fs.existsSync(xml)) for (const id of passedIn(fs.readFileSync(xml, "utf8"), `${g.cwd}/${file}`)) passed.add(id);
   }
   return passed;
@@ -96,7 +96,7 @@ const drop = (gitDir: string, dir: string) => {
 };
 
 /** The case's plan, worked out once (at the merged commit, then at the start with the merged test files over it). */
-const planOf = (c: Case, dir: string, env: Record<string, string>): Plan => {
+const planOf = async (c: Case, dir: string, env: Record<string, string>): Promise<Plan> => {
   const file = path.join(BENCH_HOME, "plans", `${c.id.replace(/[^\w.-]+/gu, "_")}.json`);
   if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8")) as Plan;
   const mirror = mirrorDir(c.repo);
@@ -117,7 +117,7 @@ const planOf = (c: Case, dir: string, env: Record<string, string>): Plan => {
     checkout(mirror, c.history.merged, at);
     const merged = new Set<string>();
     try {
-      for (const g of groups) for (const id of runGroup(at, g, env, log)) merged.add(id);
+      for (const g of groups) for (const id of await runGroup(at, g, env, log)) merged.add(id);
     } finally {
       drop(mirror, at);
     }
@@ -125,7 +125,7 @@ const planOf = (c: Case, dir: string, env: Record<string, string>): Plan => {
     checkout(mirror, c.base, before, { from: c.history.merged, files: present });
     const base = new Set<string>();
     try {
-      for (const g of groups) for (const id of runGroup(before, g, env, log)) base.add(id);
+      for (const g of groups) for (const id of await runGroup(before, g, env, log)) base.add(id);
     } catch {
       // The start can't even install or load them: every test that passed after the change is the change's.
     } finally {
@@ -144,7 +144,7 @@ const planOf = (c: Case, dir: string, env: Record<string, string>): Plan => {
  * include the mirror's), its test files laid over as they merged: how many pass. Undefined total 0: none to run.
  */
 export async function failToPass(c: Case, head: string, origin: string, dir: string, env: Record<string, string>): Promise<TestOutcome> {
-  const plan = planOf(c, path.join(dir, "plan"), env);
+  const plan = await planOf(c, path.join(dir, "plan"), env);
   if (plan.failToPass.length === 0) return { total: 0, passed: 0 };
   const at = path.join(dir, "head");
   const files = plan.groups.flatMap((g) => g.files.map((f) => path.join(g.cwd, f)));
@@ -153,7 +153,7 @@ export async function failToPass(c: Case, head: string, origin: string, dir: str
     const passed = new Set<string>();
     for (const g of plan.groups) {
       try {
-        for (const id of runGroup(at, g, env, path.join(dir, "head.log"))) passed.add(id);
+        for (const id of await runGroup(at, g, env, path.join(dir, "head.log"))) passed.add(id);
       } catch {
         // It doesn't install: none of its tests pass.
       }

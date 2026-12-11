@@ -5,8 +5,10 @@
 // branch, up to three rounds, each blocked one sent back to the writer as the train's fix words. Then the score: did
 // the pushed tree pass the repo's check, did the review pass and in how many rounds, how close is it to what merged
 // (the merged change's own tests that failed before it, and a judge reading both diffs), and the tokens, cost and time.
-// Every process is started here and stopped by the PID captured at spawn, with what it started: the devbox is shared.
+// Every process is started here and stopped by the PID captured at spawn, with what it started, and every process left
+// in the replay's sandbox: the devbox is shared.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,7 +16,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { DatabaseSync } from "node:sqlite";
-import { type Body, callToolWith, descendants, fleetdCommand, type Lead, leadIn, type ProcInfo, realClaude, REPO, scrubbedEnv, sharedCaches, sleep, stillRuns } from "../harness.ts";
+import { type Body, callToolWith, descendants, fleetdCommand, type Lead, type ProcInfo, realClaude, REPO, scrubbedEnv, sharedCaches, sleep, stillRuns } from "../harness.ts";
+import { killAll, mountNamespace, sh, track, trackSandbox, untrack, untrackSandbox } from "./procs.ts";
 import { startHub } from "../factory/kit.ts";
 import type { Case } from "./cases.ts";
 import { failToPass, type TestOutcome } from "./hidden_tests.ts";
@@ -85,6 +88,8 @@ const FIX_TURN_MS = 75 * 60_000;
 const READ_TURN_MS = 45 * 60_000;
 /** An idle writer (its turn over, a Monitor or wait of its own armed) is given this long before it is nudged. */
 const IDLE_GRACE_MS = 35 * 60_000;
+/** How long a turn's end must hold before it counts. */
+const STEADY_MS = 20_000;
 /** What a repo checks before a push when its tree has no `.fleetd/pre-push.json`: its docs' command. */
 const CHECK: Record<Case["repo"], string | undefined> = { fleetd: undefined, "fleetd-cloud": "bun run check" };
 const NUDGE =
@@ -99,29 +104,7 @@ export const addUsage = (a: Usage, b: Partial<Usage>): Usage => ({
   costUsd: a.costUsd + (b.costUsd ?? 0),
 });
 
-/** The hubs and nodes of the replays running now, by PID: what `stopAll` stops when the bench itself is stopped. */
-const LIVE = new Set<number>();
-
-/** Stops every replay's hub and node now running, with all they started (an interrupted bench leaves nothing behind). */
-export const stopAll = () => {
-  const roots = [...LIVE];
-  const all = roots.flatMap((pid) => descendants(pid));
-  for (const pid of roots) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Gone meanwhile.
-    }
-  }
-  for (const p of all.filter(stillRuns)) {
-    try {
-      process.kill(p.pid, "SIGKILL");
-    } catch {
-      // Gone meanwhile.
-    }
-  }
-  LIVE.clear();
-};
+export { stopAll } from "./procs.ts";
 
 const say = (id: string, line: string) => process.stdout.write(`[${new Date().toISOString().slice(11, 19)}] ${id}: ${line}\n`);
 
@@ -145,8 +128,14 @@ interface Machine {
   readonly root: string;
   readonly origin: string;
   readonly env: Record<string, string>;
-  /** What the node runs under: bwrap's arguments up to the command, or none where bwrap is missing. */
+  /** What the node runs under: the sandbox's command up to the node's, or none where the devbox can't make one. */
   readonly sandbox: ReadonlyArray<string>;
+  /** The replay's HOME as its node and agents see it: the devbox user's own path inside the sandbox, else `home`. */
+  readonly homeInside: string;
+  /** The repo's root as the node sees it (the project's path on the throwaway hub). */
+  readonly rootInside: string;
+  /** The node's home, under `home` (and `homeInside`): a name of its own (nodeDirName). */
+  readonly nodeDir: string;
 }
 
 /** A replay's PATH: the bench's own tools first, then this machine's toolchains, without this session's own fleetd
@@ -164,45 +153,77 @@ const objectDirs = (objects: string): Array<string> => {
   return [objects, ...more.flatMap(objectDirs)];
 };
 
-let warnedNoBwrap = false;
-/**
- * bwrap's arguments for the replay's node: the devbox as it is, but the user's home empty save the replay's own dir,
- * the toolchains and caches its agents build and test with, and the git objects its origin borrows (no refs: nothing
- * names a later commit). So a writer can't read the repo's future (the bench's mirrors and cases, other checkouts and
- * replays), the user's own claude and fleetd, or reach this machine's real node. None where bwrap is missing.
- */
-const sandboxFor = (c: Case, dir: string, fleetdBin: string): Array<string> => {
-  if (spawnSync("bwrap", ["--version"]).status !== 0) {
-    if (!warnedNoBwrap) process.stderr.write("bench: bwrap is missing, so replays run unsandboxed and a writer could read the bench's mirrors\n");
-    warnedNoBwrap = true;
-    return [];
+let sandboxes: boolean | undefined;
+/** Whether the devbox lets its user make user and mount namespaces of their own (util-linux's unshare), once. */
+const canSandbox = () => {
+  if (sandboxes === undefined) {
+    sandboxes = spawnSync("unshare", ["--user", "--map-root-user", "--mount", "true"]).status === 0 && spawnSync("setpriv", ["--version"]).status === 0;
+    if (!sandboxes) process.stderr.write("bench: this devbox can't make user namespaces, so replays run unsandboxed and a writer could read the bench's mirrors\n");
   }
-  const home = os.homedir();
-  const at = (p: string) => path.join(home, p);
-  const rw = [dir, at(".bun"), at(".cache"), at(".npm"), at(".cargo"), at(".local/share/pnpm"), at(".fleetd/node/heavy-slots")];
-  const ro = [
-    at(".local/bin"),
-    at(".local/share/claude"),
-    at(".local/share/fnm"),
-    at(".rustup"),
-    path.dirname(process.execPath),
-    ...objectDirs(path.join(mirrorDir(c.repo), "objects")),
-    // The lab's stand-in claude, for the throwaway bot's lead, and the fixtures it reads.
-    HERE_FACTORY,
-    path.join(REPO, "fleetd/test/fixtures/runner"),
-    fleetdBin,
-    ...(fs.existsSync(fleetdBin) ? [fs.realpathSync(fleetdBin)] : []),
+  return sandboxes;
+};
+
+/**
+ * The command a replay's node runs under: a mount namespace where the devbox user's home is the replay's own (so its
+ * agents' paths, temp dirs and sockets are as long as on a real node), with only what its agents build, test and run
+ * with bound in from the real home: the toolchains and their caches, the heavy-run slots, the claude install, the
+ * fleetd under test, the git objects its origin borrows (no refs: nothing names a later commit), and the replay's own
+ * bin, origin, temp and judge dirs. So a writer can't read the repo's future (the bench's cases and mirrors, the
+ * devbox's checkouts and other agents' worktrees), the user's own claude and fleetd, or reach this machine's node.
+ * The mounts are made as root of an outer user namespace, then the node runs as the user in an inner one, which can
+ * make namespaces of its own (Chrome's sandbox; bwrap's AppArmor profile forbids that on this devbox). Not a pid
+ * namespace: the heavy-run slots' systemd scopes need the devbox's pids. Empty where the devbox can't make one.
+ */
+export const sandboxFor = (c: Case, dir: string, fleetd: ReadonlyArray<string>, nodeDir: string): Array<string> => {
+  if (!canSandbox()) return [];
+  const real = fs.realpathSync(os.homedir());
+  const at = (p: string) => path.join(real, p);
+  const binds: Array<{ readonly from: string; readonly to?: string; readonly ro: boolean }> = [
+    ...["git", "tmp", "lab"].map((d) => ({ from: path.join(dir, d), ro: false })),
+    ...["bin", "judge"].map((d) => ({ from: path.join(dir, d), ro: true })),
+    // The devbox's heavy-run slots (lock files) at the replay node's home: its agents' checks take turns with everyone's.
+    { from: at(".fleetd/node/heavy-slots"), to: path.join(nodeDir, "heavy-slots"), ro: false },
+    ...[".bun/install", ".cache", ".npm", ".cargo", ".local/share/pnpm"].map((p) => ({ from: at(p), ro: false })),
+    ...[".bun/bin", ".local/bin", ".local/share/claude", ".local/share/fnm", ".rustup"].map((p) => ({ from: at(p), ro: true })),
+    { from: path.dirname(process.execPath), ro: true },
+    ...objectDirs(path.join(mirrorDir(c.repo), "objects")).map((from) => ({ from, ro: true })),
+    // The fleetd under test: its binary, or a bundle's dir (with its chunks) and the node that runs it.
+    ...fleetd
+      .filter((p) => path.isAbsolute(p) && fs.existsSync(p))
+      .flatMap((p) => [p, fs.realpathSync(p)])
+      .map((p) => ({ from: /\.[cm]?js$/u.test(p) ? path.dirname(p) : p, ro: true })),
   ];
-  return [
-    "bwrap",
-    "--dev-bind", "/", "/",
-    "--tmpfs", home,
-    ...rw.flatMap((p) => ["--bind-try", p, p]),
-    ...ro.flatMap((p) => ["--ro-bind-try", p, p]),
-    "--die-with-parent",
-    "--chdir", path.join(dir, "home"),
-    "--",
+  const inside = (p: string) => p === real || p.startsWith(`${real}/`);
+  // Only what the replay's home would hide, once each: one inside another bound path comes with it.
+  const kept = binds.filter((b, i) => fs.existsSync(b.from) && inside(b.from) && !binds.some((o, j) => j !== i && o.from !== b.from && b.from.startsWith(`${o.from}/`)) && binds.findIndex((o) => o.from === b.from) === i);
+  const quote = (p: string) => {
+    if (p.includes("'")) throw new Error(`a path with a quote: ${p}`);
+    return `'${p}'`;
+  };
+  const home = path.join(dir, "home");
+  const lines = [
+    "set -e",
+    `bind() { if [ -d "$1" ]; then mkdir -p "$2"; else mkdir -p "$(dirname "$2")"; [ -e "$2" ] || : > "$2"; fi; mount --bind "$1" "$2"; if [ "$3" = ro ]; then mount -o remount,bind,ro "$2"; fi; }`,
+    ...kept.map((b) => `bind ${quote(b.from)} ${quote(path.join(home, b.to ?? path.relative(real, b.from)))} ${b.ro ? "ro" : "rw"}`),
+    `mount --rbind ${quote(home)} ${quote(real)}`,
+    `cd ${quote(real)}`,
+    `exec unshare --user --map-user=${process.getuid?.() ?? 1000} --map-group=${process.getgid?.() ?? 1000} -- setpriv --pdeathsig KILL -- "$@"`,
   ];
+  return ["unshare", "--user", "--map-root-user", "--mount", "--", "sh", "-c", lines.join("\n"), "bench-sandbox"];
+};
+
+/**
+ * The replay node's home, under its HOME: `.fleetd/` and four letters of its own, as long as a real node's `.fleetd/node`
+ * (so its agents' temp dirs and sockets are as long as on a real node) but never its path. A node stops, as it starts,
+ * what sessions under its home left running, found by their TMPDIR among all of the devbox's processes: a replay node at
+ * the real node's path would stop the devbox's own sessions' processes, one at another replay's that replay's.
+ */
+export const nodeDirName = (): string => {
+  const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+  for (;;) {
+    const name = [...randomBytes(4)].map((b) => letters[b % letters.length]).join("");
+    if (name !== "node") return path.join(".fleetd", name);
+  }
 };
 
 /** The case's machine under `dir`: its HOME (claude login and settings, a bench git identity, no gh login), the repo
@@ -211,7 +232,8 @@ const sandboxFor = (c: Case, dir: string, fleetdBin: string): Array<string> => {
 const prepare = (c: Case, dir: string, variant: Variant): Machine => {
   const home = path.join(dir, "home");
   const claudeDir = path.join(home, ".claude");
-  const nodeHome = path.join(home, ".fleetd/node");
+  const nodeDir = nodeDirName();
+  const nodeHome = path.join(home, nodeDir);
   fs.mkdirSync(claudeDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(nodeHome, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(dir, "tmp"), { recursive: true });
@@ -222,9 +244,12 @@ const prepare = (c: Case, dir: string, variant: Variant): Machine => {
     fs.chmodSync(path.join(claudeDir, ".credentials.json"), 0o600);
   }
   fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = fleetd bench\n\temail = bench@fleetd.invalid\n[init]\n\tdefaultBranch = main\n");
-  // The devbox's heavy-run slots (lock files only): replays' checks take turns with everyone else's.
-  const slots = path.join(os.homedir(), ".fleetd/node/heavy-slots");
-  if (fs.existsSync(slots)) fs.symlinkSync(slots, path.join(nodeHome, "heavy-slots"));
+  fs.mkdirSync(path.join(dir, "judge"), { recursive: true });
+  // The lab's stand-in for the bot's lead, with the fixtures it reads, copied: the devbox's checkouts are out of sight.
+  const lab = path.join(dir, "lab");
+  fs.mkdirSync(path.join(lab, "tests/lab/factory"), { recursive: true });
+  fs.copyFileSync(path.join(HERE_FACTORY, "fakeClaude.ts"), path.join(lab, "tests/lab/factory/fakeClaude.ts"));
+  fs.cpSync(path.join(REPO, "fleetd/test/fixtures/runner"), path.join(lab, "fleetd/test/fixtures/runner"), { recursive: true });
   const origin = originAt(c.repo, c.base, path.join(dir, "git"));
   const root = path.join(home, "src", c.repo);
   fs.mkdirSync(path.dirname(root), { recursive: true });
@@ -232,13 +257,16 @@ const prepare = (c: Case, dir: string, variant: Variant): Machine => {
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
   const [fleetdBin, prefix] = fleetdCommand([]);
+  const sandbox = sandboxFor(c, dir, [fleetdBin, ...prefix], nodeDir);
+  const homeInside = sandbox.length > 0 ? fs.realpathSync(os.homedir()) : home;
+  const rootInside = sandbox.length > 0 ? path.join(homeInside, "src", c.repo) : fs.realpathSync(root);
   fs.writeFileSync(path.join(bin, "fleetd"), `#!/bin/sh\nexec ${[fleetdBin, ...prefix].map((a) => `'${a}'`).join(" ")} "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "gh"), GH_SHIM, { mode: 0o755 });
   // The bot's lead runs in the project's root, every agent in a worktree of its own: the lead is the lab's stand-in,
   // which answers and does nothing, as a lead that spawned the writer and leaves the rest to the train.
   fs.writeFileSync(
     path.join(bin, "claude"),
-    `#!/bin/sh\ncase " $* " in *" --version "*) exec '${realClaude()}' "$@" ;; esac\n[ "$(pwd -P)" = '${fs.realpathSync(root)}' ] && FLEETD_LAB_DIR='${dir}' exec '${process.execPath}' '${path.join(HERE_FACTORY, "fakeClaude.ts")}' "$@"\nexec '${realClaude()}' "$@"\n`,
+    `#!/bin/sh\ncase " $* " in *" --version "*) exec '${realClaude()}' "$@" ;; esac\n[ "$(pwd -P)" = '${rootInside}' ] && FLEETD_LAB_DIR='${lab}' exec '${process.execPath}' '${path.join(lab, "tests/lab/factory/fakeClaude.ts")}' "$@"\nexec '${realClaude()}' "$@"\n`,
     { mode: 0o755 },
   );
   const real = os.homedir();
@@ -260,7 +288,7 @@ const prepare = (c: Case, dir: string, variant: Variant): Machine => {
     GIT_COMMITTER_EMAIL: "bench@fleetd.invalid",
     ...variant.env,
   };
-  return { dir, home, root, origin, env, sandbox: sandboxFor(c, dir, fleetdBin) };
+  return { dir, home, root, origin, env, sandbox, homeInside, rootInside, nodeDir };
 };
 
 /** The branches the writer pushed to its origin, newest first. */
@@ -282,20 +310,35 @@ const gateRecorded = (root: string, head: string, log: string) => {
   return passed;
 };
 
-/** Runs `command` in a fresh checkout of `head` (on a heavy-run slot), for a repo with no pre-push gate. */
-const runCheck = (m: Machine, head: string, command: string, log: string) => {
+/** Runs `command` in a fresh clone of `head` (on one of the devbox's heavy-run slots), for a repo with no pre-push gate. */
+const runCheck = async (m: Machine, head: string, command: string, log: string) => {
   const dir = path.join(m.dir, "check");
-  git(m.root, "fetch", "-q", "origin", head);
-  git(m.root, "worktree", "add", "-q", "--detach", dir, head);
+  fs.rmSync(dir, { recursive: true, force: true });
+  git(m.dir, "clone", "-q", "--shared", "--no-checkout", m.origin, dir);
+  git(dir, "checkout", "-q", "--detach", head);
   try {
-    // On a heavy-run slot, by the replay node's own fleetd-heavy (the devbox's slots).
-    const heavy = path.join(m.home, ".fleetd/node/build-slots/bin/fleetd-heavy");
+    const heavy = path.join(os.homedir(), ".fleetd/node/build-slots/bin/fleetd-heavy");
     const run = `${fs.existsSync(heavy) ? `'${heavy}' ` : ""}${command}`;
-    const out = spawnSync("sh", ["-c", `(bun install --frozen-lockfile && ${run}) >'${log}' 2>&1`], { cwd: dir, env: m.env, timeout: 60 * 60_000 });
-    return out.status === 0;
+    return (await sh(`bun install --frozen-lockfile && ${run}`, { cwd: dir, env: m.env, log, timeoutMs: 60 * 60_000 })) === 0;
   } finally {
-    spawnSync("git", ["worktree", "remove", "--force", dir], { cwd: m.root });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
+};
+
+/**
+ * The throwaway bot's lead, in the project's root as the node sees it: in a sandbox of the node's own form (the same
+ * files, bound again), since the node knows a session's project by its cwd.
+ */
+const leadOf = (m: Machine, env: Record<string, string>): Lead => (name, args) => {
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+  const [bin, argv] = fleetdCommand(["agent-mcp", "--role", "lead"]);
+  const [cmd, ...rest] = [...m.sandbox, "sh", "-c", 'cd "$0" && exec "$@"', m.rootInside, bin, ...argv];
+  const out = spawnSync(cmd!, rest, { cwd: m.home, encoding: "utf8", env, input: `${JSON.stringify(call)}\n`, timeout: 120_000 });
+  const line = (out.stdout ?? "").split("\n")[0] ?? "";
+  const answer = line === "" ? undefined : JSON.parse(line).result;
+  const text: string = answer?.content?.[0]?.text ?? `${out.stdout ?? ""}${out.stderr ?? ""}`;
+  if (answer !== undefined && !answer.isError) return { code: 0, text, result: JSON.parse(text) };
+  return { code: text.startsWith("Refused: ") ? 3 : text.startsWith("Invalid arguments") ? 2 : 4, text };
 };
 
 /** The hub's text for prompt `id` as it is in effect (a variant's edit included). */
@@ -389,12 +432,13 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
    * bot's lead) is the bench's overhead, not the variant's. */
   const taskThreads = new Set<string>();
   let noteThreads = async () => undefined as void;
+  let sandboxNs: string | undefined;
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
   const m = prepare(c, dir, variant);
   try {
     // The hub in a dir of its own: the lab's kit puts a stand-in claude in its dir's bin, which the node must not see.
     hub = await startHub(path.join(dir, "hub-side"));
-    LIVE.add(hub.pid);
+    track(hub.pid);
     const key = await hub.key({ name: "bench", role: "admin" });
     client = new Client({ name: "fleetd-bench", version: "0" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${hub.url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }) as Transport);
@@ -409,14 +453,15 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
       return out.body;
     };
     const token = await hub.enrol("bench");
-    const nodeHome = path.join(m.home, ".fleetd/node");
+    const nodeHome = path.join(m.homeInside, m.nodeDir);
+    const insideEnv = { ...m.env, HOME: m.homeInside };
     const logFd = fs.openSync(path.join(dir, "logs", "node.log"), "a");
     const [bin, argv] = fleetdCommand(["node", "join", "--hub", hub.url, "--token", token, "--machine", "bench", "--home", nodeHome]);
     const [cmd, ...rest] = [...m.sandbox, bin, ...argv];
-    const node = spawn(cmd!, rest, { cwd: m.home, env: m.env, stdio: ["ignore", logFd, logFd] });
+    const node = spawn(cmd!, rest, { cwd: m.home, env: insideEnv, stdio: ["ignore", logFd, logFd] });
     fs.closeSync(logFd);
     procs.push(node);
-    if (node.pid !== undefined) LIVE.add(node.pid);
+    track(node.pid);
     const waitUntil = async <A>(what: string, ms: number, probe: () => Promise<A | undefined>): Promise<A> => {
       const end = Date.now() + ms;
       for (;;) {
@@ -430,14 +475,18 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
       const s = (await callTool("fleetd_status")).body;
       return (s.machines as Array<Body>).some((x) => x.machineId === "bench" && x.status === "online") ? true : undefined;
     });
+    // The sandbox's mount namespace: whatever runs in it at the end (a session's host that left its parent) is swept.
+    sandboxNs = node.pid === undefined ? undefined : mountNamespace(node.pid);
+    if (sandboxNs !== undefined && sandboxNs !== mountNamespace("self")) trackSandbox(sandboxNs);
+    else sandboxNs = undefined;
     const added = await waitUntil("project_add", 120_000, async () => {
-      const out = await callTool("project_add", { machineId: "bench", path: m.root, title: c.repo });
+      const out = await callTool("project_add", { machineId: "bench", path: m.rootInside, title: c.repo });
       return out.isError ? undefined : out.body;
     });
     const ref = { machineId: "bench", projectId: added.projectId as string };
     if (variant.projectSet !== undefined) await must("project_set", { ...ref, ...variant.projectSet });
     for (const [pid, text] of Object.entries(variant.prompts ?? {})) await must("prompt_set", { id: pid, text, scope: "workspace" });
-    const lead: Lead = leadIn(m.root, { HOME: m.home, PATH: m.env.PATH, FLEETD_NODE_SOCK: path.join(nodeHome, "node.sock") });
+    const lead = leadOf(m, { HOME: m.homeInside, PATH: m.env.PATH!, TMPDIR: m.env.TMPDIR!, FLEETD_NODE_SOCK: path.join(nodeHome, "node.sock") });
     const leadMust = (name: string, args: Record<string, unknown>) => {
       const out = lead(name, args);
       if (out.code !== 0) throw new Error(`${name}: ${out.text.slice(0, 500)}`);
@@ -478,8 +527,14 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
         const ended = ["done", "failed", "cancelled"].includes(t.state as string);
         const fresh = since === undefined || String(t.result?.at ?? "") !== since || Date.now() - started > 5 * 60_000;
         if (ended && fresh && (t.state !== "done" || !watching(t))) {
-          await noteThreads();
-          return t;
+          // An end counts once it holds: a Monitor's wake or a message can start the next turn just after.
+          await sleep(STEADY_MS);
+          const again = await task(taskId);
+          if (again.state === t.state && String(again.result?.at ?? "") === String(t.result?.at ?? "") && (again.state !== "done" || !watching(again))) {
+            await noteThreads();
+            return again;
+          }
+          continue;
         }
         idleSince = t.state === "idle" ? (idleSince ?? Date.now()) : undefined;
         if (idleSince !== undefined && Date.now() - idleSince > IDLE_GRACE_MS) return t;
@@ -487,7 +542,11 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
           lead("stop_agent", { taskId });
           return { ...t, state: "timed out" };
         }
-        cursor = (await callTool("events_wait", { cursor, timeoutSec: 30 })).body.cursor as number;
+        try {
+          cursor = (await callTool("events_wait", { cursor, timeoutSec: 30 })).body.cursor as number;
+        } catch {
+          // A slow answer from a busy hub: look again.
+        }
       }
     };
     const resultText = async (taskId: string) => {
@@ -530,7 +589,7 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
       }
       pushedHead = sha;
       git(m.root, "fetch", "-q", "origin", `+refs/heads/*:refs/remotes/origin/*`);
-      checkPassed = CHECK[c.repo] === undefined ? gateRecorded(m.root, sha, path.join(dir, "logs", "gate.log")) : runCheck(m, sha, CHECK[c.repo]!, path.join(dir, "logs", `check-${round}.log`));
+      checkPassed = CHECK[c.repo] === undefined ? gateRecorded(m.root, sha, path.join(dir, "logs", "gate.log")) : await runCheck(m, sha, CHECK[c.repo]!, path.join(dir, "logs", `check-${round}.log`));
       say(id, `round ${round}: ${branch} at ${sha.slice(0, 10)}, check ${checkPassed ? "passed" : "not passed"}`);
       const review = await readAgent(`Review round ${round}: ${c.title}`, reviewPrompt(reviewer, c, branch, sha, round, earlier), REVIEWER);
       const verdict = parseVerdict(review.text);
@@ -553,7 +612,6 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
       });
       if (outcome !== undefined && outcome.total > 0) tests = outcome;
       const judgeDir = path.join(dir, "judge");
-      fs.mkdirSync(judgeDir, { recursive: true });
       const mergedDiff = path.join(judgeDir, "merged.diff");
       const replayDiff = path.join(judgeDir, "replay.diff");
       fs.writeFileSync(mergedDiff, git(mirrorDir(c.repo), "show", "--format=", c.history.merged));
@@ -580,15 +638,13 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
       }
     }
     await hub?.stop().catch(() => undefined);
-    if (hub !== undefined) LIVE.delete(hub.pid);
-    for (const p of procs) if (p.pid !== undefined) LIVE.delete(p.pid);
-    for (const p of sessions.filter(stillRuns)) {
-      try {
-        process.kill(p.pid, "SIGKILL");
-      } catch {
-        // Gone meanwhile.
-      }
-    }
+    untrack(hub?.pid);
+    for (const p of procs) untrack(p.pid);
+    killAll(
+      sessions.filter(stillRuns).map((p) => p.pid),
+      sandboxNs === undefined ? [] : [sandboxNs],
+    );
+    if (sandboxNs !== undefined) untrackSandbox(sandboxNs);
     // Tokens and cost, from the machine's claude transcripts: the writer's (its fixes, any helper agent it started)
     // are the variant's; the bench's own reviews and judge, and the throwaway bot's lead, are the measure's.
     for (const [threadId, u] of transcriptUsage(path.join(m.home, ".claude/projects"))) {
@@ -600,7 +656,7 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
     fs.rmSync(path.join(m.home, ".claude/settings.json"), { force: true });
     if (process.env.FLEETD_BENCH_KEEP !== "1") {
       fs.rmSync(path.join(m.home, "src"), { recursive: true, force: true });
-      for (const d of ["worktrees", "bin", "browser", "device", "bun-copies", "mac", "tmp"]) fs.rmSync(path.join(m.home, ".fleetd/node", d), { recursive: true, force: true });
+      for (const d of ["worktrees", "bin", "browser", "device", "bun-copies", "mac", "tmp"]) fs.rmSync(path.join(m.home, m.nodeDir, d), { recursive: true, force: true });
       fs.rmSync(path.join(dir, "tmp"), { recursive: true, force: true });
     }
   }

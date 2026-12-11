@@ -1,7 +1,9 @@
 // The bench's pure parts: the card's numbers and headline, the verdict and score lines, the train's words rewritten for
-// a local branch, JUnit reading, the transcripts' usage, and what the freeze cleans out and leaves out.
+// a local branch, JUnit reading, the transcripts' usage, and what the freeze cleans out and leaves out; and what a
+// replay's sandbox shows, where the devbox can make one.
 // `npm run bench:test --prefix tests/lab`.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +11,7 @@ import { test } from "node:test";
 import { card, compare, estimate, FIRST_GUESS, headline, summarize } from "./card.ts";
 import { type Case, notReplayable, sampleOf, scrub } from "./cases.ts";
 import { groupOf, passedIn } from "./hidden_tests.ts";
-import { fixPrompt, parseScore, parseVerdict, reviewPrompt, type RunResult, transcriptUsage } from "./run_case.ts";
+import { fixPrompt, parseScore, parseVerdict, reviewPrompt, type RunResult, nodeDirName, sandboxFor, transcriptUsage } from "./run_case.ts";
 
 const usage = (tokens: number, costUsd: number) => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: tokens, cacheWriteTokens: 0, costUsd });
 const run = (caseId: string, rep: number, over: Partial<RunResult> = {}): RunResult => ({
@@ -228,4 +230,44 @@ test("notReplayable: hard prerequisites only, not a passing mention", () => {
   assert.equal(notReplayable("Start with wait_ci on #12."), "waits on a PR");
   assert.equal(notReplayable("Then use request_sign_in on the dashboard."), "needs a sign-in");
   assert.equal(notReplayable("Make the hub's deploy step retry; the iPhone app shows it."), undefined);
+});
+
+// A replay dir under the devbox user's home (an agent's TMPDIR is), which the sandbox hides with the rest of it.
+const underHome = (process.env.TMPDIR ?? "").startsWith(`${fs.realpathSync(os.homedir())}/`);
+test("nodeDirName: as long as a real node's home, never its name", () => {
+  for (let i = 0; i < 50; i++) {
+    const name = nodeDirName();
+    assert.equal(name.length, ".fleetd/node".length);
+    assert.match(name, /^\.fleetd\/[a-z0-9]{4}$/u);
+    assert.notEqual(name, ".fleetd/node");
+  }
+});
+
+test("sandboxFor: the replay's home at the user's own, its judge read-only, its temp writable, namespaces nestable", { skip: !underHome && "TMPDIR isn't under HOME" }, (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR!, "bench-sandbox-"));
+  try {
+    for (const d of ["home/src/fleetd", "git", "tmp", "lab", "bin", "judge"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    fs.writeFileSync(path.join(dir, "home/marker"), "");
+    fs.writeFileSync(path.join(dir, "judge/merged.diff"), "the diff\n");
+    const prefix = sandboxFor({ repo: "fleetd" } as Case, dir, [process.execPath], nodeDirName());
+    if (prefix.length === 0) return t.skip("this devbox can't make user namespaces");
+    const script = [
+      'ls -A "$HOME"',
+      `cat '${dir}/judge/merged.diff'`,
+      `touch '${dir}/judge/x' 2>/dev/null || echo judge-ro`,
+      `touch '${dir}/tmp/x' && echo tmp-rw`,
+      "unshare --user true && echo nested",
+      "id -u",
+    ].join("; echo; ");
+    const out = spawnSync(prefix[0]!, [...prefix.slice(1), "sh", "-c", script], { encoding: "utf8", env: { PATH: process.env.PATH!, HOME: os.homedir() } });
+    assert.equal(out.status, 0, out.stderr);
+    const [listing, ...rest] = out.stdout.split("\n\n");
+    assert.deepEqual(
+      listing!.split("\n").filter((e) => !e.startsWith(".")),
+      ["marker", "src"],
+    );
+    assert.deepEqual(rest.map((l) => l.trim()), ["the diff", "judge-ro", "tmp-rw", "nested", String(process.getuid?.())]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

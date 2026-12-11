@@ -24,7 +24,9 @@ const LOCAL_OBJECTS: Partial<Record<Repo, string>> = {
 
 /**
  * The repo's mirror, its `main` fetched from GitHub now when `fetch` (the gh login reads a private repo; nothing is
- * pushed). Kept across runs: a later fetch brings only what's new.
+ * pushed). Kept across runs: a later fetch brings only what's new. It owns every object it needs: one borrowed from
+ * the devbox's checkout to fetch faster is copied in after, so a replay's sandbox shows the mirror's objects and no
+ * checkout of the devbox's.
  */
 export const ensureMirror = (repo: Repo, fetch = true) => {
   const dir = mirrorDir(repo);
@@ -41,6 +43,11 @@ export const ensureMirror = (repo: Repo, fetch = true) => {
       ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch", "-q", "--no-tags", `https://github.com/${GITHUB[repo]}.git`, "+refs/heads/main:refs/heads/main"],
       { cwd: dir, stdio: ["ignore", "ignore", "pipe"] },
     );
+  }
+  const alternates = path.join(dir, "objects/info/alternates");
+  if (fs.existsSync(alternates)) {
+    git(dir, "-c", "pack.threads=2", "repack", "-a", "-d", "-q");
+    fs.rmSync(alternates);
   }
   return dir;
 };
