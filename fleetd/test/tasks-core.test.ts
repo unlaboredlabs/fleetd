@@ -226,6 +226,52 @@ test("a writer whose devbox no longer holds the workspace's Gemini key waits for
   k.hub.shutdown.abort();
 });
 
+test("a new writer refused at its first start for want of the Gemini key waits for it once, never launching in a loop", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`;
+  let launches = 0;
+  k.ports.launch = async () => {
+    launches++;
+    k.ports.claudeRefusal = () => ["The workspace's Gemini key isn't on lab-a.", "Save the workspace's Gemini key again while lab-a is online."];
+    if (launches >= 4) throw new PortError(true, "stop");
+    throw new PortError(false, gone);
+  };
+  await k.spawn("New Gemini writer");
+  await until(() => k.t.get("T1")?.queuedReason?.startsWith("waits for a sign-in") === true);
+  k.t.retrySoon();
+  await Bun.sleep(50);
+  const waiting = k.t.get("T1") as Task;
+  expect(launches).toBe(1);
+  expect([waiting.state, waiting.recovery?.signature, waiting.recovery?.streak]).toEqual(["queued", "SignedOut", 1]);
+  k.hub.shutdown.abort();
+});
+
+test("a new writer whose first start was refused as signed out keeps its thread when a message follows its restart", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  const gone = `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`;
+  const launch = k.ports.launch;
+  let n = 0;
+  k.ports.launch = async (...args) => {
+    if (++n === 1) throw new PortError(false, gone);
+    return launch(...args);
+  };
+  await k.spawn("New Gemini writer recovers");
+  await until(() => k.t.get("T1")?.state === "running");
+  expect(k.t.get("T1")?.recovery?.nextAt).toBeUndefined();
+  k.ports.runs.set("s1", "r1");
+  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
+  await until(() => k.t.get("T1")?.state === "done");
+  await k.t.message(k.lead, "T1", "follow up");
+  await until(() => k.t.get("T1")?.state === "running");
+  // Continued in its thread, never started over in a fresh one.
+  expect(k.ports.sends.at(-1)?.message).toBe("follow up");
+  expect(k.t.get("T1")?.threadRef?.threadId).toBe("s1");
+  expect(k.t.get("T1")?.previousThreads).toBeUndefined();
+  k.hub.shutdown.abort();
+});
+
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();

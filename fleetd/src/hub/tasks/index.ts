@@ -414,12 +414,14 @@ export class Tasks {
   }
 
   /** `kind` says what it waits for (`offline`, `usage`, `slot`) for the time inspector's queue spans. */
-  private queue(stored: StoredTask, kind: string, reason: string): Task {
+  /** `changed`: the caller changed `stored.task` (a recovery's attempt and streak), kept even when its reason is the same. */
+  private queue(stored: StoredTask, kind: string, reason: string, changed = false): Task {
     const task = stored.task;
-    if (task.state === "queued" && task.queuedReason === queuedReasonText(reason)) return { ...task };
+    const same = task.state === "queued" && task.queuedReason === queuedReasonText(reason);
+    if (same && !changed) return { ...task };
     const next: Task = { ...task, state: "queued", queuedReason: queuedReasonText(reason) };
     this.put({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
-    this.emit(next, "task.queued", `${task.taskId} queued: ${reason}`, { queuedReason: reason, queuedKind: kind });
+    if (!same) this.emit(next, "task.queued", `${task.taskId} queued: ${reason}`, { queuedReason: reason, queuedKind: kind });
     return next;
   }
 
@@ -733,7 +735,8 @@ export class Tasks {
     // A person's sign-in removed under it: it waits queued, saying what it needs, until a sign-in or the workspace's key
     // is on its machine (a save in Settings › AI, and its spread to each machine, run the queue again:
     // leads/signed_in.ts), never fails for it.
-    if (fresh && task.recovery?.signature === "SignedOut") {
+    // A task refused before it ever had a thread waits the same: it has no thread to restart, so it isn't `fresh`.
+    if (task.recovery?.nextAt !== undefined && task.recovery.signature === "SignedOut" && (fresh || task.threadRef === undefined)) {
       const refused = this.ports.claudeRefusal(r, task.workstreamId, task.profile, machine);
       if (refused !== undefined) return { now: this.queue(stored, "signin", `waits for a sign-in: ${refused.join(" ")}`) };
     }
@@ -920,7 +923,9 @@ export class Tasks {
       else delete next.base;
     }
     next.state = "running";
-    if (recovering && next.recovery) {
+    // Recovered: also a task refused before it had a thread, which isn't `recovering`, whose `nextAt` would otherwise
+    // make its next message start it over in a fresh thread.
+    if (next.recovery?.nextAt !== undefined) {
       const { nextAt: _n, ...kept } = next.recovery;
       next.recovery = { ...kept, resumedAt: at };
     }
@@ -1304,7 +1309,8 @@ export class Tasks {
     this.resumeAt(rec);
     const next: Task = { ...task, attempt: task.attempt + 1, recovery: rec };
     slots(this.hub).release(task.taskId);
-    return this.queue({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) }, "recover", reason);
+    // Its attempt and streak are kept even when a start refused within the same second leaves the same reason.
+    return this.queue({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) }, "recover", reason, true);
   }
 
   /** The node would not resume the task's thread (`message`, its words): a fresh thread takes over, once. */
