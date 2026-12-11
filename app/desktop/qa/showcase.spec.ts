@@ -12,8 +12,8 @@
 // - relay: storefront's chat, its lead texting billing's lead and hearing back (showcase-relay).
 //
 // And the pieces of the loop the section "What is a software factory?" draws: `showcase still factory <theme>` cuts
-// the two bubbles, the agents' rows and their pull requests (in review, then approved) out of the app (showcase-factory)
-// at 2x, as PNGs that become site/factory/<piece>-<theme>.webp (site/README.md).
+// the two bubbles, the agents' rows (at work, then finished) and their pull requests (in review, then approved) out of
+// the app (showcase-factory) at 2x, as PNGs that become site/factory/<piece>-<theme>.webp (site/README.md).
 //
 // Each clip is one run of the app at a person's pace, from which it keeps its takes, a few seconds each, cut together
 // tight; what QA does between them (taking the phone over for the lead's clip, opening the phone for the screens') is
@@ -769,11 +769,14 @@ for (const theme of ["light", "dark"] as const) {
 // out of the real app at 2x on a transparent ground (site/factory/, made from these PNGs as site/README.md says).
 // On showcase-factory with no motion: you ask to save carts; your bubble, its three agents' rows, then on the Shipping
 // tab each agent's pull request as it opens, in review with its checks running, and again once three models approved
-// it with its checks passed; then the lead's bubble once the batch merged. The two bubbles are cut at their columns'
-// widths on the page (FACTORY_WIDTHS), so they wrap there as the app wraps them.
+// it with its checks passed; then each agent finished, its row under Finished in the order's own view (the Agents
+// tab lists only agents at work); then the lead's bubble once the batch merged. The bubbles and the finished rows are
+// cut at their columns' widths on the page (FACTORY_WIDTHS), so they wrap and sit there as the app sets them.
+/** The order the agents are on (showcase ORDER): its own view lists them once finished. */
+const ORDER_ID = "W21";
 const FACTORY_AGENTS = ["Save carts per shopper", "Bring the saved cart back on the web", "Bring the saved cart back in the iPhone app"];
 const FACTORY_PRS = ["Carts are saved per shopper", "The web cart comes back at sign-in", "The iPhone app picks up the saved cart"];
-const FACTORY_WIDTHS = { ask: 236, done: 404, wide: 900 } as const;
+const FACTORY_WIDTHS = { ask: 236, agent: 396, done: 404, wide: 900 } as const;
 /** One piece: the element alone, every ancestor's background and shadow cleared so only it shows. */
 async function piece(page: Page, target: Locator, file: string, width?: number) {
   await target.waitFor({ state: "visible", timeout: 10_000 });
@@ -832,6 +835,10 @@ for (const theme of ["light", "dark"] as const) {
       // Approved together, before the batch takes them to its final checks.
       await prAt(1, STEPS.approved, "ready");
       await prAt(2, STEPS.approved, "ready");
+      // Each writer finished once its PR opened: off the Agents tab, under Finished in its order's own view.
+      await page.getByRole("tab", { name: /^Agents/u }).or(page.getByRole("radio", { name: /^Agents/u })).click();
+      await page.evaluate((order) => (window.location.hash = window.location.hash.replace(/\/agents(?=[?]|$)/u, `/agents/${order}`)), ORDER_ID);
+      for (const [i, text] of FACTORY_AGENTS.entries()) await piece(page, row(text).filter({ hasText: /done$/u }), out(`agent-${String(i + 1)}-done`), FACTORY_WIDTHS.agent);
       await sleepUntil(sent + STEPS.merged + FACTORY_LATER + 1200);
       await piece(page, bubble(/merged as one batch/u), out("done"), FACTORY_WIDTHS.done);
       await piece(page, bubble(/merged as one batch/u), out("done-wide"), FACTORY_WIDTHS.wide);

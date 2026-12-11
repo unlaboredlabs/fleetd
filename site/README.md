@@ -135,12 +135,14 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 "What is a software factory?", under the hero, draws the loop with the app's own pieces: the request, three agents' rows,
 their pull requests (each in review with its checks running, then approved by three models with its checks passed),
 and the lead's word that they merged, back under the request. Each is cut out of the app at 2x on a transparent ground
-and wired together by the page's own script (the wires draw in, each piece rising as its wire reaches it and each PR
-turning approved a moment later, once the loop is in view; reduced motion shows it whole and approved).
+and wired together by the page's own script (the wires draw in, each piece rising as its wire reaches it, each agent
+turning done as its PR opens and each PR turning approved a moment later, once the loop is in view; reduced motion
+shows it whole, done and approved).
 `QA_SCALE=2 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g "showcase still factory"` in
 `app/desktop` cuts them out of the `showcase-factory` fixture (the order's, with the PRs' times staggered and each one
-reviewed) as PNGs in the test's output, `<piece>-<theme>.png` (`ask`, `agent-<n>`, `pr-<n>-review`, `pr-<n>-ready`,
-`done-wide` for the loop and `done` for one column); each becomes `factory/<piece>-<theme>.webp`, lossless (Pillow's
+reviewed) as PNGs in the test's output, `<piece>-<theme>.png` (`ask`, `agent-<n>` at work, `agent-<n>-done` as its
+order's own view lists it once finished, `pr-<n>-review`, `pr-<n>-ready`, `done-wide` for the loop and `done` for one
+column); each becomes `factory/<piece>-<theme>.webp`, lossless (Pillow's
 `save(..., lossless=True, method=6)`), and the page sizes them at half their pixels. They're small and served from
 Vercel with the page, not R2.
 

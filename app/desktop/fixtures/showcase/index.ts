@@ -158,6 +158,8 @@ const prState = (pr: Pr, s: When): PrState | undefined => pr.states.filter(([fro
 interface Extra {
   readonly agents: readonly Agent[];
   readonly orders: readonly Order[];
+  /** The order's own view (order_get) as it stands once its PRs are approved: its agents under Finished. */
+  readonly finished?: boolean;
 }
 
 const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], orders: [] }): Fixture => {
@@ -208,11 +210,11 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
     const state = prState(pr, s) ?? "reviewing";
     return { changeId: `X${String(pr.n)}`, repo: REPO, number: pr.n, url: url(pr.n), state, reviewsDone: state === "reviewing" ? 0 : 1, reviewsNeeded: 1, taskId: pr.task };
   };
-  const card = (o: (typeof ORDERS)[number], s: When): JsonObject | undefined => {
+  const card = (o: (typeof ORDERS)[number], s: When, keepDone = false): JsonObject | undefined => {
     if (o.id === ORDER && !within(s, "split")) return undefined;
     const lanes = AGENTS.filter((a) => a.order === o.id)
       .map((a) => lane(a, s))
-      .filter((l): l is JsonObject => l !== undefined && l["status"] !== "done");
+      .filter((l): l is JsonObject => l !== undefined && (keepDone || l["status"] !== "done"));
     const prs = PRS.filter((p) => p.order === o.id && prState(p, s) !== undefined);
     return {
       workstreamId: o.id,
@@ -234,7 +236,10 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
   f.answer("orders_board", {}, { orders, trains: [], at: f.now });
   f.answer("orders_board", { projectRef }, { orders, trains: [], at: f.now });
   f.drop("order_get");
-  for (const o of ORDERS) f.answer("order_get", { workstreamId: o.id }, { order: card(o, "split") ?? {}, doneLanes: [], requests: [] });
+  for (const o of ORDERS) {
+    const done = extra.finished === true && o.id === ORDER;
+    f.answer("order_get", { workstreamId: o.id }, { order: card(o, done ? "approved" : "split", done) ?? {}, doneLanes: [], requests: [] });
+  }
 
   // ---- each agent's own work (agent_work): its brief, then the steps it's on, so its panel reads its work ----
   for (const [i, a] of AGENTS.entries()) {
@@ -747,7 +752,7 @@ const FACTORY_AT: Readonly<Partial<Record<number, number>>> = { 231: -14 * 60_00
 /** How much later the batch comes on it, so #232's and #233's rows show approved before they go to the final checks. */
 export const FACTORY_LATER = 3000;
 const factory = (base: (name: SharedName) => Fixture): Fixture => {
-  const f = Fixture.from(build(base("typical"), base("chat-empty")), "showcase-factory", "The showcase's order with its three PRs reviewed by three models, each at its own time: the landing page's What is a software factory? section.");
+  const f = Fixture.from(build(base("typical"), base("chat-empty"), { agents: [], orders: [], finished: true }), "showcase-factory", "The showcase's order with its three PRs reviewed by three models, each at its own time: the landing page's What is a software factory? section.");
   const shift = (at: JsonValue | undefined, by: number) => (typeof at === "string" ? new Date(Date.parse(at) + by).toISOString() : at);
   const lane = (company: string, model: string, verdict: string) => ({ company, model, verdict });
   const council = (reviewing: boolean): JsonObject => {

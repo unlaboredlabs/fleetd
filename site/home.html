@@ -221,8 +221,8 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 
 /* What a software factory is: the question set big, the answer in two sentences set large (the first a step quieter),
    then the loop itself, read left to right, shown with the app's own pieces (qa/showcase.spec.ts's "showcase still
-   factory", cut out at 2x with nothing behind them): your message; the three agents the lead starts on it; each one's
-   pull request, in review with its checks running, then approved by three models with its checks passed; and the
+   factory", cut out at 2x with nothing behind them): your message; the three agents the lead starts on it, each done
+   (its row in the order's own view) once it opens its pull request; each one's pull request, in review with its checks running, then approved by three models with its checks passed; and the
    lead's word that they merged, back under your message, closing the loop. The agents and PRs sit on cards as the
    app's rows sit in its panel, and the wires join the pieces' edges at their middles: the message fans out to the
    agents, each agent leads straight across to its PR, and the PRs come together down the right and back along the
@@ -243,8 +243,8 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .loop .lab.a{grid-column:3}
 .loop .lab.p{grid-column:5}
 .loop .rows{display:grid;grid-auto-rows:var(--row);row-gap:var(--rows)}
-/* A row of the app's on a card of its own, the row's picture in the middle of it; a PR's two states on one card,
-   the approved one over the one in review. */
+/* A row of the app's on a card of its own, the row's picture in the middle of it; an agent's or a PR's two states on
+   one card, done over at work and approved over in review. */
 .loop .card{display:grid;align-items:center;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--card-ring)}
 .loop .card>picture{grid-area:1/1}
 .loop .card .rv{opacity:0}
@@ -253,14 +253,15 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .loop svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
 .loop path{fill:none;stroke:var(--wire);stroke-width:1;stroke-linecap:butt;stroke-linejoin:round}
 /* Shown once, 500 ms after the whole of it is in view: the message, then each wire drawn at one speed and each piece as
-   its wire reaches it, each PR in review first and approved a moment later (home.html's script sets the delays). With
-   reduced motion, or without the script, all of it at once, approved. */
+   its wire reaches it, each agent done as its PR shows, each PR in review first and approved a moment later
+   (home.html's script sets the delays). With reduced motion, or without the script, all of it at once, done and
+   approved. */
 .loop[data-at="wait"] .pc{opacity:0;transform:translateY(6px)}
 .loop[data-at="wait"] .card .rv{opacity:1}
 .loop[data-at="wait"] .card .ok{opacity:0}
 .loop[data-at="wait"] path{stroke-dashoffset:var(--len)}
 .loop .pc{transition:opacity .45s var(--snap),transform .6s var(--snap);transition-delay:var(--d,0ms)}
-/* In review out, then approved in, so the two never show through each other. */
+/* At work or in review out, then done or approved in, so the two never show through each other. */
 .loop .card .rv{transition:opacity .15s linear;transition-delay:var(--f,0ms)}
 .loop .card .ok{transition:opacity .25s var(--snap);transition-delay:calc(var(--f,0ms) + 150ms)}
 .loop path{stroke-dasharray:var(--len) var(--len);transition:var(--now,stroke-dashoffset var(--t,0ms) linear var(--d,0ms))}
@@ -551,12 +552,12 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <section class="w fac" aria-labelledby="fac">
   <h2 class="say" id="fac">What is a software factory?</h2>
   <p><span class="then">Most AI coding tools give you one agent to prompt, wait on, check and merge yourself.</span> A software factory turns one request into parallel work that’s reviewed, tested and merged for you.</p>
-  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request, in review with its checks running, then approved by three models with all 6 checks passed: Carts are saved per shopper at 8:48 AM, The web cart comes back at sign-in at 8:56 AM, and The iPhone app picks up the saved cart at 9:02 AM. Then the lead says: “#231, #232 and #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
+  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request and is done, its pull request in review with its checks running, then approved by three models with all 6 checks passed: Carts are saved per shopper at 8:48 AM, The web cart comes back at sign-in at 8:56 AM, and The iPhone app picks up the saved cart at 9:02 AM. Then the lead says: “#231, #232 and #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
     <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("loop").dataset.at="wait"</script>
     <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="236" height="84" alt="" decoding="async" loading="lazy"></picture>
     <span class="lab a pc">Three agents, in parallel</span>
     <span class="lab p pc">Their pull requests, tested and reviewed by three models</span>
-    <div class="rows agents"><div class="card pc"><picture><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div></div>
+    <div class="rows agents"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-1-done-light.webp" media="not all"><img src="/factory/agent-1-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-2-done-light.webp" media="not all"><img src="/factory/agent-2-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-3-done-light.webp" media="not all"><img src="/factory/agent-3-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div></div>
     <div class="rows prs"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-1-review-light.webp" media="not all"><img src="/factory/pr-1-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-1-ready-light.webp" media="not all"><img src="/factory/pr-1-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-2-review-light.webp" media="not all"><img src="/factory/pr-2-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-2-ready-light.webp" media="not all"><img src="/factory/pr-2-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-3-review-light.webp" media="not all"><img src="/factory/pr-3-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-3-ready-light.webp" media="not all"><img src="/factory/pr-3-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div></div>
     <picture class="pc done wide"><source data-light srcset="/factory/done-wide-light.webp" media="not all"><img src="/factory/done-wide-dark.webp" width="494" height="62" alt="" decoding="async" loading="lazy"></picture>
     <picture class="pc done tall"><source data-light srcset="/factory/done-light.webp" media="not all"><img src="/factory/done-dark.webp" width="404" height="84" alt="" decoding="async" loading="lazy"></picture>
@@ -1392,6 +1393,8 @@ var fleetdMedia={};
         const took = wire(`M${e(a.r)} ${y}H${e(prs[i].l)}`, start);
         const shown = start + took - 140;
         at(prEls[i], shown);
+        // Its agent done as its PR opens, as a writer is.
+        for (const pic of agentEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(shown + 200)}ms`);
         approved = Math.max(approved + 520, shown + 900);
         for (const pic of prEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(approved)}ms`);
       });
