@@ -160,7 +160,7 @@ export class Router {
       routed = await this.ask(thread, frame, await this.sealedFill(thread, ref, remote.runner, remote.sealTo));
     }
     if (!routed.here && !routed.answer && routed.sealTo) {
-      if (host === "android") throw androidElsewhere();
+      if (host === "android") throw androidElsewhere(routed.runner);
       // Placed on another machine, which needs the session's secrets and relay key first: sealed to it. The agents'
       // Mac gets the relay key alone.
       const relayOnly = host === "mac" || routed.relayOnly === true;
@@ -181,7 +181,7 @@ export class Router {
         const end: BrowserCallFrame = { id: "device-elsewhere", cwd: frame.cwd, call: { op: "session_end" } };
         await this.ask(thread, end).catch(() => undefined);
       }
-      if (!answer.error) throw androidElsewhere();
+      if (!answer.error) throw androidElsewhere(routed.runner);
     }
     if (answer.error) throw new ToolError(answer.error.code, answer.error.message, answer.error.fix, (answer.error as { reason?: string }).reason);
     const result = { ...(answer.result ?? {}) };
@@ -366,11 +366,11 @@ export class Router {
 }
 
 /** The refusal of an Android screen the hub would place on another machine. */
-const androidElsewhere = () =>
+const androidElsewhere = (runner?: string) =>
   new ToolError(
     "failed",
-    "The workspace placed this Android session on another machine, and agent-device can't drive an emulator there from here yet.",
-    "say so in your result: Android sessions run only on the agent's own machine for now",
+    `The workspace placed this Android session on ${runner ?? "another machine"}, and agent-device/adb on this machine can't drive an emulator on another machine (this machine's session slots may be full or Android isn't ready here).`,
+    "end an unused session here or try session_start kind android again shortly; if this machine can't run Android, say so in your result",
   );
 
 /** `text` cut to at most `max` UTF-8 bytes, on a character's boundary. */

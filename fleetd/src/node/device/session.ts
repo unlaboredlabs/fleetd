@@ -143,7 +143,7 @@ export class Session {
     return this.noteText;
   }
 
-  private setNote(note: string): void {
+  setNote(note: string): void {
     this.noteText = this.noteText === undefined ? note : `${this.noteText}; ${note}`;
   }
 
@@ -275,6 +275,11 @@ export class Session {
     this.stream?.stop();
     this.stream = undefined;
     this.watchers.clear();
+    // Release the emulator and per-thread agent-device state synchronously before awaiting ffmpeg, so an immediate
+    // replacement session_start on the same thread never has its config.json or daemon clobbered when close() finishes.
+    this.lent?.release();
+    this.lent = undefined;
+    release(this.home, this.thread);
     if (sink) {
       const why = await sink.finish(this.offsetMs());
       if (why) {
@@ -282,9 +287,6 @@ export class Session {
         this.setNote(`no video: ${why}`);
       }
     }
-    this.lent?.release();
-    this.lent = undefined;
-    release(this.home, this.thread);
     // The action log was scrubbed line by line as it was written; scrubbed once more whole, with every secret known.
     const actions = join(this.dir, RECORDING_FILES.actions.name);
     try {
