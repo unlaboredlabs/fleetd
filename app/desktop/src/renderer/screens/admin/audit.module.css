@@ -42,7 +42,6 @@
 }
 .table td {
   padding: 6px var(--space-2);
-  border-bottom: 1px solid var(--hairline);
   text-align: left;
   vertical-align: top;
 }
