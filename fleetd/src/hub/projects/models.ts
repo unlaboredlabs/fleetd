@@ -3,8 +3,8 @@
 // own (shared/ai_models.ts `catalogOf`); a model with no row is on when it starts on (`defaultEnabled`: the newest
 // Opus, Fable and Gemini Neon). Only models that are on feed the pickers, the lead's Models list and Auto
 // (projects/picks.ts); a pick on a model switched off keeps running on it. Owners and admins switch models and add or
-// remove IDs; everyone reads them (`ai_models_get`). An added ID is saved only after one tiny call on it worked
-// (`model_test` on a machine that can call it).
+// remove IDs; everyone reads them (`ai_models_get`). An added ID is saved at once when the key's models list names it,
+// else only after one tiny call on it worked (`model_test` on a machine that can call it).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModelsEntry, AiModelsGetOutput } from "../../shared/contracts.ts";
 import {
@@ -14,6 +14,7 @@ import {
   COMPANIES,
   companyOf,
   enabledOf,
+  isModelServed,
   modelKey,
   type ServedModels,
   shortName,
@@ -182,7 +183,13 @@ function testerFor(hub: Hub, company: AiCompany): { machine: string } | { why: s
     : { why: `Testing a ${name} model ID needs the workspace's ${name} key: add it under ${name} first.` };
 }
 
-/** One tiny call on `model` through a machine that can make it: throws the provider's words when it refuses. */
+/** A refusal for the account's money, not the ID: no credit, a spent quota, billing to fix. */
+const BILLING = /credit balance|out of credits?|no credits?|insufficient[_ ]quota|exceeded your current quota|billing|payment required|HTTP 402/iu;
+
+/**
+ * One tiny call on `model` through a machine that can make it: throws the provider's words when it refuses, and says
+ * plainly when it refused for the account's credit or billing rather than the ID.
+ */
 async function tryModel(hub: Hub, company: AiCompany, model: string): Promise<void> {
   const tester = testerFor(hub, company);
   if ("why" in tester) throw new ToolError("machine_offline", `Not added: ${tester.why}`, "Try again once one is online.");
@@ -190,6 +197,14 @@ async function tryModel(hub: Hub, company: AiCompany, model: string): Promise<vo
   if (out.kind !== "model_test") throw new ToolError("failed", `Not added: ${tester.machine} answered ${String(out.kind)}.`, "Try again.");
   if (out.ok !== true) {
     const said = typeof out.error === "string" && out.error.trim() !== "" ? out.error.trim() : "the call failed and said nothing";
+    if (BILLING.test(said)) {
+      const name = COMPANY_NAME[company] ?? company;
+      throw new ToolError(
+        "invalid",
+        `Not added: ${name} turned down the test call for credit or billing, not for the ID (${said.replace(/\.$/u, "")}).`,
+        `Add credit or fix billing on the ${name} account the test ran on, then try again.`,
+      );
+    }
     throw new ToolError("invalid", `Not added: ${said.replace(/\.$/u, "")}.`, "Check the ID against the provider's model list.");
   }
 }
@@ -251,11 +266,15 @@ export function register(tools: Registry): void {
       switches(hub).set(model, false, true);
       return { ...modelsView(hub, caller, served), next: `${listed.name} was already listed; it is on now.` };
     }
-    await tryModel(hub, company, model);
+    // On the key's own models list, it's real and this key reaches it: no call needed, so none paid for. Off it (an ID
+    // behind a routing prefix the list leaves out) or with no list (a Claude login), one tiny call decides.
+    const onList = served[company] !== undefined && isModelServed(company, model, served[company]);
+    if (!onList) await tryModel(hub, company, model);
     switches(hub).add(model);
     // A key's live list may name it from now on.
     invalidateServed(hub, company);
-    return { ...modelsView(hub, caller, served), next: `${shortName(model)} worked and is on: the pickers, the lead's Models list and Auto may use it.` };
+    const how = onList ? `is on ${COMPANY_NAME[company] ?? company}'s models list` : "worked";
+    return { ...modelsView(hub, caller, served), next: `${shortName(model)} ${how} and is on: the pickers, the lead's Models list and Auto may use it.` };
   });
 
   tools.add("ai_model_remove", async (hub, caller, input) => {

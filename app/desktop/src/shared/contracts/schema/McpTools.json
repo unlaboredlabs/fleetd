@@ -678,7 +678,7 @@
       "type": "object"
     },
     "AiModelAddInput": {
-      "description": "Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked.",
+      "description": "Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked.",
       "properties": {
         "company": {
           "$ref": "#/$defs/AiCompany"

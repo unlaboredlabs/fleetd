@@ -778,6 +778,41 @@ test("a model ID behind a proxy's routing prefix: Claude's by the ID after the l
   expect([...defaultEnabled(catalogOf("claude", ["claude-opus-5-5", "cyber/claude-opus-5-5"]))]).toEqual(["claude-opus-5-5"]);
 });
 
+test("Add a model ID: one on the key's own models list is added without a paid call; a test turned down for credit says so", async () => {
+  const t = hub([]);
+  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
+  const tried: string[] = [];
+  t.hub.area("node_port", () =>
+    fakeNodePort({
+      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
+      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST,
+      async request(_m, frame) {
+        const call = frame.call as { op: string; model?: string };
+        if (call.op === "model_test") {
+          tried.push(call.model ?? "");
+          const error = "OpenAI refused it (HTTP 429): You exceeded your current quota, please check your plan and billing details.";
+          return { id: "1", result: { ok: { kind: "model_test", ok: false, error } } };
+        }
+        return { id: "1", result: { ok: { kind: "claude_models", models: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.3-nova-2026-12-01" }] } } };
+      },
+    }),
+  );
+  new ClaudeAccountStore(t.hub.db).putOpenaiKey({
+    endpoint: "http://proxy.devbox.test:8317",
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "openai", model: "gpt-6.3-nova" });
+  expect(added.next).toBe("GPT-6.3 Nova is on OpenAI's models list and is on: the pickers, the lead's Models list and Auto may use it.");
+  expect(tried).toEqual([]);
+  // Off the list, the test call decides; turned down for the account's quota, not the ID.
+  await expect(t.call("ai_model_add", { company: "openai", model: "gpt-7" })).rejects.toThrow(
+    /^Not added: OpenAI turned down the test call for credit or billing, not for the ID \(OpenAI refused it \(HTTP 429\): You exceeded your current quota/,
+  );
+  expect(tried).toEqual(["gpt-7"]);
+});
+
 test("a model ID added in Settings › AI runs though the endpoint's live list leaves it out: pinned, named, or a review's", async () => {
   const t = hub([]);
   t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
