@@ -238,6 +238,10 @@ const OUTSIDE: Readonly<Record<string, unknown>> = {
 const GIVEN: Readonly<Record<string, unknown>> = {
   machine_add_plan: { host: "areas.invalid" },
   machine_add: { host: "areas.invalid" },
+  // A model fleetd lists for Claude whether or not a key lists it live; a made-up one is refused.
+  ai_model_set: { model: "claude-sonnet-5-5", enabled: true },
+  // Well-formed: what refuses it is that no machine joins to test it (REFUSALS).
+  ai_model_add: { company: "claude", model: "claude-areas-test" },
 };
 
 /**
@@ -264,6 +268,8 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
   claude_signin: [["machine_offline"], "no node joins, so no machine signs a person in with Claude"],
   project_image_rebuild: [["invalid", "machine_offline"], "a run's bots have no setup commands, and no node joins to build an image"],
   phone_set: [["invalid", "not_found", "machine_offline"], "no Mac joins, so none has its iPhone turned on for agents"],
+  ai_model_add: [["machine_offline"], "no node joins, so no machine makes the call that tests a model ID"],
+  ai_model_remove: [["invalid"], "a run adds no model ID, as ai_model_add needs a machine to test one"],
 };
 
 /**

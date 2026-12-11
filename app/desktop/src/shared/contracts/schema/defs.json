@@ -2856,6 +2856,11 @@
           "type": "string"
         },
         {
+          "const": "ai_models.changed",
+          "description": "A model was switched on or off, or a model ID added or removed, in Settings › AI: `data.model`.\nai_models_get and ai_picks_get read them.",
+          "type": "string"
+        },
+        {
           "const": "skills.changed",
           "description": "A hub-kept skill was created, edited, installed, updated or deleted: `data.scope`, `data.projectRef` (project\nscope), `data.names`, `data.by`. skills_list reads them.",
           "type": "string"

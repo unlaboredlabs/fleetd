@@ -622,7 +622,7 @@ export type KnownAiCompany = "claude" | "google" | "openai";
 /** KnownAiCompany, or a value from a newer hub. */
 export type AiCompany = KnownAiCompany | (string & {});
 
-/** A model a pick may name (`ai_picks_get`): fleetd's own list, the newest of each family, of connected companies. */
+/** A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company. */
 export type AiModel = {
   company: AiCompany;
   /** The level a pin starts at. */
@@ -631,11 +631,91 @@ export type AiModel = {
   efforts: Effort[];
   /** Its fast mode: `id` with fast on, its own entry. */
   fast?: true;
+  /** What it is for, in a few plain words: "best for UI and taste", "fast", "costly". */
+  hint?: string;
   id: ModelName;
   /** Its short name: "Opus 5.5", "Opus 5.5 Fast", "GPT-6.2 Sol". */
   name: string;
+  /** Switched off in Settings › AI: listed only because a pick still names it, which keeps running on it. */
+  off?: true;
   /** Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model. */
   refused?: string;
+};
+
+/** Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked. */
+export type AiModelAddInput = {
+  company: AiCompany;
+  /** The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`. Behind a proxy's routing
+   * prefix, Claude's as it is (`cyber/claude-…`), Google's and OpenAI's after their runner's prefix
+   * (`antigravity/cyber/gemini-…`, `openai/cyber/gpt-…`). */
+  model: ModelName;
+};
+
+export type AiModelAddOutput = AiModelsGetOutput;
+
+/** Remove a model ID a person added; fleetd's own and a live list's stay and are switched off instead. */
+export type AiModelRemoveInput = {
+  model: ModelName;
+};
+
+export type AiModelRemoveOutput = AiModelsGetOutput;
+
+/** Switch one model on or off (Settings › AI). */
+export type AiModelSetInput = {
+  enabled: boolean;
+  /** Its fast mode's entry. */
+  fast?: true;
+  model: ModelName;
+};
+
+export type AiModelSetOutput = AiModelsGetOutput;
+
+/** Where a company's list comes from: its live models list (a workspace key's), else fleetd's own. */
+export type KnownAiModelSource = "live" | "fallback";
+/** KnownAiModelSource, or a value from a newer hub. */
+export type AiModelSource = KnownAiModelSource | (string & {});
+
+/** One model of a company's list in Settings › AI (`ai_models_get`). */
+export type AiModelsEntry = {
+  /** A person added it (Add a model ID): it can be removed. */
+  custom?: true;
+  /** The level a pin starts at. */
+  defaultEffort: Effort;
+  /** The reasoning levels it takes, lowest first. */
+  efforts: Effort[];
+  /** On: the pickers, the lead's Models list and Auto may use it. */
+  enabled: boolean;
+  /** Its fast mode: `id` with fast on, its own entry. */
+  fast?: true;
+  /** What it is for, in a few plain words. */
+  hint?: string;
+  id: ModelName;
+  /** Its short name: "Opus 5.5", "Gemini 2.5 Pro". */
+  name: string;
+  /** A workspace's or a bot's Leads or Agents pick names it. */
+  pinned?: true;
+  /** Claude refused it, in Claude's words. */
+  refused?: string;
+};
+
+/** One company's models in Settings › AI. */
+export type AiModelsCompany = {
+  company: AiCompany;
+  /** The workspace runs it: a workspace key, someone's own plan or sign-in, or a machine's login (Claude). */
+  connected: boolean;
+  models: AiModelsEntry[];
+  source: AiModelSource;
+};
+
+export type AiModelsGetInput = { [key: string]: unknown };
+
+export type AiModelsGetOutput = {
+  /** The caller may switch models and add or remove model IDs: an owner or admin. */
+  canEdit: boolean;
+  /** Claude, Google, OpenAI, in that order, connected or not. */
+  companies: AiModelsCompany[];
+  next?: string;
+  truncated?: boolean;
 };
 
 /** A model, fast or not. */
@@ -677,7 +757,7 @@ export type AiPicksGetOutput = {
   leadRestarting?: true;
   /** The workspace's Leads pick. */
   leads: AiPick;
-  /** What a pick may name: connected companies' models, the newest of each family. */
+  /** What a pick may name: connected companies' models switched on, then any switched off that a pick still names (`off`). */
   models: AiModel[];
   next?: string;
   truncated?: boolean;
@@ -4327,6 +4407,7 @@ export type KnownHubEventType =
   | "checklist.changed"
   | "skills.changed"
   | "ai_picks.changed"
+  | "ai_models.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"
@@ -12745,6 +12826,10 @@ export interface ToolMap {
   agent_messages: { input: AgentMessagesInput; output: AgentMessagesOutput };
   agent_work: { input: AgentWorkInput; output: AgentWorkOutput };
   agents_list: { input: AgentsListInput; output: AgentsListOutput };
+  ai_model_add: { input: AiModelAddInput; output: AiModelAddOutput };
+  ai_model_remove: { input: AiModelRemoveInput; output: AiModelRemoveOutput };
+  ai_model_set: { input: AiModelSetInput; output: AiModelSetOutput };
+  ai_models_get: { input: AiModelsGetInput; output: AiModelsGetOutput };
   ai_picks_get: { input: AiPicksGetInput; output: AiPicksGetOutput };
   ai_picks_set: { input: AiPicksSetInput; output: AiPicksSetOutput };
   antigravity_status: { input: AntigravityStatusInput; output: AntigravityStatusOutput };

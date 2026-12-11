@@ -88,6 +88,7 @@ export const SESSION_CALLS = [
   "vault_import_read",
   "vault_import_search",
   "claude_models",
+  "model_test",
   "project_worktrees",
   "project_image",
   "launch",
