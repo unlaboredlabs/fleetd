@@ -163,7 +163,7 @@ export function prepareScript(): string {
   for (const p of EMULATOR_PACKAGES()) lines.push(...fetchLines(p));
   lines.push(
     `mkdir -p ${shq(avdDir)}`,
-    `[ -f ${shq(`${s.avdHome}/${AVD}.ini`)} ] || printf %s ${shq(`avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`)} > ${shq(`${s.avdHome}/${AVD}.ini`)}`,
+    `[ -f ${shq(`${s.avdHome}/${AVD}.ini`)} ] || printf %s ${shq(`avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-34\n`)} > ${shq(`${s.avdHome}/${AVD}.ini`)}`,
     `[ -f ${shq(`${avdDir}/config.ini`)} ] || printf %s ${shq(`AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`)} > ${shq(`${avdDir}/config.ini`)}`,
   );
   return `${lines.join("\n")}\n`;

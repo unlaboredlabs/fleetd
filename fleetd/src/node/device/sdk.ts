@@ -178,7 +178,7 @@ export function writeAvd(sdk: Sdk): void {
   const avdDir = join(sdk.avdHome, `${AVD}.avd`);
   mkdirSync(avdDir, { recursive: true });
   mkdirSync(join(sdk.emulatorHome, "tmp"), { recursive: true });
-  writeFileSync(join(sdk.avdHome, `${AVD}.ini`), `avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`);
+  writeFileSync(join(sdk.avdHome, `${AVD}.ini`), `avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-34\n`);
   const config = join(avdDir, "config.ini");
   const wanted = `AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`;
   let now: string | undefined;
