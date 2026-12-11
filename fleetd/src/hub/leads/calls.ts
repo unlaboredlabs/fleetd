@@ -4,6 +4,7 @@ import type { Brief } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
+import { briefSteps, proofOn } from "./steps.ts";
 import { workstreams } from "./workstreams.ts";
 
 /** Each open is a new workstream: a fresh key, never deduped. */
@@ -16,6 +17,8 @@ export function registerLeadCalls(hub: Hub): void {
     const ws = workstreams(hub);
     // With a workstream, `asked` is a project message folded into it; opening one, the message it is for.
     if (c.workstreamId !== undefined) return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked);
+    // Steps it would refuse are refused before the order opens, so a lead's retry leaves no orphan draft behind.
+    briefSteps(c.brief, proofOn(hub, caller.projectRef));
     const { workstreamId } = ws.open(
       { projectRef: caller.projectRef, text: c.text ?? "", clientRequestId: requestId(), channel: "lead", by: caller.by },
       c.asked,

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import * as fx from "../../src/node/runner/fx.ts";
 import { marker } from "../../src/node/runner/host.ts";
-import { AcpDriver, fenced, type AcpSpec } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, fenced, harnessSubagent, SUBAGENT_TEXT, type AcpSpec } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
@@ -234,6 +234,27 @@ test("fx's shell, write and MCP calls meet a role's fences, and a command that e
   expect(fenced(["Bash(rm *)"], { name: "shell", kind: "execute", rawInput: { command: "rm -rf /" } })).toBe(true);
   // fx's permission request has no `_meta`: its name alone says the server, among the session's own.
   expect(fenced(["mcp__fleetd__task_cancel"], { name: "mcp_fleetd_task_cancel", kind: "other", rawInput: {} })).toBe(true);
+});
+
+test("fx's own subagent is refused with no rule naming it, and one it runs unasked ends the turn failed", async () => {
+  // No deny list at all: the refusal is fleetd's own, for every role.
+  const run = await Run.fresh({});
+  expect((await run.turn("r1", "subagent")).outcome).toEqual({ Completed: { text: "reject_once" } });
+  expect(failure(await run.turn("r2", "sneak")).message).toContain(SUBAGENT_TEXT);
+  // fx's subagent outlives the turn in fx's process: the process ends with it, unasked, so it calls the model no more.
+  await until(() => run.events.some((e) => typeof e === "object" && "Exited" in e), "fx exits");
+  const calls = run.requests().filter((r) => r.child).length;
+  await Bun.sleep(50);
+  expect(run.requests().filter((r) => r.child).length).toBe(calls);
+  // The next message starts fx again on the session, and no subagent's report reaches its turn.
+  const next = await Run.fresh({ stateFile: join(run.dir, "fx-session") });
+  expect((await next.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow_once" } });
+  expect(next.requests().some((r) => r.method === "session/resume")).toBe(true);
+  await next.end();
+  // agy's names too; an MCP tool of that name is never one.
+  for (const name of ["invoke_subagent", "manage_subagents", "browser_subagent", "define_subagent", "swarm", "run_workflow"]) expect(harnessSubagent({ name, kind: "other" })).toBe(true);
+  expect(harnessSubagent({ name: "mcp_fleetd_helper", kind: "other", _meta: { fx: { toolCall: { mcp: { server: "fleetd", tool: "subagent" } } } } }, ["fleetd"])).toBe(false);
+  expect(harnessSubagent({ name: "run_command", kind: "execute", rawInput: { CommandLine: "echo subagent" } })).toBe(false);
 });
 
 test("on the workspace's key fx's shell commands never see it: fx runs with none, its model calls go through the host's relay, which adds it", async () => {

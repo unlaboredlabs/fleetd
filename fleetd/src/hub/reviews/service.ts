@@ -1061,7 +1061,7 @@ export class Reviews implements ReviewGate {
       rebased?.outcome.kind === "conflicts"
         ? conflictsPrompt(set, change, { reviewedSha: rebased.fromHead, reviewedBase: rebased.fromBase, base: rebased.base, files: rebased.outcome.files })
         : [
-            reviewPrompt(set, change, reviewed, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), { goal, earlierMustFixes: earlierMustText }),
+            reviewPrompt(set, change, reviewed, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), { goal, steps: this.host.workstreamSteps?.(change.workstreamId) ?? [], earlierMustFixes: earlierMustText }),
             ...(repros.length > 0 ? [Panel.reprosPrompt(set, repros)] : []),
           ].join("\n\n");
     let task;

@@ -30,6 +30,12 @@ export type RevertOf = { culpritSha: string; check: string; redSha: string };
 export const revertBar = (set: PromptSetLike, revert: RevertOf | undefined): string[] =>
   revert === undefined ? [] : [set.render("review.revert", { culprit: revert.culpritSha.slice(0, 9), check: revert.check, redSha: revert.redSha.slice(0, 9) })];
 
+/** The brief's visible user steps, for a reviewer to judge the diff against like the goal; none without any. */
+export function stepsPart(steps: readonly string[] | undefined): string[] {
+  if (steps === undefined || steps.length === 0) return [];
+  return [`A user will try these steps on the PR's build before it merges (judge the diff against them like the goal):\n${steps.map((t, i) => `${i + 1}. ${t.trim()}`).join("\n")}`];
+}
+
 /**
  * A reviewer's prompt: the PR diff ref, the revert bar (for a train revert) or brief's goal (when passed),
  * the author's `Unsure:` line from the PR's `body` (never the rest of the PR description), and for rounds 2+
@@ -41,13 +47,14 @@ export function reviewPrompt(
   reviewed: string | undefined,
   body: string | null | undefined,
   revert: RevertOf | undefined,
-  opts?: { goal?: string; earlierMustFixes?: string },
+  opts?: { goal?: string; steps?: readonly string[]; earlierMustFixes?: string },
 ): string {
   const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha })];
   parts.push(...revertBar(set, revert));
   if (revert === undefined && opts?.goal !== undefined && opts.goal.trim() !== "") {
     parts.push(`The brief's goal (judge scope against this; real bugs outside it are follow-ups with outOfScope: true, not blockers):\n${opts.goal.trim()}`);
   }
+  if (revert === undefined) parts.push(...stepsPart(opts?.steps));
   const unsure = unsureLine(body);
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
   if (reviewed !== undefined && reviewed !== change.headSha) {
