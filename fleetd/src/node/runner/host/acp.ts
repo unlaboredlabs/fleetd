@@ -146,6 +146,18 @@ export function ruleName(call: Record<string, any>, servers: string[] = []): [st
   return [name, undefined];
 }
 
+/** The agent's own subagent tool: agy's invoke_subagent, manage_subagents, define_subagent, browser_subagent and the
+ * like, fx's subagent. Neither agent can switch these off, so fleetd refuses every call to one (`#agentRequest`) and
+ * cancels the turn of one that ran unasked: every helper is a fleetd agent, started with fleetd's own tools. */
+export function harnessSubagent(call: Record<string, any>, servers: string[] = []): boolean {
+  if (mcpTool(call, servers)) return false;
+  return /subagent/i.test(str(call.name) ?? "");
+}
+
+/** Why a turn whose agent ran its own subagent anyway ends failed. */
+export const SUBAGENT_TEXT =
+  "The agent started a subagent of its own, which fleetd doesn't allow: fleetd ended the turn. Agents start helpers only with fleetd's own tools.";
+
 /** True when one of `rules` names the call, as Claude reads them: `Edit`, `Bash(git *)`, and `mcp__fleetd` for every
  * tool of the server. */
 export function fenced(rules: string[], call: Record<string, any>, servers: string[] = []): boolean {
@@ -313,6 +325,10 @@ export class AcpDriver {
   #carried: { runId: string; usage: RunUsage } | undefined;
   /** How often agy refused run `runId`'s `/compact`: past COMPACT_REFUSALS it tries no other. */
   #refused: { runId: string; n: number } | undefined;
+  /** The turn was cancelled because the agent ran its own subagent unasked: it ends Failed with SUBAGENT_TEXT. */
+  #ranSubagent = false;
+  /** The subagent calls fleetd refused: their end is the refusal, not a run. */
+  readonly #refusedCalls = new Set<string>();
   readonly #fx: boolean;
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
@@ -734,6 +750,8 @@ export class AcpDriver {
     this.#lastChunk = "";
     this.#limit = undefined;
     this.#limited = undefined;
+    this.#ranSubagent = false;
+    this.#refusedCalls.clear();
     this.#sessionCostUsd = undefined;
     this.#toolCalls.set(runId, 0);
     this.#spans.runStarted(runId, now.ms);
@@ -788,7 +806,8 @@ export class AcpDriver {
     // notice of agy's included, as the steer's prompt asks the model again.
     const steer = this.#steering !== runId ? this.#steering : undefined;
     let outcome: RunOutcome;
-    if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
+    if (this.#ranSubagent && this.#active === runId) outcome = { Failed: this.#failure(evidence({ isError: true, text: SUBAGENT_TEXT, nowMs: now.ms })) };
+    else if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
     else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
     else if (failed) outcome = { Failed: this.#failure(evidence({ isError: true, text: failed, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
@@ -1004,6 +1023,12 @@ export class AcpDriver {
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
         if (status) tool.status = status;
+        // A subagent call that runs though fleetd never allowed it (the agent didn't ask): the turn ends, failed.
+        if ((status === "in_progress" || status === "completed") && !this.#refusedCalls.has(id) && harnessSubagent(u, this.#servers) && this.#active === runId && !this.#ranSubagent) {
+          this.warn(`${this.#name} ran its own subagent (${str(u.name)}) unasked: the turn is cancelled`);
+          this.#ranSubagent = true;
+          if (!this.#cancelled) this.#cancel(out, now);
+        }
         if (status === "completed" || status === "failed") {
           this.#tools.delete(id);
           // A command in the background exited: the node stops keeping agy up for it, and its call shows how it ended.
@@ -1113,6 +1138,12 @@ export class AcpDriver {
     const pick = (kinds: string[]) => str(options.find((o) => kinds.includes(o?.kind))?.optionId);
     const allow = pick(["allow_once", "allow_always"]) ?? "allow";
     const deny = pick(["reject_once", "reject_always"]) ?? "deny";
+    if (harnessSubagent(call, this.#servers)) {
+      const id = str(call.toolCallId);
+      if (id) this.#refusedCalls.add(id);
+      out.replies.push(this.#selected(rpcId, deny));
+      return;
+    }
     if (fenced(this.spec.deny, call, this.#servers)) {
       out.replies.push(this.#selected(rpcId, deny));
       return;

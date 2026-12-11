@@ -3,6 +3,7 @@
 // prompt's text picks what the turn does: `hang` waits for session/cancel, `until <file>` for the file; `cmd <command>` runs a shell command after
 // asking permission (`fail <command>` exits 2; `sh <command>` runs it for real, in fx's own environment as fx's shell
 // tool does, and replies with what it printed), `mcp <server> <tool> [arguments as JSON]` calls an MCP tool, `write <path>` writes a file;
+// `subagent` asks to start fx's own subagent, and `sneak` starts one without asking, then waits for session/cancel;
 // `badkey` and `quota` end as fx ends a key OpenAI refuses and an account out of credit; `limit` tries again and
 // again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
 // while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
@@ -77,6 +78,15 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     cancelled = undefined;
     return void reply(id, { stopReason: "cancelled" });
   }
+  if (text === "sneak") {
+    // fx's subagent tool, run with no permission asked: a newer fx, or a mode that never asks.
+    const call = { toolCallId: "call-s", name: "subagent", kind: "other", title: "Start a subagent", rawInput: { action: "message", agent: "scout", message: "look" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...call });
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "in_progress", ...call });
+    await new Promise<void>((resolve) => (cancelled = resolve));
+    cancelled = undefined;
+    return void reply(id, { stopReason: "cancelled" });
+  }
   if (text === "brief") {
     // An API key's rate limit, past the tries a ChatGPT plan's limit gets, that passes: fx's request then goes through.
     for (let attempt = 1; attempt <= 5; attempt++) {
@@ -106,12 +116,14 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     return void reply(id, { stopReason: "refused" });
   }
   const [verb, ...rest] = text.split(" ");
-  if (verb === "cmd" || verb === "fail" || verb === "sh" || verb === "mcp" || verb === "write") {
+  if (verb === "cmd" || verb === "fail" || verb === "sh" || verb === "mcp" || verb === "write" || verb === "subagent") {
     const arg = rest.join(" ");
     const call =
       verb === "mcp"
         ? { toolCallId: "call-1", name: `mcp_${rest[0]}_${rest[1]}`, kind: "other", title: `${rest[0]}.${rest[1]}`, rawInput: JSON.parse(rest.slice(2).join(" ") || "{}"), _meta: { fx: { toolCall: { mcp: { server: rest[0], tool: rest[1] } } } } }
-        : verb === "write"
+        : verb === "subagent"
+          ? { toolCallId: "call-1", name: "subagent", kind: "other", title: "Start a subagent", rawInput: { action: "message", agent: "scout", message: "look" } }
+          : verb === "write"
           ? { toolCallId: "call-1", name: "write_file", kind: "edit", title: `Write ${arg}`, rawInput: { path: arg, content: "x" } }
           : { toolCallId: "call-1", name: "shell", kind: "execute", title: arg, rawInput: { command: arg } };
     update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...call });
