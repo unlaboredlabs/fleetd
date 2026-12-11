@@ -237,10 +237,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const named = useNamesHub();
   const own = sheet || named;
   // The first time this app opens a self-hosted workspace with a bot, Status is asked whether Get started opens instead
-  // (start/firstOpen.tsx). Its chat loads unseen meanwhile only while a model may be missing, so neither flashes
-  // before the other: the hub says so only of a machine degraded or none online (status/row_rules.ts), so with every
-  // machine online the chat draws at once, as it does for a workspace this app has opened before. Going to a screen
-  // other than a chat ends the asking.
+  // (start/firstOpen.tsx). Its chat, with the frame around it, loads unseen meanwhile only while a model may be missing,
+  // so neither flashes before the other: the hub says so only of a machine degraded or none online
+  // (status/row_rules.ts), so with every machine online the chat draws at once, as it does for a workspace this app has
+  // opened before. Going to a screen other than a chat ends the asking.
   const scope = useHub();
   // "ask" while it's asked; "start" once Get started is on its way, the chat still unseen until the route is there.
   const [firstOpen, setFirstOpen] = useState<"ask" | "start" | false>(() => (asksFirst(scope, base.id === "home", readLast(route.at) !== null) ? "ask" : false));
@@ -462,7 +462,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const sidebarTop = useMemo(() => <SidebarTop go={go} hub={viewHub} />, [go, viewHub]);
 
   return (
-    <div ref={root} className={s.root} data-screen="shell" style={{ "--sidebar-w": `${String(sidebarPx)}px` } as CSSProperties}>
+    <div ref={root} className={s.root} data-screen="shell" data-asking={unseen || undefined} style={{ "--sidebar-w": `${String(sidebarPx)}px` } as CSSProperties}>
       <PanelHandleProvider value={handle}>
       <AppFrame
         translucent
@@ -506,7 +506,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
               </Suspense>
             ) : null}
           </div>
-          <div className={s.screen} data-held={held || undefined} data-asking={unseen || undefined}>
+          <div className={s.screen} data-held={held || undefined}>
             {stray ? null : shown.id === "home" && projects !== undefined && !projects.some((p) => p.hub === route.at) ? (
               <div data-screen="home.empty" style={{ display: "contents" }}>
                 <Suspense fallback={null}>
