@@ -438,8 +438,8 @@ export class Devices implements Screens {
     try {
       this.unwatch(session.id);
       session.step("session_end", {}, true, undefined, 0);
-      const files = await session.close();
       new Work(this.home, session.thread).remove();
+      const files = await session.close();
       const note = session.note();
       // The end reaches the hub now, not only with the upload, which a missing or unreadable recording stops.
       void this.report(session, "uploading");

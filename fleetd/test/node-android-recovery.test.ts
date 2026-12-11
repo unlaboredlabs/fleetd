@@ -172,3 +172,61 @@ test("Emulator.exited resolves with exit code and captured error line when the p
   expect(await emu.exited).toBe("exited with code 42: FATAL: qemu crashed");
   expect(emu.alive()).toBe(false);
 });
+
+test("unexpected emulator exit with active video recording does not clobber an immediate replacement session's config.json", async () => {
+  if (process.platform !== "linux") return;
+  const t = testNode("devbox");
+  cleanups.push(t.done);
+  fakeInstall(t.node.home);
+  const sdk = sdkAt(t.node.home);
+  // Keep ffmpeg open briefly during sink.finish() so the dead session's close() overlaps with the replacement start.
+  script(sdk.ffmpeg, "cat >/dev/null; sleep 0.25; exit 0\n");
+  t.link.answer = async () => ({});
+
+  let die!: (why: string) => void;
+  let takes = 0;
+  const devices = new Devices(t.node, {
+    kvm: () => ({ ok: "direct" as const }),
+    warm: 0,
+    stream: async (_sdk, _serial, _pushed, _ffmpeg, _start, onFrame) => {
+      onFrame({ width: 720, height: 1600, atMs: 10, video: { data: new Uint8Array([0, 0, 0, 1, 0x67]), key: true } } as never);
+      return { send: () => true, stop: () => {}, key: () => {}, still: () => {}, jpegs: () => {} };
+    },
+  });
+  (devices as unknown as { install: unknown }).install = {
+    at: "ready",
+    pool: {
+      sdk,
+      take: async (): Promise<Lent> => {
+        const n = ++takes;
+        const exited = n === 1 ? new Promise<string>((r) => (die = r)) : new Promise<string>(() => {});
+        return { emulator: { serial: `emulator-${5556 + n * 2}`, pushed: true, exited }, release: () => {} };
+      },
+      warm: () => 0,
+      drain: () => {},
+    },
+  };
+  router(t.node).android = devices;
+  const b = startBrowser(t.node);
+  startRoute(t.node, new Router(t.node, b, new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32)))));
+  cleanups.push(async () => {
+    await devices.shutdown();
+    await b.shutdown();
+  });
+
+  const cfg = join(sessionDir(t.node.home, "t1"), "config.json");
+  const s1 = await router(t.node).handle("t1", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "first", kind: "android" } });
+  expect(s1.serial).toBe("emulator-5558");
+  await Bun.sleep(20);
+  // Dead emulator triggers background close() while ffmpeg finalizes video.mp4.
+  die("killed by SIGKILL");
+  await until(() => devices.live("t1") === undefined);
+  // Immediately start a replacement Android session while the dead session's sink.finish() is still running.
+  const s2 = await router(t.node).handle("t1", { id: "2", cwd: "/w", call: { op: "session_start", purpose: "second", kind: "android" } });
+  expect(s2.serial).toBe("emulator-5560");
+  expect(existsSync(cfg)).toBe(true);
+  // After the dead session's ffmpeg finishes, the replacement session's config.json must still be intact.
+  await Bun.sleep(350);
+  expect(existsSync(cfg)).toBe(true);
+  expect(JSON.parse(readFileSync(cfg, "utf8"))).toEqual({ platform: "android", serial: "emulator-5560" });
+});
