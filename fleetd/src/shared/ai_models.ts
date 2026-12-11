@@ -35,7 +35,7 @@ const FAMILIES: readonly { word: RegExp; tier: Tier; hint: string }[] = [
   { word: /sol/u, tier: "strongest", hint: "deep reasoning" },
   { word: /astra/u, tier: "strong", hint: "strong and quicker" },
   { word: /terra/u, tier: "fast", hint: "fast" },
-  { word: /luna|mini|nano/u, tier: "fastest", hint: "fastest, cheapest" },
+  { word: /\b(luna|mini|nano)\b/u, tier: "fastest", hint: "fastest, cheapest" },
 ];
 
 const familyOf = (id: string) => FAMILIES.find((f) => f.word.test(id));
