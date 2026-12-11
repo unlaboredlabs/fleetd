@@ -2,9 +2,9 @@
 // you send to its merge. Three orders are already at work when it opens: seven agents, a PR in review and one ready. QA
 // types REQUEST and sends it; chat_send's answer then plays the rest as a hub would send it: the lead splits it into
 // three parts and starts a writer on each, the first PR opens and its review passes, the web writer tests the change in
-// a live browser screen and the iPhone writer boots a simulator and taps through the app, until its sign-in texts a
-// code and the lead asks you to take over (QA takes over, types the code and hands back), the browser's recording lands
-// as the second PR's proof, and the train merges four PRs as one batch. Then QA
+// a live browser screen and the iPhone writer boots a simulator on the agents' Mac and taps through the app, until its
+// sign-in texts a code and the lead asks you to take over (QA takes over, types the code and hands back), the browser's
+// recording lands as the second PR's proof, and the train merges four PRs as one batch. Then QA
 // shows what else the app does (more.ts): the night's memory refresh in this chat and the Automations page, Ada (a
 // project with no repo) with a reply to approve, and Hub › People, with a second hub beside this one in the sidebar.
 //
@@ -23,7 +23,7 @@ import type { Change } from "../../src/shared/contracts";
 import { changesAnswers } from "../../src/renderer/screens/train/fixture.ts";
 import { MEMORY_REFRESHED } from "../lead/index.ts";
 import { answerHub } from "../admin/index.ts";
-import { CODE, PHONE_FRAME } from "./pages.ts";
+import { CODE, MAC_FRAME } from "./pages.ts";
 import { hubsScene, inboxScene, teamScene } from "./more.ts";
 
 export const REQUEST = "Let shoppers save their cart and pick it up on the web or the iPhone app.";
@@ -399,13 +399,13 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
     ended: sessionRow(SCREEN.web, "T62", WEB, "browser", STEPS.screens - 1000, { state: "recorded", endedAt: iso(STEPS.pr232 - 600), files }),
   };
   const phone = {
-    live: sessionRow(SCREEN.phone, "T63", PHONE, "ios", STEPS.screens - 1000, {}),
+    live: sessionRow(SCREEN.phone, "T63", PHONE, "mac", STEPS.screens - 1000, {}),
     // Without files, so a `where` for the plain live row (files: []) never matches it.
-    asking: (({ files: _, ...r }) => r)(sessionRow(SCREEN.phone, "T63", PHONE, "ios", STEPS.screens - 1000, { takeoverReason: ASKS })),
-    yours: sessionRow(SCREEN.phone, "T63", PHONE, "ios", STEPS.screens - 1000, { control: "human" }),
-    handing: sessionRow(SCREEN.phone, "T63", PHONE, "ios", STEPS.screens - 1000, { control: "handing_back" }),
-    saving: sessionRow(SCREEN.phone, "T63", PHONE, "ios", STEPS.screens - 1000, { state: "uploading", endedAt: iso(STEPS.pr233 - 600) }),
-    ended: sessionRow(SCREEN.phone, "T63", PHONE, "ios", STEPS.screens - 1000, { state: "recorded", endedAt: iso(STEPS.pr233 - 600), files }),
+    asking: (({ files: _, ...r }) => r)(sessionRow(SCREEN.phone, "T63", PHONE, "mac", STEPS.screens - 1000, { takeoverReason: ASKS })),
+    yours: sessionRow(SCREEN.phone, "T63", PHONE, "mac", STEPS.screens - 1000, { control: "human" }),
+    handing: sessionRow(SCREEN.phone, "T63", PHONE, "mac", STEPS.screens - 1000, { control: "handing_back" }),
+    saving: sessionRow(SCREEN.phone, "T63", PHONE, "mac", STEPS.screens - 1000, { state: "uploading", endedAt: iso(STEPS.pr233 - 600) }),
+    ended: sessionRow(SCREEN.phone, "T63", PHONE, "mac", STEPS.screens - 1000, { state: "recorded", endedAt: iso(STEPS.pr233 - 600), files }),
   };
   // Screens that ended before: the list's Recent.
   const recent = [
@@ -432,7 +432,7 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
     sessionId,
     seq,
     jpegB64: b64(image),
-    ...(sessionId === SCREEN.phone ? PHONE_FRAME : { width: 960, height: 600 }),
+    ...(sessionId === SCREEN.phone ? MAC_FRAME : { width: 960, height: 600 }),
     ...(address === undefined ? {} : { url: `http://localhost:3000${address}` }),
     control,
   });

@@ -6,7 +6,8 @@
 // - lead: you ask storefront's lead, it splits the work into three writers and #231 opens; cut to the merge line as
 //   the train merges four PRs as one batch.
 // - team: checkout's chat, which the team shares: Sam asks, Alice adds hers, the lead answers the two of them.
-// - screens: an agent's live browser; cut to the iPhone's sign-in asking for you, Take over, the code, Hand back.
+// - screens: an agent's live browser; cut to the iPhone simulator's sign-in on the agents' Mac asking for you, Take
+//   over, the code, Hand back.
 //
 // And the still beside the section without a clip: site/showcase-relay-<theme>.jpg, at 2x, with a -small twin at 1x.
 // - relay: storefront's chat, its lead texting billing's lead and hearing back (showcase-relay).
@@ -523,13 +524,19 @@ const clips = (frames: ReadonlyArray<{ at: number }>): Record<"lead" | "team" | 
     const takeOver = sent + STEPS.phoneAsks + 1200;
     await sleepUntil(takeOver);
     await press(page, page.getByRole("button", { name: "Take over", exact: true }));
-    await typeCode(page, takeOver);
-    await sleepUntil(sent + STEPS.phoneAsks + 3400);
+    // The rest from when the Mac's screen shows, yours: on a busy machine the click and the screen's first frame can
+    // come a second or two late, and on fixed times the code, Hand back and the take's end would leave it out.
+    await page.getByLabel("The page: your clicks and keys go to it").waitFor({ state: "visible", timeout: 10_000 });
+    const shown = Date.now();
+    console.log(`screens: the Mac's screen showed ${String(shown - takeOver)} ms after Take over was due`);
+    await typeCode(page, shown);
+    const typed = shown + DIGIT_MS.first + CODE.length * DIGIT_MS.every;
+    await sleepUntil(typed + 600);
     await press(page, page.getByRole("button", { name: /^Hand back/u }));
-    await sleepUntil(sent + STEPS.phoneAsks + 4800);
+    await sleepUntil(typed + 2000);
     return {
-      takes: [[sent + STEPS.screens + 1000, sent + 9300], [sent + STEPS.phoneAsks - 300, sent + STEPS.phoneAsks + 4800]],
-      poster: takeOver + DIGIT_MS.first + CODE.length * DIGIT_MS.every + 200,
+      takes: [[sent + STEPS.screens + 1000, sent + 9300], [sent + STEPS.phoneAsks - 300, typed + 2000]],
+      poster: typed + 80,
     };
   },
 });

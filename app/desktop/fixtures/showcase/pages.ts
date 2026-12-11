@@ -1,16 +1,18 @@
 // The showcase's screens (media.ts renders them to the JPEG frames fixtures/showcase streams): Linen & Co.'s web shop
-// in a browser, drawn as 1280×800 SVG with the Sessions fixture's parts, and its iPhone app on a simulator, drawn as a
-// 390×844 phone screen: the simulator booting, its home screen, the app's shop, its cart asking you to sign in, the
-// sign-in, the code it texts (filled in a digit at a time by the person who took over) and the saved cart, back from
-// the web.
+// in a browser, drawn as 1280×800 SVG with the Sessions fixture's parts, and its iPhone app on a simulator on the
+// agents' Mac (D298), the Mac's screen drawn as 1440×900 with the simulator's window in it, its phone screen drawn as
+// 390×844: the simulator booting, its home screen, the app's shop, its cart asking you to sign in, the sign-in, the code
+// it texts (filled in a digit at a time by the person who took over) and the saved cart, back from the web.
 import { button, rect, SHOP, shopProduct, shopSignIn, svg, text } from "../sessions/pages.ts";
 
 type Point = { readonly x: number; readonly y: number };
 
 export const PHONE_W = 390;
 export const PHONE_H = 844;
-/** A phone frame's pixels, as the simulator's screen streams them: 480 wide, at the phone's shape. */
-export const PHONE_FRAME = { width: 480, height: Math.round((480 * PHONE_H) / PHONE_W) };
+/** The agents' Mac's screen, in points, as its screen streams it. */
+export const MAC_W = 1440;
+export const MAC_H = 900;
+export const MAC_FRAME = { width: MAC_W, height: MAC_H } as const;
 
 // ---- the web shop ----
 
@@ -38,12 +40,52 @@ const shopCart = (): string =>
 
 // ---- the phone ----
 
+/** The phone's screen, as the simulator draws it, on the agents' Mac. */
 const phone = (body: string, dark = false, tap?: Point) =>
-  `data:image/svg+xml;utf8,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${String(PHONE_W)} ${String(PHONE_H)}" font-family="Helvetica, Arial, sans-serif">${rect(0, 0, PHONE_W, PHONE_H, dark ? "#000" : "#fff")}${body}${status(dark)}${
+  mac(
+    `${rect(0, 0, PHONE_W, PHONE_H, dark ? "#000" : "#fff")}${body}${status(dark)}${
       tap === undefined ? "" : `<circle cx="${String(tap.x)}" cy="${String(tap.y)}" r="22" fill="#1a1a1a" fill-opacity="0.18" stroke="#1a1a1a" stroke-opacity="0.35" stroke-width="2"/>`
-    }</svg>`,
+    }`,
+  );
+
+/** How big the simulator draws the phone's screen on the Mac's, and where: centred under the menu bar. */
+const SIM = { scale: 0.92, bezel: 14 } as const;
+const SIM_W = PHONE_W * SIM.scale;
+const SIM_H = PHONE_H * SIM.scale;
+const SIM_X = (MAC_W - SIM_W) / 2;
+const SIM_Y = 24 + (MAC_H - 24 - SIM_H) / 2;
+
+/**
+ * The agents' Mac's screen: a plain desktop (one colour: a gradient bands in a JPEG) under the menu bar (the Simulator's menus, the clock), and the
+ * simulator's phone in the middle of it, its screen `screen` (SVG in the phone's points), in a dark bezel.
+ */
+const mac = (screen: string) => {
+  const menus = ["File", "Edit", "Device", "I/O", "Features", "Debug", "Window", "Help"];
+  let x = 112;
+  const menu = menus
+    .map((m) => {
+      const t = text(x, 17, m, 13, "#1d1d1f");
+      x += m.length * 7.6 + 22;
+      return t;
+    })
+    .join("");
+  const b = SIM.bezel;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${String(MAC_W)} ${String(MAC_H)}" font-family="Helvetica, Arial, sans-serif">` +
+      `<defs>` +
+      `<clipPath id="s"><rect x="0" y="0" width="${String(PHONE_W)}" height="${String(PHONE_H)}" rx="52"/></clipPath>` +
+      `<filter id="h" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity="0.35"/></filter></defs>` +
+      rect(0, 0, MAC_W, MAC_H, "#33424f") +
+      rect(0, 0, MAC_W, 24, "#ecebea") +
+      text(24, 17, "Simulator", 13, "#1d1d1f", 700) +
+      menu +
+      text(MAC_W - 20, 17, "Thu 9:02", 13, "#1d1d1f", 500, "end") +
+      `<g filter="url(#h)">${rect(SIM_X - b, SIM_Y - b, SIM_W + 2 * b, SIM_H + 2 * b, "#121214", 62)}</g>` +
+      `<g transform="translate(${String(SIM_X)} ${String(SIM_Y)}) scale(${String(SIM.scale)})"><g clip-path="url(#s)">${screen}</g>` +
+      rect(PHONE_W / 2 - 62, 12, 124, 36, "#000", 18) +
+      `</g></svg>`,
   )}`;
+};
 
 /** The status bar: the time, and the signal and battery as plain shapes. */
 const status = (light: boolean) => {

@@ -123,7 +123,7 @@ a cut:
 |---|---|---|
 | `lead` | Ask the lead; it readies or lands the PRs | you ask storefront's lead, it splits the request between three writers and #231 opens; then the merge line as four PRs merge as one batch |
 | `team` | Your team in one chat | checkout's chat: Bob's earlier request, Sam's ask, Alice's beside it under her name, and the lead answering both |
-| `screens` | Watch an agent's screen, and take over | a writer's live browser; then the iPhone simulator's sign-in asking for you, Take over, the code, Hand back |
+| `screens` | Watch an agent's screen, and take over | a writer's live browser; then the iPhone simulator's sign-in on the agents' Mac asking for you, Take over, the code, Hand back |
 
 The sections without a clip have stills, each a part of a registered QA screen (`app/desktop/qa/registry.ts`) on its
 fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `light` and `dark`:
