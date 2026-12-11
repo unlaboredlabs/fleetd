@@ -34,7 +34,7 @@ describe("a web bundle's manifest", () => {
     expect(verifyWebManifest({ ...signed, payload: signed.payload.replace(payload.contract, "d".repeat(64)) }, ours.cert)).toBeNull();
     expect(verifyWebManifest(signWebManifest(payload, pair().key), ours.cert)).toBeNull();
     // The desktop renderer's signature, by the same key over the same text, never passes as a web bundle's.
-    const renderer = signManifest({ ...payload, version: "0.9.340" } as never, ours.key);
+    const renderer = signManifest({ ...payload, version: "0.9.340" }, ours.key);
     expect(verifyWebManifest({ payload: signed.payload, signature: renderer.signature }, ours.cert)).toBeNull();
     expect(verifyWebManifest(null, ours.cert)).toBeNull();
   });
