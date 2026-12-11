@@ -62,6 +62,7 @@ import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { stillUnanswered, unanswered } from "./unanswered.ts";
+import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -314,6 +315,10 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
   const ids = input.attachments ?? [];
   const request = `${caller.keyId}:${input.clientRequestId}`;
   let message = chat(hub).byRequest(r, request);
+  if (!message && writer.author === "human") {
+    const again = resent(hub, r, input, writer.person?.personId);
+    if (again !== undefined) return sendAgain(hub, r, again, request);
+  }
   if (!message) {
     const resolved = resolveMentions(hub, caller, r, writer.author, writer.person?.personId, input.mentions);
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
@@ -362,6 +367,37 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
   return {
     message,
     ...(leadWaiting === undefined ? {} : { leadWaiting }),
+    next: "The lead's reply arrives as chat.message events; read the chat with chat_history.",
+  };
+}
+
+/** The message each bot's lead was last asked again for (resend.ts): while it works on it, another resend asks nothing. */
+const askedAgain = (hub: Hub) => hub.area("chat_asked_again", () => new Map<string, string>());
+const projectKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
+
+/** The person's last message, when `input` only sends it again after the lead's turn on it failed (resend.ts). */
+function resent(hub: Hub, r: ProjectRef, input: ChatSendInput, person: string | undefined): ChatMessage | undefined {
+  const last = chat(hub).lastHuman(r);
+  if (last === undefined) return undefined;
+  const c = { last, unanswered: chat(hub).sinceHuman(r).length === 0, state: chatState(hub, r), askedAgain: askedAgain(hub).get(projectKey(r)) === last.messageId };
+  return isResend(input, person, c) ? last : undefined;
+}
+
+/**
+ * A resend after a failed turn: the chat keeps the one message, and the lead, unless it already works on it, is asked
+ * again with a line (againLine) under the request's own key, so the same request twice asks once.
+ */
+async function sendAgain(hub: Hub, r: ProjectRef, message: ChatMessage, request: string): Promise<ChatSendOutput> {
+  let out: Gone = { message };
+  if (!chatState(hub, r).leadWorking) {
+    askedAgain(hub).set(projectKey(r), message.messageId);
+    chat(hub).hold(message);
+    out = waits(hub, r, await go(hub, r, message, false, false, request));
+  }
+  state(hub, r);
+  return {
+    message: out.message,
+    ...(out.waiting === undefined ? {} : { leadWaiting: out.waiting }),
     next: "The lead's reply arrives as chat.message events; read the chat with chat_history.",
   };
 }
@@ -468,7 +504,7 @@ type Gone = { message: ChatMessage; waiting?: string };
  * step for it; an idle or starting lead takes it as any message. A message that starts the lead ends its first
  * message, so the lead's first turn answers it instead of an empty chat.
  */
-async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false): Promise<Gone> {
+async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false, again?: string): Promise<Gone> {
   // One at a time: a message whose send started the lead was still held when lead.started sent the held ones.
   const release = await chat(hub).sending(r);
   try {
@@ -500,7 +536,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           if (moved) {
             const updated = chat(hub).byId(message.messageId) ?? message;
             if (!chat(hub).isHeld(updated)) return { message: updated };
-            return go(hub, r, updated, now, true);
+            return go(hub, r, updated, now, true, again);
           }
           if (moveError !== undefined) return { message, waiting: notSentYet(moveError) };
           const refused = area.moveRefusal(r, decision.to);
@@ -536,7 +572,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
     const stopStep = now && lead.state === "working";
     try {
-      const queued = await deliver(hub, r, thread, message, stopStep);
+      const queued = await deliver(hub, r, thread, message, stopStep, again);
       const delivery: ChatDelivery = queued
         ? "queued"
         : lead.state === "working"
@@ -650,7 +686,12 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
  * steer_send's own interrupt, which stops the running step first. True when it waits for the machine in the offline
  * queue.
  */
-async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean): Promise<boolean> {
+async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean, again?: string): Promise<boolean> {
+  if (again !== undefined) {
+    // A resend after a failed turn (resend.ts): the session has the message, so the lead reads only that it's asked again.
+    const out = await writeQueue(hub).send(thread, againLine(message), `chat:${message.messageId}:again:${again}`, undefined, { mode: "plain" });
+    return out.queued;
+  }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
