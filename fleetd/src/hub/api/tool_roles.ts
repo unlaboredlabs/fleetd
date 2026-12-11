@@ -134,6 +134,7 @@ export const TOOLS = {
   attachment_part: { scope: "operate", module: "src/hub/orders" },
   attachment_put: { scope: "operate", module: "src/hub/orders" },
   attachment_get: { scope: "read", module: "src/hub/orders" },
+  attachment_link: { scope: "read", module: "src/hub/orders" },
   project_files: { scope: "read", module: "src/hub/orders" },
   orders_board: { scope: "read", module: "src/hub/orders" },
   order_get: { scope: "read", module: "src/hub/orders" },
