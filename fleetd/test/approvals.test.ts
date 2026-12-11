@@ -302,7 +302,7 @@ const threadEvent = (type: string, permission?: PendingPermission): HubEvent => 
   ...(permission ? { data: { permission: { ...permission, input: undefined } } } : {}),
 });
 
-test("a prompt becomes one approval and approve runs the tool with exactly the input shown", async () => {
+test("a prompt becomes one approval and approve runs the tool with the input claude asked with", async () => {
   const fake = new Fake();
   const a = fake.approvals();
   const input = { to: "ada@example.com", body: "hi" };
@@ -323,7 +323,8 @@ test("a prompt becomes one approval and approve runs the tool with exactly the i
   expect(fake.request("Q2")).toBeUndefined();
   await a.answer(person, "Q1", true);
   expect(fake.answers).toEqual([
-    { machine: "lab-a", thread: "T1", request: "p-1", decision: { behavior: "allow", updatedInput: input }, by: "human" },
+    // No input goes back: the one shown is the node's masked copy, and the session host runs claude's own.
+    { machine: "lab-a", thread: "T1", request: "p-1", decision: { behavior: "allow" }, by: "human" },
   ]);
   expect(fake.request("Q1").evidence).toBe("allowed on lab-a, answered by human:desk");
 
