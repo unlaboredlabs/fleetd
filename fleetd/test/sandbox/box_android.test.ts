@@ -91,11 +91,28 @@ test("bootIn boots from the baked snapshot and falls back to a cold boot if the 
   expect(starts[0]).toContain("-no-snapshot-load -no-snapshot-save");
 });
 
-test("hosted recipe bakes the Android AVD and Quick Boot snapshot and templateCheck verifies it", () => {
+test("hosted recipe bakes Android SDK, tools, and best-effort Quick Boot snapshot without blocking templateCheck", () => {
   const dockerfile = hosted(base, { claude: TESTED });
   const parsed = parse(dockerfile);
   expect(parsed.steps.length).toBeGreaterThan(0);
   expect(dockerfile).toContain("/opt/fleetd-android/avd/fleetd-android-35.avd/snapshots/default_boot");
   expect(dockerfile).toContain("-no-snapshot-load");
-  expect(templateCheck(TESTED)).toContain("snapshots/default_boot");
+  expect(dockerfile).toContain("scrcpy-server-v5.0.1");
+  expect(dockerfile).toContain("agent-device");
+  expect(dockerfile).toContain("chmod 644 '/opt/fleetd-android/emulator-home/adbkey'");
+  expect(templateCheck(TESTED)).not.toContain("snapshots/default_boot");
+
+  // Running the bake step when KVM is missing or the emulator fails must still exit 0 so the template saves.
+  const bakeStep = parsed.steps.find((s) => s.op === "RUN" && s.args[0]?.includes("skipping Android snapshot bake"))?.args[0];
+  expect(bakeStep).toBeDefined();
+  const noKvm = Bun.spawnSync(["bash", "-c", `set -e; ${bakeStep!.replaceAll("/dev/kvm", "/nonexistent-kvm-for-test")}`], { stderr: "pipe" });
+  expect(noKvm.exitCode).toBe(0);
+  expect(noKvm.stderr.toString()).toContain("skipping Android snapshot bake (no KVM)");
+
+  const failedBake = Bun.spawnSync(
+    ["bash", "-c", `set -e; ${bakeStep!.replaceAll("/dev/kvm", "/dev/null").replaceAll("/opt/fleetd-android", "/tmp/fleetd-android-bake-test-none").replaceAll("/var/tmp/fleetd-android", "/tmp/fleetd-android-bake-test-none")}`],
+    { stderr: "pipe" },
+  );
+  expect(failedBake.exitCode).toBe(0);
+  expect(failedBake.stderr.toString()).toContain("Android snapshot bake failed; continuing without snapshot");
 });
