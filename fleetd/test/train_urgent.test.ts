@@ -76,7 +76,10 @@ test("an urgent PR starts CI while review is still pending and merges once both 
   // Start stepping while review is still pending: CI should start in parallel, then wait for review,
   // and merge as soon as review finishes.
   const stepPromise = k.train.step(REPO);
-  await new Promise((r) => setTimeout(r, 80));
+  const deadline = Date.now() + 5_000;
+  while (k.change(21).state !== "ci" && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   expect(k.change(21).state).toBe("ci");
   expect(reviewCalls).toBeGreaterThan(0);
 
