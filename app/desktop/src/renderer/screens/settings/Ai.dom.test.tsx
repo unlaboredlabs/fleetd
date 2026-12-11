@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-// Settings › AI's companies: three equal rows, each its name, how it is connected, and one control. An admin connects
-// one with Connect's menu (your plan, or the workspace key, its form in place, sealed by main); once connected, the
-// row's menu holds the rest (test, replace, the members' check, sign out, remove). A member has one way, their own
-// plan: one button, never a greyed key.
+// Settings › AI's companies: three equal rows, each its name, how it is connected, and its controls. Sign in brings the
+// person's own plan, its sign-in in place; an admin's quiet Use an API key adds the workspace's key, sealed by main.
+// Once connected, the row's ⋯ menu holds the rest (another account, test, replace, the members' check, sign out,
+// remove). A member has one way, their own plan: Sign in alone, never a greyed key.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, OpenaiStatusOutput } from "../../../shared/contracts";
@@ -180,162 +180,159 @@ const type = (el: HTMLInputElement, value: string) =>
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-it("shows the three companies as equals, each with Connect for an admin and no words under it", async () => {
+it("shows the three companies as equals, each with Sign in and a quiet Use an API key for an admin, no words under it", async () => {
   await render();
-  expect(["claude", "google", "openai"].map(shown)).toEqual(["ClaudeConnect", "Google AntigravityConnect", "OpenAIConnect"]);
+  expect(["claude", "google", "openai"].map(shown)).toEqual(["ClaudeUse an API keySign in", "Google AntigravityUse an API keySign in", "OpenAIUse an API keySign in"]);
+  expect(dom.host.querySelector("[aria-haspopup='menu']")).toBeNull();
   expect(dom.host.querySelector("[data-screen='settings.ai'] h1, [data-screen='settings.ai'] [data-page-title]")?.textContent ?? "AI").toBe("AI");
 });
 
-it("adds Google's workspace key in place, sealed by main, then reads it as connected and removes it from the menu", async () => {
+it("adds Google's API key in place, sealed by main, then reads it as connected and removes it from the menu", async () => {
   const calls: Call[] = [];
   await render(calls);
-  await pick(buttonIn(row("google"), "Connect"), "Add a workspace key…");
+  await click(buttonIn(row("google"), "Use an API key"));
   const field = row("google").querySelector<HTMLInputElement>("input[aria-label='Google Antigravity API key']");
   if (field === null) throw new Error("no key field");
   type(field, "AIzaSy-team");
   await click(buttonIn(row("google"), "Save"));
   for (let i = 0; i < 3; i++) await settle();
   expect(sealed).toEqual([{ account: "gemini", key: "AIzaSy-team", boxes: [] }]);
-  expect(shown("google")).toBe("Google AntigravityWorkspace key");
-  await pick(buttonIn(row("google"), "Google Antigravity's menu"), "Remove the workspace key");
+  // Keyed, Sign in stays for the person's own plan, and the rest is the menu's.
+  expect(shown("google")).toBe("Google AntigravityAPI keySign in");
+  await pick(buttonIn(row("google"), "Google Antigravity's menu"), "Remove the API key");
   await click(buttonIn(document.body, "Remove"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.some((c) => c.tool === "gemini_key_remove")).toBe(true);
-  expect(shown("google")).toBe("Google AntigravityConnect");
+  expect(shown("google")).toBe("Google AntigravityUse an API keySign in");
 });
 
 it("offers one Google sign-in for every place work runs, never one per machine", async () => {
-  // The person signed out of their own plan; devbox and fleetd's computers each hold a machine's own sign-in, and the
-  // workspace has its key: the menu still has a single Sign in with Google.
+  // The person signed out of their own plan; devbox and another machine each hold a machine's own sign-in, and the
+  // workspace has its key: the row still has a single Sign in.
   google = { machines: [{ machineId: "devbox", checked: true, signedIn: "Google AI Pro" }, { machineId: "runner", checked: true }], keyIn: [], teamKey: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT } };
   await render();
+  expect([...row("google").querySelectorAll("button")].filter((b) => b.textContent.trim().startsWith("Sign in"))).toHaveLength(1);
   await act(async () => {
     buttonIn(row("google"), "Google Antigravity's menu").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
     await Promise.resolve();
   });
   await settle();
   const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem'], [role='menuitemcheckbox']")].map((i) => i.textContent.trim());
-  expect(items.filter((i) => i.startsWith("Sign in"))).toEqual(["Sign in with Google"]);
+  expect(items.filter((i) => i.startsWith("Sign in"))).toEqual([]);
 });
 
 it("turns members' use of the workspace keys off from a keyed row's menu", async () => {
   claude = { ...claude, hubApi: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT } };
   const calls: Call[] = [];
   await render(calls);
-  expect(shown("claude")).toBe("ClaudeWorkspace key");
+  expect(shown("claude")).toBe("ClaudeAPI keySign in");
   await pick(buttonIn(row("claude"), "Claude's menu"), "Members can use workspace keys");
   expect(calls.find((c) => c.tool === "claude_settings_set")?.input).toEqual({ membersUseHubApi: false });
 });
 
-it("gives a member one way in, their own plan: Sign in with ChatGPT runs the sign-in in place", async () => {
+it("gives a member one way in, their own plan: Sign in runs ChatGPT's sign-in in place", async () => {
   role = "member";
   const calls: Call[] = [];
   await render(calls);
-  expect(shown("openai")).toBe("OpenAISign in with ChatGPT");
-  expect(dom.host.textContent).not.toContain("Add a workspace key");
-  await click(buttonIn(row("openai"), "Sign in with ChatGPT"));
+  expect(shown("openai")).toBe("OpenAISign in");
+  expect(dom.host.textContent).not.toContain("API key");
+  await click(buttonIn(row("openai"), "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.find((c) => c.tool === "model_signin")?.input).toEqual({ provider: "openai" });
   const field = row("openai").querySelector<HTMLInputElement>("form[aria-label='Sign in'] input");
   if (field === null) throw new Error("no code field");
   type(field, "http://localhost:1455/auth/callback?code=abc");
-  await click(buttonIn(row("openai"), "Connect"));
+  await click(buttonIn(row("openai").querySelector("form[aria-label='Sign in']") ?? row("openai"), "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.filter((c) => c.tool === "model_signin").map((c) => c.input)).toEqual([{ provider: "openai" }, { provider: "openai", code: "http://localhost:1455/auth/callback?code=abc" }]);
-  expect(shown("openai")).toBe("OpenAIYour plan");
-  // Signed in, the row's control is its menu (sign out lives there).
-  expect(buttonIn(row("openai"), "OpenAI's menu")).toBeDefined();
+  // Signed in, the row says who, and its control is its menu (switch and sign out live there).
+  expect(shown("openai")).toBe("OpenAISigned in · ChatGPT Pro");
+  await pick(buttonIn(row("openai"), "OpenAI's menu"), "Sign out");
+  expect(document.body.textContent).toContain("Sign out of ChatGPT?");
 });
 
-it("signs a member in with Claude in place, retries cleanly after a wrong code, and keeps pasting a token in the menu", async () => {
+/** Types `value` into the row's open sign-in and presses its Sign in. */
+const code = async (company: string, value: string) => {
+  const form = row(company).querySelector<HTMLFormElement>("form[aria-label='Sign in']");
+  const field = form === null ? null : form.querySelector<HTMLInputElement>("input");
+  if (form === null || field === null) throw new Error("no code field");
+  type(field, value);
+  await click(buttonIn(form, "Sign in"));
+  for (let i = 0; i < 3; i++) await settle();
+};
+
+it("signs a member in with Claude in place, retries cleanly after a wrong code, and switches account from the menu", async () => {
   role = "member";
   const calls: Call[] = [];
   await render(calls);
-  await pick(buttonIn(row("claude"), "Connect"), "Sign in with Claude");
+  await click(buttonIn(row("claude"), "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.find((c) => c.tool === "claude_signin")?.input).toEqual({});
-  const code = async (value: string) => {
-    const field = row("claude").querySelector<HTMLInputElement>("form[aria-label='Sign in'] input");
-    if (field === null) throw new Error("no code field");
-    type(field, value);
-    await click(buttonIn(row("claude"), "Connect"));
-    for (let i = 0; i < 3; i++) await settle();
-  };
-  await code("wrong");
-  expect(row("claude").textContent).toContain("Invalid code");
-  // The spent sign-in link and code field are dropped at once, offering Try again and Paste a token instead.
+  await code("claude", "wrong");
+  // A plain reason, the hub's own words behind Details; the spent link and code field are dropped at once.
+  expect(row("claude").textContent).toContain("Claude didn't take the code.");
+  expect(row("claude").textContent).not.toContain("setup-token failed");
   expect(row("claude").querySelector("form[aria-label='Sign in']")).toBeNull();
-  expect(buttonIn(row("claude"), "Paste a token instead")).toBeDefined();
+  expect(buttonIn(row("claude"), "Sign in with Claude Code instead")).toBeDefined();
   await click(buttonIn(row("claude"), "Try again"));
   for (let i = 0; i < 3; i++) await settle();
-  await code("right");
+  await code("claude", "right");
   expect(calls.filter((c) => c.tool === "claude_signin").map((c) => c.input)).toEqual([{}, { code: "wrong" }, {}, { code: "right" }]);
   // Signed in, the plan is tested at once, and the row shows the test error once (never duplicated).
   expect(calls.find((c) => c.tool === "claude_account_test")?.input).toEqual({ account: "mine" });
-  expect(shown("claude")).toMatch(/^ClaudeYour plan/);
+  expect(shown("claude")).toMatch(/^ClaudeSigned in/);
   expect(shown("claude")).toContain("Your Claude plan has reached its usage limit.");
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(1);
-  await pick(buttonIn(row("claude"), "Claude's menu"), "Paste a token…");
-  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
+  await pick(buttonIn(row("claude"), "Claude's menu"), "Sign in with another account");
+  for (let i = 0; i < 3; i++) await settle();
+  expect(row("claude").querySelector("form[aria-label='Sign in']")).not.toBeNull();
 });
 
-it("rejects a malformed or refused pasted Claude token inline without saving, and clears a plan's single test alert on sign-out", async () => {
+it("rejects a malformed or refused Claude Code sign-in inline without saving, and clears a plan's single test alert on sign-out", async () => {
   const calls: Call[] = [];
   await render(calls);
-  await pick(buttonIn(row("claude"), "Connect"), "Paste a token…");
-  const tokenInput = () => {
-    const el = row("claude").querySelector<HTMLInputElement>("form[aria-label='Your Claude plan'] input[aria-label='Token']");
-    if (el === null) throw new Error("no token input");
+  await click(buttonIn(row("claude"), "Sign in"));
+  for (let i = 0; i < 3; i++) await settle();
+  await code("claude", "wrong");
+  await click(buttonIn(row("claude"), "Sign in with Claude Code instead"));
+  const form = () => {
+    const el = row("claude").querySelector<HTMLFormElement>("form[aria-label='Sign in with Claude Code']");
+    if (el === null) throw new Error("no Claude Code form");
     return el;
   };
-  // An obviously malformed token is refused at once: form stays open with one inline error, nothing saved.
+  const tokenInput = () => {
+    const el = form().querySelector<HTMLInputElement>("input[aria-label='Code']");
+    if (el === null) throw new Error("no code input");
+    return el;
+  };
+  // An obviously malformed code is refused at once: form stays open with one inline error, nothing saved.
   type(tokenInput(), "not-a-valid-token");
-  await click(buttonIn(row("claude"), "Connect"));
+  await click(buttonIn(form(), "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(sealed).toEqual([]);
-  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
-  expect(shown("claude")).not.toContain("Your plan");
-  const formatAlerts = [...row("claude").querySelectorAll("[role='alert']")].map((a) => a.textContent);
+  expect(shown("claude")).not.toContain("Signed in");
+  const formatAlerts = [...form().querySelectorAll("[role='alert']")].map((a) => a.textContent);
   expect(formatAlerts).toHaveLength(1);
   expect(formatAlerts[0]).toContain("sk-ant-oat");
-  expect(formatAlerts[0]).not.toContain("setup-token");
 
-  // A token shaped right but refused by Claude stays inline with the refusal, saving nothing.
-  refuseToken = { code: "invalid", message: "Claude refused this token.", fix: "Sign in with Claude again, or paste a new token." };
+  // A code shaped right but refused by Claude stays inline with the refusal, saving nothing.
+  refuseToken = { code: "invalid", message: "Claude refused this code.", fix: "Sign in again for a new one." };
   type(tokenInput(), "sk-ant-oat01-expired-token");
-  await click(buttonIn(row("claude"), "Connect"));
+  await click(buttonIn(form(), "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
-  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
-  expect(shown("claude")).not.toContain("Your plan");
-  const refusedAlerts = [...row("claude").querySelectorAll("[role='alert']")].map((a) => a.textContent);
-  expect(refusedAlerts).toEqual(["Claude refused this token. Sign in with Claude again, or paste a new token."]);
+  expect(shown("claude")).not.toContain("Signed in");
+  expect([...form().querySelectorAll("[role='alert']")].map((a) => a.textContent)).toEqual(["Claude refused this code. Sign in again for a new one."]);
 
   // A saved plan whose post-save test fails shows one alert at most, and signing out clears it.
   refuseToken = null;
   type(tokenInput(), "sk-ant-oat01-saved-token");
-  await click(buttonIn(row("claude"), "Connect"));
+  await click(buttonIn(form(), "Sign in"));
   for (let i = 0; i < 4; i++) await settle();
-  expect(shown("claude")).toMatch(/^ClaudeYour plan/);
+  expect(shown("claude")).toMatch(/^ClaudeSigned in/);
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(1);
-  await pick(buttonIn(row("claude"), "Claude's menu"), "Sign out of your plan");
+  await pick(buttonIn(row("claude"), "Claude's menu"), "Sign out");
   await click(buttonIn(document.body, "Sign out"));
   for (let i = 0; i < 4; i++) await settle();
   expect(calls.some((c) => c.tool === "claude_subscription_remove")).toBe(true);
   expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(0);
-});
-
-it("drops the spent Claude sign-in link and code field on any code failure, offering Try again and Paste a token instead", async () => {
-  await render();
-  await pick(buttonIn(row("claude"), "Connect"), "Sign in with Claude");
-  for (let i = 0; i < 3; i++) await settle();
-  const field = row("claude").querySelector<HTMLInputElement>("form[aria-label='Sign in'] input");
-  if (field === null) throw new Error("no code field");
-  type(field, "not-a-valid-code");
-  await click(buttonIn(row("claude"), "Connect"));
-  for (let i = 0; i < 3; i++) await settle();
-  expect(row("claude").querySelector("form[aria-label='Sign in']")).toBeNull();
-  expect(row("claude").textContent).toContain("Invalid code");
-  expect(buttonIn(row("claude"), "Try again")).toBeDefined();
-  await click(buttonIn(row("claude"), "Paste a token instead"));
-  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
 });

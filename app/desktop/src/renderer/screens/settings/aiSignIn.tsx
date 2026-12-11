@@ -1,19 +1,25 @@
 // A person's own plan on Settings › AI, signed in on its company's own page: Claude's (claude_signin), Google's or
-// ChatGPT's (model_signin). Claude's token pasted from `claude setup-token` stays as the fallback in its row's menu.
+// ChatGPT's (model_signin). Sign in waits for the page's link, says open it, and takes the code it ends on. Claude's
+// fallback, when its sign-in fails, is the same sign-in through Claude Code: `claude setup-token` prints the code.
 // The sign-in stays on the workspace's machines; only the code the page shows (or the address ChatGPT's page ends on)
 // passes through the hub, once. Each is a form under its company's row (Ai.tsx).
+import { Check, Copy, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { claudeTokenProblem } from "../../../shared/claudeToken";
 import type { KnownModelProvider } from "../../../shared/contracts";
 import type { SignInPlace } from "../../../shared/signInWait";
 import { RUNNER_ID } from "../../../shared/providers";
 import { useData, useHub } from "../../src/data/react";
-import { Button, Field, InlineCode, SecretInput, Text } from "../../ui";
+import { CallError } from "../../src/data/queries";
+import { Button, copyText, Input, InlineCode, SecretInput, Text, Tooltip } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
+import { HubText } from "../projects/HubText";
+import { openExternal } from "../prs/PrDetail";
 import { SETUP_TOKEN, TOKEN_PLACEHOLDER } from "./claudeModel";
 import { Problem, useMachines, useSave, type Tried } from "./claudeParts";
-import { SIGN_IN_WAIT_MS, SignInForm, signInFailed } from "./GoogleSignIn";
+import { SIGN_IN_WAIT_MS, signInFailed } from "./GoogleSignIn";
 import { errorText, useHubCall, useRefetch } from "./hub";
+import { Notice } from "./parts";
 import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -24,29 +30,30 @@ export const PLAN_READS = ["model_accounts_get", "antigravity_status", "openai_s
 /** A plan signed in on its company's page: Claude's, Google's or ChatGPT's. */
 export type PlanProvider = KnownModelProvider | "claude";
 
-/** Whose sign-in page it is, and what the person pastes back when it isn't the code the page shows. */
-const PAGES: Record<PlanProvider, { company: string; account: string; code?: { label: string; placeholder: string } }> = {
-  claude: { company: "Claude", account: "the Claude account you want your work to use" },
-  google: { company: "Google", account: "the Google account you want your work to use" },
+/** Whose sign-in page it is, and what the person pastes back from it. */
+const PAGES: Record<PlanProvider, { company: string; page: string; say: string; code: { label: string; placeholder: string } }> = {
+  claude: { company: "Claude", page: "Open Claude's page", say: "Sign in on Claude's page, then paste the code it shows.", code: { label: "Code", placeholder: "Paste the code" } },
+  google: { company: "Google", page: "Open Google's page", say: "Sign in on Google's page, then paste the code it shows.", code: { label: "Code", placeholder: "Paste the code" } },
   // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load here:
   // that address, pasted, finishes it.
   openai: {
     company: "OpenAI",
-    account: "the ChatGPT account you want your work to use",
-    code: { label: "The address your browser ends on (it won't load)", placeholder: "http://localhost:1455/auth/callback?code=…" },
+    page: "Open ChatGPT's page",
+    say: "Sign in on ChatGPT's page. Your browser then ends on a page that won't load: paste its address here.",
+    code: { label: "Address", placeholder: "http://localhost:1455/auth/callback?code=…" },
   },
 };
 
 type Step =
   | { readonly step: "starting" }
   | { readonly step: "url" | "finishing"; readonly url: string }
-  | { readonly step: "failed"; readonly reason: string };
+  | { readonly step: "failed"; readonly reason: string; readonly detail?: string };
 
 /**
  * A person's own Claude, Google or ChatGPT sign-in, started as it mounts (on `machineId`, else where the hub sends it),
  * under the company's row: the wait while a machine starts it, then the page to open and the code to paste. `onDone`
- * once it is signed in, or the person closes it. Any error from starting or submitting a code ends the attempt and
- * shows Try again (and `onToken`, pasting a token instead, when provided).
+ * once it is signed in. Any error from starting or submitting a code ends the attempt and shows why with Try again (and
+ * `onToken`, Claude's sign-in through Claude Code instead, when provided).
  */
 export function PlanSignIn({
   provider,
@@ -84,7 +91,7 @@ export function PlanSignIn({
         refetch(PLAN_READS);
         onDone();
       },
-      (e: unknown) => setSign({ step: "failed", reason: signInFailed(p.company, e) }),
+      (e: unknown) => setSign(failed(`Couldn't start ${p.company}'s sign-in.`, signInFailed(p.company, e), e)),
     );
   };
   const started = useRef(false);
@@ -105,38 +112,44 @@ export function PlanSignIn({
         onDone();
       },
       // Any code failure ends the attempt: the link and code are spent, so Try again starts a fresh sign-in.
-      (e: unknown) => setSign({ step: "failed", reason: errorText(e) }),
+      (e: unknown) => setSign(failed(`${p.company} didn't take the code. Sign in again for a new one.`, errorText(e), e)),
     );
   };
   return (
     <div className={a.form} data-plan-sign-in={provider}>
       {wait !== undefined ? <SignInWaitBar wait={wait} why={place === "computer"} label /> : null}
       {sign?.step === "url" || sign?.step === "finishing" ? (
-        <SignInForm
-          url={sign.url}
-          account={p.account}
-          {...(p.code ? { codeLabel: p.code.label, placeholder: p.code.placeholder } : {})}
-          code={code}
-          onCode={setCode}
-          finishing={sign.step === "finishing"}
-          live
-          verb={["Connect", "Connecting…"]}
-          onSubmit={() => finish(sign.url)}
-        />
+        <CodeForm url={sign.url} page={p} code={code} onCode={setCode} finishing={sign.step === "finishing"} onSubmit={() => finish(sign.url)} />
       ) : null}
       {sign?.step === "failed" ? (
         <>
-          <Problem text={sign.reason} />
-          <div className={s.inline}>
-            <Button size="sm" onClick={start}>
-              Try again
-            </Button>
-            {onToken === undefined ? null : (
-              <Button size="sm" variant="ghost" onClick={onToken}>
-                Paste a token instead
+          <Notice
+            tone="danger"
+            action={
+              <Button size="sm" onClick={start}>
+                Try again
               </Button>
+            }
+          >
+            {sign.reason}
+            {sign.detail === undefined ? null : (
+              <>
+                {" "}
+                <Tooltip content={<HubText>{sign.detail}</HubText>}>
+                  <Button variant="link" className={a.details}>
+                    Details
+                  </Button>
+                </Tooltip>
+              </>
             )}
-          </div>
+          </Notice>
+          {onToken === undefined ? null : (
+            <span>
+              <Button size="sm" variant="link" className={a.useKey} onClick={onToken}>
+                Sign in with Claude Code instead
+              </Button>
+            </span>
+          )}
         </>
       ) : null}
     </div>
@@ -144,9 +157,57 @@ export function PlanSignIn({
 }
 
 /**
- * A person's own Claude plan by token, the fallback to Sign in with Claude (a machine too old for it, a sign-in that
- * won't finish): the long-lived token `claude setup-token` prints, sealed by main to every machine and tested at once.
- * `onDone` with the test once saved, or nothing on Cancel.
+ * A sign-in that ended: one plain line, and what the machine or the company said behind Details. A wait that ran out
+ * says so itself (signInFailed), with nothing behind it.
+ */
+const failed = (reason: string, said: string, e: unknown): Step =>
+  e instanceof CallError && e.error.code === "timeout" ? { step: "failed", reason: said } : { step: "failed", reason, detail: said };
+
+/** The page to open (or its link to copy, for another device), and the code it ends on. */
+function CodeForm(props: { url: string; page: (typeof PAGES)[PlanProvider]; code: string; onCode: (code: string) => void; finishing: boolean; onSubmit: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <form
+      className={a.signIn}
+      aria-label="Sign in"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (props.code.trim() !== "") props.onSubmit();
+      }}
+    >
+      <Text size="sm">{props.page.say}</Text>
+      <div className={s.inline}>
+        <Button size="sm" icon={<ExternalLink aria-hidden />} onClick={() => openExternal(props.url)}>
+          {props.page.page}
+        </Button>
+        <Tooltip content={copied ? "Copied" : "Copy the link"}>
+          <Button size="sm" variant="ghost" iconOnly aria-label="Copy the link" onClick={() => void copyText(props.url).then(setCopied)}>
+            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+          </Button>
+        </Tooltip>
+      </div>
+      <div className={a.codeRow}>
+        <Input
+          value={props.code}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={props.page.code.label}
+          placeholder={props.page.code.placeholder}
+          disabled={props.finishing}
+          onChange={(e) => props.onCode(e.target.value)}
+        />
+        <Button type="submit" variant="primary" disabled={props.code.trim() === "" || props.finishing}>
+          {props.finishing ? "Signing in…" : "Sign in"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Claude's sign-in through Claude Code, the fallback when Sign in fails (a machine too old for it, a sign-in that won't
+ * finish): `claude setup-token` signs in and prints a long-lived code, sealed by main to every machine and tested at
+ * once. `onDone` with the test once saved, or nothing on Cancel.
  */
 export function ClaudeTokenForm({ onDone }: { onDone: (tried: Tried | null | undefined) => void }) {
   const machines = useMachines();
@@ -168,24 +229,19 @@ export function ClaudeTokenForm({ onDone }: { onDone: (tried: Tried | null | und
   return (
     <form
       className={a.form}
-      aria-label="Your Claude plan"
+      aria-label="Sign in with Claude Code"
       onSubmit={(e) => {
         e.preventDefault();
         connect();
       }}
     >
       <Text size="sm">
-        On any computer with Claude Code, run <InlineCode>{SETUP_TOKEN}</InlineCode>, sign in with the Claude account you want your work to use, and paste the token it prints.
+        Run <InlineCode>{SETUP_TOKEN}</InlineCode> in a terminal, sign in, then paste the code it prints.
       </Text>
-      <Field label="Token">
-        <SecretInput mono aria-label="Token" value={token} disabled={busy} placeholder={TOKEN_PLACEHOLDER} onChange={(e) => setToken(e.target.value)} />
-      </Field>
-      <div className={s.inline}>
+      <div className={a.codeRow}>
+        <SecretInput mono aria-label="Code" value={token} disabled={busy} placeholder={TOKEN_PLACEHOLDER} onChange={(e) => setToken(e.target.value)} />
         <Button type="submit" variant="primary" disabled={busy || token.trim() === ""}>
-          {busy ? "Connecting…" : "Connect"}
-        </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => onDone(undefined)}>
-          Cancel
+          {busy ? "Signing in…" : "Sign in"}
         </Button>
       </div>
       <Problem text={problem} />

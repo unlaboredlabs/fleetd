@@ -1,5 +1,5 @@
 import { Tooltip as T } from "radix-ui";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode, type SyntheticEvent } from "react";
 import { cx } from "../lib/cx";
 import s from "./Overlay.module.css";
 
@@ -37,21 +37,37 @@ export interface TooltipProps {
 }
 
 /**
+ * Whether an event that reached the trigger is the trigger's own: not one React brought up from a portal opened inside
+ * it (a row's menu, a dialog), and not one on a tooltip's trigger nested inside it (a row's ⋯ inside a row's hint),
+ * which shows its own. Left to Radix, the pointer crossing a row's open menu, or the keys moving through it, showed
+ * the row's hint over the menu, and the pointer on the row's ⋯ showed the hint and the ⋯'s name together.
+ */
+const own = (e: SyntheticEvent): boolean => e.target instanceof Element && e.currentTarget.contains(e.target) && e.target.closest("[data-tip]") === e.currentTarget;
+
+/**
  * A plain-text hint. The trigger must be a single focusable element (or forward its ref); one that only holds what
  * takes focus shows the hint while focus is inside it.
  */
 export function Tooltip({ content, children, side = "top", align = "center", offset = 0, gap = 6, prose = false, open, onOpenChange, delay }: TooltipProps) {
-  const [own, setOwn] = useState(false);
+  const [mine, setOwn] = useState(false);
   const provided = useContext(Provided);
   if (content == null || content === "") return <>{children}</>;
-  const shown = open ?? own;
+  const shown = open ?? mine;
   const change = (next: boolean) => {
     setOwn(next);
     onOpenChange?.(next);
   };
+  // Not its own: it stays shut, and shuts if it was open (the pointer went on from the row's title to its ⋯).
+  const guard = (e: SyntheticEvent) => {
+    if (own(e)) return;
+    e.preventDefault();
+    if (shown) change(false);
+  };
   const tip = (
     <T.Root open={shown} onOpenChange={change} disableHoverableContent={prose} {...(delay === undefined ? {} : { delayDuration: delay })}>
-      <T.Trigger asChild>{children}</T.Trigger>
+      <T.Trigger asChild data-tip="" onPointerMove={guard} onFocus={guard}>
+        {children}
+      </T.Trigger>
       {/* Gone the moment it closes. Left to Radix, a closed tooltip stays until its fade reports an end, and when the
           fade's start went unseen (a press, or reduced motion's 0 ms fade) that end never comes. */}
       {shown ? (

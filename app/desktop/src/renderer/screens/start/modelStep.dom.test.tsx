@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// Get started's Connect a model: Settings › AI's own company rows, each with Connect, which signs in with the person's
-// plan (Claude, Google, ChatGPT) or adds the workspace's key, never a token to paste up front. On the cloud before the
+// Get started's Connect a model: Settings › AI's own company rows, each with Sign in for the person's own plan (Claude,
+// Google, ChatGPT) and a quiet Use an API key for the workspace's, never a menu to decode or a token up front. On the cloud before the
 // checkout a plan's sign-in has nowhere to run, so it goes on to Start and comes after the subscription.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
@@ -73,54 +73,33 @@ const row = (company: string): HTMLElement => {
   if (r === null) throw new Error(`no ${company} row`);
   return r;
 };
-const connect = (company: string): HTMLButtonElement => {
-  const b = [...row(company).querySelectorAll("button")].find((x) => x.textContent.trim() === "Connect");
-  if (b === undefined) throw new Error(`no Connect on ${company}`);
+/** A row's controls at rest, in order: their words, or an icon's name. */
+const controls = (company: string) => [...row(company).querySelectorAll("button")].map((b) => b.textContent.trim() || b.getAttribute("aria-label"));
+const press = (company: string, text: string): HTMLButtonElement => {
+  const b = [...row(company).querySelectorAll("button")].find((x) => x.textContent.trim() === text);
+  if (b === undefined) throw new Error(`no ${text} on ${company}`);
   return b;
 };
-/** A row's Connect menu, opened (Radix opens on pointerdown): its items' words. */
-const ways = async (company: string): Promise<HTMLElement[]> => {
-  await act(async () => {
-    connect(company).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    await Promise.resolve();
-  });
-  await settle();
-  return [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
-};
-const words = (items: HTMLElement[]) => items.map((i) => i.textContent.trim());
-const close = () =>
-  act(async () => {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await Promise.resolve();
-  });
 
-it("offers each company's own sign-in and the workspace key, no token up front, and signs in with Claude in place", async () => {
+it("gives each company Sign in and a quiet Use an API key, no menu and no token up front, and signs in with Claude in place", async () => {
   const calls: Call[] = [];
   await render("model-paid", calls);
   expect(dom.host.querySelector("input[aria-label='Token']")).toBeNull();
   expect(dom.host.textContent).not.toContain("Continue");
-  expect(words(await ways("google"))).toEqual(["Sign in with Google", "Add a workspace key…"]);
-  await close();
-  expect(words(await ways("openai"))).toEqual(["Sign in with ChatGPT", "Add a workspace key…"]);
-  await close();
-  const claude = await ways("claude");
-  expect(words(claude)).toEqual(["Sign in with Claude", "Paste a token…", "Add a workspace key…"]);
-  const signIn = claude[0];
-  if (signIn === undefined) throw new Error("no sign-in");
-  await click(signIn);
+  for (const company of ["claude", "google", "openai"]) expect(controls(company)).toEqual(["Use an API key", "Sign in"]);
+  expect(dom.host.querySelector("[aria-haspopup='menu']")).toBeNull();
+  await click(press("claude", "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.find((c) => c.tool === "claude_signin")?.input).toEqual({});
+  expect(row("claude").querySelector("form[aria-label='Sign in']")).not.toBeNull();
 });
 
-it("before the checkout, a plan's sign-in comes after it: picking it goes on to Start and starts none now", async () => {
+it("before the checkout, a plan's sign-in comes after it: Sign in goes on to Start and starts none now", async () => {
   const calls: Call[] = [];
   const later = vi.fn();
   await render("model", calls, { onModelLater: later });
-  const items = await ways("claude");
-  expect(words(items)).toEqual(["Sign in with Claude after you subscribe", "Paste a token…", "Add a workspace key…"]);
-  const signIn = items[0];
-  if (signIn === undefined) throw new Error("no sign-in");
-  await click(signIn);
+  expect(controls("claude")).toEqual(["Use an API key", "Sign in"]);
+  await click(press("claude", "Sign in"));
   for (let i = 0; i < 3; i++) await settle();
   expect(later).toHaveBeenCalledWith("claude");
   expect(calls.some((c) => c.tool === "claude_signin")).toBe(false);
