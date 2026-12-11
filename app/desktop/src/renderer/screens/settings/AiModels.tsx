@@ -1,8 +1,8 @@
 // Settings › AI's Models to pick from: one row per connected company, its name and how many of its models are on; the
 // row opens the company's models as their own page, each a switch (on: the Leads and Agents menus, the lead's Models
-// list and Auto may use it), and Add a model ID, which the hub saves only once one tiny call on it worked. The list
-// is what the company's live models list offers through the workspace key, else fleetd's own. Owners and admins
-// switch, add, and remove what was added; everyone else reads. Reads `ai_models_get`, writes `ai_model_set`,
+// list and Auto may use it), and Add a model ID, which the hub saves once the key's models list names it or one tiny
+// call on it worked. The list is fleetd's own current models, those the workspace key's live list serves where it has
+// one. Owners and admins switch, add, and remove what was added; everyone else reads. Reads `ai_models_get`, writes `ai_model_set`,
 // `ai_model_add` and `ai_model_remove`, each of which answers with the whole new list, shown at once.
 import { useCallback, useState, type SyntheticEvent } from "react";
 import type { AiCompany, AiModelsCompany, AiModelsEntry, AiModelsGetOutput } from "../../../shared/contracts";
@@ -151,7 +151,7 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** Add a model ID: the provider's own ID, saved only once one tiny call on it worked; the provider's refusal otherwise. */
+/** Add a model ID: the provider's own ID, saved once the key's list names it or one tiny call on it worked; the refusal otherwise. */
 function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean }) {
   const call = useHubCall();
   const show = useShowModels();
@@ -181,7 +181,7 @@ function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean
     <SettingsSection>
       <SettingsRow
         title="Add a model ID"
-        hint={`Type ${name}'s own ID for a model this list doesn't have. fleetd makes one tiny call on it first and saves it only if that works.`}
+        hint={`Type ${name}'s own ID for a model this list doesn't have. fleetd checks it against the key's models list, else makes one tiny call on it, and saves it only if that works.`}
         {...(said === undefined ? {} : said.tone === "danger" ? { line: said.text, lineTone: "danger" as const } : { line: said.text })}
         data={{ "data-add-model": company }}
         control={
