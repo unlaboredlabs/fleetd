@@ -8,6 +8,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sendRunId } from "../../src/hub/executor/sessions.ts";
 import { tasksKit, until } from "../tasks-kit.ts";
 import * as fx from "../../src/node/runner/fx.ts";
 import { marker } from "../../src/node/runner/host.ts";
@@ -38,7 +39,7 @@ const CHATGPT_MODELS = {
 
 /** A stand-in model: a turn's first call asks for one shell command, the call with its output answers; each reply
  * reasons first (an encrypted reasoning item fx must send back unchanged). fx's session-title calls just answer. */
-function standIn(flagFirst?: "http" | "stream") {
+function standIn(flag?: "http" | "stream", flagAt = 1) {
   const calls: Call[] = [];
   let n = 0;
   const event = (o: Record<string, unknown>) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
@@ -53,9 +54,9 @@ function standIn(flagFirst?: "http" | "stream") {
       const titling = body.tool_choice === "none" || body.model !== "gpt-6.3-astra";
       if (!titling) calls.push({ body, sessionHeader: req.headers.get("session-id") });
       const i = ++n;
-      if (!titling && flagFirst && calls.length === 1) {
+      if (!titling && flag && calls.length === flagAt) {
         const error = { code: "invalid_request_error", message: "This content was flagged for possible cybersecurity risk." };
-        if (flagFirst === "http") return Response.json({ error }, { status: 400 });
+        if (flag === "http") return Response.json({ error }, { status: 400 });
         const response = { id: `resp_${i}`, object: "response", model: body.model, status: "failed", error, output: [] };
         return new Response(event({ type: "response.failed", response }), { headers: { "content-type": "text/event-stream" } });
       }
@@ -193,32 +194,48 @@ test.skipIf(!runs)("on a ChatGPT sign-in, every call runs at the profile's effor
   }
 }, 180_000);
 
-for (const shape of ["http", "stream"] as const) {
-  test.skipIf(!runs)(`a first-call OpenAI safety flag (${shape}) retries with the assignment in the next model request`, async () => {
+for (const shape of ["http", "stream"] as const) for (const followUp of [false, true]) {
+  test.skipIf(!runs)(`a first-call OpenAI safety flag (${shape}) retries the ${followUp ? "follow-up" : "brief"} in the next model request`, async () => {
     const k = tasksKit();
     void k.t.run();
-    const model = standIn(shape);
+    // A successful initial turn makes two calls: one command, then its answer.
+    const model = standIn(shape, followUp ? 3 : 1);
     const auth = { kind: "key" as const, key: "ws-key-devbox-test", endpoint: `${model.at}/v1` };
     const session = () => driver(auth, mkdtempSync(join(root, "flagged-")), {});
     let fx = session();
     let live = await fx.start();
     try {
       const brief = "Check that the label devbox-unique-brief appears.";
-      await k.spawn("Review the changes", "read", { prompt: brief });
-      const first = await fx.turn(live, "r1", k.ports.launches[0]!.request.prompt);
+      const task = await k.spawn("Review the changes", "read", { prompt: brief });
+      let input = k.ports.launches[0]!.request.prompt;
+      let runId = "r1";
+      const follow = "Now check the devbox-followup-unique label instead.";
+      if (followUp) {
+        expect((await fx.turn(live, runId, input)).outcome).toEqual({ Completed: { text: "done" } });
+        k.ports.runs.set("s1", runId);
+        k.thread("thread.completed", "s1", { runId, endCause: "completed" });
+        await until(() => k.t.get(task.taskId)?.state === "done");
+        await k.t.message(k.lead, task.taskId, follow);
+        const sent = k.ports.sends[0]!;
+        runId = sendRunId(sent.thread, sent.id);
+        input = sent.message;
+      }
+      const first = await fx.turn(live, runId, input);
       expect(first.outcome).toMatchObject({ Failed: { class: "content_safety" } });
       if (typeof first.outcome !== "object" || !("Failed" in first.outcome)) throw new Error("not flagged");
-      k.ports.runs.set("s1", "r1");
-      k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: first.outcome.Failed, toolCalls: first.tool_calls });
-      await until(() => k.ports.launches.length === 2 || k.ports.sends.length > 0);
+      const sends = k.ports.sends.length;
+      const retry = model.calls.length;
+      k.ports.runs.set("s1", runId);
+      k.thread("thread.failed", "s1", { runId, endCause: "failed", error: first.outcome.Failed, toolCalls: first.tool_calls });
+      await until(() => k.ports.launches.length === 2 || k.ports.sends.length > sends);
       const fresh = k.ports.launches[1];
       if (fresh) {
         await fx.stop(live);
         fx = session();
         live = await fx.start();
       }
-      await fx.turn(live, "r2", fresh?.request.prompt ?? k.ports.sends[0]!.message);
-      expect(JSON.stringify(model.calls[1]!.body.input)).toContain(brief);
+      await fx.turn(live, "r2", fresh?.request.prompt ?? k.ports.sends[sends]!.message);
+      expect(JSON.stringify(model.calls[retry]!.body.input?.at(-1))).toContain(followUp ? follow : brief);
     } finally {
       await fx.stop(live);
       model.stop();

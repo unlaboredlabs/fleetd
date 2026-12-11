@@ -250,8 +250,8 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       break;
     case "Flagged":
       if (streak !== 1) return { kind: "escalate", why: `${d.text} The retry was flagged too` };
-      // A refusal on the first call rolls the user message back. Launch with the brief and handoff, not just
-      // a note to continue in a conversation that may be empty.
+      // A first-call refusal rolls the user message back. Unless the caller can replay that input (Tasks.died),
+      // launch with the brief and handoff, not just a note to continue in a conversation that may be empty.
       if (!d.keptTurn) mode = "fresh";
       delay = 0;
       break;

@@ -1319,7 +1319,14 @@ export class Tasks {
         break;
       case "resume": {
         const withSteers = this.withUnrunSteers(stored, event, death.kind);
-        this.recover(withSteers, action.recovery, runId);
+        // fx rolls back a turn refused before its first tool. Replay that run's user message, not the original
+        // brief: this may be a follow-up to completed work. Keep anything that arrived meanwhile after it.
+        const input = death.kind === "Flagged" && !death.keptTurn && runId && this.ports.runInput
+          ? await this.bounded(this.ports.runInput(thread, runId))
+          : undefined;
+        if (input) {
+          this.recover({ task, pendingMessage: withPending(input, withSteers.pendingMessage) }, { ...action.recovery, mode: "resume" }, runId);
+        } else this.recover(withSteers, action.recovery, runId);
         this.holdIfPaused(task.taskId, thread.machineId);
         break;
       }
