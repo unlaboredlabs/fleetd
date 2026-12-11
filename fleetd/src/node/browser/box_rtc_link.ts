@@ -21,6 +21,7 @@ export type BrowserRtcLink = {
   closePeers(): void;
   record(on: boolean): void;
   recordPort(port: number | null, continued?: boolean, offsetMs?: number): void;
+  sealed(on: boolean): void;
   url(u: string): void;
   flush(): void;
   drop(): void;
@@ -165,6 +166,7 @@ export async function startAndDialBrowserRtc(
         ...(continued ? { recordContinued: true } : {}),
         ...(offsetMs !== undefined ? { recordOffsetMs: offsetMs } : {}),
       }),
+    sealed: (on) => sendJson({ sealed: on }),
     url: (u) => sendJson({ url: u }),
     flush: () => {
       send(1, Buffer.alloc(0));

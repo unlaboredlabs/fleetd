@@ -18,7 +18,6 @@ import {
   type BrowserCallFrame,
   type BrowserControlFrame,
   type BrowserInputFrame,
-  type BrowserRtcFrame,
   type BrowserWatchFrame,
   CAP_SCREEN_CONTROL,
   type ScreenControlFrame,
@@ -636,14 +635,6 @@ export class Devices implements Screens {
   }
 
   /** Ends every live session (the node stops); their recordings go at the node's next start. */
-  /** An app's screen peer (`browser_rtc`): returns `false` for local emulators so node-level `Peers` answers them. */
-  rtc(_frame: BrowserRtcFrame): boolean {
-    return false;
-  }
-
-  /** Closes any open in-box WebRTC peers when the hub link drops. */
-  closeRtcPeers(): void {}
-
   async shutdown(): Promise<void> {
     clearInterval(this.housekeeping);
     for (const id of [...this.pumps.keys()]) this.unwatch(id);
@@ -676,8 +667,6 @@ export function start(node: Node, options?: DevicesOptions): Devices | undefined
   before(node, "browser_watch", (f) => ours(f) && (d.watch(f as unknown as BrowserWatchFrame), true));
   before(node, "browser_input", (f) => ours(f) && (d.input(f as unknown as BrowserInputFrame), true));
   before(node, "browser_control", (f) => ours(f) && (d.control(f as unknown as BrowserControlFrame), true));
-  before(node, "browser_rtc", (f) => d.rtc(f as unknown as BrowserRtcFrame));
-  node.area("link").onEnded(() => d.closeRtcPeers());
   const earlier = node.area("link").handler("screen_control");
   node.area("link").on("screen_control", (frame, ctx) => {
     const f = frame as unknown as ScreenControlFrame;

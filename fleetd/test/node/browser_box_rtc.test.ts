@@ -163,6 +163,26 @@ describe("box-browser-rtc", () => {
     expect(holderCdp.length).toBe(beforeHolderCdp);
     expect(chromeReceived.some((m) => m.includes("Page.screencastFrameAck") && m.includes("42"))).toBe(true);
 
+    // 3b. When sealed: true (after a credential fill), query & fragment are stripped from WebRTC frame url
+    holder.write(pack(2, Buffer.from(JSON.stringify({ sealed: true }), "utf8")));
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Target.targetInfoChanged",
+        params: { targetInfo: { targetId: "t1", type: "page", url: "https://bank.example/login?secret=123#tok" } },
+      })}\0`,
+    );
+    await Bun.sleep(20);
+    const beforeSealedCount = rtcFrames.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 420, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await Bun.sleep(50);
+    expect(rtcFrames.slice(beforeSealedCount).some((f) => f.includes('"url":"https://bank.example/login"') && !f.includes("secret=123"))).toBe(true);
+
     // 4. Input on WebRTC data channel -> forwarded to holder
     inputCh.send(JSON.stringify({ t: "input", input: { kind: "key", action: "down", key: "a" } }));
     const gotInput = await inputP.promise;
@@ -222,6 +242,10 @@ describe("box-browser-rtc", () => {
     await unwatchedGot.promise;
     await Bun.sleep(50);
     expect(holderCdp.length).toBe(beforeUnwatchedCdp);
+    // When a fallback watcher connects (watch on with relay: true), the cached frame is flushed to the holder
+    holder.write(pack(2, Buffer.from(JSON.stringify({ watch: { sessionId: "Btest1", on: true, relay: true } }), "utf8")));
+    await Bun.sleep(50);
+    expect(holderCdp.slice(beforeUnwatchedCdp).some((m) => m.includes("Page.screencastFrame"))).toBe(true);
     holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: null }), "utf8")));
     unwatchedServer.close();
 

@@ -85,6 +85,8 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
     let control: BrowserControl = "agent";
     let recording = false;
     let watched = false;
+    let sealed = false;
+    let lastScreencastRaw: Buffer | undefined;
     let localVideo: MkvVideo | undefined;
     let localVideoSock: Socket | undefined;
     let localVideoTicker: ReturnType<typeof setInterval> | undefined;
@@ -174,6 +176,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
           return;
         }
         if (typeof msg.record === "boolean") recording = msg.record;
+        if (typeof msg.sealed === "boolean") sealed = msg.sealed;
         if (typeof msg.recordPort === "number" && Number.isInteger(msg.recordPort) && msg.recordPort > 0) {
           recording = false;
           const offsetMs = typeof msg.recordOffsetMs === "number" && Number.isFinite(msg.recordOffsetMs) ? msg.recordOffsetMs : 0;
@@ -186,6 +189,11 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
           watched = Boolean(w?.on);
           if (w) peers?.fromHub(w);
           else peers?.fromHub({ sessionId: o.sessionId, on: false });
+          if (w?.on && w.relay !== false && lastScreencastRaw !== undefined) {
+            const raw = lastScreencastRaw;
+            lastScreencastRaw = undefined;
+            sendHolder(1, raw);
+          }
         }
         if (typeof msg.control === "string") {
           const c = msg.control as BrowserControl;
@@ -219,6 +227,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
             if (sz) {
               const [width, height] = sz;
               seq += 1;
+              const shownUrl = url !== undefined ? (sealed ? url.replace(/[?#].*$/, "") : url) : undefined;
               const bf: BrowserFrame = attachBytes(
                 {
                   sessionId: o.sessionId,
@@ -227,13 +236,14 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
                   width: Math.max(width, 1),
                   height: Math.max(height, 1),
                   control,
-                  ...(url !== undefined ? { url } : {}),
+                  ...(shownUrl !== undefined ? { url: shownUrl } : {}),
                 },
                 jpeg,
               );
               relay = peers?.frame(bf) ?? true;
             }
             if ((!relay || (!watched && localVideo !== undefined)) && !recording) {
+              if (!watched && localVideo !== undefined) lastScreencastRaw = rawMsg;
               if (parsed.params.sessionId !== undefined && parsed.sessionId) {
                 const id = bridgeId++;
                 pendingBridgeIds.add(id);

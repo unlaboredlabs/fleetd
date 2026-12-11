@@ -635,6 +635,7 @@ export class BrowserBroker {
     };
     if (localVideo) entry.browser.rtcLink?.recordPort(recording.boxVideoPort!, session.offsetMs() > 0, session.offsetMs());
     else entry.browser.rtcLink?.record(Boolean(recording.video));
+    if (session.credentialsFilled > 0) entry.browser.rtcLink?.sealed(true);
     entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
     this.watchDrop(thread, entry);
@@ -685,6 +686,7 @@ export class BrowserBroker {
       } else {
         again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
       }
+      if (entry.session.credentialsFilled > 0) again.rtcLink?.sealed(true);
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
@@ -805,6 +807,7 @@ export class BrowserBroker {
   /** A session's meta with how many values it filled, after a fill. */
   filledMeta(session: Session): void {
     session.recording?.to.filled(session.credentialsFilled);
+    if (session.credentialsFilled > 0) this.entryById(session.id)?.browser.rtcLink?.sealed(true);
     this.host.changed?.(session.threadId);
   }
 
