@@ -276,9 +276,9 @@ test("Google: an order runs on its starter's own sign-in or the Gemini key by th
   expect(runs("W3")).toMatchObject({ message: "Connect your Google Antigravity to start this order.", fix: expect.stringContaining("Members may not use the workspace's API") });
 });
 
-test("an OpenAI or Claude endpoint is plain http only on the person's own network, https anywhere", async () => {
+test("an OpenAI, Claude or Gemini endpoint is plain http only on the person's own network, https anywhere", async () => {
   const { link, call, ann } = setup();
-  link.caps.add("openai_key");
+  link.caps.add("openai_key").add("gemini_key");
   const answer = link.answer;
   link.answer = (m, c) => (c.op === "openai_key" ? { kind: "openai_key_saved", fingerprint: "cd56" } : answer(m, c));
   const sealed = [{ machineId: "lab", sealed: SEALED }];
@@ -286,9 +286,10 @@ test("an OpenAI or Claude endpoint is plain http only on the person's own networ
   for (const endpoint of ["http://devbox.tail1234.ts.net:8317/v1", "http://100.101.102.103:8317/v1", "http://10.0.0.5/v1", "http://gpu.lan/v1", "https://llm.example/v1"]) {
     await call(ann, "openai_key_set", { sealed, endpoint });
     await call(ann, "claude_hub_api_set", { sealed, endpoint });
+    await call(ann, "gemini_key_set", { sealed, endpoint });
   }
   // A key never crosses the internet in the clear.
-  for (const tool of ["openai_key_set", "claude_hub_api_set"]) {
+  for (const tool of ["openai_key_set", "claude_hub_api_set", "gemini_key_set"]) {
     await expect(call(ann, tool, { sealed, endpoint: "http://example.com" })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("must start with https://") });
   }
 });
