@@ -6,7 +6,8 @@
 #                                   while it builds this checkout's app and fleetd, starts a throwaway hub with sample
 #                                   data (tests/lab/phoneLab.ts: four bots, their chats, an order waiting on an approval)
 #                                   and opens the app signed in to it; it stays until the desktop session ends
-#   scripts/screen-check.sh build   only the build (a few seconds with warm caches)
+#   scripts/screen-check.sh build   only the build (a few seconds with warm caches): the check's setup runs it before
+#                                   its agent starts, with this machine's caches, so `start` finds it built
 #
 # Everything goes under $HOME/screen-check: a desktop session's HOME is its own, deleted when the session ends. The
 # hub and its node run in a process group of their own (the session kills its apps' groups outright, which would leave
@@ -21,11 +22,18 @@ LOG=$DIR/start.log
 # A fixed moment for libfaketime: the same day and time in every clip.
 FROZEN="@2026-06-02 09:40:00"
 
+# Says this checkout's commit is built, once the build is done.
+STAMP=$REPO/app/desktop/out/.screen-check
+head_sha() { git -C "$REPO" rev-parse HEAD; }
+
 build() {
   (cd "$REPO/app/desktop" && pnpm install --frozen-lockfile --prefer-offline && pnpm build)
   (cd "$REPO/fleetd" && bun install --frozen-lockfile && bun run compile)
   npm ci --prefix "$REPO/tests/lab" --no-audit --no-fund
+  head_sha >"$STAMP"
 }
+
+built() { [[ -f $STAMP && $(cat "$STAMP") == "$(head_sha)" ]]; }
 
 # libfaketime's LD_PRELOAD, where it is installed: the lab's processes pass it on (tests/lab/factory/kit.ts).
 faketime_env() {
@@ -53,8 +61,12 @@ field() { node -e 'process.stdout.write(String(JSON.parse(require("fs").readFile
 run() {
   mkdir -p "$DIR"
   : >"$LOG"
-  say "Building the app (1 of 3)..."
-  build >>"$LOG" 2>&1 || fail "the build failed: $(tail -n 1 "$LOG")"
+  if built; then
+    say "The app is built (1 of 3)."
+  else
+    say "Building the app (1 of 3)..."
+    build >>"$LOG" 2>&1 || fail "the build failed: $(tail -n 1 "$LOG")"
+  fi
 
   say "Starting a throwaway hub with sample data (2 of 3)..."
   # Its own process group, so the session's end can't kill it outright: the watchdog below stops it by SIGTERM.

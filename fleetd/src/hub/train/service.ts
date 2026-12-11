@@ -26,7 +26,7 @@ import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
 import { landedBase, restack, waitsBelow } from "./restack.ts";
 import { repoChecks, type Cached as RepoChecksCached } from "./repo_checks.ts";
@@ -1844,7 +1844,7 @@ export class Train {
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     person.forget(this, repo, ids);
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
-    this.records.keepWaits(repo, [WAIT_CI], live);
+    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS], live);
     forgetRegens(this, repo, live);
     for (const change of changes) {
       let pull: Pull;

@@ -1,7 +1,7 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { AiCompany, AiModel, Brief, Effort, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, UserStep } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, Brief, Effort, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
 import type { Lane } from "../reviews/panel_rules.ts";
 
@@ -55,6 +55,8 @@ export type ReviewSpawn = {
   reasoning?: Effort;
   company?: AiCompany;
   lane?: Lane;
+  /** A check on screens (reviews/screens.ts): a QA review that tries the order's user steps on the PR's app. */
+  screens?: TaskScreens;
 };
 
 /** A write task as Tasks.spawn takes it, pointed at the PR `pr` its prompt hands it, past that PR's own Change. */

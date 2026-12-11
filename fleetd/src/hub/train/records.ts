@@ -25,6 +25,7 @@ export {
   WAIT_OWN_RED,
   WAIT_PERSON,
   WAIT_REGEN,
+  WAIT_SCREENS,
   WAIT_UNSTARTED,
   WAITING,
   type Watch,
