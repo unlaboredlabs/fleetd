@@ -11,7 +11,7 @@ import type { GateView } from "./Gate";
 import { createWebShell, DELETED_PARAM, followBrowser, followFreshBuild } from "./shell";
 import { followNewBuild } from "./build";
 import { heldOnReload } from "../renderer/src/held";
-import { afterKeptStart, carriedRemovals, freshMark, NOT_LISTED_YET, withCarried, readSession, removedNotice, signInPath, teamFromAddress, teamHubIds, untilListed, webCall, type WebFailure, type WebSession } from "./session";
+import { afterKeptStart, carriedRemovals, doorOf, freshMark, NOT_LISTED_YET, withCarried, readSession, removedNotice, signInPath, teamFromAddress, teamHubIds, untilListed, webCall, type WebFailure, type WebSession } from "./session";
 import { startScreen, takeGithubReturn } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
 
@@ -131,6 +131,9 @@ const show = async (view: GateView) => {
 const start = async (session: WebSession) => {
   gate?.unmount();
   gate = null;
+  // Signed in already when the site's Sign up or Sign in opened this: the app, and the door leaves the address.
+  const { door, rest } = doorOf(here());
+  if (door !== null) window.history.replaceState(window.history.state, "", rest);
   // The tab names where you are (ui/lib/tabTitle), as the desktop's window doesn't.
   followTabTitle();
   const { api, hubs } = createWebShell(session, browserDeps(VERSION));
@@ -211,6 +214,13 @@ const boot = async () => {
   if (!read.ok) {
     // Signed out: what the last account's teams left in this browser goes too.
     if (read.signedOut === true) clearWebCache(window.localStorage);
+    // Come by the site's Sign up or Sign in: straight on to WorkOS's form for it, not a welcome that asks again. Replaced,
+    // so Back from that form goes back to the site, not here and forward again; the way back after it has no door.
+    const { door, rest } = doorOf(here());
+    if (read.signedOut === true && door !== null) {
+      window.location.replace(door === "sign-up" ? signInPath(rest, true) : signInPath(rest, false, endedEmail(window.localStorage)));
+      return;
+    }
     void show(read.signedOut === true ? { at: "signed-out", ...(justDeleted() ? { deleted: true as const } : {}) } : { at: "failed", failure: read.failure });
     return;
   }

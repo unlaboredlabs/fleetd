@@ -6,6 +6,7 @@
 import type { ClaudeSealedOn, ClaudeTest, OpenaiKey } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_OPENAI_KEY, CAP_OPENAI_KEY_TEST } from "../../shared/node_link.ts";
+import { endpointProblem } from "../../shared/model_endpoint.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
@@ -29,19 +30,14 @@ const OPENAI: NodeSecret = {
   },
 };
 
-/** An endpoint fx is sent the key to: https, or http only on this machine (a local proxy), so the key never crosses a
- * network in the clear. The node checks the same before each start. */
-const endpointOk = (endpoint: string) =>
-  /^https:\/\/[^\s]{1,492}$/.test(endpoint) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(\/[^\s]{0,400})?$/.test(endpoint);
-
 export function register(tools: Registry): void {
   tools.add("openai_key_set", async (hub, caller, input) => {
     const by = admin(hub, caller);
     const seals = checkSeals(input.sealed ?? []);
     const endpoint = input.endpoint;
-    if (endpoint !== undefined && !endpointOk(endpoint)) {
-      throw new ToolError("invalid", "The endpoint must start with https:// (http:// only for localhost), at most 500 characters, no spaces.");
-    }
+    // https, or http only on the person's own network: the node checks the same before each start.
+    const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
+    if (problem) throw new ToolError("invalid", `The endpoint ${problem}.`);
     const s = accounts(hub);
     const before = s.openaiKey();
     if (seals.length === 0 && !before) throw new ToolError("invalid", "The workspace has no OpenAI key to keep.", "Paste the key: the app seals it to each machine.");

@@ -159,7 +159,7 @@ describe("signing in to fleetd cloud", () => {
     expect(saved()).toEqual({ email: "sam@acme.example", sessionId: [...fake.sessions][0] });
     expect(Object.keys(saved() ?? {}).sort()).toEqual(["email", "sessionId"]);
     expect(account.state()).toEqual({ available: true, email: "sam@acme.example" });
-    await expect.poll(() => pages[0]).toMatch(/^200 .*Signed in to fleetd/su);
+    await expect.poll(() => pages[0]).toMatch(/^200 .*You&#39;re signed in/su);
   });
 
   it("two teams: both connect, each with its own key, and no picker", async () => {

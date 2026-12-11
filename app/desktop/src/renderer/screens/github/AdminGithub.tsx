@@ -1,10 +1,10 @@
-// Settings › Workspace › Connections' GitHub (#/settings/hub/github, admin/HubPages.tsx; the setup guide's GitHub step holds it too): the hub's own GitHub App (D190),
-// which does the hub's work on GitHub (the train's reads, rebases, statuses and merges, and the PR pages) on the
-// repositories it is installed on. Create GitHub App goes through main (window.fleetd.github.createApp): it posts the
-// hub's manifest to GitHub from a page on 127.0.0.1 and hands GitHub's code to github_app_create, so the App's keys go
-// from GitHub to the hub and never to this computer. Then the admin installs it on repositories at GitHub, and Test
-// (github_app_test) reads where it is installed with a token for each. Without an App, the hub's gh uses its
-// machine's own login, as before.
+// Settings › Workspace › Connections' GitHub (#/settings/hub/github, admin/HubPages.tsx; the setup guide's GitHub step holds it too).
+//
+// Self-hosted, it is one Connect GitHub button: one trip to GitHub through main (window.fleetd.github.createApp,
+// main/github.ts) makes the workspace's own App (D190), installs it on the repositories the admin picks and signs them in
+// to it, so the App's keys go from GitHub to the workspace and never to this computer. A trip left half-way (the App
+// made, not yet installed or signed in to) picks up where it stopped. Each way it can end short is one plain line with
+// Try again. Without an App, the workspace's gh uses its machine's own login, as before.
 //
 // On a team of fleetd cloud (a hub that came with the account) there is one App, fleetd's (decision hosted.github-app),
 // and nothing to create: Install asks the team for GitHub's install page (window.fleetd.cloud.installGithub), whose
@@ -12,11 +12,11 @@
 // gets focus back from the browser. Remove takes the installations off the team; they stay installed on GitHub.
 import { Check, ExternalLink } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { GithubAccount, GithubApp, GithubAppGetOutput, GithubAppTestOutput, GithubInstallation } from "../../../shared/contracts";
+import type { GithubAccount, GithubApp, GithubAppGetOutput, GithubInstallation } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
-import { Button, Field, Input, Segmented, Text } from "../../ui";
+import { Button, Field, Input, Text } from "../../ui";
 import { useServes } from "../admin/role";
 import { useNow } from "../live";
 import { useHubState } from "../onboarding/hooks";
@@ -24,25 +24,13 @@ import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { GroupNote, SettingsRow, SettingsSection } from "../settings/parts";
 import { ConfirmRemove } from "../settings/claudeParts";
 import { when } from "../live/when";
-import { dayWords, listWords } from "./words";
+import { listWords } from "./words";
 import s from "./github.module.css";
 import { onWeb } from "../../src/web";
 import { sawSetupReturn, setupGithubReturn, writeKept } from "../start/kept";
 import type { GithubReturn } from "../start/model";
 
 const noInput = {};
-
-/** What each permission lets the App do, as a person reads it. */
-const PERMISSION_WORDS: Record<string, string> = {
-  contents: "Contents: rebase and merge branches",
-  pull_requests: "Pull requests: read, update and merge them",
-  issues: "Issues: find and label PRs (fleetd:next)",
-  workflows: "Workflows: merge changes to .github/workflows",
-  statuses: "Commit statuses: post fleetd/train",
-  actions: "Actions: re-run CI",
-  checks: "Checks: read CI's results",
-  metadata: "Metadata: read the repository",
-};
 
 /**
  * The default name: `fleetd on <hub>`, as GitHub takes it (34 characters at most), after the hub's label in this app,
@@ -82,8 +70,6 @@ export function AdminGithub({ title }: { title?: string } = {}) {
     if (back.at === "requested") writeKept(hub, { github: "requested" });
     else if (back.at !== "failed") writeKept(hub, { github: null });
   }, [back, hub]);
-  // Said once the App's own section has gone with it.
-  const [removed, setRemoved] = useState<string | null>(null);
   if (!live || read.data === undefined) {
     const text = !live ? "Not connected. Connect to a workspace to set up GitHub." : read.error !== null ? errorText(read.error) : "Loading…";
     const old = read.error instanceof CallError && lacksTool(read.error.error);
@@ -101,25 +87,17 @@ export function AdminGithub({ title }: { title?: string } = {}) {
       </SettingsSection>
     );
   }
-  return (
-    <>
-      <SettingsSection reveal="admin.github" card={app !== undefined} {...named}>
-        {app === undefined ? <NoApp removed={removed} /> : cloud ? <CloudApp app={app} me={read.data.me} back={back} /> : <AppStatus app={app} onRemoved={setRemoved} />}
+  if (cloud && app !== undefined) {
+    return (
+      <SettingsSection reveal="admin.github" card {...named}>
+        <CloudApp app={app} me={read.data.me} back={back} />
       </SettingsSection>
-      {creates ? <Create info={read.data} /> : null}
-    </>
-  );
-}
-
-function NoApp({ removed }: { removed: string | null }) {
+    );
+  }
   return (
-    <SettingsRow title="No App yet" label="GitHub App" hint="Until there is one, the workspace uses gh as it is logged in on the workspace’s machine. Create the App below.">
-      {removed === null ? null : (
-        <div role="status">
-          <Text size="sm">{removed}</Text>
-        </div>
-      )}
-    </SettingsRow>
+    <SettingsSection reveal="admin.github" card={app !== undefined} {...named}>
+      <SelfGithub info={read.data} />
+    </SettingsSection>
   );
 }
 
@@ -134,73 +112,6 @@ export const testWords = (test: NonNullable<GithubApp["lastTest"]>, nowMs: numbe
 
 /** What a change to the App changes: the App itself, and the setup guide's GitHub step, which shows it. */
 const APP_READS = ["github_app_get", "setup_list"] as const;
-
-/** The App as the hub keeps it: where it is installed, Install, Test and Remove. */
-function AppStatus({ app, onRemoved }: { app: GithubApp; onRemoved: (line: string) => void }) {
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [testing, setTesting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [removing, setRemoving] = useState(false);
-  const test = () => {
-    setTesting(true);
-    setProblem(null);
-    hubCall("github_app_test", {}, { timeoutMs: 60_000 }).then(
-      (_out: GithubAppTestOutput) => {
-        setTesting(false);
-        refetch(APP_READS);
-      },
-      (e: unknown) => {
-        setTesting(false);
-        setProblem(errorText(e));
-      },
-    );
-  };
-  const installs = app.installations ?? [];
-  return (
-    <SettingsRow
-      title={app.name}
-      label="GitHub App"
-      hint="Its keys are stored encrypted on the workspace."
-      line={`Owned by ${app.owner}. Created ${dayWords(app.createdAt)}.`}
-      control={
-        <Button size="sm" disabled={testing} onClick={test}>
-          {testing ? "Testing…" : "Test"}
-        </Button>
-      }
-    >
-      <Installs app={app} />
-      <div className={s.links}>
-        <Button variant={installs.length === 0 ? "primary" : "secondary"} icon={<ExternalLink size={14} />} onClick={() => void window.fleetd.openExternal(installUrl(app))}>
-          {installs.length === 0 ? "Install it on repositories" : "Install on more repositories"}
-        </Button>
-        <Button variant="ghost" icon={<ExternalLink size={14} />} onClick={() => void window.fleetd.openExternal(app.settingsUrl)}>
-          Its settings on GitHub
-        </Button>
-        <Button variant="ghost" onClick={() => setRemoving(true)}>
-          Remove
-        </Button>
-      </div>
-      <LastTest app={app} />
-      <ProblemLine text={problem} />
-      {removing ? (
-        <ConfirmRemove
-          title={`Remove ${app.name} from the workspace?`}
-          description="The workspace forgets the App and its keys, and goes back to each machine's own GitHub login. GitHub keeps the App until you delete it there."
-          action="Remove"
-          onRemove={() =>
-            hubCall("github_app_remove", {}).then((out) => {
-              onRemoved(`Removed from the workspace. Delete it on GitHub too, under Advanced: ${out.settingsUrl}/advanced`);
-              // The step, ConfirmRemove reads again itself.
-              refetch(["github_app_get"]);
-            })
-          }
-          onClose={() => setRemoving(false)}
-        />
-      ) : null}
-    </SettingsRow>
-  );
-}
 
 /** Where the App is installed, or that it isn't yet. */
 function Installs({ app }: { app: GithubApp }) {
@@ -381,132 +292,139 @@ function TestLine({ tested }: { tested: Tested }) {
   );
 }
 
-type Owner = "me" | "org";
+/** An organization's login, as in github.com/<login>. */
+const ORG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/u;
 
-/** Creating the App: where it lives, its name, what it asks for, and the button that takes the admin to GitHub. */
-function Create({ info }: { info: GithubAppGetOutput }) {
+/** How the last trip ended short: its code (`taken`, `approval`, …) and its one line. */
+type Ending = { code: string; line: string };
+
+/**
+ * A self-hosted workspace's GitHub: Connect GitHub until the App is made, installed and the admin signed in to it, then
+ * who is connected, where it is installed, Add repositories and Remove.
+ */
+function SelfGithub({ info }: { info: GithubAppGetOutput }) {
   const { hub } = useDataLayer();
   const { label } = useHub();
   const state = useHubState();
+  const hubCall = useHubCall();
   const refetch = useRefetch();
-  const [owner, setOwner] = useState<Owner>("me");
-  const [org, setOrg] = useState("");
-  const [name, setName] = useState(() => appName(label, state.phase === "unpaired" ? "" : state.hub));
   const [waiting, setWaiting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [made, setMade] = useState<string | null>(null);
-  const orgIssue = owner === "org" && org.trim() !== "" && !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/u.test(org.trim()) ? "An organization's login, as in github.com/<login>." : null;
-  const nameIssue = name.trim().length > 34 ? "GitHub takes 34 characters at most." : null;
-  const ready = name.trim() !== "" && nameIssue === null && (owner === "me" || (org.trim() !== "" && orgIssue === null));
-  const create = async () => {
+  const [ending, setEnding] = useState<Ending | null>(null);
+  const [orgOpen, setOrgOpen] = useState(false);
+  const [org, setOrg] = useState("");
+  const [removing, setRemoving] = useState(false);
+  const [removed, setRemoved] = useState<string | null>(null);
+  // Cancel pressed here: the trip's end says nothing more.
+  const [stopping, setStopping] = useState(false);
+  const app = info.app;
+  const installs = app?.installations ?? [];
+  const me = info.me !== undefined && info.me.lapsed !== true ? info.me : undefined;
+  const orgText = org.trim();
+  const orgIssue = orgOpen && orgText !== "" && !ORG.test(orgText) ? "An organization's login, as in github.com/acme." : null;
+  const blocked = orgOpen && app === undefined && (orgText === "" || orgIssue !== null);
+  const connect = async () => {
     setWaiting(true);
-    setProblem(null);
-    setMade(null);
+    setStopping(false);
+    setEnding(null);
+    setRemoved(null);
+    const name = appName(label, state.phase === "unpaired" ? "" : state.hub);
     const out = await window.fleetd.github
-      .createApp(hub, { name: name.trim(), ...(owner === "org" ? { organization: org.trim() } : {}) })
+      .createApp(hub, { name, ...(orgOpen && app === undefined ? { organization: orgText } : {}) })
       .catch((e: unknown) => ({ ok: false as const, error: { code: "failed", message: errorText(e) } }));
     setWaiting(false);
-    if (!out.ok) {
-      if (out.error.code !== "cancelled") setProblem(errorText(new CallError(out.error)));
-      return;
-    }
-    setMade("Created. Now install it on the repositories fleetd works on, above.");
     refetch(APP_READS);
+    if (!out.ok) setEnding({ code: out.error.code, line: out.error.message });
   };
-  const fresh = info.app === undefined;
-  const [open, setOpen] = useState(fresh);
-  // Why Create can't be pressed yet, when the fields don't already say.
-  const why = waiting || ready ? undefined : name.trim() === "" ? "Name it first, above." : owner === "org" && org.trim() === "" ? "Name the organization first, above." : "Fix what's marked above first.";
-  return (
-    <SettingsSection
-      title={fresh ? "Create the App" : "Replace it with a new App"}
-      hint={fresh ? "On your GitHub account or an organization you administer." : "A new App replaces this one on the workspace; delete the old one on GitHub."}
-      aside={
-        fresh ? undefined : (
-          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? "Hide steps" : "Show steps"}
+  const cancel = () => {
+    setStopping(true);
+    void window.fleetd.github.cancel();
+  };
+  const removal = removing ? (
+    <ConfirmRemove
+      title={app === undefined ? "Remove GitHub?" : `Remove ${app.name} from the workspace?`}
+      description="The workspace forgets the App and its keys, and goes back to each machine's own GitHub login. GitHub keeps the App until you delete it there."
+      action="Remove"
+      onRemove={() =>
+        hubCall("github_app_remove", {}).then((out) => {
+          setRemoved(`${out.settingsUrl}/advanced`);
+          refetch(APP_READS);
+        })
+      }
+      onClose={() => setRemoving(false)}
+    />
+  ) : null;
+  if (app !== undefined && installs.length > 0 && me !== undefined) {
+    return (
+      <SettingsRow title="GitHub" line={`Connected as ${me.login}.`}>
+        <Installs app={app} />
+        {app.lastTest !== undefined && !app.lastTest.ok ? <LastTest app={app} /> : null}
+        <div className={s.links}>
+          <Button variant="secondary" icon={<ExternalLink size={14} />} onClick={() => void window.fleetd.openExternal(installUrl(app))}>
+            Add repositories
           </Button>
-        )
+          <Button variant="ghost" onClick={() => setRemoving(true)}>
+            Remove
+          </Button>
+        </div>
+        {removal}
+      </SettingsRow>
+    );
+  }
+  const shown = ending !== null && !(stopping && ending.code === "cancelled") ? ending : null;
+  return (
+    <SettingsRow
+      title="GitHub"
+      line={app === undefined ? "Pick the repos fleetd works on, in one trip to GitHub." : "Not finished yet: GitHub picks up where you left off."}
+      control={
+        <>
+          {waiting ? (
+            <Button size="sm" variant="ghost" onClick={cancel}>
+              Cancel
+            </Button>
+          ) : null}
+          <Button size="sm" variant="primary" disabled={waiting || blocked} onClick={() => void connect()}>
+            {waiting ? "Waiting for GitHub…" : shown !== null ? "Try again" : "Connect GitHub"}
+          </Button>
+        </>
       }
     >
-      {open || fresh ? (
-        <>
-          <SettingsRow
-            title="Where it lives"
-            hint="App names are unique on GitHub: if this one is taken, GitHub asks for another on its form."
-            control={
-              <Segmented<Owner>
-                label="Owner"
-                options={[
-                  { value: "me", label: "My account" },
-                  { value: "org", label: "An organization" },
-                ]}
-                value={owner}
-                disabled={waiting}
-                onChange={setOwner}
-              />
-            }
-          >
-            <div className={s.fields}>
-              {owner === "org" ? (
-                <Field label="Organization" error={orgIssue}>
-                  <Input mono aria-label="Organization" value={org} disabled={waiting} autoComplete="off" spellCheck={false} placeholder="acme" onChange={(e) => setOrg(e.target.value)} />
-                </Field>
-              ) : null}
-              <Field label="Name" error={nameIssue}>
-                <Input aria-label="Name" value={name} disabled={waiting} autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)} />
-              </Field>
-            </div>
-          </SettingsRow>
-          <SettingsRow title="What it asks for" hint="On each repository you install it on. It needs no webhooks: the workspace polls GitHub, as the merge train already does.">
-            <ul className={s.list} aria-label="Permissions">
-              {info.permissions.map(([key, level]) => (
-                <li key={key}>
-                  <Text size="sm">{`${PERMISSION_WORDS[key] ?? key} (${level})`}</Text>
-                </li>
-              ))}
-              <li>
-                <Text size="sm" tone="quiet">
-                  Webhooks: off
-                </Text>
-              </li>
-            </ul>
-          </SettingsRow>
-          <SettingsRow
-            title="Create it on GitHub"
-            hint="GitHub opens in your browser with all of this filled in. Press Create GitHub App there; GitHub sends its keys to the workspace, and you come back here to install it. No desktop app at hand? On the workspace’s machine, fleetd github-app create does the same from a terminal."
-            line={why ?? null}
-            control={
-              <>
-                {waiting ? (
-                  <Button size="sm" variant="ghost" onClick={() => void window.fleetd.github.cancel()}>
-                    Cancel
-                  </Button>
-                ) : null}
-                <Button size="sm" variant="primary" disabled={waiting || !ready} onClick={() => void create()}>
-                  {waiting ? "Waiting for GitHub…" : fresh ? "Create GitHub App" : "Create a new App"}
-                </Button>
-              </>
-            }
-          >
-            {problem === null ? null : (
-              <div role="alert">
-                <Text size="sm" tone="danger">
-                  {problem}
-                </Text>
-              </div>
-            )}
-            {made === null ? null : (
-              <div role="status">
-                <Text size="sm" tone="success">
-                  {made}
-                </Text>
-              </div>
-            )}
-          </SettingsRow>
-
-        </>
+      {app === undefined && orgOpen ? (
+        <div className={s.fields}>
+          <Field label="Organization" error={orgIssue}>
+            <Input mono aria-label="Organization" value={org} disabled={waiting} autoComplete="off" spellCheck={false} placeholder="acme" onChange={(e) => setOrg(e.target.value)} />
+          </Field>
+        </div>
       ) : null}
-    </SettingsSection>
+      {app === undefined && !waiting ? (
+        <div>
+          <Button variant="link" onClick={() => setOrgOpen(!orgOpen)}>
+            {orgOpen ? "Use my own account instead" : "Use an organization instead"}
+          </Button>
+        </div>
+      ) : null}
+      {shown === null ? null : shown.code === "approval" ? (
+        <div role="status">
+          <Text size="sm">{shown.line}</Text>
+        </div>
+      ) : (
+        <ProblemLine text={shown.line} />
+      )}
+      {removed === null ? null : (
+        <div role="status" className={s.links}>
+          <Text size="sm">Removed from the workspace.</Text>
+          <Button variant="ghost" icon={<ExternalLink size={14} />} onClick={() => void window.fleetd.openExternal(removed)}>
+            Delete it on GitHub
+          </Button>
+        </div>
+      )}
+      {app !== undefined && !waiting ? (
+        <div>
+          <Button variant="link" onClick={() => setRemoving(true)}>
+            Start over
+          </Button>
+        </div>
+      ) : null}
+      {removal}
+    </SettingsRow>
   );
 }

@@ -7,7 +7,7 @@ export function GetStarted({ onAddProject }: { onAddProject: () => void }) {
   return (
     <div className={s.empty}>
       <EmptyState
-        title="Add a bot to chat with its lead"
+        title="Add a bot to get started"
         mark={<Bot state="idle" size={48} />}
         actions={
           <Button variant="primary" onClick={onAddProject}>

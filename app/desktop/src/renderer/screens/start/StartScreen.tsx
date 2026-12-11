@@ -1,6 +1,7 @@
 // #/start: Get started, on a fleetd cloud team or a self-hosted workspace (kept.ts startsHere), from the workspace's own
 // state (state.ts); `?sample=<name>` shows one of its sample views instead (the QA screens). Anywhere else (a team paired with a code) it goes home,
-// and so does an owner's page once nothing is left: their first bot's chat is home. Opened again from Settings' Setup
+// and so does an owner's page once nothing is left (on a self-hosted workspace, once its bot runs on a model): their
+// first bot's chat is home. Opened again from Settings' Setup
 // guide (`again`), it stays, every step done and Start open for another bot.
 import { useEffect } from "react";
 import { useHub } from "../../src/data/react";
@@ -22,7 +23,10 @@ export function StartScreen({ sample, again = false }: { sample: string | null; 
 function Live({ again }: { again: boolean }) {
   const hub = useHub();
   const { view, actions } = useStart(true, useAddUi());
-  const away = !startsHere(hub) || goesHome(view, again);
+  // A self-hosted workspace's owner whose bot runs on a model now sees its bots as a teammate does: nothing is left
+  // (useStartLeft), so the page goes home to the chat as an owner's does, Connect's way back included.
+  const done = !again && hub.cloud !== true && view?.who === "teammate";
+  const away = !startsHere(hub) || goesHome(view, again) || done;
   useEffect(() => {
     if (away) navigate({ ...HOME, at: hub.id }, { replace: true });
   }, [away, hub.id]);

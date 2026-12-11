@@ -495,7 +495,7 @@ replaced_gpui() {
 
 # fuse2: whether the AppImage can mount itself, which takes FUSE 2's libfuse.so.2. Ubuntu 24.04 and other newer
 # distributions don't install it, and the AppImage then exits at once ("AppImages require FUSE to run"). Without it
-# the menu entry runs the app with APPIMAGE_EXTRACT_AND_RUN=1, which unpacks it at each start instead of mounting it.
+# the menu entry runs the app unpacked instead (unpacked_launcher), asking nobody to install anything.
 # With no ldconfig to ask, it is taken as there.
 fuse2() {
   ldconfig="$(command -v ldconfig 2>/dev/null || true)"
@@ -504,6 +504,27 @@ fuse2() {
   done
   [ -n "$ldconfig" ] || return 0
   "$ldconfig" -p 2>/dev/null | grep -q 'libfuse\.so\.2'
+}
+
+# unpacked_launcher <app dir>: the app's start where FUSE can't mount the AppImage. It runs the AppImage unpacked
+# beside it, unpacked again only when the AppImage changed (the app updates it in place). APPIMAGE tells the app
+# which file its updates replace, as the AppImage's own runtime would; APPIMAGE_EXTRACT_AND_RUN lets the new version
+# start unpacked after an update. Unpacking needs no FUSE; if it fails, the AppImage unpacks itself at each start.
+unpacked_launcher() {
+  cat <<LAUNCHER
+#!/bin/sh
+dir='$1'
+image="\$dir/fleetd-desktop.AppImage"
+stamp=\$(stat -c '%s.%Y' "\$image" 2>/dev/null)
+if [ "\$(cat "\$dir/unpacked/.stamp" 2>/dev/null)" != "\$stamp" ]; then
+  rm -rf "\$dir/unpacked.new" && mkdir -p "\$dir/unpacked.new" &&
+    (cd "\$dir/unpacked.new" && "\$image" --appimage-extract >/dev/null 2>&1) &&
+    printf '%s\\n' "\$stamp" >"\$dir/unpacked.new/squashfs-root/.stamp" &&
+    rm -rf "\$dir/unpacked" && mv "\$dir/unpacked.new/squashfs-root" "\$dir/unpacked" && rm -rf "\$dir/unpacked.new" ||
+    exec env APPIMAGE_EXTRACT_AND_RUN=1 "\$image" "\$@"
+fi
+APPIMAGE="\$image" APPIMAGE_EXTRACT_AND_RUN=1 exec "\$dir/unpacked/AppRun" "\$@"
+LAUNCHER
 }
 
 install_app_linux() {
@@ -523,13 +544,20 @@ install_app_linux() {
   if (cd "$tmp" && "$app_dir.new/fleetd-desktop.AppImage" --appimage-extract fleetd-desktop.png >/dev/null 2>&1); then
     mv "$tmp/squashfs-root/fleetd-desktop.png" "$app_dir.new/fleetd.png" 2>/dev/null || true
   fi
-  swap "$app_dir.new" "$app_dir"
   launch="$app_dir/fleetd-desktop.AppImage"
-  nofuse=0
   if ! fuse2; then
-    launch="env APPIMAGE_EXTRACT_AND_RUN=1 $launch"
-    nofuse=1
+    unpacked_launcher "$app_dir" >"$app_dir.new/start"
+    chmod 755 "$app_dir.new/start"
+    launch="$app_dir/start"
+    # Unpacked now, so the first start is as quick as the next. Best effort: else the first start unpacks it.
+    if (cd "$app_dir.new" && ./fleetd-desktop.AppImage --appimage-extract >/dev/null 2>&1); then
+      mv "$app_dir.new/squashfs-root" "$app_dir.new/unpacked"
+      stat -c '%s.%Y' "$app_dir.new/fleetd-desktop.AppImage" >"$app_dir.new/unpacked/.stamp" 2>/dev/null || true
+    else
+      rm -rf "$app_dir.new/squashfs-root"
+    fi
   fi
+  swap "$app_dir.new" "$app_dir"
   # Named after the app's Wayland app_id / WM_CLASS (desktopName in app/desktop/package.json), so its windows get
   # this entry's name and icon. %u hands a fleetd:// pairing link to the app.
   cat >"$apps_dir/.fleetd-desktop.desktop.new" <<DESKTOP
@@ -554,10 +582,6 @@ DESKTOP
   fi
   done_step Install "$(tilde "$app_dir/fleetd-desktop.AppImage")"
   done_step Menu "$(tilde "$apps_dir/fleetd-desktop.desktop")"
-  [ "$nofuse" = 0 ] || warn "no FUSE 2 here (libfuse.so.2), so the app unpacks itself at each start
-For a quicker start, install it: sudo apt install libfuse2t64 (libfuse2 before
-Ubuntu 24.04), then run this installer again.
-From a terminal: APPIMAGE_EXTRACT_AND_RUN=1 $(tilde "$app_dir/fleetd-desktop.AppImage")"
   [ "$gpui" = 0 ] || replaced_gpui
   installed=1
 }

@@ -13,16 +13,16 @@ export interface TokenRefusal {
 export function claudeTokenProblem(raw: string | undefined): TokenRefusal | null {
   const value = raw?.trim().replace(/^["']|["']$/gu, "");
   if (value === undefined || value === "") {
-    return { message: "Paste a token first.", fix: "Sign in with Claude instead, or paste a token starting with sk-ant-oat." };
+    return { message: "Paste the code first.", fix: "It starts with sk-ant-oat." };
   }
   if (/\s/u.test(value) || value.includes("\0")) {
-    return { message: "That isn't a Claude token: it has spaces or line breaks in it.", fix: "Sign in with Claude instead, or paste a token starting with sk-ant-oat." };
+    return { message: "That isn't the code: it has spaces or line breaks in it.", fix: "Paste the code that starts with sk-ant-oat." };
   }
   if (value.startsWith("sk-ant-api")) {
-    return { message: "That's an API key, not a Claude plan token.", fix: "Add it as a workspace key instead, or paste a token starting with sk-ant-oat." };
+    return { message: "That's an API key, not the code.", fix: "Add it with Use an API key instead, or paste the code that starts with sk-ant-oat." };
   }
   if (!value.startsWith(CLAUDE_TOKEN_PREFIX)) {
-    return { message: "That doesn't look like a Claude token: it should start with sk-ant-oat.", fix: "Sign in with Claude instead, or paste a token starting with sk-ant-oat." };
+    return { message: "That isn't the code Claude gave you.", fix: "Paste the code that starts with sk-ant-oat." };
   }
   return null;
 }

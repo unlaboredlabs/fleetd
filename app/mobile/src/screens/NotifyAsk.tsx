@@ -1,15 +1,17 @@
-// fleetd's own question before iOS's notifications prompt: once a paired workspace is live, a sheet says what
-// notifications bring and asks; only Turn On Notifications brings iOS's prompt, and a yes registers the device with
+// fleetd's own question before iOS's notifications prompt: once a paired workspace is live and has had something a
+// notification would have brought (notifyWhen.ts: a request open for the person, or a lead's reply after the app
+// opened), never straight after sign-in, a sheet says what notifications bring and asks; only Turn On Notifications brings iOS's prompt, and a yes registers the device with
 // the workspace. Not Now is kept, so the sheet never comes back by itself: Settings' Notifications row asks later.
 // Never shown while notifications were already answered, either way.
 import * as Notifications from "expo-notifications";
 import { File, Paths } from "expo-file-system";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEVICE } from "../device";
 import { useHubSelect, useSession } from "../hubContext";
 import { askNotifications } from "../notifications";
+import { worthNotifying } from "../notifyWhen";
 import { space, type, useTheme } from "../theme";
 import { Being } from "../ui/Being";
 import { Button } from "../ui/Button";
@@ -37,11 +39,12 @@ export function NotifyAsk() {
   const session = useSession();
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
-  const live = useHubSelect((st) => st.hub.phase === "live") === true;
+  const opened = useRef(Date.now());
+  const due = useHubSelect((st) => st.hub.phase === "live" && worthNotifying(st, opened.current)) === true;
   useEffect(() => {
-    if (!live || keptAnswer() || process.env.EXPO_PUBLIC_FLEETD_SCREENS === "1") return;
+    if (!due || keptAnswer() || process.env.EXPO_PUBLIC_FLEETD_SCREENS === "1") return;
     let on = true;
-    // A moment after the chats show, never over the sign-in or pairing that just ended.
+    // A moment after it came, so the reply or the question shows first.
     const timer = setTimeout(() => {
       void Notifications.getPermissionsAsync()
         .then((p) => {
@@ -53,7 +56,7 @@ export function NotifyAsk() {
       on = false;
       clearTimeout(timer);
     };
-  }, [live]);
+  }, [due]);
   const close = () => {
     keepAnswer();
     setShown(false);

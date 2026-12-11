@@ -96,7 +96,7 @@ async function agentShares(port = DEV): Promise<SharePortOutput & { block: Recor
 /** The member's way in: a code from their device, then the cookie it sets. */
 async function signIn(l: ShareLink, as = t.bobsPhone): Promise<string> {
   const { url } = await t.call<ShareLinkOpenOutput>(as, "share_link_open", { name: l.name, to: "/cart?x=1" });
-  const entered = await at(l, new URL(url).pathname + new URL(url).search);
+  const entered = await at(l, new URL(url!).pathname + new URL(url!).search);
   expect(entered.status).toBe(302);
   expect(entered.headers.get("location")).toBe("/cart?x=1");
   const set = entered.headers.get("set-cookie")!;
@@ -127,8 +127,8 @@ test("an agent's link opens for a signed-in member, HTTP and hot reload alike", 
   expect(await page.text()).toBe(`<h1>app /cart</h1> host=localhost:${DEV} cookie=theirs=1`);
   // A code is good once.
   const { url } = await t.call<ShareLinkOpenOutput>(t.bobsPhone, "share_link_open", { name: link.name });
-  expect((await at(link, new URL(url).pathname + new URL(url).search)).status).toBe(302);
-  expect((await at(link, new URL(url).pathname + new URL(url).search)).status).toBe(401);
+  expect((await at(link, new URL(url!).pathname + new URL(url!).search)).status).toBe(302);
+  expect((await at(link, new URL(url!).pathname + new URL(url!).search)).status).toBe(401);
   // Hot reload: the subprotocol comes back, the dev server's push reaches the page, and the page's ping it.
   const ws = new WebSocket(`ws://127.0.0.1:${server.port}/hmr`, { headers: { host: new URL(link.url).host, cookie }, protocols: ["vite-hmr"] } as never);
   const got: string[] = [];

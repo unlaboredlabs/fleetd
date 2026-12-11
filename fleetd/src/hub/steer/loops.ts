@@ -1,6 +1,7 @@
 // The steer area's start (`run_sweep`): node receipts and the offline
 // queue's expiries reach the steers, the lead's `task message` goes through them, tasks reach the steers held for
-// their next run (`taskHooks(hub).steer`), and once a minute the sweep closes steers whose receipt can't come.
+// their next run and send a helper's answer (`taskHooks(hub).steer`), and once a minute the sweep closes steers whose
+// receipt can't come.
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { leadCalls } from "../lead_calls/index.ts";
@@ -13,6 +14,9 @@ import { list, sendMessage } from "./dm.ts";
 import { expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld, waitingOn } from "./index.ts";
 
 export function start(hub: Hub): void {
+  // One agent's message to another, as a steer by it.
+  const deliver = (sender: Task, message: string, taskId: string, body: string, crid: string) =>
+    send(hub, { kind: "agent", from: sender, message }, { target: { taskId }, text: body, mode: "queue", refs: [], attached: [], clientRequestId: crid });
   steersSince(hub);
   executors(hub).sinks.steer = (machineId, receipt) => onReceipt(hub, machineId, receipt);
   // A task's next run takes the steers held for it; one that never went out, or a cut run's unrun ones, are held again.
@@ -21,6 +25,7 @@ export function start(hub: Hub): void {
     takeHeld: (taskId, thread, clientRequestId) => takeHeld(hub, taskId, thread, clientRequestId),
     rehold: (id) => rehold(hub, id),
     holdUnrun: (taskId, runId) => holdUnrun(hub, taskId, runId),
+    tell: async (from, to, text) => void (await sendMessage(hub, deliver, (id) => steerTasks(hub).askedAt(id), from, [to], text)),
   };
   // Steers the offline queue gave up on are closed.
   writeQueue(hub).onSteerExpired((id, reason) => expired(hub, id, reason));
@@ -56,8 +61,6 @@ export function start(hub: Hub): void {
     if (!Array.isArray(to) || typeof text !== "string" || !text) throw new ToolError("invalid", "Not an agent message.");
     const from = TaskRecords.get(hub.db.conn, caller.agent.taskId)?.task;
     if (!from) throw new ToolError("not_found", `No task ${caller.agent.taskId}.`, "Call orders_board to see open orders and their agents.");
-    const deliver = (sender: Task, message: string, taskId: string, body: string, crid: string) =>
-      send(hub, { kind: "agent", from: sender, message }, { target: { taskId }, text: body, mode: "queue", refs: [], attached: [], clientRequestId: crid });
     return await sendMessage(hub, deliver, (id) => steerTasks(hub).askedAt(id), from, to.map(String), text);
   });
   leadCalls(hub).register("agent_messages", async (caller, call) => {

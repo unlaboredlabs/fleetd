@@ -129,12 +129,16 @@ async function tokenCall(apps: GithubApps, form: Record<string, string>): Promis
   return pair;
 }
 
-/** Trades the sign-in's code for the person's tokens, reads who they are, and keeps it all. */
+/**
+ * Trades the sign-in's code for the person's tokens, reads who they are, and keeps it all. `verifier` is the PKCE
+ * verifier of a sign-in fleetd opened; the one GitHub opens itself right after an install (`request_oauth_on_install`)
+ * has none.
+ */
 export async function connect(
   apps: GithubApps,
   person: PersonId,
   code: string,
-  verifier: string,
+  verifier: string | undefined,
   redirect: string,
 ): Promise<GithubAccount> {
   const { app, secret } =
@@ -143,7 +147,7 @@ export async function connect(
     client_id: app.clientId,
     client_secret: secret,
     code,
-    code_verifier: verifier,
+    ...(verifier === undefined ? {} : { code_verifier: verifier }),
     redirect_uri: redirect,
   });
   const user = ((await apps.call("GET", "/user", pair.access)) ?? {}) as { login?: unknown; id?: unknown };

@@ -11,7 +11,7 @@ import type { ToolName } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Text, toast, type TextTone } from "../../ui";
 import { HubScope, useData, useHub, useHubs } from "../../src/data/react";
 import { useKeyStore } from "../onboarding";
-import { sentence } from "../onboarding/form";
+import { sentence } from "../onboarding/reach";
 import { Prose } from "../onboarding/Prose";
 import { HubText } from "../projects/HubText";
 import { useHubRole, useServes, useSettledAdministers } from "../admin/role";

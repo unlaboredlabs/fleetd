@@ -299,24 +299,17 @@ describe("Settings → Bots", () => {
     expect(JSON.stringify(calls)).not.toContain(SECRET);
   });
 
-  it("deletes only once the name is typed, names the worktree with uncommitted changes, and removes the worktrees", async () => {
+  it("deletes with one red Delete, nothing to type, naming the worktree with uncommitted changes, and removes the worktrees", async () => {
     repos = [web];
     await render();
     await click(button("Delete bot…"));
     expect(dialog().textContent).toContain("fleetd/T1-cart");
     expect(dialog().textContent).not.toContain("fleetd/T2-tax");
-    expect(dialog().textContent).toContain("storefront stops now, and everything fleetd keeps for it is erased:");
-    expect(dialog().textContent).toContain("its branches and pull requests stay.");
+    expect(dialog().textContent).toContain("storefront's chats, agents and settings are deleted");
+    expect(dialog().textContent).toContain("This can't be undone.");
     expect(dialog().textContent).toContain("Also delete its folder, ~/src/storefront");
-    const confirm = button("Delete bot");
-    expect(confirm.disabled).toBe(true);
-    const field = dialog().querySelector("input");
-    if (field === null) throw new Error("no confirm field");
-    await type(field, "storefron");
-    expect(button("Delete bot").disabled).toBe(true);
-    await type(field, "storefront");
-    expect(button("Delete bot").disabled).toBe(false);
-    await click(button("Delete bot"));
+    expect(dialog().querySelector("input:not([type='checkbox'])")).toBeNull();
+    await click(button("Delete"));
     await settle();
     expect(calls.find((c) => c.tool === "project_remove")?.input).toEqual({ machineId: "devbox", projectId: "p1", removeWorktrees: true });
   });
@@ -330,12 +323,9 @@ describe("Settings → Bots", () => {
     const text = dialog().textContent;
     expect(text).toContain("Also delete its folder");
     expect(text).toContain("Delete Adri?");
-    expect(text).toContain("Adri stops now, and everything fleetd keeps for it is erased");
+    expect(text).toContain("Its folder stays unless you tick below.");
     expect(text).not.toMatch(/branch|pull request|worktrees its agents/i);
-    const field = dialog().querySelector("input");
-    if (field === null) throw new Error("no confirm field");
-    await type(field, "Adri");
-    await click(button("Delete bot"));
+    await click(button("Delete"));
     await settle();
     expect(calls.find((c) => c.tool === "project_remove")?.input).toEqual({ machineId: "devbox", projectId: "p1", removeWorktrees: true });
   });

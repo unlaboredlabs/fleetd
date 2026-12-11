@@ -26,7 +26,6 @@ import { PANEL_TABS, served } from "../panel/tabs";
 import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
-import { RestartLine, UpdatesHost } from "../updates";
 import { Boundary } from "../../src/Boundary";
 import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
@@ -38,6 +37,8 @@ import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { useAdministers } from "../admin/role";
+import { FirstOpen } from "../start/firstOpen";
+import { asksFirst } from "../start/kept";
 import { display } from "../../../shared/shortcuts";
 import s from "./shell.module.css";
 import { onWeb } from "../../src/web";
@@ -52,6 +53,12 @@ const NewBot = preloadable(() => import("../projects").then((m) => m.NewBot));
 const ProjectsHost = preloadable(() => import("../projects").then((m) => m.ProjectsHost));
 if (onWeb()) preloadWhenIdle(NewBot, ProjectsHost);
 else for (const host of [NewBot, ProjectsHost]) host.preload().catch(() => undefined);
+// The app's and the hub's updates (their host draws nothing; the restart line, only a restart that runs long): a chunk
+// of their own, the desktop's at once, the web's once the chat has shown.
+const UpdatesHost = preloadable(() => import("../updates/UpdatesHost").then((m) => m.UpdatesHost));
+const RestartLine = preloadable(() => import("../updates/RestartLine").then((m) => m.RestartLine));
+if (onWeb()) preloadWhenIdle(UpdatesHost, RestartLine);
+else for (const host of [UpdatesHost, RestartLine]) host.preload().catch(() => undefined);
 /** On the web, the banner mounts once the first chat has shown (or this long), so it never shares the first load. */
 const MOVED_AFTER_CHAT_MAX_MS = 30_000;
 
@@ -229,6 +236,29 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const base = sheet ? { ...beneath, at: route.at } : route;
   const named = useNamesHub();
   const own = sheet || named;
+  // The first time this app opens a self-hosted workspace with a bot, Status is asked whether Get started opens instead
+  // (start/firstOpen.tsx). Its chat, with the frame around it, loads unseen meanwhile only while a model may be missing,
+  // so neither flashes before the other: the hub says so only of a machine degraded or none online
+  // (status/row_rules.ts), so with every machine online the chat draws at once, as it does for a workspace this app has
+  // opened before. Going to a screen other than a chat ends the asking.
+  const scope = useHub();
+  // "ask" while it's asked; "start" once Get started is on its way, the chat still unseen until the route is there.
+  const [firstOpen, setFirstOpen] = useState<"ask" | "start" | false>(() => (asksFirst(scope, base.id === "home", readLast(route.at) !== null) ? "ask" : false));
+  const firstOpenDone = useCallback((start: boolean) => setFirstOpen(start ? "start" : false), []);
+  const onChat = (base.id === "home" || base.id === "project") && projects?.some((p) => p.hub === route.at) === true;
+  const asking = firstOpen === "ask" && onChat;
+  const mayLackModel = useData((st) => !st.fresh || !Object.values(st.machines).some((m) => m.status === "online") || Object.values(st.machines).some((m) => m.status === "degraded"));
+  const unseen = firstOpen !== false && onChat && (firstOpen === "start" || mayLackModel);
+  // Get started reached: the chat is seen again whenever it's next opened.
+  if (firstOpen === "start" && !onChat) setFirstOpen(false);
+  // Its composer couldn't take the focus while it loaded unseen: once the chat shows, it does.
+  const wasUnseen = useRef(false);
+  useEffect(() => {
+    if (wasUnseen.current && !unseen && onChat && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>("[data-composer] textarea")?.focus({ preventScroll: true });
+    }
+    wasUnseen.current = unseen;
+  }, [unseen, onChat]);
   const homeRow = base.id === "home" && projects !== undefined ? homeProject(own ? projects.filter((p) => p.hub === route.at) : projects, readLast(own ? route.at : undefined)) : null;
   const home: Screen | null = homeRow === null ? null : { id: "project", project: routeOf(homeRow), message: null, at: homeRow.hub };
   const screen: Screen = useMemo(
@@ -432,7 +462,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const sidebarTop = useMemo(() => <SidebarTop go={go} hub={viewHub} />, [go, viewHub]);
 
   return (
-    <div ref={root} className={s.root} data-screen="shell" style={{ "--sidebar-w": `${String(sidebarPx)}px` } as CSSProperties}>
+    <div ref={root} className={s.root} data-screen="shell" data-asking={unseen || undefined} style={{ "--sidebar-w": `${String(sidebarPx)}px` } as CSSProperties}>
       <PanelHandleProvider value={handle}>
       <AppFrame
         translucent
@@ -464,7 +494,11 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                 Sample data, not connected
               </div>
             ) : null}
-            {chrome ? <RestartLine /> : null}
+            {chrome ? (
+              <Suspense fallback={null}>
+                <RestartLine />
+              </Suspense>
+            ) : null}
             {chrome ? <ConnectionBanner /> : null}
             {chrome && movedBanner ? (
               <Suspense fallback={null}>
@@ -481,6 +515,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
               </div>
             ) : (
               <>
+                {asking ? <FirstOpen onDone={firstOpenDone} /> : null}
                 <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
                 {shown.id === "project" ? null : (
                   // Keyed by the screen, so going elsewhere after an error opens that screen, not the card.
@@ -525,11 +560,13 @@ const Hosts = memo(function Hosts({ hubs, on }: { hubs: readonly HubView[]; on: 
         <ProjectsHost />
       </Suspense>
       <ConnectionsHost />
-      {hubs.map((hub) => (
-        <HubScope key={hub.id} hub={hub}>
-          <UpdatesHost commands={hub.id === on} />
-        </HubScope>
-      ))}
+      <Suspense fallback={null}>
+        {hubs.map((hub) => (
+          <HubScope key={hub.id} hub={hub}>
+            <UpdatesHost commands={hub.id === on} />
+          </HubScope>
+        ))}
+      </Suspense>
     </>
   );
 });

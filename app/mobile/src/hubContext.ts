@@ -245,7 +245,8 @@ export type SettingsParams = {
 /** A Settings screen's props: its own stack's, and the root stack's above it (New Project). */
 export type SettingsProps<T extends keyof SettingsParams> = CompositeScreenProps<NativeStackScreenProps<SettingsParams, T>, NativeStackScreenProps<RootParams>>;
 export type PairParams = {
-  Welcome: undefined;
+  /** `grant`: Open on your phone's, scanned or from a link, which the welcome's Sign In takes once. */
+  Welcome: { grant?: string | undefined } | undefined;
   /** Use Your Own Hub, from a first screen that offers fleetd cloud's Sign In too: the welcome with the pairing's two ways. */
   OwnHub: undefined;
   Scan: undefined;

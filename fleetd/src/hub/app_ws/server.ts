@@ -18,6 +18,8 @@ import type { Caller, Registry } from "../api/registry.ts";
 import type { SocketData } from "../http/route.ts";
 import { Deflater, Inflater, MIN_DEFLATE_BYTES } from "../link/deflate.ts";
 import { record as recordPresence } from "../metrics/presence.ts";
+import { timedCall } from "../timings/index.ts";
+import { newRid } from "../../shared/timing.ts";
 import { register as registerLive } from "./live/index.ts";
 import { events } from "../store/events.ts";
 import type { Updates } from "../update/index.ts";
@@ -170,6 +172,8 @@ const isProjectRef = (v: unknown) =>
   (v as { projectId: string }).projectId !== "";
 
 const validCallId = (id: unknown): id is string => typeof id === "string" && id.length >= 1 && id.length <= 64;
+/** A call's request id as the app sends it (AppClientMessage); another is ignored and the hub makes one. */
+const validRid = (rid: unknown): rid is string => typeof rid === "string" && /^[A-Za-z0-9_-]{1,40}$/u.test(rid);
 
 /** The client frame, checked for what its type needs; undefined for one that doesn't decode. */
 function readMessage(text: string): { message?: AppMessage; id?: string } {
@@ -483,7 +487,7 @@ export class AppWs {
         this.startStream(conn, message.cursor as number);
         return;
       case "call":
-        this.call(conn, caller, message.id as string, message.tool as string, message.input);
+        this.call(conn, caller, message.id as string, message.tool as string, message.input, validRid(message.rid) ? message.rid : undefined);
         return;
       case "presence":
         try {
@@ -511,8 +515,11 @@ export class AppWs {
     this.write(conn, JSON.stringify(errorFrame(missing)));
   }
 
-  /** One tool call, checked like an MCP request: the key again, the input against the tool's schema, the grants. */
-  private call(conn: AppConn, caller: Caller, id: string, tool: string, input: unknown): void {
+  /**
+   * One tool call, checked like an MCP request: the key again, the input against the tool's schema, the grants. Timed
+   * under its request id (hub/timings): a slow one is kept and logged with what it waited on.
+   */
+  private call(conn: AppConn, caller: Caller, id: string, tool: string, input: unknown, rid = newRid()): void {
     if (conn.calls >= MAX_CALLS_IN_FLIGHT) {
       const busy = new ToolError("invalid", `Over ${MAX_CALLS_IN_FLIGHT} calls in flight.`, "Wait for a result before sending more calls.");
       this.write(conn, JSON.stringify(errorFrame(busy, id)));
@@ -522,7 +529,7 @@ export class AppWs {
     void (async () => {
       let frame: Record<string, unknown>;
       try {
-        const result = await (this.tools as Registry).call(this.hub, caller, tool, input);
+        const result = await timedCall(this.hub, rid, tool, () => (this.tools as Registry).call(this.hub, caller, tool, input));
         if ("output" in result) frame = { t: "result", id, output: result.output };
         else if (result.error.kind === "tool") frame = errorFrame(result.error.error, id);
         else if (result.error.kind === "unknown") {

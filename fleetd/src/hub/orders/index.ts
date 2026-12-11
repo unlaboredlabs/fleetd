@@ -88,7 +88,7 @@ export function lookups(hub: Hub): Lookups {
     defaultProfile,
     // Every profile once per read, not one statement per agent.
     profileRuns: (name) => {
-      runs ??= new Map(profiles(hub).list().map((p) => [p.name, { model: p.model, fast: p.fast }]));
+      runs ??= new Map(profiles(hub).list().map((p) => [p.name, { model: p.model, fast: p.fast, ultrafast: p.ultrafast }]));
       return runs.get(name);
     },
   };
