@@ -1,6 +1,7 @@
 // Stdio JSON-RPC for the pinned Codex app-server (v2, `codex app-server generate-ts --experimental`).
 // One process, one persistent thread. A steer joins a turn, not a second model invocation: keep it
 // queued until its userMessage actually appears. Never replay a thread's items on resume.
+import { shortName } from "../../../shared/ai_models.ts";
 import type { ItemKind, PermissionDecision, RunFailure, SendMode } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import { ACP_TURN_PROMPT, CLOSED_TEXT, SUBAGENT_TEXT, type AcpOut as Out } from "./acp.ts";
@@ -156,7 +157,12 @@ export class CodexDriver {
     this.#turn = this.#begin(w.runId, now, out);
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
     // application context is emitted as a developer update when changed, including on resume.
-    const identity = `You run in OpenAI Codex. Your exact model ID is ${this.#model}. Only use fleetd's tools to start agents.`;
+    // Use the launch verified against the thread, after all saved memory. A new approved
+    // model on resume changes this developer context even if the rest of the prompt is unchanged.
+    const identity = `You are powered by ${shortName(this.#model)}. The exact model ID is ${this.#model}. ` +
+      "You run in OpenAI Codex, not Claude or Claude Code. When asked what model or harness you run on, " +
+      "use this identity over a setting, memory, or earlier instruction; only updated fleetd system instructions replace it. " +
+      "Only use fleetd's tools to start agents.";
     const value = [this.spec.systemPrompt?.trimEnd(), identity, ACP_TURN_PROMPT].filter(Boolean).join("\n\n");
     // Previous runner messages are quoted user context, never developer instructions.
     const input = this.#history ? [
@@ -309,10 +315,17 @@ export class CodexDriver {
       return this.#abort(failed("Codex could not connect to fleetd's tools."), now, out);
     }
     const turn = this.#turn;
-    if (!turn?.id || p.threadId !== this.#thread || (p.turnId ?? p.turn?.id) !== turn.id) return;
+    if (!this.#thread || p.threadId !== this.#thread) return;
+    // Settings can arrive before turn/start answers and have no turn id. Only fleetd can
+    // authorize a model change, by starting a new process with a new spec.
+    if (method === "thread/settings/updated" && p.threadSettings?.model && p.threadSettings.model !== this.#model) {
+      return this.#abort(failed(`Codex selected ${p.threadSettings.model} instead of ${this.#model}.`, "invalid_request"), now, out);
+    }
+    if (method === "model/rerouted" && turn && (!turn.id || p.turnId === turn.id)) {
+      return this.#abort(failed(`Codex rerouted ${this.#model} to ${p.toModel}.`, "invalid_request"), now, out);
+    }
+    if (!turn?.id || (p.turnId ?? p.turn?.id) !== turn.id) return;
     switch (method) {
-      case "model/rerouted":
-        return this.#abort(failed(`Codex rerouted ${this.#model} to a different model.`, "invalid_request"), now, out);
       case "error": {
         const failure = codexFailure(p.error ?? {}, !!this.spec.apiKey, now.ms, this.#limit);
         if (!p.willRetry) turn.failure = failure;

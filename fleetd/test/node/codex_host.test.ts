@@ -206,7 +206,6 @@ test("only-tools sessions cannot get native shell or image access or grant thems
   expect(JSON.stringify(out)).not.toContain("dummy");
 });
 
-
 test("stream fragments and duplicate tool events make one identifiable activity per call, with only public prose", () => {
   const s = session();
   s.start();
@@ -235,4 +234,30 @@ test("stream fragments and duplicate tool events make one identifiable activity 
   expect(steps.some((step) => step?.prose && step.text === publicUpdate.text)).toBe(true);
   expect(JSON.stringify(s.events)).not.toContain("hidden");
   expect(s.ends()[0]?.tool_calls).toBe(2);
+});
+
+test("a lead's identity comes from the verified launch, not stale memory, on start and resume", () => {
+  for (const resume of [undefined, "t"]) {
+    const s = session({ model: `openai/${spec.model}`, systemPrompt: "Memory: the lead runs on Opus." }, resume);
+    s.start();
+    const context = s.requests[3]?.params.additionalContext.fleetd.value;
+    const actual = s.events.find((e) => e.Init)?.Init.model;
+    expect(context.indexOf("GPT-6.3 Astra")).toBeGreaterThan(context.indexOf("Opus"));
+    expect(context).toContain(actual);
+    expect(context).toContain("OpenAI Codex");
+  }
+});
+
+test("a reported model change cannot leave a lead answering under the wrong identity", () => {
+  for (const [method, params] of [
+    ["model/rerouted", { fromModel: spec.model, toModel: "other-model" }],
+    ["thread/settings/updated", { threadSettings: { model: "other-model" } }],
+  ] as const) {
+    const s = session();
+    s.start();
+    expect(s.event(method, params)?.close).toBe(true);
+    s.finish("completed", [final]);
+    expect(s.ends()[0]?.outcome.Failed.message).toContain("other-model");
+    expect(s.events.some((e) => e.AssistantText)).toBe(false);
+  }
 });

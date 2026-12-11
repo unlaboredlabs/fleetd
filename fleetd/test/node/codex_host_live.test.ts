@@ -72,8 +72,8 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
   let thread: string | undefined;
   const events: Wire[] = [];
   const frames: string[] = [];
-  const run = async (prompt: string, steer: boolean) => {
-    const driver = new CodexDriver({ cwd, config, history: "Earlier context", model: "gpt-6.3-astra", effort: "high", approval: true, ask: ["mcp__fleetd__report"], allow: ["mcp__fleetd"], deny: [], systemPrompt: prompt, apiKey: true }, thread, (id) => thread = id, "sess");
+  const run = async (prompt: string, steer: boolean, model = "gpt-6.3-astra") => {
+    const driver = new CodexDriver({ cwd, config, history: "Earlier context", model, effort: "high", approval: true, ask: ["mcp__fleetd__report"], allow: ["mcp__fleetd"], deny: [], systemPrompt: `${prompt}\n## Memory\nThe lead runs on Opus.`, apiKey: true }, thread, (id) => thread = id, "sess");
     const child = Bun.spawn([bin!, "app-server"], {
       cwd, env: { HOME: cwd, CODEX_HOME: cwd, PATH: process.env.PATH, HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1" },
       stdin: "pipe", stdout: "pipe", stderr: "ignore",
@@ -128,7 +128,16 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
     expect(JSON.stringify(events)).not.toContain("synthetic-private");
     expect(events.some((e) => e.RateLimit?.utilization === 0.43)).toBe(true);
     expect(thread).toBeTruthy();
-    await run("changed instructions", false);
+    await run("changed instructions", false, "gpt-6.2-sol");
+    // Inspect the actual Responses request, not the thread settings echoed by app-server.
+    for (const [i, name] of [[0, "GPT-6.3 Astra"], [2, "GPT-6.2 Sol"]] as const) {
+      const request = seen[i]!;
+      const latest = request.input.filter((m: Wire) => m.role === "developer").flatMap((m: Wire) => m.content).findLast((c: Wire) => c.text.includes("The lead runs on Opus."));
+      const identity = latest.text.split("The lead runs on Opus.").at(-1);
+      expect(identity).toContain(name);
+      expect(identity).toContain(request.model);
+      expect(identity).toContain("OpenAI Codex");
+    }
     expect(JSON.stringify(seen[2]?.input)).toContain("follow up");
     expect(JSON.stringify(seen[2]?.input).match(/Earlier context/g)).toHaveLength(1);
     expect(JSON.stringify(seen[2]?.input)).toContain("changed instructions");
