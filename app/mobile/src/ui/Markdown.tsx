@@ -4,7 +4,7 @@
 // stand, as in Messages: holding one opens its menu, whose Select Text has them.
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type TextLayoutEvent, type TextStyle } from "react-native";
 import { fenceView, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
 import { splitMentions, type BubbleMention } from "../mentions";
@@ -13,6 +13,7 @@ import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
 import { mono, space, type, useTheme, type Palette } from "../theme";
 import { refOf } from "../../../desktop/src/shared/refs";
 import { blockText } from "../../../desktop/src/shared/blockText";
+import { isReportBlockKind, type ReportBlockKind } from "../../../desktop/src/shared/reportBlocks/spec";
 import { haptics } from "./haptics";
 import { Icon } from "./Icon";
 import { Name, Names } from "./Names";
@@ -99,6 +100,7 @@ export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fi
 });
 
 const BlockView = memo(function BlockView({ block, t, ink, onAccent, streaming = false, holdsBlocks = true, ground, onLines }: { block: Block; t: Palette; ink: string; onAccent: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string | undefined; onLines?: ((e: TextLayoutEvent) => void) | undefined }) {
+  const Rich = useContext(ReportBlocks);
   const codeFill = onAccent ? "rgba(255,255,255,0.18)" : t.fillQuiet;
   // Messages' body type (../bubble.ts). No letter spacing of our own: iOS tracks the system font itself, as Messages' does.
   const base: TextStyle = { fontSize: bubble.fontSize, lineHeight: bubble.lineHeight, color: ink };
@@ -132,8 +134,11 @@ const BlockView = memo(function BlockView({ block, t, ink, onAccent, streaming =
               <Text style={[type.footnote, { color: ink }]}>{UNSHOWN}</Text>
             </View>
           );
-        case "code":
-          return <CodeBlock text={block.text} lang={block.lang} ink={ink} fill={codeFill} />;
+        case "code": {
+          const code = <CodeBlock text={block.text} lang={block.lang} ink={ink} fill={codeFill} />;
+          const lang = block.lang?.toLowerCase();
+          return Rich !== undefined && isReportBlockKind(lang) ? <Rich kind={lang} source={block.text} ground={ground ?? t.bg} code={code} /> : code;
+        }
       }
       break;
     case "quote":
@@ -382,6 +387,12 @@ const clearOf = (color: string): string => {
   }
   return color.replace(/^rgba\(([^,]+),([^,]+),([^,]+),[^)]+\)$/u, "rgba($1,$2,$3,0)");
 };
+
+/**
+ * Draws a report's rich blocks (```chart, ```stats, ```heatmap, ```diagram, ```checks): a report provides it
+ * (ui/report/ReportBlock), so only a report draws them, and elsewhere such a fence is the code it is.
+ */
+export const ReportBlocks = createContext<ComponentType<{ kind: ReportBlockKind; source: string; ground: string; code: ReactNode }> | undefined>(undefined);
 
 /** Opens an artifact link's artifact (`artifact:<name>[@<version>]`): the chat it is in provides it; elsewhere such a link reads as its words. */
 export const ArtifactLinks = createContext<((url: string) => boolean) | undefined>(undefined);

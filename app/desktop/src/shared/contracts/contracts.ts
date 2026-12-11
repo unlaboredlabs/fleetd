@@ -642,7 +642,7 @@ export type AiModel = {
   refused?: string;
 };
 
-/** Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked. */
+/** Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked. */
 export type AiModelAddInput = {
   company: AiCompany;
   /** The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`. Behind a proxy's routing
@@ -11039,6 +11039,11 @@ export type Task = {
   qa?: boolean;
   /** Why it is queued, e.g. "fleet cap: 40 of 40 running". */
   queuedReason?: string;
+  /**
+   * A review task that tries its order's user steps on the PR's own app, on a Linux desktop, without seeing the code
+   * (the merge train's check on screens): the commands of its repo's `.fleetd/screen-check.json`.
+   */
+  screens?: TaskScreens;
   /** Set once a run of it died (its node stopped, its process was killed, a stall) and fleetd resumed it or will. */
   recovery?: TaskRecovery;
   /** The project's repo it works in; absent for the project's own directory, and on rows an older hub stored. */
@@ -11051,6 +11056,14 @@ export type Task = {
   title: string;
   workstreamId: WorkstreamId;
   worktreePath?: string;
+};
+
+/** How a check on screens starts its app (`Task.screens`), each a command run in its worktree on the PR's head. */
+export type TaskScreens = {
+  /** Run on its agent's Linux desktop when the agent opens it: it builds what is left to build and opens the app. */
+  start: string;
+  /** Run before its agent starts, beside its repo's setup commands. */
+  build?: string;
 };
 
 /** One commit of a writer's branch. */

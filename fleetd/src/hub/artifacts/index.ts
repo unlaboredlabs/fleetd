@@ -10,7 +10,12 @@
 // publish is refused while the name has a newer version than that one, so a version built from an older copy never
 // drops another agent's sections. The refusal names the newest version and who published it; the agent reads it,
 // merges, and publishes again. A first publish of a new name, and a lead's or a person's publish, are never refused.
+//
+// A Markdown report's ```chart, ```stats, ```heatmap, ```diagram and ```checks blocks are checked as it's published,
+// by the same code the apps draw them with (app/desktop/src/shared/reportBlocks): it's kept either way, and a block
+// that doesn't check comes back as a warning naming its line, as the apps show it as a plain table.
 import type { Database } from "bun:sqlite";
+import { reportBlockWarnings } from "../../../../app/desktop/src/shared/reportBlocks/index.ts";
 import type { ArtifactFormat, ArtifactSummary, ArtifactVersion, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
@@ -204,7 +209,10 @@ export function publish(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<str
     caller.agent.kind === "task"
       ? `Published as version ${version}: the bot's Artifacts tab has it, and the chat shows it only where a message links it. Put ${link} in your result, so your lead can link to it.`
       : `Published as version ${version}: the bot's Artifacts tab has it, and the chat shows nothing until you link it. Put ${link} in your message (artifact:${call.name}@${version} for this version): the link shows as its card. Publish the same name again for a new version; older ones stay.`;
-  return { name: call.name, version, next };
+  const warnings = format === "md" ? reportBlockWarnings(content) : [];
+  if (warnings.length === 0) return { name: call.name, version, next };
+  const fix = `Fix ${warnings.length === 1 ? "that block" : "those blocks"} and publish ${call.name} again for a version that draws them.`;
+  return { name: call.name, version, warnings, next: `${next} ${fix}` };
 }
 
 /** `content`, whole when it fits in `cap` UTF-16 units, else its first `cap` and a last line saying where it was cut. */

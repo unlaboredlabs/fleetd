@@ -89,6 +89,36 @@ export const attachmentBubbles = (item: Pick<ChatItem, "attachments">): readonly
     return mime.startsWith("image/") ? { kind: "image", attachmentId: a.attachmentId, name, aspect: aspectOf(a.width, a.height) } : { kind: "file", attachmentId: a.attachmentId, name, mime, bytes: typeof a.bytes === "number" ? a.bytes : 0 };
   });
 
+/** A picture a strip shows and the viewer pages through. */
+export type Picture = { readonly attachmentId: string; readonly name: string; readonly caption?: string | undefined };
+
+const pictureOf = (b: Bubble): Picture | undefined => (b.kind === "image" ? { attachmentId: b.attachmentId, name: b.name, caption: b.caption } : undefined);
+
+/** The pictures sent with a message as one strip (ui/Media.tsx ImageStrip), where there are two or more; else none. */
+export const sentStrip = (files: readonly Bubble[]): readonly Picture[] | undefined => {
+  const pictures = files.flatMap((b) => pictureOf(b) ?? []);
+  return pictures.length > 1 ? pictures : undefined;
+};
+
+/**
+ * A message's bubbles as they show: two or more pictures in a row fold into one strip, the run's first standing for it.
+ * `breaks` says an item starts a stack of its own (a quote of the person's message over it), which ends a run.
+ */
+export const foldPictures = <T>(items: readonly T[], bubbleOf: (t: T) => Bubble, breaks: (t: T) => boolean = () => false): ReadonlyArray<{ readonly item: T; readonly n: number; readonly strip?: readonly Picture[] }> => {
+  const out: Array<{ readonly item: T; readonly n: number; readonly strip?: readonly Picture[] }> = [];
+  for (let n = 0; n < items.length; n++) {
+    const item = items[n]!;
+    let end = n + 1;
+    if (bubbleOf(item).kind === "image") while (end < items.length && bubbleOf(items[end]!).kind === "image" && !breaks(items[end]!)) end++;
+    if (end - n < 2) out.push({ item, n });
+    else {
+      out.push({ item, n, strip: items.slice(n, end).flatMap((x) => pictureOf(bubbleOf(x)) ?? []) });
+      n = end - 1;
+    }
+  }
+  return out;
+};
+
 /** A picture's width over its height, from the hub's numbers: undefined unless both are there and sound. */
 export const aspectOf = (width: unknown, height: unknown): number | undefined =>
   typeof width === "number" && typeof height === "number" && width > 0 && height > 0 && Number.isFinite(width / height) ? width / height : undefined;

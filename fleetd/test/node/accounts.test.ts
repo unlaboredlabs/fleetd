@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { applyOpenaiKey, geminiVars, held, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
+import { applyOpenaiKey, geminiVars, held, hubModels, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
 import { KEY_NO_CREDIT, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -141,7 +141,15 @@ test("claude_models lists the Gemini and OpenAI endpoints' served models with pa
       if (url.pathname === "/v1beta/models") {
         geminiKeySeen = req.headers.get("x-goog-api-key");
         if (url.searchParams.get("pageToken") === "p2") {
-          return Response.json({ models: [{ name: "models/gemini-4-hydrogen-high" }] });
+          // Only a model that takes generateContent and isn't for speech, images or embeddings answers a chat turn.
+          return Response.json({
+            models: [
+              { name: "models/gemini-4-hydrogen-high", supportedGenerationMethods: ["generateContent", "countTokens"] },
+              { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent", "countTokens"] },
+              { name: "models/gemini-4-hydrogen-preview-tts", supportedGenerationMethods: ["generateContent", "countTokens"] },
+              { name: "models/imagen-4.0-generate-001", supportedGenerationMethods: ["predict"] },
+            ],
+          });
         }
         return Response.json({
           models: [{ name: "models/gemini-4-neon-high", displayName: "Gemini 4 Neon High" }],
@@ -166,7 +174,10 @@ test("claude_models lists the Gemini and OpenAI endpoints' served models with pa
       kind: "claude_models",
       models: [
         { id: "gemini-4-neon-high", displayName: "Gemini 4 Neon High" },
-        { id: "gemini-4-hydrogen-high" },
+        { id: "gemini-4-hydrogen-high", chat: true },
+        { id: "gemini-embedding-001" },
+        { id: "gemini-4-hydrogen-preview-tts" },
+        { id: "imagen-4.0-generate-001" },
       ],
     });
     expect(geminiKeySeen).toBe("gem-secret-key");
@@ -181,6 +192,23 @@ test("claude_models lists the Gemini and OpenAI endpoints' served models with pa
   }
   await ok("gemini_key");
   await ok("openai_key");
+});
+
+test("only Anthropic's own Models API marks its models as chat models; a gateway's list says nothing", async () => {
+  const temp = tempHome();
+  const home = temp.dir;
+  mkdirSync(join(home, "claude-accounts"), { recursive: true });
+  const asked: string[] = [];
+  const fetcher = (async (url: string) => {
+    asked.push(url);
+    return Response.json({ data: [{ id: "claude-opus-5-5" }] });
+  }) as unknown as typeof fetch;
+  writeFileSync(join(home, "claude-accounts", "hub.json"), JSON.stringify({ value: "sk-hub" }), { mode: 0o600 });
+  expect(await hubModels(home, fetcher)).toEqual([{ id: "claude-opus-5-5", chat: true }]);
+  writeFileSync(join(home, "claude-accounts", "hub.json"), JSON.stringify({ value: "sk-hub", endpoint: "http://proxy.devbox.test:8317" }), { mode: 0o600 });
+  expect(await hubModels(home, fetcher)).toEqual([{ id: "claude-opus-5-5" }]);
+  expect(asked).toEqual(["https://api.anthropic.com/v1/models?limit=1000", "http://proxy.devbox.test:8317/v1/models?limit=1000"]);
+  temp.done();
 });
 
 const FAKE_TOKEN = "ops_devbox-fake-service-account";

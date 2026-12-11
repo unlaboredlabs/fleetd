@@ -1,11 +1,11 @@
-// The Agents tab: one list. The project's agents at work under the orders they work on, those waiting on you first, one
-// calm row each (its state as a glyph, its title, and under it what it is doing now); its role and where its work is
-// are in the row's hover and on its own view. A row opens that agent's live work in the list's place, read-only. Under
-// them Screens, where the hub serves them: the browsers and devices the agents and you have open, with All screens and
-// New screen at the label's end, and the ones that ended under a fold. Then, folded, what is elsewhere: Also on this
-// repo (the live work on its repo and base that isn't the project's, read-only) and Other projects (their agents,
-// under their names). The rows come from the data layer (agents_list, browser_sessions and work_list, refetched on
-// events, merged with the live feed) and the orders' titles from the board, so nothing here polls.
+// The Agents tab: one flat list of the project's agents, no order lines: those waiting on you first, then those working
+// now, then the idle ones, one calm row each (its state as a glyph, its title, and under it what it is doing now); its
+// role and where its work is are in the row's hover and on its own view. A row opens that agent's live work in the
+// list's place, read-only. Under them Screens, where the hub serves them: the browsers and devices the agents and you
+// have open, with All screens and New screen at the label's end, and the ones that ended under a fold. Then, folded,
+// what is elsewhere: Also on this repo (the live work on its repo and base that isn't the project's, read-only) and
+// Other projects (their agents, under their names). The rows come from the data layer (agents_list, browser_sessions
+// and work_list, refetched on events, merged with the live feed), so nothing here polls.
 import { LayoutGrid } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
@@ -25,7 +25,7 @@ import { navigate } from "../shell/navigation";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { AgentWork } from "./AgentWork";
 import { isOrderId, OrderView } from "./OrderView";
-import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectGroups, type ElsewhereRow, type GroupLine, type OrderTitle } from "./model";
+import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectList, type ElsewhereRow, type GroupLine } from "./model";
 import { AgentMenu, StateDot, useModelWord } from "./parts";
 import s from "./agents.module.css";
 
@@ -116,12 +116,7 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   const notLive = useData(selectNotLive);
   const query = useToolQuery("agents_list", ALL);
   const all = useData(selectLiveAgents);
-  const orders = useData((st) => st.orders);
-  const agents = useMemo(() => {
-    if (all === undefined) return undefined;
-    const titleOf: OrderTitle = (id) => orders?.[id]?.title;
-    return projectGroups(all, project, titleOf);
-  }, [all, orders, project]);
+  const agents = useMemo(() => (all === undefined ? undefined : projectList(all, project)), [all, project]);
   const others = useMemo(() => (all === undefined ? [] : otherProjects(all, project)), [all, project]);
   const repo = useElsewhere(ref);
 

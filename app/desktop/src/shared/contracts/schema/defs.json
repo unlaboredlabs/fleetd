@@ -5631,6 +5631,10 @@
         "result": {
           "$ref": "#/$defs/TaskResult"
         },
+        "screens": {
+          "$ref": "#/$defs/TaskScreens",
+          "description": "A review task that tries its order's user steps on the PR's own app, on a Linux desktop, without seeing the code\n(the merge train's check on screens): the commands of its repo's `.fleetd/screen-check.json`."
+        },
         "startedAt": {
           "$ref": "#/$defs/Timestamp"
         },
@@ -5899,6 +5903,25 @@
         "cancelled"
       ],
       "type": "string"
+    },
+    "TaskScreens": {
+      "description": "How a check on screens starts its app (`Task.screens`), each a command run in its worktree on the PR's head.",
+      "properties": {
+        "build": {
+          "description": "Run before its agent starts, beside its repo's setup commands.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "start": {
+          "description": "Run on its agent's Linux desktop when the agent opens it: it builds what is left to build and opens the app.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "start"
+      ],
+      "type": "object"
     },
     "TaskState": {
       "enum": [

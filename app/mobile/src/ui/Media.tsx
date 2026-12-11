@@ -1,9 +1,10 @@
 // What a message carries besides words: a picture, shown as itself with rounded corners as Messages does, which opens
-// full screen to pinch, zoom and share; and any other file, as a card with its kind, name and size that opens in
+// full screen to pinch, zoom and share; several pictures, folded into one strip of tiles at a fixed height, which opens
+// full screen on the tile's picture to swipe through them all; and any other file, as a card with its kind, name and size that opens in
 // iOS's own previewer (Quick Look), with Share in its corner. A picture's bubble reads its preview (session.preview, kept on disk), the
 // viewer the picture itself; a file is read only when it is opened, in pieces that resume after a drop.
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AccessibilityInfo, ActivityIndicator, Animated, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { bubble, bubbleMax, photoSize } from "../bubble";
 import { fileSize } from "../chatView";
@@ -55,8 +56,14 @@ const usePreview = (chatKey: Key, attachmentId: string): { got: PreviewResult | 
   return { got, retry };
 };
 
-/** A picture opened full screen: the one its bubble showed, until the picture itself is read. */
-export type OpenedImage = { readonly chatKey: Key; readonly attachmentId: string; readonly shown: PreviewRef };
+/** A picture the viewer pages through: its name, and the caption a lead gave it. */
+export type ViewerImage = { readonly attachmentId: string; readonly name: string; readonly caption?: string | undefined };
+
+/**
+ * A picture opened full screen: the one its bubble showed (until the picture itself is read), and the strip it was
+ * opened from, whose pictures a swipe pages through.
+ */
+export type OpenedImage = { readonly chatKey: Key; readonly attachmentId: string; readonly shown?: PreviewRef | undefined; readonly set?: readonly ViewerImage[] | undefined };
 
 const uriOf = (a: AttachmentGetOutput | PreviewRef): string => ("uri" in a ? a.uri : `data:${a.mime};base64,${a.dataB64}`);
 
@@ -116,6 +123,120 @@ export function ImageBubble({
           <Image source={{ uri: uriOf(got) }} style={{ width, height }} resizeMode="cover" accessibilityIgnoresInvertColors />
         </View>
       )}
+    </Pressable>
+  );
+}
+
+/**
+ * Several pictures in one message: one strip at a fixed height, as wide as a bubble's widest, split evenly into at most
+ * `tiles` tiles with even gaps, each its picture cropped to fill it; past that the last says how many more ("+3"). The
+ * strip's corners are a picture's, its inner ones tight. Its box is set from the first frame, so nothing moves as the
+ * pictures come. The desktop app's strip is the same (screens/chat/ImageStrip.tsx).
+ */
+export const STRIP = { height: 96, gap: 3, tiles: 4, inner: 6 } as const;
+
+/** How many tiles a strip of `count` pictures shows, and how many more its last stands for. */
+export const stripTiles = (count: number): { readonly shown: number; readonly more: number } => {
+  const shown = Math.min(count, STRIP.tiles);
+  return { shown, more: count - shown };
+};
+
+export function ImageStrip({ chatKey, images, onOpen }: { chatKey: Key; images: readonly ViewerImage[]; onOpen: (a: OpenedImage) => void }) {
+  const pane = usePaneWidth();
+  const width = bubbleMax(pane);
+  const { shown, more } = stripTiles(images.length);
+  const tile = (width - STRIP.gap * (shown - 1)) / shown;
+  return (
+    <View style={[styles.strip, { width, height: STRIP.height }]}>
+      {images.slice(0, shown).map((image, n) => (
+        <StripTile
+          key={image.attachmentId}
+          chatKey={chatKey}
+          image={image}
+          width={tile}
+          first={n === 0}
+          last={n === shown - 1}
+          more={n === shown - 1 ? more : 0}
+          label={`Photo ${String(n + 1)} of ${String(images.length)}, ${image.name}`}
+          onOpen={(shownRef) => onOpen({ chatKey, attachmentId: image.attachmentId, shown: shownRef, set: images })}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** A picture's fade as it comes, the desktop's: 180 ms; with Reduce Motion it is there at once. */
+const useFadeIn = (on: boolean): Animated.Value => {
+  const v = useRef(new Animated.Value(on ? 1 : 0)).current;
+  useEffect(() => {
+    if (!on) return;
+    let off = false;
+    void AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
+      if (off) return;
+      if (reduce) v.setValue(1);
+      else Animated.timing(v, { toValue: 1, duration: 180, useNativeDriver: true }).start();
+    });
+    return () => {
+      off = true;
+    };
+  }, [on, v]);
+  return v;
+};
+
+function StripTile({
+  chatKey,
+  image,
+  width,
+  first,
+  last,
+  more,
+  label,
+  onOpen,
+}: {
+  chatKey: Key;
+  image: ViewerImage;
+  width: number;
+  first: boolean;
+  last: boolean;
+  more: number;
+  label: string;
+  onOpen: (shown: PreviewRef | undefined) => void;
+}) {
+  const t = useTheme();
+  const { got: read, retry } = usePreview(chatKey, image.attachmentId);
+  const got = read?.ok === true ? read.output : undefined;
+  const [loaded, setLoaded] = useState(false);
+  const opacity = useFadeIn(loaded);
+  const outer = bubble.radius;
+  const corners = {
+    borderTopLeftRadius: first ? outer : STRIP.inner,
+    borderBottomLeftRadius: first ? outer : STRIP.inner,
+    borderTopRightRadius: last ? outer : STRIP.inner,
+    borderBottomRightRadius: last ? outer : STRIP.inner,
+  };
+  const failed = read?.ok === false;
+  return (
+    <Pressable
+      accessibilityRole="imagebutton"
+      accessibilityLabel={more > 0 ? `${label}, and ${String(more)} more` : label}
+      accessibilityHint={failed ? "Reads it again" : "Opens it full screen"}
+      onPress={failed ? retry : () => onOpen(got)}
+      style={({ pressed }) => [styles.tile, corners, { width, backgroundColor: t.fillQuiet }, pressed && styles.pressed]}
+    >
+      {got === undefined ? (
+        failed ? (
+          <Icon name="photos" size={18} color={t.secondary} />
+        ) : (
+          <SkeletonBlock width={width} height={STRIP.height} radius={0} />
+        )
+      ) : (
+        <Animated.Image source={{ uri: uriOf(got) }} style={[StyleSheet.absoluteFill, { opacity }]} resizeMode="cover" onLoad={() => setLoaded(true)} accessibilityIgnoresInvertColors />
+      )}
+      {more > 0 ? (
+        <View style={styles.more}>
+          <Text style={[type.title3, styles.moreText]}>{`+${String(more)}`}</Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -185,76 +306,147 @@ export function FileBubble({ chatKey, attachmentId, name, mime, bytes, mine }: {
 const FILE_WIDTH = 288;
 
 /**
- * A picture full screen, on black: pinch or double-tap to zoom, Share and Done over it in glass. It opens on the
- * bubble's preview and turns sharp once the picture itself is read; Share sends the picture itself.
+ * A picture full screen, on black: pinch or double-tap to zoom, Share and Done over it in glass. Opened from a strip, a
+ * swipe pages through the strip's pictures, its place under the name ("2 of 4") and a lead's caption at the foot. Each
+ * opens on its preview and turns sharp once the picture itself is read, as it shows; Share sends the picture itself.
  */
 export function ImageViewer({ image: opened, onClose }: { image: OpenedImage | null; onClose: () => void }) {
+  if (opened === null) return null;
+  return (
+    <Modal visible animationType="fade" presentationStyle="overFullScreen" transparent onRequestClose={onClose} statusBarTranslucent>
+      <ViewerPages opened={opened} onClose={onClose} />
+    </Modal>
+  );
+}
+
+function ViewerPages({ opened, onClose }: { opened: OpenedImage; onClose: () => void }) {
   const screen = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // Its buttons keep out of the iPhone Duo's side strip; the picture fills the screen under it.
   const strip = useStrip();
   const session = useSession();
   const [chrome, setChrome] = useState(true);
-  const [full, setFull] = useState<AttachmentGetOutput | PreviewRef | null>(null);
+  const set = useMemo((): readonly ViewerImage[] => opened.set ?? [{ attachmentId: opened.attachmentId, name: opened.shown?.name ?? "Photo" }], [opened]);
+  const start = Math.max(0, set.findIndex((i) => i.attachmentId === opened.attachmentId));
+  const [at, setAt] = useState(start);
+  const current = set[at] ?? set[0]!;
+  const list = useRef<FlatList<ViewerImage>>(null);
+  // Turned, the pages take the new width: the one showing stays.
+  const atNow = useRef(at);
+  atNow.current = at;
   useEffect(() => {
-    setFull(null);
-    if (opened === null) return;
-    if (opened.shown.preview !== true) return setFull(opened.shown);
+    list.current?.scrollToOffset({ offset: atNow.current * screen.width, animated: false });
+  }, [screen.width]);
+  const onPaged = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const n = Math.round(e.nativeEvent.contentOffset.x / screen.width);
+    if (n >= 0 && n < set.length) setAt(n);
+  };
+  const many = set.length > 1;
+  return (
+    <View style={styles.viewer} accessibilityViewIsModal onAccessibilityEscape={onClose}>
+      <FlatList
+        ref={list}
+        data={set}
+        horizontal
+        pagingEnabled
+        scrollEnabled={many}
+        showsHorizontalScrollIndicator={false}
+        initialScrollIndex={start}
+        getItemLayout={(_, index) => ({ length: screen.width, offset: screen.width * index, index })}
+        keyExtractor={(i) => i.attachmentId}
+        windowSize={3}
+        initialNumToRender={1}
+        onMomentumScrollEnd={onPaged}
+        renderItem={({ item, index }) => (
+          <ViewerPage
+            chatKey={opened.chatKey}
+            image={item}
+            shown={item.attachmentId === opened.attachmentId ? opened.shown : undefined}
+            current={index === at}
+            width={screen.width}
+            height={screen.height}
+            onTap={() => setChrome((c) => !c)}
+          />
+        )}
+        extraData={`${String(at)}:${String(screen.width)}`}
+      />
+      {chrome ? (
+        <View style={[styles.viewerBar, { top: insets.top + space.sm, left: space.lg + (strip?.left ?? 0), right: space.lg + (strip?.right ?? 0) }]}>
+          <Glass interactive style={styles.viewerButton}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={onClose} style={styles.viewerHit}>
+              <Icon name="close" size={17} color="#FFFFFF" weight="semibold" />
+            </Pressable>
+          </Glass>
+          <View style={styles.viewerTitle}>
+            <Text style={[type.headline, styles.viewerName]} numberOfLines={1}>
+              {current.name}
+            </Text>
+            {many ? <Text style={[type.caption, styles.viewerCount]}>{`${String(at + 1)} of ${String(set.length)}`}</Text> : null}
+          </View>
+          <Glass interactive style={styles.viewerButton}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Share"
+              onPress={() => {
+                haptics.tap();
+                void session
+                  .attachment(opened.chatKey, current.attachmentId)
+                  .then((read) => (read.ok ? shareFile(read.output) : undefined))
+                  .catch(() => undefined);
+              }}
+              style={styles.viewerHit}
+            >
+              <Icon name="share" size={18} color="#FFFFFF" weight="semibold" />
+            </Pressable>
+          </Glass>
+        </View>
+      ) : null}
+      {chrome && current.caption !== undefined && current.caption !== current.name ? (
+        <View style={[styles.viewerCaption, { bottom: insets.bottom + space.lg, left: space.lg + (strip?.left ?? 0), right: space.lg + (strip?.right ?? 0) }]} pointerEvents="none">
+          <Text style={[type.subhead, styles.viewerCaptionText]}>{current.caption}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** One picture of the viewer's: its preview at once, the picture itself once it is the one showing. */
+function ViewerPage({ chatKey, image, shown, current, width, height, onTap }: { chatKey: Key; image: ViewerImage; shown: PreviewRef | undefined; current: boolean; width: number; height: number; onTap: () => void }) {
+  const session = useSession();
+  const { got: read } = usePreview(chatKey, image.attachmentId);
+  const preview = shown ?? (read?.ok === true ? read.output : undefined);
+  const [full, setFull] = useState<AttachmentGetOutput | PreviewRef | null>(null);
+  const wants = current && full === null && preview !== undefined;
+  useEffect(() => {
+    if (!wants) return;
+    if (preview.preview !== true) return setFull(preview);
     let on = true;
-    void session.attachment(opened.chatKey, opened.attachmentId).then((read) => {
-      if (on && read.ok) setFull(read.output);
+    void session.attachment(chatKey, image.attachmentId).then((got) => {
+      if (on && got.ok) setFull(got.output);
     });
     return () => {
       on = false;
     };
-  }, [session, opened]);
-  if (opened === null) return null;
-  const image = full ?? opened.shown;
+  }, [wants, preview, session, chatKey, image.attachmentId]);
+  const showing = full ?? preview;
   return (
-    <Modal visible animationType="fade" presentationStyle="overFullScreen" transparent onRequestClose={onClose} statusBarTranslucent>
-      <View style={styles.viewer} accessibilityViewIsModal onAccessibilityEscape={onClose}>
-        <ScrollView
-          maximumZoomScale={4}
-          minimumZoomScale={1}
-          centerContent
-          showsHorizontalScrollIndicator={false}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.zoom}
-        >
-          <Pressable onPress={() => setChrome((c) => !c)} accessible={false}>
-            <Image source={{ uri: uriOf(image) }} style={{ width: screen.width, height: screen.height }} resizeMode="contain" accessibilityLabel={image.name} accessibilityIgnoresInvertColors />
-          </Pressable>
-        </ScrollView>
-        {chrome ? (
-          <View style={[styles.viewerBar, { top: insets.top + space.sm, left: space.lg + (strip?.left ?? 0), right: space.lg + (strip?.right ?? 0) }]}>
-            <Glass interactive style={styles.viewerButton}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={onClose} style={styles.viewerHit}>
-                <Icon name="close" size={17} color="#FFFFFF" weight="semibold" />
-              </Pressable>
-            </Glass>
-            <Text style={[type.headline, styles.viewerTitle]} numberOfLines={1}>
-              {image.name}
-            </Text>
-            <Glass interactive style={styles.viewerButton}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Share"
-                onPress={() => {
-                  haptics.tap();
-                  void session
-                    .attachment(opened.chatKey, opened.attachmentId)
-                    .then((read) => (read.ok ? shareFile(read.output) : undefined))
-                    .catch(() => undefined);
-                }}
-                style={styles.viewerHit}
-              >
-                <Icon name="share" size={18} color="#FFFFFF" weight="semibold" />
-              </Pressable>
-            </Glass>
-          </View>
-        ) : null}
-      </View>
-    </Modal>
+    <ScrollView
+      style={{ width, height }}
+      maximumZoomScale={4}
+      minimumZoomScale={1}
+      centerContent
+      showsHorizontalScrollIndicator={false}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.zoom}
+    >
+      {showing === undefined ? (
+        <ActivityIndicator color="#FFFFFF" />
+      ) : (
+        <Pressable onPress={onTap} accessible={false}>
+          <Image source={{ uri: uriOf(showing) }} style={{ width, height }} resizeMode="contain" accessibilityLabel={image.caption ?? image.name} accessibilityIgnoresInvertColors />
+        </Pressable>
+      )}
+    </ScrollView>
   );
 }
 
@@ -273,5 +465,13 @@ const styles = StyleSheet.create({
   viewerBar: { position: "absolute", left: space.lg, right: space.lg, flexDirection: "row", alignItems: "center", gap: space.md },
   viewerButton: { width: 44, height: 44, borderRadius: 22 },
   viewerHit: { flex: 1, alignItems: "center", justifyContent: "center" },
-  viewerTitle: { flex: 1, color: "#FFFFFF", textAlign: "center" },
+  viewerTitle: { flex: 1, alignItems: "center" },
+  viewerName: { color: "#FFFFFF", textAlign: "center" },
+  viewerCount: { color: "rgba(255,255,255,0.7)", textAlign: "center", fontVariant: ["tabular-nums"] },
+  viewerCaption: { position: "absolute", alignItems: "center" },
+  viewerCaptionText: { color: "#FFFFFF", textAlign: "center", textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6 },
+  strip: { flexDirection: "row", gap: STRIP.gap },
+  tile: { height: STRIP.height, overflow: "hidden", alignItems: "center", justifyContent: "center", borderCurve: "continuous" },
+  more: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.5)" },
+  moreText: { color: "#FFFFFF", fontVariant: ["tabular-nums"] },
 });

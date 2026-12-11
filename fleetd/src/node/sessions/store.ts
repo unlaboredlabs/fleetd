@@ -64,6 +64,8 @@ export type SessionLocal = {
   size?: { cpu: number; memGb: number };
   setup?: Plan;
   setupPending?: boolean;
+  /** SessionLaunch.desktopStart: run on the Linux desktop its agent opens on this machine. */
+  desktopStart?: string;
   /** The messages of runs whose claude never started because their hosted box didn't come up (the brief, a lead's
    * message), and the prompt of a launch started ahead of its first turn: they go to claude ahead of the next message
    * it gets. */
