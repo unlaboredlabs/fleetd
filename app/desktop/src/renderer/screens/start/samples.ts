@@ -81,6 +81,8 @@ export const SAMPLES = {
   "start-failed": { ...ready, run: { at: "fleetd", what: "Solo plan" }, start: { at: "todo", error: "fleetd's computers can't start right now, and fleetd has been told. Try again in a few minutes." } },
   // A computer of their own instead, free: its join line, then Start once it joined.
   "start-own": { ...ready, run: { at: "own", computer: { at: "line", line: LINE }, fleetd: true } },
+  // Its model's sign-in left until the computer joins, with no repo: the model step's done line still fits beside its title.
+  "start-own-later": { ...ready, repo: { at: "picked", repo: null }, model: { ...model, later: "computer" }, run: { at: "own", computer: { at: "line", line: LINE }, fleetd: true } },
   "start-own-ready": { ...ready, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
   "start-own-offline": { ...ready, run: { at: "own", computer: { at: "offline", machine: "devbox" }, fleetd: true } },
   // Self-hosted: the workspace's own machine, the lead on Antigravity.

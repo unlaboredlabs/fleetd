@@ -50,9 +50,10 @@
   min-height: 40px;
 }
 
+/* A step's title never wraps: a long done line beside it gives way instead, cut with an ellipsis. */
 .stepTitle {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 auto;
+  white-space: nowrap;
 }
 
 .open {
@@ -372,7 +373,14 @@
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-2);
+  min-width: 0;
   margin-inline-start: auto;
+}
+.endedWhat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .run {
   display: flex;

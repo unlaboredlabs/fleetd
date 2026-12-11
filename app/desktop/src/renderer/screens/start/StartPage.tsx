@@ -76,7 +76,7 @@ export interface StartActions {
 
 const TITLES: Record<StepId, string> = { repo: "Pick a repo", model: "Connect a model", start: "Start", github: "Connect GitHub", project: "Open a bot" };
 /** A plan's sign-in left for later, on the model step's done line: until when. */
-const LATER_WORDS = { checkout: "sign in after you subscribe", computer: "sign in once your computer is linked" } as const;
+const LATER_WORDS = { checkout: "sign in after checkout", computer: "sign in on your computer" } as const;
 
 export function StartPage({ view, actions = {} }: { view: StartView; actions?: StartActions }) {
   const open = currentStep(view);
@@ -135,7 +135,7 @@ function Ended({ id, view, actions }: { id: StepId; view: StartView; actions: St
     if (id === "repo" && view.repo.at === "picked") {
       return (
         <span className={s.ended}>
-          <Text tone="quiet">{view.repo.repo ?? "No repo"}</Text>
+          <Text tone="quiet" className={s.endedWhat}>{view.repo.repo ?? "No repo"}</Text>
           <Button variant="link" onClick={actions.onRepoChange}>
             Change
           </Button>
@@ -145,7 +145,7 @@ function Ended({ id, view, actions }: { id: StepId; view: StartView; actions: St
     if (id === "model" && (stepDone(view, id) || view.model.later !== undefined)) {
       return (
         <span className={s.ended}>
-          <Text tone="quiet">{view.model.later === undefined ? modelWhat(view.model) : `${PROVIDER_NAMES[view.model.picked]} · ${LATER_WORDS[view.model.later]}`}</Text>
+          <Text tone="quiet" className={s.endedWhat}>{view.model.later === undefined ? modelWhat(view.model) : `${PROVIDER_NAMES[view.model.picked]} · ${LATER_WORDS[view.model.later]}`}</Text>
           <Button variant="link" onClick={actions.onModelChange}>
             Change
           </Button>
