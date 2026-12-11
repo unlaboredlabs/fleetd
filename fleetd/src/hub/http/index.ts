@@ -16,6 +16,7 @@ import { dialRoute } from "../tailnet/route.ts";
 import { macPair, pair } from "../pair/http.ts";
 import { loginApprove, loginPoll, loginStart, logout } from "../login/http.ts";
 import { app } from "../app_ws/socket.ts";
+import { serveFile } from "../intake/file_links.ts";
 import { gzipped } from "./gzip.ts";
 import { json, type Route, type RouteContext, type SocketData } from "./route.ts";
 
@@ -29,6 +30,7 @@ export const ROUTES: [method: "GET" | "POST" | "ANY", path: string, route: Route
   ["GET", "/healthz", healthz],
   ["ANY", "/mcp", gzipped(mcp)],
   ["GET", "/app", app],
+  ["GET", "/files/{token}", serveFile],
   ["POST", "/pair", pair],
   ["POST", "/pair/mac", macPair],
   ["POST", "/login/start", loginStart],

@@ -458,8 +458,15 @@ function inProject(hub: Hub, n: number, project: ProjectRef): boolean {
     .get(n, project.machineId, project.projectId, projectKey(project));
 }
 
-/** `attachment_get`: a file of the project, for a caller who reads its machine. */
-export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): Promise<AttachmentGetOutput> {
+/**
+ * A file of the project the caller may read, as `attachment_get` and `attachment_link` find it: read on its machine,
+ * and its file shown in the bot or uploaded with the caller's key. `gone` is their not_found.
+ */
+export function readable(
+  hub: Hub,
+  caller: Caller,
+  input: { projectRef: ProjectRef; attachmentId: AttachmentId },
+): { name: string; mime: KnownAttachmentMime; bytes: number; sha256: string; path: string; gone: () => ToolError } {
   const project = input.projectRef;
   if (!allows(caller, "read", project.machineId)) throw forbidden("read", project.machineId);
   const id = input.attachmentId;
@@ -469,7 +476,14 @@ export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): 
   if (r.by !== caller.keyId && !inProject(hub, numberOf(id), project)) throw gone();
   const mime = mimeOf(r.mime);
   if (!mime) throw internalError();
-  const path = join(dir(hub), r.sha256);
+  return { name: line(r.name), mime, bytes: r.bytes, sha256: r.sha256, path: join(dir(hub), r.sha256), gone };
+}
+
+/** `attachment_get`: a file of the project, for a caller who reads its machine. */
+export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): Promise<AttachmentGetOutput> {
+  const id = input.attachmentId;
+  const r = readable(hub, caller, input);
+  const { mime, path, gone } = r;
   let bytes: Uint8Array;
   let offset: number | undefined;
   let as: KnownAttachmentMime = mime;
@@ -517,7 +531,7 @@ export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): 
   }
   return {
     attachmentId: id,
-    name: line(r.name),
+    name: r.name,
     mime: as,
     bytes: r.bytes,
     dataB64: b64(bytes),

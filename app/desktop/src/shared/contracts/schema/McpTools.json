@@ -1391,6 +1391,71 @@
       ],
       "type": "object"
     },
+    "AttachmentLinkInput": {
+      "properties": {
+        "attachmentId": {
+          "$ref": "defs.json#/$defs/AttachmentId"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    "AttachmentLinkOutput": {
+      "description": "`attachment_link`: where to fetch a file of the chat over plain HTTP, its bytes streamed with their length, rather than\nas base64 pieces over the socket. Read as `attachment_get` is; an older hub or cloud doesn't know it, and the app\nthen reads the file with attachment_get.",
+      "properties": {
+        "attachmentId": {
+          "$ref": "defs.json#/$defs/AttachmentId"
+        },
+        "bytes": {
+          "description": "The file's size: the GET's Content-Length.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "description": "When `url` stops working, epoch ms: a few minutes from now.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mime": {
+          "$ref": "defs.json#/$defs/AttachmentMime"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "description": "A GET that needs no header, the way in carried in the URL: it answers 200 with the file and its Content-Length, or\n206 for a `Range: bytes=<from>-`, so a cut download goes on from where it stopped. An absolute URL (the cloud's\nstorage), or one relative to the workspace's /app address (a hub's `files/<token>`).",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "mime",
+        "bytes",
+        "url",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
     "AttachmentPartInput": {
       "properties": {
         "dataB64": {
@@ -9964,6 +10029,12 @@
         "attachment_get.output": {
           "$ref": "#/$defs/AttachmentGetOutput"
         },
+        "attachment_link.input": {
+          "$ref": "#/$defs/AttachmentLinkInput"
+        },
+        "attachment_link.output": {
+          "$ref": "#/$defs/AttachmentLinkOutput"
+        },
         "attachment_part.input": {
           "$ref": "#/$defs/AttachmentPartInput"
         },
@@ -11438,6 +11509,8 @@
         "artifacts_list.output",
         "attachment_get.input",
         "attachment_get.output",
+        "attachment_link.input",
+        "attachment_link.output",
         "attachment_part.input",
         "attachment_part.output",
         "attachment_put.input",
