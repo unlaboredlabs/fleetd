@@ -25,7 +25,8 @@ test("a bare PATH: init lists what needs you and exits 1", async () => {
   // Its installer's own output stays hidden: the row says what it lacks. A machine with a system-wide claude (a devbox's
   // /usr/local/bin/claude, which init finds off PATH too) has nothing to install.
   if (!["/usr/local/bin/claude", "/opt/homebrew/bin/claude"].some((p) => existsSync(p))) {
-    expect(said).toContain("Claude Code didn't install: it needs curl, which isn't installed");
+    // Its installer is curl piped to bash: with neither on PATH, whichever of the two fails last is the one named.
+    expect(said).toMatch(/Claude Code didn't install: it needs (curl|bash), which isn't installed/);
   }
   // The workspace isn't running, so no pairing code is minted for an address nothing answers at.
   expect(said).toContain("app pairs once the workspace runs");
