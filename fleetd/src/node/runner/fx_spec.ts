@@ -5,7 +5,9 @@
 //
 // fx runs on a ChatGPT sign-in (`fx login codex`, kept as FX_HOME/chatgpt-auth.json) or on an OpenAI API key with an
 // endpoint of its own (`OPENAI_API_KEY`, `OPENAI_BASE_URL`), as its home's settings.json says.
+import { createHash } from "node:crypto";
 import type { Effort } from "../../shared/contracts.ts";
+import { effortsOf } from "../../shared/efforts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
 import { type AcpSpec, mcpServers } from "./antigravity_spec.ts";
 export { signInUrl } from "./sign_in_url.ts";
@@ -133,17 +135,38 @@ export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars
   return out;
 }
 
-/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
+/** The prompt cache key a session's every model call carries on the key: one per fleetd session, the same through a
+ * resume, a node's restart and the hub's, so OpenAI routes the session's calls to the cache holding its prefix. */
+export const cacheKey = (sessionId: string) => `fleetd-${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}`;
+
+/**
+ * fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
  * Ultrafast the model's requests' `service_tier` (fx sends a model's `request` fields as written). The key itself
  * never goes in the file: it names AUTH_ENV (`FLEETD_FX_API_KEY`), which the session host turns into a relay on
  * 127.0.0.1 that adds the key (./host/fx_relay.ts), so fx itself runs with no key. fx takes the home only when no one
- * else can write to it (0700). */
-export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, speed?: Speed): Record<string, unknown> {
+ * else can write to it (0700).
+ *
+ * A provider of fx's own naming knows nothing of the model, so fx would send no reasoning at all, and keep none of it
+ * through a resume: its `model_metadata` lists the levels the profile picks from (each one's request fragment, which fx
+ * adds when the session runs at it: the effort and a reasoning summary; listing them also has fx ask for the encrypted
+ * reasoning it sends back on later calls) and a fragment fx adds to every call, the session's cache key (and the
+ * speed's tier). On a ChatGPT sign-in fx's own `codex` provider sends the effort and summary itself and refuses
+ * settings of fleetd's; its cache key is the `session-id` header fx sends, the same through a resume.
+ */
+export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, sessionId: string, speed?: Speed): Record<string, unknown> {
   const id = fxModel(model) ?? model;
-  const tier = speed === undefined ? {} : { model_metadata: { [id]: { request: { service_tier: SERVICE_TIER[speed] } } } };
+  const reasoning_efforts = Object.fromEntries(effortsOf(model).map((effort) => [effort, { reasoning: { effort, summary: "auto" } }]));
+  const request = { prompt_cache_key: cacheKey(sessionId), ...(speed === undefined ? {} : { service_tier: SERVICE_TIER[speed] }) };
   return {
     provider: "openai",
-    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV }, ...tier } },
+    providers: {
+      openai: {
+        protocol: "openai-responses",
+        base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""),
+        auth: { type: "bearer", env: AUTH_ENV },
+        model_metadata: { [id]: { reasoning_efforts, request } },
+      },
+    },
     models: { openai: id },
     auto_upgrade: false,
   };

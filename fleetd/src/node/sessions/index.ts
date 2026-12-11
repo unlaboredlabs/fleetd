@@ -2068,7 +2068,7 @@ export class SessionService {
       if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${auth.endpoint} ${problem}`);
       home = join(dir, "fx");
       mkdirPrivate(home);
-      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, speed)));
+      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, row.summary.sessionId, speed)));
     }
     const acpSpec = fx.spec({
       cwd: spec.cwd,
