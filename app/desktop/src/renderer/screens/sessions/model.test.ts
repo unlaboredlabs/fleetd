@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionLine, frameSize, nodeLine, waitingFor, type SessionAction } from "./model";
+import { actionLine, frameSize, nodeLine, placeOf, waitingFor, type SessionAction } from "./model";
 
 const act = (at: number, kind: SessionAction["kind"], more: Partial<SessionAction> = {}): SessionAction => ({ at, by: "agent", kind, ...more });
 
@@ -38,5 +38,14 @@ describe("frameSize", () => {
     expect(frameSize(undefined, { width: 576, height: 1280 }, undefined)).toEqual({ width: 576, height: 1280 });
     expect(frameSize(undefined, undefined, { on: true, width: 576, height: 1280 })).toEqual({ width: 576, height: 1280 });
     expect(frameSize(undefined, undefined, { on: false, width: 576, height: 1280 })).toBeUndefined();
+  });
+});
+
+describe("placeOf", () => {
+  it("names a browser's site, and a device by what it is rather than as a browser", () => {
+    expect(placeOf({ actions: [act(0, "open", { target: "https://shop.example.com/cart" })] })).toEqual({ words: "In a browser on", site: "shop.example.com" });
+    expect(placeOf({ actions: [] })).toEqual({ words: "In a browser" });
+    expect(placeOf({ kind: "ios", actions: [] })).toEqual({ words: "On an iOS simulator" });
+    expect(placeOf({ kind: "android", actions: [act(0, "open", { target: "https://shop.example.com" })] })).toEqual({ words: "On an Android emulator" });
   });
 });

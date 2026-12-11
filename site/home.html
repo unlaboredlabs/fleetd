@@ -33,9 +33,9 @@
 })();
 </script>
 <title>fleetd: a software factory on your own machines</title>
-<meta name="description" content="fleetd is a software factory. Other tools give developers more threads; fleetd gives the whole team one lead agent.">
+<meta name="description" content="fleetd is a software factory: you tell one lead agent what you want, and agents write the code, review and test it, and merge it.">
 <meta property="og:title" content="fleetd: a software factory on your own machines">
-<meta property="og:description" content="Other tools give developers more threads. fleetd gives the whole team one lead agent.">
+<meta property="og:description" content="A software factory: you tell one lead agent what you want, and agents write the code, review and test it, and merge it.">
 <link rel="canonical" href="https://fleetd.sh/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="fleetd">
@@ -189,8 +189,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .models td{width:36%}
 .models .m{display:inline-flex;align-items:center;gap:10px}
 .models .mk{width:20px;height:20px;flex:none}
-.models .soon{display:block;font-weight:400;font-size:13px;color:var(--grey);margin-top:1px}
-.models .later td{color:var(--grey)}
 .sec .after{margin-top:16px;font-size:14px;max-width:44em}
 
 /* a clip: 1400x900 windows at 2x. The poster is the picture; the recording plays over it once it can, never with
@@ -215,20 +213,76 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .win picture,.win img,.win video{position:absolute;inset:0;display:block;width:100%;height:100%}
 .win .folded,.win video{opacity:0}
 .win:not([data-at]) .folded,.win video.on{opacity:1}
-.duo{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.6vw,20px)}
-.duo .shot img{aspect-ratio:400/556}
+/* Agents message each other: a part of the chat, the conversation around two texts between bots, at 2x. */
+.shot.relay img{aspect-ratio:710/392}
 .shot.wide img{aspect-ratio:730/348}
 .play{position:absolute;right:10px;bottom:10px;font:500 12px/1 var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:5px;padding:6px 9px;cursor:pointer;opacity:0;visibility:hidden}
 .shot.on:hover .play,.shot.ready .play,.play:focus-visible{opacity:1;visibility:visible}
 
-/* the philosophy: three lines set big, then the paragraph at a reading measure */
+/* What a software factory is: the question set big, the answer in two sentences set large (the first a step quieter),
+   then the loop itself, read left to right, shown with the app's own pieces (qa/showcase.spec.ts's "showcase still
+   factory", cut out at 2x with nothing behind them): your message; the three agents the lead starts on it, each done
+   (its row in the order's own view) once it opens its pull request; each one's pull request, in review with its checks running, then approved by three models with its checks passed; and the
+   lead's word that they merged, back under your message, closing the loop. The agents and PRs sit on cards as the
+   app's rows sit in its panel, and the wires join the pieces' edges at their middles: the message fans out to the
+   agents, each agent leads straight across to its PR, and the PRs come together down the right and back along the
+   bottom into the lead's answer, all inside the page's column. */
+.fac{padding-top:0;padding-bottom:clamp(64px,7.5vw,120px)}
+.fac p{margin-top:clamp(22px,2.4vw,34px);max-width:700px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
+.loop{--card:#17181b;--card-ring:rgba(255,255,255,.075);--wire:#4a4b50;--row:64px;--rows:12px;position:relative;display:grid;grid-template-columns:236px minmax(32px,1fr) 396px minmax(32px,1fr) 404px 32px;grid-template-rows:auto auto auto;row-gap:12px;margin:clamp(40px,4.4vw,64px) 0 0}
+[data-theme="light"] .loop{--card:#fff;--card-ring:rgba(0,0,0,.085);--wire:#bebeb8}
+.loop img{display:block;width:100%;height:auto}
+.loop .ask{grid-column:1;grid-row:2;align-self:center}
+.loop .agents{grid-column:3;grid-row:2}
+.loop .prs{grid-column:5;grid-row:2}
+.loop .done{grid-column:1/5;grid-row:3;justify-self:start;width:494px;margin-top:4px}
+.loop .done.tall{display:none}
+/* What each column is, over it, in the page's words. */
+.loop .lab{grid-row:1;align-self:end;padding:0 0 0 2px;font-size:14px;line-height:1.3;color:var(--faint);letter-spacing:-.006em}
+.loop .lab.a{grid-column:3}
+.loop .lab.p{grid-column:5}
+.loop .rows{display:grid;grid-auto-rows:var(--row);row-gap:var(--rows)}
+/* A row of the app's on a card of its own, the row's picture in the middle of it; an agent's or a PR's two states on
+   one card, done over at work and approved over in review. */
+.loop .card{display:grid;align-items:center;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--card-ring)}
+.loop .card>picture{grid-area:1/1}
+.loop .card .rv{opacity:0}
+[data-theme="light"] .loop .card{box-shadow:0 0 0 1px var(--card-ring),0 1px 2px rgba(0,0,0,.04)}
+[data-theme="light"] .loop .done img{border-radius:18px;box-shadow:0 0 0 1px var(--card-ring)}
+.loop svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.loop path{fill:none;stroke:var(--wire);stroke-width:1;stroke-linecap:butt;stroke-linejoin:round}
+/* Shown once, 500 ms after the whole of it is in view: the message, then each wire drawn at one speed and each piece as
+   its wire reaches it, each agent done as its PR shows, each PR in review first and approved a moment later
+   (home.html's script sets the delays). With reduced motion, or without the script, all of it at once, done and
+   approved. */
+.loop[data-at="wait"] .pc{opacity:0;transform:translateY(6px)}
+.loop[data-at="wait"] .card .rv{opacity:1}
+.loop[data-at="wait"] .card .ok{opacity:0}
+.loop[data-at="wait"] path{stroke-dashoffset:var(--len)}
+.loop .pc{transition:opacity .45s var(--snap),transform .6s var(--snap);transition-delay:var(--d,0ms)}
+/* At work or in review out, then done or approved in, so the two never show through each other. */
+.loop .card .rv{transition:opacity .15s linear;transition-delay:var(--f,0ms)}
+.loop .card .ok{transition:opacity .25s var(--snap);transition-delay:calc(var(--f,0ms) + 150ms)}
+.loop path{stroke-dasharray:var(--len) var(--len);transition:var(--now,stroke-dashoffset var(--t,0ms) linear var(--d,0ms))}
+/* Narrower than the loop's columns: its pieces one under another, at most their own width, without wires, and the
+   lead's answer at the column's width. */
+@media (max-width:1249px){
+  .loop{display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+  .loop>*{align-self:flex-start}
+  .loop .ask,.loop .lab{align-self:flex-start}
+  .loop .ask{width:236px;margin-bottom:12px}
+  .loop .rows{width:100%;max-width:404px}
+  .loop .lab{padding:14px 0 0 2px}
+  .loop .done{width:100%;max-width:404px;margin-top:12px}
+  .loop .done.tall{display:block}.loop .done.wide{display:none}
+  .loop .ask{order:1}.loop .lab.a{order:2}.loop .agents{order:3}.loop .lab.p{order:4}.loop .prs{order:5}.loop .done{order:6}
+  .loop svg{display:none}
+}
+/* the philosophy: one line set big, then the paragraph */
 .phil{padding-top:clamp(64px,7.5vw,120px);padding-bottom:clamp(64px,7.5vw,120px)}
 .say{font-weight:600;font-size:clamp(30px,4.03vw,58px);line-height:1;letter-spacing:-.044em;text-wrap:balance}
-.say>span{display:block}
-.say .then{color:var(--faint)}
-/* The paragraph set large: its first sentence a step quieter than the rest. */
+/* The paragraph set large, at a reading measure. */
 .phil p{margin-top:clamp(22px,2.4vw,34px);max-width:684px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.16;letter-spacing:-.022em;text-wrap:pretty}
-.phil p .then{color:var(--dim)}
 .note{padding-top:8px;padding-bottom:clamp(40px,5vw,72px);font-size:13px;color:var(--faint)}
 
 .foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;padding-top:clamp(40px,5vw,64px);padding-bottom:40px;font-size:13px;color:var(--faint)}
@@ -388,7 +442,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   .models thead tr,.models tbody tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:16px}
   .models thead th{padding-right:0}
   .models tbody th{grid-column:1/-1;width:auto;padding:14px 0 4px}
-  .models .soon{display:inline;margin:0 0 0 8px}
   .models td{width:auto;padding:4px 0 14px}
   .ways{grid-template-columns:minmax(0,1fr)}
   .ways{gap:28px}
@@ -489,12 +542,30 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </div>
 </section>
 
+<!-- What a software factory is, for a reader who hasn't met the term: what other tools leave to you, what a factory
+     does instead, then that loop shown with the app's own pieces (the showcase's request, its three writers, their PRs and
+     the lead's word that they merged; site/README.md). -->
+<section class="w fac" aria-labelledby="fac">
+  <h2 class="say" id="fac">What is a software factory?</h2>
+  <p>You tell a lead agent what you want, and it hands the work to agents that write the code in parallel. Every change is reviewed, tested and merged for you, and you step in only for decisions.</p>
+  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request and is done, its pull request in review with its checks running, then approved by three models with all 6 checks passed: Carts are saved per shopper at 8:48 AM, The web cart comes back at sign-in at 8:56 AM, and The iPhone app picks up the saved cart at 9:02 AM. Then the lead says: “#231, #232 and #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
+    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("loop").dataset.at="wait"</script>
+    <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="236" height="84" alt="" decoding="async" loading="lazy"></picture>
+    <span class="lab a pc">Three agents, in parallel</span>
+    <span class="lab p pc">Their pull requests, tested and reviewed by three models</span>
+    <div class="rows agents"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-1-done-light.webp" media="not all"><img src="/factory/agent-1-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-2-done-light.webp" media="not all"><img src="/factory/agent-2-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/agent-3-done-light.webp" media="not all"><img src="/factory/agent-3-done-dark.webp" width="396" height="26" alt="" decoding="async" loading="lazy"></picture></div></div>
+    <div class="rows prs"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-1-review-light.webp" media="not all"><img src="/factory/pr-1-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-1-ready-light.webp" media="not all"><img src="/factory/pr-1-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-2-review-light.webp" media="not all"><img src="/factory/pr-2-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-2-ready-light.webp" media="not all"><img src="/factory/pr-2-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-3-review-light.webp" media="not all"><img src="/factory/pr-3-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-3-ready-light.webp" media="not all"><img src="/factory/pr-3-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div></div>
+    <picture class="pc done wide"><source data-light srcset="/factory/done-wide-light.webp" media="not all"><img src="/factory/done-wide-dark.webp" width="494" height="62" alt="" decoding="async" loading="lazy"></picture>
+    <picture class="pc done tall"><source data-light srcset="/factory/done-light.webp" media="not all"><img src="/factory/done-dark.webp" width="404" height="84" alt="" decoding="async" loading="lazy"></picture>
+  </figure>
+</section>
+
 <!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
      sidebar, then its panel, leaving the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
 <section class="w sec simple" aria-labelledby="simple">
   <div>
     <h2 id="simple" class="vs"><span class="then">Others chase complexity.</span> <span>We chase simplicity.</span></h2>
-    <p>Most agent tools keep adding features until the whole app is bloated, and you spend your time learning it. We believe simplicity ships faster.</p>
+    <p>Each bot is one chat with its lead, and the sidebar and panel close when you don’t need them. There’s little to learn, so your time goes into the work.</p>
   </div>
   <figure class="win" id="less">
     <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("less").dataset.at="open"</script>
@@ -510,10 +581,10 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </figure>
 </section>
 
-<!-- What fleetd is, against what else there is: one lead for the whole team. -->
+<!-- What fleetd is: one lead for the whole team. -->
 <section class="w phil" aria-labelledby="phil">
-  <h2 class="say" id="phil"><span class="then">Other tools give developers more threads.</span> <span>fleetd gives the whole team one lead agent.</span></h2>
-  <p><span class="then">fleetd puts one lead on each bot.</span> It runs thousands of agents, can merge changes on its own and learns from every request, keeping all the context of your work.</p>
+  <h2 class="say" id="phil">One lead agent for the whole team.</h2>
+  <p>It runs as many agents as the work needs, can merge changes on its own and learns from every request, keeping all the context of your work.</p>
 </section>
 
 <!-- Each section's clip or still: `pnpm site:showcase` in app/desktop records them (site/README.md). Keep each alt text
@@ -555,30 +626,22 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   <div>
     <div class="who"><span class="pair"><span class="pb" data-bot="look-right"></span><span class="pb" data-bot="look-left"></span></span></div>
     <h2 id="dms">Agents message each other, in the open</h2>
-    <p>When one agent learns something another needs, it tells it directly. Every message shows on the agent’s work and in the bot’s log, with who read it and when.</p>
-    <a class="more" href="/docs/desktop-app#dms">Agents’ messages</a>
+    <p>When one bot’s lead needs something from another bot, it texts that bot’s lead directly. Your chat shows each text as one quiet line, and a tap opens it.</p>
+    <a class="more" href="/docs/bots#bots-talk">Bots talk to each other</a>
   </div>
-  <div class="duo">
-    <figure class="shot">
-      <picture>
-        <source data-light srcset="/showcase-dms-light-small.jpg 400w, /showcase-dms-light.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" media="not all">
-        <img src="/showcase-dms-dark.jpg" srcset="/showcase-dms-dark-small.jpg 400w, /showcase-dms-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="One agent’s work in the fleetd app: it asks another agent whether #214 keeps an old export, waits, picks up again when the answer comes, edits and tests, then tells three other agents what changed: two read it at their next step, and one that has finished will read it if it runs again.">
-      </picture>
-    </figure>
-    <figure class="shot">
-      <picture>
-        <source data-light srcset="/showcase-dmlog-light-small.jpg 400w, /showcase-dmlog-light.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" media="not all">
-        <img src="/showcase-dmlog-dark.jpg" srcset="/showcase-dmlog-dark-small.jpg 400w, /showcase-dmlog-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="The bot’s log of agents’ messages, newest first: who sent each to whom, when each agent read it, and one its agent never read because it had already finished.">
-      </picture>
-    </figure>
-  </div>
+  <figure class="shot relay">
+    <picture>
+      <source data-light srcset="/showcase-relay-light-small.jpg 710w, /showcase-relay-light.jpg 1420w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+      <img src="/showcase-relay-dark.jpg" srcset="/showcase-relay-dark-small.jpg 710w, /showcase-relay-dark.jpg 1420w" sizes="(min-width: 1001px) 60vw, 100vw" width="1420" height="784" loading="lazy" decoding="async" alt="storefront’s chat in the fleetd app. You asked to add Apple Pay to the checkout, and the lead says billing holds the payment keys, so it asked billing for the merchant ID. Its text to billing is one small centred line, “Message to billing” with billing’s avatar; the lead says a writer has started on the button; billing’s answer is another, “Message from billing”; then the lead says billing sent the merchant ID, the domain is verified, and #236 adds Apple Pay with a reviewer on it.">
+    </picture>
+  </figure>
 </section>
 
 <section class="w sec" aria-labelledby="screens">
   <div>
     <div class="who"><span class="pb" data-bot="needs"></span></div>
     <h2 id="screens">Watch an agent’s screen, and take over</h2>
-    <p>Agents test in a real browser or iPhone simulator while you watch. When one needs a code or a login, take over, then hand back.</p>
+    <p>Agents test in a real browser, Android emulator or iPhone simulator while you watch. When one needs a code or a login, take over, then hand back.</p>
     <a class="more" href="/docs/browser-sessions">Screens</a>
   </div>
   <figure class="shot" data-clip="screens">
@@ -596,7 +659,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <section class="w sec" aria-labelledby="models">
   <div>
     <h2 id="models">Bring the models you already pay for</h2>
-    <p>fleetd doesn’t resell model usage. Agents run on your own subscription or API key.</p>
+    <p>Agents run on your own subscription or API key, and fleetd doesn’t resell model usage.</p>
   </div>
   <div>
     <table class="models">
@@ -604,10 +667,10 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
       <tbody>
         <tr><th scope="row">Anthropic</th><td><span class="m"><img class="mk" src="/brand/models/claude.svg" alt="" width="20" height="20">Claude</span></td><td><span class="m"><svg class="mk" viewBox="0 0 92 64" aria-hidden="true"><path d="M66.4915 0H52.5029L78.0115 64H92.0001L66.4915 0Z" fill="currentColor"/><path d="M26.08 0L0.571472 64H14.8343L20.0512 50.56H46.7374L51.9543 64H66.2172L40.7086 0H26.08ZM24.6647 38.6743L33.3943 16.1829L42.1239 38.6743H24.6647Z" fill="currentColor"/></svg>Anthropic API</span></td></tr>
         <tr><th scope="row">Google</th><td><span class="m"><img class="mk" src="/brand/models/antigravity.svg" alt="" width="20" height="20">Antigravity</span></td><td><span class="m"><img class="mk" src="/brand/models/gemini.svg" alt="" width="20" height="20">Gemini API</span></td></tr>
-        <tr class="later"><th scope="row">OpenAI <span class="soon">Coming soon</span></th><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>ChatGPT</span></td><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>OpenAI API</span></td></tr>
+        <tr><th scope="row">OpenAI</th><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>ChatGPT</span></td><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>OpenAI API</span></td></tr>
       </tbody>
     </table>
-    <p class="after">Your agents run on what you connect. A subscription keeps its own usage limits; a key is billed by its provider. fleetd adds nothing on top.</p>
+    <p class="after">A subscription keeps its own usage limits, and a key is billed by its provider. fleetd adds nothing on top.</p>
   </div>
 </section>
 
@@ -1262,6 +1325,114 @@ var fleetdMedia={};
     }, { threshold: [0, 0.99, 1] });
     watch.observe(duo);
     calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); opened(); } });
+  }
+
+  // ---- What is a software factory: the wires between the loop's pieces, drawn from where the pieces are (again on a
+  // resize), and the loop shown once, 500 ms after the whole of it is in view. Each wire is drawn at one speed, so the
+  // three that share the left trunk run down it together; each piece shows as its wire reaches it.
+  {
+    const loop = document.getElementById("loop");
+    const SPEED = 0.4; // px per ms
+    const R = 10; // a wire's turn
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("aria-hidden", "true");
+    loop.append(svg);
+    const pcs = (sel) => [...loop.querySelectorAll(sel)];
+    const draw = () => {
+      svg.replaceChildren();
+      // A new wire takes its length once it is in the page: without a transition, so it starts where it is to be.
+      svg.style.setProperty("--now", "none");
+      if (getComputedStyle(svg).display === "none") return;
+      const o = loop.getBoundingClientRect();
+      // Where a piece rests: before it rises (and while it does) it sits a few px lower, so its translate is taken out.
+      const shift = (el) => {
+        let x = 0, y = 0;
+        for (let e = el; e && e !== loop; e = e.parentElement) {
+          const t = getComputedStyle(e).transform;
+          if (t !== "none") { const m = new DOMMatrixReadOnly(t); x += m.m41; y += m.m42; }
+        }
+        return { x, y };
+      };
+      const box = (el) => { const r = el.getBoundingClientRect(), s = shift(el); return { l: r.left - s.x - o.left, r: r.right - s.x - o.left, y: (r.top + r.bottom) / 2 - s.y - o.top }; };
+      const ask = box(loop.querySelector(".ask img")), done = box(loop.querySelector(".done.wide img"));
+      const agentEls = pcs(".agents .card"), prEls = pcs(".prs .card");
+      const agents = agentEls.map(box), prs = prEls.map(box);
+      // Whole pixels and a half, so a 1 px wire lands on one row of device pixels at 1x and two at 2x.
+      const h = (v) => Math.round(v) + 0.5;
+      // A wire's ends on whole pixels, square, so it stops at the edge of what it joins.
+      const e = (v) => Math.round(v);
+      // The trunks halfway across the gaps they cross; the right one as far out from the PRs.
+      const xl = h((ask.r + agents[0].l) / 2), xr = h(prs[0].r + 16);
+      const y0 = h(ask.y);
+      const wire = (d, delay) => {
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        p.setAttribute("d", d);
+        svg.append(p);
+        const len = Math.ceil(p.getTotalLength()) + 1;
+        p.style.setProperty("--len", String(len));
+        p.style.setProperty("--t", `${Math.round(len / SPEED)}ms`);
+        p.style.setProperty("--d", `${Math.round(delay)}ms`);
+        return len / SPEED;
+      };
+      const at = (el, ms) => el.style.setProperty("--d", `${Math.round(ms)}ms`);
+      // A turn from going along x to going along y and on: R, or less where the two are closer than that.
+      const turn = (x, y, toY) => { const r = Math.min(R, Math.abs(toY - y)); const s = Math.sign(toY - y); return r === 0 ? "" : `Q${x} ${y} ${x} ${y + s * r}`; };
+      at(loop.querySelector(".ask"), 0);
+      // Out of the message, down (and up) the trunk, and into each agent's card.
+      const fan = 420;
+      at(loop.querySelector(".lab.a"), fan);
+      let last = 0;
+      agents.forEach((a, i) => {
+        const y = h(a.y), s = Math.sign(y - y0), r = Math.min(R, Math.abs(y - y0) / 2);
+        const d = s === 0 ? `M${e(ask.r)} ${y0}H${e(a.l)}` : `M${e(ask.r)} ${y0}H${xl - r}Q${xl} ${y0} ${xl} ${y0 + s * r}V${y - s * r}Q${xl} ${y} ${xl + r} ${y}H${e(a.l)}`;
+        const took = wire(d, fan);
+        at(agentEls[i], fan + took - 140);
+        last = Math.max(last, fan + took);
+      });
+      // Across from each agent to its PR, one after another; each PR in review, then approved.
+      const across = last + 240;
+      at(loop.querySelector(".lab.p"), across - 100);
+      let approved = 0;
+      agents.forEach((a, i) => {
+        const y = h(a.y), start = across + i * 420;
+        const took = wire(`M${e(a.r)} ${y}H${e(prs[i].l)}`, start);
+        const shown = start + took - 140;
+        at(prEls[i], shown);
+        // Its agent done as its PR opens, as a writer is.
+        for (const pic of agentEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(shown + 200)}ms`);
+        approved = Math.max(approved + 520, shown + 900);
+        for (const pic of prEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(approved)}ms`);
+      });
+      // Out of each PR and down the right into the lead's answer, together, once all three are approved.
+      const join = approved + 420;
+      let end = 0;
+      const yd = h(done.y);
+      prs.forEach((p) => {
+        const y = h(p.y), r = Math.min(R, (yd - y) / 2);
+        end = Math.max(end, join + wire(`M${e(p.r)} ${y}H${xr - r}Q${xr} ${y} ${xr} ${y + r}V${yd - r}Q${xr} ${yd} ${xr - r} ${yd}H${e(done.r)}`, join));
+      });
+      at(loop.querySelector(".done.wide"), end - 140);
+      getComputedStyle(svg.lastChild).strokeDashoffset;
+      svg.style.removeProperty("--now");
+    };
+    draw();
+    let w = innerWidth;
+    addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; draw(); } });
+    addEventListener("load", draw, { once: true });
+    if (document.fonts) document.fonts.ready.then(draw);
+    if (loop.dataset.at === "wait") {
+      const show = () => { delete loop.dataset.at; };
+      const watch = new IntersectionObserver((es) => {
+        // The whole of it, or as much as the window holds where it is taller (one column on a phone).
+        if (es[es.length - 1].intersectionRatio < Math.min(0.99, innerHeight / loop.offsetHeight - 0.02)) return;
+        watch.disconnect();
+        const start = performance.now();
+        const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((d) => addEventListener("load", d, { once: true }));
+        ready.then(() => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(show)), Math.max(0, 500 - (performance.now() - start))));
+      }, { threshold: Array.from({ length: 51 }, (_, i) => i / 50).concat(0.99) });
+      watch.observe(loop);
+      calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); show(); } });
+    }
   }
 
   // ---- Others chase complexity. We chase simplicity: the window closes its sidebar, then its panel, once, 500 ms after

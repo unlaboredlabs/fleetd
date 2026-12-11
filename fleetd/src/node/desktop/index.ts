@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { join } from "node:path";
 import type { HostCheck } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import type { BrowserCallFrame, BrowserControlFrame, BrowserInputFrame, BrowserWatchFrame } from "../../shared/screens_wire.ts";
+import type { BrowserCallFrame, BrowserControlFrame, BrowserInputFrame, BrowserRtcFrame, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { SessionsArea } from "../api.ts";
 import { hubCall, type Node, toHub } from "../browser/node.ts";
 import { findFfmpeg, Steps } from "../browser/record.ts";
@@ -801,11 +801,10 @@ export function start(node: Node, given?: Desktops): Desktops {
     ["browser_watch", (f: unknown) => d.watch(f as BrowserWatchFrame)],
     ["browser_input", (f: unknown) => d.input(f as BrowserInputFrame)],
     ["browser_control", (f: unknown) => d.control(f as BrowserControlFrame)],
+    ["browser_rtc", (f: unknown) => d.rtc(f as BrowserRtcFrame)],
   ] as const) {
     const before = link.handler(tag);
-    link.on(tag, (frame, ctx) => {
-      if (!mine(frame)) before?.(frame, ctx);
-    });
+    link.on(tag, (frame, ctx) => (mine(frame) ? true : before?.(frame, ctx)));
   }
   node.area("hb").contribute(async (hb) => {
     hb.steps.push(...d.steps());

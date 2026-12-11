@@ -619,8 +619,23 @@ export class BrowserBroker {
       void this.report(session, "live");
     };
     session.outgoingHook = outgoing;
-    session.recording = { to: recording, steps: this.steps_ };
-    entry.browser.rtcLink?.record(Boolean(recording.video));
+    const localVideo = Boolean(entry.browser.rtcLink && recording.boxVideoPort);
+    session.recording = {
+      to: localVideo
+        ? {
+            key: recording.key,
+            note: recording.note,
+            boxVideoPort: recording.boxVideoPort,
+            append: (file, line) => recording.append(file, line),
+            filled: (count) => recording.filled(count),
+            end: (ended, scrub, atMs) => recording.end(ended, scrub, atMs),
+          }
+        : recording,
+      steps: this.steps_,
+    };
+    if (localVideo) entry.browser.rtcLink?.recordPort(recording.boxVideoPort!, session.offsetMs() > 0, session.offsetMs());
+    else entry.browser.rtcLink?.record(Boolean(recording.video));
+    if (session.credentialsFilled > 0) entry.browser.rtcLink?.sealed(true);
     entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
     this.watchDrop(thread, entry);
@@ -666,7 +681,12 @@ export class BrowserBroker {
       entry.gen += 1;
       entry.browser = { ...again, handle };
       entry.rtcPeers?.clear();
-      again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
+      if (entry.session.recording?.to.boxVideoPort) {
+        again.rtcLink?.recordPort(entry.session.recording.to.boxVideoPort, true, entry.session.offsetMs());
+      } else {
+        again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
+      }
+      if (entry.session.credentialsFilled > 0) again.rtcLink?.sealed(true);
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
@@ -772,6 +792,7 @@ export class BrowserBroker {
       if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
       open.legacy.release();
     }
+    open.browser.rtcLink?.recordPort(null);
     const r = session.recording;
     const endedAt = new Date().toISOString();
     if (!r) {
@@ -784,8 +805,14 @@ export class BrowserBroker {
   }
 
   /** A session's meta with how many values it filled, after a fill. */
+  /** Notifies the in-box RTC bridge immediately when a session is sealed so URLs redact before any redirect or fill report. */
+  sealRtc(session: Session): void {
+    this.entryById(session.id)?.browser.rtcLink?.sealed(true);
+  }
+
   filledMeta(session: Session): void {
     session.recording?.to.filled(session.credentialsFilled);
+    if (session.credentialsFilled > 0) this.entryById(session.id)?.browser.rtcLink?.sealed(true);
     this.host.changed?.(session.threadId);
   }
 
