@@ -67,6 +67,9 @@ export const CAP_MCP_TAILNET = "mcp_tailnet";
 /** The node's session summaries carry `backgroundUntil` (its agent's commands in the background whose exit may still
  * wake it), so one without it has none. */
 export const CAP_BACKGROUND_UNTIL = "background_until";
+/** The node takes `node_action` git_identity: the commit author the workspace took from its linked GitHub account, for
+ * its agents' commits, where its own author was derived (FLEETD_GIT_IDENTITY_DERIVED) or is unset. */
+export const CAP_GIT_IDENTITY = "git_identity";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";
@@ -371,7 +374,8 @@ export type NodeActionKind =
   | "rejoin"
   | "mac_ended"
   | "mac_sims"
-  | "mac_phone";
+  | "mac_phone"
+  | "git_identity";
 
 /** The build a node updates to. With `build` and `sha256`, the build's own release and its checksums (the rollout's
  * pick, D701), which a node from before rollouts ignores, taking the channel's newest. Edge goes out as `nightly`, its name before D203. `flavour` is the hub's own: a node on
@@ -422,6 +426,9 @@ export type NodeAction = {
    * nothing used them for a while. An older node answers that it doesn't know the action, and sweeps them after its
    * FOLDER_DAYS. */
   tasks?: string[];
+  /** `git_identity`: the commit author for the node's agents, from the workspace's linked GitHub account
+   * (`login <id+login@users.noreply.github.com>`), as it links and when it changes. */
+  identity?: { name: string; email: string };
 };
 
 /** How long a `hold` lasts unless the hub asks again. */

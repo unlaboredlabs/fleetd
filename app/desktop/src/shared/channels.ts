@@ -179,8 +179,10 @@ export const IPC = {
    */
   mcpOauthClientSubmit: "mcp:oauth-client-submit",
   /**
-   * invoke(GithubAppRequest) → CallOutcome. Main posts the hub's App manifest to GitHub from a loopback page, catches
-   * GitHub's code there and calls github_app_create; `cancelled` when the admin stops waiting.
+   * invoke(GithubAppRequest) → CallOutcome. Connect GitHub, self-hosted, in one trip (main/github.ts): main makes the
+   * workspace's App from the hub's manifest, installs it and signs the admin in to it, through one loopback port, and
+   * answers with github_app_get once it is done; else a failure whose code says how it ended (`cancelled`, `taken`,
+   * `approval`, `timeout`, `failed`), in one plain line.
    */
   githubAppCreate: "github:app-create",
   /** invoke() → void. Stops waiting for GitHub to send the App back, or a person's sign-in, if either is under way. */

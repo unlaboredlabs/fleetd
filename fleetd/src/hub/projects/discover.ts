@@ -27,6 +27,7 @@ import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
 import { eligibleLeadMachines } from "../leads/placement.ts";
+import { githubApps } from "../github_app/index.ts";
 import { link } from "../link/index.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { store } from "../store/hub_store.ts";
@@ -395,8 +396,54 @@ export async function discover(hub: Hub, caller: Caller, input: ProjectDiscoverI
   };
 }
 
-/** `gh repo list` on the hub, else on `fallback`'s node. */
+/**
+ * `gh repo list` on the hub, else on `fallback`'s node, with the repositories the workspace's GitHub App is installed
+ * on: most recently pushed first. The App's list stands alone where gh is logged in nowhere.
+ */
 async function ghList(hub: Hub, fallback: MachineId | undefined, scans: MachineRepos[]): Promise<GitHubRepos> {
+  const [gh, app] = await Promise.all([ghOnly(hub, fallback, scans), appList(hub, scans)]);
+  if (app === undefined) return gh;
+  const seen = new Set(app.repos.map((r) => r.repo.toLowerCase()));
+  const repos = [...app.repos, ...gh.repos.filter((r) => !seen.has(r.repo.toLowerCase()))];
+  repos.sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""));
+  const owners = [...app.owners, ...gh.owners.filter((o) => !app.owners.includes(o))];
+  // gh's problem matters only while the App lists nothing either.
+  if (app.repos.length === 0) return { ...gh, owners };
+  return { ghOn: gh.ghOn ?? "app", owners, repos };
+}
+
+/** The App's repositories as candidates; undefined without an App, or when GitHub doesn't answer. */
+async function appList(hub: Hub, scans: MachineRepos[]): Promise<{ owners: string[]; repos: GitHubCandidate[] } | undefined> {
+  let listed: Awaited<ReturnType<ReturnType<typeof githubApps>["repoList"]>>;
+  try {
+    listed = await githubApps(hub).repoList();
+  } catch (e) {
+    console.warn(`project_discover: the GitHub App's repositories not read: ${(e as Error).message}`);
+    return undefined;
+  }
+  if (listed === undefined) return undefined;
+  const repos = listed.repos
+    .filter((r) => isRepo(r.repo))
+    .map((r) => ({
+      repo: r.repo,
+      url: r.url,
+      private: r.private,
+      ...(r.description !== undefined ? { description: jsPrefix(r.description, 300) } : {}),
+      ...(r.pushedAt !== undefined ? { pushedAt: r.pushedAt } : {}),
+      checkouts: checkoutsOf(scans, r.repo),
+    }));
+  return { owners: listed.owners, repos };
+}
+
+const checkoutsOf = (scans: MachineRepos[], repo: string) =>
+  scans.flatMap((s) =>
+    s.repos
+      .filter((f) => f.repo === repo)
+      .map((f) => ({ machineId: s.machineId, path: f.path, ...(f.projectId !== undefined ? { projectId: f.projectId } : {}) })),
+  );
+
+/** `gh repo list` on the hub, else on `fallback`'s node. */
+async function ghOnly(hub: Hub, fallback: MachineId | undefined, scans: MachineRepos[]): Promise<GitHubRepos> {
   let listed = await addingGh(hub).repoList();
   let ghOn: string | undefined = "hub";
   if (listed.problem !== undefined && fallback !== undefined && repoNode(hub, fallback) === undefined) {
@@ -421,11 +468,7 @@ async function ghList(hub: Hub, fallback: MachineId | undefined, scans: MachineR
   for (const r of listed.repos as GhRepo[]) {
     const repo = r.nameWithOwner;
     if (!isRepo(repo)) continue;
-    const checkouts = scans.flatMap((s) =>
-      s.repos
-        .filter((f) => f.repo === repo)
-        .map((f) => ({ machineId: s.machineId, path: f.path, ...(f.projectId !== undefined ? { projectId: f.projectId } : {}) })),
-    );
+    const checkouts = checkoutsOf(scans, repo);
     repos.push({
       repo,
       url: r.url,

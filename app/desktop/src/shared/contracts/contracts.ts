@@ -4082,9 +4082,9 @@ export type GitHubPrUrl = string;
 /** GitHub repository as owner/name */
 export type GitHubRepo = string;
 
-/** The `gh repo list` part of `project_discover`. */
+/** The GitHub part of `project_discover`: `gh repo list` and the workspace's GitHub App's repositories, most recently pushed first. */
 export type GitHubRepos = {
-  /** Where gh ran: "hub" (the hub machine) or a machine id. Absent when gh is logged in nowhere. */
+  /** Where the list came from: "hub" (gh on the hub machine), a machine id (gh there), or "app" (the workspace's GitHub App alone). Absent when neither lists anything. */
   ghOn?: string;
   /** The login and the orgs listed, in order. */
   owners: string[];
@@ -4128,6 +4128,8 @@ export type GithubAppCreateInput = {
 
 export type GithubAppCreateOutput = {
   app: GithubApp;
+  /** GitHub's page that installs it on the repositories the admin picks; a `state` of the caller's own comes back with the sign-in after it. */
+  installUrl?: string;
   next?: string;
   truncated?: boolean;
 };
@@ -4153,6 +4155,11 @@ export type GithubAppGetOutput = {
 };
 
 export type GithubAppManifestInput = {
+  /**
+   * Where GitHub sends the admin's sign-in right after they install the App: the same trip's loopback port, so creating,
+   * installing and connecting is one trip. Absent: the port-less loopback only.
+   */
+  callback?: GithubLoopback;
   /** What the admin's GitHub shows it as: `fleetd on <host>`. GitHub may ask for another when it is taken. */
   name: GithubAppName;
   /** Make it in this organization; absent: in the admin's own account. */
@@ -4164,6 +4171,8 @@ export type GithubAppManifestInput = {
 export type GithubAppManifestOutput = {
   /** The manifest, JSON. */
   manifest: string;
+  /** The App's name in the manifest: the one asked for, or `<name> 2`, `<name> 3`… when GitHub has an App by that name already. */
+  name?: string;
   next?: string;
   /** GitHub's page to post the manifest to, as a form field `manifest`, with a `state` of the caller's own. */
   postTo: string;
@@ -4202,8 +4211,8 @@ export type GithubCode = string;
 export type GithubConnectInput = {
   /** From GitHub's redirect. */
   code: GithubCode;
-  /** The PKCE verifier whose challenge the sign-in was opened with. */
-  codeVerifier: PkceVerifier;
+  /** The PKCE verifier whose challenge the sign-in was opened with; absent for the sign-in GitHub opens itself right after an install. */
+  codeVerifier?: PkceVerifier;
   /** The loopback address the code was sent to. */
   redirectUri: GithubLoopback;
 };

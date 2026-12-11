@@ -180,20 +180,14 @@
       "parts": [
         {
           "links": [],
-          "note": "On Settings › Workspace › Connections: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.",
-          "title": "Create the workspace's GitHub App",
-          "values": [
-            {
-              "command": true,
-              "label": "Or on the workspace's machine, from a terminal",
-              "value": "fleetd github-app create"
-            }
-          ]
+          "note": "In Settings › Workspace › Connections: one trip to GitHub makes the workspace's own App, installs it on the repositories you pick and signs you in.",
+          "title": "Connect GitHub",
+          "values": []
         },
         {
           "links": [],
-          "note": "Then each person connects their own GitHub in Settings › Account › GitHub, so the PRs of their orders open as them.",
-          "title": "Install it on the repositories fleetd works on",
+          "note": "In Settings › Account › GitHub, so the PRs of their orders open as them.",
+          "title": "Everyone else connects their own GitHub",
           "values": []
         }
       ],
@@ -215,7 +209,7 @@
           "label": "gh on the workspace's machine"
         }
       ],
-      "why": "The workspace opens PRs, reads their CI and merges them."
+      "why": "Agents open PRs on your repositories, and fleetd merges them once their checks pass."
     },
     {
       "fields": [],
@@ -514,10 +508,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -549,10 +543,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -647,10 +641,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -683,10 +677,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -719,10 +713,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
