@@ -406,6 +406,10 @@ export const freeLine = (state: BillingState, nowMs: number): string | null => {
   return f.expires !== null && Date.parse(f.expires) <= nowMs ? `Your free ${grant} has ended` : `Your free ${grant} is used up`;
 };
 
+/** Get started's run step on the free $1: "free $1 to start" until any of it is used, then what is left of it. */
+export const freeRunWord = (free: BillingFree, currency = "usd"): string =>
+  free.leftCents >= free.grantCents ? `free ${money(free.grantCents, currency)} to start` : `${money(Math.max(0, free.leftCents), currency)} of your free ${money(free.grantCents, currency)} left`;
+
 /** Whether the free $1 is all gone: then Billing's plan button reads Subscribe. */
 export const freeSpent = (state: BillingState): boolean => state.free != null && state.free.leftCents <= 0;
 

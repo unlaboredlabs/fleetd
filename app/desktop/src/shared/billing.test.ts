@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capFromInput, capToInput, freeLine, freeSpent, readBilling, readCap, readPage, readLimit, readWarningsOn, type BillingState } from "./billing";
+import { capFromInput, capToInput, freeLine, freeRunWord, freeSpent, readBilling, readCap, readPage, readLimit, readWarningsOn, type BillingState } from "./billing";
 import { heldLine } from "./provided";
 import { BILLING_SAMPLES, SAMPLE_NOW, type BillingSample } from "./billing.samples";
 
@@ -25,6 +25,9 @@ describe("the service's billing answer", () => {
     expect(free.free).toEqual(given);
     expect(freeLine(free, SAMPLE_NOW)).toBe("$0.62 of your free $1 left · ends Nov 18");
     expect(freeSpent(free)).toBe(false);
+    // Get started's run step: untouched, then what is left.
+    expect(freeRunWord({ ...given, leftCents: 100 })).toBe("free $1 to start");
+    expect(freeRunWord(given)).toBe("$0.62 of your free $1 left");
     const spent = { ...free, free: { ...given, leftCents: 0 } };
     expect(freeLine(spent, SAMPLE_NOW)).toBe("Your free $1 is used up");
     expect(freeSpent(spent)).toBe(true);

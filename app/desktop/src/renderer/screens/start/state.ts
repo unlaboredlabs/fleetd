@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MachineJoinOutput } from "../../../shared/contracts";
 import type { CloudRepo } from "../../../shared/cloud";
-import { topLine } from "../../../shared/billing";
+import { freeRunWord, topLine } from "../../../shared/billing";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { selectShownProjects } from "../../src/data/selectors";
@@ -223,7 +223,7 @@ export function useStart(
     : own
     ? { at: "own", computer, fleetd: provided !== undefined && listed.length === 0 }
     : held === null && provided !== undefined
-      ? { at: "fleetd", what: provided.plan !== null ? `${provided.plan.name} plan` : `${dollars(Math.max(0, provided.credits.leftCents))} of credits` }
+      ? { at: "fleetd", what: provided.plan !== null ? `${provided.plan.name} plan` : provided.free != null ? freeRunWord(provided.free, provided.currency) : `${dollars(Math.max(0, provided.credits.leftCents))} of credits` }
       : {
           at: "buy",
           plans,
