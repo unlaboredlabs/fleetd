@@ -31,6 +31,7 @@ import { hubCall, type Node, toHub } from "../browser/node.ts";
 import { router as sessionRoute } from "../session_route/index.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { agentEnv, binDir, findAgentDevice, install as installAgentDevice, pluginDir, release, writeConfig, VERSION as AGENT_DEVICE_VERSION } from "./agent_device.ts";
+import { removeForwarder } from "../mac_tool/shim.ts";
 import { killLeftovers, type Lent, Pool } from "./emulator.ts";
 import { deviceInput, Pump } from "./live.ts";
 import { type Answer, router, type Screens } from "./router.ts";
@@ -330,6 +331,8 @@ export class Devices implements Screens {
     const serial = lent.emulator.serial;
     try {
       writeConfig(this.home, thread, serial);
+      // Take agent-device over from any held Mac simulator/iPhone forwarder on PATH.
+      removeForwarder(this.home, thread);
     } catch (e) {
       lent.release();
       throw new ToolError("failed", `The node could not point agent-device at the emulator: ${(e as Error).message}.`, "try session_start again");
@@ -353,6 +356,14 @@ export class Devices implements Screens {
     this.sessions.set(thread, session);
     this.devs.set(id, new AndroidDevice(emulatorAdb(sdk, serial)));
     session.step("session_start", { purpose, kind: "android", serial }, true, undefined, 0);
+    void lent.emulator.exited?.then((why) => {
+      if (this.sessions.get(thread) !== session) return;
+      console.warn(`android session ${session.id} (${serial}) emulator exited unexpectedly: ${why}`);
+      this.sessions.delete(thread);
+      session.step("device_gone", { serial, why }, false, undefined, 0);
+      session.setNote(`the Android emulator exited unexpectedly (${why})`);
+      void this.close(session).catch(() => {});
+    });
     void this.report(session, "live");
     return { sessionId: session.id, serial, startMs: Math.round(performance.now() - started) };
   }

@@ -136,8 +136,9 @@ export async function route(hub: Hub, caller: LeadCaller, call: SessionRouteCall
     );
   }
   const all = runners(hub).map((r) => r.runner);
-  // Across machines only from an agent's node that seals its session's secrets to the runner.
-  const remote = remoteOn(hub.db.conn) && link(hub).can(origin, CAP_SESSION_SEAL);
+  // Across machines only from an agent's node that seals its session's secrets to the runner; Android stays on the
+  // agent's own machine because agent-device and adb drive a local emulator, never one on another machine.
+  const remote = host !== "android" && remoteOn(hub.db.conn) && link(hub).can(origin, CAP_SESSION_SEAL);
   // iOS simulators are a Mac machine's (D298): `mac sim start` there, or how the team gets one while it has none.
   if (host === "ios") {
     if (macMachine(hub) === undefined) throw new ToolError("failed", NO_MAC, noMacFix());

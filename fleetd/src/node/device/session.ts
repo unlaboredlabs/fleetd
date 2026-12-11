@@ -143,7 +143,7 @@ export class Session {
     return this.noteText;
   }
 
-  private setNote(note: string): void {
+  setNote(note: string): void {
     this.noteText = this.noteText === undefined ? note : `${this.noteText}; ${note}`;
   }
 

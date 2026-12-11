@@ -19,6 +19,8 @@ export class Emulator {
   /** scrcpy's server is on it already (the pool pushed it while the copy waited). */
   pushed = false;
   readonly serial: string;
+  /** Resolves when the emulator process exits, with a short reason (signal or exit code, and any error lines). */
+  readonly exited: Promise<string>;
   /** The emulator's first error lines, to say why a boot failed. */
   private readonly said: string[] = [];
 
@@ -28,7 +30,12 @@ export class Emulator {
   ) {
     this.serial = `emulator-${port}`;
     // Keep draining its output, or the emulator blocks once a pipe fills; its errors say why a boot failed.
-    for (const out of [child.stdout, child.stderr]) void this.drain(out);
+    const drains = [child.stdout, child.stderr].map((out) => this.drain(out));
+    this.exited = Promise.all([child.exited, ...drains]).then(([code]) => {
+      const how = child.signalCode ? `killed by ${child.signalCode}` : `exited with code ${code}`;
+      const said = this.saidText();
+      return said ? `${how}: ${said}` : how;
+    });
   }
 
   private async drain(out: ReadableStream<Uint8Array>): Promise<void> {
@@ -188,7 +195,11 @@ export function killLeftovers(sdk: Sdk): number {
 
 /** A copy a session holds: `release` kills it and gives its port back to the pool. One in an agent's hosted box
  * (../place/box_android.ts) also tells the box whose turn it is (`control`): the agent's agent-device runs there. */
-export type Lent = { emulator: Pick<Emulator, "serial" | "pushed">; release(): void; control?(human: boolean): void };
+export type Lent = {
+  emulator: Pick<Emulator, "serial" | "pushed"> & { exited?: Promise<string> };
+  release(): void;
+  control?(human: boolean): void;
+};
 
 /** Booted copies waiting for a session: taking one costs no boot, and the pool boots a new one behind it. */
 export class Pool {
