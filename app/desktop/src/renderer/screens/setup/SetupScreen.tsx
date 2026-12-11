@@ -467,7 +467,7 @@ function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
         </Text>
         <Text as="p" tone="quiet">
           {left === 0
-            ? `${bot ? "Say hi to your bot's lead." : "Add a bot and say hi to its lead."} The rest waits under More in ${settingsPath(cloud, "Setup guide")}.`
+            ? `${bot ? "Say hi to your bot." : "Add a bot and say hi."} The rest waits under More in ${settingsPath(cloud, "Setup guide")}.`
             : leftLine(left)}
         </Text>
         <StepSummary items={main} />
