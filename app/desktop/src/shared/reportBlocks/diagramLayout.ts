@@ -231,6 +231,11 @@ function hits(c: readonly [Point, Point, Point, Point], b: Box): boolean {
   return false;
 }
 
+/** Whether the straight, upright or level segment `p`–`q` passes through `b`, a little inside its border. */
+function crosses(p: Point, q: Point, b: Box): boolean {
+  return Math.max(p.x, q.x) > b.x + 2 && Math.min(p.x, q.x) < b.x + b.w - 2 && Math.max(p.y, q.y) > b.y + 2 && Math.min(p.y, q.y) < b.y + b.h - 2;
+}
+
 /** A path through `points` with its corners rounded. */
 function rounded(points: readonly Point[], r: number): string {
   let path = `M${fmt(points[0]?.x ?? 0)},${fmt(points[0]?.y ?? 0)}`;
@@ -294,6 +299,10 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
 
   const box: Box[] = d.nodes.map(() => ({ x: 0, y: 0, w: 0, h }));
   const groups: PlacedGroup[] = [];
+  /** Each group's band, beside `groups`. */
+  const groupBand: number[] = [];
+  /** Where each band starts, its label included. */
+  const bandAt: number[] = [];
   let cursor = 0;
   let width = 0;
 
@@ -307,6 +316,7 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     width = x;
     bands.forEach((g, b) => {
       const labelY = cursor;
+      bandAt.push(cursor);
       if (g !== undefined) cursor += bandLabel;
       const top = cursor;
       const stack = (k: number) => k * h + Math.max(0, k - 1) * orderGap;
@@ -342,7 +352,10 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
           if (bx !== undefined) bx.y = start + i * (h + orderGap);
         });
       }
-      if (g !== undefined) groups.push({ group: g, x: 0, y: top, w: width, h: bandH, labelY });
+      if (g !== undefined) {
+        groups.push({ group: g, x: 0, y: top, w: width, h: bandH, labelY });
+        groupBand.push(b);
+      }
       cursor = top + bandH + (b < bands.length - 1 ? between : 0);
     });
   } else {
@@ -350,6 +363,7 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     let bandWidths: number[] = [];
     bands.forEach((g, b) => {
       const labelY = cursor;
+      bandAt.push(cursor);
       if (g !== undefined) cursor += bandLabel;
       const top = cursor;
       const present: number[] = [];
@@ -360,7 +374,10 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
       });
       const bw = Math.max(0, ...present.map((r) => cell(b, r).length * allW + (cell(b, r).length - 1) * orderGap));
       bandWidths = [...bandWidths, bw];
-      if (g !== undefined) groups.push({ group: g, x: 0, y: top, w: 0, h: cursor - top, labelY });
+      if (g !== undefined) {
+        groups.push({ group: g, x: 0, y: top, w: 0, h: cursor - top, labelY });
+        groupBand.push(b);
+      }
       cursor += b < bands.length - 1 ? between : 0;
     });
     width = Math.max(0, ...bandWidths);
@@ -377,8 +394,6 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     }
     groups.forEach((g, i) => (groups[i] = { ...g, w: width }));
   }
-  const height = cursor;
-
   // Edges: which side each leaves and enters by, then the ports spread along each side.
   const at = (u: number, side: Side, off: number) => {
     const b = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
@@ -395,9 +410,11 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
   };
   const dir = DIR;
 
-  // An edge whose curve would cut through another box runs around them all instead, in a lane past their far side
-  // (right going down, below going right): a box a line passes under reads as a step it doesn't take.
-  const lanes = new Map<number, number>();
+  // An edge whose curve would cut through another box runs around them instead, in a lane past the far side of the
+  // boxes it passes (below going right, right going down): a box a line passes through reads as a step it doesn't
+  // take. Each end reaches the lane straight from its box's far side when no box stands in the way, else through the
+  // gap beside its rank, where no box sits.
+  const detours = new Map<number, { lane: number; low: number; out: boolean; into: boolean }>();
   const sideOf = (u: number, v: number): [Side, Side] => {
     const a = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
     const b = box[v] ?? { x: 0, y: 0, w: 0, h: 0 };
@@ -413,19 +430,61 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     if (b.x + b.w <= a.x) return ["left", "right"];
     return ["right", "right"];
   };
-  const sides = pairs.map(([u, v], i): [Side, Side] => {
+  const direct = pairs.map(([u, v], i): [Side, Side] => {
     const s = sideOf(u, v);
     if (u === v) return s;
     const c = curve(at(u, s[0], 0), s[0], at(v, s[1], 0), s[1]);
-    const blocked = box.some((o, k) => k !== u && k !== v && hits(c, o));
-    if (!blocked) return s;
+    if (!box.some((o, k) => k !== u && k !== v && hits(c, o))) return s;
     const a = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
     const b = box[v] ?? { x: 0, y: 0, w: 0, h: 0 };
     const lo = right ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
     const hi = right ? Math.max(a.x + a.w, b.x + b.w) : Math.max(a.y + a.h, b.y + b.h);
-    const across = box.filter((o) => (right ? o.x < hi && o.x + o.w > lo : o.y < hi && o.y + o.h > lo));
-    lanes.set(i, Math.max(...across.map((o) => (right ? o.y + o.h : o.x + o.w))) + LANE);
-    return right ? ["bottom", "bottom"] : ["right", "right"];
+    // Going right, bands stack downward: the lane stays under the bands the edge joins, not under every one below.
+    const first = Math.min(band[u] ?? 0, band[v] ?? 0);
+    const low = Math.max(band[u] ?? 0, band[v] ?? 0);
+    const across = box.filter((o, k) =>
+      right ? o.x < hi && o.x + o.w > lo && (band[k] ?? 0) >= first && (band[k] ?? 0) <= low : o.y < hi && o.y + o.h > lo,
+    );
+    detours.set(i, { lane: Math.max(...across.map((o) => (right ? o.y + o.h : o.x + o.w))) + LANE, low, out: false, into: false });
+    return s;
+  });
+  // A lane, and its label under it, may need more room than the gap to the next band: push the bands below down.
+  if (right) {
+    for (let b = 0; b < bands.length - 1; b++) {
+      let need = -Infinity;
+      detours.forEach((t, i) => {
+        if (t.low === b) need = Math.max(need, t.lane + (labels[i] === undefined ? 0 : 4 + labels[i].h) + 8);
+      });
+      const delta = need - (bandAt[b + 1] ?? Infinity);
+      if (!(delta > 0)) continue;
+      box.forEach((o, k) => {
+        if ((band[k] ?? 0) > b) o.y += delta;
+      });
+      groups.forEach((g, j) => {
+        if ((groupBand[j] ?? 0) > b) groups[j] = { ...g, y: g.y + delta, labelY: g.labelY + delta };
+      });
+      detours.forEach((t) => {
+        if (t.low > b) t.lane += delta;
+      });
+      for (let k = b + 1; k < bandAt.length; k++) bandAt[k] = (bandAt[k] ?? 0) + delta;
+      cursor += delta;
+    }
+  }
+  const height = cursor;
+  const blocks = (p: Point, q: Point, skip: number) => box.some((o, k) => k !== skip && crosses(p, q, o));
+  const sides = pairs.map(([u, v], i): [Side, Side] => {
+    const t = detours.get(i);
+    if (t === undefined) return direct[i] ?? ["right", "left"];
+    const a = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
+    const b = box[v] ?? { x: 0, y: 0, w: 0, h: 0 };
+    if (right) {
+      t.out = blocks({ x: a.x + a.w / 2, y: a.y + a.h }, { x: a.x + a.w / 2, y: t.lane }, u);
+      t.into = blocks({ x: b.x + b.w / 2, y: t.lane }, { x: b.x + b.w / 2, y: b.y + b.h }, v);
+      return [t.out ? "right" : "bottom", t.into ? "left" : "bottom"];
+    }
+    t.out = blocks({ x: a.x + a.w, y: a.y + a.h / 2 }, { x: t.lane, y: a.y + a.h / 2 }, u);
+    t.into = blocks({ x: t.lane, y: b.y + b.h / 2 }, { x: b.x + b.w, y: b.y + b.h / 2 }, v);
+    return [t.out ? "bottom" : "right", t.into ? "top" : "right"];
   });
   const centre = (u: number) => {
     const b = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
@@ -463,11 +522,33 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     const d0 = dir[s0];
     const d1 = dir[s1];
     const [, p1, p2, p3] = curve(p0, s0, tip, s1);
-    const lane = lanes.get(i);
+    const t = detours.get(i);
+    const from = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
+    const to = box[v] ?? { x: 0, y: 0, w: 0, h: 0 };
+    // A detour's corners: out of the source (through the gap past its rank when blocked), along the lane, and in.
+    const route =
+      t === undefined
+        ? []
+        : right
+          ? [
+              ...(t.out ? [p0, { x: from.x + from.w + rankGap / 2, y: p0.y }] : [p0]),
+              { x: t.out ? from.x + from.w + rankGap / 2 : p0.x, y: t.lane },
+              { x: t.into ? to.x - rankGap / 2 : p3.x, y: t.lane },
+              ...(t.into ? [{ x: to.x - rankGap / 2, y: p3.y }, p3] : [p3]),
+            ]
+          : [
+              ...(t.out ? [p0, { x: p0.x, y: from.y + from.h + rankGap / 2 }] : [p0]),
+              { x: t.lane, y: t.out ? from.y + from.h + rankGap / 2 : p0.y },
+              { x: t.lane, y: t.into ? to.y - rankGap / 2 : p3.y },
+              ...(t.into ? [{ x: p3.x, y: to.y - rankGap / 2 }, p3] : [p3]),
+            ];
+    const along = route.findIndex((p) => (right ? p.y === t?.lane : p.x === t?.lane));
+    const l0 = route[along] ?? p0;
+    const l1 = route[along + 1] ?? p3;
     const straight = (Math.abs(p0.y - p3.y) < 0.5 && d0.y === 0 && d1.y === 0) || (Math.abs(p0.x - p3.x) < 0.5 && d0.x === 0 && d1.x === 0);
     const path =
-      lane !== undefined
-        ? rounded(right ? [p0, { x: p0.x, y: lane }, { x: p3.x, y: lane }, p3] : [p0, { x: lane, y: p0.y }, { x: lane, y: p3.y }, p3], 10)
+      t !== undefined
+        ? rounded(route, 10)
         : straight
           ? `M${fmt(p0.x)},${fmt(p0.y)}L${fmt(p3.x)},${fmt(p3.y)}`
           : `M${fmt(p0.x)},${fmt(p0.y)}C${fmt(p1.x)},${fmt(p1.y)} ${fmt(p2.x)},${fmt(p2.y)} ${fmt(p3.x)},${fmt(p3.y)}`;
@@ -485,10 +566,10 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
       const vertical = d0.x === 0 && d1.x === 0;
       const flat = d0.y === 0 && d1.y === 0;
       label =
-        lane !== undefined
+        t !== undefined
           ? right
-            ? { text: edge.label, x: (p0.x + p3.x) / 2, y: lane + 4 + size.h / 2, w: size.w, h: size.h }
-            : { text: edge.label, x: lane + 8 + size.w / 2, y: (p0.y + p3.y) / 2, w: size.w, h: size.h }
+            ? { text: edge.label, x: (l0.x + l1.x) / 2, y: t.lane + 4 + size.h / 2, w: size.w, h: size.h }
+            : { text: edge.label, x: t.lane + 8 + size.w / 2, y: (l0.y + l1.y) / 2, w: size.w, h: size.h }
           : vertical
             ? { text: edge.label, x: mid.x + 8 + size.w / 2, y: mid.y, w: size.w, h: size.h }
             : flat && straight
@@ -499,8 +580,8 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
   });
 
   // Labels beside a line, and detour lanes, may poke past the right (or bottom) edge.
-  const reach = Math.max(width, ...edges.map((e) => (e.label === undefined ? 0 : e.label.x + e.label.w / 2)), ...(right ? [] : [...lanes.values()]));
-  const deep = Math.max(height, ...edges.map((e) => (e.label === undefined ? 0 : e.label.y + e.label.h / 2)), ...(right ? [...lanes.values()] : []));
+  const reach = Math.max(width, ...edges.map((e) => (e.label === undefined ? 0 : e.label.x + e.label.w / 2)), ...(right ? [] : [...detours.values()].map((t) => t.lane)));
+  const deep = Math.max(height, ...edges.map((e) => (e.label === undefined ? 0 : e.label.y + e.label.h / 2)), ...(right ? [...detours.values()].map((t) => t.lane) : []));
   return {
     direction: o.direction,
     width: reach,

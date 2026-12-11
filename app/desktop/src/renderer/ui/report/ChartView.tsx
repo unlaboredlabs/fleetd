@@ -4,7 +4,7 @@
 import { memo, useMemo, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { dateAxis, formatFull, formatTick, formatValue, rangeChips, type ReportChart } from "../../../shared/reportBlocks";
 import { Segmented } from "../primitives/Segmented";
-import { barPath, bandPath, END_GAP, linePath, stackOf, TICK_SIZE, verticalGeometry, type VerticalGeometry } from "./chartGeometry";
+import { barPath, bandPath, END_GAP, linePath, stackOf, stackRun, TICK_SIZE, verticalGeometry, type VerticalGeometry } from "./chartGeometry";
 import { fitText, textWidth, useWidth } from "./hooks";
 import { Heading, Legend, Readout, readoutAt, seriesColor as color, type ReadoutRow } from "./parts";
 import { SortTable, type TableCell } from "./SortTable";
@@ -188,8 +188,8 @@ function UprightMarks({ chart, g, labels, at }: { chart: ReportChart; g: Vertica
                 if (g.stack !== undefined) {
                   const [lo, hi] = g.stack[si]?.[i] ?? [0, 0];
                   const top = si === k - 1 || chart.series.slice(si + 1).every((u) => (u.values[i] ?? 0) === 0);
-                  const base = g.y(lo) - (si > 0 && lo !== 0 ? 2 : 0);
-                  return <path key={i} d={barPath(cx - barW / 2, barW, base, g.y(hi), false, top)} />;
+                  const run = stackRun(g.y(lo), g.y(hi), si > 0 && lo !== 0);
+                  return run === undefined ? null : <path key={i} d={barPath(cx - barW / 2, barW, run[0], run[1], false, top)} />;
                 }
                 const x = cx - groupW / 2 + si * (barW + 2);
                 return <path key={i} d={barPath(x, barW, zero, g.y(v), false)} />;
@@ -303,8 +303,8 @@ function Sideways({ chart }: { chart: ReportChart }) {
                 ? chart.series.map((s, si) => {
                     const [lo, hi] = geo.stack?.[si]?.[i] ?? [0, 0];
                     const last = si === k - 1 || chart.series.slice(si + 1).every((u) => (u.values[i] ?? 0) === 0);
-                    const base = geo.sx(lo) + (si > 0 && lo !== 0 ? 2 : 0);
-                    return <path key={s.name} d={barPath(top, geo.barH, base, geo.sx(hi), true, last)} fill={color(si)} />;
+                    const run = stackRun(geo.sx(lo), geo.sx(hi), si > 0 && lo !== 0);
+                    return run === undefined ? null : <path key={s.name} d={barPath(top, geo.barH, run[0], run[1], true, last)} fill={color(si)} />;
                   })
                 : chart.series.map((s, si) => (
                     <path key={s.name} d={barPath(top + si * (geo.barH + 2), geo.barH, zero, geo.sx(s.values[i] ?? 0), true)} fill={color(si)} />

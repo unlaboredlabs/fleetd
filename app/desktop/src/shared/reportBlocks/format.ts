@@ -69,12 +69,13 @@ export function formatTick(v: number, unit?: string, top = v): string {
 }
 
 /**
- * Round, evenly spaced ticks covering [min, max], from 0 unless the data is negative; with `fromZero` false, from
- * just below `min` (a line whose values sit far from zero).
+ * Round, evenly spaced ticks covering [min, max], always through 0: bars grow from it, all-negative ones too. With
+ * `fromZero` false, from just below `min` (a line whose values sit far from zero).
  */
 export function niceTicks(min: number, max: number, count = 4, fromZero = true): number[] {
   const lo = fromZero ? Math.min(0, min) : min;
-  const hi = max <= lo ? lo + 1 : max;
+  const top = fromZero ? Math.max(0, max) : max;
+  const hi = top <= lo ? lo + 1 : top;
   const raw = (hi - lo) / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
   const step = ([1, 2, 2.5, 5, 10].find((m) => m * mag >= raw) ?? 10) * mag;

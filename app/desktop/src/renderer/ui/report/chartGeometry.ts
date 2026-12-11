@@ -164,6 +164,16 @@ export function verticalGeometry(chart: ReportChart, x: readonly string[], label
   };
 }
 
+/**
+ * A stacked segment's run from `from` (where the segments under it end) to `to`. The 2px surface gap to the segment
+ * under it (`gap`) comes out of its own length, never more than half of it; an empty segment draws nothing.
+ */
+export function stackRun(from: number, to: number, gap: boolean): readonly [number, number] | undefined {
+  const len = Math.abs(to - from);
+  if (len < 0.5) return undefined;
+  return [from + Math.sign(to - from) * (gap ? Math.min(2, len / 2) : 0), to];
+}
+
 /** A bar from `base` to `end` with its data end rounded (4px, less on a short bar); either way up or sideways. */
 export function barPath(x: number, w: number, base: number, end: number, horizontal: boolean, round = true): string {
   const len = Math.abs(end - base);

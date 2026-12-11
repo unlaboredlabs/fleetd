@@ -6,6 +6,7 @@ import {
   formatTick,
   formatValue,
   layoutDiagram,
+  niceTicks,
   parseReportBlock,
   rangeChips,
   reportBlockWarnings,
@@ -150,6 +151,12 @@ describe("numbers and dates", () => {
     expect([0, 100, 200].map((t) => formatTick(t, "%", 200))).toEqual(["0%", "100%", "200%"]);
   });
 
+  it("keeps 0 on a bar's axis when every value is negative, so each bar grows from it", () => {
+    expect(niceTicks(-40, -10)).toEqual([-40, -30, -20, -10, 0]);
+    expect(niceTicks(10, 40)[0]).toBe(0);
+    expect(niceTicks(52, 60, 4, false)[0]).toBeGreaterThan(0);
+  });
+
   it("offers range chips for weekly dates, the last one every point", () => {
     const weeks = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 8, 21 + 7 * i)).toISOString().slice(0, 10));
     const axis = dateAxis(weeks);
@@ -207,29 +214,73 @@ describe("diagram layout", () => {
     expect(got.width).toBeLessThan(layoutDiagram(diagram, { direction: "right", ...sizes }).width);
   });
 
-  it("routes an edge that skips a rank around the box in between, never under it", () => {
-    const skip: ReportDiagram = {
-      kind: "diagram",
-      groups: [],
-      nodes: ["a", "b", "c"].map((id) => ({ id, label: id, highlight: false })),
-      edges: [
-        { from: "a", to: "b" },
-        { from: "b", to: "c" },
-        { from: "a", to: "c", label: "direct" },
-      ],
-    };
-    for (const direction of ["right", "down"] as const) {
-      const got = layoutDiagram(skip, { direction, ...sizes });
-      const b = got.nodes[1];
-      const path = got.edges[2]?.path ?? "";
-      // Every point the path names, and every midpoint between two, stays outside b.
-      const pts = [...path.matchAll(/(-?[\d.]+),(-?[\d.]+)/gu)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
-      const probes = pts.flatMap((p, i) => [p, { x: (p.x + (pts[i + 1] ?? p).x) / 2, y: (p.y + (pts[i + 1] ?? p).y) / 2 }]);
-      expect(b).toBeDefined();
-      if (b === undefined) continue;
-      for (const p of probes) expect(p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h).toBe(false);
-      const label = got.edges[2]?.label;
-      expect(label !== undefined && label.x + label.w / 2 <= got.width + 0.5 && label.y + label.h / 2 <= got.height + 0.5).toBe(true);
+  // A detour is drawn of straight runs with rounded corners: the points its path names trace it.
+  const runs = (path: string) => {
+    const pts = [...path.matchAll(/(-?[\d.]+),(-?[\d.]+)/gu)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
+    return pts.slice(1).map((q, i) => [pts[i] ?? q, q] as const);
+  };
+  const through = (p: { x: number; y: number }, q: { x: number; y: number }, b: { x: number; y: number; w: number; h: number }) =>
+    Math.max(p.x, q.x) > b.x + 2 && Math.min(p.x, q.x) < b.x + b.w - 2 && Math.max(p.y, q.y) > b.y + 2 && Math.min(p.y, q.y) < b.y + b.h - 2;
+  const node = (id: string, group?: string) => ({ id, label: id, highlight: false, ...(group === undefined ? {} : { group }) });
+
+  it("routes an edge that skips a rank around every box, the ones beside its ends included", () => {
+    const skips: ReportDiagram[] = [
+      {
+        kind: "diagram",
+        groups: [],
+        nodes: ["a", "b", "c"].map((id) => node(id)),
+        edges: [
+          { from: "a", to: "b" },
+          { from: "b", to: "c" },
+          { from: "a", to: "c", label: "direct" },
+        ],
+      },
+      // A second source shares the first one's column (or row, going down).
+      {
+        kind: "diagram",
+        groups: [],
+        nodes: ["data", "logs", "train", "eval"].map((id) => node(id)),
+        edges: [
+          { from: "data", to: "train" },
+          { from: "logs", to: "train" },
+          { from: "train", to: "eval" },
+          { from: "data", to: "eval", label: "skip" },
+        ],
+      },
+      // A band below the skip.
+      {
+        kind: "diagram",
+        groups: [
+          { id: "t", label: "Training" },
+          { id: "s", label: "Serving" },
+        ],
+        nodes: [node("data", "t"), node("train", "t"), node("eval", "t"), node("api", "s"), node("model", "s"), node("cache", "s")],
+        edges: [
+          { from: "data", to: "train" },
+          { from: "train", to: "eval" },
+          { from: "data", to: "eval", label: "direct" },
+          { from: "api", to: "model" },
+          { from: "model", to: "cache" },
+        ],
+      },
+    ];
+    for (const skip of skips) {
+      for (const direction of ["right", "down"] as const) {
+        const got = layoutDiagram(skip, { direction, ...sizes });
+        const detours = got.edges.filter((e) => e.path.includes("Q"));
+        expect(detours).toHaveLength(1);
+        for (const e of detours) {
+          for (const [p, q] of runs(e.path)) {
+            for (const b of got.nodes) expect(through(p, q, b), `${direction}: ${e.edge.from}→${e.edge.to} runs through ${b.node.id}`).toBe(false);
+            // Nor through a band's label, at the band's top left.
+            for (const g of got.groups) expect(through(p, q, { x: 0, y: g.labelY, w: 80, h: g.y - g.labelY })).toBe(false);
+          }
+          const label = e.label;
+          expect(label !== undefined && label.x + label.w / 2 <= got.width + 0.5 && label.y + label.h / 2 <= got.height + 0.5).toBe(true);
+          if (label === undefined) continue;
+          for (const b of got.nodes) expect(through({ x: label.x - label.w / 2, y: label.y - label.h / 2 }, { x: label.x + label.w / 2, y: label.y + label.h / 2 }, b)).toBe(false);
+        }
+      }
     }
   });
 });
