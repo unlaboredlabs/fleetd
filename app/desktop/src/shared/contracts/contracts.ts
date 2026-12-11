@@ -462,6 +462,8 @@ export type AgentLane = {
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier). */
+  ultrafast?: true;
   /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
   modelName?: string;
   pr?: PrRef;
@@ -543,6 +545,8 @@ export type AgentRow = {
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier). */
+  ultrafast?: true;
   /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
   modelName?: string;
   pr?: PrRef;
@@ -622,6 +626,11 @@ export type KnownAiCompany = "claude" | "google" | "openai";
 /** KnownAiCompany, or a value from a newer hub. */
 export type AiCompany = KnownAiCompany | (string & {});
 
+/** A speed a model may offer beside Standard, the same model answering sooner for a higher price. */
+export type KnownAiSpeed = "fast" | "ultrafast";
+/** KnownAiSpeed, or a value from a newer hub. */
+export type AiSpeed = KnownAiSpeed | (string & {});
+
 /** A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company. */
 export type AiModel = {
   company: AiCompany;
@@ -629,17 +638,19 @@ export type AiModel = {
   defaultEffort: Effort;
   /** The reasoning levels it takes, lowest first. */
   efforts: Effort[];
-  /** Its fast mode: `id` with fast on, its own entry. */
+  /** From older hubs only: its fast mode as an entry of its own, `id` with fast on. */
   fast?: true;
   /** What it is for, in a few plain words: "best for UI and taste", "fast", "costly". */
   hint?: string;
   id: ModelName;
-  /** Its short name: "Opus 5.5", "Opus 5.5 Fast", "GPT-6.2 Sol". */
+  /** Its short name: "Opus 5.5", "GPT-6.2 Sol". */
   name: string;
   /** Switched off in Settings › AI: listed only because a pick still names it, which keeps running on it. */
   off?: true;
   /** Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model. */
   refused?: string;
+  /** The speeds a pick may run it at beside Standard, where it offers them and they would run: "fast", "ultrafast". */
+  speeds?: AiSpeed[];
 };
 
 /** Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked. */
@@ -663,7 +674,7 @@ export type AiModelRemoveOutput = AiModelsGetOutput;
 /** Switch one model on or off (Settings › AI). */
 export type AiModelSetInput = {
   enabled: boolean;
-  /** Its fast mode's entry. */
+  /** Sent by apps from before speeds, for a fast mode's own entry: switches the model itself. */
   fast?: true;
   model: ModelName;
 };
@@ -685,7 +696,7 @@ export type AiModelsEntry = {
   efforts: Effort[];
   /** On: the pickers, the lead's Models list and Auto may use it. */
   enabled: boolean;
-  /** Its fast mode: `id` with fast on, its own entry. */
+  /** From older hubs only: its fast mode as an entry of its own, `id` with fast on. */
   fast?: true;
   /** What it is for, in a few plain words. */
   hint?: string;
@@ -696,6 +707,10 @@ export type AiModelsEntry = {
   pinned?: true;
   /** Claude refused it, in Claude's words. */
   refused?: string;
+  /** The speeds a pick may run it at beside Standard, where it offers them and they would run: "fast", "ultrafast". */
+  speeds?: AiSpeed[];
+  /** A pick names it at Ultrafast, which runs only on the workspace's OpenAI API key: without one it runs in Fast. */
+  ultrafastAsFast?: true;
 };
 
 /** One company's models in Settings › AI. */
@@ -718,10 +733,11 @@ export type AiModelsGetOutput = {
   truncated?: boolean;
 };
 
-/** A model, fast or not. */
+/** A model, at Standard or a speed (`fast` or `ultrafast`, never both). */
 export type AiModelRef = {
   fast?: true;
   model: ModelName;
+  ultrafast?: true;
 };
 
 /** Leads' or Agents' pick: Auto (fleetd and the lead choose), or a model pinned at a reasoning level. */
@@ -730,9 +746,12 @@ export type AiPick =
       auto: true;
     }
   | {
+      /** Its model's Fast speed. */
       fast?: true;
       model: ModelName;
       reasoning: Effort;
+      /** Its model's Ultrafast speed (never with `fast`). */
+      ultrafast?: true;
     };
 
 /** Which of the two picks. */
@@ -7687,7 +7706,7 @@ export type PrState = KnownPrState | (string & {});
 export type Profile = {
   default: boolean;
   effort: Effort;
-  /** Claude Code's fast mode (`fastMode`), only on a model that has it. */
+  /** Its model's fast mode (Claude Code's `fastMode`, OpenAI's Fast), only on a model that has it. */
   fast: boolean;
   id: number;
   /** Leads start on it (Lead runs on). At most one is; none: leads start on the default. */
@@ -7704,6 +7723,8 @@ export type Profile = {
    * model again. What claude said, and where.
    */
   refused?: string;
+  /** Its model's Ultrafast speed (OpenAI's `ultrafast` service tier), only on a model that has it; `fast` is then false. */
+  ultrafast?: true;
   updatedAt: Timestamp;
 };
 
@@ -8436,7 +8457,7 @@ export type ReviewLevel = "standard" | "auto" | "thorough";
 
 /** Which model gives a bot's panel its second opinion, from the hub, which the train and every app go by. */
 export type SecondOpinion = {
-  /** Its fast mode. */
+  /** Its Fast speed. */
   fast?: true;
   /** What it means, in one short plain sentence, to show under the picker. */
   line: string;
@@ -8450,6 +8471,8 @@ export type SecondOpinion = {
   profile?: ProfileName;
   /** Its reasoning level. */
   reasoning?: Effort;
+  /** Its Ultrafast speed. */
+  ultrafast?: true;
 };
 
 /** A person's pick of a second opinion's model. */
@@ -8457,6 +8480,7 @@ export type SecondOpinionPick = {
   fast?: true;
   model: ModelName;
   reasoning: Effort;
+  ultrafast?: true;
 };
 
 /**

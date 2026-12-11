@@ -13,7 +13,7 @@ import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/st
 import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
 import { Prompts } from "../prompts/store.ts";
-import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
+import { companyOf, defaultEffortOf, pinned, type RunsOn, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { isoMs } from "../store/time.ts";
 import { secondOpinion } from "../reviews/second.ts";
 import { time as timeArea } from "../time/index.ts";
@@ -287,7 +287,7 @@ export class HubHost implements TrainHost {
     // Second opinion pick is removed; auto-pick kept only while old panel.ts transitions.
     const second = secondOpinion(offered(this.hub), runsOn(this.hub, r, "agents"), undefined);
     if (second.model === undefined) return { line: second.line };
-    const on = pinned({ model: second.model, ...(second.fast ? { fast: true } : {}), reasoning: second.reasoning ?? "high" });
+    const on = pinned({ model: second.model, ...speedFlags(speedOf(second)), reasoning: second.reasoning ?? "high" });
     return { profile: profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now())), line: second.line };
   }
 

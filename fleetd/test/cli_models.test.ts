@@ -43,3 +43,25 @@ test("--leads and --agents: auto, workspace on a bot, or a model by short name o
   expect(() => pickFlag("leads", "sonnet", undefined, MODELS, false)).toThrow("--leads takes auto or a model: Opus 5.5, Opus 5.5 Fast, Gemini 4 Neon");
   expect(() => pickFlag("leads", "sonnet", undefined, [], true)).toThrow("--leads takes auto, workspace or a model: none is connected");
 });
+
+test("a model's speeds: listed on its one row, a pick at one named by the model's name and the speed", () => {
+  const models: AiModel[] = [
+    { company: "claude", id: "claude-opus-5-5", name: "Opus 5.5", speeds: ["fast"], efforts: ["low", "high"], defaultEffort: "high" },
+    { company: "openai", id: "gpt-6.2-sol", name: "GPT-6.2 Sol", speeds: ["fast", "ultrafast"], efforts: ["low", "high"], defaultEffort: "high" },
+    { company: "openai", id: "gpt-6-luna", name: "GPT-6 Luna", efforts: ["low"], defaultEffort: "low" },
+  ];
+  const view = { leads: { model: "claude-opus-5-5", fast: true, reasoning: "high" }, agents: { model: "gpt-6.2-sol", ultrafast: true, reasoning: "low" }, models };
+  expect(modelsLines(view, false)).toEqual([
+    "Leads    Opus 5.5 Fast at high",
+    "Agents   GPT-6.2 Sol Ultrafast at low",
+    "",
+    "Models:",
+    "  Opus 5.5     claude-opus-5-5  low, high (starts at high); speeds Standard, Fast (faster costs more)",
+    "  GPT-6.2 Sol  gpt-6.2-sol      low, high (starts at high); speeds Standard, Fast, Ultrafast (faster costs more)",
+    "  GPT-6 Luna   gpt-6-luna       low (starts at low)",
+  ]);
+  expect(pickFlag("leads", "Opus 5.5 Fast", undefined, models, false)).toEqual({ model: "claude-opus-5-5", fast: true, reasoning: "high" });
+  expect(pickFlag("agents", "gpt-6.2-sol ultrafast", "low", models, false)).toEqual({ model: "gpt-6.2-sol", ultrafast: true, reasoning: "low" });
+  expect(pickFlag("agents", "GPT-6.2 Sol", "low", models, false)).toEqual({ model: "gpt-6.2-sol", reasoning: "low" });
+  expect(() => pickFlag("agents", "GPT-6 Luna Fast", undefined, models, false)).toThrow("--agents takes auto or a model");
+});

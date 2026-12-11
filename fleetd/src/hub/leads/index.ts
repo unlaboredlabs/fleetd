@@ -3,6 +3,7 @@
 // role; no lead starts while its project is archived. `leads(hub)` is the area other areas read: `get` (a Lead with
 // its state off its thread), `list`, and `leadProfile`.
 import type { ChatMessage, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked } from "../../shared/contracts.ts";
+import { speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
@@ -561,8 +562,9 @@ export class Leads {
   /** What the project's lead session started now is launched with: its lead profile's name, model, effort and fast mode. */
   private launchedNow(r: ProjectRef): string {
     const store_ = profiles(this.hub);
-    const { profile, model, effort, fast } = store_.chosen(leadProfileOf(this.hub, r).name);
-    return JSON.stringify({ profile, model: model ?? null, effort, fast });
+    const { profile, model, effort, fast, ultrafast } = store_.chosen(leadProfileOf(this.hub, r).name);
+    // `ultrafast` only when set, so a lead launched before speeds reads as launched on what it runs.
+    return JSON.stringify({ profile, model: model ?? null, effort, fast, ...(ultrafast === true ? { ultrafast } : {}) });
   }
 
   /**
@@ -773,7 +775,7 @@ export class Leads {
     if (name !== undefined && picked === undefined) {
       throw new ToolError("invalid", `No profile is named ${name}.`, "Pick its model on the bot's Models instead.");
     }
-    picks(this.hub).set(r, "leads", picked && { model: picked.model, ...(picked.fast ? { fast: true as const } : {}), reasoning: picked.effort });
+    picks(this.hub).set(r, "leads", picked && { model: picked.model, ...speedFlags(speedOf(picked)), reasoning: picked.effort });
     const lead = leadProfileOf(this.hub, r);
     events(this.hub).append({
       at: isoMs(nowMs(this.hub.clock)),
@@ -1004,8 +1006,8 @@ export class Leads {
     // A new model is recorded as transient status + Activity; a fresh session on the same one is not.
     if (before !== undefined && runsOn(before) !== runsOn(launched)) {
       try {
-        const { model, effort, fast } = store_.chosen(leadProfile.name);
-        chat(this.hub).activity(r, { kind: "lead", label: `Restarted on ${runsOnLabel({ model, effort, fast })}` });
+        const { model, effort, fast, ultrafast } = store_.chosen(leadProfile.name);
+        chat(this.hub).activity(r, { kind: "lead", label: `Restarted on ${runsOnLabel({ model, effort, fast, ultrafast })}` });
       } catch (error) {
         console.warn("the lead's new profile was not recorded:", error);
       }
@@ -1035,8 +1037,8 @@ export class Leads {
 /** What a lead session launched on (`launchedNow`) runs: its model, effort and fast mode, without the profile's name. */
 function runsOn(launched: string): string {
   try {
-    const { model, effort, fast } = JSON.parse(launched) as { model?: string | null; effort?: string; fast?: boolean };
-    return JSON.stringify({ model: model ?? null, effort, fast });
+    const { model, effort, fast, ultrafast } = JSON.parse(launched) as { model?: string | null; effort?: string; fast?: boolean; ultrafast?: boolean };
+    return JSON.stringify({ model: model ?? null, effort, fast, ...(ultrafast === true ? { ultrafast } : {}) });
   } catch {
     return launched;
   }

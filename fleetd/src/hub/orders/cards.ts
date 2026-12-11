@@ -19,7 +19,7 @@ import type {
   UsageParked,
   Workstream,
 } from "../../shared/contracts.ts";
-import { shortName } from "../../shared/ai_models.ts";
+import { shortName, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { leadLaneStatus, phase, role, settled, taskLaneStatus } from "./phase.ts";
 
@@ -46,7 +46,7 @@ export type Lookups = {
   /** The hosted provider a task's slot runs in (hub/slots), when not its machine's own. */
   hosted?(taskId: string): string | undefined;
   /** The model a profile runs, and whether in its fast mode. */
-  profileRuns?(name: string): { model: string; fast: boolean } | undefined;
+  profileRuns?(name: string): { model: string; fast: boolean; ultrafast?: boolean | undefined } | undefined;
 };
 
 export const text = (s: string, max: number) => jsPrefix(s, max);
@@ -55,16 +55,16 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const effortOf = (s: string | undefined) => (s !== undefined && EFFORTS.includes(s) ? (s as Effort) : undefined);
 
 /**
- * A lane's model as the apps show it: its short name and fast mode, from the model its thread reports, else the one its
- * profile runs (an agent not yet started). Fast when the profile is that model's fast mode.
+ * A lane's model as the apps show it: its short name and speed, from the model its thread reports, else the one its
+ * profile runs (an agent not yet started). Fast or Ultrafast when the profile runs that model at it.
  */
-export function modelShown(reported: string | undefined, profile: string | undefined, look: Lookups): { modelName?: string; fast?: true } {
+export function modelShown(reported: string | undefined, profile: string | undefined, look: Lookups): { modelName?: string; fast?: true; ultrafast?: true } {
   const runs = profile !== undefined ? look.profileRuns?.(profile) : undefined;
   const model = reported ?? runs?.model;
   if (model === undefined) return {};
   const bare = (m: string) => m.replace(/^(antigravity|openai)\//u, "");
-  const fast = runs?.fast === true && bare(runs.model) === bare(model);
-  return { modelName: jsPrefix(shortName(model, fast), 80), ...(fast ? { fast: true as const } : {}) };
+  const speed = runs !== undefined && bare(runs.model) === bare(model) ? speedOf(runs) : undefined;
+  return { modelName: jsPrefix(shortName(model, speed), 80), ...speedFlags(speed) };
 }
 
 /**

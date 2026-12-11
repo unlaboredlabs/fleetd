@@ -67,7 +67,7 @@ export type LaunchOptions = {
 export type SessionRules = { allow: string[]; deny: string[] };
 
 /** What a node from before named profiles reads: `high` or `medium`, an effort it knows, no fast mode. */
-export const oldNodeLaunch = (c: Chosen): Chosen => ({
+export const oldNodeLaunch = ({ ultrafast: _, ...c }: Chosen): Chosen => ({
   ...c,
   profile: c.profile === "medium" ? "medium" : "high",
   effort: c.effort === "xhigh" ? "high" : c.effort,
@@ -103,7 +103,10 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     profile: chosen?.profile ?? input.profile,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
-    ...(chosen?.fast ? { fast: true } : {}),
+    // An Ultrafast launch carries `fast` too, so a node from before speeds runs it in Fast; on a person's ChatGPT
+    // sign-in it runs in Fast (fx sends Ultrafast only on an OpenAI API key).
+    ...(chosen?.fast || chosen?.ultrafast ? { fast: true } : {}),
+    ...(chosen?.ultrafast && options.modelAccount?.account.kind !== "person" ? { ultrafast: true } : {}),
     ...(helperModel !== undefined ? { helperModel } : {}),
     runtimeMode: input.runtimeMode,
     workspace: options.workspace ?? { type: "root" },
