@@ -1,19 +1,20 @@
 // Which of the person's messages a lead bubble answers (`ChatAnswers`), for a burst of separate asks: the lead opens
-// the bubble with that message's id in brackets, `[m12]`. The hub always strips
-// the marker, and keeps the answer only when the message answered isn't the person's latest before the reply: a reply
-// to the last thing they said needs no quote.
+// the bubble with that message's id in brackets, `[m12]`, or several ids when one bubble answers several (`[m12] [m14]`).
+// The hub always strips every opening marker, and keeps the answer of the first id it may quote: one the message answered
+// isn't the person's latest before the reply, as a reply to the last thing they said needs no quote.
 import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.ts";
 
-/** A bubble's opening `[m12]`, which goes. */
-const MARKER = /^\[(m[1-9][0-9]*)\][ \t]*/;
+/** A bubble's opening `[m12]`s, one or several in a row (`[m12] [m14]`, `[m12],[m14]`), which all go. */
+const MARKERS = /^(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/;
+const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
 export const ANSWER_QUOTE_MAX = 90;
 
-/** A bubble's `[m12]` marker: its length with the spaces after it, and the id. */
-export function answerMarker(bubble: string): { cut: number; messageId: string } | undefined {
-  const hit = MARKER.exec(bubble);
-  return hit ? { cut: hit[0].length, messageId: hit[1] as string } : undefined;
+/** A bubble's opening `[m12]` markers: their length with the spaces between and after them, and the ids, in order. */
+export function answerMarker(bubble: string): { cut: number; messageIds: string[] } | undefined {
+  const hit = MARKERS.exec(bubble);
+  return hit ? { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string) } : undefined;
 }
 
 /**
@@ -66,13 +67,14 @@ export function answerIds(m: ChatMessage): string[] {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
   return bubbles.flatMap((p) => {
     const f = p.block !== undefined ? undefined : answerMarker(m.text.slice(p.start, p.end));
-    return f ? [f.messageId] : [];
+    return f ? f.messageIds : [];
   });
 }
 
 /**
- * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` that `find`
- * gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never reads one.
+ * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` to the first its
+ * ids' `find` gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never
+ * reads one.
  */
 export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined): void {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
@@ -89,8 +91,13 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
       text += m.text.slice(at, p.start);
       at = p.start + f.cut;
       shift += f.cut;
-      const answers = find(f.messageId);
-      if (answers) out.answers = answers;
+      for (const id of f.messageIds) {
+        const answers = find(id);
+        if (answers) {
+          out.answers = answers;
+          break;
+        }
+      }
     }
     out.end = p.end - shift;
     return out;
