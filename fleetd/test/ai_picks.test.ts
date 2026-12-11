@@ -16,7 +16,7 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, catalogOf, companyOf, defaultEnabled, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
+import { autoModel, catalogOf, companyOf, defaultEnabled, enabledOf, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
@@ -623,8 +623,9 @@ test("Settings › AI's switches: only models switched on feed the pickers, the 
   expect(claude.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);
   expect(claude.models.map((m) => m.id)).toContain("claude-sonnet-5-5");
   expect(listed.companies.find((c) => c.company === "google")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gemini-4-neon"]);
-  // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer.
-  expect(listed.companies.find((c) => c.company === "openai")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gpt-6.2-sol"]);
+  // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer; and a newer
+  // version that took an older model's row (GPT-6.3 Astra, GPT-6.2 Astra's), so it is pickable at once.
+  expect(listed.companies.find((c) => c.company === "openai")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gpt-6.2-sol", "gpt-6.3-astra"]);
   expect([...defaultEnabled([{ id: "gpt-7-sol" }, { id: "gpt-6.2-sol" }, { id: "gpt-7-luna" }])]).toEqual(["gpt-7-sol"]);
   expect([...defaultEnabled([{ id: "gpt-7" }, { id: "gpt-6.2-astra" }, { id: "gpt-7-luna" }])]).toEqual(["gpt-7"]);
 
@@ -887,4 +888,18 @@ test("a Google or OpenAI model ID behind a routing prefix takes its runner's pre
   expect(shortName("antigravity/cyber/gemini-5-neon")).toBe("cyber/Gemini 5 Neon");
   // Claude's stays as typed: Claude Code calls the endpoint with it whole.
   expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
+});
+
+test("A newer version in an older model's row is on at once: GPT-6.3 Astra takes GPT-6.2 Astra's switch, else starts on", () => {
+  const openai = catalogOf("openai");
+  const astra = (overrides: [string, boolean][]) => enabledOf(openai, new Map(overrides)).has("gpt-6.3-astra");
+  // A workspace that kept the defaults, or had GPT-6.2 Astra on, has GPT-6.3 Astra on without touching anything.
+  expect(astra([])).toBe(true);
+  expect(astra([["gpt-6.2-astra", true]])).toBe(true);
+  // One that switched GPT-6.2 Astra off keeps Astra off; its own switch wins over the older one's.
+  expect(astra([["gpt-6.2-astra", false]])).toBe(false);
+  expect(astra([["gpt-6.2-astra", false], ["gpt-6.3-astra", true]])).toBe(true);
+  expect(astra([["gpt-6.2-astra", true], ["gpt-6.3-astra", false]])).toBe(false);
+  // Nothing else of OpenAI's list starts on but its flagship.
+  expect([...enabledOf(openai, new Map())]).toEqual(["gpt-6.2-sol", "gpt-6.3-astra"]);
 });
