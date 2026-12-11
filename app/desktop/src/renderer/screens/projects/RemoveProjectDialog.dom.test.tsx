@@ -3,10 +3,11 @@
 // project in fleetd, and sends no worktree or folder removal, since no machine holds its files.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
+import { preloadDialog } from "../../ui/primitives/Dialog";
 import { RemoveProjectDialog, type RemoveTarget } from "./RemoveProjectDialog";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
@@ -16,6 +17,9 @@ vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 let host: HTMLDivElement;
 let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
+
+// Radix's dialog loads on use: here, before a test opens one at once.
+beforeAll(preloadDialog);
 
 beforeEach(() => {
   calls = [];

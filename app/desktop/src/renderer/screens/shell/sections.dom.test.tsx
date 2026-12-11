@@ -8,12 +8,14 @@
 // live.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSection, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { preloadContextMenu } from "../../ui/primitives/ContextMenu";
+import { preloadToasts } from "../../ui/primitives/Toast";
 import { useSidebarProjects } from "./data";
 import { Sidebar } from "./Sidebar";
 import { resetFolded, resetSidebarView } from "./sidebarLayout";
@@ -55,6 +57,9 @@ let refuse: { code: string; message: string } | undefined;
 /** What the hub's read of your sections waits for before it answers, and why it fails, if it does. */
 let reading: Promise<void>;
 let unread: { code: string; message: string } | undefined;
+
+// The right-click menu and the toasts load on use: here, before a test opens one at once.
+beforeAll(() => Promise.all([preloadContextMenu(), preloadToasts()]));
 
 beforeEach(() => {
   window.localStorage.clear();
