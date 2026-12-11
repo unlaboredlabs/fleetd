@@ -215,7 +215,12 @@ if [ "$sub" = create ] || [ "$sub" = clone ]; then
     udid=$(printf '%s\\n' "$out" | tail -n 1 | tr -d '\\r')
     case "$udid" in
       ????????-????-????-????-????????????)
-        printf '%s\\t%s\\n' "$sim_set" "$udid" >> "$FLEETD_MAC_DIR/.sims" 2>/dev/null || true ;;
+        set_abs="$sim_set"
+        case "$set_abs" in
+          ""|/*) ;;
+          *) set_abs="$PWD/$set_abs" ;;
+        esac
+        printf '%s\\t%s\\n' "$set_abs" "$udid" >> "$FLEETD_MAC_DIR/.sims" 2>/dev/null || true ;;
     esac
   fi
   exit "$rc"
@@ -292,6 +297,7 @@ export const REBUILDABLE_CACHES: readonly { rel: string; label: string; alwaysSa
   { rel: "Library/Caches/pip", label: "pip cache" },
   { rel: "Library/Caches/uv", label: "uv cache" },
   { rel: "Library/Caches/go-build", label: "Go build cache" },
+  { rel: "Library/Developer/Xcode/iOS DeviceSupport", label: "Xcode iOS DeviceSupport cache" },
 ];
 
 /** Plain summary of the commands allowed to run via `mac run` even when disk space is below FLOOR. */
@@ -331,7 +337,18 @@ function splitSimpleCommand(line: string): string[] | undefined {
       inWord = true;
       continue;
     }
-    if (ch === ";" || ch === "&" || ch === "|" || ch === "`" || ch === ">" || ch === "<" || ch === "\n" || ch === "\r") {
+    if (
+      ch === ";" ||
+      ch === "&" ||
+      ch === "|" ||
+      ch === "`" ||
+      ch === ">" ||
+      ch === "<" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "\n" ||
+      ch === "\r"
+    ) {
       return undefined;
     }
     if (ch === "$" && cleaned[i + 1] === "(") return undefined;
@@ -392,15 +409,6 @@ export function isSafeCleanupPath(raw: string, cacheHome?: string): boolean {
   for (const prefix of SAFE_RM_PREFIXES) {
     if (withoutTrailingGlob === prefix || withoutTrailingGlob.startsWith(`${prefix}/`)) return true;
   }
-  // A named subfolder under `~/Library/Caches/<name>` (never `~/Library/Caches` or `~/Library/Caches/*`).
-  if (withoutTrailingGlob.startsWith("Library/Caches/")) {
-    const rest = withoutTrailingGlob.slice("Library/Caches/".length);
-    const first = rest.split("/")[0] ?? "";
-    if (first && !/[*?[\]]/.test(first)) return true;
-  }
-  // An agent's own DerivedData under `~/work/<agent>/DerivedData`.
-  const workMatch = /^work\/([^/]+)\/DerivedData(\/.*)?$/.exec(withoutTrailingGlob);
-  if (workMatch && OURS.test(workMatch[1]!)) return true;
   return false;
 }
 
@@ -523,8 +531,8 @@ export function readRecordedDerivedData(dir: string): string[] {
   return [...new Set(raw.split("\n").map((l) => l.trim()).filter(Boolean))];
 }
 
-/** Whether custom `-derivedDataPath` `p` is safe to delete when `task` ends (inside `xcodeData`, the task's own
- * folder, or OS temp dirs — never user files, Xcode Archives, or another task's folder). */
+/** Whether custom `-derivedDataPath` `p` is safe to delete when `task` ends (strictly inside `xcodeData` or the
+ * task's own folder — never user files, Xcode Archives, or another task's folder). */
 export function isSafeTaskDerivedData(p: string, taskDir: string, xcodeData?: string): boolean {
   if (!isAbsolute(p) || p.split("/").includes("..")) return false;
   const norm = p.replace(/\/+$/, "");
@@ -535,7 +543,6 @@ export function isSafeTaskDerivedData(p: string, taskDir: string, xcodeData?: st
   };
   if (under(taskDir)) return true;
   if (xcodeData && under(xcodeData)) return true;
-  if (under("/tmp") || under("/private/tmp") || under("/var/folders")) return true;
   return false;
 }
 
@@ -1072,16 +1079,34 @@ export class Host {
     return keep;
   }
 
+  /** Recorded custom DerivedData paths still referenced by active/kept tasks so pruning never deletes a shared build in progress. */
+  private protectedDerivedData(removing: Set<string>): Set<string> {
+    const keep = new Set<string>();
+    let names: string[];
+    try {
+      names = readdirSync(this.root);
+    } catch {
+      return keep;
+    }
+    for (const name of names) {
+      if (name.startsWith(".") || removing.has(name)) continue;
+      for (const dd of readRecordedDerivedData(join(this.root, name))) keep.add(dd.replace(/\/+$/, ""));
+    }
+    return keep;
+  }
+
   /** Prunes per-task DerivedData (recorded `-derivedDataPath` + task-named folders in `xcodeData`) and simulators
    * created by `tasks` (recorded `.sims` + task-named devices), leaving every other task's alone. */
   private async pruneTasksArtifacts(tasks: string[], withFolders: string[]): Promise<void> {
     if (tasks.length === 0) return;
     const removing = new Set(tasks);
+    const keepDd = this.protectedDerivedData(removing);
     const recordedSims: RecordedSim[] = [];
     for (const t of withFolders) {
       const dir = join(this.root, t);
       for (const dd of readRecordedDerivedData(dir)) {
-        if (isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
+        const norm = dd.replace(/\/+$/, "");
+        if (!keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
           await rm(dd, { recursive: true, force: true }).catch(() => undefined);
         }
       }

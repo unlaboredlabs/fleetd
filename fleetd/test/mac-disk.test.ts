@@ -293,11 +293,10 @@ test("isCleanupCommand allows safe inspection and cache cleanup and rejects chai
     [`rm -rf ${home}/Library/Caches/Homebrew`],
     ['rm -rf "$FLEETD_MAC_DERIVED_DATA"/*'],
     ["rm -rf $FLEETD_MAC_CACHE"],
-    ["rm -rf ~/work/T42/DerivedData"],
   ]) {
     expect(isCleanupCommand(cmd, home)).toBe(true);
   }
-  // Refused commands: builds, chaining, redirections, subshells, user files, Xcode, Archives, active devices, traversal.
+  // Refused commands: builds, chaining, redirections, subshells, zsh glob qualifiers, user files, Xcode, Archives, active devices, traversal.
   for (const cmd of [
     ["xcodebuild -scheme App"],
     ["pnpm install"],
@@ -307,6 +306,8 @@ test("isCleanupCommand allows safe inspection and cache cleanup and rejects chai
     ["df $(whoami)"],
     ["df `whoami`"],
     ["df -h > /tmp/out"],
+    ["du -sh ~/*(e:'touch /tmp/x':)"],
+    ["rm -rf ~/.npm/*(e:'xcodebuild':)"],
     ["xcrun simctl delete all"],
     ["xcrun simctl runtime delete all"],
     ["rm -rf ~/Documents"],
@@ -315,6 +316,8 @@ test("isCleanupCommand allows safe inspection and cache cleanup and rejects chai
     ["rm -rf ~/Library/Developer/CoreSimulator/Devices"],
     ["rm -rf ~/Library/Caches"],
     ["rm -rf ~/Library/Caches/*"],
+    ["rm -rf ~/Library/Caches/com.apple.Safari"],
+    ["rm -rf ~/work/T42/DerivedData"],
     ["rm -rf ~/Library/Caches/CocoaPods/../../Documents"],
     ["rm -rf ~/Library/Caches/$TARGET"],
     ["rm -rf ~/Library/Developer/Xcode/DerivedData/{../Archives,foo}"],
@@ -334,17 +337,19 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
 
   const t1Dir = folder(root, "T12", 2 * ENDED_QUIET, now);
   const t2Dir = folder(root, "T120", 0, now);
-  // Per-task DerivedData: custom path recorded by xcodebuild + task-named folder in Xcode's DerivedData.
+  // Per-task DerivedData: custom path recorded by xcodebuild + task-named folder in Xcode's DerivedData + shared path with running T120.
   const t1CustomDd = join(xcodeData, "CustomBuild-abc");
+  const sharedDd = join(xcodeData, "SharedBuild-xyz");
   const t1NamedDd = join(xcodeData, "App-T12-xyz");
   const t2NamedDd = join(xcodeData, "App-T120-xyz");
   const userDocs = join(home, "Documents");
-  for (const d of [t1CustomDd, t1NamedDd, t2NamedDd, userDocs]) {
+  for (const d of [t1CustomDd, sharedDd, t1NamedDd, t2NamedDd, userDocs]) {
     mkdirSync(d, { recursive: true });
     writeFileSync(join(d, "file"), "x");
   }
-  // T12 recorded a custom DerivedData path and even an unsafe path (which must be ignored).
-  writeFileSync(join(t1Dir, ".derived-data"), `${t1CustomDd}\n${userDocs}\n`);
+  // T12 recorded a custom DerivedData path, a shared path also used by T120, and an unsafe path (which must be ignored).
+  writeFileSync(join(t1Dir, ".derived-data"), `${t1CustomDd}\n${sharedDd}\n${userDocs}\n`);
+  writeFileSync(join(t2Dir, ".derived-data"), `${sharedDd}\n`);
 
   const SIM_T12 = "11111111-AAAA-4BBB-8CCC-000000000012";
   const SIM_T12_CUSTOM_SET = "11111111-AAAA-4BBB-8CCC-000000000112";
@@ -380,9 +385,10 @@ test("when a task ends, fleetd prunes that task's own DerivedData and created si
   expect(existsSync(t1Dir)).toBe(false);
   expect(existsSync(t1CustomDd)).toBe(false);
   expect(existsSync(t1NamedDd)).toBe(false);
-  // T120 (running) and user files stay untouched!
+  // T120 (running), shared DerivedData still used by T120, and user files stay untouched!
   expect(existsSync(t2Dir)).toBe(true);
   expect(existsSync(t2NamedDd)).toBe(true);
+  expect(existsSync(sharedDd)).toBe(true);
   expect(existsSync(userDocs)).toBe(true);
 
   const calls = readFileSync(callsLog, "utf8").trim().split("\n");
