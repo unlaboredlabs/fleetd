@@ -53,6 +53,7 @@ import { build, cutPath, fitAdded, fitFailed, folder, noAnswers, cloneProblem, r
 import { type Last, namesFolder, progressDue, slugOr } from "./adding.ts";
 import { picks } from "./picks.ts";
 import { profiles } from "./profiles.ts";
+import { untilDeleted } from "./remove.ts";
 import { adoptSharedMode } from "./settings.ts";
 
 export { namesFolder, progressDue, slugOr } from "./adding.ts";
@@ -124,6 +125,8 @@ async function registerAt(
   const intro = start.intro === true;
   const path = stripSlash(given);
   const name = lastPart(path);
+  // The folder of a bot being deleted becomes a new bot once that delete has finished, never the one going.
+  await untilDeleted(hub, m, path);
   const existing = projectAt(hub, m, path);
   const created = existing === undefined;
   const projectId = existing ?? newUuid();
@@ -304,6 +307,7 @@ async function create(hub: Hub, m: MachineId, input: ProjectAddInput, dryRun: bo
   path = await folderMake(hub, m, path, false, true).catch(folderRefused(m, path));
   // An empty folder that is already a project is that project, never a new one under another name, and it is left as
   // it is: no git init.
+  await untilDeleted(hub, m, path);
   const id = projectAt(hub, m, path);
   if (id !== undefined) {
     const named = store(hub).projectGet({ machineId: m, projectId: id })?.title ?? id;
