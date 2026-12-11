@@ -66,6 +66,24 @@ for (const id of ["boat"] as const) {
       expect(new TextDecoder().decode(s.files.get(at))).toBe(envFile({ FLEETD_BOX_SECRET: "s3cret value'x", GH_TOKEN: "ghs_abc" }));
     });
 
+    test("a create writes its files before the box starts and takes its ports' addresses, so a first dial asks for none", async () => {
+      const { s, p } = make(id);
+      const b = await p.create({ template: "fleetd-abc", key: "sess-files", labels: { session: "s1" }, lifetimeMs: 3600_000, files: [{ path: "/tmp/.fleetd-box/secret", content: "s".repeat(32) }], ports: [7787] });
+      const req = s.boxes.get(b.id).req;
+      expect(req.files).toEqual([{ path: "/tmp/.fleetd-box/secret", content: "s".repeat(32) }]);
+      expect(req.hostedPorts).toEqual([{ port: 7787 }]);
+      expect(new TextDecoder().decode(s.files.get("/tmp/.fleetd-box/secret"))).toBe("s".repeat(32));
+      // Nothing listens behind the stand-in's address: the dial fails, but only after the address it took at create.
+      await p.connect(b.id, 7787, "s".repeat(32)).then((l) => l.close(), () => {});
+      expect(s.calls.filter((c) => c.path.endsWith("/host"))).toEqual([]);
+      // A box made without asks the provider at its first dial, as before.
+      const plain = await create(p, "sess-plain");
+      expect(s.boxes.get(plain.id).req.files).toBeUndefined();
+      expect(s.boxes.get(plain.id).req.hostedPorts).toBeUndefined();
+      await p.connect(plain.id, 7787, "s".repeat(32)).then((l) => l.close(), () => {});
+      expect(s.calls.filter((c) => c.path.endsWith("/host")).length).toBe(1);
+    });
+
     test("template build uses at least 4 vCPU / 8 GB (default) so Android snapshot bake has RAM headroom", async () => {
       const { s } = make(id);
       const types: string[] = [];
