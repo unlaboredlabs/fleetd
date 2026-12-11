@@ -33,6 +33,13 @@ import type { Connection, Transport } from "./link";
 import { explainAbandon, explainLoss, type Loss, type SocketError } from "./explain";
 
 export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+/**
+ * Calls the hub and the cloud run at once for one connection; they refuse more (fleetd/src/hub/app_ws/server.ts,
+ * fleetd-cloud's src/app/channel.ts). A call made past it waits here, in order, and goes out as one on its way is
+ * answered: a screen that reads many at once (a bot's settings, two reads for each of its repos) gets every answer
+ * rather than some refused.
+ */
+export const MAX_CALLS_IN_FLIGHT = 32;
 /** From dialling to `ready`: covers a TCP connect into a black hole, a stalled upgrade and an unanswered auth. */
 export const READY_TIMEOUT_MS = 15_000;
 /**
@@ -109,6 +116,13 @@ interface Pending {
   readonly long: boolean;
 }
 
+/** A call's frame not sent yet: MAX_CALLS_IN_FLIGHT were on their way when it was made. */
+interface Waiting {
+  readonly text: string;
+  readonly compress: boolean;
+  readonly long: boolean;
+}
+
 const fail = (code: string, message: string, fix?: string): CallOutcome => ({ ok: false, error: { code, message, fix } });
 
 export class HubClient implements HubSource {
@@ -149,6 +163,10 @@ export class HubClient implements HubSource {
   #resumeTimer: ReturnType<typeof setTimeout> | null = null;
   #nextCallId = 0;
   readonly #pending = new Map<string, Pending>();
+  /** The calls sent on this link that the hub hasn't answered, those given up on here too: it runs each until it answers. */
+  readonly #inFlight = new Set<string>();
+  /** Calls made past MAX_CALLS_IN_FLIGHT, in the order made, sent as those in flight are answered. */
+  readonly #waiting = new Map<string, Waiting>();
   #chat: ChatScope | null = null;
   #focus: OrderFocus | null = null;
   /** Whether any window shows (shown()); the live feed is asked for only then. */
@@ -363,9 +381,26 @@ export class HubClient implements HubSource {
       }, timeoutMs);
       const long = timeoutMs > DEFAULT_CALL_TIMEOUT_MS;
       this.#pending.set(id, { resolve, timer, long });
-      this.#connection?.send(text, this.#deflateUp && text.length >= DEFLATE_UP_BYTES);
-      if (!long) this.#active();
+      const compress = this.#deflateUp && text.length >= DEFLATE_UP_BYTES;
+      if (this.#inFlight.size >= MAX_CALLS_IN_FLIGHT) this.#waiting.set(id, { text, compress, long });
+      else this.#sendCall(id, { text, compress, long });
     });
+  }
+
+  #sendCall(id: string, { text, compress, long }: Waiting): void {
+    this.#inFlight.add(id);
+    this.#connection?.send(text, compress);
+    if (!long) this.#active();
+  }
+
+  /** The hub answered `id`: its place goes to the first call waiting, if any. */
+  #answered(id: string): void {
+    if (!this.#inFlight.delete(id)) return;
+    for (const [next, waiting] of this.#waiting) {
+      if (this.#inFlight.size >= MAX_CALLS_IN_FLIGHT) return;
+      this.#waiting.delete(next);
+      this.#sendCall(next, waiting);
+    }
   }
 
   /** The hub forgets the chat subscription with the socket, so it's sent again on every ready. */
@@ -645,6 +680,7 @@ export class HubClient implements HubSource {
         return;
       }
       case "result": {
+        this.#answered(frame.id);
         this.#settle(frame.id, { ok: true, output: frame.output });
         return;
       }
@@ -654,6 +690,7 @@ export class HubClient implements HubSource {
           // The hub couldn't read a presence frame: none more on this connection, and the stream is fine as it is.
           this.#presence = false;
         } else if (frame.id !== undefined) {
+          this.#answered(frame.id);
           this.#settle(frame.id, { ok: false, error });
         } else if (!this.#ready) {
           // Before ready, an error can only be about the key.
@@ -755,11 +792,16 @@ export class HubClient implements HubSource {
     const pending = this.#pending.get(id);
     if (pending === undefined) return;
     this.#pending.delete(id);
+    // One still waiting is never sent; one sent keeps its place until the hub answers it.
+    this.#waiting.delete(id);
     clearTimeout(pending.timer);
     pending.resolve(outcome);
   }
 
+  /** The link is gone, and with it what the hub ran for it: every call fails, and the next link starts with none. */
   #failPending(code: string, message: string): void {
+    this.#inFlight.clear();
+    this.#waiting.clear();
     for (const id of [...this.#pending.keys()]) this.#settle(id, fail(code, message));
   }
 
