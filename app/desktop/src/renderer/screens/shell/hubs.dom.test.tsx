@@ -299,13 +299,17 @@ describe("a bot the workspace doesn't list (W890)", () => {
   it("opens a workspace `fleetd init` made with no model connected on Get started, once; its chat after that", async () => {
     window.location.hash = "#/";
     fake.of("hub").status = { rows: [{ projectRef: { machineId: "devbox", projectId: "storefront" }, title: "storefront", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }] };
-    // No company connected, as `fleetd init` leaves it: Get started's model step is left.
+    // No company connected, as `fleetd init` leaves it: Get started's model step is left. The rest as any hub answers
+    // them (left failing, all three at once, Get started's reads fetch again on every render).
     const nobody = { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [] };
     fake.of("hub").answers = {
       claude_accounts_get: nobody,
       model_accounts_get: nobody,
       antigravity_status: { machines: [], keyIn: [] },
       openai_status: { keyIn: [] },
+      hub_info: { version: "0.0.0", protocol: 1, busy: [] },
+      profiles_list: { profiles: [{ name: "medium", default: true }], models: [] },
+      project_discover: { machines: [], github: { repos: [] } },
     };
     // Its machine is online, its claude not logged in, as the hub says it.
     const loggedOut = { status: "degraded", degradedReason: "claude is not logged in", degradedCause: "claude_login" };
