@@ -97,7 +97,14 @@ test("a turn streams and ends with its reply; MCP servers, the system prompt, mo
   expect(of(run.events, "Init")[0]!.Init.version).toBe("1.5.14");
   const sent = run.requests();
   const created = sent.find((m) => m.method === "session/new")!;
-  expect(created.params.mcpServers).toEqual([{ name: "fleetd", command: "fleetd", args: ["agent-mcp"], env: [{ name: "FLEETD_THREAD_ID", value: "s1" }] }]);
+  expect(created.params.mcpServers).toEqual([
+    {
+      name: "fleetd",
+      command: "fleetd",
+      args: ["agent-mcp"],
+      env: [{ name: "FLEETD_THREAD_ID", value: "s1" }, { name: "FLEETD_MONITOR_SOCK", value: expect.stringMatching(/\.sock$/) }],
+    },
+  ]);
   expect(created.params._meta).toEqual({
     antigravity: {
       systemPrompt: {
