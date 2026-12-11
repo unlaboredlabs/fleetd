@@ -256,7 +256,14 @@ export class MacClient {
 
   /** The agent's `fleetd mac` call, for its session `thread`, from its worktree `worktree`. */
   async call(thread: string, worktree: string, call: MacCall): Promise<Record<string, unknown>> {
-    const mac = await this.find(thread, worktree);
+    let mac: Mac;
+    try {
+      mac = await this.find(thread, worktree);
+    } catch (e) {
+      // Ending a simulator or iPhone frees this machine's agent-device even when the Mac can't be reached.
+      if (call.step === "sim_end" || call.step === "phone_end") removeForwarder(this.side.home, thread);
+      throw e;
+    }
     const said = { mac: { name: mac.name, ...(mac.here ? { here: true } : {}) } };
     return { ...(await this.step(thread, worktree, mac, call)), ...said };
   }

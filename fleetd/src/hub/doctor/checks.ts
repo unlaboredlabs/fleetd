@@ -815,7 +815,7 @@ export function macDisk(machineId: string, offline: boolean, disk: NodeDisk | un
       machineId,
       "disk",
       "fail",
-      `${space}: agents' jobs and new simulators are refused for lack of room, and fleetd has nothing of its own left to free.`,
+      `${space}: below ${gb(MAC_DISK_FULL)} fleetd frees rebuildable caches by itself and refuses builds and simulators while cleanup commands via mac run still run.`,
       fix,
     );
   }
@@ -823,7 +823,7 @@ export function macDisk(machineId: string, offline: boolean, disk: NodeDisk | un
     machineId,
     "disk",
     "warn",
-    `${space}: below ${gb(MAC_DISK_LOW)} fleetd frees old builds and idle agents' folders by itself, and refuses new jobs below ${gb(MAC_DISK_FULL)}.`,
+    `${space}: below ${gb(MAC_DISK_LOW)} fleetd frees old builds, rebuildable caches and idle agents' folders by itself, and refuses builds and simulators below ${gb(MAC_DISK_FULL)}.`,
     fix,
   );
 }

@@ -122,3 +122,84 @@ test("a step's absent fields may come as null, as the Rust client sends them", a
   mkdirSync(join(wt, "out"));
   expect(destination(wt, "build/a.txt", null)).toBe(join(wt, "a.txt"));
 }, 30_000);
+
+test("sim_end and phone_end are never blocked below the disk floor, and sim_end removes the forwarder even when the Mac is unreachable", async () => {
+  const { host, client, wt, agentHome } = setup();
+  const { forwarderDir, installForwarder } = await import("../src/node/mac_tool/shim.ts");
+  const { ToolError } = await import("../src/shared/errors.ts");
+  // Simulate a Mac below the 20 GB floor (14 GB free).
+  host.freeBytes = () => 14e9;
+  await expect(client.call("t1", wt, { step: "run", args: ["echo hi"] })).rejects.toThrow("14.0 GB free");
+  await expect(client.call("t1", wt, { step: "sim_start" })).rejects.toThrow("14.0 GB free");
+
+  // sim_end and phone_end still succeed below the floor and clear the agent-device forwarder.
+  installForwarder(agentHome, "t1", ["/pinned/fleetd-bun-1"]);
+  const forwarderPath = join(forwarderDir(agentHome, "t1"), "agent-device");
+  expect(existsSync(forwarderPath)).toBe(true);
+  expect(await client.call("t1", wt, { step: "sim_end" })).toMatchObject({ step: "sim_end", ended: false });
+  expect(existsSync(forwarderPath)).toBe(false);
+  expect(await client.call("t1", wt, { step: "phone_end" })).toMatchObject({ step: "phone_end", ended: false });
+
+  // Even when the Mac is offline (mac_where fails), sim_end still removes the forwarder before throwing.
+  installForwarder(agentHome, "t1", ["/pinned/fleetd-bun-1"]);
+  const offline = new MacClient(
+    {
+      home: agentHome,
+      call: async () => {
+        throw new ToolError("machine_offline", "No agents' Mac is online");
+      },
+    },
+    () => ["/pinned/fleetd-bun-1"],
+  );
+  await expect(offline.call("t1", wt, { step: "sim_end" })).rejects.toThrow("No agents' Mac is online");
+  expect(existsSync(forwarderPath)).toBe(false);
+});
+
+test("fleetd mac agent-device exits non-zero on error frames including low-disk refusals", async () => {
+  const { answer, UNAVAILABLE } = await import("../src/cli/mac_tool.ts");
+  expect(answer({ error: { code: "failed", message: "The agents' Mac has 14.0 GB free" } })).toEqual({
+    text: "mac: The agents' Mac has 14.0 GB free\n",
+    code: 1,
+  });
+  expect(answer({ result: { step: "run" }, error: { code: "failed", message: "boom" } })).toEqual({
+    text: "mac: boom\n",
+    code: 1,
+  });
+  expect(answer({ error: { code: "machine_offline", message: "offline" } })).toEqual({
+    text: "mac: offline\n",
+    code: UNAVAILABLE,
+    lost: true,
+  });
+
+  // End-to-end CLI check: fleetd mac agent-device against a mock node.sock returning a low-disk refusal exits 1.
+  const { createServer } = await import("node:net");
+  const dir = tempHome();
+  cleanups.push(dir.done);
+  const sock = join(dir.dir, "node.sock");
+  const server = createServer((conn) => {
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk.toString();
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      const req = JSON.parse(buf.slice(0, nl)) as { id: string };
+      conn.end(
+        `${JSON.stringify({
+          t: "lead_result",
+          id: req.id,
+          error: { code: "failed", message: "The agents' Mac has 14.0 GB free on its disk, under the 20.0 GB a job, push or simulator needs." },
+        })}\n`,
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(sock, resolve));
+  cleanups.push(() => server.close());
+  const proc = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "mac", "agent-device", "screenshot"], {
+    env: { ...process.env, FLEETD_NODE_SOCK: sock, FLEETD_MAC_HOME: "" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("mac: The agents' Mac has 14.0 GB free");
+});

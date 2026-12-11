@@ -8,10 +8,12 @@
 // - team: checkout's chat, which the team shares: Sam asks, Alice adds hers, the lead answers the two of them.
 // - screens: an agent's live browser; cut to the iPhone's sign-in asking for you, Take over, the code, Hand back.
 //
-// And the stills beside the sections without a clip, each a part of a registered screen (registry.ts) on its QA
-// fixture: site/showcase-<still>-<theme>.jpg, at 2x, with a -small twin at 1x.
-// - dms: an agent's work in the panel, its DMs to and from other agents among its steps (dms-relays).
-// - dmlog: the project's log of agents' DMs, who read each and when (dms-relays).
+// And the still beside the section without a clip: site/showcase-relay-<theme>.jpg, at 2x, with a -small twin at 1x.
+// - relay: storefront's chat, its lead texting billing's lead and hearing back (showcase-relay).
+//
+// And the pieces of the loop the section "What is a software factory?" draws: `showcase still factory <theme>` cuts
+// the two bubbles, the agents' rows (at work, then finished) and their pull requests (in review, then approved) out of
+// the app (showcase-factory) at 2x, as PNGs that become site/factory/<piece>-<theme>.webp (site/README.md).
 //
 // Each clip is one run of the app at a person's pace, from which it keeps its takes, a few seconds each, cut together
 // tight; what QA does between them (taking the phone over for the lead's clip, opening the phone for the screens') is
@@ -27,13 +29,12 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { devNull, homedir } from "node:os";
 import path from "node:path";
-import { type ElectronApplication, type Page, test } from "@playwright/test";
+import { type ElectronApplication, type Locator, type Page, test } from "@playwright/test";
 import { CODE } from "../fixtures/showcase/pages.ts";
-import { DIGIT_MS, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
+import { DIGIT_MS, FACTORY_LATER, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
-import { screens, siteScreens } from "./registry.ts";
 
 const repo = path.resolve(desktopDir, "../..");
 const STOREFRONT = "devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
@@ -216,6 +217,24 @@ const hideByClass = async (page: Page, selector: string, text: string, how: "dis
 };
 
 const sleepUntil = (at: number) => new Promise((done) => setTimeout(done, Math.max(0, at - Date.now())));
+/**
+ * When a screen just opened by a click shows its first frame in the recording: its take starts no sooner, or it would
+ * open on the screen still empty. Fails the recording when it hasn't painted within 5 s.
+ */
+const painted = async (page: Page, purpose: string, what: string) => {
+  // Inside that screen's own view: the screen it was opened from can still be in the page, drawn, while this one mounts.
+  const drawn = (purpose: string) =>
+    [...document.querySelectorAll<HTMLElement>("section[aria-label]")]
+      .filter((v) => v.getAttribute("aria-label")?.includes(purpose))
+      .flatMap((v) => [...v.querySelectorAll<HTMLImageElement>('[aria-label^="The page"] img[data-seq]')])
+      .some((i) => i.complete && i.naturalWidth > 0);
+  await page.waitForFunction(drawn, purpose, { timeout: 5000 }).catch(() => {
+    throw new Error(`${what} hadn't painted its first frame 5 s after it opened`);
+  });
+  // Painted isn't in the recording yet: the screencast runs behind the window, by up to half a second on a busy machine
+  // (a take started 150 ms after the paint opened on 0.4 s of empty screen, 400 ms after on 0.1 s).
+  return Date.now() + 800;
+};
 
 /**
  * The frames as the video plays them: from `first` on, the last FADE fading into the FADE before `first`, so its end
@@ -474,7 +493,7 @@ async function typeCode(page: Page, takenAt: number) {
     await sleepUntil(from + k * DIGIT_MS.every);
     await page.keyboard.type(digit);
   }
-  note(page, "type", from, Date.now(), await where(page.getByLabel("The page: your clicks and keys go to it")));
+  note(page, "type", from, Date.now(), await where(page.getByLabel(/: your clicks and keys go to it/u)));
 }
 
 /** The clips, in the page's order. */
@@ -485,14 +504,17 @@ const clips = (frames: ReadonlyArray<{ at: number }>): Record<"lead" | "team" | 
     const { typing, sent } = await ask(page, REQUEST, frames);
     // The screens are rows of the Agents list, under its agents.
     await sleepUntil(sent + 10_200);
-    await press(page, page.getByRole("link", { name: /iPhone app/u }));
+    await press(page, page.getByRole("link", { name: /Tap through the saved cart/u }));
     await sleepUntil(sent + STEPS.phoneAsks + 1200);
     await press(page, page.getByRole("button", { name: "Take over", exact: true }));
     await typeCode(page, sent + STEPS.phoneAsks + 1200);
     await sleepUntil(sent + STEPS.phoneAsks + 3400);
     await press(page, page.getByRole("button", { name: /^Hand back/u }));
-    await sleepUntil(sent + STEPS.batch - 800);
+    // Well before the take: the panel still shows the phone's ended screen until the Shipping tab has drawn, which on a
+    // busy machine can take a second.
+    await sleepUntil(sent + STEPS.batch - 2400);
     await press(page, tab(page, /^Shipping/u));
+    await page.locator('[data-screen^="prs"], [data-screen^="train"]').first().waitFor({ state: "visible", timeout: 10_000 });
     await look(page, sent + STEPS.batch + 200, sent + STEPS.merged + 600, page.locator('[data-screen^="prs"], [data-screen^="train"]'));
     await sleepUntil(sent + STEPS.merged + 2200);
     return { takes: [[typing, sent + 4900], [sent + STEPS.batch - 500, sent + STEPS.merged + 2200]], poster: sent + 4700 };
@@ -511,21 +533,36 @@ const clips = (frames: ReadonlyArray<{ at: number }>): Record<"lead" | "team" | 
     const { sent } = await ask(page, REQUEST, frames);
     await sleepUntil(sent + STEPS.screens + 800);
     await press(page, page.getByRole("link", { name: /signed-in shopper/u }));
+    const web = Math.max(sent + STEPS.screens + 1000, await painted(page, "signed-in shopper", "screens: the web screen"));
     await look(page, sent + STEPS.screens + 1500, sent + 8500, page.getByLabel(/^The page/u));
     await sleepUntil(sent + 9600);
     await press(page, page.getByRole("button", { name: "All screens" }));
     await sleepUntil(sent + 10_200);
-    await press(page, page.getByRole("link", { name: /iPhone app/u }));
-    const takeOver = sent + STEPS.phoneAsks + 1200;
+    await press(page, page.getByRole("link", { name: /Tap through the saved cart/u }));
+    const phone = Math.max(sent + STEPS.phoneAsks - 300, await painted(page, "Tap through the saved cart", "screens: the phone's screen"));
+    const takeOver = sent + STEPS.phoneAsks + 800;
     await sleepUntil(takeOver);
     await press(page, page.getByRole("button", { name: "Take over", exact: true }));
-    await typeCode(page, takeOver);
-    await sleepUntil(sent + STEPS.phoneAsks + 3400);
+    // The rest from when the phone's screen shows, yours: on a busy machine the click and the screen's first frame can
+    // come a second or two late, and on fixed times the code, Hand back and the take's end would leave it out.
+    await page.getByLabel(/: your clicks and keys go to it/u).first().waitFor({ state: "visible", timeout: 10_000 });
+    const shown = Date.now();
+    console.log(`screens: the phone's screen showed ${String(shown - takeOver)} ms after Take over was due`);
+    await typeCode(page, shown);
+    const typed = shown + DIGIT_MS.first + CODE.length * DIGIT_MS.every;
+    await sleepUntil(typed + 600);
     await press(page, page.getByRole("button", { name: /^Hand back/u }));
-    await sleepUntil(sent + STEPS.phoneAsks + 4800);
+    // The take ends from when the phone is the agent's again, so the hand-back and the saved cart after it are in it.
+    await page.getByLabel(/: your clicks and keys go to it/u).first().waitFor({ state: "hidden", timeout: 10_000 });
+    const back = Date.now();
+    console.log(`screens: handed back ${String(back - typed - 600)} ms after Hand back was due`);
+    // The phone's screen ends 600 ms before #233 opens; a take that ran into it would show its blank saving pane.
+    if (back + 2400 > sent + STEPS.pr233 - 600) throw new Error(`screens: the take runs ${String(back + 2400 - sent - STEPS.pr233 + 600)} ms into the phone's screen ending`);
+    await sleepUntil(back + 2400);
     return {
-      takes: [[sent + STEPS.screens + 1000, sent + 9300], [sent + STEPS.phoneAsks - 300, sent + STEPS.phoneAsks + 4800]],
-      poster: takeOver + DIGIT_MS.first + CODE.length * DIGIT_MS.every + 200,
+      takes: [[web, sent + 9300], [phone, back + 2400]],
+      // The whole code in: the screencast runs behind the window, so a poster just after the last digit can miss it.
+      poster: typed + 500,
     };
   },
 });
@@ -560,8 +597,10 @@ async function record(app: ElectronApplication, page: Page, settled: () => Promi
   const steps: Step[] = [];
   timelines.set(page, steps);
   const cdp = await page.context().newCDPSession(page);
-  cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
-    frames.push({ at: Date.now(), jpeg: Buffer.from(data, "base64") });
+  // Each frame at when it was drawn (its swap time, seconds since the epoch), not when it arrived: on a busy machine a
+  // big frame comes seconds late, and the cursor and camera, timed by the clicks themselves, would run ahead of it.
+  cdp.on("Page.screencastFrame", ({ data, sessionId, metadata }) => {
+    frames.push({ at: metadata.timestamp === undefined ? Date.now() : metadata.timestamp * 1000, jpeg: Buffer.from(data, "base64") });
     void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
   });
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, everyNthFrame: 1 });
@@ -647,13 +686,14 @@ function pacing(clip: string, frames: ReadonlyArray<{ at: number }>, takes: Read
     const now = speed(b, c);
     if (now > 2 && now > 2 * Math.max(speed(a, b), speed(c, d))) jumps++;
   }
-  console.log(`${clip}: screencast ${String(gaps.length + takes.length)} frames, every ${String(q(0.5))} ms (p95 ${String(q(0.95))}, longest ${String(q(1))}); ${String(moves.length)} frames at ${String(FPS)} fps, ${String(jumps)} cursor jumps`);
+  console.log(`${clip}: screencast ${String(gaps.length + takes.length)} frames, every ${String(Math.round(q(0.5)))} ms (p95 ${String(Math.round(q(0.95)))}, longest ${String(Math.round(q(1)))}); ${String(moves.length)} frames at ${String(FPS)} fps, ${String(jumps)} cursor jumps`);
 }
 
 for (const clip of ["lead", "team", "screens"] as const) {
   for (const theme of ["light", "dark"] as const) {
     test(`showcase ${clip} ${theme}`, async () => {
-      test.setTimeout(600_000);
+      // Encoding four files at QA_SCALE=3 takes most of it on a busy machine.
+      test.setTimeout(1_200_000);
       const { app, page, settled, close } = await launch("showcase-order", appMain, { realClock: true });
       try {
         await record(app, page, settled, clip, theme);
@@ -664,42 +704,47 @@ for (const clip of ["lead", "team", "screens"] as const) {
   }
 }
 
-/**
- * The stills: each a part of the window, in its CSS pixels, and the words that must be inside it, so a change to the
- * screen's layout fails the run rather than cropping something else.
- */
-const STILLS = [
-  { still: "dms", screen: "agents.work", variant: "dms", fixture: "dms-relays", part: { x: 988, y: 286, width: 400, height: 556 }, holds: ["Will do. Does #214", "Tests pass in en-US"] },
-  { still: "dmlog", screen: "activity", variant: "dms", fixture: "dms-relays", part: { x: 988, y: 118, width: 400, height: 556 }, holds: ["Receipt dates now print", "Which locale did you run"] },
-] as const;
-
-for (const { still, screen, variant, fixture, part, holds } of STILLS) {
-  for (const theme of ["light", "dark"] as const) {
-    test(`showcase still ${still} ${theme}`, async () => {
-      const entry = [...screens, ...siteScreens].find((s) => s.id === screen && s.variant === variant && s.fixtures.some((f) => f === fixture));
-      if (!entry) throw new Error(`${screen}~${variant} × ${fixture} isn't registered in qa/registry.ts`);
-      const { app, page, settled, close } = await launch(fixture);
-      try {
-        await setView(app, page, "medium", theme);
-        const { open } = entry;
-        await show(page, entry.id, entry.route, open && ((p) => open(p, app)));
-        await settled();
-        await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
-        await settle(page);
-        for (const text of holds) {
-          const box = await page.getByText(text, { exact: false }).first().boundingBox();
-          const inside = box !== null && box.x >= part.x && box.y >= part.y && box.x + box.width <= part.x + part.width + 1 && box.y + box.height <= part.y + part.height + 1;
-          if (!inside) throw new Error(`"${text}" isn't inside ${still}'s part of the window (${JSON.stringify(box)}): move the part in STILLS`);
-        }
-        const shot = await page.screenshot({ clip: part, type: "jpeg", quality: 95, animations: "disabled", caret: "hide" });
-        const out = path.join(repo, "site", `showcase-${still}-${theme}`);
-        await poster(page, shot, part.width * 2, 0.85, `${out}.jpg`);
-        await poster(page, shot, part.width, 0.85, `${out}-small.jpg`);
-      } finally {
-        await close();
+// The landing page's "Agents message each other" section (site/home.html): storefront's chat where its lead texts
+// billing's lead and hears back (the showcase-relay fixture). Each text between the leads is only the quiet centred
+// "Message to / from [avatar] billing" line (BotRelay.tsx). The chat's column, as on a Mac (no scroll bar), at 2x:
+// site/showcase-relay-<theme>.jpg, with a -small twin at 1x. RELAY_PART is that column in the window's CSS pixels.
+const RELAY_PART = { x: 262, y: 100, width: 710, height: 392 } as const;
+for (const theme of ["light", "dark"] as const) {
+  test(`showcase still relay ${theme}`, async () => {
+    test.setTimeout(120_000);
+    const { app, page, settled, close } = await launch("showcase-relay", appMain, { realClock: true });
+    try {
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-relay.json"));
+      await page.clock.install({ time: new Date(now ?? Date.now()) });
+      await page.reload();
+      await setView(app, page, "medium", theme);
+      await show(page, "chat", CHAT);
+      await settled();
+      await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
+      await page.addStyleTag({ content: "*::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; } [data-island] { visibility: hidden !important; }" });
+      await page.mouse.move(2, 2);
+      await settle(page);
+      // Everything the still tells must be inside its part, so a change to the chat's layout fails the run rather than
+      // cropping something else.
+      for (const text of ["Message to", "Message from", "Add Apple Pay to the checkout.", "a reviewer is on it"]) {
+        // The chat's own line, among the sidebar's preview of it and the screen reader's copy.
+        const boxes = await Promise.all((await page.getByText(text, { exact: false }).all()).map((l) => l.boundingBox()));
+        const p = RELAY_PART;
+        const inside = boxes.some((b) => b !== null && b.width > 4 && b.x >= p.x && b.y >= p.y && b.x + b.width <= p.x + p.width && b.y + b.height <= p.y + p.height);
+        if (!inside) throw new Error(`"${text}" isn't inside the relay still's part of the window (${JSON.stringify(boxes)}): move RELAY_PART`);
       }
-    });
-  }
+      const full = test.info().outputPath(`relay-${theme}.png`);
+      await page.screenshot({ path: full, type: "png", caret: "hide" });
+      console.log(`relay: ${full}`);
+      const shot = await page.screenshot({ clip: RELAY_PART, type: "jpeg", quality: 95, animations: "disabled", caret: "hide" });
+      const out = path.join(repo, "site", `showcase-relay-${theme}`);
+      await poster(page, shot, RELAY_PART.width * 2, 0.85, `${out}.jpg`);
+      await poster(page, shot, RELAY_PART.width, 0.85, `${out}-small.jpg`);
+    } finally {
+      await close();
+    }
+  });
 }
 
 // The landing page's hero (site/home.html, W847): the app's window as on a Mac, filling a 14-inch laptop's screen
@@ -759,7 +804,90 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-// The landing page's first section after the hero (site/home.html): the app in a small window, as on a Mac (traffic
+// The landing page's "What is a software factory?" (site/home.html): the loop drawn with the app's own pieces, each cut
+// out of the real app at 2x on a transparent ground (site/factory/, made from these PNGs as site/README.md says).
+// On showcase-factory with no motion: you ask to save carts; your bubble, its three agents' rows, then on the Shipping
+// tab each agent's pull request as it opens, in review with its checks running, and again once three models approved
+// it with its checks passed; then each agent finished, its row under Finished in the order's own view (the Agents
+// tab lists only agents at work); then the lead's bubble once the batch merged. The bubbles and the finished rows are
+// cut at their columns' widths on the page (FACTORY_WIDTHS), so they wrap and sit there as the app sets them.
+/** The order the agents are on (showcase ORDER): its own view lists them once finished. */
+const ORDER_ID = "W21";
+const FACTORY_AGENTS = ["Save carts per shopper", "Bring the saved cart back on the web", "Bring the saved cart back in the iPhone app"];
+const FACTORY_PRS = ["Carts are saved per shopper", "The web cart comes back at sign-in", "The iPhone app picks up the saved cart"];
+const FACTORY_WIDTHS = { ask: 236, agent: 396, done: 404, wide: 900 } as const;
+/** One piece: the element alone, every ancestor's background and shadow cleared so only it shows. */
+async function piece(page: Page, target: Locator, file: string, width?: number) {
+  await target.waitFor({ state: "visible", timeout: 10_000 });
+  const clip = await target.evaluate((el, w) => {
+    for (let n = el.parentElement; n; n = n.parentElement) n.classList.add("qa-bare");
+    if (w > 0 && el instanceof HTMLElement) el.style.maxWidth = `${String(w)}px`;
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }, width ?? 0);
+  await page.screenshot({ path: file, clip, omitBackground: true, animations: "disabled", caret: "hide", type: "png" });
+  await target.evaluate((el) => {
+    if (el instanceof HTMLElement) el.style.maxWidth = "";
+    for (const n of document.querySelectorAll(".qa-bare")) n.classList.remove("qa-bare");
+  });
+  console.log(`factory: ${file} (${String(Math.round(clip.width))}x${String(Math.round(clip.height))} css px)`);
+}
+for (const theme of ["light", "dark"] as const) {
+  test(`showcase still factory ${theme}`, async () => {
+    test.setTimeout(120_000);
+    if (scale !== 2) throw new Error("cut the factory's pieces at QA_SCALE=2: the page shows them at 2x");
+    const { app, page, settled, close } = await launch("showcase-factory", appMain, { realClock: true });
+    try {
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-factory.json"));
+      await page.clock.install({ time: new Date(now ?? Date.now()) });
+      await page.reload();
+      await setView(app, page, "medium", theme);
+      await show(page, "chat", `${CHAT}/agents`);
+      await settled();
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.addStyleTag({ content: ".qa-bare, .qa-bare::before, .qa-bare::after { background: transparent !important; box-shadow: none !important; }" });
+      await settle(page);
+      const field = page.locator("[data-composer] textarea");
+      await field.click();
+      await field.fill(REQUEST);
+      await page.keyboard.press("Enter");
+      const sent = Date.now();
+      await page.mouse.move(2, 2);
+      const out = (name: string) => test.info().outputPath(`${name}-${theme}.png`);
+      const row = (text: string) => page.getByText(text, { exact: true }).first().locator("xpath=ancestor::a[1]");
+      const bubble = (text: string | RegExp) =>
+        page.getByText(text, { exact: true }).first().locator('xpath=ancestor::div[contains(@class,"bubble")][1]');
+      await sleepUntil(sent + 2700);
+      await piece(page, bubble(REQUEST), out("ask"), FACTORY_WIDTHS.ask);
+      for (const [i, text] of FACTORY_AGENTS.entries()) await piece(page, row(text), out(`agent-${String(i + 1)}`));
+      await page.getByRole("tab", { name: /^Shipping/u }).or(page.getByRole("radio", { name: /^Shipping/u })).click();
+      // Each in review as it opens, and #231 approved before the other two open.
+      const prAt = async (i: number, at: number, state: "review" | "ready") => {
+        await sleepUntil(sent + at);
+        const word = state === "review" ? "in review" : "ready to merge";
+        await piece(page, row(FACTORY_PRS[i] ?? "").filter({ hasText: word }), out(`pr-${String(i + 1)}-${state}`));
+      };
+      await prAt(0, STEPS.pr231 + 900, "review");
+      await prAt(0, STEPS.approve231 + 900, "ready");
+      await prAt(1, STEPS.pr232 + 900, "review");
+      await prAt(2, STEPS.pr233 + 600, "review");
+      // Approved together, before the batch takes them to its final checks.
+      await prAt(1, STEPS.approved, "ready");
+      await prAt(2, STEPS.approved, "ready");
+      // Each writer finished once its PR opened: off the Agents tab, under Finished in its order's own view.
+      await page.getByRole("tab", { name: /^Agents/u }).or(page.getByRole("radio", { name: /^Agents/u })).click();
+      await page.evaluate((order) => (window.location.hash = window.location.hash.replace(/\/agents(?=[?]|$)/u, `/agents/${order}`)), ORDER_ID);
+      for (const [i, text] of FACTORY_AGENTS.entries()) await piece(page, row(text).filter({ hasText: /done$/u }), out(`agent-${String(i + 1)}-done`), FACTORY_WIDTHS.agent);
+      await sleepUntil(sent + STEPS.merged + FACTORY_LATER + 1200);
+      await piece(page, bubble(/merged as one batch/u), out("done"), FACTORY_WIDTHS.done);
+      await piece(page, bubble(/merged as one batch/u), out("done-wide"), FACTORY_WIDTHS.wide);
+    } finally {
+      await close();
+    }
+  });
+}
+
+// The landing page's section "Others chase complexity" (site/home.html): the app in a small window, as on a Mac (traffic
 // lights, ⌘ shortcuts), on storefront's chat (the showcase-simple fixture: a morning of short asks, no screens). The
 // sidebar closes with the app's own slide (⌘B), then the panel with its own (⌥⌘B), the chat gliding to the middle,
 // leaving the conversation alone. Every frame is the app drawn at that frame's time on one clock: the page's own

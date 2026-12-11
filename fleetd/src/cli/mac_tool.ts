@@ -266,7 +266,7 @@ export async function here(
 
 export function answer(frame: Record<string, unknown>): Answer {
   const result = frame.result;
-  if (result !== null && typeof result === "object" && !Array.isArray(result)) return { ok: result };
+  if (frame.error === undefined && result !== null && typeof result === "object" && !Array.isArray(result)) return { ok: result };
   const error = frame.error as any;
   let text = `mac: ${typeof error?.message === "string" ? error.message : "the node sent no answer"}\n`;
   if (typeof error?.fix === "string") text += `mac: ${error.fix}\n`;

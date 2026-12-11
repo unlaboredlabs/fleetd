@@ -1,12 +1,24 @@
 // The emulators sessions get: `-read-only` copies of the node's virtual
 // device, each booted from its Quick Boot snapshot (about 8 s on a KVM host) and thrown away with everything done in
 // it, and a warm pool of booted ones so a session starts from one at once while the pool boots the next behind it.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { adb, AVD, kvm, type KvmCheck, quoted, type Sdk, sdkEnv } from "./sdk.ts";
 import { pushServer } from "./scrcpy.ts";
 import { agentSpawn } from "../oom.ts";
+import { command as scopeCommand, current as currentScope, failed as scopeFailed, memoryCap, type Scope, scopedHandover, swapTotal } from "../runner/scope.ts";
+
+/** Rough RSS of one running local Android emulator (QEMU + SwiftShader + snapshot): ~3.5-4 GB measured on Linux. */
+export const EMULATOR_MEM_BYTES = 4 * 1024 ** 3;
+
+/** How many local Android emulators this machine fits at once (active sessions + warm standby), leaving at least half
+ * of the agents' memory cap (`memoryCap`) for builds, tests and agents themselves. At least 1. */
+export function maxEmulators(memTotalBytes = totalmem(), swapTotalBytes = swapTotal()): number {
+  const cap = memoryCap(memTotalBytes, swapTotalBytes).max;
+  return Math.max(1, Math.floor(cap / (2 * EMULATOR_MEM_BYTES)));
+}
 
 /** A copy from the snapshot boots in about 8 s; this allows a loaded machine. */
 export const BOOT_TIMEOUT = 120_000;
@@ -19,6 +31,8 @@ export class Emulator {
   /** scrcpy's server is on it already (the pool pushed it while the copy waited). */
   pushed = false;
   readonly serial: string;
+  /** Resolves when the emulator process exits, with a short reason (signal or exit code, and any error lines). */
+  readonly exited: Promise<string>;
   /** The emulator's first error lines, to say why a boot failed. */
   private readonly said: string[] = [];
 
@@ -28,7 +42,12 @@ export class Emulator {
   ) {
     this.serial = `emulator-${port}`;
     // Keep draining its output, or the emulator blocks once a pipe fills; its errors say why a boot failed.
-    for (const out of [child.stdout, child.stderr]) void this.drain(out);
+    const drains = [child.stdout, child.stderr].map((out) => this.drain(out));
+    this.exited = Promise.all([child.exited, ...drains]).then(([code]) => {
+      const how = child.signalCode ? `killed by ${child.signalCode}` : `exited with code ${code}`;
+      const said = this.saidText();
+      return said ? `${how}: ${said}` : how;
+    });
   }
 
   private async drain(out: ReadableStream<Uint8Array>): Promise<void> {
@@ -47,6 +66,10 @@ export class Emulator {
 
   get pid(): number {
     return this.child.pid;
+  }
+
+  get proc(): Subprocess<"ignore", "pipe", "pipe"> {
+    return this.child;
   }
 
   alive(): boolean {
@@ -107,15 +130,18 @@ export function emulatorCommand(sdk: Sdk, args: string[], how: "direct" | "sg" |
   return [sdk.emulator, ...args];
 }
 
-export function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmCheck: KvmCheck = kvm): Emulator {
+export function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmCheck: KvmCheck = kvm, scope?: Scope): Emulator {
   const k = kvmCheck();
   const how = "ok" in k ? k.ok : undefined;
   let child: Subprocess<"ignore", "pipe", "pipe">;
   try {
-    // At the agent OOM score, so memory pressure takes the emulator before the node (oom.ts).
+    // At the agent OOM score, and in its own scope inside the shared agents slice (../runner/scope.ts) where systemd
+    // answers, so emulators (~3.5-4 GB each) count toward the agents' cap instead of growing fleetd-node.service.
     const [exe, ...rest] = emulatorCommand(sdk, emulatorArgs(port, readOnly), how);
-    child = Bun.spawn(agentSpawn(exe!, rest).flat(), {
-      env: { ...process.env, ...sdkEnv(sdk) },
+    const scoped = scope && existsSync(scope.program) ? scope : undefined;
+    const [program, argv] = scoped ? scopeCommand(exe!, rest, scoped, `android-${port}`) : [exe!, rest];
+    child = Bun.spawn(agentSpawn(program, argv).flat(), {
+      env: { ...process.env, ...sdkEnv(sdk), ...(scoped ? scoped.env : {}) },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -188,7 +214,18 @@ export function killLeftovers(sdk: Sdk): number {
 
 /** A copy a session holds: `release` kills it and gives its port back to the pool. One in an agent's hosted box
  * (../place/box_android.ts) also tells the box whose turn it is (`control`): the agent's agent-device runs there. */
-export type Lent = { emulator: Pick<Emulator, "serial" | "pushed">; release(): void; control?(human: boolean): void };
+export type Lent = {
+  emulator: Pick<Emulator, "serial" | "pushed"> & { exited?: Promise<string> };
+  release(): void;
+  control?(human: boolean): void;
+};
+
+export type PoolOptions = {
+  /** Maximum concurrent emulators (active + warm standby); defaults to `maxEmulators()`. */
+  max?: number;
+  /** How each emulator gets its systemd scope; defaults to `currentScope`. */
+  scope?: () => Promise<Scope | undefined>;
+};
 
 /** Booted copies waiting for a session: taking one costs no boot, and the pool boots a new one behind it. */
 export class Pool {
@@ -196,48 +233,91 @@ export class Pool {
   /** The ports of every copy the pool started that still runs, waiting or in a session. */
   private readonly ports = new Set<number>();
   private filling = false;
+  /** The current background warm boot, so `take()` can claim it once ready instead of failing at `max` or double-booting. */
+  private warmBoot: Promise<void> | undefined;
   /** Drained (the node stops): a boot still under way kills its copy instead of keeping it. */
   private closed = false;
+  readonly max: number;
+  private readonly getScope: () => Promise<Scope | undefined>;
+  private readonly usesCurrentScope: boolean;
 
   constructor(
     readonly sdk: Sdk,
     private readonly size: number,
     private readonly kvmCheck: KvmCheck = kvm,
-  ) {}
+    options: PoolOptions = {},
+  ) {
+    this.max = Math.max(1, options.max ?? maxEmulators());
+    this.usesCurrentScope = options.scope === undefined;
+    this.getScope = options.scope ?? currentScope;
+  }
 
   /** Boots a copy now, and puts scrcpy's server on it for its session's stream. */
   private async boot(): Promise<Emulator> {
+    if (this.ports.size >= this.max) {
+      throw new Error(`all ${this.max} Android emulator slots on this machine are in use (each takes ~4 GB); try again once another session ends`);
+    }
     const port = freePort(this.ports);
     if (port === undefined) throw new Error("every emulator port adb watches (5554-5584) is in use");
     this.ports.add(port);
     let emulator: Emulator | undefined;
     try {
-      emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck);
+      const scope = await this.getScope().catch(() => undefined);
+      if (scope) {
+        if (!existsSync(scope.program)) {
+          if (this.usesCurrentScope) scopeFailed(`systemd-run could not be run: ${scope.program} is gone`);
+          emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+        } else {
+          const k = this.kvmCheck();
+          const [exe] = emulatorCommand(this.sdk, emulatorArgs(port, true), "ok" in k ? k.ok : undefined);
+          emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, scope);
+          // Only fall back when systemd-run itself fails before handing over to the emulator; never after the emulator
+          // enters its scope or is killed by a signal (such as a cgroup OOM SIGKILL).
+          const why = await scopedHandover(emulator.proc, scope, exe!);
+          if (why !== undefined) {
+            emulator.kill();
+            if (this.usesCurrentScope) scopeFailed(why);
+            emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+          }
+        }
+      } else {
+        emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+      }
       await waitBooted(this.sdk, emulator.serial, emulator, BOOT_TIMEOUT, () => this.closed);
     } catch (e) {
       emulator?.kill();
       this.ports.delete(port);
       throw e;
     }
+    if (this.closed) {
+      emulator.kill();
+      this.ports.delete(port);
+      throw new Error("the node is stopping");
+    }
     try {
       await pushServer(this.sdk, emulator.serial);
       emulator.pushed = true;
     } catch (e) {
-      console.warn(`${emulator.serial}: scrcpy's server not pushed ahead; the session pushes it: ${(e as Error).message}`);
+      if (!this.closed) console.warn(`${emulator.serial}: scrcpy's server not pushed ahead; the session pushes it: ${(e as Error).message}`);
     }
     return emulator;
   }
 
+  /** Pops the next live copy from `warmCopies`, dropping any that died while waiting. */
+  private popWarm(): Emulator | undefined {
+    for (let next = this.warmCopies.shift(); next; next = this.warmCopies.shift()) {
+      if (next.alive()) return next;
+      this.ports.delete(next.port);
+    }
+    return undefined;
+  }
+
   /** A booted copy, or one booted now when none waits; the pool refills behind it. */
   async take(): Promise<Lent> {
-    let emulator: Emulator | undefined;
-    for (let next = this.warmCopies.shift(); next; next = this.warmCopies.shift()) {
-      if (next.alive()) {
-        emulator = next;
-        break;
-      }
-      // One that died while it waited goes; try the next.
-      this.ports.delete(next.port);
+    let emulator = this.popWarm();
+    if (!emulator && this.warmBoot) {
+      await this.warmBoot;
+      emulator = this.popWarm();
     }
     emulator ??= await this.boot();
     this.refill();
@@ -247,27 +327,41 @@ export class Pool {
       release: () => {
         lent.kill();
         this.ports.delete(lent.port);
+        if (!this.closed) this.refill();
       },
     };
   }
 
-  /** Boots copies in the background until the pool holds its size. */
+  /** Boots copies in the background until the pool holds its size, staying within `max`. */
   refill(): void {
     if (this.filling) return;
     this.filling = true;
     void (async () => {
       try {
-        while (this.warmCopies.length < this.size && !this.closed) {
-          const emulator = await this.boot();
-          if (this.closed) {
-            emulator.kill();
-            this.ports.delete(emulator.port);
-            return;
+        while (this.warmCopies.length < this.size && this.ports.size < this.max && !this.closed) {
+          const step = this.boot().then(
+            (emulator) => {
+              if (this.closed) {
+                emulator.kill();
+                this.ports.delete(emulator.port);
+                return;
+              }
+              this.warmCopies.push(emulator);
+            },
+            (e) => {
+              if (!this.closed) console.warn(`emulator pool not refilled: ${(e as Error).message}`);
+              throw e;
+            },
+          );
+          this.warmBoot = step.catch(() => {});
+          try {
+            await step;
+          } finally {
+            this.warmBoot = undefined;
           }
-          this.warmCopies.push(emulator);
         }
-      } catch (e) {
-        console.warn(`emulator pool not refilled: ${(e as Error).message}`);
+      } catch {
+        // Logged above; stop refilling until the next take or release.
       } finally {
         this.filling = false;
       }

@@ -332,3 +332,23 @@ test("an agent's node seals its session's secrets to the runner, never its 1Pass
   expect(mac.routes[0]).toMatchObject({ host: "mac" });
   expect(mac.opened()?.secrets).toEqual([]);
 });
+
+test("session_route keeps agent Android sessions on the agent's own machine instead of placing them elsewhere", async () => {
+  const { agentNode } = await fleet({
+    box2Hosts: [
+      { host: "browser", ready: true, detail: "Chrome" },
+      { host: "android", ready: true, detail: "ready" },
+    ],
+  });
+  // devbox has sessions=0 while box2 advertises android ready: the hub refuses with devbox's own reason instead of
+  // placing Android onto box2 (where agent-device/adb cannot reach it).
+  await expect(agentNode.local.call("session_start", { purpose: "check android", kind: "android" }, "t1")).rejects.toThrow(
+    "devbox hosts no sessions",
+  );
+
+  // If an older hub still places Android on another machine, the node's refusal names the machine and explains why.
+  const older = placedElsewhere([], false);
+  await expect(older.tn.local.call("session_start", { purpose: "check android", kind: "android" }, "t1")).rejects.toThrow(
+    "placed this Android session on box2, and agent-device/adb on this machine can't drive an emulator on another machine",
+  );
+});

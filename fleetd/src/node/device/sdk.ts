@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { current as currentScope } from "../runner/scope.ts";
 import { writeAtomic } from "../secrets/files.ts";
 import { freePort, spawnEmulator, waitBooted } from "./emulator.ts";
 import { ADB_SERVER_PORT, AVD, AVD_CONFIG, CLIENT_PACKAGES, type Package, PACKAGES, PINS, type Sdk } from "./pins.ts";
@@ -341,7 +342,8 @@ async function snapshot(sdk: Sdk, kvmCheck: KvmCheck): Promise<void> {
   const port = freePort(new Set());
   if (port === undefined) throw new Error("no free emulator port");
   const serial = `emulator-${port}`;
-  const emulator = spawnEmulator(sdk, port, false, kvmCheck);
+  const scope = await currentScope().catch(() => undefined);
+  const emulator = spawnEmulator(sdk, port, false, kvmCheck, scope);
   try {
     await waitBooted(sdk, serial, emulator, COLD_BOOT);
   } catch (e) {

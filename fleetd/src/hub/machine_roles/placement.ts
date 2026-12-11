@@ -138,6 +138,36 @@ export function place(origin: string, host: SessionHost, runners: Runner[], remo
       "do without it and say so in your result, or try again once the machine is back",
     );
   }
+  const candidates = runners
+    .filter((r) => r.machineId !== origin && r.online)
+    .map((r) => ({ r, h: r.hosts?.find((c) => c.host === host && c.off !== "unsupported") }))
+    .filter((x): x is { r: Runner; h: HostCheck } => x.h !== undefined)
+    .sort((a, b) => Number(b.r.sessions && b.r.hostsOthers) - Number(a.r.sessions && a.r.hostsOthers) || byName(b.r, a.r));
+  const candidate = candidates[0];
+  if (candidate) {
+    const { r, h } = candidate;
+    if (!r.sessions) {
+      throw new ToolError(
+        "failed",
+        `${r.name} can't host ${noun} session: its sessions role is off.`,
+        `do without it and say so in your result: a workspace admin can turn sessions on for ${r.name} in ${settingsPath()} › Machines (fleetd machine set ${r.machineId} --roles sessions)`,
+      );
+    }
+    if (!r.hostsOthers && r.othersNote) {
+      throw new ToolError(
+        "failed",
+        `${r.name} can't host ${noun} session: ${r.othersNote}`,
+        "do without it and say so in your result",
+      );
+    }
+    if (!h.ready && h.detail) {
+      throw new ToolError(
+        "failed",
+        `${r.name} can't host ${noun} session: ${h.detail}.`,
+        h.fix ?? "do without it and say so in your result",
+      );
+    }
+  }
   throw new ToolError(
     "failed",
     `No machine can host ${noun} session: none has the sessions role and ${noun} ready.`,

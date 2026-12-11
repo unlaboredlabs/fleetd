@@ -1,11 +1,11 @@
 // One agent's browser, in its own view (agents/AgentWork): under what it is doing now (which says why, when it asks you
-// to take over), the session it has open, if any, and the site it is on, with Watch; asking, Take over, which opens the
+// to take over), the session it has open, if any, and the site it is on (or the device it shows), with Watch; asking, Take over, which opens the
 // session with the page yours.
 import { Hand } from "lucide-react";
 import { Button, StateGlyph, Text } from "../../ui";
 import { navigate } from "../shell/navigation";
 import { panelRoute, type ProjectKey } from "../shell/routes";
-import { glyphOf, isLive, siteOf, STATE_WORD } from "./model";
+import { glyphOf, isLive, placeOf, STATE_WORD } from "./model";
 import { useSessions } from "./hub";
 import { setControl } from "./live";
 import { useDataLayer } from "../../src/data/react";
@@ -17,14 +17,15 @@ export function AgentSession({ project, laneId }: { project: ProjectKey; laneId:
   if (session === undefined) return null;
   const open = () => navigate(panelRoute(project, { tab: "sessions", session: session.id }));
   const asking = session.state === "asking";
+  const place = placeOf(session);
   return (
     <div className={s.agentSession} data-state={session.state}>
       <StateGlyph state={glyphOf(session.state)} label={STATE_WORD[session.state]} size="sm" />
       <span className={s.agentSessionWords}>
         <Text size="xs" tone="quiet">
-          In a browser on
+          {place.words}
         </Text>
-        <span className={s.site}>{siteOf(session)}</span>
+        {place.site === undefined ? null : <span className={s.site}>{place.site}</span>}
       </span>
       {asking ? (
         <Button

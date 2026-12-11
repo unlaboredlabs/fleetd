@@ -276,6 +276,27 @@ export const siteOf = (s: Pick<BrowserSession, "actions">): string => {
   }
 };
 
+/**
+ * Where an agent's live screen is, in words, and the site a browser is on: "In a browser on" example.com, a browser
+ * before its first page "In a browser", a device "On an iOS simulator".
+ */
+export const placeOf = (s: Pick<BrowserSession, "kind" | "actions">): { readonly words: string; readonly site?: string } => {
+  switch (s.kind) {
+    case "ios":
+      return { words: "On an iOS simulator" };
+    case "android":
+      return { words: "On an Android emulator" };
+    case "linux_desktop":
+      return { words: "On a Linux desktop" };
+    case "mac":
+      return { words: "On the agents’ Mac" };
+    default: {
+      const site = siteOf(s);
+      return site === "" ? { words: "In a browser" } : { words: "In a browser on", site };
+    }
+  }
+};
+
 /** How long it ran: to its end, or to `now` while it is live. */
 export const durationOf = (s: Pick<BrowserSession, "startedAt" | "endedAt" | "recording">, now: number): number => {
   if (s.recording !== undefined) return s.recording.durationMs;
