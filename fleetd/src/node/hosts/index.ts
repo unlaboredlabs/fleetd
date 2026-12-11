@@ -16,6 +16,8 @@ import { health as androidHealth } from "../device/index.ts";
 import { kvm as kvmNow, type KvmCheck, supported as androidSupported } from "../device/sdk.ts";
 import { macScreen as desktopMacScreen } from "../desktop/index.ts";
 import { type Blocked, blocked as macBlocked } from "../desktop/mac/index.ts";
+import { FLOOR as MAC_DISK_FLOOR } from "../mac_tool/host.ts";
+import { host as macHost } from "../mac_tool/index.ts";
 
 const FRESH_MS = 300_000;
 /** A screen's idle timeout where node.json sets none. */
@@ -78,6 +80,18 @@ function androidCheck(health: ReturnType<typeof androidHealth>, kvm: KvmCheck): 
 }
 
 /**
+ * Low-disk block for the agents' Mac's screen: below MAC_DISK_FLOOR (20 GB), the Mac refuses new sessions with the
+ * real reason (low disk) rather than letting placement fall back to "No machine can host".
+ */
+export function macDiskBlocked(freeBytes: number, floor = MAC_DISK_FLOOR): Blocked | undefined {
+  if (freeBytes >= floor) return undefined;
+  return {
+    message: `low disk: ${(freeBytes / 1e9).toFixed(1)} GB free, under the ${(floor / 1e9).toFixed(1)} GB floor`,
+    fix: "free space on the Mac (agents can still run cleanup via mac run, or free space at the Mac)",
+  };
+}
+
+/**
  * The agents' Mac's own screen, on the agents' Mac only (`agentsMac`): ready while the node's user is on the Mac's
  * screen, unlocked, with Screen Recording and Accessibility allowed.
  */
@@ -92,6 +106,13 @@ export function macScreen(agentsMac: boolean, blocked: () => Blocked | undefined
       : check("mac", undefined, "the node's session is on the Mac's screen, unlocked, with Screen Recording and Accessibility");
   }
   return withIdle(c, MAC_IDLE_MINUTES);
+}
+
+/** Applies a fresh disk-space check to the agents' Mac's `mac` host check without being held back by `FRESH_MS`. */
+export function applyMacDisk(checks: HostCheck[], freeBytes: number, floor = MAC_DISK_FLOOR): HostCheck[] {
+  const low = macDiskBlocked(freeBytes, floor);
+  if (!low) return checks;
+  return checks.map((c) => (c.host === "mac" && c.ready ? withIdle(fixed(check("mac", "failed", low.message), low.fix), MAC_IDLE_MINUTES) : c));
 }
 
 const last = new Map<string, { at: number; checks: { before: HostCheck[]; after: HostCheck[] } }>();
@@ -145,7 +166,16 @@ export function start(node: Node, kvm: KvmCheck = kvmNow): void {
     if (!hb.load) return;
     // The Mac screen's gate as node/desktop checks it at each start (its own test's, where one set it).
     const mine = lines(node.home, node.config, kvm, Date.now(), () => desktopMacScreen(node).blocked());
+    let after = mine.after;
+    if (node.config.agentsMac === true) {
+      const h = macHost(node);
+      const free = h.free();
+      if (free < MAC_DISK_FLOOR) {
+        void h.housekeep().catch(() => {});
+        after = applyMacDisk(after, free);
+      }
+    }
     const installed = androidHealth(node.home, kvm)?.state === "ready";
-    hb.load.hosts = listed([...mine.before, ...(hb.load.hosts ?? []), ...mine.after], node.area("caps").list(), installed);
+    hb.load.hosts = listed([...mine.before, ...(hb.load.hosts ?? []), ...after], node.area("caps").list(), installed);
   });
 }

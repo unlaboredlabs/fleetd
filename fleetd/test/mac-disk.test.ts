@@ -3,9 +3,26 @@
 // builds land in the agent's own DerivedData, caches and idle folders go while the disk is short, a step that writes
 // makes room first and is refused plainly under the floor, job logs are capped, and the doctor warns.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENDED_QUIET, Host, sweep } from "../src/node/mac_tool/host.ts";
+import {
+  ENDED_QUIET,
+  FLOOR,
+  FREED,
+  Host,
+  isCleanupCommand,
+  isSafeTaskDerivedData,
+  LOW_FREE,
+  matchesTaskToken,
+  pruneTaskSimulators,
+  readRecordedDerivedData,
+  readRecordedSims,
+  relieve,
+  ROOM_FREE,
+  sweep,
+  XCODEBUILD,
+  XCRUN,
+} from "../src/node/mac_tool/host.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { tempHome } from "./helpers.ts";
 
@@ -102,4 +119,343 @@ test("an older node's folder without .used goes by its own time, a node's start 
   expect(readdirSync(join(root, "T2970", "jobs"))).toEqual([]);
   expect(await sweep(root, 3, now)).toEqual(["T2970"]);
   expect(readdirSync(root)).toEqual(["my-project"]);
+});
+
+test("relieve frees rebuildable caches and unavailable simulators below the floor, never user files, Xcode archives, or symlinked caches", async () => {
+  const { root, home } = mac();
+  const now = Date.now();
+  const xcodeData = join(home, "Library/Developer/Xcode/DerivedData");
+  const put = (rel: string, content = "x") => {
+    const p = join(home, rel);
+    mkdirSync(join(p, ".."), { recursive: true });
+    writeFileSync(p, content);
+    return p;
+  };
+  // Rebuildable caches that should be freed.
+  put("Library/Developer/Xcode/DerivedData/MyApp-abc/Build/a.o");
+  put("Library/Developer/CoreSimulator/Caches/dyld/cache.bin");
+  put("Library/Logs/CoreSimulator/sim.log");
+  put("Library/Caches/CocoaPods/Pods/pkg.tar.gz");
+  put("Library/pnpm/store/v3/files/00/abc");
+  put(".npm/_cacache/content-v2/sha512/aa");
+  put(".bun/install/cache/pkg@1.0.0/index.js");
+  // Empty cache dir should not be reported as freed.
+  mkdirSync(join(home, "Library/Caches/Homebrew"), { recursive: true });
+  // Protected user data and runtime/device files that must never be touched.
+  const doc = put("Documents/notes.txt", "keep");
+  const archive = put("Library/Developer/Xcode/Archives/2026-12-01/App.xcarchive/Info.plist", "keep");
+  const device = put("Library/Developer/CoreSimulator/Devices/UUID-1/device.plist", "keep");
+  // Symlinked cache pointing to user data must not be traversed.
+  const external = put("personal-yarn/data.txt", "keep");
+  mkdirSync(join(home, "Library/Caches"), { recursive: true });
+  symlinkSync(join(home, "personal-yarn"), join(home, "Library/Caches/Yarn"));
+  // Recent non-busy agent DerivedData (touched 5 min ago, within CACHE_IDLE): freed by emergency pass below FLOOR.
+  folder(root, "T9", 5 * 60_000, now);
+
+  let prunedSims = 0;
+  const gone = await relieve(root, xcodeData, new Set(), () => FLOOR - 1e9, now, {
+    cacheHome: home,
+    pruneUnavailableSims: async () => {
+      prunedSims++;
+      return true;
+    },
+  });
+
+  expect(prunedSims).toBe(1);
+  expect(gone).toContain("unavailable simulators");
+  expect(gone).toContain("CoreSimulator caches");
+  expect(gone).toContain("CoreSimulator logs");
+  expect(gone).toContain("CocoaPods cache");
+  expect(gone).toContain("pnpm store");
+  expect(gone).toContain("npm cache");
+  expect(gone).toContain("bun cache");
+  expect(gone).toContain("T9/DerivedData");
+  expect(gone).toContain("DerivedData/MyApp-abc");
+  expect(gone).not.toContain("Homebrew cache");
+  expect(gone).not.toContain("Yarn cache");
+  // Protected files remain intact.
+  expect(existsSync(doc)).toBe(true);
+  expect(existsSync(archive)).toBe(true);
+  expect(existsSync(device)).toBe(true);
+  expect(existsSync(external)).toBe(true);
+  // Rebuildable caches are empty.
+  expect(readdirSync(join(home, "Library/Developer/CoreSimulator/Caches"))).toEqual([]);
+  expect(readdirSync(join(home, "Library/Caches/CocoaPods"))).toEqual([]);
+  expect(readdirSync(join(home, "Library/pnpm/store"))).toEqual([]);
+  expect(readdirSync(join(home, ".npm/_cacache"))).toEqual([]);
+  expect(readdirSync(join(home, ".bun/install/cache"))).toEqual([]);
+  expect(readdirSync(join(root, "T9/DerivedData"))).toEqual([]);
+});
+
+test("relieve stops once ROOM_FREE is reached", async () => {
+  const { root, home } = mac();
+  const now = Date.now();
+  mkdirSync(join(home, "Library/Developer/CoreSimulator/Caches/dyld"), { recursive: true });
+  writeFileSync(join(home, "Library/Developer/CoreSimulator/Caches/dyld/big"), "x");
+  mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
+  writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/keep"), "x");
+
+  let free = LOW_FREE - 5e9;
+  const gone = await relieve(
+    root,
+    undefined,
+    new Set(),
+    () => {
+      // Once CoreSimulator caches are cleared, disk crosses ROOM_FREE so CocoaPods stays warm.
+      if (readdirSync(join(home, "Library/Developer/CoreSimulator/Caches")).length === 0) free = ROOM_FREE + 1e9;
+      return free;
+    },
+    now,
+    { cacheHome: home },
+  );
+
+  expect(gone).toEqual(["CoreSimulator caches"]);
+  expect(existsSync(join(home, "Library/Caches/CocoaPods/Pods/keep"))).toBe(true);
+});
+
+test("below the floor, room() frees caches first, allows the cleanup allowlist, and refuses other writes with plain detail", async () => {
+  const { host, root, home } = mac();
+  host.cacheHome = home;
+  mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
+  writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/a"), "x");
+
+  let free = 14e9;
+  host.freeBytes = () => {
+    // Clearing CocoaPods frees 4 GB (14 GB -> 18 GB), still under the 20 GB floor.
+    return readdirSync(join(home, "Library/Caches/CocoaPods")).length === 0 ? 18e9 : free;
+  };
+
+  // A normal build command is refused after fleetd tries freeing caches, stating what it freed, what's left, and what may run.
+  let err: { message: string; fix?: string } | undefined;
+  try {
+    await host.room({ step: "run", args: ["xcodebuild -scheme App"], env: [], background: false });
+  } catch (e) {
+    err = e as { message: string; fix?: string };
+  }
+  expect(err?.message).toContain("18.0 GB free");
+  expect(err?.message).toContain("20.0 GB floor");
+  expect(err?.message).toContain("fleetd freed CocoaPods cache (4.0 GB) first");
+  expect(err?.fix).toContain("df, du");
+  expect(err?.fix).toContain("xcrun simctl delete unavailable");
+  expect(err?.fix).toContain("pnpm store prune");
+
+  // Second refusal when nothing is left to free says so plainly.
+  err = undefined;
+  try {
+    await host.room({ step: "run", args: ["xcodebuild -scheme App"], env: [], background: false });
+  } catch (e) {
+    err = e as { message: string; fix?: string };
+  }
+  expect(err?.message).toContain("18.0 GB free");
+  expect(err?.message).toContain("found nothing left to free");
+
+  // Allowed cleanup commands still pass room() below the floor (and even when the agent's repo has .freed).
+  await expect(host.room({ step: "run", args: ["df -h /"], env: [], background: false })).resolves.toBeUndefined();
+  await expect(host.room({ step: "run", args: ["xcrun simctl delete unavailable"], env: [], background: false })).resolves.toBeUndefined();
+  await expect(host.room({ step: "run", args: ["rm -rf ~/Library/Developer/Xcode/DerivedData/*"], env: [], background: false })).resolves.toBeUndefined();
+
+  const agent = host.agent(caller("T12"));
+  writeFileSync(join(agent.dir, FREED), "");
+  // Normal run still asks for mac push when .freed is present; cleanup command runs anyway.
+  await expect(host.step(agent, { step: "run", args: ["echo hi"], env: [], background: false })).rejects.toThrow("freed for room");
+  const [done] = (await host.step(agent, { step: "run", args: ["df -h /"], env: [], background: false })) as [{ job: number }, Uint8Array];
+  expect(done.job).toBe(1);
+
+  // If housekeeping frees enough to cross FLOOR, normal builds succeed immediately.
+  mkdirSync(join(home, "Library/Caches/CocoaPods/Pods"), { recursive: true });
+  writeFileSync(join(home, "Library/Caches/CocoaPods/Pods/b"), "x");
+  host.freeBytes = () => (readdirSync(join(home, "Library/Caches/CocoaPods")).length === 0 ? 25e9 : 18e9);
+  await expect(host.room({ step: "run", args: ["xcodebuild -scheme App"], env: [], background: false })).resolves.toBeUndefined();
+});
+
+test("isCleanupCommand allows safe inspection and cache cleanup and rejects chaining, builds, and unsafe paths", () => {
+  const home = "/Users/devbox";
+  // Allowed commands
+  for (const cmd of [
+    ["df -h /"],
+    ["df", "-h"],
+    ["du -sh ~/Library/Caches/* 2>/dev/null"],
+    ["xcrun simctl list devices"],
+    ["xcrun simctl delete unavailable"],
+    ["pnpm store prune"],
+    ["npm cache clean --force"],
+    ["pod cache clean --all"],
+    ["bun pm cache rm"],
+    ["yarn cache clean"],
+    ["brew cleanup --prune=all"],
+    ["rm -rf ~/Library/Developer/Xcode/DerivedData/*"],
+    ["rm -rf ~/Library/Developer/CoreSimulator/Caches"],
+    ["rm -rf ~/Library/Logs/CoreSimulator/*"],
+    ["rm -rf ~/Library/Caches/CocoaPods"],
+    ["rm -rf ~/Library/Caches/pnpm/*"],
+    ["rm -rf ~/Library/pnpm/store"],
+    ["rm -rf ~/.npm/_cacache ~/.bun/install/cache"],
+    [`rm -rf ${home}/Library/Caches/Homebrew`],
+    ['rm -rf "$FLEETD_MAC_DERIVED_DATA"/*'],
+    ["rm -rf $FLEETD_MAC_CACHE"],
+  ]) {
+    expect(isCleanupCommand(cmd, home)).toBe(true);
+  }
+  // Refused commands: builds, chaining, redirections, subshells, zsh glob qualifiers, user files, Xcode, Archives, active devices, traversal.
+  for (const cmd of [
+    ["xcodebuild -scheme App"],
+    ["pnpm install"],
+    ["df -h && xcodebuild"],
+    ["df -h; rm -rf ~/Documents"],
+    ["df -h | head"],
+    ["df $(whoami)"],
+    ["df `whoami`"],
+    ["df -h > /tmp/out"],
+    ["du -sh ~/*(e:'touch /tmp/x':)"],
+    ["rm -rf ~/.npm/*(e:'xcodebuild':)"],
+    ["xcrun simctl delete all"],
+    ["xcrun simctl runtime delete all"],
+    ["rm -rf ~/Documents"],
+    ["rm -rf ~/Library/Developer/Xcode/Archives"],
+    ["rm -rf /Applications/Xcode.app"],
+    ["rm -rf ~/Library/Developer/CoreSimulator/Devices"],
+    ["rm -rf ~/Library/Caches"],
+    ["rm -rf ~/Library/Caches/*"],
+    ["rm -rf ~/Library/Caches/com.apple.Safari"],
+    ["rm -rf ~/work/T42/DerivedData"],
+    ["rm -rf ~/Library/Caches/CocoaPods/../../Documents"],
+    ["rm -rf ~/Library/Caches/$TARGET"],
+    ["rm -rf ~/Library/Developer/Xcode/DerivedData/{../Archives,foo}"],
+    ['rm -rf "$FLEETD_MAC_DERIVED_DATA"/../repo'],
+    ["rm -rf ~"],
+    ["rm -rf /"],
+  ]) {
+    expect(isCleanupCommand(cmd, home)).toBe(false);
+  }
+});
+
+test("when a task ends, fleetd prunes that task's own DerivedData and created simulators while leaving another running task's untouched", async () => {
+  const { host, root, home } = mac();
+  const now = Date.now();
+  const xcodeData = join(home, "Library/Developer/Xcode/DerivedData");
+  host.xcodeData = xcodeData;
+
+  const t1Dir = folder(root, "T12", 2 * ENDED_QUIET, now);
+  const t2Dir = folder(root, "T120", 0, now);
+  // Per-task DerivedData: custom path recorded by xcodebuild + task-named folder in Xcode's DerivedData + shared path with running T120.
+  const t1CustomDd = join(xcodeData, "CustomBuild-abc");
+  const sharedDd = join(xcodeData, "SharedBuild-xyz");
+  const t1NamedDd = join(xcodeData, "App-T12-xyz");
+  const t2NamedDd = join(xcodeData, "App-T120-xyz");
+  const userDocs = join(home, "Documents");
+  for (const d of [t1CustomDd, sharedDd, t1NamedDd, t2NamedDd, userDocs]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "file"), "x");
+  }
+  // T12 recorded a custom DerivedData path, a shared path also used by T120, and an unsafe path (which must be ignored).
+  writeFileSync(join(t1Dir, ".derived-data"), `${t1CustomDd}\n${sharedDd}\n${userDocs}\n`);
+  writeFileSync(join(t2Dir, ".derived-data"), `${sharedDd}\n`);
+
+  const SIM_T12 = "11111111-AAAA-4BBB-8CCC-000000000012";
+  const SIM_T12_CUSTOM_SET = "11111111-AAAA-4BBB-8CCC-000000000112";
+  const SIM_T120 = "22222222-AAAA-4BBB-8CCC-000000000120";
+  const SIM_PERSON = "33333333-AAAA-4BBB-8CCC-000000000999";
+  writeFileSync(join(t1Dir, ".sims"), `\t${SIM_T12}\n/custom/set\t${SIM_T12_CUSTOM_SET}\n`);
+  writeFileSync(join(t2Dir, ".sims"), `\t${SIM_T120}\n`);
+
+  // Fake xcrun for pruneTaskSimulators to verify exact shutdown/delete calls and token matching.
+  const callsLog = join(home, "xcrun-calls.log");
+  const fakeXcrun = join(home, "fake-xcrun");
+  const SIM_T12_NAMED = "11111111-AAAA-4BBB-8CCC-000000000212";
+  const devicesJson = JSON.stringify({
+    devices: {
+      "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+        { udid: SIM_T12_NAMED, name: "Art-T12-iPhone" },
+        { udid: SIM_T120, name: "Art-T120-iPhone" },
+        { udid: SIM_PERSON, name: "iPhone 17" },
+      ],
+    },
+  });
+  writeFileSync(
+    fakeXcrun,
+    `#!/bin/sh\necho "$@" >> ${JSON.stringify(callsLog)}\nif [ "$2" = "list" ]; then printf '%s' ${JSON.stringify(devicesJson)}; fi\n`,
+  );
+  chmodSync(fakeXcrun, 0o755);
+
+  host.pruneTaskSims = (tasks, recorded, keep) => pruneTaskSimulators(tasks, recorded, keep, fakeXcrun);
+
+  expect(await host.ended(["T12"], now)).toEqual(["T12"]);
+
+  // T12's folder, custom DerivedData, and task-named DerivedData are gone.
+  expect(existsSync(t1Dir)).toBe(false);
+  expect(existsSync(t1CustomDd)).toBe(false);
+  expect(existsSync(t1NamedDd)).toBe(false);
+  // T120 (running), shared DerivedData still used by T120, and user files stay untouched!
+  expect(existsSync(t2Dir)).toBe(true);
+  expect(existsSync(t2NamedDd)).toBe(true);
+  expect(existsSync(sharedDd)).toBe(true);
+  expect(existsSync(userDocs)).toBe(true);
+
+  const calls = readFileSync(callsLog, "utf8").trim().split("\n");
+  expect(calls).toContain(`simctl shutdown ${SIM_T12}`);
+  expect(calls).toContain(`simctl delete ${SIM_T12}`);
+  expect(calls).toContain(`simctl --set /custom/set shutdown ${SIM_T12_CUSTOM_SET}`);
+  expect(calls).toContain(`simctl --set /custom/set delete ${SIM_T12_CUSTOM_SET}`);
+  expect(calls).toContain(`simctl shutdown ${SIM_T12_NAMED}`);
+  expect(calls).toContain(`simctl delete ${SIM_T12_NAMED}`);
+  // Neither T120's simulator nor the person's simulator is touched.
+  expect(calls.join("\n")).not.toContain(SIM_T120);
+  expect(calls.join("\n")).not.toContain(SIM_PERSON);
+});
+
+test("XCODEBUILD and XCRUN wrappers record per-task custom -derivedDataPath and created simulators", () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const taskDir = join(home.dir, "T55");
+  mkdirSync(taskDir, { recursive: true });
+
+  // Fake xcodebuild
+  const realXb = join(home.dir, "xb-real");
+  writeFileSync(realXb, "#!/bin/sh\necho ok\n");
+  chmodSync(realXb, 0o755);
+  const xbShim = join(home.dir, "xcodebuild");
+  writeFileSync(xbShim, XCODEBUILD.replaceAll("/usr/bin/xcodebuild", realXb));
+  chmodSync(xbShim, 0o755);
+
+  const ddPath = join(home.dir, "Library/Developer/Xcode/DerivedData/MyArtBuild");
+  const r1 = Bun.spawnSync([xbShim, "build", "-scheme", "App", "-derivedDataPath", ddPath], {
+    env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir, FLEETD_MAC_DERIVED_DATA: join(taskDir, "DerivedData") },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(r1.exitCode).toBe(0);
+  expect(readRecordedDerivedData(taskDir)).toEqual([ddPath]);
+
+  // Fake xcrun returning a created UDID
+  const CREATED = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+  const realXc = join(home.dir, "xc-real");
+  writeFileSync(realXc, `#!/bin/sh\necho "${CREATED}"\n`);
+  chmodSync(realXc, 0o755);
+  const xcShim = join(home.dir, "xcrun");
+  writeFileSync(xcShim, XCRUN.replaceAll("/usr/bin/xcrun", realXc));
+  chmodSync(xcShim, 0o755);
+
+  const r2 = Bun.spawnSync([xcShim, "simctl", "create", "ArtSim", "iPhone-17"], {
+    env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(r2.exitCode).toBe(0);
+  expect(r2.stdout.toString().trim()).toBe(CREATED);
+
+  const r3 = Bun.spawnSync([xcShim, "simctl", "--set", "/tmp/simset", "clone", CREATED, "ArtSim2"], {
+    env: { PATH: "/usr/bin:/bin", FLEETD_MAC_DIR: taskDir },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(r3.exitCode).toBe(0);
+  expect(readRecordedSims(taskDir)).toEqual([
+    { set: "", udid: CREATED },
+    { set: "/tmp/simset", udid: CREATED },
+  ]);
+
+  expect(matchesTaskToken("App-T12", "T12")).toBe(true);
+  expect(matchesTaskToken("App-T120", "T12")).toBe(false);
+  expect(isSafeTaskDerivedData(ddPath, taskDir, join(home.dir, "Library/Developer/Xcode/DerivedData"))).toBe(true);
+  expect(isSafeTaskDerivedData(join(home.dir, "Documents"), taskDir, join(home.dir, "Library/Developer/Xcode/DerivedData"))).toBe(false);
 });
