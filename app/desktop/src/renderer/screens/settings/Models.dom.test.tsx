@@ -285,3 +285,112 @@ it("restarts a bot's lead now from its Lead row, then says it waits on its turn"
   expect(calls.find((c) => c.tool === "project_set")?.input).toEqual({ ...BOT, leadRestart: true });
   expect(row("leads")).toContain("Restarts after its turn");
 });
+
+/** As a hub with speeds lists them: one row per model, its faster speeds on it. */
+const SPED: AiModel[] = [
+  { company: "claude", id: "claude-opus-5-5", name: "Opus 5.5", speeds: ["fast"], efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+  { company: "claude", id: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+  { company: "openai", id: "gpt-6.2-sol", name: "GPT-6.2 Sol", speeds: ["fast", "ultrafast"], efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+];
+/** The lit row's speed buttons: each word and whether it is pressed. */
+const speedButtons = (): [string, string | null][] =>
+  [...document.querySelectorAll<HTMLButtonElement>("[role='option'] [data-speeds] button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+const hover = async (name: string) => {
+  await act(async () => {
+    must(rows().find((o) => nameOf(o) === name)).dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await settle();
+};
+
+it("a model's speeds are a choice on its one row: the lit row offers them and says Fast costs more, and the pick says its speed", async () => {
+  models = SPED;
+  const calls: Call[] = [];
+  await render(<WorkspaceModels />, calls);
+  expect(await open("Agents think with")).toEqual(["Auto", "Opus 5.5", "Sonnet 5.5", "GPT-6.2 Sol"]);
+  // At rest no row says anything about speed.
+  expect(rows().map(hintOf)).toEqual(["", "", "", ""]);
+  await hover("Opus 5.5");
+  expect(speedButtons()).toEqual([["Fast", "false"]]);
+  expect(hintOf(must(rows()[1]))).toBe("Fast costs more");
+  await hover("Sonnet 5.5");
+  expect(speedButtons()).toEqual([]);
+  expect(rows().map(hintOf)).toEqual(["", "", "", ""]);
+  await hover("Opus 5.5");
+  await click(must(document.querySelector<HTMLElement>("[data-speeds] button") ?? undefined));
+  expect(speedButtons()).toEqual([["Fast", "true"]]);
+  // A level picks the model at it, at the speed the row stands at.
+  await click(must([...document.querySelectorAll<HTMLElement>("[role='option'] button")].find((b) => b.textContent === "medium")));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sets(calls)).toEqual([{ part: "agents", pick: { model: "claude-opus-5-5", fast: true, reasoning: "medium" } }]);
+  expect(picker("Agents think with")?.textContent).toBe("Opus 5.5 · Fast · medium");
+  expect(row("agents")).toContain("Opus 5.5 · Fast · medium");
+  // Opened again: the pick's row stands at Fast; pressed again it is back to Standard.
+  await open("Agents think with");
+  expect(speedButtons()).toEqual([["Fast", "true"]]);
+  await click(must(document.querySelector<HTMLElement>("[data-speeds] button") ?? undefined));
+  await key("Enter");
+  expect(sets(calls).at(-1)).toEqual({ part: "agents", pick: { model: "claude-opus-5-5", reasoning: "medium" } });
+  expect(picker("Agents think with")?.textContent).toBe("Opus 5.5 · medium");
+});
+
+it("Shift+arrows step a row's speed, Standard, Fast, Ultrafast, and another model starts at Standard", async () => {
+  models = SPED;
+  workspace = { ...workspace, leads: { model: "claude-opus-5-5", fast: true, reasoning: "high" } };
+  const calls: Call[] = [];
+  await render(<WorkspaceModels />, calls);
+  await open("Leads think with");
+  await type("sol");
+  expect(rows().map(nameOf)).toEqual(["GPT-6.2 Sol"]);
+  expect(hintOf(must(rows()[0]))).toBe("Faster costs more");
+  expect(speedButtons()).toEqual([
+    ["Fast", "false"],
+    ["Ultrafast", "false"],
+  ]);
+  const shift = async (k: string) => {
+    await act(async () => {
+      search().dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: true, bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+  };
+  await shift("ArrowRight");
+  await shift("ArrowRight");
+  await shift("ArrowRight");
+  expect(speedButtons()).toEqual([
+    ["Fast", "false"],
+    ["Ultrafast", "true"],
+  ]);
+  await key("Enter");
+  expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "gpt-6.2-sol", ultrafast: true, reasoning: "high" } }]);
+  expect(picker("Leads think with")?.textContent).toBe("GPT-6.2 Sol · Ultrafast · high");
+});
+
+it("an Ultrafast pick on a model that offers only Fast here says it runs in Fast", async () => {
+  models = SPED.map((m) => (m.id === "gpt-6.2-sol" ? { ...m, speeds: ["fast"] } : m));
+  workspace = { ...workspace, agents: { model: "gpt-6.2-sol", ultrafast: true, reasoning: "high" } };
+  await render(<WorkspaceModels />);
+  expect(row("agents")).toContain("Ultrafast runs only on the workspace's OpenAI API key; this runs in Fast.");
+});
+
+it("a Fast or Ultrafast pin made before shows on its model's one row, and a new level keeps its speed", async () => {
+  models = SPED;
+  workspace = { ...workspace, leads: { model: "claude-opus-5-5", fast: true, reasoning: "high" }, agents: { model: "gpt-6.2-sol", ultrafast: true, reasoning: "high" } };
+  const calls: Call[] = [];
+  await render(<WorkspaceModels />, calls);
+  expect(picker("Leads think with")?.textContent).toBe("Opus 5.5 · Fast · high");
+  expect(picker("Agents think with")?.textContent).toBe("GPT-6.2 Sol · Ultrafast · high");
+  // One row per model: no second Opus 5.5 said to be off.
+  expect(await open("Leads think with")).toEqual(["Auto", "Opus 5.5", "Sonnet 5.5", "GPT-6.2 Sol"]);
+  expect(rows().map(hintOf)).not.toContain("Off in Settings › AI · still runs here");
+  await key("Escape");
+  await open("Agents think with");
+  expect(speedButtons()).toEqual([
+    ["Fast", "false"],
+    ["Ultrafast", "true"],
+  ]);
+  await click(must([...document.querySelectorAll<HTMLElement>("[role='option'] button")].find((b) => b.textContent === "medium")));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sets(calls)).toEqual([{ part: "agents", pick: { model: "gpt-6.2-sol", ultrafast: true, reasoning: "medium" } }]);
+  expect(picker("Agents think with")?.textContent).toBe("GPT-6.2 Sol · Ultrafast · medium");
+});

@@ -169,7 +169,10 @@ export type SessionLaunch = {
   profile?: ProfileName;
   model?: string;
   effort?: Effort;
+  /** Fast: Claude Code's fast mode, OpenAI's Fast service tier. Also set with `ultrafast`, for nodes from before it. */
   fast?: boolean;
+  /** OpenAI's Ultrafast service tier; `fast` is set too. */
+  ultrafast?: boolean;
   /** Older nodes read this for ANTHROPIC_DEFAULT_HAIKU_MODEL; newer nodes follow `model` directly. */
   helperModel?: string;
   runtimeMode: RuntimeMode;
@@ -332,7 +335,9 @@ export type SessionCall =
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
   | { op: "repo_inspect"; path: string }
-  | { op: "repo_clone"; addId: string; url: string; dest: string }
+  /** `token`: the workspace's GitHub App token for a GitHub repo the App reaches, sealed to the node's box key
+   * (base64): the clone reads a private repo with it, so a joined machine needs no `gh auth login` of its own. */
+  | { op: "repo_clone"; addId: string; url: string; dest: string; token?: string }
   | { op: "folder_make"; path: string; gitInit?: boolean; dryRun?: boolean }
   | { op: "gh_repo_list" }
   | { op: "landed_log"; projectId: ProjectId; branch: string; sinceMs: number; stopAt?: string }
@@ -459,6 +464,9 @@ export type RunnerInfo = {
   /** The file the machine's own Claude key comes from (`~/.fleetd/claude.env`), when one sets it: a refused key is
    * fixed there, not with `claude auth login`. */
   loginFile?: string;
+  /** Claude Code isn't on the machine, and its node installs it at the first Claude session (runner/claude_first.ts),
+   * which then runs on the Claude account the workspace sealed to it: nothing holds the machine back. */
+  installsOnUse?: boolean;
 };
 
 export type BaseErrorKind = "offline" | "auth" | "no_access" | "no_ssh" | "no_default_branch" | "no_remote" | "failed";

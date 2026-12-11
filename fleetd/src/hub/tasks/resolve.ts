@@ -1,6 +1,6 @@
 // What a task runs on: the model and reasoning level a lead named in `spawn_agent`, else its bot's Agents pick.
 import type { AiModel, Effort, TaskKind } from "../../shared/contracts.ts";
-import { known, pinned, type RunsOn, type ServedModels, shortName, unservedReason } from "../../shared/ai_models.ts";
+import { known, pinned, type RunsOn, runsSpeed, type ServedModels, shortName, speedFlags, unservedReason } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 
 /** Maximum characters of the bot's Models guide quoted in a missing-model refusal. */
@@ -51,7 +51,7 @@ export function resolveRunsOn(
         "Pick the model that fits this task from the guide and call `spawn_agent` again with `model` (and `reasoning` if needed).",
       );
     }
-    const resolved = ask.reasoning === undefined ? agents : pinned({ model: agents.model, fast: agents.fast, reasoning: ask.reasoning });
+    const resolved = ask.reasoning === undefined ? agents : pinned({ model: agents.model, ...speedFlags(runsSpeed(agents)), reasoning: ask.reasoning }, true);
     const whyUnserved = unservedReason(resolved.model, served);
     if (whyUnserved !== undefined) throw new Error(`${whyUnserved}${offersSuffix}`);
     return resolved;

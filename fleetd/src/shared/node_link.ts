@@ -67,6 +67,9 @@ export const CAP_MCP_TAILNET = "mcp_tailnet";
 /** The node's session summaries carry `backgroundUntil` (its agent's commands in the background whose exit may still
  * wake it), so one without it has none. */
 export const CAP_BACKGROUND_UNTIL = "background_until";
+/** The node takes `node_action` git_identity: the commit author the workspace took from its linked GitHub account, for
+ * its agents' commits, where its own author was derived (FLEETD_GIT_IDENTITY_DERIVED) or is unset. */
+export const CAP_GIT_IDENTITY = "git_identity";
 export const CAP_SKILLS = "skills";
 export const CAP_HAS_FILE = "has_file";
 export const CAP_ORDER_ENV = "order_env";
@@ -207,7 +210,39 @@ export type HubChallenge = { nonce: string };
 
 /** `machineId`: the id the hub links the node as, which a code minted for no machine settles (a hub before it sends
  * none). */
-export type HubWelcome = { hubId: string; protocol: number; nonce?: string; capabilities?: string[]; machineId?: string };
+/** A model company whose agent program a machine runs: Claude Code, Google's Antigravity, OpenAI's fx. */
+export type ModelCompany = "claude" | "google" | "openai" | (string & {});
+/** What a machine joining the workspace sets up (hub/link/join_uses.ts): the agent program of each company the
+ * workspace connected, and gh when a bot's repo is on GitHub. A hub from before it sends none: the join sets up Claude
+ * Code and gh, as it always did. */
+export type JoinUses = {
+  models: ModelCompany[];
+  gh: boolean;
+  /** Claude runs on each machine's own `claude` login: the workspace holds no Claude key or subscription to seal to it. */
+  claudeLogin?: boolean;
+};
+/** What a joining machine set up before the welcome said, and still does with a hub that says nothing: Claude Code,
+ * its login, and gh. */
+export const JOIN_USES_ALL: JoinUses = { models: ["claude"], gh: true, claudeLogin: true };
+/** Where `node join --enroll-only` keeps the welcome's JoinUses in its node home, for the fleetd init --join that ran it. */
+export const JOIN_USES_FILE = "join-uses.json";
+
+/** The welcome's `uses`, when it reads as JoinUses. */
+export function joinUsesOf(v: unknown): JoinUses | undefined {
+  if (v === null || typeof v !== "object") return undefined;
+  const { models, gh, claudeLogin } = v as { models?: unknown; gh?: unknown; claudeLogin?: unknown };
+  if (!Array.isArray(models) || !models.every((m) => typeof m === "string") || typeof gh !== "boolean") return undefined;
+  return { models: models as string[], gh, ...(claudeLogin === true ? { claudeLogin } : {}) };
+}
+export type HubWelcome = {
+  hubId: string;
+  protocol: number;
+  nonce?: string;
+  capabilities?: string[];
+  machineId?: string;
+  /** In the welcome of a link that carried an enroll code: what the joining machine sets up. */
+  uses?: JoinUses;
+};
 
 /** Both directions every 15 s; `load`, `steps` and `busy` are node -> hub only, `bulk` hub -> node only, right before
  * a frame of that many bytes (LINK_BULK_BYTES). */
@@ -371,7 +406,8 @@ export type NodeActionKind =
   | "rejoin"
   | "mac_ended"
   | "mac_sims"
-  | "mac_phone";
+  | "mac_phone"
+  | "git_identity";
 
 /** The build a node updates to. With `build` and `sha256`, the build's own release and its checksums (the rollout's
  * pick, D701), which a node from before rollouts ignores, taking the channel's newest. Edge goes out as `nightly`, its name before D203. `flavour` is the hub's own: a node on
@@ -422,6 +458,9 @@ export type NodeAction = {
    * nothing used them for a while. An older node answers that it doesn't know the action, and sweeps them after its
    * FOLDER_DAYS. */
   tasks?: string[];
+  /** `git_identity`: the commit author for the node's agents, from the workspace's linked GitHub account
+   * (`login <id+login@users.noreply.github.com>`), as it links and when it changes. */
+  identity?: { name: string; email: string };
 };
 
 /** How long a `hold` lasts unless the hub asks again. */

@@ -3,6 +3,7 @@
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
 import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
+import { columnSpeed, speedColumn, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
 
@@ -183,7 +184,7 @@ export function reviewSecondOf(db: Database, r: ProjectRef): SecondOpinionPick |
     )
     .get(r.machineId, r.projectId);
   if (!row?.model) return undefined;
-  return { model: row.model, ...(row.fast ? { fast: true as const } : {}), reasoning: (row.effort ?? "high") as Effort };
+  return { model: row.model, ...speedFlags(columnSpeed(row.fast)), reasoning: (row.effort ?? "high") as Effort };
 }
 
 /** Sets the model of the project's second opinion; undefined drops the pick, so fleetd picks it again. */
@@ -192,7 +193,7 @@ export function setReviewSecond(db: Database, r: ProjectRef, pick: SecondOpinion
     `INSERT INTO project_settings (machine_id, project_id, review_second_model, review_second_fast, review_second_effort) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET review_second_model = excluded.review_second_model,
            review_second_fast = excluded.review_second_fast, review_second_effort = excluded.review_second_effort`,
-  ).run(r.machineId, r.projectId, pick?.model ?? null, pick?.fast ? 1 : 0, pick?.reasoning ?? null);
+  ).run(r.machineId, r.projectId, pick?.model ?? null, speedColumn(pick === undefined ? undefined : speedOf(pick)), pick?.reasoning ?? null);
 }
 
 /** Sets who merges the project's PRs; people, the default, is kept as none. */

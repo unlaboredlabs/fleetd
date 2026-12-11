@@ -60,3 +60,9 @@ test("setup arranges it where it may be root, and else notes the command", () =>
     expect(p.notes.join("\n")).not.toContain("service manager");
   }
 });
+
+test("a machine joining by itself may come without claude: the join, or its first Claude session, installs it", () => {
+  expect(() => plan({ claude: undefined, claudeVersion: undefined })).toThrow("claude is not installed on the machine");
+  const later = plan({ claude: undefined, claudeVersion: undefined }, { claudeLater: true });
+  expect(later.steps.length).toBeGreaterThan(0);
+});

@@ -32,6 +32,7 @@ const billing = () => import("../main/cloud/billing");
 const signin = () => import("../main/cloud/signin");
 const connector = () => import("../main/cloud/connector");
 const github = () => import("../main/cloud/github");
+const phone = () => import("../main/cloud/phone");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { sessionHash } from "../shared/sessionHash";
@@ -533,6 +534,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         return github().then((m) =>
           m.installGithub(teamFetch, team, (url) => (deps.open(url) === null ? Promise.reject(new Error("the browser blocked the new tab; allow pop-ups for this site")) : Promise.resolve())),
         );
+      },
+      phoneLink: (hub) => {
+        const team = keyed(hub);
+        return team === null ? Promise.resolve(notTeam) : phone().then((m) => m.phoneLink(teamFetch, team));
       },
       githubRepos: (hub) => {
         const team = keyed(hub);

@@ -27,11 +27,48 @@ const projectKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 /** The slot board, as the slots area keeps it (`hub.area("slots")`); absent until that area is ported (D355). */
 type Slots = { forgetProject(r: ProjectRef): void };
 
-/** Marks the project's delete as asked for, before its node is asked: `run` finishes it if the answer never comes. */
-export function asked(hub: Hub, r: ProjectRef): void {
+/** What a delete asked for, kept with its mark so a delete a restart cut off picks up the same (projects/remove.ts). */
+export interface EraseAsk {
+  readonly removeWorktrees: boolean;
+  readonly removeFolder: boolean;
+  /** Who deleted it, for the `project.erased` its other people are told once it is gone. */
+  readonly by?: { readonly name: string; readonly personId?: string };
+}
+
+/**
+ * Marks the project's delete as asked for, before its node is asked: from then on no list shows it
+ * (`projectsShown`), and `run` finishes it if the answer never comes.
+ */
+export function asked(hub: Hub, r: ProjectRef, ask?: EraseAsk): void {
   hub.db.conn
-    .query("INSERT OR REPLACE INTO project_erases (machine_id, project_id, asked_ms) VALUES (?, ?, ?)")
-    .run(r.machineId, r.projectId, hub.clock.now());
+    .query("INSERT OR REPLACE INTO project_erases (machine_id, project_id, asked_ms, ask) VALUES (?, ?, ?, ?)")
+    .run(r.machineId, r.projectId, hub.clock.now(), ask === undefined ? null : JSON.stringify(ask));
+}
+
+/** Whether the bot's delete was asked for and hasn't finished: no list shows it, and it is not there to add again. */
+export function beingDeleted(hub: Hub, r: ProjectRef): boolean {
+  return hub.db.conn.query("SELECT 1 FROM project_erases WHERE machine_id = ? AND project_id = ?").get(r.machineId, r.projectId) !== null;
+}
+
+/** The deletes asked for whose bot the hub still has: its node hasn't taken it out yet. A mark from before keeps its
+ * worktrees' removal and its folder. */
+export function stillAsked(hub: Hub): Array<{ r: ProjectRef; ask: EraseAsk }> {
+  const rows = hub.db.conn
+    .query<{ machine_id: string; project_id: string; ask: string | null }, []>(
+      `SELECT e.machine_id, e.project_id, e.ask FROM project_erases e
+         JOIN projects p ON p.machine_id = e.machine_id AND p.project_id = e.project_id
+       ORDER BY e.asked_ms`,
+    )
+    .all();
+  return rows.map((row) => {
+    let ask: EraseAsk = { removeWorktrees: true, removeFolder: false };
+    try {
+      if (row.ask !== null) ask = { ...ask, ...(JSON.parse(row.ask) as Partial<EraseAsk>) };
+    } catch {
+      // A mark that doesn't read keeps the safe ask: its folder stays.
+    }
+    return { r: { machineId: row.machine_id, projectId: row.project_id }, ask };
+  });
 }
 
 /**

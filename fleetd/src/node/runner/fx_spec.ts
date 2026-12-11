@@ -88,9 +88,28 @@ export type Auth = { kind: "signin" } | { kind: "key"; key: string; endpoint?: s
 export const authOf = (vars: Env): Auth =>
   vars[KEY_ENV] ? { kind: "key", key: vars[KEY_ENV]!, ...(vars[ENDPOINT_ENV] ? { endpoint: vars[ENDPOINT_ENV] } : {}) } : { kind: "signin" };
 
+/** A speed a session runs at: OpenAI's Fast or Ultrafast service tier; none, Standard. */
+export type Speed = "fast" | "ultrafast";
+
+/** The `service_tier` a key session's requests carry for a speed (OpenAI's API: `priority` is Fast, 2x Standard's
+ * price; `ultrafast` its own tier, on the models that offer it). */
+export const SERVICE_TIER: Record<Speed, string> = { fast: "priority", ultrafast: "ultrafast" };
+
+/** The speed a session on `auth` runs at for `speed`: a ChatGPT sign-in runs Ultrafast at Fast, since fx sends its
+ * `--ultrafast` through its own Gateway only and its `--fast` is the sign-in's one tier (`priority`). */
+export const speedOn = (auth: Auth, speed: Speed | undefined): Speed | undefined =>
+  auth.kind === "signin" && speed === "ultrafast" ? "fast" : speed;
+
 /** fx's argv: ACP, every shell command, file write and MCP call asked of fleetd first (./host/acp.ts answers them by
- * the role's rules), on the profile's model. */
-export const args = (model: string): string[] => ["acp", "--ask", "--model", fxModel(model) ?? model];
+ * the role's rules), on the profile's model; on a ChatGPT sign-in at Fast (or Ultrafast, which runs at Fast there)
+ * `--fast`. A key session's speed is in its settings (settingsFor): fx's `--fast` sends no tier on a key. */
+export const args = (model: string, speed?: Speed, auth: Auth = { kind: "signin" }): string[] => [
+  "acp",
+  "--ask",
+  "--model",
+  fxModel(model) ?? model,
+  ...(auth.kind === "signin" && speed !== undefined ? ["--fast"] : []),
+];
 
 /** fx's provider for an auth: `codex` is its ChatGPT sign-in, `openai` the key's, as settingsFor defines it. */
 const providerOf = (auth: Auth) => (auth.kind === "signin" ? "codex" : "openai");
@@ -114,15 +133,18 @@ export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars
   return out;
 }
 
-/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint. The key itself
+/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
+ * Ultrafast the model's requests' `service_tier` (fx sends a model's `request` fields as written). The key itself
  * never goes in the file: it names AUTH_ENV (`FLEETD_FX_API_KEY`), which the session host turns into a relay on
  * 127.0.0.1 that adds the key (./host/fx_relay.ts), so fx itself runs with no key. fx takes the home only when no one
  * else can write to it (0700). */
-export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string): Record<string, unknown> {
+export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, speed?: Speed): Record<string, unknown> {
+  const id = fxModel(model) ?? model;
+  const tier = speed === undefined ? {} : { model_metadata: { [id]: { request: { service_tier: SERVICE_TIER[speed] } } } };
   return {
     provider: "openai",
-    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV } } },
-    models: { openai: fxModel(model) ?? model },
+    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV }, ...tier } },
+    models: { openai: id },
     auto_upgrade: false,
   };
 }
@@ -255,7 +277,8 @@ export function planOf(text: string): string {
 const SIGNIN_GONE = /needs a Codex subscription login|fx login codex|Saved credential storage is unavailable/i;
 const RENEW_LATER = /Credential refresh is temporarily unavailable/i;
 const KEY_REFUSED = /provider authentication failed|HTTP 401|invalid_api_key|Incorrect API key/i;
-const OUT_OF_CREDIT = /insufficient_quota|exceeded your current quota/i;
+const SPEND_LIMIT = /api_key_spend_limit_exceeded|spend_limit|spending limit/i;
+const OUT_OF_CREDIT = /insufficient_quota|exceeded your current quota|billing_hard_limit/i;
 const PLAN_LIMIT = /usage_limit_reached|usage limit has been reached/i;
 const RATE_LIMITED = /HTTP 429|rate.?limit/i;
 const SERVER = /HTTP 5\d\d|overloaded|server_error/i;
@@ -276,7 +299,15 @@ export const RENEW_TEXT = "The ChatGPT sign-in this runs on couldn't be renewed.
 export const SIGNIN_MISSING_TEXT = "This machine doesn't hold the ChatGPT sign-in this runs on. Sign in to ChatGPT again in Settings › AI while it is online.";
 /** The node holds no workspace key, though the workspace chose it. */
 export const KEY_MISSING_TEXT = `This machine doesn't hold the workspace's OpenAI key. Save it again in Settings › AI while the machine is online.`;
-export const CREDIT_TEXT = "The OpenAI API key this runs on is out of credit.";
+export const CREDIT_TEXT = "The OpenAI API key this runs on is out of credit: add credit in OpenAI's platform (Settings › Billing).";
+export const SPEND_TEXT = "The OpenAI API key this runs on has reached its spending limit: raise it in OpenAI's platform (the key's project › Limits).";
+
+/** A failed fx run whose words name nothing (fx's bare "ModelError"): which model failed, and fx's own word for it. */
+export const bareText = (model: string | undefined, said: string): string =>
+  `OpenAI's ${model ?? "model"} failed without saying why (fx said only “${said}”). Test the OpenAI key or sign-in in Settings › AI.`;
+
+/** fx's words that name nothing: one bare word, an error's type ("ModelError"). */
+export const saidNothing = (text: string): boolean => /^[\w.:-]{1,40}$/.test(text.trim());
 
 /**
  * A failed fx run, from fx's own words, in a person's words: undefined when fx said nothing fleetd knows (the
@@ -290,6 +321,7 @@ export function classify(text: string): RunFailure | undefined {
   if (RENEW_LATER.test(said)) return fail("auth", RENEW_TEXT);
   if (said.startsWith(KEY_RATE_TEXT)) return fail("rate_limit", KEY_RATE_TEXT);
   if (said.startsWith(PLAN_LIMIT_TEXT) || PLAN_LIMIT.test(said)) return fail("usage_limit", PLAN_LIMIT_TEXT);
+  if (SPEND_LIMIT.test(said)) return fail("usage_limit", SPEND_TEXT);
   if (OUT_OF_CREDIT.test(said)) return fail("usage_limit", CREDIT_TEXT);
   if (KEY_REFUSED.test(said)) return fail("auth", KEY_TEXT);
   if (MODEL_UNKNOWN.test(said)) return fail("invalid_request", "OpenAI doesn't offer this profile's model to the account it runs on.");

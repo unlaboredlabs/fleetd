@@ -82,24 +82,24 @@ const assistant = (content: Array<Msg>, userUuid: string, id = newMessageId()) =
     user_message_uuid: userUuid,
     user_message_uuids: [userUuid],
   });
-const result = (userUuid: string, startedMs: number, text: string | null, interrupted: boolean) =>
-  out({
-    type: "result",
-    subtype: interrupted ? "error_during_execution" : "success",
-    is_error: interrupted,
-    result: text,
-    terminal_reason: interrupted ? "aborted_tools" : "completed",
-    stop_reason: interrupted ? "tool_use" : "end_turn",
-    duration_ms: Date.now() - startedMs,
-    duration_api_ms: 0,
-    num_turns: 1,
-    session_id: sessionId,
-    total_cost_usd: 0,
-    usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
-    user_message_uuid: userUuid,
-    user_message_uuids: [userUuid],
-    uuid: randomUUID(),
-  });
+const resultOf = (userUuid: string, startedMs: number, text: string | null, interrupted: boolean): Msg => ({
+  type: "result",
+  subtype: interrupted ? "error_during_execution" : "success",
+  is_error: interrupted,
+  result: text,
+  terminal_reason: interrupted ? "aborted_tools" : "completed",
+  stop_reason: interrupted ? "tool_use" : "end_turn",
+  duration_ms: Date.now() - startedMs,
+  duration_api_ms: 0,
+  num_turns: 1,
+  session_id: sessionId,
+  total_cost_usd: 0,
+  usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  user_message_uuid: userUuid,
+  user_message_uuids: [userUuid],
+  uuid: randomUUID(),
+});
+const result = (userUuid: string, startedMs: number, text: string | null, interrupted: boolean) => out(resultOf(userUuid, startedMs, text, interrupted));
 
 const cannedReply = (text: string): string | undefined => {
   const file = process.env.FLEETD_LAB_DIR === undefined ? undefined : path.join(process.env.FLEETD_LAB_DIR, "replies.json");
@@ -176,6 +176,17 @@ const turn = async (msg: Msg) => {
   lifecycle(userUuid, "started");
   out(init());
   out({ type: "system", subtype: "status", status: "requesting", session_id: sessionId, uuid: randomUUID(), user_message_uuids: [userUuid] });
+  // A lab's model can fail every turn until the lab says otherwise: while a `fail` file is in its run dir, each turn ends
+  // before it replies with the file's words (a model's bare "ModelError"), whatever the message says, so a resend
+  // fails the same way. The message stays filed in the session, as claude keeps it.
+  const failFile = process.env.FLEETD_LAB_DIR === undefined ? undefined : path.join(process.env.FLEETD_LAB_DIR, "fail");
+  if (failFile !== undefined && fs.existsSync(failFile)) {
+    const said = fs.readFileSync(failFile, "utf8").trim() || "ModelError";
+    out({ ...resultOf(userUuid, startedMs, said, true), terminal_reason: "model_error", stop_reason: null });
+    lifecycle(userUuid, "cancelled");
+    current = undefined;
+    process.exit(1);
+  }
   // A recorded failure (`lab-replay: auth-expired-401`, a fixture's scenario): its output after the request, in this
   // session, then claude's exit as recorded.
   const replay = /^lab-replay: ([a-z0-9-]+)$/mu.exec(text)?.[1];

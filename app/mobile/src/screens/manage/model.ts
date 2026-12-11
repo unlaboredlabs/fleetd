@@ -35,11 +35,12 @@ const STATUS: Record<AgentRow["status"], string> = {
 };
 
 /** What an agent or task ran on, as the hub says it: its model's short name (`modelName`, from hubs with Leads and
- * Agents picks), else its raw id (`model`, older hubs), and fast mode, which is its own model to a person. */
+ * Agents picks), else its raw id (`model`, older hubs), and the speed it ran at, Fast or Ultrafast. */
 export interface RanOn {
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly fast?: boolean | undefined;
+  readonly ultrafast?: boolean | undefined;
 }
 
 /** A word of a model id as a person reads it, capitalized. */
@@ -47,10 +48,11 @@ const idWord = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
 
 /**
  * The model's short name, as agent rows show it ("Opus 5.5", "GPT-6.2 Sol", "Gemini 4 Neon"), never a profile's name:
- * the hub's own `modelName`, else made from the id an older hub sends. "Fast" follows a model on fast mode.
+ * the hub's own `modelName`, else made from the id an older hub sends. "Fast" or "Ultrafast" follows a model run at it.
  */
 export const modelWords = (r: RanOn): string => {
-  const fast = (name: string) => (r.fast === true && !/ Fast$/u.test(name) ? `${name} Fast` : name);
+  const speed = r.ultrafast === true ? "Ultrafast" : r.fast === true ? "Fast" : undefined;
+  const fast = (name: string) => (speed === undefined || name.endsWith(` ${speed}`) ? name : `${name.replace(/ Fast$/u, "")} ${speed}`);
   if (r.modelName !== undefined && r.modelName !== "") return fast(r.modelName);
   if (r.model === undefined || r.model === "") return "";
   const id = r.model.replace(/^(antigravity|openai)\//u, "");

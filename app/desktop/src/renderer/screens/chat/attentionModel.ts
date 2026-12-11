@@ -83,12 +83,15 @@ export function waitingOn(items: readonly ChatItem[], { older, open: away = [] }
   const since = items.findLastIndex((i) => isMine(i, me) && i.kind === "message") + 1;
   for (const ask of items.slice(since).reverse()) {
     if (ask.author !== "lead" || ask.kind !== "message" || !mine(ask.message?.for?.personId)) continue;
-    // Each bubble that asks: an ask block, or words with a question in them.
-    const asking = bubblesOf(ask)
-      .map((b) => ({ key: b.key, n: b.kind === "block" ? (b.block.kind === "ask" ? 1 : 0) : countQuestions(b.text) }))
+    // Each bubble that asks: an ask block, or words with a question in them. Beside an ask block, a list with no "?" is
+    // what the block asks about, not questions of its own (a new bot's first message: three tasks, then "Start on one?").
+    const bubbles = bubblesOf(ask);
+    const block = bubbles.some((b) => b.kind === "block" && b.block.kind === "ask");
+    const asking = bubbles
+      .map((b) => ({ key: b.key, n: b.kind === "block" ? (b.block.kind === "ask" ? 1 : 0) : block && !b.text.includes("?") ? 0 : countQuestions(b.text) }))
       .filter((b) => b.n > 0);
     if (asking.length === 0) continue;
-    const n = asking.length > 1 ? asking.reduce((sum, b) => sum + b.n, 0) : Math.max(countQuestions(ask.text), 1);
+    const n = asking.length > 1 || block ? asking.reduce((sum, b) => sum + b.n, 0) : Math.max(countQuestions(ask.text), 1);
     return { what: `${plural(n, "question")}, asked ${when(ask.at, nowMs, timeZone)}`, targets: asking.map((b) => ({ id: ask.id, part: b.key })), question: ask.id };
   }
   // A plain status line asks nothing; only a page not loaded can hold the wait, and only if you haven't written since.

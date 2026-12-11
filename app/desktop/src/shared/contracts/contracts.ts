@@ -144,6 +144,12 @@ export const ACCOUNTS_TEAM_DELETE_PATH = "/accounts/v1/team/delete";
 /** A new empty workspace owned by the person, asked on any team's own address with their device key (and as `/t/<team>/accounts/v1/workspaces` with the web app's session): POST `{ name? }`, answered `{ team }` as POST /v1/app/team answers (the web app's with no pairing code: its session is paired in already). Refused `workspace_cap`, `rate_limited`, `forbidden`, `invalid`. */
 export const ACCOUNTS_WORKSPACES_PATH = "/accounts/v1/workspaces";
 
+/** Open on your phone's grant, on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session): POST, no body, answered AccountsPhoneOutput. */
+export const ACCOUNTS_PHONE_PATH = "/accounts/v1/phone";
+
+/** The phone's trade of Open on your phone's grant, on the accounts service: POST AccountsHandoffInput, answered AccountsHandoffOutput. No auth header. */
+export const ACCOUNTS_HANDOFF_PATH = "/v1/app/handoff";
+
 /** fleetd cloud's GitHub App installed on a team (decision hosted.github-app), on the team's own address, with an owner's or admin's device key: POST answers `{ url }`, GitHub's install page to open, whose `state` only that person of that team can finish; 409 while the person's own GitHub isn't connected. */
 export const GITHUB_INSTALL_PATH = "/github/v1/install";
 
@@ -185,6 +191,22 @@ export type AccountsDemoSignInInput = {
   deviceName: string;
   /** The demo address as typed, trimmed; the service compares it case-insensitively. */
   email: string;
+};
+
+/** POST /v1/app/handoff on the accounts service: the grant a QR code from Open on your phone carried, and this phone's name. No auth header. */
+export type AccountsHandoffInput = {
+  /** Names the key each team's /pair makes: the phone's name. */
+  deviceName: string;
+  /** `fp_` and 43 base64url characters: 32 random bytes. */
+  grant: string;
+};
+
+/** 200: the account the grant was minted for and each of its teams whose minting key still works, each with a pairing code for its /pair, as AccountsSignInOutput answers them but with no WorkOS session: the phone's sign-in is its own device keys. Refused `handoff_refused` (410) for a grant unknown, used or run out, and `rate_limited` (429). */
+export type AccountsHandoffOutput = {
+  email: string;
+  /** The id of the team the QR code was shown in (one of `teams`): the phone opens it first. */
+  picked?: string;
+  teams: AccountsTeam[];
 };
 
 /** An open invite by email: sent, not yet used, revoked or run out. */
@@ -229,6 +251,13 @@ export type AccountsInviteListOutput = {
 /** POST /accounts/v1/invites/{inviteId}/revoke, no body, with an owner's or admin's device key: the invite taken back, here and at WorkOS. */
 export type AccountsInviteRevokeOutput = {
   revoked: string;
+};
+
+/** POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session), no body: a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). Each new one replaces the device's last one still unused. Refused `forbidden` (403) for a key that isn't a cloud account's. */
+export type AccountsPhoneOutput = {
+  expiresAt: Timestamp;
+  /** `fp_` and 43 base64url characters: 32 random bytes. */
+  grant: string;
 };
 
 /** POST /v1/app/sign-in: what WorkOS sent the browser back with, and this device's name. The service redeems the code with WorkOS itself and keeps no token it got; no auth header. */
@@ -462,6 +491,8 @@ export type AgentLane = {
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier). */
+  ultrafast?: true;
   /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
   modelName?: string;
   pr?: PrRef;
@@ -543,6 +574,8 @@ export type AgentRow = {
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier). */
+  ultrafast?: true;
   /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
   modelName?: string;
   pr?: PrRef;
@@ -622,6 +655,11 @@ export type KnownAiCompany = "claude" | "google" | "openai";
 /** KnownAiCompany, or a value from a newer hub. */
 export type AiCompany = KnownAiCompany | (string & {});
 
+/** A speed a model may offer beside Standard, the same model answering sooner for a higher price. */
+export type KnownAiSpeed = "fast" | "ultrafast";
+/** KnownAiSpeed, or a value from a newer hub. */
+export type AiSpeed = KnownAiSpeed | (string & {});
+
 /** A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company. */
 export type AiModel = {
   company: AiCompany;
@@ -629,17 +667,19 @@ export type AiModel = {
   defaultEffort: Effort;
   /** The reasoning levels it takes, lowest first. */
   efforts: Effort[];
-  /** Its fast mode: `id` with fast on, its own entry. */
+  /** From older hubs only: its fast mode as an entry of its own, `id` with fast on. */
   fast?: true;
   /** What it is for, in a few plain words: "best for UI and taste", "fast", "costly". */
   hint?: string;
   id: ModelName;
-  /** Its short name: "Opus 5.5", "Opus 5.5 Fast", "GPT-6.2 Sol". */
+  /** Its short name: "Opus 5.5", "GPT-6.2 Sol". */
   name: string;
   /** Switched off in Settings › AI: listed only because a pick still names it, which keeps running on it. */
   off?: true;
   /** Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model. */
   refused?: string;
+  /** The speeds a pick may run it at beside Standard, where it offers them and they would run: "fast", "ultrafast". */
+  speeds?: AiSpeed[];
 };
 
 /** Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked. */
@@ -663,7 +703,7 @@ export type AiModelRemoveOutput = AiModelsGetOutput;
 /** Switch one model on or off (Settings › AI). */
 export type AiModelSetInput = {
   enabled: boolean;
-  /** Its fast mode's entry. */
+  /** Sent by apps from before speeds, for a fast mode's own entry: switches the model itself. */
   fast?: true;
   model: ModelName;
 };
@@ -685,7 +725,7 @@ export type AiModelsEntry = {
   efforts: Effort[];
   /** On: the pickers, the lead's Models list and Auto may use it. */
   enabled: boolean;
-  /** Its fast mode: `id` with fast on, its own entry. */
+  /** From older hubs only: its fast mode as an entry of its own, `id` with fast on. */
   fast?: true;
   /** What it is for, in a few plain words. */
   hint?: string;
@@ -696,6 +736,10 @@ export type AiModelsEntry = {
   pinned?: true;
   /** Claude refused it, in Claude's words. */
   refused?: string;
+  /** The speeds a pick may run it at beside Standard, where it offers them and they would run: "fast", "ultrafast". */
+  speeds?: AiSpeed[];
+  /** A pick names it at Ultrafast, which runs only on the workspace's OpenAI API key: without one it runs in Fast. */
+  ultrafastAsFast?: true;
 };
 
 /** One company's models in Settings › AI. */
@@ -718,10 +762,11 @@ export type AiModelsGetOutput = {
   truncated?: boolean;
 };
 
-/** A model, fast or not. */
+/** A model, at Standard or a speed (`fast` or `ultrafast`, never both). */
 export type AiModelRef = {
   fast?: true;
   model: ModelName;
+  ultrafast?: true;
 };
 
 /** Leads' or Agents' pick: Auto (fleetd and the lead choose), or a model pinned at a reasoning level. */
@@ -730,9 +775,12 @@ export type AiPick =
       auto: true;
     }
   | {
+      /** Its model's Fast speed. */
       fast?: true;
       model: ModelName;
       reasoning: Effort;
+      /** Its model's Ultrafast speed (never with `fast`). */
+      ultrafast?: true;
     };
 
 /** Which of the two picks. */
@@ -823,6 +871,8 @@ export type AppClientMessage = {
 } | {
   id: string;
   input: unknown;
+  /** The call's request id: the workspace times the call under it and names it in its log when the call is slow. */
+  rid?: string;
   t: "call";
   tool: string;
 } | {
@@ -1669,6 +1719,11 @@ export const botLookOf = (projectId: string): { shape: KnownBotShape; color: Kno
 };
 
 export type BoxPublicKey = string;
+
+/** The one action that fixes why a bot is blocked, for the button beside its reason. */
+export type KnownBlockedFix = "connect_model" | "connect_github" | "open_machine" | "resume" | "billing";
+/** KnownBlockedFix, or a value from a newer hub. */
+export type BlockedFix = KnownBlockedFix | (string & {});
 
 export type BreakerState = "closed" | "open";
 
@@ -4097,9 +4152,9 @@ export type GitHubPrUrl = string;
 /** GitHub repository as owner/name */
 export type GitHubRepo = string;
 
-/** The `gh repo list` part of `project_discover`. */
+/** The GitHub part of `project_discover`: `gh repo list` and the workspace's GitHub App's repositories, most recently pushed first. */
 export type GitHubRepos = {
-  /** Where gh ran: "hub" (the hub machine) or a machine id. Absent when gh is logged in nowhere. */
+  /** Where the list came from: "hub" (gh on the hub machine), a machine id (gh there), or "app" (the workspace's GitHub App alone). Absent when neither lists anything. */
   ghOn?: string;
   /** The login and the orgs listed, in order. */
   owners: string[];
@@ -4143,6 +4198,8 @@ export type GithubAppCreateInput = {
 
 export type GithubAppCreateOutput = {
   app: GithubApp;
+  /** GitHub's page that installs it on the repositories the admin picks; a `state` of the caller's own comes back with the sign-in after it. */
+  installUrl?: string;
   next?: string;
   truncated?: boolean;
 };
@@ -4168,6 +4225,11 @@ export type GithubAppGetOutput = {
 };
 
 export type GithubAppManifestInput = {
+  /**
+   * Where GitHub sends the admin's sign-in right after they install the App: the same trip's loopback port, so creating,
+   * installing and connecting is one trip. Absent: the port-less loopback only.
+   */
+  callback?: GithubLoopback;
   /** What the admin's GitHub shows it as: `fleetd on <host>`. GitHub may ask for another when it is taken. */
   name: GithubAppName;
   /** Make it in this organization; absent: in the admin's own account. */
@@ -4179,6 +4241,8 @@ export type GithubAppManifestInput = {
 export type GithubAppManifestOutput = {
   /** The manifest, JSON. */
   manifest: string;
+  /** The App's name in the manifest: the one asked for, or `<name> 2`, `<name> 3`… when GitHub has an App by that name already. */
+  name?: string;
   next?: string;
   /** GitHub's page to post the manifest to, as a form field `manifest`, with a `state` of the caller's own. */
   postTo: string;
@@ -4217,8 +4281,8 @@ export type GithubCode = string;
 export type GithubConnectInput = {
   /** From GitHub's redirect. */
   code: GithubCode;
-  /** The PKCE verifier whose challenge the sign-in was opened with. */
-  codeVerifier: PkceVerifier;
+  /** The PKCE verifier whose challenge the sign-in was opened with; absent for the sign-in GitHub opens itself right after an install. */
+  codeVerifier?: PkceVerifier;
   /** The loopback address the code was sent to. */
   redirectUri: GithubLoopback;
 };
@@ -7687,7 +7751,7 @@ export type PrState = KnownPrState | (string & {});
 export type Profile = {
   default: boolean;
   effort: Effort;
-  /** Claude Code's fast mode (`fastMode`), only on a model that has it. */
+  /** Its model's fast mode (Claude Code's `fastMode`, OpenAI's Fast), only on a model that has it. */
   fast: boolean;
   id: number;
   /** Leads start on it (Lead runs on). At most one is; none: leads start on the default. */
@@ -7704,6 +7768,8 @@ export type Profile = {
    * model again. What claude said, and where.
    */
   refused?: string;
+  /** Its model's Ultrafast speed (OpenAI's `ultrafast` service tier), only on a model that has it; `fast` is then false. */
+  ultrafast?: true;
   updatedAt: Timestamp;
 };
 
@@ -8436,7 +8502,7 @@ export type ReviewLevel = "standard" | "auto" | "thorough";
 
 /** Which model gives a bot's panel its second opinion, from the hub, which the train and every app go by. */
 export type SecondOpinion = {
-  /** Its fast mode. */
+  /** Its Fast speed. */
   fast?: true;
   /** What it means, in one short plain sentence, to show under the picker. */
   line: string;
@@ -8450,6 +8516,8 @@ export type SecondOpinion = {
   profile?: ProfileName;
   /** Its reasoning level. */
   reasoning?: Effort;
+  /** Its Ultrafast speed. */
+  ultrafast?: true;
 };
 
 /** A person's pick of a second opinion's model. */
@@ -8457,6 +8525,7 @@ export type SecondOpinionPick = {
   fast?: true;
   model: ModelName;
   reasoning: Effort;
+  ultrafast?: true;
 };
 
 /**
@@ -8712,6 +8781,11 @@ export type ProjectStatusRow = {
   /** Its task agents holding a slot now (the lead's own turn is not one). */
   agentsRunning: number;
   asOf: Timestamp;
+  /**
+   * Blocked only: the one action that fixes it, when a person can. Absent on older hubs and where nothing a person does
+   * fixes it.
+   */
+  blockedFix?: BlockedFix;
   /** Blocked only: why, in one line, for the expanded row. */
   blockedReason?: string;
   counts: StatusCounts;
@@ -11431,6 +11505,106 @@ export type TimeZone = string;
 
 export type Timestamp = string;
 
+/** A call an app made and waited on for a section: its tool, its time, and its request id. */
+export type TimingCall = {
+  ms: number;
+  /** The call's request id, as the app sent it with the call (`rid`). */
+  rid?: string;
+  tool: string;
+};
+
+/** How many calls or sections of one name were timed since `since`, how many took the budget or more, and the worst. */
+export type TimingCount = {
+  count: number;
+  name: string;
+  slow: number;
+  what: TimingWhat;
+  worstMs: number;
+};
+
+/** One kind of step a slow call waited on, by name (a computer's operation, a gh subcommand): its share and how many. */
+export type TimingStep = {
+  count: number;
+  kind: TimingStepKind;
+  ms: number;
+  /** The step's name, never a value: `read project_worktrees`, `gh api`, `transaction`. */
+  what: string;
+};
+
+/**
+ * What a slow call waited on: the workspace's database (`db`), a free connection to it (`dbQueue`, fleetd's cloud), a
+ * computer's fleetd (`node`), GitHub (`github`), git (`git`).
+ */
+export type TimingStepKind = "db" | "dbQueue" | "node" | "github" | "git";
+
+/** Where a call's time went, in ms: each part's own share, overlapping parts counted once. */
+export type TimingWaits = {
+  db?: number;
+  dbQueue?: number;
+  git?: number;
+  github?: number;
+  node?: number;
+  /** None of those: the workspace's own work, and its turn to do it. */
+  other: number;
+};
+
+/** What was timed: a call an app made, or a section of an app's screen from open until its data showed. */
+export type TimingWhat = "call" | "section";
+
+/** One section an app showed: how long from its open until its data showed, and the calls it waited for. */
+export type SectionTiming = {
+  /** The calls it waited for, slowest first. */
+  calls?: TimingCall[];
+  ms: number;
+  /** The screen's and the section's names, dotted: `settings.bot.repos`. */
+  name: string;
+};
+
+/** A call or section that took the budget or more, kept with what it waited on. */
+export type SlowTiming = {
+  at: Timestamp;
+  /** A section's: the calls it waited for, slowest first. */
+  calls?: TimingCall[];
+  ms: number;
+  /** The tool's name, or the section's. */
+  name: string;
+  /** A call's request id: the workspace's log line for it names it too. */
+  rid?: string;
+  /** A call's: its slowest steps. */
+  steps?: TimingStep[];
+  /** A call's: where its time went. */
+  waits?: TimingWaits;
+  what: TimingWhat;
+};
+
+export type TimingsGetInput = {
+  /** How many slow ones at most (default 20). */
+  limit?: number;
+  /** Only calls, or only sections. */
+  what?: TimingWhat;
+};
+
+export type TimingsGetOutput = {
+  /** A call or section this slow or slower is kept with what it waited on. */
+  budgetMs: number;
+  /** Each name timed, the one with the most slow ones first; at most 50. */
+  counts: TimingCount[];
+  next?: string;
+  /** When the workspace started timing: it keeps them until it restarts. */
+  since: Timestamp;
+  /** The slow ones kept, the slowest first. */
+  slowest: SlowTiming[];
+};
+
+export type TimingsReportInput = {
+  sections: SectionTiming[];
+};
+
+export type TimingsReportOutput = {
+  /** How many were slow enough to keep. */
+  kept: number;
+};
+
 export type TodoItem = {
   /** Unique in its project, never reused. */
   id: number;
@@ -13104,6 +13278,8 @@ export interface ToolMap {
   time_breakdown: { input: TimeBreakdownInput; output: TimeBreakdownOutput };
   time_insights: { input: TimeInsightsInput; output: TimeInsightsOutput };
   time_spans: { input: TimeSpansInput; output: TimeSpansOutput };
+  timings_get: { input: TimingsGetInput; output: TimingsGetOutput };
+  timings_report: { input: TimingsReportInput; output: TimingsReportOutput };
   usage_resume: { input: UsageResumeInput; output: UsageResumeOutput };
   usage_status: { input: UsageStatusInput; output: UsageStatusOutput };
   vault_audit: { input: VaultAuditInput; output: VaultAuditOutput };

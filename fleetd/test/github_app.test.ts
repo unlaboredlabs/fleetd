@@ -11,6 +11,11 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
 import { githubApps } from "../src/hub/github_app/index.ts";
+import { nameTries, slugOf } from "../src/hub/github_app/app_rules.ts";
+import { adoptAuthor, noreplyIdentity, replaces } from "../src/hub/github_app/author.ts";
+import { addingGh } from "../src/hub/projects/discover.ts";
+import { readSetup, writeSetup } from "../src/cli/common.ts";
+import { applyGitIdentity } from "../src/node/actions/git_identity.ts";
 import { ASK_GAP_MS, BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, renewNow, refusal, run as runSessions } from "../src/hub/github_app/sessions.ts";
 import { TOKEN_PENDING, UNRENEWED_TOKEN } from "../src/hub/github_app/session_rules.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -121,9 +126,20 @@ function fakeGithub(clock: ManualClock) {
       if (p === "/installation/repositories") {
         const token = bearer(req);
         if (token.startsWith("ghs_7_")) {
-          return Response.json({ total_count: 2, repositories: [{ full_name: "acme/web" }, { full_name: "acme/api" }] });
+          return Response.json({
+            total_count: 2,
+            repositories: [
+              { full_name: "acme/web", html_url: "https://github.com/acme/web", private: true, pushed_at: "2026-12-01T00:00:00Z" },
+              { full_name: "acme/api", html_url: "https://github.com/acme/api", pushed_at: "2026-12-10T00:00:00Z" },
+            ],
+          });
         }
-        if (token.startsWith("ghs_8_")) return Response.json({ total_count: 31, repositories: [{ full_name: "Solo/notes" }] });
+        if (token.startsWith("ghs_8_")) {
+          return Response.json({
+            total_count: 31,
+            repositories: [{ full_name: "Solo/notes", html_url: "https://github.com/Solo/notes", pushed_at: "2026-12-05T00:00:00Z" }],
+          });
+        }
         return refused(401, "Bad credentials");
       }
       if (p === "/login/oauth/access_token" && req.method === "POST") {
@@ -142,7 +158,10 @@ function fakeGithub(clock: ManualClock) {
           // GitHub: "Once you use a refresh token, that refresh token and the old user access token will no longer work."
           if (ok) fake.liveAccess = fake.liveAccess.filter((a) => a !== `ghu_${given.slice("ghr_".length)}`);
         } else {
-          ok = field("code") === "good-user-code" && field("code_verifier").length >= 43 && field("redirect_uri").startsWith("http://127.0.0.1:");
+          // fleetd's own sign-in sends its PKCE verifier; the one GitHub opens right after an install has none.
+          const pkce = field("code") === "good-user-code" && field("code_verifier").length >= 43;
+          const onInstall = field("code") === "install-user-code" && !form.has("code_verifier");
+          ok = (pkce || onInstall) && field("redirect_uri").startsWith("http://127.0.0.1:");
         }
         if (!ok) {
           return Response.json({ error: "bad_refresh_token", error_description: "The refresh token passed is incorrect or expired." });
@@ -157,6 +176,10 @@ function fakeGithub(clock: ManualClock) {
           refresh_token_expires_in: 15_811_200,
           token_type: "bearer",
         });
+      }
+      // GitHub's public page for an App: the names some App already took.
+      if (p.startsWith("/apps/") && req.method === "GET") {
+        return ["/apps/fleetd-on-devbox", "/apps/fleetd-on-devbox-2"].includes(p) ? Response.json({ slug: p.slice(6) }) : refused(404, "Not Found");
       }
       if (p === "/user") {
         if (!bearer(req).startsWith("ghu_")) return refused(401, "Bad credentials");
@@ -651,4 +674,102 @@ test("an ask the hub hands no token for, as the App reaches the repository no mo
 
 beforeEach(() => {
   n = 0;
+});
+
+test("one trip: the manifest names a free name, sends GitHub's sign-in back with the install, and the code comes with no verifier", async () => {
+  const l = lab();
+  const a = admin(l.hub);
+  const callback = "http://127.0.0.1:5555/github/callback";
+  const out = await call(l, a, "github_app_manifest", { name: "fleetd on devbox", redirect: "http://127.0.0.1:5555/created", callback });
+  // GitHub already has "fleetd on devbox" and "fleetd on devbox 2".
+  expect(out.name).toBe("fleetd on devbox 3");
+  const manifest = JSON.parse(out.manifest);
+  expect(manifest.name).toBe("fleetd on devbox 3");
+  expect(manifest.request_oauth_on_install).toBe(true);
+  expect(manifest.callback_urls[0]).toBe(callback);
+  expect(manifest.public).toBe(false);
+  const elsewhere = await l.tools.call(l.hub, a, "github_app_manifest", { name: "x", redirect: "http://127.0.0.1:5555/created", callback: "https://example.com/github/callback" });
+  expect("error" in elsewhere && elsewhere.error.kind).toBe("invalid");
+  const made = await created(l);
+  expect(made.installUrl).toBe("https://github.com/apps/fleetd-on-devbox-2/installations/new");
+  const me = await call(l, a, "github_connect", { code: "install-user-code", redirectUri: callback });
+  expect(me.me).toMatchObject({ login: "sam-rivera", userId: 583231 });
+  // A code GitHub sent to fleetd's own sign-in still needs its verifier.
+  expect((await refusedWith(l, a, "github_connect", { code: "good-user-code", redirectUri: callback })).message).toContain("bad_refresh_token");
+});
+
+test("the linked account becomes the commit author, over a derived one only", async () => {
+  expect(noreplyIdentity({ login: "sam-rivera", userId: 583231 })).toEqual({ name: "sam-rivera", email: "583231+sam-rivera@users.noreply.github.com" });
+  expect(noreplyIdentity({ login: "sam-rivera", userId: 0 }).email).toBe("sam-rivera@users.noreply.github.com");
+  const mine = { name: "Sam", email: "sam@devbox.example" };
+  expect(replaces({})).toBe(true);
+  expect(replaces({ gitIdentity: mine })).toBe(false);
+  expect(replaces({ gitIdentity: mine, gitIdentityDerived: true })).toBe(true);
+  expect(replaces({ gitIdentity: { name: "x", email: "1+x@users.noreply.github.com" }, gitIdentityDerived: true })).toBe(false);
+
+  const l = lab();
+  const setup = { listen: "127.0.0.1:4790", url: "http://devbox:4790", machines: {} };
+  writeSetup(l.home, { ...setup, gitIdentity: { name: "fleetd", email: "fleetd@noreply.fleetd.invalid" }, gitIdentityDerived: true });
+  await created(l);
+  const a = admin(l.hub);
+  await call(l, a, "github_connect", connectInput());
+  expect(readSetup(l.home)).toMatchObject({ gitIdentity: { name: "sam-rivera", email: "583231+sam-rivera@users.noreply.github.com" }, gitIdentityDerived: true });
+  // A member linking their own account changes nothing.
+  writeSetup(l.home, { ...setup, gitIdentityDerived: true, gitIdentity: { name: "fleetd", email: "fleetd@noreply.fleetd.invalid" } });
+  await call(l, member(l.hub), "github_connect", connectInput());
+  expect(readSetup(l.home)?.gitIdentity?.name).toBe("fleetd");
+  // One the person set (`fleetd init --git-identity`) stays.
+  writeSetup(l.home, { ...setup, gitIdentity: mine });
+  expect(adoptAuthor(l.home, { login: "sam-rivera", userId: 583231 })).toBeUndefined();
+  expect(readSetup(l.home)?.gitIdentity).toEqual(mine);
+});
+
+test("a node takes the workspace's author over one fleetd init derived, never over its own", () => {
+  const id = { name: "sam-rivera", email: "583231+sam-rivera@users.noreply.github.com" };
+  const unset: Record<string, string | undefined> = {};
+  const sessions: Record<string, string> = {};
+  expect(applyGitIdentity(unset, id, sessions).message).toContain("583231+sam-rivera");
+  expect(unset).toMatchObject({ GIT_AUTHOR_EMAIL: id.email, GIT_COMMITTER_NAME: "sam-rivera", FLEETD_GIT_IDENTITY_DERIVED: "1" });
+  expect(sessions.GIT_COMMITTER_EMAIL).toBe(id.email);
+  const derived: Record<string, string | undefined> = { GIT_AUTHOR_EMAIL: "fleetd@noreply.fleetd.invalid", FLEETD_GIT_IDENTITY_DERIVED: "1" };
+  applyGitIdentity(derived, id);
+  expect(derived.GIT_AUTHOR_EMAIL).toBe(id.email);
+  const own: Record<string, string | undefined> = { GIT_AUTHOR_EMAIL: "sam@devbox.example" };
+  expect(applyGitIdentity(own, id).message).toBe("kept this machine's own commit author");
+  expect(own.GIT_AUTHOR_EMAIL).toBe("sam@devbox.example");
+  expect(applyGitIdentity({}, { name: "x <y>", email: "x@y" }).ok).toBe(false);
+});
+
+test("names to try stay within GitHub's 34 characters", () => {
+  expect(nameTries("fleetd on devbox", 3)).toEqual(["fleetd on devbox", "fleetd on devbox 2", "fleetd on devbox 3"]);
+  for (const n of nameTries("a".repeat(34))) expect(n.length).toBeLessThanOrEqual(34);
+  expect(slugOf("fleetd on Devbox!")).toBe("fleetd-on-devbox");
+});
+
+test("the repo picker lists the App's repositories, newest first, with no gh logged in", async () => {
+  const l = lab();
+  addingGh(l.hub).repoList = async () => ({ owners: [], repos: [], problem: "gh is not logged in" });
+  const none = await call(l, admin(l.hub), "project_discover", {});
+  expect(none.github.problem?.code).toBe("gh_unavailable");
+  await created(l);
+  const apps = githubApps(l.hub);
+  expect((await apps.repoList())?.repos.map((r) => r.repo)).toEqual(["acme/api", "Solo/notes", "acme/web"]);
+  const found = await call(l, admin(l.hub), "project_discover", {});
+  expect(found.github.problem).toBeUndefined();
+  expect(found.github.ghOn).toBe("app");
+  expect(found.github.owners).toEqual(["acme", "Solo"]);
+  expect(found.github.repos.map((r: { repo: string }) => r.repo)).toEqual(["acme/api", "Solo/notes", "acme/web"]);
+  expect(found.github.repos[2]).toMatchObject({ url: "https://github.com/acme/web", private: true });
+  // Where gh lists too, each repository shows once, all newest first.
+  addingGh(l.hub).repoList = async () => ({
+    owners: ["sam-rivera"],
+    repos: [
+      { nameWithOwner: "ACME/web", url: "https://github.com/acme/web", pushedAt: "2026-12-01T00:00:00Z" },
+      { nameWithOwner: "sam-rivera/dots", url: "https://github.com/sam-rivera/dots", pushedAt: "2026-12-11T00:00:00Z" },
+    ],
+  });
+  const both = await call(l, admin(l.hub), "project_discover", {});
+  expect(both.github.ghOn).toBe("hub");
+  expect(both.github.repos.map((r: { repo: string }) => r.repo)).toEqual(["sam-rivera/dots", "acme/api", "Solo/notes", "acme/web"]);
+  expect(both.github.owners).toEqual(["acme", "Solo", "sam-rivera"]);
 });

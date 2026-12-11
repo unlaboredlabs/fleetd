@@ -124,6 +124,7 @@ export {
   ACCOUNTS_APP_ACCOUNT_PATH,
   ACCOUNTS_APP_REDIRECT,
   ACCOUNTS_DEMO_SIGN_IN_PATH,
+  ACCOUNTS_HANDOFF_PATH,
   ACCOUNTS_SIGN_IN_PATH,
   ACCOUNTS_SIGN_OUT_PATH,
   ACCOUNTS_TEAM_INFO_PATH,
@@ -132,10 +133,12 @@ export {
   ATTACHMENT_PART_BYTES,
   type AccountsInvitation,
   type AccountsDemoSignInInput,
+  type AccountsHandoffInput,
   type AccountsSignInInput,
   type AccountsTeam,
 } from "../../desktop/src/shared/contracts";
-export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, readSignIn, teamOrigin, type SignedIn } from "../../desktop/src/shared/accounts";
+export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, readHandoff, readSignIn, teamOrigin, type SignedIn } from "../../desktop/src/shared/accounts";
+export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
 export { ago, orderedWorkspaces, preselected, readTeamInfo, workspaceFacts, type TeamInfo } from "../../desktop/src/shared/workspaces";
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
 export { BOT_ADMIN_ONLY, botLocked, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
@@ -197,7 +200,7 @@ export {
   watcherInput,
   watchLine,
 } from "../../desktop/src/renderer/screens/automations/watchModel";
-export { linesOf, mergesOf, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
+export { linesOf, mergesOf, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
 export { MERGE_MODE_WORDS, MERGE_MODES, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
 export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState } from "../../desktop/src/renderer/screens/projects/payments";
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";

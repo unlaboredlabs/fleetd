@@ -64,13 +64,22 @@
   flex-direction: column;
   min-width: 0;
 }
-/* A card: one thing that stands on its own (the GitHub App, a plan), never a list or a section of settings. Its edge
-   reaches past the column, so its words keep the column's line. */
-.card {
-  margin-inline: calc(-1 * var(--space-4));
-  padding: var(--space-1) var(--space-4);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+/* A card holds what belongs together (DESIGN.md, Settings): a list of items (repos, machines, entries, automations, and
+   its loading or empty state), or two rows or more under one heading, even held in one part's own wrapper (a machine's
+   Screens, its iPhone). A lone row, an editor, a note stay on the page.
+   `card` puts one thing that stands on its own (the GitHub App, a plan) on one too. A quiet fill and a hairline edge;
+   its edge reaches past the column, so its words keep the column's line, and the title sits a little over it. */
+.card,
+.group:has(> .row ~ .row),
+.group:has(> div > .row ~ .row),
+.group:has(> :is(ul, ol, [role="list"])),
+.group:has(> .loading),
+.group:has(> .noteAction) {
+  margin: var(--space-1) calc(-1 * var(--space-4)) 0;
+  padding: 6px calc(var(--space-4) - 1px);
+  border: 1px solid var(--settings-card-edge);
+  border-radius: var(--radius-group);
+  background: var(--settings-card);
 }
 /* What a section holds that isn't rows: no fill, its words in line with the label. */
 .bare {
@@ -163,6 +172,12 @@
 }
 .listRow > .control {
   flex-wrap: nowrap;
+}
+/* A form open under the row (Settings › AI's sign-in): its control (Cancel) stays on the name's line, not halfway down
+   the form. */
+.listRow[data-form-open] > .control {
+  align-self: start;
+  margin-top: calc((var(--leading-md) - var(--control)) / 2);
 }
 /* A memory topic unfolded in place: its chevron stays on the name's line (its 20 px line, under the row's 10 px top),
    not halfway down a whole file, and what it opened sits over the row's opener, so a press in it reaches its own

@@ -9,6 +9,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import * as seams from "../train/seams.ts";
 import { GITHUB_APP_PERMISSIONS, githubApps, manifest, newAppPage } from "./index.ts";
+import { authorFrom } from "./author.ts";
 import { account, allAccounts, connect, disconnect } from "./people.ts";
 import { withdrawAll, withdrawPerson } from "./sessions.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -20,15 +21,20 @@ export function register(tools: Registry): void {
     const name = field(input, "name", /^[^\r\n]{1,34}$/);
     const redirect = field(input, "redirect", /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}(\/[A-Za-z0-9/._-]*)?$/);
     const organization = optional(input, "organization", /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/);
+    const callback = optional(input, "callback", LOOPBACK_CALLBACK);
+    // A name GitHub has already would stop the trip on GitHub's own form: take the next free one instead.
+    const free = await githubApps(hub).freeName(name);
     return {
       postTo: newAppPage(githubApps(hub).endpoints().web, organization),
-      manifest: JSON.stringify(manifest(name, hub.url(), redirect)),
+      manifest: JSON.stringify(manifest(free, hub.url(), redirect, callback)),
+      name: free,
     };
   });
   tools.add("github_app_create", async (hub, caller, input) => {
     requireAdministrator(hub, caller);
     const code = field(input, "code", CODE);
-    return { app: await failing(() => githubApps(hub).create(code)) };
+    const app = await failing(() => githubApps(hub).create(code));
+    return { app, installUrl: `${app.htmlUrl}/installations/new` };
   });
   tools.add("github_app_test", async (hub, caller) => {
     requireAdministrator(hub, caller);
@@ -47,9 +53,11 @@ export function register(tools: Registry): void {
   tools.add("github_connect", async (hub, caller, input) => {
     const person = me(hub, caller);
     const code = field(input, "code", CODE);
-    const verifier = field(input, "codeVerifier", /^[A-Za-z0-9._~-]{43,128}$/);
-    const redirect = field(input, "redirectUri", /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/github\/callback$/);
+    const verifier = optional(input, "codeVerifier", /^[A-Za-z0-9._~-]{43,128}$/);
+    const redirect = field(input, "redirectUri", LOOPBACK_CALLBACK);
     const acct = await failing(() => connect(githubApps(hub), person, code, verifier, redirect));
+    // An owner's or admin's account is the workspace's commit author, where none was set by hand.
+    if (administrator(hub, caller)) authorFrom(hub, acct);
     return { me: acct, next: "The PRs agents open for your orders open as you from their next turn." };
   });
   tools.add("github_disconnect", async (hub, caller) => {
@@ -64,6 +72,7 @@ export function register(tools: Registry): void {
 }
 
 const CODE = /^[A-Za-z0-9_-]{1,200}$/;
+const LOOPBACK_CALLBACK = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/github\/callback$/;
 
 function field(input: unknown, name: string, pattern: RegExp): string {
   const value = (input as Record<string, unknown> | null)?.[name];
@@ -101,7 +110,7 @@ function requireAdministrator(hub: Hub, caller: Caller): void {
     throw new ToolError(
       "forbidden",
       "Only the workspace's owners and admins set up the workspace's GitHub App.",
-      "Ask an owner or admin; they set it up on the Workspace pages of the app's Settings, or with `fleetd github-app create` on the workspace's machine.",
+      `Ask an owner or admin to connect GitHub in ${settingsPath("Connections")}.`,
     );
   }
 }

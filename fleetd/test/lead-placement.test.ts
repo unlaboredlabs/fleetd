@@ -14,7 +14,10 @@ import { sessionOf } from "../src/hub/intake/chat_file.ts";
 import { wire as wireLeads } from "../src/hub/leads/wiring.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
-import { eligibleLeadMachines, LEAD_MOVE_AFTER_MS, placeLead, type LeadMachine } from "../src/hub/leads/placement.ts";
+import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, leadBlocker, placeLead, type LeadMachine } from "../src/hub/leads/placement.ts";
+import { noLeadMachine } from "../src/hub/leads/index.ts";
+import { machineBlock, machineFix } from "../src/hub/status/row_rules.ts";
+import { machineAway, sendHeld } from "../src/hub/chat/flow.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { threadMachineOf } from "../src/hub/leads/records.ts";
 import { signedOut } from "../src/hub/leads/signed_in.ts";
@@ -45,6 +48,7 @@ import {
 } from "../src/shared/node_link.ts";
 import type { SessionCall, SessionReplyFrame } from "../src/shared/sessions.ts";
 import { AT, key, kit } from "./work-kit.ts";
+import { waitingLine } from "../src/hub/projects/intro.ts";
 
 const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -113,6 +117,48 @@ describe("pure lead placement", () => {
       kind: "wait",
       reason: "no_machine",
     });
+  });
+
+  test("an online machine with no model connected is what blocks, never said as no machine online", () => {
+    const noModel = m("devbox", { ready: false, needsModel: true });
+    expect(leadBlocker([m("devbox")])).toBeUndefined();
+    expect(leadBlocker([noModel])).toBe("model");
+    // Another machine still runs it: nothing blocks.
+    expect(leadBlocker([noModel, m("zeta")])).toBeUndefined();
+    // Offline, or degraded for another reason: not the model.
+    expect(leadBlocker([m("devbox", { online: false, ready: false, needsModel: true })])).toBe("offline");
+    expect(leadBlocker([m("devbox", { ready: false })])).toBe("offline");
+    expect(leadBlocker([])).toBe("offline");
+
+    // The refusal that holds the message: its first sentence is what the chat shows.
+    expect(noLeadMachine([noModel]).message).toBe(`${CONNECT_MODEL}.`);
+    expect(noLeadMachine([noModel]).fix).toContain("your message goes in by itself");
+    expect(noLeadMachine([m("devbox", { online: false })]).message).toBe("No machine is online to run this bot's lead.");
+  });
+
+  test("a new bot's held intro says what it waits on: a model to connect, or its machine", () => {
+  expect(waitingLine("storefront", true)).toBe("Connect a model and I’ll start.");
+  expect(waitingLine("storefront")).toBe("The lead reads storefront and writes here first as soon as it can start on this bot's machine.");
+});
+
+test("a blocked row's reason and its one fix", () => {
+    const name = "devbox";
+    expect(machineBlock({ name, noMachine: true, needsModel: true })).toBe(CONNECT_MODEL);
+    expect(machineFix({ name, noMachine: true, needsModel: true })).toBe("connect_model");
+    expect(machineBlock({ name, status: "degraded", degradedReason: "claude is not logged in", needsModel: true })).toBe(CONNECT_MODEL);
+    expect(machineFix({ name, status: "degraded", needsModel: true })).toBe("connect_model");
+    // Truly offline: said so, and Open machine.
+    expect(machineBlock({ name, noMachine: true })).toBe("No machine is online");
+    expect(machineFix({ name, noMachine: true })).toBe("open_machine");
+    expect(machineBlock({ name, status: "offline", needsModel: true })).toBe("devbox is offline");
+    expect(machineFix({ name, status: "offline" })).toBe("open_machine");
+    expect(machineFix({ name, status: "degraded", degradedReason: "no IPv4" })).toBe("open_machine");
+    // A usage pause: Resume. A window claude rejected resets by itself: no button.
+    expect(machineFix({ name, status: "online", usagePaused: "paused until 14:02" })).toBe("resume");
+    expect(machineFix({ name, status: "online", usageHit: "14:02" })).toBeUndefined();
+    // Nothing blocks, or its lead moved off the machine: no fix.
+    expect(machineFix({ name, status: "online" })).toBeUndefined();
+    expect(machineFix({ name, status: "offline", leadMoved: true })).toBeUndefined();
   });
 });
 
@@ -480,6 +526,48 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       k.alpha.disconnect();
       const status = await k.ok(admin, "status_get", { projectRef: bot });
       expect(status.row).toMatchObject({ state: "blocked", blockedReason: "No machine is online" });
+      // A message held for it says which machine, in its first sentence (what the chat shows).
+      store(k.hub).machineUpsert({ ...store(k.hub).machineGet("alpha")!, name: "devbox" });
+      expect(machineAway(k.hub, "alpha")).toStartWith("devbox isn't connected, so your message waits and goes in once it is.");
+      expect(machineAway(k.hub, "gone")).toStartWith("No machine is online");
+    } finally {
+      found.toolRules = prevToolRules;
+      k.hub.shutdown.abort();
+    }
+  });
+
+  test("no model connected: the bot says so with Connect, and its held message goes in by itself once one is", async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const prevToolRules = found.toolRules;
+    found.toolRules = async () => ({ allow: [], deny: [] });
+    const noModel = (id: string) =>
+      store(k.hub).machineUpsert({ machineId: id, name: id, nodeVersion: "1", status: "degraded", degradedReason: "claude is not logged in", degradedCause: "claude_login", lastSeenAt: AT });
+    try {
+      // Both machines are online, but neither has a model (a fresh workspace): not "No machine is online".
+      noModel("alpha");
+      noModel("beta");
+      const added = await k.ok(admin, "project_add", { machineId: "alpha", create: true, title: "Notes", gitInit: false });
+      const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+      expect(leads(k.hub).records.leadGet(bot)).toBeUndefined();
+      k.alpha.calls.length = 0;
+      const sent = await k.ok(admin, "chat_send", { projectRef: bot, text: "Look around", clientRequestId: "nm-1" });
+      expect(sent.leadWaiting).toStartWith(`${CONNECT_MODEL}.`);
+      expect(chat(k.hub).held(bot)).toHaveLength(1);
+      expect(k.alpha.calls.some((c) => c.op === "launch")).toBe(false);
+      const status = await k.ok(admin, "status_get", { projectRef: bot });
+      expect(status.row).toMatchObject({ state: "blocked", blockedReason: CONNECT_MODEL, blockedFix: "connect_model" });
+
+      // A model connects: the runner check answers logged in and the machine is online again. The held message goes
+      // in by itself (machine.online sends every bot's held ones), never sent again by the person.
+      store(k.hub).machineUpsert({ machineId: "alpha", name: "alpha", nodeVersion: "1", status: "online", lastSeenAt: AT });
+      await sendHeld(k.hub, bot);
+      expect(chat(k.hub).held(bot)).toEqual([]);
+      const launch = k.alpha.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }> | undefined;
+      expect(launch?.prompt).toContain("Look around");
+      const after = await k.ok(admin, "status_get", { projectRef: bot });
+      expect(after.row.blockedReason).toBeUndefined();
+      expect(after.row.blockedFix).toBeUndefined();
     } finally {
       found.toolRules = prevToolRules;
       k.hub.shutdown.abort();

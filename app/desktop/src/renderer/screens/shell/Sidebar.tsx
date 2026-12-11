@@ -15,8 +15,8 @@
 // a turn lands (shared/bot.ts). A row ends in one dot, the warning's while it wants you and the accent's for a new
 // message (W1105: no colour in the line itself), else says a red main; and when its line was written. Holding ⌘ (Ctrl) shows jump numbers in place of
 // the times on the first nine rows, which ⌘1..9 open. A row's right-click menu opens it or its settings, pins or unpins
-// it, renames it, copies its path, archives it (Undo in the toast) or deletes it (from its settings, which list its
-// worktrees and ask for its name first). An archived project is in none (the ⋯'s Archived bots, Settings › Projects,
+// it, renames it, copies its path, archives it (Undo in the toast), and for an admin (D760) ends in a red Delete…, set
+// apart, whose confirm is the bot settings' own (projects/RemoveProjectDialog). An archived project is in none (the ⋯'s Archived bots, Settings › Projects,
 // brings it back). Your menu's Sidebar orders the list (the ones that want you first, then newest first; or by name) and
 // makes its rows compact (sidebarLayout.ts), kept on this computer (You.tsx SidebarSub).
 //
@@ -41,6 +41,8 @@ import type { DataLayer } from "../../src/data/queries";
 import { HubScope, useDataLayer, useHub, useHubs } from "../../src/data/react";
 import type { HubView } from "../../src/data/hubs";
 import type { ProjectTarget } from "../projects/actions";
+import type { RemoveTarget } from "../projects/RemoveProjectDialog";
+import { useBotLocked } from "../settings/botAdmin";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
@@ -69,13 +71,14 @@ import { useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
-/** The dialogs a menu opens (New workspace, Rename, a section's name), loaded on use, never in the first chat's load:
+/** The dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use, never in the first chat's load:
  * on the web once the app is idle, on the desktop at once. */
 const NewWorkspaceDialog = preloadable(() => import("./NewWorkspace").then((m) => m.NewWorkspaceDialog));
 const RenameProjectDialog = preloadable(() => import("../projects/actions").then((m) => m.RenameProjectDialog));
+const RemoveProjectDialog = preloadable(() => import("../projects/RemoveProjectDialog").then((m) => m.RemoveProjectDialog));
 const SectionNameDialog = preloadable(() => import("./SectionName").then((m) => m.SectionNameDialog));
-if (onWeb()) preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, SectionNameDialog);
-else for (const d of [NewWorkspaceDialog, RenameProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
+if (onWeb()) preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
+else for (const d of [NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
 
 /** A chat's picture in its row: big enough to read its face, the row a 50 px rounded box around it. */
 const AVATAR = 34;
@@ -632,18 +635,25 @@ const Loading = ({ busy }: { busy: boolean }) => (
 );
 
 /**
- * A bot's menu on its own hub (inside its scope): Open, pins, sections, Rename, its settings, Copy path, Archive; and
- * the dialogs it opens. `rows` are the hub's rows, which pin changes are made among.
+ * A bot's menu on its own hub (inside its scope): Open, pins, sections, Rename, its settings, Copy path, Archive, and
+ * Delete for an admin; and the dialogs it opens. `rows` are the hub's rows, which pin changes are made among.
  */
 function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (screen: Screen) => void) {
   const [renaming, setRenamingNow] = useState<ProjectTarget | null>(null);
   const [naming, setNamingNow] = useState<Naming | null>(null);
+  const [deleting, setDeletingNow] = useState<RemoveTarget | null>(null);
   // The dialogs mount once first asked for, and stay, so each closes as it opened.
   const [asked, setAsked] = useState(false);
   const setRenaming = (t: ProjectTarget | null) => {
     if (t !== null) setAsked(true);
     setRenamingNow(t);
   };
+  const setDeleting = (t: RemoveTarget | null) => {
+    if (t !== null) setAsked(true);
+    setDeletingNow(t);
+  };
+  // Only an admin deletes a bot (D760): a member's menu has no Delete.
+  const locked = useBotLocked();
   const setNaming = (n: Naming | null) => {
     if (n !== null) setAsked(true);
     setNamingNow(n);
@@ -697,14 +707,23 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
         <ContextMenuItem onSelect={() => go({ id: "settings", tab: "projects", for: `${machineId}/${projectId}`, ...at })}>Open settings</ContextMenuItem>
         <ContextMenuCopy text={workspaceRoot}>Copy path</ContextMenuCopy>
         <ContextMenuSeparator />
-        {/* Archive keeps everything and shows an Undo; Delete is only in the bot's settings, at the bottom. */}
+        {/* Archive keeps everything and shows an Undo; Delete, last and set apart, can't be undone. */}
         <ContextMenuItem onSelect={() => void import("../projects/actions").then((m) => m.archiveProject(layer, { machineId, projectId, title }))}>Archive</ContextMenuItem>
+        {locked ? null : (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem danger onSelect={() => setDeleting({ machineId, projectId, title, path: workspaceRoot })}>
+              Delete…
+            </ContextMenuItem>
+          </>
+        )}
       </>
     );
   };
   const dialogs = !asked ? null : (
     <Suspense fallback={null}>
       <RenameProjectDialog project={renaming} onClose={() => setRenaming(null)} />
+      <RemoveProjectDialog project={deleting} onClose={() => setDeleting(null)} />
       <SectionNameDialog
         naming={naming}
         sections={sections}

@@ -106,6 +106,21 @@ test("fx starts on the person's sign-in or a key, with no OpenAI variable of the
   expect(fx.endpointProblem("http://gw.example/v1")).toBeDefined();
 });
 
+test("a speed reaches OpenAI: on a ChatGPT sign-in fx's --fast (Ultrafast too, which runs at Fast there), on a key the model's service_tier", () => {
+  const signin = { kind: "signin" } as const;
+  const key = { kind: "key", key: "sk-team" } as const;
+  expect(fx.args("openai/gpt-6.2-sol")).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol"]);
+  expect(fx.args("gpt-6.2-sol", "fast", signin)).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol", "--fast"]);
+  expect([fx.speedOn(signin, "ultrafast"), fx.speedOn(key, "ultrafast"), fx.speedOn(signin, undefined)]).toEqual(["fast", "ultrafast", undefined]);
+  expect(fx.args("gpt-6.2-sol", fx.speedOn(signin, "ultrafast"), signin)).toContain("--fast");
+  // On a key fx's --fast sends no tier: the settings carry it, and the argv none.
+  for (const speed of [undefined, "fast", "ultrafast"] as const) expect(fx.args("gpt-6.2-sol", speed, key)).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol"]);
+  const tier = (speed?: fx.Speed) => (fx.settingsFor(key, "openai/gpt-6.2-sol", speed) as { providers: { openai: { model_metadata?: unknown } } }).providers.openai.model_metadata;
+  expect(tier()).toBeUndefined();
+  expect(tier("fast")).toEqual({ "gpt-6.2-sol": { request: { service_tier: "priority" } } });
+  expect(tier("ultrafast")).toEqual({ "gpt-6.2-sol": { request: { service_tier: "ultrafast" } } });
+});
+
 test("a turn streams and ends with its reply; the system prompt goes in session/new and the effort by fx's own option", async () => {
   const run = await Run.fresh();
   const ended = await run.turn("r1", "hi");
@@ -203,6 +218,10 @@ test("a key OpenAI refuses, an account out of credit and a missing sign-in fail 
   const run = await Run.fresh();
   expect(failure(await run.turn("r1", "badkey"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.KEY_TEXT) });
   expect(failure(await run.turn("r2", "quota"))).toMatchObject({ class: "usage_limit", message: expect.stringContaining(fx.CREDIT_TEXT) });
+  // On the cloud a key at its spending limit passed as "out of credit"'s look-alike and a model's failure read only
+  // "ModelError": the limit is named, and a bare word says which model failed and where to look.
+  expect(failure(await run.turn("r3", "spend"))).toMatchObject({ class: "usage_limit", message: expect.stringContaining(fx.SPEND_TEXT) });
+  expect(failure(await run.turn("r4", "modelerror"))).toMatchObject({ class: "other", message: fx.bareText("gpt-6-luna", "ModelError") });
   await run.end();
   const out = await Run.fresh({}, { FX_SIGNED_OUT: "1" });
   expect(failure(await out.turn("r1", "hi"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.SIGNIN_TEXT) });

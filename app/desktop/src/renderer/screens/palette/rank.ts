@@ -1,7 +1,12 @@
 // Ranking for the palette: a forgiving subsequence match ("dn" finds "desktop-notify"), ported from the GPUI app's
 // palette.rs so the two find the same things, plus frecency: what you run often and lately rises.
 
+import type { Frecency } from "./frecency";
 import { GROUPS, type Command, type Group } from "./registry";
+
+// What you run often and lately, in a module of its own: the palette's state keeps it from the first chat on, and the
+// ranking loads with the palette.
+export { frecency, noteUse, type Frecency, type Use } from "./frecency";
 
 export interface Match {
   readonly score: number;
@@ -65,9 +70,6 @@ const detailScore = (query: string, detail: string): number => {
   return (score(query, detail) ?? -Infinity) / 2;
 };
 
-/** How much each id has been used: a count weighted by how lately (see `frecency`). */
-export type Frecency = ReadonlyMap<string, number>;
-
 /** A typed match gains at most this much from use, about one consecutive letter: use decides close calls only. */
 const MAX_BOOST = 8;
 export const boost = (frecency: number): number => Math.min(MAX_BOOST, Math.round(4 * Math.log2(1 + frecency)));
@@ -119,33 +121,4 @@ export const rank = (query: string, items: readonly Command[], frecency: Frecenc
     if (!first.has(item.group)) first.set(item.group, i);
   });
   return { suggested: [], matches: top.sort((a, b) => (first.get(a.group) ?? 0) - (first.get(b.group) ?? 0)) };
-};
-
-/** One id's use: how many runs and when the last was (ms). */
-export interface Use {
-  readonly count: number;
-  readonly last: number;
-}
-
-const DAY = 86_400_000;
-
-/** Runs count less as they age: fully within a day, then less each week and month. */
-export const frecency = (use: Use, now: number): number => {
-  const age = now - use.last;
-  const weight = age < DAY ? 1 : age < 7 * DAY ? 0.6 : age < 30 * DAY ? 0.3 : 0.1;
-  return use.count * weight;
-};
-
-/** At most this many ids are remembered; the least used go first. */
-const KEEP = 50;
-
-/**
- * Records a run of `id` at `now`, keeping `id` and the `KEEP - 1` other ids with the highest frecency: a new item
- * must not be dropped the moment it is first run, or it could never rise.
- */
-export const noteUse = (uses: Readonly<Record<string, Use>>, id: string, now: number): Record<string, Use> => {
-  const ran: Use = { count: (uses[id]?.count ?? 0) + 1, last: now };
-  const others = Object.entries(uses).filter(([k]) => k !== id);
-  const kept = others.length < KEEP ? others : others.sort(([, a], [, b]) => frecency(b, now) - frecency(a, now)).slice(0, KEEP - 1);
-  return Object.fromEntries([[id, ran], ...kept]);
 };
