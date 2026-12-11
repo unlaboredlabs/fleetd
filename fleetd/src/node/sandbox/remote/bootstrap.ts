@@ -152,7 +152,8 @@ export function stageArgv(keep: string, sha256: string, o: { after?: number } = 
   const mark = `${next}.sha256`;
   const steps = [
     `mkdir -p ${shq(keep)}`,
-    `curl -fsS --retry 2 -o ${shq(part)} "$FLEETD_STAGE_URL"`,
+    // A release asset's address answers with a redirect to its bytes: followed, as every fetch of fleetd's is.
+    `curl -fsSL --retry 2 -o ${shq(part)} "$FLEETD_STAGE_URL"`,
     `echo ${shq(`${sha256}  ${part}`)} | sha256sum -c --quiet -`,
     `chmod 755 ${shq(part)}`,
     `mv -f ${shq(part)} ${shq(next)}`,

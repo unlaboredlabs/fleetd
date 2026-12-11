@@ -270,6 +270,25 @@ describe("a box whose image starts the guest", () => {
     expect(guestLauncher({ dirs, keep })).toContain("state='/var/lib/fleetd-guest'");
   });
 
+  test("a staged fleetd follows its address's redirects, as a release asset's link answers, with the box's own curl", async () => {
+    const body = "#!/bin/sh\necho staged\n";
+    const sha = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => (new URL(req.url).pathname === "/release" ? Response.redirect(new URL("/asset", req.url).href, 302) : new Response(body)),
+    });
+    try {
+      const keep = join(fresh(), "keep");
+      const p = Bun.spawn(stageArgv(keep, sha), { env: { PATH: "/usr/bin:/bin", FLEETD_STAGE_URL: `${server.url}release` }, stdout: "pipe", stderr: "pipe" });
+      const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      expect({ code, out, err }).toEqual({ code: 0, out: "", err: "" });
+      expect(readFileSync(join(keep, "fleetd.next"), "utf8")).toBe(body);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("a staged fleetd is fetched from its address in the environment whole, checked, and kept only when it is the one asked for", () => {
     const s = standIns();
     const keep = join(fresh(), "keep");
@@ -282,6 +301,7 @@ describe("a box whose image starts the guest", () => {
     };
     expect(stage(sha, body).code).toBe(0);
     expect(curlGot(s)).toContain(url);
+    expect(curlGot(s)).toContain("-fsSL");
     expect(existsSync(s.probed)).toBe(false);
     expect(readFileSync(join(keep, "fleetd.next"), "utf8")).toBe(body);
     expect(statSync(join(keep, "fleetd.next")).mode & 0o777).toBe(0o755);
