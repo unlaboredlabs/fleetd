@@ -21,3 +21,15 @@ export async function openPreview(session: Session, name: string, to = "/", rest
   await WebBrowser.openBrowserAsync(got.output.url).catch(() => undefined);
   return undefined;
 }
+
+/** A preview opened from outside its card (a sign-in page's `fleetd://preview`) that stopped: says so, with Restart
+ * when its agent shared the command that starts it. */
+export function alertStopped(session: Session, name: string, to: string | undefined, s: Stopped | undefined): void {
+  if (s === undefined) return;
+  const why = s.why ?? (s.restartable ? "Nothing answers on its port." : "Nothing answers on its port. Ask the agent to share it again.");
+  if (!s.restartable) return void Alert.alert("Preview stopped", why);
+  Alert.alert("Preview stopped", why, [
+    { text: "Cancel", style: "cancel" },
+    { text: "Restart", onPress: () => void openPreview(session, name, to, true).then((again) => alertStopped(session, name, to, again === undefined ? undefined : { ...again, restartable: false })) },
+  ]);
+}

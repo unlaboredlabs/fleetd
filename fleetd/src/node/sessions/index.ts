@@ -37,7 +37,7 @@ import { WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -1190,12 +1190,22 @@ export class SessionService {
         // A shared port's server (../share/serve.ts): checked, and started by fleetd when asked. A hosted box's port is
         // checked in the box; its server is whoever drives the box's to start.
         if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65535) throw invalid("port: 1 to 65535");
-        // A person's link names no session: its port is only checked.
-        if (c.thread === undefined) return { kind: "preview_serve", answering: await answers(c.port) };
+        // A person's link names no session: its port is only checked. The hub's runner runs nothing on its machine, so
+        // its own loopback says nothing of a link's: it can't say.
+        if (c.thread === undefined) {
+          if (isRunner()) throw invalid("thread: the hub's runner checks a port only in a session's box");
+          return { kind: "preview_serve", answering: await answers(c.port) };
+        }
         if (typeof c.thread !== "string" || !pathSafe(c.thread)) throw invalid("thread: a session id");
-        if (hasBox(c.thread)) {
-          const answering = await boxAnswers(c.thread, c.port);
-          return { kind: "preview_serve", answering, ...(c.start && !answering ? { why: "Its server runs on fleetd's computers, which start it themselves." } : {}) };
+        // A hosted session's server is in its box, live or gone: never on this machine, where the agent's command would
+        // run outside its sandbox. A box that is gone takes its server with it: stopped, and only the agent can share
+        // it again.
+        if (isRunner() || hasBox(c.thread) || hostedOf(this.store.session(c.thread)?.local.hosted) !== undefined || readRecord(hostDir(this.home, c.thread)) !== undefined) {
+          const answering = hasBox(c.thread) && (await boxAnswers(c.thread, c.port));
+          const why = !hasBox(c.thread)
+            ? "The agent's hosted computer has stopped, and its server with it: ask the agent to share it again."
+            : "Its server runs in the agent's hosted computer, which starts it itself.";
+          return { kind: "preview_serve", answering, ...(c.start && !answering ? { why } : {}) };
         }
         const cwd = c.cwd ?? this.store.session(c.thread)?.local.cwd;
         const out = await servePort(join(this.home, "hosts"), {
