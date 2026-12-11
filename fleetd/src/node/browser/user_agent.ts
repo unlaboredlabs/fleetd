@@ -102,18 +102,19 @@ export function parseChromeVersion(text: string): string | undefined {
   return text.match(/\b(\d+\.\d+\.\d+\.\d+)\b/)?.[1];
 }
 
-/** Parses the `OS=…` / `ARCH=…` / `VER=…` / `MAC=…` lines emitted by `boxChrome`'s setup shell command. */
-export function parseBoxProbe(output: string): { version?: string; host?: HostPlatform } {
+/** Parses the `OS=…` / `ARCH=…` / `VER=…` / `MAC=…` / `BIN=…` lines emitted by `boxChrome`'s setup shell command. */
+export function parseBoxProbe(output: string): { version?: string; host?: HostPlatform; bin?: string } {
   const fields: Record<string, string> = {};
   for (const line of output.split(/\r?\n/)) {
     const eq = line.indexOf("=");
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
-    if (key === "OS" || key === "ARCH" || key === "VER" || key === "MAC") fields[key] = line.slice(eq + 1).trim();
+    if (key === "OS" || key === "ARCH" || key === "VER" || key === "MAC" || key === "BIN") fields[key] = line.slice(eq + 1).trim();
   }
   const version = fields.VER ? parseChromeVersion(fields.VER) : undefined;
   const host = fields.OS && fields.ARCH ? hostPlatformFrom(fields.OS, fields.ARCH, fields.MAC ?? "") : undefined;
-  return { ...(version ? { version } : {}), ...(host ? { host } : {}) };
+  const bin = fields.BIN || undefined;
+  return { ...(version ? { version } : {}), ...(host ? { host } : {}), ...(bin ? { bin } : {}) };
 }
 
 /** Whether `extra` Chrome launch flags already pass `--user-agent`. */

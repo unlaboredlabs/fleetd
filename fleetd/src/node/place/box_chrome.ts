@@ -38,8 +38,8 @@ export type ScreenBox = Pick<Box, "run" | "write" | "dial">;
 /** And a kept profile's, whose preferences it reads where it can. */
 export type KeptBox = ScreenBox & Partial<Pick<Box, "read">>;
 
-/** Where the template keeps the headless shell when the box's environment doesn't name it (CHROME). */
-const CHROME = "/usr/local/bin/chrome-headless-shell";
+/** Where the template keeps Chrome when the box's environment doesn't name it (CHROME). */
+const CHROME = "/usr/local/bin/chrome";
 /** The PATH of what is started in the box. */
 export const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /** How long a box's Chrome waits for a new connection once one dropped, before it goes. */
@@ -279,14 +279,14 @@ export async function boxChrome(box: KeptBox, extra: string[] = [], o: BoxChrome
   const chrome = o.chrome ? shq(o.chrome) : `"\${CHROME:-${CHROME}}"`;
   const probed = await sh(
     box,
-    `mkdir -p ${shq(o.profile ? dir : profile)} && chmod 700 ${shq(dir)} && printf 'OS=%s\\nARCH=%s\\nVER=%s\\nMAC=%s\\n' "$(uname -s 2>/dev/null || true)" "$(uname -m 2>/dev/null || true)" "$(${chrome} --version 2>/dev/null | head -n 1 || true)" "$(sw_vers -productVersion 2>/dev/null || true)"`,
+    `mkdir -p ${shq(o.profile ? dir : profile)} && chmod 700 ${shq(dir)} && printf 'OS=%s\\nARCH=%s\\nVER=%s\\nMAC=%s\\nBIN=%s\\n' "$(uname -s 2>/dev/null || true)" "$(uname -m 2>/dev/null || true)" "$(${chrome} --version 2>/dev/null | head -n 1 || true)" "$(sw_vers -productVersion 2>/dev/null || true)" ${chrome}`,
   );
-  const { version, host } = parseBoxProbe(probed);
+  const { version, host, bin } = parseBoxProbe(probed);
   const flags =
     version && host && !hasUserAgentFlag(extra)
       ? [`--user-agent=${buildUserAgent(version, host).userAgent}`, ...extra]
       : extra;
-  const argv = chromeArgs(o.chrome ?? "chrome-headless-shell", profile, o.sandboxed ?? false, flags);
+  const argv = chromeArgs(o.chrome ?? bin ?? CHROME, profile, o.sandboxed ?? false, flags);
   if (o.profile) await readyKeptInBox(box, o.profile);
   await Promise.all([
     box.write(`${dir}/chrome.sh`, enc(chromeLine(dir, chrome, argv)), 0o700),
