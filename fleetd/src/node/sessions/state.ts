@@ -23,9 +23,13 @@ export function settle(summary: SessionSummary, runs: RunInfo[], at: string): vo
   if (latest) summary.latestRun = { ...latest };
   else delete summary.latestRun;
   const active = runs.filter((r) => isActive(r.status)).reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal < m.ordinal ? r : m), undefined);
-  if (active) summary.activeRunId = active.id;
-  else {
+  if (active) {
+    summary.activeRunId = active.id;
+    if (summary.latestRun?.id !== active.id) summary.activeRunStatus = active.status;
+    else delete summary.activeRunStatus;
+  } else {
     delete summary.activeRunId;
+    delete summary.activeRunStatus;
     delete summary.pendingPermission;
   }
   summary.status = summary.pendingPermission

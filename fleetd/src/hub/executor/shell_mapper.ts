@@ -370,11 +370,17 @@ class Applier {
     const summary = toThreadSummary(this.ctx.machineId, session, prev?.[0], this.ctx.now);
     const latestRun = session.latestRun?.id;
     const activeRunId = session.activeRunId;
-    const queuedOnly = activeRunId !== undefined && session.latestRun?.id === activeRunId && session.latestRun.status === "queued";
+    const activeStatus =
+      activeRunId === undefined
+        ? undefined
+        : session.latestRun?.id === activeRunId
+          ? session.latestRun.status
+          : session.activeRunStatus;
+    const queuedOnly = activeStatus === "queued";
     // The run this thread is currently on:
-    // - While the active run is still only `queued` behind a prior running/waiting turn (the transient frame
-    //   when the prior run ends interrupted before a queued boundary steer is itself withdrawn), keep the prior
-    //   run id so we never emit a premature `thread.started` for a queued run that never starts.
+    // - While the active run is still only `queued` behind a prior running/waiting turn (the transient frames
+    //   when the prior run ends interrupted before one or more queued runs behind it are withdrawn), keep the
+    //   prior run id so we never emit a premature `thread.started` for a queued run that never starts.
     // - Otherwise, the active run while one is active (never a later queued run behind it), else the latest run.
     const currentRun =
       queuedOnly && (prev?.[0].status === "running" || prev?.[0].status === "waiting") && typeof prev[1] === "string"
@@ -382,8 +388,8 @@ class Applier {
         : (activeRunId ?? latestRun);
     const starting =
       activeRunId !== undefined &&
-      (session.latestRun?.id === activeRunId
-        ? session.latestRun.status === "queued" || session.latestRun.status === "starting"
+      (activeStatus !== undefined
+        ? activeStatus === "queued" || activeStatus === "starting"
         : known?.activeRunId === activeRunId
           ? known.activeRunStarting
           : false);

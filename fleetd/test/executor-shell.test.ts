@@ -242,5 +242,34 @@ test("a queued run behind an active run and its withdrawal on interrupt emit no 
     ["thread.started", "r8", undefined],
     ["thread.completed", "r8", "completed"],
   ]);
+
+  // Two queued runs (r10, r11) behind active r9: when r9 ends interrupted first, activeRunStatus="queued"
+  // suppresses spurious thread.started for r10 and r11; when r10 genuinely starts while r11 is still queued,
+  // activeRunStatus="running" emits thread.started for r10.
+  events.length = 0;
+  push(BEFORE + 20, running("c", 20, "r9", 9));
+  push(BEFORE + 21, row("c", 21, run("r11", "queued", 11), { status: "running", activeRunId: "r9", activeRunStatus: "running" }));
+  push(BEFORE + 22, row("c", 22, run("r11", "queued", 11), { status: "running", activeRunId: "r10", activeRunStatus: "queued" }));
+  push(BEFORE + 23, row("c", 23, run("r11", "queued", 11), { status: "running", activeRunId: "r11" }));
+  push(
+    BEFORE + 24,
+    row("c", 24, run("r9", "interrupted", 9, { end: "requested", endedBy: "watchdog", failure: { class: "process_exited", message: "watchdog", retries: 0 } }), {
+      status: "interrupted",
+    }),
+  );
+  expect(events).toEqual([
+    ["thread.started", "r9", undefined],
+    ["thread.interrupted", "r9", "requested"],
+  ]);
+
+  events.length = 0;
+  push(BEFORE + 25, running("c", 25, "r12", 12));
+  push(BEFORE + 26, row("c", 26, run("r14", "queued", 14), { status: "running", activeRunId: "r12", activeRunStatus: "running" }));
+  push(BEFORE + 27, row("c", 27, run("r14", "queued", 14), { status: "running", activeRunId: "r13", activeRunStatus: "queued" }));
+  push(BEFORE + 28, row("c", 28, run("r14", "queued", 14), { status: "running", activeRunId: "r13", activeRunStatus: "running" }));
+  expect(events).toEqual([
+    ["thread.started", "r12", undefined],
+    ["thread.started", "r13", undefined],
+  ]);
 });
 

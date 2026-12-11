@@ -490,7 +490,7 @@ test("a watchdog-stalled agent whose active run ends before its queued boundary 
   };
 
   emit("2026-12-11T00:16:00.000Z");
-  runs.push({ id: "r2", ordinal: 2, status: "queued" });
+  runs.push({ id: "r2", ordinal: 2, status: "queued" }, { id: "r3", ordinal: 3, status: "queued" });
   emit("2026-12-11T00:19:00.000Z");
 
   // Watchdog stalls r1 -> task queues for automatic recovery.
@@ -503,7 +503,7 @@ test("a watchdog-stalled agent whose active run ends before its queued boundary 
   });
   await until(() => k.t.get("T1")?.state === "queued" && k.t.get("T1")?.recovery?.nextAt !== undefined);
 
-  // Active r1 ends Interrupted BEFORE queued boundary steer r2 ends (Claude graceful/forced kill, agy #dropped/forced kill).
+  // Active r1 ends Interrupted BEFORE queued boundary steers r2 and r3 end (Claude graceful/forced kill, agy forced kill).
   runs[0] = {
     ...runs[0]!,
     status: "interrupted",
@@ -521,6 +521,14 @@ test("a watchdog-stalled agent whose active run ends before its queued boundary 
     endedBy: "watchdog",
   };
   emit("2026-12-11T00:35:29.000Z");
+  runs[2] = {
+    ...runs[2]!,
+    status: "interrupted",
+    endedAt: "2026-12-11T00:35:30.000Z",
+    end: "requested",
+    endedBy: "watchdog",
+  };
+  emit("2026-12-11T00:35:30.000Z");
 
   // Flush the follower deterministically via a sentinel task on s2.
   await k.spawn("Sentinel", "read");

@@ -685,6 +685,8 @@ export type SessionSummary = {
   runtimeMode: RuntimeMode;
   latestRun?: RunInfo;
   activeRunId?: string;
+  /** The active run's own status when `activeRunId` differs from `latestRun.id` (e.g. another run is queued behind it). */
+  activeRunStatus?: RunStatus;
   pendingPermission?: PendingPermission;
   /** The last assistant text, cut to its last 2000 characters, the first of them "…" when cut. */
   latestAssistantTail?: string;
