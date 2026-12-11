@@ -871,6 +871,11 @@ export class SessionService {
     return this.store.session(id)?.local.cwd;
   }
 
+  /** What the session runs on the Linux desktop its agent opens (SessionLaunch.desktopStart). */
+  desktopStart(id: string): string | undefined {
+    return this.store.session(id)?.local.desktopStart;
+  }
+
   /** The scratch dir ($TMPDIR) a session's runs get. */
   sessionScratch(id: string): string | undefined {
     const row = this.store.session(id);
@@ -1470,6 +1475,7 @@ export class SessionService {
         ...(hostedOf(launch.place) ? { hosted: hostedOf(launch.place) } : {}),
         ...(launch.size ? { size: { cpu: launch.size.cpu, memGb: launch.size.memGb } } : {}),
         ...(taken ? { scratchOf: scratchOwner(taken) } : {}),
+        ...(launch.desktopStart ? { desktopStart: launch.desktopStart } : {}),
       },
     };
     // Setup applies to a session in a worktree of its own.
@@ -1878,7 +1884,7 @@ export class SessionService {
       model: spec.model,
       effort: spec.effort,
       auth,
-      approval: spec.runtimeMode === "approval-required",
+      approval: spec.runtimeMode === "approval-required" || !!row.local.allowedOnly,
       deny: spec.disallowedTools,
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
@@ -1960,7 +1966,7 @@ export class SessionService {
       ...(row.local.systemPrompt ? { systemPrompt: row.local.systemPrompt } : {}),
       model: spec.model,
       effort: spec.effort,
-      approval: spec.runtimeMode === "approval-required",
+      approval: spec.runtimeMode === "approval-required" || !!row.local.allowedOnly,
       deny: spec.disallowedTools,
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),

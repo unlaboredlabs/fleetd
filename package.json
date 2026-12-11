@@ -261,6 +261,7 @@
     "./hub/reviews/people_rules": "./fleetd/src/hub/reviews/people_rules.ts",
     "./hub/reviews/rebase": "./fleetd/src/hub/reviews/rebase.ts",
     "./hub/reviews/rules": "./fleetd/src/hub/reviews/rules.ts",
+    "./hub/reviews/screens_rules": "./fleetd/src/hub/reviews/screens_rules.ts",
     "./hub/reviews/second": "./fleetd/src/hub/reviews/second.ts",
     "./hub/reviews/verdict_input": "./fleetd/src/hub/reviews/verdict_input.ts",
     "./hub/skills/frontmatter": "./fleetd/src/hub/skills/frontmatter.ts",

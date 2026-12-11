@@ -320,12 +320,12 @@ export class Display implements Lent {
     return env;
   }
 
-  private spawnHost(command: string, cwd: string | undefined, log: string): number {
+  private spawnHost(command: string, cwd: string | undefined, log: string, env: Record<string, string> = this.hostEnv()): number {
     const out = openSync(join(this.dir, log), "w");
     let child: Child;
     try {
       const at = cwd && isDir(cwd) ? cwd : join(this.dir, "home");
-      child = track(spawn("/bin/sh", ["-c", `${agentScoreLine()}${command}`], { cwd: at, env: this.hostEnv(), stdio: ["ignore", out, out], detached: true }));
+      child = track(spawn("/bin/sh", ["-c", `${agentScoreLine()}${command}`], { cwd: at, env, stdio: ["ignore", out, out], detached: true }));
     } catch (e) {
       throw new Error(`cannot start it: ${(e as Error).message}`);
     } finally {
@@ -334,6 +334,15 @@ export class Display implements Lent {
     if (child.proc.pid === undefined) throw new Error("cannot start it");
     this.apps.push(child);
     return child.proc.pid;
+  }
+
+  /** Starts `command` with `sh -c` on this machine, shown on the display, in `cwd`, as an app on the host is (hostEnv):
+   * the app a screen check tries (SessionLaunch.desktopStart), built and run from the worktree with this machine's tools,
+   * which a container's image lacks. A host app reaches a container's X server by its socket's path. It goes with the
+   * display's other apps. Its output: `start.log` in the display's folder. */
+  startHere(command: string, cwd: string): number {
+    for (const sub of ["home", "run"]) mkdirSync(join(this.dir, sub), { recursive: true, mode: 0o700 });
+    return this.spawnHost(command, cwd, "start.log", { ...this.hostEnv(), ...(this.container ? { DISPLAY: this.socket } : {}) });
   }
 
   /** Starts `command` with `sh -c` on the display, in `cwd` where the app can see it, and looks at it a moment later. */
