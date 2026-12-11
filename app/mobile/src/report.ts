@@ -17,6 +17,14 @@ export const LOOK: Readonly<Record<ReportTheme, { card: string; hairline: string
   dark: { card: "#1a1b1f", hairline: "#24262b", faint: "#5f646c", grid: "#26282d", rule: "#3a3c42", tip: "#26282d" },
 };
 
+/** `ink` laid `amount` (0 to 1) over `ground`, both #rrggbb: CSS's color-mix(in srgb, ink amount, ground). */
+export const tint = (ink: string, ground: string, amount: number): string => {
+  const ch = (hex: string, i: number) => Number.parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+  let out = "#";
+  for (let i = 0; i < 3; i++) out += Math.round(ch(ink, i) * amount + ch(ground, i) * (1 - amount)).toString(16).padStart(2, "0");
+  return out;
+};
+
 export const themeOf = (dark: boolean): ReportTheme => (dark ? "dark" : "light");
 export const seriesColor = (i: number, theme: ReportTheme): string => SERIES[theme][i] ?? SERIES[theme][0] ?? "#2a78d6";
 export const statusColor = (s: "good" | "bad" | "warn", theme: ReportTheme): string => STATUS[theme][s];

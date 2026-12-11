@@ -85,7 +85,7 @@ const styles = StyleSheet.create({
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   tile: { flexGrow: 1, gap: space.sm, justifyContent: "space-between" },
   words: { gap: 2 },
-  value: { fontSize: 28, lineHeight: 34, fontWeight: "600" },
+  value: { fontSize: 24, lineHeight: 30, fontWeight: "600", letterSpacing: -0.24 },
   delta: { fontWeight: "500", fontVariant: ["tabular-nums"] },
   spark: { height: SPARK_H, marginHorizontal: -4 },
 });

@@ -5,7 +5,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import Svg, { Rect } from "react-native-svg";
+import Svg, { G, Rect } from "react-native-svg";
 import { formatFull, formatValue, heatExtent, SEQUENTIAL, sequentialColor, shownColumns, textWidth, type ReportHeatmap } from "../../report";
 import { space, type } from "../../theme";
 import { haptics } from "../haptics";
@@ -15,6 +15,7 @@ import { Scrub } from "./Scrub";
 
 const TICK = 11;
 const GAP = 2;
+const SPILL = 2;
 
 export function Heatmap({ block }: { block: ReportHeatmap }) {
   const { t, theme, look } = useLook();
@@ -69,7 +70,8 @@ export function Heatmap({ block }: { block: ReportHeatmap }) {
               onAccessibilityAction={(e) => step(e.nativeEvent.actionName === "increment" ? 1 : -1)}
               style={StyleSheet.absoluteFill}
             >
-              <Svg width={width} height={gridH}>
+              <Svg width={width + 2 * SPILL} height={gridH + 2 * SPILL} style={styles.spill}>
+                <G x={SPILL} y={SPILL}>
                 {block.values.map((row, r) =>
                   row.map((v, c) => {
                     const on = at !== undefined && at.r === r && at.c === c;
@@ -82,12 +84,17 @@ export function Heatmap({ block }: { block: ReportHeatmap }) {
                         height={cellH}
                         rx={Math.min(3, cellW / 4)}
                         fill={v === null ? look.grid : sequentialColor(scale(v), theme)}
-                        stroke={on ? t.label : "none"}
-                        strokeWidth={on ? 2 : 0}
+                        stroke={on ? look.card : "none"}
+                        strokeWidth={on ? 1.5 : 0}
                       />
                     );
                   }),
                 )}
+                {at === undefined ? null : (
+                  // The picked cell's ring, in the text's ink past a gap of the card, so it reads on the darkest cell too.
+                  <Rect x={labelW + at.c * (cellW + GAP) - 1.5} y={at.r * (cellH + GAP) - 1.5} width={cellW + 3} height={cellH + 3} rx={Math.min(4, cellW / 4) + 1.5} fill="none" stroke={t.label} strokeWidth={1.5} />
+                )}
+                </G>
               </Svg>
               {block.rows.map((name, r) => (
                 <Text key={r} numberOfLines={1} maxFontSizeMultiplier={1} style={[styles.tick, styles.rowName, { color: at?.r === r ? t.label : t.quiet, top: r * (cellH + GAP) + cellH / 2 - 7, width: labelW - 6 }]}>
@@ -137,6 +144,8 @@ const styles = StyleSheet.create({
   tick: { position: "absolute", fontSize: TICK, lineHeight: 14 },
   rowName: { left: 0, textAlign: "right" },
   colName: { width: 40, textAlign: "center" },
+  // The picked cell's ring draws a little past the grid's edge: the drawing bleeds SPILL past it on every side.
+  spill: { margin: -SPILL },
   readout: { position: "absolute", borderRadius: 8, borderCurve: "continuous", borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
   strong: { fontWeight: "600", fontVariant: ["tabular-nums"] },
   legend: { gap: 4, marginTop: space.xs },
