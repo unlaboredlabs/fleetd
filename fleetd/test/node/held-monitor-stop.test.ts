@@ -54,11 +54,16 @@ describe("held-Monitor stale thread stop on reconnect", () => {
         expect(service.store.runs("old-1")).toEqual([]);
 
         // Hub's beforeSubscribe stops the stale thread before sending subscribe.
-        await hub.ok("stop", { sessionId: "old-1", removeWorktree: false });
+        await hub.ok("stop", { sessionId: "old-1", removeWorktree: false, superseded: true });
         expect(service.store.session("old-1")?.local.monitors).toBeUndefined();
+        expect(service.store.session("old-1")?.local.superseded).toBe(true);
 
         await hub.ok("subscribe", { caughtUp: true });
         await Bun.sleep(150);
+        expect(service.store.runs("old-1")).toEqual([]);
+
+        // The old node refuses to run a superseded thread even if a send arrives for it.
+        await expect(hub.ok("send", { sessionId: "old-1", runId: "r-stale", text: "do not run" })).rejects.toThrow("superseded");
         expect(service.store.runs("old-1")).toEqual([]);
       } finally {
         await service.shutdown();

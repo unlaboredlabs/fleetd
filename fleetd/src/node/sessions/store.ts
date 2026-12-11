@@ -79,6 +79,8 @@ export type SessionLocal = {
   /** The session whose scratch dir ($TMPDIR) it uses: the earliest of the sessions it took over (a task restarted
    * fresh), so the task goes on with the files it kept there. Absent: its own. */
   scratchOf?: string;
+  /** True once the hub stopped this session because its task moved to a newer threadRef: the node refuses to run or push it. */
+  superseded?: boolean;
   [more: string]: unknown;
 };
 

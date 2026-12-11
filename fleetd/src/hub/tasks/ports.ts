@@ -138,8 +138,8 @@ export interface TaskPorts {
   recreatedFrom(thread: ThreadRef): Rebuilt | undefined;
   /** The run the thread is on, not a send queued behind it; undefined when unknown. */
   startedRun(thread: ThreadRef): string | undefined;
-  /** Ends the thread's claude process; resolves only once the node saw it exit. */
-  stop(thread: ThreadRef): Promise<void>;
+  /** Ends the thread's claude process; resolves only once the node saw it exit. `superseded`: the task moved to a newer threadRef, so the node refuses to run this one again. */
+  stop(thread: ThreadRef, opts?: { superseded?: boolean }): Promise<void>;
   /** The node deletes the thread's worktree and the build output in it; fine too when it has no such session. */
   removeWorktree(thread: ThreadRef): Promise<void>;
   /** The task ended: its agent's claude (and a VM's box) goes, unless the node sees it may still go on by itself. */
@@ -321,8 +321,16 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       call(async () => void (await sendWith(hub, thread, message, id, { mode: "boundary", steer: steer.id, riders: steer.riders }))),
     recreatedFrom: (thread) => ex().tracked(thread)?.recreatedFrom,
     startedRun: (thread) => executorStartedRun(hub, thread),
-    stop: (thread) =>
-      call(async () => void (await ex().call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, removeWorktree: false }, STOP_TIMEOUT_MS))),
+    stop: (thread, opts) =>
+      call(
+        async () =>
+          void (await ex().call(
+            thread.machineId,
+            "stop",
+            { op: "stop", sessionId: thread.threadId, removeWorktree: false, ...(opts?.superseded ? { superseded: true } : {}) },
+            STOP_TIMEOUT_MS,
+          )),
+      ),
     stopIdle: (thread) =>
       call(async () => void (await ex().call(thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, idle: true }, STOP_TIMEOUT_MS))),
     removeWorktree: async (thread) => {

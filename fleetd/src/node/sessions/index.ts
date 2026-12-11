@@ -35,7 +35,7 @@ import { WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, checkpoint, hasBox, HostedDown, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -1054,7 +1054,9 @@ export class SessionService {
         // A hosted start here tries its box again at once, by itself, never waiting between tries: none waits now.
         throw notFound(`no start waits for session ${c.sessionId}`);
       case "stop":
-        return c.idle ? this.#stopIdle(c.sessionId) : this.#stop(c.sessionId, !!c.removeWorktree);
+        return c.idle
+          ? this.#stopIdle(c.sessionId)
+          : this.#stop(c.sessionId, !!c.removeWorktree, c.superseded ? "superseded" : "stopped", !!c.superseded);
       case "answer":
         return this.#answer(c.sessionId, c.requestId, c.decision, c.by);
       case "subscribe":
@@ -1539,6 +1541,7 @@ export class SessionService {
   }
 
   async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<boolean> {
+    if (this.store.session(id)?.local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
@@ -2402,9 +2405,9 @@ export class SessionService {
 
   #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = [], toolCalls?: number): void {
     // A hosted session's turn ended: its box's work comes back to the machine, then any new commits on its task
-    // branch are pushed; a local writer pushes its task branch right away before stopIdle can remove it from #live.
-    if (hasBox(id)) void checkpoint(id).then(() => this.#pushSession(id));
-    else this.#pushSession(id);
+    // branch are pushed (only if the box is cleanly on the task branch); a local writer pushes right away before
+    // stopIdle can remove it from #live.
+    this.#pushSession(id, { fromTurnEnd: true });
     // The node cut it after the machine woke: a network failure, which the node's retry resumes.
     if (live.slept === runId) {
       live.slept = undefined;
@@ -3241,7 +3244,7 @@ export class SessionService {
     return this.#stop(id, false, "its task ended");
   }
 
-  async #stop(id: string, removeWorktree: boolean, why = "stopped"): Promise<SessionOutput> {
+  async #stop(id: string, removeWorktree: boolean, why = "stopped", superseded = false): Promise<SessionOutput> {
     // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
     this.#held = this.#held.filter((h) => h !== id);
     // A run still in its worktree's setup ends with it: its command is killed and no claude starts.
@@ -3283,9 +3286,10 @@ export class SessionService {
         await Promise.race([live.exited, Bun.sleep(5_000)]);
       }
     }
-    // Clear armed Monitors and close any remaining active runs (e.g. a stopped stale session with no live host).
-    if ((row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
+    // Clear armed Monitors, mark superseded when replaced by a newer thread, and close any remaining active runs.
+    if (superseded || (row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
       this.update(id, (c) => {
+        if (superseded) c.row.local.superseded = true;
         c.row.local.monitors = undefined;
         if (!live && c.runs.some((r) => isActive(r.status))) {
           state.closeOut(c.runs, { kind: "requested", why }, c.at);
@@ -3610,18 +3614,38 @@ export class SessionService {
     return this.midStep();
   }
 
-  /** Pushes unpushed commits on a single writer session's own task branch (only while connected to the hub). */
-  #pushSession(id: string): void {
-    if (this.#stopping || !this.#subscribed || this.#pushing.has(id)) return;
+  /**
+   * Serializes checkpoint + push per session so a hosted box's checkpoint never races with an in-flight push, and never
+   * pushes a mid-rebase or wrong-branch commit.
+   * - For periodic `#autoPush` ticks (`fromTurnEnd: false`), skips the tick if already pushing or if the box is not
+   *   cleanly on the task branch.
+   * - For turn end (`fromTurnEnd: true`), still checkpoints the box's work back even when not ready to push.
+   */
+  #pushSession(id: string, opts?: { fromTurnEnd?: boolean }): void {
+    if (this.#stopping || !this.#subscribed) return;
     const row = this.store.session(id);
-    if (!row?.local.branch) return;
+    if (!row?.local.branch || row.local.superseded) return;
+    if (this.#pushing.has(id)) {
+      if (opts?.fromTurnEnd && hasBox(id)) void checkpoint(id);
+      return;
+    }
+    const { cwd, branch } = row.local;
     this.#pushing.add(id);
-    void pushTaskBranch(row.local.cwd, row.local.branch)
-      .then((outcome) => {
-        if (outcome === "pushed") {
-          console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${row.local.branch}"}`);
+    void (async () => {
+      if (hasBox(id)) {
+        const readyBefore = await boxReadyToPush(id, branch);
+        if (!readyBefore) {
+          if (opts?.fromTurnEnd) await checkpoint(id);
+          return;
         }
-      })
+        await checkpoint(id);
+        if (!(await boxReadyToPush(id, branch))) return;
+      }
+      const outcome = await pushTaskBranch(cwd, branch);
+      if (outcome === "pushed") {
+        console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${branch}"}`);
+      }
+    })()
       .catch(() => {})
       .finally(() => {
         this.#pushing.delete(id);
@@ -3632,11 +3656,7 @@ export class SessionService {
   async #autoPush(): Promise<void> {
     if (this.#stopping || !this.#subscribed) return;
     for (const id of this.#live.keys()) {
-      if (this.#pushing.has(id)) continue;
-      const row = this.store.session(id);
-      if (!row?.local.branch) continue;
-      if (hasBox(id)) void checkpoint(id).then(() => this.#pushSession(id));
-      else this.#pushSession(id);
+      this.#pushSession(id);
     }
   }
 
