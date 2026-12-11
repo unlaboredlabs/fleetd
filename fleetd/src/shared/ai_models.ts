@@ -459,6 +459,86 @@ export function validModelId(company: AiCompany, id: string): string | undefined
   return undefined;
 }
 
+const COMPANY_NAME: Record<AiCompany, string> = { claude: "Claude", google: "Google", openai: "OpenAI" };
+
+/** How far apart two IDs are: the edits (a letter added, dropped, changed, or two swapped) that turn `a` into `b`. */
+function distance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+    }
+  }
+  return d[a.length]![b.length]!;
+}
+
+/** An ID's words in any order (`gpt-astra-6.3` and `gpt-6.3-astra` are the same ones). */
+const wordsOf = (id: string) => id.toLowerCase().split(/[-_:]/u).filter((w) => w !== "").sort().join(" ");
+
+/**
+ * The model of `company` fleetd knows (its own list, then `also`: a live list's or added IDs) that `typed` most likely
+ * meant: the same words in another order (`gpt-astra-6.3` → `gpt-6.3-astra`), else one a few letters off with the
+ * same numbers. None when nothing is that close, or `typed` is one of them.
+ */
+export function closestModel(company: AiCompany, typed: string, also: readonly string[] = []): string | undefined {
+  const bare = typed.replace(RUNNER, "").toLowerCase();
+  const ids = [...new Set([...FALLBACK.filter((e) => e.company === company).map((e) => e.id), ...also.map((id) => id.replace(RUNNER, ""))])];
+  if (ids.some((id) => id.toLowerCase() === bare)) return undefined;
+  const same = ids.find((id) => wordsOf(id) === wordsOf(bare));
+  if (same !== undefined) return same;
+  // A typo, never another version: one a few letters off with the same numbers (`gpt-6.3-astr`, not `gpt-6.2-astra`).
+  const within = Math.max(1, Math.floor(bare.length / 6));
+  const digits = (id: string) => id.replace(/\D/gu, "");
+  let best: { id: string; d: number } | undefined;
+  for (const id of ids) {
+    if (digits(id) !== digits(bare)) continue;
+    const d = distance(bare, id.toLowerCase());
+    if (d <= within && (best === undefined || d < best.d)) best = { id, d };
+  }
+  return best?.id;
+}
+
+/** A refusal for the account's money, not the ID: no credit, a spent quota, a key at its spending limit, billing to fix. */
+const BILLING = /credit balance|out of credits?|no credits?|insufficient[_ ]quota|exceeded your current quota|spend_limit|spending limit|billing|payment required|HTTP 402/iu;
+/** A refusal of the login the test ran on, not the ID: a key refused, a sign-in ended. */
+const LOGIN_REFUSED = /HTTP 401|HTTP 403|invalid_api_key|incorrect api key|token_expired|authentication token|access has ended|sign in with ChatGPT again/iu;
+/** A refusal that says the provider serves no model by that ID. */
+const NO_SUCH_MODEL = /model_not_found|not_found_error|does not exist|is not found|is not supported when using|not a supported model|unknown model|invalid model|no such model|HTTP 404/iu;
+const CHATGPT_ONLY = /when using Codex with a ChatGPT account/iu;
+
+/** Why a test call was refused: for the account's money, the login it ran on, the ID itself, or something else. */
+export type TestRefusal = "billing" | "login" | "model" | "other";
+
+/** What a refused test call (`said`, the provider's words) says of the ID. */
+export const testRefusalOf = (said: string): TestRefusal =>
+  BILLING.test(said) ? "billing" : NO_SUCH_MODEL.test(said) ? "model" : LOGIN_REFUSED.test(said) ? "login" : "other";
+
+/**
+ * Add a model ID's answer when its one test call on `model` of `company` was refused (`said`, the provider's own words):
+ * a plain line and what to do next. An ID the provider has no model by says so, with fleetd's closest known one when
+ * one is close (`also`: a live list's or added IDs); a refusal for credit or billing says it was not for the ID.
+ */
+export function testRefusal(company: AiCompany, model: string, said: string, also: readonly string[] = []): { message: string; next: string } {
+  const name = COMPANY_NAME[company];
+  const words = said.trim().replace(/\.$/u, "") || "the call failed and said nothing";
+  const kind = testRefusalOf(words);
+  if (kind === "billing") {
+    return {
+      message: `Not added: ${name} turned down the test call for credit or billing, not for the ID (${words}).`,
+      next: `Add credit, raise the spending limit or fix billing on the ${name} account the test ran on, then try again.`,
+    };
+  }
+  if (kind === "model") {
+    const close = closestModel(company, model, also);
+    if (close !== undefined) return { message: `Not added: ${name} has no model called ${model}.`, next: `Did you mean ${close}?` };
+    const signin = CHATGPT_ONLY.test(words) ? " that a ChatGPT sign-in can use" : "";
+    return { message: `Not added: ${name} has no model called ${model}${signin}.`, next: `Check the ID against ${name}'s model list.` };
+  }
+  return { message: `Not added: ${words}.`, next: `Check the ID against ${name}'s model list.` };
+}
+
 /**
  * The models of `companies` a pick may name, each with its levels and speeds: every one of their lists (`catalogs`),
  * only those on when `enabled` is given; `refused` marks those Claude refused. `ultrafast`: Ultrafast runs here (the

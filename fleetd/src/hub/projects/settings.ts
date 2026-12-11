@@ -261,8 +261,11 @@ export function repoNamed(hub: Hub, r: ProjectRef, name: RepoName | undefined): 
   throw new ToolError("not_found", `Bot ${r.projectId} on ${r.machineId} has no repo ${name}.`, fix);
 }
 
-/** The project's settings, with `setup` that of `repo` when one is given. */
-async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined): Promise<ProjectSettings> {
+/**
+ * The project's settings, with `setup` that of `repo` when one is given. `machine` false: without asking the bot's
+ * machine, so no worktrees, as Settings › Bots shows the rest at once.
+ */
+async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined, machine = true): Promise<ProjectSettings> {
   const project = store(hub).projectGet(r);
   if (!project) throw unknownProject(r);
   const s = projectSettings(hub);
@@ -284,14 +287,17 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
       : (ownCheckouts.find((ck) => ck.runMachineId === m)?.nodeProjectId ?? activeCk?.nodeProjectId ?? r.projectId);
   let worktrees: (ProjectWorktrees & { signinsKept?: boolean }) | undefined;
   let worktreesUnknown: string | undefined;
-  if (!store(hub).machineGet(m)) worktrees = { dir: project.workspaceRoot, worktrees: [] };
-  else if (!executors(hub).isConnected(m)) worktreesUnknown = `${m} is offline.`;
-  else if (!link(hub).can(m, CAP_PROJECT_SETTINGS)) worktreesUnknown = `fleetd on ${m} is too old to say: update fleetd there.`;
-  else {
-    try {
-      worktrees = await projectWorktrees(hub, m, nodeProjectId);
-    } catch (error) {
-      worktreesUnknown = fromExecutor(error).message;
+  // Without the machine, both stay absent: the app reads them beside, with the machine asked.
+  if (machine) {
+    if (!store(hub).machineGet(m)) worktrees = { dir: project.workspaceRoot, worktrees: [] };
+    else if (!executors(hub).isConnected(m)) worktreesUnknown = `${m} is offline.`;
+    else if (!link(hub).can(m, CAP_PROJECT_SETTINGS)) worktreesUnknown = `fleetd on ${m} is too old to say: update fleetd there.`;
+    else {
+      try {
+        worktrees = await projectWorktrees(hub, m, nodeProjectId);
+      } catch (error) {
+        worktreesUnknown = fromExecutor(error).message;
+      }
     }
   }
   // The workspace keeps the bot's sign-ins (hub/browser/signins.ts); its node says, with the worktrees, whether a
@@ -558,7 +564,7 @@ export function register(tools: Registry): void {
     const r = { machineId: input.machineId, projectId: input.projectId };
     if (!store(hub).projectGet(r)) throw unknownProject(r);
     const repo = repoNamed(hub, r, input.repo);
-    const settings = await settingsOf(hub, r, repo);
+    const settings = await settingsOf(hub, r, repo, input.machine !== false);
     // A key that reads the bot but can't change it (a read-only key) sees its settings with their controls off.
     return allows(caller, "operate", input.machineId) ? { settings } : { settings, readOnly: true };
   });

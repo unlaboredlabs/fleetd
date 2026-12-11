@@ -2,18 +2,18 @@
 // it, and closing it (its ×, Esc) returns to them. In the sheet, an index of pages on a quiet surface of its own, and
 // the page beside it: its head in the sheet's header zone, on the index title's line, the page scrolling under it.
 // The index is three groups, each under its label. You: General, Account, AI, Memory, Vault.
-// Bots: All bots, then each bot by its picture and name, opening its pages under tabs (Frames.tsx). Workspace, for its
+// Bots: All bots (and below the list, for owners and admins, what every bot gets), then each bot by its picture and
+// name, opening its pages under tabs (Frames.tsx). Workspace, for its
 // owners and admins only: Setup guide first while required steps are left (no page but the first run's guide opened
 // again, setup/reopen.ts); then People (sign-in among them on a fleetd cloud workspace), Connections (GitHub and the
 // apps bots reach), Machines (updates, share links, browser address and Move to the cloud among them), Usage & billing
-// (Billing a tab of it on a fleetd cloud team that has it, Delete workspace at its foot), Audit log and Every bot. Vault
+// (Billing a tab of it on a fleetd cloud team that has it, Delete workspace at its foot) and Audit log. Vault
 // shows only on a workspace that serves it. A search at the index's head narrows to an option by name. A page that
 // became a part of another (route.ts) has no entry: its links open the page that holds it.
 import {
   Brain,
   ChartColumn,
   Sparkle,
-  Layers,
   LayoutGrid,
   ListChecks,
   LockKeyhole,
@@ -38,7 +38,7 @@ import { Button, cx, tabPlace, underModal } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { HubScope, useData, useHub, useToolQuery } from "../../src/data/react";
 import { useBillingShown } from "../admin/billingQuery";
-import { HUB_PAGES as HUB_PAGES_SHOWN, YOU_PAGES } from "../../../shared/settingsPages";
+import { ALL_BOTS, HUB_PAGES as HUB_PAGES_SHOWN, YOU_PAGES } from "../../../shared/settingsPages";
 import { useMoveShown } from "../admin/MoveToCloud";
 import { guideBadge, guideScreen } from "../setup/reopen";
 import { hasStart } from "../start/kept";
@@ -51,7 +51,7 @@ import type { HubTab } from "../shell/routes";
 import { HeadSlot, useProjects } from "./parts";
 import {
   formatRoute,
-  isEveryProject,
+  isEveryBot,
   isProjectTab,
   pageOf,
   projectFor,
@@ -85,7 +85,6 @@ const HUB_PAGES: ReadonlyArray<{
   { tab: "hub.machines", label: HUB_PAGES_SHOWN.machines, icon: <Server /> },
   { tab: "hub.usage", label: HUB_PAGES_SHOWN.usage, icon: <ChartColumn /> },
   { tab: "hub.audit", label: HUB_PAGES_SHOWN.audit, icon: <ScrollText /> },
-  { tab: "hub.agents", label: HUB_PAGES_SHOWN.everyBot, icon: <Layers /> },
 ];
 
 /** The bots the index lists by name; past them, All bots has the rest. */
@@ -247,17 +246,19 @@ function useEntries(startLeft: number | null) {
       go: () => (window.location.hash = tabHref(p.tab)),
     }),
   );
-  // A bot's pages light its own row; the list of them lights All bots.
+  // A bot's pages light its own row; the list of them lights All bots, and so do what every bot gets and, for an owner
+  // or admin (a member is told it isn't theirs), the workspace-wide built-in prompts, which open from its foot.
   const list = route.tab === "projects" && route.for === null;
+  const allBots = list || isEveryBot(route.tab) || (administers && route.tab === "hub.prompts");
   const open =
     isProjectTab(route.tab) && !list ? projectFor(route, projects) : null;
   const active = (projects ?? []).filter((p) => !isArchived(p));
   const bots: Entry[] = [
     {
       key: "projects",
-      label: "All bots",
+      label: ALL_BOTS,
       icon: <LayoutGrid />,
-      current: list,
+      current: allBots,
       go: () => (window.location.hash = formatRoute({ tab: "projects" })),
     },
     ...active.slice(0, BOTS_SHOWN).map((p) => {
@@ -276,7 +277,7 @@ function useEntries(startLeft: number | null) {
     key: p.tab,
     label: p.tab === "hub.usage" ? usageLabel : p.label,
     icon: p.icon,
-    current: p.tab === "hub.agents" ? isEveryProject(on) : p.tab === "hub.usage" ? on === "hub.usage" || on === "hub.billing" : on === p.tab,
+    current: p.tab === "hub.usage" ? on === "hub.usage" || on === "hub.billing" : on === p.tab,
     go: () => navigate({ id: "settings", tab: p.tab, at: id }),
   }));
   const hub: Entry[] | null = administers ? (guide === null ? pages : [guide, ...pages]) : null;

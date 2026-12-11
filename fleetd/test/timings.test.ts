@@ -104,6 +104,7 @@ test("an app's sections: a slow one is kept with the calls it waited for, names 
     ["settings.bot.setup", 1, 1],
     ["settings.bot.ai", 1, 0],
   ]);
+  expect((await kit.call<TimingsGetOutput>(laptop, "timings_get", {})).slowest).toHaveLength(1);
   const member = kit.device([{ role: "operate", machines: "*" }], undefined, "member's laptop");
   expect((await refusal(kit.call(member, "timings_get", {}))).code).toBe("forbidden");
   info.mockRestore();

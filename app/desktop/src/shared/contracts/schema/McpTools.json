@@ -232,6 +232,10 @@
           "const": true,
           "description": "It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier).",
           "type": "boolean"
+        },
+        "waitingSince": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "Queued or idle: since when it has waited (queued since it was made, idle since its turn ended), when the hub knows. Absent from older hubs."
         }
       },
       "required": [
@@ -498,6 +502,10 @@
           "const": true,
           "description": "It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier).",
           "type": "boolean"
+        },
+        "waitingSince": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "Queued or idle: since when it has waited (queued since it was made, idle since its turn ended), when the hub knows. Absent from older hubs."
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId",
@@ -17948,6 +17956,10 @@
     },
     "ProjectSettingsGetInput": {
       "properties": {
+        "machine": {
+          "description": "false: answered from the workspace alone, without asking the bot's machine, so at once: no `worktrees`, `worktreesUnknown` or `image`, and `signinsKept` counts only the workspace's sign-ins. Absent or true: the machine is asked too. A workspace without the `settings_quick` feature asks it anyway.",
+          "type": "boolean"
+        },
         "machineId": {
           "$ref": "defs.json#/$defs/MachineId"
         },

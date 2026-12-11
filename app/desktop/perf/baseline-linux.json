@@ -12,5 +12,6 @@
   "keyRefP50Ms": 2,
   "keyOverMs": 4,
   "chatOpenBlankFrames": 0,
-  "chatOpenMovedPx": 0
+  "chatOpenMovedPx": 0,
+  "botSettingsShownMs": 284
 }

@@ -12,7 +12,7 @@ import { isSkillName, WHY_CAP } from "./frontmatter.ts";
 import { type Kept, Skills } from "./index.ts";
 import { changed, installFrom } from "./tools.ts";
 import * as versions from "./versions.ts";
-import { botSettingsPath, settingsPath } from "../../shared/settings_path.ts";
+import { allBotsPath, botSettingsPath } from "../../shared/settings_path.ts";
 
 export function registerLeadCalls(hub: Hub): void {
   leadCalls(hub).register("skill_install", (caller, call) => install(hub, caller, call));
@@ -43,7 +43,7 @@ async function install(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Re
     throw new ToolError(
       "forbidden",
       "A lead installs skills for its own bot only: global ones take an admin.",
-      `Install it with scope project, or ask the human to install it for every bot in ${settingsPath("Every bot")}.`,
+      `Install it with scope project, or ask the human to install it for every bot in ${allBotsPath()}.`,
     );
   }
   const r = caller.projectRef;

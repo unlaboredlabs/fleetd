@@ -4,7 +4,8 @@
 // Opus, Fable and Gemini Neon). Only models that are on feed the pickers, the lead's Models list and Auto
 // (projects/picks.ts); a pick on a model switched off keeps running on it. Owners and admins switch models and add or
 // remove IDs; everyone reads them (`ai_models_get`). An added ID is saved at once when the key's models list names it,
-// else only after one tiny call on it worked (`model_test` on a machine that can call it).
+// else only after one tiny call on it worked (`model_test` on a machine that can call it: on the workspace's key, else
+// for OpenAI on a person's ChatGPT sign-in).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModelsEntry, AiModelsGetOutput } from "../../shared/contracts.ts";
 import {
@@ -17,16 +18,20 @@ import {
   modelKey,
   type ServedModels,
   shortName,
+  testRefusal,
+  testRefusalOf,
   unlisted,
   validModelId,
 } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_MODEL_TEST } from "../../shared/node_link.ts";
+import { CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/node_link.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
+import { activePeople } from "../claude_accounts/people.ts";
 import { executors } from "../executor/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
+import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { AI_PAGE, connectedCompanies, refusedModels, ultrafastRuns } from "./picks.ts";
@@ -178,51 +183,95 @@ function requireAdmin(hub: Hub, caller: Caller): void {
 
 const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google", openai: "OpenAI" };
 
+/** A machine that can make Add a model ID's call, and the ChatGPT sign-in it makes it on (`personId`, OpenAI's). */
+type Tester = { machine: string; personId?: string };
+
 /**
- * A machine that can make Add a model ID's call for `company`: one holding the workspace's key for it, else for
- * Claude one whose own Claude login runs (logged in, or not said). Undefined with why not.
+ * A machine holding a person's ChatGPT sign-in that can test a model ID on it: the caller's own sign-in first, then the
+ * owner's, then anyone's. Undefined with `held` whether any sign-in is there at all.
  */
-function testerFor(hub: Hub, company: AiCompany): { machine: string } | { why: string } {
+function signinTester(hub: Hub, caller: Caller): { tester?: Tester; held: boolean } {
+  const provider = providerFor("openai");
+  if (provider === undefined) return { held: false };
+  const signins = new ModelAccountStore(hub.db, provider).subscriptions();
+  const mine = caller.kind === "human" ? caller.person?.personId : undefined;
+  const owner = activePeople(hub.db.conn).find((p) => p.role === "owner")?.personId;
+  const rank = (p: string) => (p === mine ? 0 : p === owner ? 1 : 2);
+  for (const personId of [...signins.keys()].sort((a, b) => rank(a) - rank(b))) {
+    const machine = signins.get(personId)!.sealedOn.map((x) => x.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_TEST_SIGNIN));
+    if (machine !== undefined) return { tester: { machine, personId }, held: true };
+  }
+  return { held: signins.size > 0 };
+}
+
+/**
+ * The machines that can make Add a model ID's call for `company`, in the order to try them: one holding the
+ * workspace's key for it; for OpenAI then one holding a person's ChatGPT sign-in, so a workspace on ChatGPT with no key
+ * it can use still tests; for Claude one whose own Claude login runs (logged in, or not said). None: why not and what
+ * to do, in plain words (`none`: no login to test it on at all, rather than none online).
+ */
+function testersFor(hub: Hub, company: AiCompany, caller: Caller): Tester[] | { why: string; next: string; none?: true } {
+  const out: Tester[] = [];
   const holder = keyHolder(hub, company, CAP_MODEL_TEST);
-  if (holder.machine !== undefined) return { machine: holder.machine };
+  if (holder.machine !== undefined) out.push({ machine: holder.machine });
   const name = COMPANY_NAME[company] ?? company;
+  if (company === "openai") {
+    const signin = signinTester(hub, caller);
+    if (signin.tester !== undefined) out.push(signin.tester);
+    if (out.length > 0) return out;
+    if (!holder.key && !signin.held) {
+      return { why: "Not added: this workspace has no OpenAI login to test it with.", next: "Sign in with ChatGPT or save an OpenAI API key under OpenAI, then try again.", none: true };
+    }
+    return {
+      why: "Not added: no machine holding the workspace's OpenAI key or a ChatGPT sign-in is online with a fleetd new enough to test a model ID.",
+      next: "Start or update fleetd on one of them, then try again.",
+    };
+  }
+  if (out.length > 0) return out;
   if (company === "claude") {
     const machines = hub.db.conn.query<{ machine_id: string }, []>("SELECT machine_id FROM machines ORDER BY machine_id").all();
     const able = machines.map((m) => m.machine_id).filter((m) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_TEST));
     const login = (m: string) => executors(hub).cachedRunner(m)?.login;
     const found = able.find((m) => login(m) === "logged_in") ?? able.find((m) => login(m) !== "logged_out");
-    if (found !== undefined) return { machine: found };
+    if (found !== undefined) return [{ machine: found }];
   }
-  if (holder.key) return { why: `No machine holding the workspace's ${name} key is online with a fleetd new enough to test a model ID.` };
+  if (holder.key) {
+    return { why: `Not added: no machine holding the workspace's ${name} key is online with a fleetd new enough to test a model ID.`, next: "Start or update fleetd on one of them, then try again." };
+  }
   return company === "claude"
-    ? { why: "No machine with a Claude login or the workspace's Claude key is online to test it." }
-    : { why: `Testing a ${name} model ID needs the workspace's ${name} key: add it under ${name} first.` };
+    ? { why: "Not added: no machine with a Claude login or the workspace's Claude key is online to test it.", next: "Start fleetd on a machine signed in to Claude, or save a Claude API key under Claude, then try again." }
+    : { why: `Not added: this workspace has no ${name} key to test it with.`, next: `Save a ${name} API key under ${name}, then try again.`, none: true };
 }
 
-/** A refusal for the account's money, not the ID: no credit, a spent quota, billing to fix. */
-const BILLING = /credit balance|out of credits?|no credits?|insufficient[_ ]quota|exceeded your current quota|billing|payment required|HTTP 402/iu;
+/** One tiny call on `model` through `tester`: undefined when it worked, else the provider's words. */
+async function testOn(hub: Hub, tester: Tester, company: AiCompany, model: string): Promise<string | undefined> {
+  const call = { op: "model_test" as const, provider: company, model, ...(tester.personId !== undefined ? { personId: tester.personId } : {}) };
+  const out = await sessionCall(hub, tester.machine, call);
+  if (out.kind !== "model_test") throw new ToolError("failed", `Not added: ${tester.machine} answered ${String(out.kind)}.`, "Try again.");
+  if (out.ok === true) return undefined;
+  return typeof out.error === "string" && out.error.trim() !== "" ? out.error.trim() : "the call failed and said nothing";
+}
 
 /**
- * One tiny call on `model` through a machine that can make it: throws the provider's words when it refuses, and says
- * plainly when it refused for the account's credit or billing rather than the ID.
+ * One tiny call on `model` through a machine that can make it, on the workspace's key and, when the key can't be used
+ * (no credit, refused), on a ChatGPT sign-in next: throws in plain words when it was refused, saying when the ID is
+ * none the provider has (with the closest one fleetd knows) or when it was refused for credit or billing instead.
  */
-async function tryModel(hub: Hub, company: AiCompany, model: string): Promise<void> {
-  const tester = testerFor(hub, company);
-  if ("why" in tester) throw new ToolError("machine_offline", `Not added: ${tester.why}`, "Try again once one is online.");
-  const out = await sessionCall(hub, tester.machine, { op: "model_test", provider: company, model });
-  if (out.kind !== "model_test") throw new ToolError("failed", `Not added: ${tester.machine} answered ${String(out.kind)}.`, "Try again.");
-  if (out.ok !== true) {
-    const said = typeof out.error === "string" && out.error.trim() !== "" ? out.error.trim() : "the call failed and said nothing";
-    if (BILLING.test(said)) {
-      const name = COMPANY_NAME[company] ?? company;
-      throw new ToolError(
-        "invalid",
-        `Not added: ${name} turned down the test call for credit or billing, not for the ID (${said.replace(/\.$/u, "")}).`,
-        `Add credit or fix billing on the ${name} account the test ran on, then try again.`,
-      );
-    }
-    throw new ToolError("invalid", `Not added: ${said.replace(/\.$/u, "")}.`, "Check the ID against the provider's model list.");
+async function tryModel(hub: Hub, company: AiCompany, model: string, caller: Caller, served: ServedModels): Promise<void> {
+  const testers = testersFor(hub, company, caller);
+  if ("why" in testers) throw new ToolError(testers.none ? "invalid" : "machine_offline", testers.why, testers.next);
+  let said = "";
+  for (const tester of testers) {
+    const refused = await testOn(hub, tester, company, model);
+    if (refused === undefined) return;
+    said = refused;
+    // Only a login that can't be used hands the test on; any other refusal is the ID's.
+    const kind = testRefusalOf(refused);
+    if (kind !== "billing" && kind !== "login") break;
   }
+  const known = [...(served[company] ?? []), ...switches(hub).custom()];
+  const words = testRefusal(company, model, said, known);
+  throw new ToolError("invalid", words.message, words.next);
 }
 
 /**
@@ -285,7 +334,7 @@ export function register(tools: Registry): void {
     // tiny call to decide. Only the exact ID counts: a dated snapshot or a reasoning-level variant on the list says
     // nothing of whether the ID as typed is served.
     const onList = chatListed(hub, company)?.has(model) === true;
-    if (!onList) await tryModel(hub, company, model);
+    if (!onList) await tryModel(hub, company, model, caller, served);
     switches(hub).add(model);
     // A key's live list may name it from now on.
     invalidateServed(hub, company);

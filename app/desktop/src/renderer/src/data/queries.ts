@@ -16,6 +16,7 @@ import { keepCache, type CacheIo } from "./cache";
 import { createChatActions, refOf, type ChatActions } from "./chat-layer";
 import { effectsOf, matches, type Invalidation } from "./effects";
 import { previewKey, previews, type Previews } from "./previews";
+import { SectionTimings } from "./timings";
 import { applyFrame, applySlots, createDataStore, ingest, pairingChanged, projectKey, type DataState, type DataStore, type Effects } from "./store";
 
 export class CallError extends Error {
@@ -82,6 +83,8 @@ export interface DataLayer {
   readonly store: DataStore;
   readonly queryClient: QueryClient;
   readonly call: Call;
+  /** What its screens' sections waited for (useSectionShown), reported to the hub a batch at a time. */
+  readonly timings: SectionTimings;
   /** Query options for `tool(input)`; screens pass them to useQuery (see `useToolQuery`). */
   toolQuery<T extends ToolName>(
     tool: T,
@@ -178,7 +181,21 @@ export const createDataLayer = (
   chatFirst = false,
 ): DataLayer => {
   const store = createDataStore();
-  const typed = typedCall(hub.call);
+  const raw = typedCall(hub.call);
+  // Each call goes out under a request id the workspace times it by; sections read back which calls they waited for.
+  // An older hub answers the report with no such tool: it is sent nothing more.
+  const timings = new SectionTimings(async (sections) => {
+    const out = await raw("timings_report", { sections });
+    // Usage's slowest list, open meanwhile, reads them again with these kept.
+    if (out.ok) void queryClient.invalidateQueries({ queryKey: ["call", "timings_get"] });
+    return out.ok || (out.error.code !== "not_found" && out.error.code !== "invalid");
+  });
+  const typed: Call = async (tool, input, options) => {
+    const mark = timings.call(tool);
+    const out = await raw(tool, input, { ...options, rid: mark.rid });
+    mark.answered();
+    return out;
+  };
   // The open chat's first page goes out ahead of every other read of the first connect. A cold start (no chat open
   // yet: an empty cache) starts the screens' reads the moment the snapshot lands (the sidebar's lines, the board,
   // people, status, …), a render before the screen opens the chat `#/` names; fleetd cloud answers a person's calls
@@ -240,6 +257,8 @@ export const createDataLayer = (
   // no event, and from another device no refetch either, so the rows read again each time they show.
   queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always" });
+  // Usage's slowest list: what the apps timed since it last showed comes with no event, so it reads them each time it shows.
+  queryClient.setQueryDefaults(["call", "timings_get"], { refetchOnMount: "always" });
 
   let reads = 0;
   /** By query hash: the newest read that answered. A read a reset made moot can land after; it never wins. */
@@ -494,6 +513,7 @@ export const createDataLayer = (
     queryClient,
     call,
     toolQuery,
+    timings,
     readsStarted: () => reads,
     readOf,
     chat: chat.actions,

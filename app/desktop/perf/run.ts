@@ -24,6 +24,7 @@ import { frameStats, type KeyRound, keyTimes, type Launches, median, type Metric
 import { chatButtons, chatTitle, type Open, openFromSidebar } from "./frames.ts";
 import { keyLatencies, traced } from "./trace.ts";
 import { STREAM_IN_LONG_ARRIVE_MS, STREAM_IN_LONG_FROM_MS, STREAM_IN_LONG_TO_MS } from "../fixtures/stream/index.ts";
+import { MACHINE_READ_MS } from "../fixtures/scroll/index.ts";
 
 const { values: flags } = parseArgs({ options: { json: { type: "string" }, baseline: { type: "string" }, parts: { type: "string" }, keys: { type: "string" } } });
 /**
@@ -224,6 +225,34 @@ const OPEN_AFTER_MS = 3_000;
 /** How long each open is recorded from its click: past the fixture's reads (OPEN_READ_MS) and its pictures'. */
 const OPEN_SETTLE_MS = 1_200;
 
+/** The sections of Settings › Bots › <bot> the app times (useSectionShown), each a `fleetd <name>` measure on its timeline. */
+const BOT_SECTIONS = ["settings.bot.repos", "settings.bot.env", "settings.bot.computer", "settings.bot.ai", "settings.bot.agents_at_once"];
+
+/** Billing's bot in the scroll-open fixture, as Settings › Bots names it: `<machine>/<project>`. */
+const billingRef = (): string => {
+  const fixture = JSON.parse(readFileSync(new URL("../fixtures/scroll-open.json", import.meta.url), "utf8")) as {
+    frames: Array<{ t: string; snapshot?: { projects: Array<{ title: string; machineId: string; projectId: string }> } }>;
+  };
+  const billing = fixture.frames.find((f) => f.t === "snapshot")?.snapshot?.projects.find((p) => p.title === "billing");
+  if (billing === undefined) throw new Error("the scroll-open fixture has no billing bot");
+  return `${billing.machineId}/${billing.projectId}`;
+};
+
+/**
+ * Settings › Bots › billing opened from the chat on screen, its machine taking MACHINE_READ_MS to answer: each section's
+ * ms from opening until its data showed, as the app timed it. Given past the machine's answer, so a page that waits for
+ * it reads as slow rather than failing.
+ */
+const botSettingsOpen = async (page: Page): Promise<Record<string, number>> => {
+  await page.evaluate((hash) => {
+    performance.clearMeasures();
+    window.location.hash = hash;
+  }, `#/settings/projects?for=${billingRef()}`);
+  const shown = (names: string[]) => names.every((n) => performance.getEntriesByName(`fleetd ${n}`, "measure").length > 0);
+  await page.waitForFunction(shown, BOT_SECTIONS, { timeout: MACHINE_READ_MS + 5_000 });
+  return await page.evaluate((names) => Object.fromEntries(names.map((n) => [n, Math.round(performance.getEntriesByName(`fleetd ${n}`, "measure")[0]?.duration ?? Number.NaN)])), BOT_SECTIONS);
+};
+
 /**
  * Each of the scroll-open fixture's chats opened from the sidebar, as a hand clicks (no rest on the row first), every
  * frame recorded (perf/frames.ts): the first time (billing's long chat of pictures, never drawn, and checkout's, each
@@ -253,7 +282,8 @@ const chatOpens = async () => {
           opens.push({ ...open, again });
           current = chat;
         }
-      return { blank: opens.reduce((n, o) => n + o.blank, 0), moved: Math.max(...opens.map((o) => Math.max(o.movedPx, o.lastPx))), opens };
+      const sections = await botSettingsOpen(page);
+      return { blank: opens.reduce((n, o) => n + o.blank, 0), moved: Math.max(...opens.map((o) => Math.max(o.movedPx, o.lastPx))), opens, sections };
     } finally {
       await browser.close();
     }
@@ -387,10 +417,11 @@ const streamPart = async (): Promise<Measured> => {
 const openPart = async (): Promise<Measured> => {
   const opened = await chatOpens();
   return {
-    results: { chatOpenBlankFrames: opened.blank, chatOpenMovedPx: opened.moved },
+    results: { chatOpenBlankFrames: opened.blank, chatOpenMovedPx: opened.moved, botSettingsShownMs: Math.max(...Object.values(opened.sections)) },
     detail: {
       chatOpenBlankFrames: `summed over the scroll-open fixture's chats opened from the sidebar, first then again (first frame with messages, ms; blank frames): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.firstMs)} (${String(o.blank)})`).join(", ")}`,
       chatOpenMovedPx: `the most anything on screen moved from an open's first frame with messages, px (the last message): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.movedPx)} (${String(o.lastPx)})`).join(", ")}`,
+      botSettingsShownMs: `Settings › Bots › billing opened from its chat, its machine answering after ${String(MACHINE_READ_MS)} ms; the slowest of its sections, ms from opening until its data showed: ${Object.entries(opened.sections).map(([n, ms]) => `${n.replace("settings.bot.", "")} ${String(ms)}`).join(", ")}`,
     },
   };
 };

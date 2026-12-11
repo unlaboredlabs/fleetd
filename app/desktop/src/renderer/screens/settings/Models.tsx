@@ -8,10 +8,11 @@
 // Reads `ai_picks_get`, writes `ai_picks_set`.
 import { useMemo, useState, type ReactNode } from "react";
 import type { AiCompany, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
-import { useDataLayer, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
+import { QUICK_SETTINGS } from "./botSettings";
 import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
 import { autoWords, modelOf, offWords, pickWords, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
@@ -93,6 +94,8 @@ export function WorkspaceModels() {
   );
 }
 
+const PICKS_READ = ["ai_picks_get"] as const;
+
 /**
  * A bot's models (its Bot page, AI): Lead and Agents, each Workspace's until the bot pins its own, then `children` (how
  * many agents at once). Restart lead before the Lead's picker switches it now rather than at its next idle moment, and
@@ -102,6 +105,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   const live = useLive();
   const locked = useBotLocked();
   const read = useToolQuery("ai_picks_get", projectRef, { enabled: live });
+  useSectionShown("settings.bot.ai", read.data !== undefined || read.isError, PICKS_READ);
   const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(projectRef);
   const view = read.data;
@@ -161,8 +165,10 @@ function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) 
   const live = useLive();
   const call = useHubCall();
   const layer = useDataLayer();
-  // Neither said: an older hub, or a lead with no restart ahead; profiles_list answers right in both.
-  const older = view !== undefined && view.leadRestarting === undefined && view.leadRestart === undefined;
+  // Neither said: an older hub, or a lead with no restart ahead; profiles_list answers right in both. A workspace that
+  // serves settings_quick is newer than ai_picks_get saying it, so it isn't asked again there.
+  const sayRestarts = useData((d) => d.features.includes(QUICK_SETTINGS));
+  const older = view !== undefined && !sayRestarts && view.leadRestarting === undefined && view.leadRestart === undefined;
   const oldWaiting = useToolQuery("profiles_list", { projectRef }, { enabled: live && older }).data?.leadRestarting === true;
   const waiting = view?.leadRestarting === true || (older && oldWaiting);
   const [busy, setBusy] = useState(false);

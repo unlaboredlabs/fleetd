@@ -160,7 +160,12 @@ const api: FleetdApi = {
       };
     },
     call: (hub, tool, input, options) =>
-      ipcRenderer.invoke(IPC.hubCall, hub, { tool, input, ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) }) as Promise<CallOutcome>,
+      ipcRenderer.invoke(IPC.hubCall, hub, {
+        tool,
+        input,
+        ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+        ...(options?.rid === undefined ? {} : { rid: options.rid }),
+      }) as Promise<CallOutcome>,
     chat: (hub, project) => ipcRenderer.invoke(IPC.hubChat, hub, project) as Promise<void>,
     focus: (hub, workstreamId) => ipcRenderer.invoke(IPC.hubFocus, hub, workstreamId) as Promise<void>,
     watch: (hub, session, video) => ipcRenderer.invoke(IPC.hubWatch, hub, session, video) as Promise<void>,

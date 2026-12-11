@@ -18,8 +18,8 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, catalogOf, companyOf, defaultEnabled, enabledOf, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
-import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
+import { autoModel, catalogOf, closestModel, companyOf, defaultEnabled, enabledOf, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, testRefusal, testRefusalOf, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
+import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { invalidateServed } from "../src/hub/projects/served.ts";
@@ -788,11 +788,12 @@ test("a model ID: checked as typed, saved only after one tiny call on it worked,
   );
   await expect(t.call("ai_model_add", { company: "claude", model: "claude-opus-6" }, MEMBER)).rejects.toThrow(/Only the workspace's owners and admins/);
   await expect(t.call("ai_model_add", { company: "google", model: "claude-opus-6" })).rejects.toThrow(/start with gemini-/);
-  await expect(t.call("ai_model_add", { company: "claude", model: "claude-opus-7" })).rejects.toThrow(
-    "Not added: Claude refused it (HTTP 404): model: claude-opus-7.",
+  // A 404 is no model by that ID, said plainly.
+  expect(await refusal(t.call("ai_model_add", { company: "claude", model: "claude-opus-7" }))).toBe(
+    "Not added: Claude has no model called claude-opus-7. Check the ID against Claude's model list.",
   );
   // Google has no workspace key here: nothing to test it with, nothing saved.
-  await expect(t.call("ai_model_add", { company: "google", model: "gemini-5" })).rejects.toThrow(/needs the workspace's Google key/);
+  await expect(t.call("ai_model_add", { company: "google", model: "gemini-5" })).rejects.toThrow("Not added: this workspace has no Google key to test it with.");
   const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "claude", model: "claude-opus-6" });
   expect(tried).toEqual(["claude:claude-opus-7", "claude:claude-opus-6"]);
   expect(added.companies[0]!.models.find((m) => m.id === "claude-opus-6")).toMatchObject({ name: "Opus 6", custom: true, enabled: true });
@@ -905,6 +906,99 @@ test("Add a model ID: a chat model on the key's own models list is added without
     );
   }
   expect(tried).toEqual(["gemini-4-ruby", "gemini-embedding-001", "gpt-6.3-nova", "gpt-image-1", "gpt-7"]);
+});
+
+/** What a person reads when Add a model ID refuses: its line, then what to do. */
+const refusal = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    const err = e as ToolError;
+    return `${err.message} ${err.fix ?? ""}`.trim();
+  }
+  throw new Error("it was added");
+};
+
+test("Add a model ID on a workspace signed in with ChatGPT: tested on the sign-in when there's no key it can use, a wrong ID named with the one meant", async () => {
+  const t = hub([]);
+  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
+  // No OpenAI login at all: one line saying what to do.
+  expect(await refusal(t.call("ai_model_add", { company: "openai", model: "gpt-6.2-astra" }))).toBe(
+    "Not added: this workspace has no OpenAI login to test it with. Sign in with ChatGPT or save an OpenAI API key under OpenAI, then try again.",
+  );
+  const tried: { model: string; personId?: string }[] = [];
+  t.hub.area("node_port", () =>
+    fakeNodePort({
+      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
+      can: (_m, cap) => cap === CAP_MODEL_TEST || cap === CAP_MODEL_TEST_SIGNIN || cap === CAP_PROVIDER_MODELS,
+      async request(_m, frame) {
+        const call = frame.call as { op: string; model: string; personId?: string };
+        if (call.op === "claude_models") return { id: "1", result: { ok: { kind: "claude_models", models: [{ id: "gpt-6.3-astra" }] } } };
+        tried.push({ model: call.model, ...(call.personId !== undefined ? { personId: call.personId } : {}) });
+        // The key is at its spend limit; ChatGPT serves its real models and says so of any other.
+        const error =
+          call.personId === undefined
+            ? "OpenAI refused it (HTTP 429): You have exceeded the spending limit set for this API key."
+            : call.model === "gpt-6.2-astra"
+              ? undefined
+              : `OpenAI refused it (HTTP 400): The '${call.model}' model is not supported when using Codex with a ChatGPT account.`;
+        return { id: "1", result: { ok: { kind: "model_test", ok: error === undefined, ...(error ? { error } : {}) } } };
+      },
+    }),
+  );
+  // The owner signed in with ChatGPT on the machine; the workspace has no OpenAI key.
+  new ModelAccountStore(t.hub.db, providerFor("openai")!).putSubscription("p-own", {
+    connectedAt: "2026-12-11T10:00:00.000Z",
+    plan: "ChatGPT Pro",
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+  });
+  expect(await refusal(t.call("ai_model_add", { company: "openai", model: "gpt-astra-6.3" }))).toBe(
+    "Not added: OpenAI has no model called gpt-astra-6.3. Did you mean gpt-6.3-astra?",
+  );
+  expect(await refusal(t.call("ai_model_add", { company: "openai", model: "gpt-7-nova" }))).toBe(
+    "Not added: OpenAI has no model called gpt-7-nova that a ChatGPT sign-in can use. Check the ID against OpenAI's model list.",
+  );
+  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "openai", model: "gpt-6.2-astra" });
+  expect(added.next).toBe("GPT-6.2 Astra worked and is on: the pickers, the lead's Models list and Auto may use it.");
+  expect(added.companies.find((c) => c.company === "openai")!.models.find((m) => m.id === "gpt-6.2-astra")).toMatchObject({ custom: true, enabled: true });
+  expect(tried).toEqual([
+    { model: "gpt-astra-6.3", personId: "p-own" },
+    { model: "gpt-7-nova", personId: "p-own" },
+    { model: "gpt-6.2-astra", personId: "p-own" },
+  ]);
+
+  // With a key at its spend limit, the key goes first; turned down for billing, the sign-in decides.
+  switches(t.hub).remove("gpt-6.2-astra");
+  tried.length = 0;
+  new ClaudeAccountStore(t.hub.db).putOpenaiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  await t.call("ai_model_add", { company: "openai", model: "gpt-6.2-astra" });
+  expect(tried).toEqual([{ model: "gpt-6.2-astra" }, { model: "gpt-6.2-astra", personId: "p-own" }]);
+});
+
+test("the model fleetd knows that a wrong ID meant: the same words in another order, or a typo with the same numbers", () => {
+  expect(closestModel("openai", "gpt-astra-6.3")).toBe("gpt-6.3-astra");
+  expect(closestModel("openai", "openai/gpt-astra-6.3")).toBe("gpt-6.3-astra");
+  expect(closestModel("openai", "gpt-6.3-astr")).toBe("gpt-6.3-astra");
+  expect(closestModel("openai", "GPT-6.3-Astra")).toBeUndefined();
+  expect(closestModel("openai", "gpt-6.4-astra")).toBeUndefined();
+  expect(closestModel("openai", "gpt-7-nova")).toBeUndefined();
+  expect(closestModel("claude", "claude-opus-7")).toBeUndefined();
+  expect(closestModel("claude", "claude-opsu-5-5")).toBe("claude-opus-5-5");
+  expect(closestModel("openai", "gpt-nova-7", ["gpt-7-nova"])).toBe("gpt-7-nova");
+  expect(testRefusal("openai", "gpt-astra-6.3", "OpenAI refused it (HTTP 404): The model `gpt-astra-6.3` does not exist or you do not have access to it.")).toEqual({
+    message: "Not added: OpenAI has no model called gpt-astra-6.3.",
+    next: "Did you mean gpt-6.3-astra?",
+  });
+  // A key at its spending limit (OpenAI's 429 `api_key_spend_limit_exceeded`) is refused for money, not the ID.
+  expect(testRefusalOf("OpenAI refused it (HTTP 429): You have exceeded the spending limit set for this API key.")).toBe("billing");
+  expect(testRefusal("openai", "gpt-6.2-astra", "OpenAI refused it (HTTP 429): You have exceeded the spending limit set for this API key.")).toEqual({
+    message: "Not added: OpenAI turned down the test call for credit or billing, not for the ID (OpenAI refused it (HTTP 429): You have exceeded the spending limit set for this API key).",
+    next: "Add credit, raise the spending limit or fix billing on the OpenAI account the test ran on, then try again.",
+  });
 });
 
 test("a model ID added in Settings › AI runs though the endpoint's live list leaves it out: pinned, named, or a review's", async () => {

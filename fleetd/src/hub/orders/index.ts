@@ -19,6 +19,7 @@ import { executors, peek } from "../executor/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
+import { stillWaiting } from "../tasks/still_waits.ts";
 import { sortCards } from "./phase.ts";
 import { hasTrain, leadGet, leadProfile, leadThread, openRequests, trainChanges } from "./sources.ts";
 import {
@@ -61,8 +62,9 @@ const PROJECT_CHANGES = 200;
 /** The executor's activity (T2253's `hub.area("activity")`), once its area exists. */
 type ActivityLive = { live(r: ThreadRef): ReturnType<Lookups["live"]> };
 
-export function lookups(hub: Hub): Lookups {
+export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>): Lookups {
   let runs: Map<string, { model: string; fast: boolean }> | undefined;
+  let still = stillKnown;
   const defaultProfile = () => {
     try {
       return profiles(hub).defaultProfile().name;
@@ -91,7 +93,22 @@ export function lookups(hub: Hub): Lookups {
       runs ??= new Map(profiles(hub).list().map((p) => [p.name, { model: p.model, fast: p.fast, ultrafast: p.ultrafast }]));
       return runs.get(name);
     },
+    // The done tasks that still wait, once per read.
+    stillWaits: (taskId) => {
+      still ??= stillWaitingNow(hub);
+      return still.get(taskId)?.waits;
+    },
   };
+}
+
+/** Every done task that still waits on a job of its own (hub/tasks/still_waits.ts), now; none when it can't be read. */
+export function stillWaitingNow(hub: Hub): ReturnType<typeof stillWaiting> {
+  try {
+    return stillWaiting(hub.db.conn, isoMs(hub.clock.now()));
+  } catch (error) {
+    console.warn("orders: agents that still wait not read:", error);
+    return new Map();
+  }
 }
 
 /** The open orders the caller may read (and those done since `doneSince`), newest first. */

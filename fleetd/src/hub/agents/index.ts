@@ -4,7 +4,7 @@ import type { AgentRow, Change, ProjectRef, Task, TaskState } from "../../shared
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
-import { leadLane, lookups, prRef, projectChanges, taskLane } from "../orders/index.ts";
+import { leadLane, lookups, prRef, projectChanges, stillWaitingNow, taskLane } from "../orders/index.ts";
 import { leadGet, leadsList } from "../orders/sources.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -55,9 +55,14 @@ export function rows(hub: Hub, caller: Caller, project: ProjectRef | undefined, 
   const projects = readableProjects(hub, caller, project);
   let tasks = liveTasks(hub, caller, project);
   if (endedSince !== undefined) tasks.push(...endedTasks(hub, caller, project, endedSince, ENDED_SCAN));
+  // A done agent that still waits on a job of its own (its checks, its PR's merge) is listed as at work, however long ago
+  // its turn ended.
+  const still = stillWaitingNow(hub);
+  const listed = new Set(tasks.map((t) => t.taskId));
+  for (const { task } of still.values()) if (!listed.has(task.taskId) && taskReadable(caller, task)) tasks.push(task);
   tasks = tasks.filter((t) => projects.has(keyOf(t.projectRef)));
   const prsByProject = new Map<string, [Change, ReturnType<typeof prRef>][]>();
-  const look = lookups(hub);
+  const look = lookups(hub, still);
   const out: AgentRow[] = [];
   for (const task of tasks) {
     const k = keyOf(task.projectRef);

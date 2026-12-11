@@ -21,14 +21,14 @@ export type TypedCallOutcome<T extends ToolName> =
   | { readonly ok: false; readonly error: HubError };
 
 /** `window.fleetd.hub.call`'s shape, so this module stays free of the renderer's globals. */
-export type RawCall = (tool: string, input: unknown, options?: { timeoutMs?: number }) => Promise<
+export type RawCall = (tool: string, input: unknown, options?: { timeoutMs?: number; rid?: string }) => Promise<
   { readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: HubError }
 >;
 
 export type Call = <T extends ToolName>(
   tool: T,
   input: ToolInput<T>,
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; rid?: string },
 ) => Promise<TypedCallOutcome<T>>;
 
 /**

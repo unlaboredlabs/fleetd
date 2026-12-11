@@ -440,7 +440,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       }
     case "model_test":
       try {
-        await testModel(home, call.provider, call.model, isRunner() ? undefined : { binary: ctx.claudeBin, env: ctx.runnerEnv() });
+        await testModel(home, call.provider, call.model, isRunner() ? undefined : { binary: ctx.claudeBin, env: ctx.runnerEnv() }, fetch, call.personId);
         return { kind: "model_test", ok: true };
       } catch (error) {
         return { kind: "model_test", ok: false, error: (error as Error).message };

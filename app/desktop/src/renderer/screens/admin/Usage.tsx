@@ -4,8 +4,8 @@
 // started beside PRs merged, then agent hours); then a row per person and per bot. A person's orders, agents, agent
 // hours and merges are those of the orders they started; their messages and approvals are their own; what no person
 // started is a quiet row of its own. On fleetd cloud, computer time and spend join each. Last, the work that moved from
-// a person's own plan to the workspace's key when the plan hit its limit, over the last 30 days. Counts only: nothing
-// here says what anyone wrote.
+// a person's own plan to the workspace's key when the plan hit its limit, over the last 30 days; then the slowest parts
+// of the app and calls to the workspace (Slowest.tsx). Counts only: nothing here says what anyone wrote.
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
 import { useToolQuery } from "../../src/data/react";
@@ -14,6 +14,7 @@ import { columnPath } from "../factory/model";
 import { HoverCard, useWidth, type Card, type Hover } from "../factory/charts/parts";
 import { PageHead, SettingsSection } from "../settings/parts";
 import { roleWord } from "./model";
+import { Slowest } from "./Slowest";
 import { ago } from "../../../shared/workspaces";
 import {
   PERIODS,
@@ -83,6 +84,7 @@ export function Usage({ foot }: { foot?: ReactNode } = {}) {
             <Page usage={data} days={days} />
           </div>
         )}
+        <Slowest />
         {foot}
       </div>
     </div>
