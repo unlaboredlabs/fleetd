@@ -78,6 +78,10 @@ test("bootIn runs in a single round trip, checks snapshot.pb, avoids killing adb
   // 3. Missing /dev/kvm surfaces the expected error message.
   await expect(bootIn(captureBox("FLEETD_NO_KVM:this sandbox has no /dev/kvm\n", 2))).rejects.toThrow("this sandbox has no /dev/kvm, and the Android emulator needs KVM");
 
+  // 3b. Timeout with a full 800-byte log tail still preserves the timeout message prefix.
+  const longLog = "emulator: INFO: ".padEnd(800, "x");
+  await expect(bootIn(captureBox(`FLEETD_TIMEOUT:${longLog}\n`, 3))).rejects.toThrow("didn't boot within");
+
   // 4. Execute the generated bootAndWaitScript against stubbed adb & emulator binaries to verify snapshot fallback & settings.
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync, readFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

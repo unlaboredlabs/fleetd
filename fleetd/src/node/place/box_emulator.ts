@@ -310,7 +310,7 @@ export function bootAndWaitScript(pidFile = PID_FILE, upMs = timing.upMs, option
     "    continue",
     "  fi",
     '  if [ "$(date +%s)" -ge "$deadline" ]; then',
-    `    tail_log=$(tail -c 800 ${logFile} 2>/dev/null || true)`,
+    `    tail_log=$(tail -c 500 ${logFile} 2>/dev/null || true)`,
     `    ${killSession(pidFile)}; rm -f ${shq(pidFile)}; ${adb} kill-server >/dev/null 2>&1 || true`,
     '    printf "FLEETD_TIMEOUT:%s\\n" "$tail_log" >&2',
     "    exit 3",
@@ -321,27 +321,29 @@ export function bootAndWaitScript(pidFile = PID_FILE, upMs = timing.upMs, option
   ].join("\n");
 }
 
-function parseBootError(err: unknown, upMs: number): Error {
-  const msg = (err as Error).message ?? String(err);
-  const noKvm = msg.match(/FLEETD_NO_KVM:([^\n]+)/);
+function parseBootOutput(output: string, exitCode: number | null, upMs: number): Error {
+  const noKvm = output.match(/FLEETD_NO_KVM:([^\n]+)/);
   if (noKvm) return new Error(`${noKvm[1]!.trim()}, and the Android emulator needs KVM`);
-  const timeout = msg.match(/FLEETD_TIMEOUT:([\s\S]*)/);
+  const timeout = output.match(/FLEETD_TIMEOUT:([\s\S]*)/);
   if (timeout) {
-    const tail = timeout[1]!.trim();
+    const tail = timeout[1]!.trim().slice(-500);
     return new Error(`the emulator in the sandbox didn't boot within ${upMs / 1000} s${tail ? `: ${tail}` : ""}`);
   }
-  return err instanceof Error ? err : new Error(msg);
+  return new Error(output.trim().slice(-600) || `exit ${exitCode}`);
+}
+
+async function runBootScript(box: Pick<Box, "run">, script: string, timeoutSec: number, upMs: number): Promise<string> {
+  const out = await box.run({ argv: ["sh", "-c", script], cwd: "/", env: boxEnv(), timeoutSec });
+  if (out.notRun) throw new Error(out.notRun);
+  if (out.exitCode !== 0) throw parseBootOutput(out.outputTail, out.exitCode, upMs);
+  return out.outputTail;
 }
 
 /** Starts the emulator from the baked Quick Boot snapshot when present (falling back to a clean cold boot if the
  * snapshot is missing or rejected) and waits until `sys.boot_completed=1`. */
 export async function bootEmulator(box: AndroidBox, pidFile = PID_FILE, upMs = timing.upMs): Promise<void> {
   const timeoutSec = Math.max(60, Math.ceil(upMs / 1000) + 30);
-  try {
-    await sh(box, bootAndWaitScript(pidFile, upMs, { settle: false }), timeoutSec);
-  } catch (e) {
-    throw parseBootError(e, upMs);
-  }
+  await runBootScript(box, bootAndWaitScript(pidFile, upMs, { settle: false }), timeoutSec, upMs);
 }
 
 /**
@@ -361,12 +363,7 @@ export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> 
     bootAndWaitScript(PID_FILE, timing.upMs, { settle: true }),
   ].join("\n");
   const timeoutSec = Math.max(900, Math.ceil(timing.upMs / 1000) + 60);
-  let out: string;
-  try {
-    out = await sh(box, script, timeoutSec);
-  } catch (e) {
-    throw parseBootError(e, timing.upMs);
-  }
+  const out = await runBootScript(box, script, timeoutSec, timing.upMs);
   return { reattached: out.includes("FLEETD_REATTACHED") };
 }
 
