@@ -139,11 +139,14 @@ describe("shared agents slice", () => {
   test("heavy runs join fleetd-agents.slice when the caller is in it or the user manager activated it", () => {
     const cg = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-heavy-cg-"));
     homes.push(cg);
-    expect(callerSlice(`/user.slice/user-1000.slice/user@1000.service/${AGENTS_SLICE}/run-p1.scope`, cg)).toBe(AGENTS_SLICE);
-    expect(callerSlice("/user.slice/user-1000.slice/user@1000.service/app.slice/run-p1.scope", cg)).toBeUndefined();
-    expect(callerSlice("/system.slice/foo.service", cg)).toBeUndefined();
-    mkdirSync(join(cg, "user.slice/user-1000.slice/user@1000.service", AGENTS_SLICE), { recursive: true });
-    expect(callerSlice("/user.slice/user-1000.slice/user@1000.service/app.slice/run-p1.scope", cg)).toBe(AGENTS_SLICE);
+    // Test preload sets FLEETD_AGENTS_SLICE="" so tests never touch the live machine's slice unless passed explicitly.
+    expect(callerSlice(`/user.slice/user-1000.slice/user@1000.service/fleetd.slice/${AGENTS_SLICE}/run-p1.scope`, cg)).toBeUndefined();
+    expect(callerSlice(`/user.slice/user-1000.slice/user@1000.service/fleetd.slice/${AGENTS_SLICE}/run-p1.scope`, cg, AGENTS_SLICE)).toBe(AGENTS_SLICE);
+    expect(callerSlice("/user.slice/user-1000.slice/user@1000.service/app.slice/run-p1.scope", cg, AGENTS_SLICE)).toBeUndefined();
+    expect(callerSlice("/system.slice/foo.service", cg, AGENTS_SLICE)).toBeUndefined();
+    // systemd nests dashed slice names: fleetd-agents.slice lives under fleetd.slice/fleetd-agents.slice.
+    mkdirSync(join(cg, "user.slice/user-1000.slice/user@1000.service/fleetd.slice", AGENTS_SLICE), { recursive: true });
+    expect(callerSlice("/user.slice/user-1000.slice/user@1000.service/app.slice/run-p1.scope", cg, AGENTS_SLICE)).toBe(AGENTS_SLICE);
 
     const withSlice = quotaArgs({ cpus: 4, shortPeriod: true, slice: AGENTS_SLICE, unit: "run-p1.scope" });
     expect(withSlice).toContain(`--slice=${AGENTS_SLICE}`);

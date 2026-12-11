@@ -5,7 +5,7 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { current } from "../../src/node/runner/scope.ts";
+import { AGENTS_SLICE_ENV, current, machineCores, sliceCpuQuota } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
 
 setDefaultTimeout(120_000);
@@ -14,6 +14,8 @@ const units: string[] = [];
 const hosts: number[] = [];
 /** The scoped hosts' own transient scopes, read at launch. */
 const hostScopes: string[] = [];
+/** Unique temporary slice for this test so it never writes the live machine's `fleetd-agents.slice`. */
+const testSlice = `fleetdtest${process.pid}.slice`;
 
 const run = (argv: string[]) => Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
 const scopes = process.platform === "linux" && Bun.which("systemctl") !== null && (await current()) !== undefined;
@@ -30,6 +32,9 @@ afterAll(() => {
   // Run inside an agent's session, the signals above don't reach a host systemd started (its signal fence,
   // src/node/runner/host/fence.ts): stopping the host's own scope does.
   for (const unit of [...hostScopes, ...units]) run(["systemctl", "--user", "stop", unit]);
+  run(["systemctl", "--user", "set-property", "--runtime", testSlice, "CPUQuota=", "CPUQuotaPeriodSec=", "CPUWeight=", "MemoryMax=", "MemorySwapMax="]);
+  run(["systemctl", "--user", "stop", testSlice]);
+  run(["systemctl", "--user", "revert", testSlice]);
   home.done();
 });
 
@@ -67,7 +72,10 @@ async function node(mode: "scoped" | "unscoped") {
   mkdirSync(dir, { recursive: true });
   const unit = `fleetd-scope-test-${process.pid}-${mode}.service`;
   units.push(unit);
-  const env = ["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].flatMap((k) => (process.env[k] ? [`--setenv=${k}=${process.env[k]}`] : []));
+  const env = [
+    ...["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].flatMap((k) => (process.env[k] ? [`--setenv=${k}=${process.env[k]}`] : [])),
+    `--setenv=${AGENTS_SLICE_ENV}=${testSlice}`,
+  ];
   const started = run([
     "systemd-run",
     "--user",
@@ -93,14 +101,19 @@ const cgroup = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8");
 test.skipIf(!scopes)("an agent's host in its own scope survives its node's restart, and the next node re-adopts it", async () => {
   const n = await node("scoped");
   expect(alive(n.pid)).toBe(true);
-  // Its own transient scope inside the shared agents slice, outside the node's unit.
+  // Its own transient scope inside the test's isolated slice, outside the node's unit.
   const cg = cgroup(n.pid);
   const scope = /\/(run-[^/]+\.scope)\n/.exec(cg)?.[1];
   expect(scope).toBeDefined();
   hostScopes.push(scope!);
   expect(cg).not.toContain(n.unit);
-  const probed = await current();
-  if (probed?.slice) expect(cg).toContain(`/${probed.slice}/`);
+  expect(cg).toContain(`/${testSlice}/`);
+  // Sized from the machine's real CPU count, never clamped by a caller's cgroup CPUQuota.
+  const wantCpus = sliceCpuQuota(machineCores());
+  if (wantCpus !== undefined) {
+    const quota = run(["systemctl", "--user", "show", testSlice, "-p", "CPUQuotaPerSecUSec", "--value"]).stdout.toString().trim();
+    expect(quota).toBe(`${wantCpus}s`);
+  }
   const restarted = run(["systemctl", "--user", "restart", n.unit]);
   expect(restarted.exitCode).toBe(0);
   await until("the next node re-adopted it", () => existsSync(join(n.dir, "adopted")));

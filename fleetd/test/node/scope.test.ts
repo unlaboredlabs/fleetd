@@ -3,18 +3,24 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpus } from "node:os";
 import { join } from "node:path";
 import { runNodeAction } from "../../src/node/actions/index.ts";
 import { PROTOCOL } from "../../src/node/runner/host.ts";
 import { noteFile, parentSlice, watchMemory, words } from "../../src/node/runner/host/memory.ts";
 import {
   AGENTS_SLICE,
+  AGENTS_SLICE_ENV,
+  agentsSlice,
   type Build,
   command,
   configureSlice,
+  countCpuList,
   hostScope,
+  machineCores,
   memoryCap,
   type Scope,
+  sliceCgroupPath,
   sliceCpuQuota,
   slicePropertyTries,
   spawnScoped,
@@ -95,6 +101,21 @@ test("a hold asked with unhosted holds nothing where hosts outlive the node, and
 });
 
 test("shared agents slice reserves CPUs and memory, falls back cleanly on older systemd, and stays on host scopes", async () => {
+  expect(agentsSlice({})).toBe(AGENTS_SLICE);
+  expect(agentsSlice({ [AGENTS_SLICE_ENV]: "" })).toBeUndefined();
+  expect(agentsSlice({ [AGENTS_SLICE_ENV]: "custom.slice" })).toBe("custom.slice");
+
+  expect(sliceCgroupPath(AGENTS_SLICE)).toEqual(["fleetd.slice", "fleetd-agents.slice"]);
+  expect(sliceCgroupPath("fleetd-a-b.slice")).toEqual(["fleetd.slice", "fleetd-a.slice", "fleetd-a-b.slice"]);
+  expect(sliceCgroupPath("plain.slice")).toEqual(["plain.slice"]);
+
+  expect(countCpuList("0-31\n")).toBe(32);
+  expect(countCpuList("0-3,8,10-11")).toBe(7);
+  expect(countCpuList("5-2")).toBeUndefined();
+  expect(countCpuList("nope")).toBeUndefined();
+  // Real machine CPU count (never clamped by a caller's cgroup CPUQuota, unlike availableParallelism under Bun).
+  expect(machineCores()).toBe(cpus().length);
+
   expect(sliceCpuQuota(32)).toBe(28);
   expect(sliceCpuQuota(16)).toBe(14);
   expect(sliceCpuQuota(8)).toBe(7);

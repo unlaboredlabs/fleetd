@@ -29,16 +29,64 @@
 // node's own cgroup.
 import { type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { availableParallelism, totalmem } from "node:os";
+import { availableParallelism, cpus, totalmem } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { nowIso } from "../util.ts";
 
 /** Shared systemd user slice that holds every agent scope, heavy run, held browser and local emulator under one cap. */
 export const AGENTS_SLICE = "fleetd-agents.slice";
+/** Env override for the shared slice name: empty string disables slice configuration (used by tests so they never
+ * rewrite the live machine's `fleetd-agents.slice`). */
+export const AGENTS_SLICE_ENV = "FLEETD_AGENTS_SLICE";
 /** Lower scheduling weight than the default 100 of `fleetd-node.service` and system services. */
 export const SLICE_CPU_WEIGHT = 50;
 /** Short quota period so throttled threads wait milliseconds, not 100 ms (heavy_slots.ts `PERIOD`). */
 export const SLICE_QUOTA_PERIOD = "10ms";
+
+/** Which shared slice name this process uses: `AGENTS_SLICE` by default, `undefined` when `FLEETD_AGENTS_SLICE=""`. */
+export function agentsSlice(env: Record<string, string | undefined> = process.env): string | undefined {
+  const raw = env[AGENTS_SLICE_ENV];
+  if (raw === undefined) return AGENTS_SLICE;
+  const trimmed = raw.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+/** Relative cgroup path segments systemd creates for a slice name: `fleetd-agents.slice` nests at
+ * `fleetd.slice/fleetd-agents.slice`. */
+export function sliceCgroupPath(slice: string): string[] {
+  const stem = slice.endsWith(".slice") ? slice.slice(0, -".slice".length) : slice;
+  const parts = stem.split("-").filter(Boolean);
+  return parts.map((_, i) => `${parts.slice(0, i + 1).join("-")}.slice`);
+}
+
+/** Count of CPUs in a Linux CPU list (`0-31`, `0-3,8,10-11`), or undefined if unparseable. */
+export function countCpuList(text: string): number | undefined {
+  let count = 0;
+  for (const part of text.trim().split(",")) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!m) return undefined;
+    const lo = Number(m[1]);
+    const hi = m[2] === undefined ? lo : Number(m[2]);
+    if (hi < lo) return undefined;
+    count += hi - lo + 1;
+  }
+  return count > 0 ? count : undefined;
+}
+
+/** This machine's real CPU count, never clamped by the caller's own cgroup `CPUQuota`: under Bun `os.availableParallelism()`
+ * follows the caller's `cpu.max`, so a probe inside a 4-CPU heavy slot would see 4 instead of 32 and throttle the whole
+ * machine's slice. Reads the root cgroup's cpuset or online CPUs first, then `os.cpus().length`. */
+export function machineCores(): number {
+  if (process.platform === "linux") {
+    for (const path of ["/sys/fs/cgroup/cpuset.cpus.effective", "/sys/devices/system/cpu/online"]) {
+      try {
+        const n = countCpuList(readFileSync(path, "utf8"));
+        if (n !== undefined) return n;
+      } catch {}
+    }
+  }
+  return cpus().length || availableParallelism();
+}
 
 /** systemd-run reaches the user manager through these, and a session's environment starts empty. */
 const BUS_VARS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] as const;
@@ -386,9 +434,11 @@ async function probe(): Promise<Scope | undefined> {
   // An older systemd may refuse a property on a scope or slice: the most it takes wins, and a bare scope still keeps
   // the node alive.
   const cap = memoryCap(totalmem(), swapTotal());
-  const systemctl = findOnPath("systemctl");
-  const sliceProps = systemctl ? await configureSlice(systemctl, AGENTS_SLICE, cap, sliceCpuQuota(availableParallelism()), env) : undefined;
-  const slices: (string | undefined)[] = sliceProps ? [AGENTS_SLICE, undefined] : [undefined];
+  const targetSlice = agentsSlice();
+  const systemctl = targetSlice ? findOnPath("systemctl") : undefined;
+  const sliceProps =
+    targetSlice && systemctl ? await configureSlice(systemctl, targetSlice, cap, sliceCpuQuota(machineCores()), env) : undefined;
+  const slices: (string | undefined)[] = targetSlice && sliceProps ? [targetSlice, undefined] : [undefined];
   const tries: Scope[] = [];
   for (const slice of slices)
     for (const memory of [cap, undefined])

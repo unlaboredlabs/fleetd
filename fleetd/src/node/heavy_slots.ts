@@ -29,7 +29,7 @@ import { runInherited, take, writeWrapper } from "./build_slots.ts";
 import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
-import { AGENTS_SLICE } from "./runner/scope.ts";
+import { agentsSlice, sliceCgroupPath } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
 
 export const COMMAND = "heavy-slot";
@@ -225,16 +225,17 @@ export function callerUnit(path: string): string | undefined {
   return manager >= 0 && parts.length - 1 > manager && last !== undefined && /\.(scope|service)$/.test(last) ? last : undefined;
 }
 
-/** The shared agents slice (`AGENTS_SLICE`) to place a heavy run into, when the caller already runs in it or the user
- * manager has activated it (for a session that started before the node upgraded). Undefined outside a user manager or
- * when the slice isn't active. */
-export function callerSlice(path: string, cgroupRoot = "/sys/fs/cgroup"): string | undefined {
+/** The shared agents slice (`agentsSlice()`) to place a heavy run into, when the caller already runs in it or the user
+ * manager has activated it (for a session that started before the node upgraded). systemd nests dashed slice names
+ * (`fleetd-agents.slice` -> `fleetd.slice/fleetd-agents.slice`). Undefined outside a user manager or when inactive. */
+export function callerSlice(path: string, cgroupRoot = "/sys/fs/cgroup", slice = agentsSlice()): string | undefined {
+  if (slice === undefined) return undefined;
   const parts = path.split("/");
   const manager = parts.findIndex((p) => p.startsWith("user@") && p.endsWith(".service"));
   if (manager < 0) return undefined;
-  if (parts.slice(manager + 1, -1).includes(AGENTS_SLICE)) return AGENTS_SLICE;
-  const dir = join(cgroupRoot, ...parts.slice(0, manager + 1), AGENTS_SLICE);
-  return existsSync(dir) ? AGENTS_SLICE : undefined;
+  if (parts.slice(manager + 1, -1).includes(slice)) return slice;
+  const dir = join(cgroupRoot, ...parts.slice(0, manager + 1), ...sliceCgroupPath(slice));
+  return existsSync(dir) ? slice : undefined;
 }
 
 /** How a heavy run's scope is set up: its CPUs, its memory cap (memoryLeft), the shared agents slice (`callerSlice`),

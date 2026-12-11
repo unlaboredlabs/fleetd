@@ -396,4 +396,17 @@ exec "$@"
   const third = await pool.take();
   cleanups.push(() => third.release());
   expect(third.emulator.serial).toMatch(/^emulator-\d+$/);
+
+  // If systemd-run fails (e.g. user manager went away), Pool falls back to starting the emulator unscoped.
+  const brokenSystemdRun = join(home.dir, "broken-systemd-run");
+  writeFileSync(brokenSystemdRun, "#!/bin/sh\necho 'Failed to connect to bus' >&2\nexit 1\n");
+  chmodSync(brokenSystemdRun, 0o755);
+  const fallbackPool = new Pool(sdkAt(home.dir), 0, () => ({ ok: "direct" as const }), {
+    max: 1,
+    scope: async () => ({ ...fakeScope, program: brokenSystemdRun }),
+  });
+  cleanups.push(() => fallbackPool.drain());
+  const unscoped = await fallbackPool.take();
+  cleanups.push(() => unscoped.release());
+  expect(unscoped.emulator.serial).toMatch(/^emulator-\d+$/);
 });
