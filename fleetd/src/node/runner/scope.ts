@@ -297,6 +297,67 @@ async function execOf(child: ChildProcess, binary: string, spawner: string, time
   }
 }
 
+const readCmdline = (pid: number | string) => {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "latin1");
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * Waits until a `Bun.spawn` child started through `scope` has moved into a new scope or exec'd past `scope.program`:
+ * undefined when handed over (or when `scope` itself still works, meaning `binary` ran and exited on its own), else
+ * the reason `systemd-run` failed. Never treats a signal kill (e.g. cgroup OOM SIGKILL) or an exit of `binary` itself
+ * as a scope failure.
+ */
+export async function scopedHandover(
+  child: { pid: number; exitCode: number | null; signalCode: string | number | null },
+  scope: Scope,
+  binary: string,
+  timeoutMs = START_TIMEOUT_MS,
+): Promise<string | undefined> {
+  const pid = child.pid;
+  let target = binary;
+  try {
+    target = realpathSync(binary);
+  } catch {}
+  let scopeExe = scope.program;
+  try {
+    scopeExe = realpathSync(scope.program);
+  } catch {}
+  let ownExe = "";
+  try {
+    ownExe = realpathSync(process.execPath);
+  } catch {}
+  const scopeComm = basename(scope.program).slice(0, 15);
+  const spawner = readComm("thread-self").trimEnd();
+  const own = readCgroup("self");
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const gone = exited(pid) || child.exitCode !== null || child.signalCode !== null;
+    const cg = readCgroup(pid);
+    const exe = readExe(pid);
+    const comm = readComm(pid).trimEnd();
+    if (inScope(cg, own) || handedOver(exe, comm, target, spawner)) return undefined;
+    // A fake systemd-run script in tests stays in the same cgroup, and a #! script target (or one that execs another
+    // binary like sleep) has a different exe than `target`: once the process has moved past our spawner, agentSpawn's
+    // shell wrapper and scope.program itself, systemd-run has handed over.
+    if (exe !== "" && exe !== ownExe && exe !== scopeExe && comm !== spawner && comm !== scopeComm) {
+      const cmdline = readCmdline(pid);
+      if (!cmdline.includes(scope.program) && !cmdline.includes("oom_score_adj")) return undefined;
+    }
+    if (gone) {
+      // Killed by a signal (e.g. SIGKILL from cgroup OOM) or `scope` still starts `true`: systemd-run worked and the
+      // target itself failed, so never disable scopes or retry unscoped.
+      if (child.signalCode !== null || (await starts(scope))) return undefined;
+      return child.exitCode !== null ? `systemd-run exit status: ${child.exitCode}` : "systemd-run exited";
+    }
+    if (Date.now() >= deadline) return `systemd-run had not started the session after ${timeoutMs / 1000} s`;
+    await Bun.sleep(2);
+  }
+}
+
 /** Whether process `pid` has exited, from `/proc/<pid>/stat`, without reaping it. One that's gone counts. */
 function exited(pid: number): boolean {
   let stat: string;

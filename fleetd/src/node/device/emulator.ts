@@ -8,7 +8,7 @@ import type { Subprocess } from "bun";
 import { adb, AVD, kvm, type KvmCheck, quoted, type Sdk, sdkEnv } from "./sdk.ts";
 import { pushServer } from "./scrcpy.ts";
 import { agentSpawn } from "../oom.ts";
-import { command as scopeCommand, current as currentScope, failed as scopeFailed, memoryCap, type Scope, swapTotal } from "../runner/scope.ts";
+import { command as scopeCommand, current as currentScope, failed as scopeFailed, memoryCap, type Scope, scopedHandover, swapTotal } from "../runner/scope.ts";
 
 /** Rough RSS of one running local Android emulator (QEMU + SwiftShader + snapshot): ~3.5-4 GB measured on Linux. */
 export const EMULATOR_MEM_BYTES = 4 * 1024 ** 3;
@@ -59,6 +59,10 @@ export class Emulator {
 
   get pid(): number {
     return this.child.pid;
+  }
+
+  get proc(): Subprocess<"ignore", "pipe", "pipe"> {
+    return this.child;
   }
 
   alive(): boolean {
@@ -224,6 +228,7 @@ export class Pool {
   private closed = false;
   readonly max: number;
   private readonly getScope: () => Promise<Scope | undefined>;
+  private readonly usesCurrentScope: boolean;
 
   constructor(
     readonly sdk: Sdk,
@@ -232,6 +237,7 @@ export class Pool {
     options: PoolOptions = {},
   ) {
     this.max = Math.max(1, options.max ?? maxEmulators());
+    this.usesCurrentScope = options.scope === undefined;
     this.getScope = options.scope ?? currentScope;
   }
 
@@ -246,18 +252,27 @@ export class Pool {
     let emulator: Emulator | undefined;
     try {
       const scope = await this.getScope().catch(() => undefined);
-      try {
-        emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, scope);
-        await waitBooted(this.sdk, emulator.serial, emulator, BOOT_TIMEOUT, () => this.closed);
-      } catch (e) {
-        const exited = emulator !== undefined && !emulator.alive();
-        emulator?.kill();
-        if (!scope || !exited || this.closed || !existsSync(scope.program)) throw e;
-        // systemd-run may have lost the user manager since probe(); fall back to an unscoped emulator.
-        scopeFailed(`emulator scope failed: ${(e as Error).message}`);
+      if (scope) {
+        if (!existsSync(scope.program)) {
+          if (this.usesCurrentScope) scopeFailed(`systemd-run could not be run: ${scope.program} is gone`);
+          emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+        } else {
+          const k = this.kvmCheck();
+          const [exe] = emulatorCommand(this.sdk, emulatorArgs(port, true), "ok" in k ? k.ok : undefined);
+          emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, scope);
+          // Only fall back when systemd-run itself fails before handing over to the emulator; never after the emulator
+          // enters its scope or is killed by a signal (such as a cgroup OOM SIGKILL).
+          const why = await scopedHandover(emulator.proc, scope, exe!);
+          if (why !== undefined) {
+            emulator.kill();
+            if (this.usesCurrentScope) scopeFailed(why);
+            emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+          }
+        }
+      } else {
         emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
-        await waitBooted(this.sdk, emulator.serial, emulator, BOOT_TIMEOUT, () => this.closed);
       }
+      await waitBooted(this.sdk, emulator.serial, emulator, BOOT_TIMEOUT, () => this.closed);
     } catch (e) {
       emulator?.kill();
       this.ports.delete(port);

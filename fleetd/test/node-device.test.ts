@@ -14,7 +14,7 @@ import { capabilities, health, start as startDevices } from "../src/node/device/
 import { router } from "../src/node/device/router.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
 import { PASSTHROUGH_KBPS, recordingsDir } from "../src/node/device/session.ts";
-import { AGENTS_SLICE, type Scope } from "../src/node/runner/scope.ts";
+import { AGENTS_SLICE, current as currentScope, type Scope } from "../src/node/runner/scope.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -409,4 +409,85 @@ exec "$@"
   const unscoped = await fallbackPool.take();
   cleanups.push(() => unscoped.release());
   expect(unscoped.emulator.serial).toMatch(/^emulator-\d+$/);
+});
+
+test("an emulator that crashes or is OOM-killed during boot does not disable scopes or respawn unscoped", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const sdk = sdkAt(home.dir);
+  mkdirSync(dirname(sdk.emulator), { recursive: true });
+  mkdirSync(dirname(sdk.adb), { recursive: true });
+  writeFileSync(sdk.adb, "#!/bin/sh\necho 0\n");
+  chmodSync(sdk.adb, 0o755);
+
+  const runsLog = join(home.dir, "runs.log");
+  // Case 1: emulator prints an AVD error and exits 1 through a working scope wrapper.
+  writeFileSync(
+    sdk.emulator,
+    `#!/bin/sh
+echo "avd-fail" >> '${runsLog}'
+echo "emulator: ERROR: Running multiple emulators with the same AVD" >&2
+exit 1
+`,
+  );
+  chmodSync(sdk.emulator, 0o755);
+
+  const fakeSystemdRun = join(home.dir, "systemd-run");
+  writeFileSync(
+    fakeSystemdRun,
+    `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  a="$1"
+  shift
+  if [ "$a" = "--" ]; then break; fi
+done
+exec "$@"
+`,
+  );
+  chmodSync(fakeSystemdRun, 0o755);
+
+  const scopeBefore = await currentScope();
+  const avdPool = new Pool(sdk, 0, () => ({ ok: "direct" as const }), {
+    max: 1,
+    scope: async () => ({ program: fakeSystemdRun, oomContinue: true, slice: AGENTS_SLICE, env: {} }),
+  });
+  cleanups.push(() => avdPool.drain());
+  await expect(avdPool.take()).rejects.toThrow("Running multiple emulators with the same AVD");
+  // Ran once (never retried unscoped) and left node-wide scopes intact.
+  expect(readFileSync(runsLog, "utf8").trim().split("\n")).toEqual(["avd-fail"]);
+  if (scopeBefore !== undefined) expect(await currentScope()).toBeDefined();
+
+  // Case 2 (on Linux with real systemd scopes): both an AVD exit-1 crash and a SIGKILL (cgroup OOM) through the real
+  // node-wide scope leave currentScope() intact and never respawn unscoped.
+  if (process.platform === "linux" && scopeBefore !== undefined) {
+    const realAvdPool = new Pool(sdk, 0, () => ({ ok: "direct" as const }), { max: 1 });
+    cleanups.push(() => realAvdPool.drain());
+    await expect(realAvdPool.take()).rejects.toThrow("Running multiple emulators with the same AVD");
+    expect(await currentScope()).toBeDefined();
+    expect(readFileSync(runsLog, "utf8").trim().split("\n")).toEqual(["avd-fail", "avd-fail"]);
+
+    const oomLog = join(home.dir, "oom-runs.log");
+    const firstFlag = join(home.dir, "first");
+    const readyFlag = join(home.dir, "ready");
+    writeFileSync(
+      sdk.emulator,
+      `#!/bin/sh
+cg=$(grep "^0::" /proc/self/cgroup | cut -d: -f3-)
+echo "$cg" >> '${oomLog}'
+if [ ! -f '${firstFlag}' ]; then touch '${firstFlag}'; sleep 0.1; kill -9 $$; fi
+touch '${readyFlag}'
+exec sleep 30
+`,
+    );
+    chmodSync(sdk.emulator, 0o755);
+    writeFileSync(sdk.adb, `#!/bin/sh\nif [ "$3" = "shell" ] && [ "$4" = "getprop" ]; then [ -f '${readyFlag}' ] && echo 1 || echo 0; exit 0; fi\nexit 0\n`);
+    chmodSync(sdk.adb, 0o755);
+
+    const oomPool = new Pool(sdk, 0, () => ({ ok: "direct" as const }), { max: 1 });
+    cleanups.push(() => oomPool.drain());
+    await expect(oomPool.take()).rejects.toThrow("the emulator quit");
+    expect(await currentScope()).toBeDefined();
+    // Only spawned once (in its own scope), never respawned unscoped in the caller's cgroup.
+    expect(readFileSync(oomLog, "utf8").trim().split("\n")).toHaveLength(1);
+  }
 });
