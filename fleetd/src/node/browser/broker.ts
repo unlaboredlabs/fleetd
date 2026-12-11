@@ -1023,6 +1023,14 @@ export class BrowserBroker {
     });
   }
 
+  /** Closes every open in-box WebRTC peer (called when the hub link drops, so revoked access cannot outlive it). */
+  closeRtcPeers(): void {
+    for (const entry of this.sessions.values()) {
+      entry.rtcPeers?.clear();
+      entry.browser.rtcLink?.closePeers();
+    }
+  }
+
   /** An app's screen peer (`browser_rtc`): answered in the box by `box-browser-rtc` when the session is boxed.
    * Returns `false` when the session isn't boxed (or isn't here), so the node's own `Peers` can answer it. */
   rtc(frame: BrowserRtcFrame): boolean {

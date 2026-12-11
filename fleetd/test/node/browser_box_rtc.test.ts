@@ -161,6 +161,12 @@ describe("box-browser-rtc", () => {
     const gotInput = await inputP.promise;
     expect(gotInput).toEqual({ kind: "key", action: "down", key: "a" });
 
+    // 5. rtcCloseAll closes open in-box peers (e.g. when the hub link drops)
+    const peerClosed = Promise.withResolvers<void>();
+    framesCh.onclose = () => peerClosed.resolve();
+    holder.write(pack(2, Buffer.from(JSON.stringify({ rtcCloseAll: true }), "utf8")));
+    await peerClosed.promise;
+
     await clientPc.close();
     holder.destroy();
     srv.stop();

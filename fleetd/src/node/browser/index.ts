@@ -443,6 +443,7 @@ export function start(node: Node, given?: Broker): Broker {
   onHub(node, "browser_input", (f) => b.input(f as unknown as BrowserInputFrame));
   onHub(node, "browser_control", (f) => b.control(f as unknown as BrowserControlFrame));
   node.area("link").on("browser_rtc", (f) => b.rtc(f as unknown as BrowserRtcFrame));
+  node.area("link").onEnded(() => b.closeRtcPeers());
   node.area("items").on((thread, item) => void b.item(thread, item));
   // As the Rust node lists them for its sessions (node/link.rs `hello`): live view and takeover, hosting a session for
   // an agent elsewhere (sealed to this node), and ending a screen whose task ended. The agents' Mac lists them too

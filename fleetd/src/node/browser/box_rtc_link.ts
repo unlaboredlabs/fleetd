@@ -18,6 +18,7 @@ export type BrowserRtcLink = {
   watch(frame: BrowserWatchFrame | null): void;
   controlTo(control: BrowserControl): void;
   rtc(frame: Omit<BrowserRtcFrame, "sessionId">): void;
+  closePeers(): void;
   record(on: boolean): void;
   url(u: string): void;
   flush(): void;
@@ -155,6 +156,7 @@ export async function startAndDialBrowserRtc(
     watch: (frame) => sendJson({ watch: frame }),
     controlTo: (control) => sendJson({ control }),
     rtc: (frame) => sendJson({ rtc: frame }),
+    closePeers: () => sendJson({ rtcCloseAll: true }),
     record: (on) => sendJson({ record: on }),
     url: (u) => sendJson({ url: u }),
     flush: () => {
