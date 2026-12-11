@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
+import * as agy from "../../src/node/runner/antigravity_spec.ts";
+import * as fx from "../../src/node/runner/fx_spec.ts";
 import { marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
@@ -237,70 +239,78 @@ describe("host monitor", () => {
     expect(claudeWakes.some((w) => w.includes("LEAKED"))).toBe(false);
   });
 
-  test("an ACP session woken by its host monitor starts a second turn automatically", async () => {
+  test.each(["fx", "agy"])("%s arms a monitor through its ACP-configured agent-mcp and wakes for a second turn", async (agent) => {
     const dir = tempDir();
     const specFile = join(dir, "acp.json");
-    const stateFile = join(dir, "state.json");
     const agentScript = join(dir, "fake_acp.ts");
+    const fleetd = {
+      type: "stdio",
+      command: process.execPath,
+      args: [join(import.meta.dir, "../../src/main.ts"), "agent-mcp", "--role", "worker"],
+      env: { FLEETD_NODE_SOCK: join(dir, "unused.sock"), FLEETD_THREAD_ID: "devbox" },
+    };
+    const base = {
+      cwd: dir,
+      addDirs: [],
+      stateFile: join(dir, "state.json"),
+      mcpConfig: JSON.stringify({ mcpServers: { fleetd, other: { type: "stdio", command: "other" } } }),
+      effort: "low" as const,
+      approval: false,
+      deny: [],
+      allow: [],
+      ask: [],
+    };
+    const spec = agent === "fx" ? fx.spec({ ...base, model: "openai/gpt-6.3-astra" }) : agy.spec({ ...base, model: "gemini-2.5-pro", auth: { kind: "signin" } });
+    writeFileSync(specFile, JSON.stringify(spec));
 
-    writeFileSync(
-      specFile,
-      JSON.stringify({
-        agent: "antigravity",
-        cwd: dir,
-        addDirs: [],
-        mcpServers: [],
-        model: "gemini-2.5-pro",
-        effort: "low",
-        approval: false,
-        deny: [],
-        allow: [],
-        ask: [],
-        stateFile,
-      }),
-    );
-
-    // Fake ACP agent: on turn 1 arms a monitor over FLEETD_MONITOR_SOCK and ends turn 1;
-    // on turn 2 (the monitor wake) echoes the prompt text back as assistant text and ends turn 2.
+    // Like fx, start the worker's real MCP server with only the environment in the ACP request, not the
+    // agent's own environment (which already has the socket). Echo the tool's answer, then the wake prompt.
     writeFileSync(
       agentScript,
       `
 import { createInterface } from "node:readline";
-import { sendMonitorRequest } from ${JSON.stringify(join(import.meta.dir, "../../src/node/runner/host/monitor.ts"))};
+import { execFileSync } from "node:child_process";
 
 const rl = createInterface({ input: process.stdin });
 const out = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\\n");
+const update = (update: unknown) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-1", update } });
 let turns = 0;
+let servers;
 
-rl.on("line", async (line) => {
+rl.on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
     out({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
   } else if (msg.method === "session/new") {
+    servers = msg.params.mcpServers;
     out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-1", configOptions: [] } });
   } else if (msg.method === "session/prompt") {
     turns++;
-    const text = msg.params?.prompt?.[0]?.text ?? "";
+    let text = msg.params.prompt[0].text;
     if (turns === 1) {
-      const sock = process.env.FLEETD_MONITOR_SOCK!;
-      await sendMonitorRequest(sock, { command: 'printf "job done\\n"', description: "bg job" });
-      out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "armed monitor" } } } });
-      out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
-    } else {
-      out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "woke: " + text } } } });
-      out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      const server = servers.find(s => s.name === "fleetd");
+      const env = Object.fromEntries(server.env.map(({ name, value }) => [name, value]));
+      const input = { command: "echo job done", description: "bg job" };
+      update({ sessionUpdate: "tool_call", toolCallId: "wait", name: "mcp_fleetd_monitor", rawInput: input, status: "in_progress" });
+      const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "monitor", arguments: input } };
+      const reply = execFileSync(server.command, server.args, { env, input: JSON.stringify(call) + "\\n", encoding: "utf8" });
+      const { result } = JSON.parse(reply);
+      update({ sessionUpdate: "tool_call_update", toolCallId: "wait", status: result.isError ? "failed" : "completed" });
+      text = result.content[0].text;
+      if (env.FLEETD_THREAD_ID !== "devbox") text = "lost the thread id";
+      if (servers.some(s => s.name !== "fleetd" && s.env.some(e => e.name === "FLEETD_MONITOR_SOCK"))) text = "shared socket with gateway";
     }
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
   }
 });
 `,
     );
 
     const events: RunnerEvent[] = [];
-    let resolveTurn2!: () => void;
-    const turn2Done = new Promise<void>((r) => (resolveTurn2 = r));
-    let resolveWatchEnded!: () => void;
-    const watchEndedDone = new Promise<void>((r) => (resolveWatchEnded = r));
-    let endedRuns = 0;
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<void>();
+    const allEnded = Promise.withResolvers<void>();
 
     const prevAcp = process.env[ACP_ENV];
     process.env[ACP_ENV] = specFile;
@@ -311,24 +321,25 @@ rl.on("line", async (line) => {
 
     const session = await startSession(process.execPath, ["run", agentScript], "sess-acp-mon", marker("acp-mon"), (ev) => {
       events.push(ev);
-      if (typeof ev === "object" && "RunEnded" in ev) {
-        endedRuns++;
-        if (endedRuns >= 2) resolveTurn2();
-      }
-      if (typeof ev === "object" && "WatchEnded" in ev && ev.WatchEnded.tool_use_id === "*") {
-        resolveWatchEnded();
-      }
+      if (typeof ev !== "object") return;
+      if ("AssistantText" in ev) first.resolve(ev.AssistantText.text);
+      if ("RunEnded" in ev && ev.RunEnded.run_id.startsWith("sess-acp-mon-monitor-")) second.resolve();
+      if ("WatchEnded" in ev && ev.WatchEnded.tool_use_id === "*") allEnded.resolve();
     });
     cleanups.push(() => session.close());
 
     session.command({ Send: { run_id: "r1", text: "please wait for bg job", mode: "plain" } });
-    await Promise.all([turn2Done, watchEndedDone]);
+    expect(await first.promise).toContain('Monitor armed: "bg job"');
+    await Promise.all([second.promise, allEnded.promise]);
+    expect(events.filter((e) => typeof e === "object" && "AssistantText" in e && e.AssistantText.text.includes("job done"))).toHaveLength(1);
 
-    const monitorRun = events.find((e) => typeof e === "object" && "RunStarted" in e && e.RunStarted.run_id.startsWith("sess-acp-mon-monitor-"));
-    expect(monitorRun).toBeDefined();
-    const wokeText = events.find((e) => typeof e === "object" && "AssistantText" in e && e.AssistantText.text.includes("job done"));
-    expect(wokeText).toBeDefined();
-    const watchEnded = events.find((e) => typeof e === "object" && "WatchEnded" in e && e.WatchEnded.tool_use_id === "*");
-    expect(watchEnded).toBeDefined();
+    // The node records the watch on the completed tool call. Even a command that exits before that reply
+    // must close the watch after it, or a restart will tell the agent it lost an already delivered wake.
+    const armed = events.findIndex(
+      (e) => typeof e === "object" && "Item" in e && e.Item.status === "completed" && e.Item.kind.type === "tool" && e.Item.kind.toolName === "mcp__fleetd__monitor",
+    );
+    const closed = events.findLastIndex((e) => typeof e === "object" && "WatchEnded" in e && ["*", "wait"].includes(e.WatchEnded.tool_use_id));
+    expect(armed).toBeGreaterThanOrEqual(0);
+    expect(closed).toBeGreaterThan(armed);
   });
 });
