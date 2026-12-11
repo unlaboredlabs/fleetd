@@ -107,6 +107,9 @@ export type InviteOutcome = { readonly ok: true; readonly invite: AccountsInvite
  */
 export type InstallGithubOutcome = { readonly ok: true } | { readonly ok: false; readonly connectFirst?: true; readonly failure: PairFailure };
 
+/** Open on your phone's QR code on a cloud team: its link, good once until `expiresAt`; or why not, in the team's words. */
+export type PhoneLinkOutcome = { readonly ok: true; readonly link: string; readonly expiresAt: string } | { readonly ok: false; readonly failure: PairFailure };
+
 /** A repository fleetd cloud's GitHub App reaches for a team (GITHUB_REPOS_PATH). */
 export interface CloudRepo {
   readonly owner: string;

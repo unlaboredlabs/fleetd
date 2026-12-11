@@ -14,7 +14,8 @@ import { readBilling, type BillingState, type LimitOf } from "../../shared/billi
 import { readSignin, type SigninChange, type SigninState } from "../../shared/signin";
 import { readConnectorAnswer, type Connection, type ConnectorList, type ConnectorRequest } from "../../shared/connector";
 import { orderedWorkspaces } from "../../shared/workspaces";
-import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
+import { phoneLink as phoneLinkOf } from "../../shared/phoneLink";
+import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
 import type { AccountsInvite } from "../../shared/contracts";
 import type { Cloud } from "./index";
 
@@ -386,6 +387,12 @@ export class FixtureCloud implements Cloud {
   signinDomain(): Promise<SigninDomainOutcome> {
     if (!this.#team()) return Promise.resolve(failed({ code: "", message: "That workspace isn't one of your fleetd cloud workspaces." }));
     return Promise.resolve({ ok: true });
+  }
+
+  /** Open on your phone's link: a stand-in grant, two minutes from now (never one the cloud would take). */
+  phoneLink(): Promise<PhoneLinkOutcome> {
+    if (!this.#team()) return Promise.resolve(failed({ code: "", message: "That workspace isn't one of your fleetd cloud workspaces." }));
+    return Promise.resolve({ ok: true, link: phoneLinkOf(`fp_${"Q".repeat(43)}`), expiresAt: new Date(Date.now() + 2 * 60_000).toISOString() });
   }
 
   installGithub(): Promise<InstallGithubOutcome> {

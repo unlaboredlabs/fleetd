@@ -89,6 +89,8 @@ export const IPC = {
   cloudAccountPreview: "cloud:account-preview",
   /** invoke(hub) → InstallGithubOutcome. Opens GitHub's install page for fleetd's App, as the cloud team answers it (POST GITHUB_INSTALL_PATH with its key). */
   cloudInstallGithub: "cloud:install-github",
+  /** invoke(hub) → PhoneLinkOutcome. Open on your phone's QR code link, a one-time grant the cloud team mints for this person (POST ACCOUNTS_PHONE_PATH with its key). */
+  cloudPhoneLink: "cloud:phone-link",
   /** invoke(hub) → GithubReposOutcome. The repositories fleetd's App reaches for the cloud team, for Get started (GET GITHUB_REPOS_PATH with its key). */
   cloudGithubRepos: "cloud:github-repos",
   /** invoke(hub) → void. Skip for now on Get started, kept with the person on every device (POST /accounts/v1/start with the team's key). */

@@ -21,6 +21,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { blockedLine, deleteAccountLines, emailMatches, inAppPage, LEGAL_PAGES } from "../accountDelete";
 import { signInAsking, type AfterSignInAsk, type HeldAccount, type SignInOutcome, type SignInPorts, type TeamOutcome } from "../cloud/account";
 import { builtCloudConfig, type CloudConfig } from "../cloud/config";
+import { handoffSignIn } from "../cloud/handoff";
 import { DEVICE } from "../device";
 import { invitationLine, invitationTitle, type PairFailure } from "../desktop";
 import { deviceName } from "../hub/deviceName";
@@ -131,7 +132,10 @@ export type OnSignedIn = (out: SignInOutcome & { ok: true }) => Promise<void>;
 /** Teams the last sign-in couldn't connect, which the account's section says until the next one. */
 let missed: ReadonlyArray<TeamOutcome & { ok: false }> = [];
 
-/** One sign-in at a time: Sign In opens the system's sheet and waits; it ends kept, closed, or with why not. */
+/**
+ * One sign-in at a time: Sign In opens the system's sheet and waits; Open on your phone's grant (`handoff`), from the
+ * scanner or a link, signs in with no page. Either ends kept, closed, or with why not.
+ */
 export function useSignIn(onSignedIn: OnSignedIn) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<PairFailure | null>(null);
@@ -144,14 +148,14 @@ export function useSignIn(onSignedIn: OnSignedIn) {
     };
   }, []);
   useAnnounce(note?.message);
-  /** Signs in on WorkOS's page, or with `review`'s address and code (App Review's way in). */
-  const start = useCallback((review?: { email: string; code: string }) => {
+  /** Signs in on WorkOS's page, or with `review`'s address and code (App Review's way in), or with a QR code's `grant`. */
+  const run = useCallback((how: { review?: { email: string; code: string }; grant?: string }) => {
     if (cloud === null || running.current) return;
     running.current = true;
     haptics.tap();
     setBusy(true);
     setNote(null);
-    void signInAsking(ports(cloud), alertAsk, review)
+    void (how.grant === undefined ? signInAsking(ports(cloud), alertAsk, how.review) : handoffSignIn(ports(cloud), how.grant))
       .then(async (out): Promise<PairFailure | null> => {
         if (!out.ok) return out.cancelled === true ? null : out.failure;
         missed = out.teams.filter((t): t is TeamOutcome & { ok: false } => !t.ok);
@@ -169,7 +173,9 @@ export function useSignIn(onSignedIn: OnSignedIn) {
         setNote(failure);
       });
   }, [onSignedIn]);
-  return { busy, note, start };
+  const start = useCallback((review?: { email: string; code: string }) => run(review === undefined ? {} : { review }), [run]);
+  const handoff = useCallback((grant: string) => run({ grant }), [run]);
+  return { busy, note, start, handoff };
 }
 
 /** Why the last sign-in ended without connecting, in the pairing form's box. */
@@ -186,15 +192,25 @@ function Failure({ failure }: { failure: PairFailure }) {
   );
 }
 
-/** The first screen's two ways in, each a full-width button and its line: your own hub is no small link under the other. */
-export function Ways({ onOwn, onReview, onSignedIn }: { onOwn: () => void; onReview: () => void; onSignedIn: OnSignedIn }) {
+/**
+ * The first screen's two ways in, each a full-width button and its line: your own hub is no small link under the other.
+ * Scan QR Code under Sign In reads Open on your phone's code from the web or desktop app (`onScan`), and its `grant`,
+ * scanned or from a link, signs in here, once.
+ */
+export function Ways({ onOwn, onReview, onScan, onSignedIn, grant, onGrantTaken }: { onOwn: () => void; onReview: () => void; onScan: () => void; onSignedIn: OnSignedIn; grant?: string | undefined; onGrantTaken?: () => void }) {
   const t = useTheme();
-  const { busy, note, start } = useSignIn(onSignedIn);
+  const { busy, note, start, handoff } = useSignIn(onSignedIn);
+  useEffect(() => {
+    if (grant === undefined) return;
+    onGrantTaken?.();
+    handoff(grant);
+  }, [grant, handoff, onGrantTaken]);
   return (
     <View style={styles.ways}>
       {note === null ? null : <Failure failure={note} />}
       <View style={styles.way}>
         <Button label={busy ? "Signing In…" : note === null ? WAYS.signIn.name : "Sign In Again"} size="large" busy={busy} onPress={() => start()} />
+        <Button label="Scan QR Code" icon="scan" kind="plain" disabled={busy} onPress={onScan} />
         <Text style={[type.footnote, styles.center, { color: t.secondary }]}>{WAYS.signIn.line}</Text>
       </View>
       <View style={styles.way}>

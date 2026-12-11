@@ -144,6 +144,12 @@ export const ACCOUNTS_TEAM_DELETE_PATH = "/accounts/v1/team/delete";
 /** A new empty workspace owned by the person, asked on any team's own address with their device key (and as `/t/<team>/accounts/v1/workspaces` with the web app's session): POST `{ name? }`, answered `{ team }` as POST /v1/app/team answers (the web app's with no pairing code: its session is paired in already). Refused `workspace_cap`, `rate_limited`, `forbidden`, `invalid`. */
 export const ACCOUNTS_WORKSPACES_PATH = "/accounts/v1/workspaces";
 
+/** Open on your phone's grant, on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session): POST, no body, answered AccountsPhoneOutput. */
+export const ACCOUNTS_PHONE_PATH = "/accounts/v1/phone";
+
+/** The phone's trade of Open on your phone's grant, on the accounts service: POST AccountsHandoffInput, answered AccountsHandoffOutput. No auth header. */
+export const ACCOUNTS_HANDOFF_PATH = "/v1/app/handoff";
+
 /** fleetd cloud's GitHub App installed on a team (decision hosted.github-app), on the team's own address, with an owner's or admin's device key: POST answers `{ url }`, GitHub's install page to open, whose `state` only that person of that team can finish; 409 while the person's own GitHub isn't connected. */
 export const GITHUB_INSTALL_PATH = "/github/v1/install";
 
@@ -185,6 +191,22 @@ export type AccountsDemoSignInInput = {
   deviceName: string;
   /** The demo address as typed, trimmed; the service compares it case-insensitively. */
   email: string;
+};
+
+/** POST /v1/app/handoff on the accounts service: the grant a QR code from Open on your phone carried, and this phone's name. No auth header. */
+export type AccountsHandoffInput = {
+  /** Names the key each team's /pair makes: the phone's name. */
+  deviceName: string;
+  /** `fp_` and 43 base64url characters: 32 random bytes. */
+  grant: string;
+};
+
+/** 200: the account the grant was minted for and each of its teams whose minting key still works, each with a pairing code for its /pair, as AccountsSignInOutput answers them but with no WorkOS session: the phone's sign-in is its own device keys. Refused `handoff_refused` (410) for a grant unknown, used or run out, and `rate_limited` (429). */
+export type AccountsHandoffOutput = {
+  email: string;
+  /** The id of the team the QR code was shown in (one of `teams`): the phone opens it first. */
+  picked?: string;
+  teams: AccountsTeam[];
 };
 
 /** An open invite by email: sent, not yet used, revoked or run out. */
@@ -229,6 +251,13 @@ export type AccountsInviteListOutput = {
 /** POST /accounts/v1/invites/{inviteId}/revoke, no body, with an owner's or admin's device key: the invite taken back, here and at WorkOS. */
 export type AccountsInviteRevokeOutput = {
   revoked: string;
+};
+
+/** POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session), no body: a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). Each new one replaces the device's last one still unused. Refused `forbidden` (403) for a key that isn't a cloud account's. */
+export type AccountsPhoneOutput = {
+  expiresAt: Timestamp;
+  /** `fp_` and 43 base64url characters: 32 random bytes. */
+  grant: string;
 };
 
 /** POST /v1/app/sign-in: what WorkOS sent the browser back with, and this device's name. The service redeems the code with WorkOS itself and keeps no token it got; no auth header. */

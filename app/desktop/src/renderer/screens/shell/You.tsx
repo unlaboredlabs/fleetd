@@ -1,16 +1,17 @@
 // The sidebar's foot (W530, W714, W1105): your picture alone, nothing beside it. It opens your menu: who you are, this
 // app's own update when there is one, the places (Screens, the Factory, Connections; they were three small icons beside
-// you, and the foot is calmer without them), then Settings, Appearance, the Sidebar's own view options (they were the
+// you, and the foot is calmer without them), Open on your phone (PhoneDialog.tsx: a QR code the phone app signs in
+// with), then Settings, Appearance, the Sidebar's own view options (they were the
 // hub row's ⋯), Keyboard shortcuts and Help; on the web, Sign out. Your name is in its tooltip and at the menu's head
 // (W870: a name beside it crowded the foot and was cut short anyway); this app's update to take, going on or not taken
 // is a small mark on your picture, its words in the tooltip after your name and its row in the menu (AppItem), and so is
 // a screen that needs you, in the warning's colour. Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
-import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, PanelLeft, Rows3, Settings, Sun, SunMoon } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, PanelLeft, QrCode, Rows3, Settings, Sun, SunMoon } from "lucide-react";
+import { memo, useState, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
-import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useShownYet, useTheme, type ThemeMode } from "../../ui";
+import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadWhenIdle, THEME_MODES, Tooltip, useShownYet, useTheme, type ThemeMode } from "../../ui";
 import { openShortcuts } from "../palette/state";
 import { openConnections } from "../connections/state";
 import { onWeb } from "../../src/web";
@@ -29,6 +30,11 @@ import { linkMark, type HubMark } from "./youMenu";
 
 const platform = window.fleetd.platform;
 const NO_INPUT = {} as const;
+
+/** Open on your phone's dialog, loaded on use: on the web once the app is idle, on the desktop at once. */
+const PhoneDialog = preloadable(() => import("./PhoneDialog").then((m) => m.PhoneDialog));
+if (onWeb()) preloadWhenIdle(PhoneDialog);
+else PhoneDialog.preload().catch(() => undefined);
 
 /** Your picture's data: URL, undefined while you have none or it loads. */
 const usePersonPicture = (personId: string | undefined, avatar: string | undefined): string | undefined => {
@@ -98,6 +104,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
   const name = me?.name ?? "You";
   const said = [name, app?.text, screens.needs].filter((x) => x != null).join(", ");
   const roleWord = me === undefined ? "" : me.role.charAt(0).toUpperCase() + me.role.slice(1);
+  const [phone, setPhone] = useState(false);
 
   return (
     <div className={s.you}>
@@ -145,6 +152,9 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
             Connections
           </MenuItem>
           <MenuSeparator />
+          <MenuItem icon={<QrCode aria-hidden />} data-opens="phone" onSelect={() => setPhone(true)}>
+            Open on your phone
+          </MenuItem>
           <MenuItem icon={<Settings aria-hidden />} hint={display("settings.open", platform)} data-opens="settings" onSelect={() => go({ id: "settings", tab: "general" })}>
             Settings
           </MenuItem>
@@ -169,6 +179,7 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
           ) : null}
         </MenuContent>
       </Menu>
+      <PhoneDialog open={phone} onClose={() => setPhone(false)} />
     </div>
   );
 });
