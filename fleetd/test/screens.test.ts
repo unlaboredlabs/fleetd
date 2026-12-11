@@ -136,6 +136,27 @@ test("a config the check can't use says so on the PR and holds nothing, where it
   expect(k.change(7).state).toBe("ready");
 });
 
+test("a step that failed once is tried again once GitHub answers, never called a flake while GitHub can't be read", async () => {
+  const { k, reviews, checks, verdict, body } = lab();
+  k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
+  const change = await k.enqueue(7);
+  const failed: Finding[] = [{ severity: "blocking", claim: "Step 3: the sidebar still shows the old name" }];
+  const github = k.train.github;
+  const pull = github.pull;
+  github.pull = () => Promise.reject(new Error("API rate limit exceeded"));
+  await verdict(checks()[0]!, change.headSha, failed);
+  expect(checks().length).toBe(1);
+  github.pull = pull;
+  // Not a flake: the train's status says nothing settled.
+  expect(k.change(7).lastError ?? "").not.toContain("Checked on screens");
+  // The gate's next look starts the rerun; the same step failing again holds the PR.
+  await reviews.again(k.change(7));
+  expect(checks().length).toBe(2);
+  expect(body(7)).toContain("Being checked on screens again: step 2 failed the first time.");
+  await verdict(checks()[1]!, change.headSha, failed);
+  expect(k.change(7).lastError).toBe(`${SCREENS_HOLD}step 2 failed twice`);
+});
+
 test("a run past its time is stopped on the gate's next look, and counts as one that couldn't run", async () => {
   const { k, reviews, checks, body } = lab();
   k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
