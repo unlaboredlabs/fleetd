@@ -1,0 +1,180 @@
+# fleetd cloud's web app (app/desktop's `pnpm build:web`) after each merge that changed app/desktop: its bundle goes on
+# edge as web-<contract>.json and the archive it names, and the cloud serves it within minutes, on every server at once,
+# with no deploy (the cloud's src/web/feed.ts). Before, the cloud served only the web app of its pinned commit, so the
+# desktop app showed a screen 30 minutes to 2 hours before the cloud did (the pin's bump, then the hourly deploy), and
+# one person saw both, the newer in the app and the older in the browser.
+#
+# The contract (src/main/web-bundle.ts: the hub's wire contract and the web shell, byte for byte) names the manifest, so
+# a cloud takes only a page of its own contract: one whose hub speaks what the page speaks. A commit that changes it
+# reaches the cloud with the pin that holds it; any other, here. web.json is the newest of any contract, which the
+# cloud's guard compares with what it serves.
+#
+# Pull requests that change it build and pack the bundle, and publish nothing.
+name: Web bundle
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - app/desktop/**
+  pull_request:
+    paths:
+      - .github/workflows/web-bundle.yml
+      - app/desktop/scripts/web-bundle.ts
+      - app/desktop/src/main/web-bundle.ts
+  workflow_dispatch:
+
+# One at a time on main; a newer merge's run replaces the one waiting, and the newest bundle goes out next. Never
+# cancelled mid-upload.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'web-bundle' || format('web-bundle-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # What the page needs to be right, as desktop-renderer.yml's check: the typecheck and the unit tests.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app/desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/desktop/pnpm-lock.yaml
+      - uses: ./.github/actions/electron-cache
+      - run: pnpm install --frozen-lockfile
+      - run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # The web bundle needs none of Electron's binary (as fleetd cloud's own build of it).
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/desktop/pnpm-lock.yaml
+      - name: Build and pack the web app
+        working-directory: app/desktop
+        run: |
+          at="$(git log -1 --format=%ct "$GITHUB_SHA")"
+          pnpm install --frozen-lockfile
+          # The page's stamp: what an open page compares to switch only to a newer build (src/web/build.ts).
+          FLEETD_WEB_BUILD="$at.$GITHUB_SHA" VITE_FLEETD_VERSION="$GITHUB_SHA" pnpm build:web
+          node scripts/web-bundle.ts pack out/web . "$GITHUB_SHA" "$at" "$RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-bundle
+          path: ${{ runner.temp }}/web/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    # Signs the manifest with the phone's update key (scripts/web-bundle.ts needs only Node's own modules: no npm
+    # install here, so the key is never near npm's packages) and puts it on edge: the archive first, then the manifest,
+    # so a reader never sees a manifest whose archive isn't up yet. Never over a newer commit's of the same contract.
+    needs: [check, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Signing key
+        id: key
+        env:
+          UPDATES_PRIVATE_KEY_PEM: ${{ secrets.UPDATES_PRIVATE_KEY_PEM }}
+        run: |
+          if [ -n "$UPDATES_PRIVATE_KEY_PEM" ]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No UPDATES_PRIVATE_KEY_PEM secret: no web bundle for fleetd cloud."
+          fi
+      - if: steps.key.outputs.sign == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/desktop/scripts/web-bundle.ts
+            app/desktop/src/main/web-bundle.ts
+            app/desktop/src/main/renderer-bundle.ts
+            app/desktop/package.json
+          sparse-checkout-cone-mode: false
+      - if: steps.key.outputs.sign == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - if: steps.key.outputs.sign == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: web-bundle
+          path: ${{ runner.temp }}/web
+      - name: Sign
+        if: steps.key.outputs.sign == 'true'
+        env:
+          UPDATES_PRIVATE_KEY_PEM: ${{ secrets.UPDATES_PRIVATE_KEY_PEM }}
+        run: node app/desktop/scripts/web-bundle.ts sign "$RUNNER_TEMP/web"
+      - name: Publish
+        if: steps.key.outputs.sign == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/web"
+          tool=app/desktop/scripts/web-bundle.ts
+          contract="$(jq -r .contract "$dir/payload.json")"
+          manifest="web-$contract.json"
+          archive="$(jq -r .file "$dir/payload.json")"
+          gh release download edge -R "$GITHUB_REPOSITORY" -p "$manifest" -O "$RUNNER_TEMP/held.json" 2>/dev/null || true
+          if [ "$(node "$tool" newer "$RUNNER_TEMP/held.json" "$dir")" != true ]; then
+            echo "edge already serves a newer web bundle of contract $contract"
+            exit 0
+          fi
+          gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$archive" --clobber
+          gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$manifest" --clobber
+          gh release download edge -R "$GITHUB_REPOSITORY" -p web.json -O "$RUNNER_TEMP/newest.json" 2>/dev/null || true
+          if [ "$(node "$tool" newer "$RUNNER_TEMP/newest.json" "$dir")" = true ]; then
+            gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/web.json" --clobber
+          fi
+          echo "edge serves the web app of $GITHUB_SHA as $archive, contract $contract"
+          # Archives no manifest names go once they are 2 days old: a cloud still fetching the one before finds it.
+          # Manifests go after 30 days: a cloud on a pin that old serves its own build.
+          assets="$(gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"')"
+          named=" $archive "
+          while read -r at name; do
+            if [[ "$name" =~ ^web-[0-9a-f]{64}\.json$ ]]; then
+              if [[ "$at" < "$(date -u -d '30 days ago' +%FT%TZ)" && "$name" != "$manifest" ]]; then
+                gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y || true
+              elif gh release download edge -R "$GITHUB_REPOSITORY" -p "$name" -O "$RUNNER_TEMP/m.json" --clobber 2>/dev/null; then
+                named="$named$(jq -r '.payload | fromjson | .file' "$RUNNER_TEMP/m.json") "
+              fi
+            fi
+          done <<< "$assets"
+          cutoff="$(date -u -d '2 days ago' +%FT%TZ)"
+          while read -r at name; do
+            if [[ "$name" =~ ^web-.+\.bin$ && "$named" != *" $name "* && "$at" < "$cutoff" ]]; then
+              gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y || true
+            fi
+          done <<< "$assets"

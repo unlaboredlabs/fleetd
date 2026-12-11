@@ -24,6 +24,7 @@ applyTheme();
 followFreshBuild(window);
 followNewBuild(window, {
   own: document.querySelector('script[type="module"][src^="/assets/"]')?.getAttribute("src") ?? null,
+  ownBuild: document.querySelector('meta[name="fleetd-build"]')?.getAttribute("content") ?? null,
   fetch: (url, init) => window.fetch(url, init),
   go: (url) => window.location.replace(url),
   holding: heldOnReload,
