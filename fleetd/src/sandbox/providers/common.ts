@@ -21,6 +21,9 @@ export const SECRET_HEADER = "x-fleetd-box-secret";
 /** A box's size. The design's default is 2 vCPUs and 4 GiB. */
 export type Size = { cpu: number; memGb: number };
 export const DEFAULT_SIZE: Size = { cpu: 2, memGb: 4 };
+/** Android emulator sessions need 4 vCPUs and 8 GiB so the baked Quick Boot snapshot (~2.4 GB ram.bin + lavapipe) loads
+ * without swapping; desktops and other sessions stay on DEFAULT_SIZE. */
+export const ANDROID_BOX_SIZE: Size = { cpu: 4, memGb: 8 };
 
 /** Where an agent's computer is, when its bot picked one: a box of a hosted provider. */
 export type ComputerKind = ProviderId;
