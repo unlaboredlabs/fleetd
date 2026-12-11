@@ -6,9 +6,10 @@ import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.
 
 /**
  * A bubble's opening `[m12]`s, one or several in a row (`[m12] [m14]`, `[m12],[m14]`, one a line), with the spaces and
- * line breaks before, between and after them, which all go: up to the bubble's first other character.
+ * line breaks before, between and after them, which all go: up to the bubble's first other character. A comma before
+ * them goes too: what an older hub left of `[m1], [m2]` when it cut only the first.
  */
-const MARKERS = /^\s*(?:\[m[1-9][0-9]*\][ \t]*,?\s*)+/u;
+const MARKERS = /^\s*(?:,\s*)?(?:\[m[1-9][0-9]*\][ \t]*,?\s*)+/u;
 const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
@@ -77,7 +78,7 @@ export function answerIds(m: ChatMessage): string[] {
 /**
  * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` to the first its
  * ids' `find` gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never
- * reads one. `keep`: a bubble `find` gives nothing for keeps the answers it had.
+ * reads one. `keep`: a bubble that has answers keeps them, and `find` sets them only for one without.
  */
 export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined, keep = false): void {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
@@ -96,7 +97,7 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
       text += m.text.slice(at, p.start);
       at = p.start + f.cut;
       shift += f.cut;
-      for (const id of f.messageIds) {
+      for (const id of out.answers ? [] : f.messageIds) {
         const answers = find(id);
         if (answers) {
           out.answers = answers;
@@ -116,9 +117,10 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
 
 /**
  * A stored final lead message as it reads: an opening `[m12]` an older hub left in a bubble (it cut only the first of
- * `[m1] [m2]`) goes, and each bubble keeps the quote it was saved with. In place; `m`, for a map.
+ * `[m1] [m2]`) goes; a bubble keeps the quote it was saved with, and one saved without takes what `find` gives for the
+ * ids left. In place; `m`, for a map.
  */
-export function unmarkedStored(m: ChatMessage): ChatMessage {
-  if (m.author === "lead" && m.state === "final" && m.history === undefined && m.text.includes("[m")) markAnswers(m, () => undefined, true);
+export function unmarkedStored(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined = () => undefined): ChatMessage {
+  if (m.author === "lead" && m.state === "final" && m.history === undefined && m.text.includes("[m")) markAnswers(m, find, true);
   return m;
 }

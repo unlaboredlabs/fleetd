@@ -78,3 +78,25 @@ test("the hub's chat shows no id in a new reply, nor in one an older hub saved w
     done();
   }
 });
+
+test("a reply an older hub saved reads as the same reply posted now: a comma left before an id, or the quote it skipped", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    for (const text of ["Stock?", "Reorder?"]) c.add(PROJECT, { author: "human", text });
+    // What the hub before this fix saved for "[m1], [m2] Both fixed." and "[m2] [m1] Both fixed.", m2 the latest ask.
+    const saved = [
+      { text: ", [m2] Both fixed.", answers: { messageId: "m1", quote: "Stock?" } },
+      { text: "[m1] Both fixed." },
+    ];
+    for (const s of saved) {
+      const old = c.add(PROJECT, { author: "lead", text: "Both fixed." }).message;
+      hub.db.conn.query("UPDATE chat_messages SET data = ?1 WHERE seq = ?2").run(JSON.stringify({ ...old, ...s }), old.seq);
+    }
+    for (const text of ["[m1], [m2] Both fixed.", "[m2] [m1] Both fixed."]) c.add(PROJECT, { author: "lead", text: leadText(text) });
+    const read = c.page(PROJECT, undefined, undefined, 10).messages.slice(2);
+    expect(read.map((m) => [m.text, m.answers?.quote])).toEqual(Array(4).fill(["Both fixed.", "Stock?"]));
+  } finally {
+    done();
+  }
+});
