@@ -19,7 +19,7 @@ import { Memory, youForLead } from "../memory/index.ts";
 import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople, writer as writerName } from "../people/store.ts";
 import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
-import { refreshServed } from "../projects/served.ts";
+import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
@@ -916,7 +916,10 @@ export class Leads {
     const noRepo = opts.noRepo ?? (project.repos ?? []).length === 0;
     const ownWork = manual && noRepo;
     const store_ = profiles(this.hub);
-    const served = await refreshServed(this.hub);
+    const cached = cachedServed(this.hub);
+    const hasCached = Object.keys(cached).length > 0;
+    const served = hasCached ? cached : await refreshServed(this.hub);
+    if (hasCached) void refreshServed(this.hub).catch(() => {});
     const leadProfile = leadProfileOf(this.hub, r, served);
     // Read before the launch, as the launch reads it: an edit that lands meanwhile reads as changed.
     const launched = this.launchedNow(r);
