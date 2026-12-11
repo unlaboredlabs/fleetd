@@ -18,7 +18,7 @@ import { currentRoute, navigate } from "./navigation";
 import { attentionEvent, FALLBACK_POLICY, forOthers, Notifier, policyFrom, policyStale, Requests, type DueContext, type Policy } from "./notifier";
 import { notificationPrefs } from "./notificationPrefs";
 import { projectId } from "./model";
-import { openPreview } from "../chat/blocks/PreviewCard";
+import { openPreview, toastStopped } from "../chat/blocks/PreviewCard";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
 
 const platform = window.fleetd.platform;
@@ -65,7 +65,7 @@ export const useMainProcess = (): void => {
     const offOpen = window.fleetd.app.onOpen((target) => {
       closeOverlay();
       // A share link's sign-in page sent the person here: the workspace in front gives the way in, and the browser opens it.
-      if (target.kind === "preview") return void openPreview((tool, input) => layer.call(tool, input), target.name, target.to);
+      if (target.kind === "preview") return void openPreview((tool, input) => layer.call(tool, input), target.name, target.to).then(toastStopped);
       navigate(screenFor(target));
     });
     return () => {
