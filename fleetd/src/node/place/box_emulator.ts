@@ -263,11 +263,16 @@ export function startScript(pidFile: string, options: { cold?: boolean } = {}): 
   ].join("\n");
 }
 
-const SNAPSHOT_PB = () => `${boxSdk().avdHome}/${AVD}.avd/snapshots/default_boot/snapshot.pb`;
+const SNAPSHOT_DIR = () => `${boxSdk().avdHome}/${AVD}.avd/snapshots/default_boot`;
+const SNAPSHOT_PB = () => `${SNAPSHOT_DIR()}/snapshot.pb`;
+const SNAPSHOT_RAM = () => `${SNAPSHOT_DIR()}/ram.bin`;
+/** Extra RAM headroom (KiB) required above `ram.bin` so loading the Quick Boot snapshot does not OOM/swap-thrash. */
+const SNAPSHOT_HEADROOM_KB = 512 * 1024;
 
-/** In-box script that starts the emulator from the baked Quick Boot snapshot when present (falling back to a clean
- * cold boot if the snapshot is missing or rejected) and polls `sys.boot_completed=1` in-box without extra round trips.
- * Does not kill the adb server unless a snapshot boot fails and must be retried cold. */
+/** In-box script that starts the emulator from the baked Quick Boot snapshot when present and MemAvailable can hold
+ * `ram.bin` + headroom (otherwise booting cold directly, or falling back to a clean cold boot if the snapshot is
+ * rejected), and polls `sys.boot_completed=1` in-box without extra round trips. Does not kill the adb server unless a
+ * boot times out. */
 export function bootAndWaitScript(pidFile = PID_FILE, upMs = timing.upMs, options: { settle?: boolean } = {}): string {
   const s = boxSdk();
   const adb = shq(s.adb);
@@ -280,7 +285,12 @@ export function bootAndWaitScript(pidFile = PID_FILE, upMs = timing.upMs, option
   return [
     "set +e",
     `${killSession(pidFile)}; rm -f ${shq(pidFile)}`,
-    `if [ -f ${shq(SNAPSHOT_PB())} ]; then trying_snap=1; else trying_snap=0; fi`,
+    "trying_snap=0",
+    `if [ -f ${shq(SNAPSHOT_PB())} ]; then`,
+    `  ram_kb=$(( ($(wc -c < ${shq(SNAPSHOT_RAM())} 2>/dev/null || echo 0) + 1023) / 1024 ))`,
+    `  avail_kb=$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)`,
+    `  if [ "$ram_kb" -eq 0 ] || [ "$avail_kb" -eq 0 ] || [ "$avail_kb" -ge $(( ram_kb + ${SNAPSHOT_HEADROOM_KB} )) ]; then trying_snap=1; fi`,
+    "fi",
     `if [ "$trying_snap" -eq 1 ]; then`,
     startScript(pidFile, { cold: false }),
     "else",

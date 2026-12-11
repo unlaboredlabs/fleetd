@@ -137,6 +137,23 @@ esac
   expect(emuCalls[0]).toContain("-read-only -no-snapshot-save");
   expect(emuCalls[1]).toContain("-no-snapshot-load -no-snapshot-save");
   expect(recorded.some((l) => l.includes("window_animation_scale"))).toBe(true);
+
+  // 5. When MemAvailable cannot hold ram.bin + 512 MiB headroom, bootAndWaitScript skips the snapshot and boots cold directly.
+  const lowMemFile = join(root, "meminfo_low");
+  writeFileSync(lowMemFile, "MemTotal:        4000000 kB\nMemAvailable:    2000000 kB\n");
+  writeFileSync(join(root, "avd/fleetd-android-35.avd/snapshots/default_boot/ram.bin"), Buffer.alloc(1600 * 1024));
+  // 1600 KiB ram.bin + 512 MiB headroom vs 2000000 KiB is fine; test with a 2000000 KiB MemAvailable vs tiny meminfo (100000 kB)
+  writeFileSync(lowMemFile, "MemTotal:        4000000 kB\nMemAvailable:     100000 kB\n");
+  writeFileSync(logFile, "");
+  rmSync(join(root, "booted"), { force: true });
+  const lowMemScript = bootAndWaitScript(join(root, "emulator.pid"), 5_000, { settle: true })
+    .replaceAll("/var/tmp/fleetd-android", root)
+    .replaceAll("/proc/meminfo", lowMemFile);
+  const lowRes = Bun.spawnSync(["sh", "-c", lowMemScript], { stdout: "pipe", stderr: "pipe" });
+  expect(lowRes.exitCode).toBe(0);
+  const lowEmuCalls = readFileSync(logFile, "utf8").trim().split("\n").filter((l) => l.startsWith("emu "));
+  expect(lowEmuCalls).toHaveLength(1);
+  expect(lowEmuCalls[0]).toContain("-no-snapshot-load -no-snapshot-save");
 });
 
 test("startPart waits for portFile in-box without box.read polling round trips", async () => {
