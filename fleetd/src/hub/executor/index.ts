@@ -41,6 +41,7 @@ import { type SendOpts, sendWith as sendThread } from "./sessions.ts";
 import { Views } from "./views.ts";
 import { backoffMs, fromSessionError, namesAPr, PATIENCE_MS, READ_TIMEOUT_MS } from "./rules.ts";
 import { newUuid } from "./ids.ts";
+import { step } from "../../shared/timing.ts";
 
 export { ExecutorError, type NodeOperation } from "./error.ts";
 export { newUuid, uuidFrom } from "./ids.ts";
@@ -379,7 +380,7 @@ export class Executors {
 
   /** One `session_call` and its `session_reply`, at most `waitMs`. */
   async call(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number): Promise<SessionOutput> {
-    return this.ask(machineId, operation, call, waitMs, waitMs);
+    return step("node", `${operation} ${call.op}`, () => this.ask(machineId, operation, call, waitMs, waitMs));
   }
 
   /**
@@ -389,7 +390,7 @@ export class Executors {
    * sends once. Only the node's refusal, a link that drops (the machine went offline) or that much silence fails it.
    */
   callPatient(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number): Promise<SessionOutput> {
-    return this.ask(machineId, operation, call, waitMs, Math.max(PATIENCE_MS, waitMs));
+    return step("node", `${operation} ${call.op}`, () => this.ask(machineId, operation, call, waitMs, Math.max(PATIENCE_MS, waitMs)));
   }
 
   private async ask(machineId: MachineId, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number): Promise<SessionOutput> {

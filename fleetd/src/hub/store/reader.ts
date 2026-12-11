@@ -2,6 +2,7 @@
 // calls in order; a call goes to the one with the fewest waiting, so two long reads (the Time view's breakdown and
 // insights) run side by side.
 import { ToolError } from "../../shared/errors.ts";
+import { step } from "../../shared/timing.ts";
 import type { TimeJob } from "../time/reads.ts";
 import type { Upkept, UpkeepJob } from "../time/upkeep.ts";
 import type { Params } from "./db.ts";
@@ -62,7 +63,12 @@ export class Reader {
     return this.send((id) => ({ id, upkeep: job })) as Promise<Upkept>;
   }
 
+  /** One request to the worker with the fewest waiting: a step of the call being timed (shared/timing.ts), if one is. */
   private send(request: (id: number) => ReadRequest): Promise<unknown> {
+    return step("db", "read", () => this.post(request));
+  }
+
+  private post(request: (id: number) => ReadRequest): Promise<unknown> {
     const id = this.next++;
     const lane = this.lanes.reduce((a, b) => (b.waiting.size < a.waiting.size ? b : a));
     return new Promise((resolve, reject) => {

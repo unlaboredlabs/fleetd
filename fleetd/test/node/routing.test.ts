@@ -62,3 +62,17 @@ test("a hosted box's own `fleetd mac` sends mac_where and mac_send as its sessio
   }
   expect(sent).toHaveLength(2);
 });
+
+test("a session's share_port waits past the hub's own wait for its server to start; other calls keep the default", async () => {
+  const sent: [unknown, number | undefined][] = [];
+  const relay = new LeadRelay();
+  relay.call = async (frame, waitMs) => (sent.push([frame.call.op, waitMs]), { id: frame.id, result: { ok: true } });
+  const hooks = { relay, identify: () => ({ kind: "session" as const, session: "t1" }), maskFor: () => new Masker() };
+  await answerLine(line({ op: "share_port", port: 4173, command: "npm run preview" }), 42, hooks);
+  await answerLine(line({ op: "vault_items" }), 42, hooks);
+  // The hub waits up to 45 s for the machine to start the command and its port to answer (hub/share_links/tools.ts).
+  expect(sent).toEqual([
+    ["share_port", 60_000],
+    ["vault_items", undefined],
+  ]);
+});
