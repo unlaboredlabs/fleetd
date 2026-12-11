@@ -1,7 +1,8 @@
 // The first time this app opens a self-hosted workspace that has a bot but no model connected (`fleetd init` made the
 // bot; the app paired just now, no chat of it opened here before), it opens on Get started for whoever sets the
 // workspace up, on its model step, not on a chat whose lead can't start yet; Get started goes home to the chat by
-// itself once a model is in. Asked once per workspace in this app (kept.ts `opened`), never after Skip for now.
+// itself once a model is in. Asked once per workspace in this app (kept.ts `opened`), never after Skip for now. The
+// chat draws meanwhile (Status is the query its pill reads too), so a first open with a model waits on nothing.
 import { useEffect } from "react";
 import { useHub, useToolQuery } from "../../src/data/react";
 import { useHubRole } from "../admin/role";

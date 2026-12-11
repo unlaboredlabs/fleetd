@@ -237,12 +237,12 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const base = sheet ? { ...beneath, at: route.at } : route;
   const named = useNamesHub();
   const own = sheet || named;
-  // The first time this app opens a self-hosted workspace with a bot, nothing shows until it's known whether Get
-  // started opens instead of its chat (start/firstOpen.tsx).
+  // The first time this app opens a self-hosted workspace with a bot, its chat draws at once while beside it Status is
+  // asked whether Get started opens instead (start/firstOpen.tsx); going to a screen other than a chat ends the asking.
   const scope = useHub();
   const [firstOpen, setFirstOpen] = useState(() => asksFirst(scope, base.id === "home", readLast(route.at) !== null));
   const firstOpenDone = useCallback(() => setFirstOpen(false), []);
-  const asking = firstOpen && projects?.some((p) => p.hub === route.at) === true;
+  const asking = firstOpen && (base.id === "home" || base.id === "project") && projects?.some((p) => p.hub === route.at) === true;
   const homeRow = base.id === "home" && projects !== undefined ? homeProject(own ? projects.filter((p) => p.hub === route.at) : projects, readLast(own ? route.at : undefined)) : null;
   const home: Screen | null = homeRow === null ? null : { id: "project", project: routeOf(homeRow), message: null, at: homeRow.hub };
   const screen: Screen = useMemo(
@@ -497,12 +497,13 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                   <FirstRun onAddProject={() => go({ id: "projects.add" })} />
                 </Suspense>
               </div>
-            ) : asking ? (
-              <Suspense fallback={null}>
-                <FirstOpen onDone={firstOpenDone} />
-              </Suspense>
             ) : (
               <>
+                {asking ? (
+                  <Suspense fallback={null}>
+                    <FirstOpen onDone={firstOpenDone} />
+                  </Suspense>
+                ) : null}
                 <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
                 {shown.id === "project" ? null : (
                   // Keyed by the screen, so going elsewhere after an error opens that screen, not the card.
