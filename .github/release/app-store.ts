@@ -163,6 +163,31 @@ async function territories(appId: string): Promise<Territory[] | undefined> {
   });
 }
 
+/** The open (unsent) review submissions' items holding version `versionId`. */
+export const itemsOf = (items: Resource[], versionId: string): Resource[] =>
+  items.filter((i) => {
+    const d = i.relationships?.appStoreVersion?.data;
+    return d !== undefined && d !== null && !Array.isArray(d) && d.id === versionId;
+  });
+
+/** Takes version `versionId` out of every unsent review submission, and waits until it can be changed again. */
+async function detach(appId: string, versionId: string): Promise<void> {
+  const drafts = (await all(`/v1/reviewSubmissions?filter[app]=${appId}&filter[platform]=IOS&filter[state]=READY_FOR_REVIEW&limit=20`)).data;
+  for (const sub of drafts) {
+    const items = itemsOf((await all(`/v1/reviewSubmissions/${sub.id}/items?limit=50&include=appStoreVersion`)).data, versionId);
+    for (const item of items) {
+      await call("DELETE", `/v1/reviewSubmissionItems/${item.id}`);
+      say(`Took the version out of unsent review submission ${sub.id}, to change it.`);
+    }
+  }
+  for (let i = 0; i < 24; i++) {
+    const state = (await versions(appId)).find((x) => x.id === versionId)?.state;
+    if (state !== "READY_FOR_REVIEW") return;
+    await Bun.sleep(5_000);
+  }
+  throw new Error("the version stayed READY_FOR_REVIEW after it was taken out of its unsent review submission, so it can't be changed");
+}
+
 /** The review details without the demo password, for the summary. */
 const shown = (attrs: Record<string, unknown> | undefined) =>
   REVIEW_FIELDS.map((f) => `${f}: ${attrs?.[f] === undefined || attrs?.[f] === null || attrs?.[f] === "" ? "(empty)" : f === "demoAccountPassword" ? "(set)" : f === "notes" ? `${String(attrs[f]).length} characters` : String(attrs[f])}`).join("; ");
@@ -213,6 +238,12 @@ async function main(argv: string[]): Promise<number> {
     }
   } else {
     say(`Version being prepared: ${v.versionString} (${v.state}, release ${v.releaseType}).`);
+  }
+
+  if (v !== undefined && doing && v.state === "READY_FOR_REVIEW") {
+    // Added to a review submission an earlier run didn't send: App Store Connect locks it there (409 on any change), so
+    // take it out of that submission, wait until it can be changed again, and go on as for a fresh version.
+    await detach(a.id, v.id);
   }
 
   if (v !== undefined && doing) {
@@ -292,10 +323,7 @@ async function main(argv: string[]): Promise<number> {
     if (!sub) throw new Error("App Store Connect made no review submission");
   }
   const items = (await all(`/v1/reviewSubmissions/${sub.id}/items?limit=50&include=appStoreVersion`)).data;
-  const has = items.some((i) => {
-    const d = i.relationships?.appStoreVersion?.data;
-    return d && !Array.isArray(d) && d.id === v.id;
-  });
+  const has = itemsOf(items, v.id).length > 0;
   if (!has) {
     await call("POST", "/v1/reviewSubmissionItems", {
       data: {

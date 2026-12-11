@@ -1,7 +1,7 @@
 // The App Store submission's choices (.github/release/app-store.ts): which version to prepare, what the new version
 // takes over from the live one, and which countries to switch.
 import { expect, test } from "bun:test";
-import { editable, live, missing, pending, REVIEW_FIELDS, territoryChanges, versionOf, type Version } from "../../.github/release/app-store.ts";
+import { editable, itemsOf, live, missing, pending, REVIEW_FIELDS, territoryChanges, versionOf, type Version } from "../../.github/release/app-store.ts";
 
 const v = (versionString: string, state: string): Version => ({ id: versionString, versionString, state, releaseType: "MANUAL", createdDate: "" });
 
@@ -43,4 +43,11 @@ test("a version added to a review submission not yet sent is reused, not made ag
   const list = [v("0.9.300", "READY_FOR_REVIEW"), v("0.1.0", "READY_FOR_SALE")];
   expect(editable(list)?.versionString).toBe("0.9.300");
   expect(pending(list)).toBeUndefined();
+});
+
+test("the unsent submission's items holding the version are the ones taken out before it changes", () => {
+  const item = (id: string, version: string) => ({ id, type: "reviewSubmissionItems", relationships: { appStoreVersion: { data: { id: version, type: "appStoreVersions" } } } });
+  const items = [item("i1", "v2"), item("i2", "v1"), { id: "i3", type: "reviewSubmissionItems", relationships: { appStoreVersion: { data: null } } }];
+  expect(itemsOf(items, "v2").map((i) => i.id)).toEqual(["i1"]);
+  expect(itemsOf(items, "v9")).toEqual([]);
 });
