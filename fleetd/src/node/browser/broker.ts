@@ -805,6 +805,11 @@ export class BrowserBroker {
   }
 
   /** A session's meta with how many values it filled, after a fill. */
+  /** Notifies the in-box RTC bridge immediately when a session is sealed so URLs redact before any redirect or fill report. */
+  sealRtc(session: Session): void {
+    this.entryById(session.id)?.browser.rtcLink?.sealed(true);
+  }
+
   filledMeta(session: Session): void {
     session.recording?.to.filled(session.credentialsFilled);
     if (session.credentialsFilled > 0) this.entryById(session.id)?.browser.rtcLink?.sealed(true);

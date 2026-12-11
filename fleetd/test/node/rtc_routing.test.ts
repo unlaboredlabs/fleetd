@@ -105,4 +105,54 @@ describe("node/rtc browser_rtc routing across all screen kinds", () => {
     fireEnd();
     expect(closedCount).toBe(2);
   });
+
+  test("AndroidSessions.rtc routes to in-box rtcLink and closeRtcPeers closes it", async () => {
+    const { AndroidSessions } = await import("../../src/node/device/devices.ts");
+    const sessions = new AndroidSessions({
+      call: async () => ({}),
+      send: () => {},
+      secrets: () => [],
+      recordings: { open: () => ({ append: () => {}, filled: () => {}, end: async () => ({ files: [] }) }) },
+    } as never);
+    const received: unknown[] = [];
+    let closed = 0;
+    const fakeEntry = {
+      id: "A_hosted_1",
+      rtcLink: {
+        rtc: (f: unknown) => received.push(f),
+        closePeers: () => {
+          closed++;
+        },
+      },
+    };
+    (sessions as unknown as { sessions: Map<string, unknown> }).sessions.set("t1", fakeEntry);
+
+    expect(sessions.rtc({ sessionId: "A_hosted_1", peer: "p1", offer: "v=0", input: true })).toBe(true);
+    expect(received).toEqual([{ peer: "p1", offer: "v=0", input: true }]);
+    expect(sessions.rtc({ sessionId: "A_unknown", peer: "p2", offer: "v=0" })).toBe(false);
+
+    sessions.closeRtcPeers();
+    expect(closed).toBe(1);
+  });
+
+  test("seal() immediately notifies broker.sealRtc before filledMeta", async () => {
+    const { seal } = await import("../../src/node/browser/credentials.ts");
+    let sealedCalled = false;
+    const fakeBroker = {
+      credentials: { filled: () => {} },
+      policy: async () => {},
+      sealRtc: () => {
+        sealedCalled = true;
+      },
+    };
+    const fakeSession = {
+      id: "B_seal_1",
+      threadId: "t1",
+      credentialsFilled: 0,
+      addSecret: () => {},
+    };
+    seal(fakeBroker as never, fakeSession as never, "password", "SuperSecret123");
+    expect(sealedCalled).toBe(true);
+    expect(fakeSession.credentialsFilled).toBe(1);
+  });
 });
