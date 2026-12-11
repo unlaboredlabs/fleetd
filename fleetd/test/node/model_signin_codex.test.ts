@@ -112,7 +112,7 @@ test("logout or a new sign-in during renewal wins, and provider refusals never e
 });
 
 // No install or user configuration. Run only on a machine with the tested CLI.
-const binary = Bun.which("codex");
+const binary = process.env.FLEETD_CODEX_BIN;
 const env = { HOME: root, CODEX_HOME: root, PATH: "/usr/bin:/bin" };
 const available = binary && Bun.spawnSync([binary, "--version"], { env, cwd: root }).stdout.toString().trim() === "codex-cli 0.177.1";
 
