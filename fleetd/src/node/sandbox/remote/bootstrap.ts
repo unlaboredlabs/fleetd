@@ -183,9 +183,10 @@ export async function firstWord(link: WebDuplex): Promise<"bootstrap" | "guest" 
 export type Delivered = { way: "template" | "kept" | "address" | "link"; cause?: string };
 
 /** What the box's first message on a fresh link says (`firstWord`, read whole): the bootstrap, or the guest with the
- * protocol and build its hello names (../mux.ts GUEST_PROTOCOL; `version` is undefined from a guest before it said
- * one). Undefined when the link closed first. */
-export type Greeting = { kind: "bootstrap" } | { kind: "guest"; protocol?: number; version?: string };
+ * protocols and build its hello names (../mux.ts GUEST_PROTOCOL, its session host's ../../runner/host_link.ts
+ * PROTOCOL; `hostProtocol` and `version` are undefined from a guest before it said them). Undefined when the link
+ * closed first. */
+export type Greeting = { kind: "bootstrap" } | { kind: "guest"; protocol?: number; hostProtocol?: number; version?: string };
 
 export async function greeting(link: WebDuplex): Promise<Greeting | undefined> {
   const reader = link.readable.getReader();
@@ -200,15 +201,19 @@ export async function greeting(link: WebDuplex): Promise<Greeting | undefined> {
 }
 
 /** The hello in the guest's first frame (a DATA frame on the control channel), when it is one. */
-function hello(bytes: Uint8Array): { protocol?: number; version?: string } {
+function hello(bytes: Uint8Array): { protocol?: number; hostProtocol?: number; version?: string } {
   if (bytes.length < 9 || bytes[0] !== FRAME.DATA) return {};
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const length = v.getUint32(5);
   if (v.getUint32(1) !== 0 || bytes.length < 9 + length) return {};
   try {
-    const m = JSON.parse(new TextDecoder().decode(bytes.subarray(9, 9 + length))) as { op?: unknown; protocol?: unknown; version?: unknown };
+    const m = JSON.parse(new TextDecoder().decode(bytes.subarray(9, 9 + length))) as { op?: unknown; protocol?: unknown; hostProtocol?: unknown; version?: unknown };
     if (m.op !== "hello") return {};
-    return { ...(typeof m.protocol === "number" ? { protocol: m.protocol } : {}), ...(typeof m.version === "string" ? { version: m.version } : {}) };
+    return {
+      ...(typeof m.protocol === "number" ? { protocol: m.protocol } : {}),
+      ...(typeof m.hostProtocol === "number" ? { hostProtocol: m.hostProtocol } : {}),
+      ...(typeof m.version === "string" ? { version: m.version } : {}),
+    };
   } catch {
     return {};
   }

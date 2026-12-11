@@ -309,7 +309,7 @@ describe("a box whose image starts the guest", () => {
     expect(() => stageArgv(keep, "'; fleetd_probe; '")).toThrow("SHA-256");
   });
 
-  test("a guest's first message says its protocol and build; the bootstrap's says it is the bootstrap", async () => {
+  test("a guest's first message says its protocols and build; the bootstrap's says it is the bootstrap", async () => {
     const link = (...messages: (string | Uint8Array)[]): Duplex => {
       const readable = new ReadableStream<Uint8Array>({
         start(c) {
@@ -320,8 +320,8 @@ describe("a box whose image starts the guest", () => {
       return { readable, writable: new WritableStream(), closed: new Promise(() => {}), close() {} } as unknown as Duplex;
     };
     const hello = (m: Record<string, unknown>) => frame(FRAME.DATA, 0, Buffer.from(JSON.stringify(m)));
-    expect(await greeting(link(hello({ op: "hello", protocol: GUEST_PROTOCOL, version: "0.0.0-cloud+abc1234", host: null })))).toEqual({ kind: "guest", protocol: GUEST_PROTOCOL, version: "0.0.0-cloud+abc1234" });
-    // A guest from before builds said theirs.
+    expect(await greeting(link(hello({ op: "hello", protocol: GUEST_PROTOCOL, hostProtocol: 3, version: "0.0.0-cloud+abc1234", host: null })))).toEqual({ kind: "guest", protocol: GUEST_PROTOCOL, hostProtocol: 3, version: "0.0.0-cloud+abc1234" });
+    // A guest from before builds said theirs and their session host's protocol.
     expect(await greeting(link(hello({ op: "hello", protocol: GUEST_PROTOCOL, host: null })))).toEqual({ kind: "guest", protocol: GUEST_PROTOCOL });
     expect(await greeting(link(hello({ op: "hello", protocol: 2, version: "9.9.9", host: null })))).toEqual({ kind: "guest", protocol: 2, version: "9.9.9" });
     // Frames that aren't a hello on the control channel say only that it is the guest.

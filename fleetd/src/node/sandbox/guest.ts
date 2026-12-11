@@ -36,7 +36,7 @@
 // "timeoutSec","scrub","root"?}` (`root`: the node's own command, never run as the agent's user) and `{"id":n,"op":"cancel","run"}`, and for a box without the node's files (hosted)
 // `{"id":n,"op":"write","path","data":base64,"append"?,"mode"?}` and `{"id":n,"op":"read","path","offset","max"}`
 // (answers `{"data":base64,"size"}`), and `{"id":n,"op":"ping"}` (any answer: it still answers); guest → node `{"id":n,"ok":{…}}` or
-// `{"id":n,"error":"…"}`, on every link first `{"op":"hello","protocol":n,"version":v,"host":{"protocol","refused","lines"}|null}`
+// `{"id":n,"error":"…"}`, on every link first `{"op":"hello","protocol":n,"hostProtocol":n,"version":v,"host":{"protocol","refused","lines"}|null}`
 // (`version`: the build's own, `fleetd --version`'s; a guest before it said none),
 // `{"op":"hostLines","n":n}`: the session host has taken the node's first n lines, and `{"op":"dial","channel"[,"error"]}`.
 // In a hosted box, `{"id":n,"op":"tailnet","suffix":s|null}` switches the team's tailnet in the box on or off
@@ -52,7 +52,7 @@ import { timingSafeEqual } from "node:crypto";
 import { selfArgv } from "../util.ts";
 import { VERSION } from "../../shared/version.ts";
 import { SECRET_HEADER } from "../../sandbox/providers/common.ts";
-import { COMMAND as SESSION_HOST, hostAlive, readRegistration, type Registration } from "../runner/host.ts";
+import { COMMAND as SESSION_HOST, hostAlive, PROTOCOL as HOST_PROTOCOL, readRegistration, type Registration } from "../runner/host.ts";
 import { GUEST_PROTOCOL, HOST, type HostInfo, Mux, NODE_CHANNELS, READ_CHUNK, type Target } from "./mux.ts";
 import { BoxTailnet } from "./tailnet_box.ts";
 
@@ -199,7 +199,7 @@ export class Guest {
     });
     this.#mux = mux;
     const h = this.#live();
-    mux.control({ op: "hello", protocol: GUEST_PROTOCOL, version: VERSION, host: h ? { ...h.info, lines: h.pipe.lines } : null });
+    mux.control({ op: "hello", protocol: GUEST_PROTOCOL, hostProtocol: HOST_PROTOCOL, version: VERSION, host: h ? { ...h.info, lines: h.pipe.lines } : null });
     const held = [...this.#held];
     this.#held.clear();
     for (const c of held) (clearTimeout(c.timer), c.open(mux));
