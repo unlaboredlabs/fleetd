@@ -8,9 +8,8 @@ WebAssembly; a page that loads from anywhere else needs that origin added there.
 with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (two sentences for a reader who
 doesn't know the term, then the loop shown with the app's own pieces in `factory/`, wired together, one under another below 1250 px), why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
-agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up,
-and the hero's Start free (beside Download for Mac, two equal doors), go to the cloud's web app, app.fleetd.dev, at
-`/?sign-in` or `/?sign-up`: signed out, it goes straight on to that page of accounts.fleetd.dev (app/desktop/src/web,
+agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
+go to the cloud's web app, app.fleetd.dev, at `/?sign-in` or `/?sign-up`: signed out, it goes straight on to that page of accounts.fleetd.dev (app/desktop/src/web,
 session.ts's doorOf); signed in, the app opens. The models section's marks are each company's own (Anthropic's press kit, Google's own
 sites, OpenAI's brand kit), unaltered but for a crop to the mark: the colour ones in `brand/models/`, the one-colour ones
 inline in the text colour. The pricing page's estimate and its per-hour or per-month prices run on the same live
