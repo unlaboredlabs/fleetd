@@ -642,7 +642,7 @@ export type AiModel = {
   refused?: string;
 };
 
-/** Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked. */
+/** Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked. */
 export type AiModelAddInput = {
   company: AiCompany;
   /** The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`. Behind a proxy's routing

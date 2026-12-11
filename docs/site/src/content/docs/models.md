@@ -59,8 +59,10 @@ routing variants aren't listed; add any of them by ID (below). Each model has a 
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
 Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
 
-To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. fleetd makes one
-tiny call on it and saves it only if that works; otherwise it shows the provider's own words. An ID behind your proxy's
+To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. When the
+workspace's key has a models list that names the ID, fleetd adds it at once, with no paid call. Otherwise it makes one
+tiny call on it and saves it only if that works; if not, it shows the provider's own words, and says plainly when the
+call was turned down for credit or billing rather than for the ID. An ID behind your proxy's
 routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed. For
 Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-neon`, `openai/cyber/gpt-7`). An added
 ID runs even when the provider's models list leaves it out. **Remove** beside an added ID takes it off the list.

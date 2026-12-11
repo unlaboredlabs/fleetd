@@ -132,7 +132,6 @@
 .more {
   margin: 0 var(--space-4);
   padding: 6px 0 8px;
-  border-top: 1px solid var(--hairline);
 }
 /* Who taught a bot's line: one quiet line under its words. */
 .author {
@@ -184,10 +183,7 @@
 .meterCompact .fill {
   display: block;
 }
-/* Entries read as a group's rows: a hairline between two, their actions and where they came from under the pointer. */
-.card + .card {
-  border-top: 1px solid var(--hairline);
-}
+/* Entries read as a group's rows, apart by their room alone; their actions and where they came from under the pointer. */
 .cardActions {
   align-items: center;
   opacity: 0;
