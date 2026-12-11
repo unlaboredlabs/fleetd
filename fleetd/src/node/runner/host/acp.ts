@@ -24,8 +24,9 @@ import type { DecidedBy, ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
 import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
-import { type AcpSpec, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { bareText, classify as fxClassify, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
+import { shortName } from "../../../shared/ai_models.ts";
+import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
+import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -260,6 +261,22 @@ export const COMPACTED_FROM = 50_000;
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
+/**
+ * What the agent is told it runs on: the model this session launched with and the harness running it, as Claude Code
+ * tells a claude session its own. A lead asked what model or harness it is answers from this, never from a Leads pick,
+ * an instruction or a memory that says what it was meant to run on.
+ */
+export function identityText(spec: Pick<AcpSpec, "agent" | "model">): string {
+  const fx = spec.agent === "fx";
+  const id = (fx ? fxModel(spec.model) : agyModel(spec.model)) ?? spec.model;
+  const harness = fx ? "fx, fleetd's agent harness for OpenAI's models" : "Google Antigravity's agent (agy)";
+  const model = id ? `You are powered by the model named ${shortName(id)}. The exact model ID is ${id}. ` : "";
+  return (
+    `${model}You run in ${harness}: you are not Claude and not Claude Code. Asked what model or harness you run on, ` +
+    "say this, whatever a setting, an instruction or memory says you were meant to run on."
+  );
+}
+
 /** agy's own command that compacts its conversation now: it asks the model for a continuation summary and goes on from
  * that alone. Sent while a turn runs, agy ends that turn's prompt after the step under way, then compacts. */
 export const COMPACT = "/compact";
@@ -360,6 +377,9 @@ export class AcpDriver {
   readonly #promptSha: string;
   /** Updated system instructions prepended to the next user turn after `session/resume` when the prompt changed or no hash was recorded. */
   #pendingSystemNote: string | undefined;
+  /** The model the agent runs on when it isn't the one asked for (its account isn't offered that one), in words that
+   * supersede the system prompt's: carried with the next turn's system note. */
+  #ranOn: string | undefined;
   /** Runs currently carrying `#pendingSystemNote`; `.prompt-sha` is recorded only once one completes. */
   readonly #deliveringPromptRuns = new Set<string>();
 
@@ -378,7 +398,8 @@ export class AcpDriver {
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
-    this.#renderedPrompt = spec.systemPrompt ? `${spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    const own = `${identityText(spec)}\n\n${ACP_TURN_PROMPT}`;
+    this.#renderedPrompt = spec.systemPrompt ? `${spec.systemPrompt.trimEnd()}\n\n${own}` : own;
     this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
   }
 
@@ -629,7 +650,15 @@ export class AcpDriver {
     const model = option("model");
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
       if (values(model).includes(this.spec.model)) set(model, this.spec.model);
-      else this.warn(`model ${this.spec.model} isn't offered to this account; it runs on ${model.currentValue}`);
+      else {
+        this.warn(`model ${this.spec.model} isn't offered to this account; it runs on ${model.currentValue}`);
+        // What it was told it runs on is not what runs: the next turn carries the truth.
+        const actual = str(model.currentValue);
+        if (actual) {
+          this.#ranOn = `## The model you run on\n${this.spec.model} isn't offered to this account, so this session runs on another. ${identityText({ ...this.spec, model: actual })}`;
+          this.#queueSystemNote();
+        }
+      }
     }
     const thought = option("thought_level");
     if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
@@ -741,7 +770,8 @@ export class AcpDriver {
   }
 
   #queueSystemNote(): void {
-    this.#pendingSystemNote = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
+    const note = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
+    this.#pendingSystemNote = this.#ranOn === undefined ? note : `${note}\n\n${this.#ranOn}`;
   }
 
   #prompt(runId: string, text: string): unknown {

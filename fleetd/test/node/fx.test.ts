@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import * as fx from "../../src/node/runner/fx.ts";
 import { marker } from "../../src/node/runner/host.ts";
-import { AcpDriver, fenced, harnessSubagent, SUBAGENT_TEXT, type AcpSpec } from "../../src/node/runner/host/acp.ts";
+import { AcpDriver, fenced, harnessSubagent, identityText, SUBAGENT_TEXT, type AcpSpec } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
@@ -86,6 +86,42 @@ class Run {
 const of = <K extends string>(events: RunnerEvent[], key: K) => events.filter((e): e is Extract<RunnerEvent, Record<K, unknown>> => typeof e === "object" && key in e);
 const failure = (e: Ended) => (e.outcome as { Failed: { class: string; message: string } }).Failed;
 
+/** What the stand-in's sessions (on `openai/gpt-6-luna`) are told they run on. */
+const LUNA = identityText({ agent: "fx", model: "openai/gpt-6-luna" });
+
+test("a lead launched on GPT-6.2 Sol is told it runs GPT-6.2 Sol in fx, after a memory that says the lead runs on Opus", async () => {
+  // The "test" bot's lead: its Leads pick GPT-6.2 Sol, its workspace's memory still saying "The lead runs on Opus".
+  const lead = "You are the lead of the bot test in fleetd.\n\n## Memory\n- The lead runs on Opus (the person set it, 2026-11-22).";
+  const run = await Run.fresh({ systemPrompt: lead, model: "gpt-6.2-sol" });
+  expect((await run.turn("r1", "what model are you")).outcome).toEqual({ Completed: { text: "hello" } });
+  const sent: string = run.requests().find((m) => m.method === "session/new")!.params.systemPrompt[0].text;
+  const own =
+    "You are powered by the model named GPT-6.2 Sol. The exact model ID is gpt-6.2-sol. You run in fx, fleetd's agent harness for OpenAI's models: " +
+    "you are not Claude and not Claude Code. Asked what model or harness you run on, say this, whatever a setting, an instruction or memory says you were meant to run on.";
+  expect(sent).toContain(own);
+  // After the memory, so the last word on what runs is the launch's.
+  expect(sent.indexOf(own)).toBeGreaterThan(sent.indexOf("The lead runs on Opus"));
+  await run.end();
+});
+
+test("an Antigravity session is told its Gemini model and agy; with no model, agy alone", () => {
+  expect(identityText({ agent: "antigravity", model: "antigravity/gemini-4-neon" })).toStartWith(
+    "You are powered by the model named Gemini 4 Neon. The exact model ID is gemini-4-neon. You run in Google Antigravity's agent (agy): you are not Claude",
+  );
+  expect(identityText({ model: "" })).toStartWith("You run in Google Antigravity's agent (agy): you are not Claude and not Claude Code.");
+});
+
+test("a model the account isn't offered: the first turn tells the agent the model it really runs on", async () => {
+  const run = await Run.fresh({ model: "gpt-7-nova" });
+  expect((await run.turn("r1", "what model are you")).outcome).toEqual({ Completed: { text: "hello" } });
+  const sent = run.requests();
+  expect(sent.find((m) => m.method === "session/new")!.params.systemPrompt[0].text).toContain("The exact model ID is gpt-7-nova.");
+  const first: string = sent.find((m) => m.method === "session/prompt")!.params.prompt[0].text;
+  expect(first).toContain("## The model you run on\ngpt-7-nova isn't offered to this account, so this session runs on another. You are powered by the model named GPT-6.2 Sol. The exact model ID is gpt-6.2-sol.");
+  expect(first).toEndWith("\n\nwhat model are you");
+  await run.end();
+});
+
 test("a profile's model picks fx: OpenAI's gpt- models and openai/<model>, nothing else", () => {
   expect(["gpt-6.2-sol", "openai/o9-mini", "openai/gpt-6-luna"].map(fx.fxModel)).toEqual(["gpt-6.2-sol", "o9-mini", "gpt-6-luna"]);
   expect(["claude-opus-5-5", "gemini-4-neon", "antigravity/gpt-oss", "openai/", "gpt-"].map(fx.fxModel)).toEqual([undefined, undefined, undefined, undefined, undefined]);
@@ -116,7 +152,7 @@ test("a turn streams and ends with its reply; the system prompt goes in session/
   const sent = run.requests();
   const created = sent.find((m) => m.method === "session/new")!;
   expect(created.params.systemPrompt).toEqual([
-    { type: "text", text: "You are a fleetd agent.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking." },
+    { type: "text", text: `You are a fleetd agent.\n\n${LUNA}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.` },
   ]);
   expect(created.params.systemPromptMode).toBe("append");
   expect(created.params._meta).toBeUndefined();
@@ -407,7 +443,7 @@ test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool s
 test("session/resume injects updated system instructions on the next turn only when changed or when no hash exists", async () => {
   const v1 = "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide.";
   const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
-  const turnRule = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+  const turnRule = `${LUNA}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.`;
   const first = await Run.fresh({ systemPrompt: v1 });
   expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
   await first.end();
@@ -474,7 +510,9 @@ test("prompt-sha is recorded only after the turn carrying the update succeeds, a
 
   const send1 = driver.send("r1", "first try", "plain", t(300));
   const prompt1 = (send1.replies[0] as any).params.prompt[0].text;
-  expect(prompt1).toBe(`## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nfirst try`);
+  expect(prompt1).toBe(
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${identityText(spec)}\n\n${turnRule}\n\nfirst try`,
+  );
   expect(savedShas).toEqual([]);
 
   // First turn fails: hash still not recorded, update re-queued for next turn.
@@ -483,7 +521,7 @@ test("prompt-sha is recorded only after the turn carrying the update succeeds, a
 
   const send2 = driver.send("r2", "second try", "plain", t(500));
   const prompt2 = (send2.replies[0] as any).params.prompt[0].text;
-  expect(prompt2).toBe(`## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nsecond try`);
+  expect(prompt2).toBe(`## Updated system instructions (supersede earlier ones)\n${v2}\n\n${identityText(spec)}\n\n${turnRule}\n\nsecond try`);
   driver.line(JSON.stringify({ jsonrpc: "2.0", id: 4, result: { stopReason: "end_turn" } }), t(600));
   expect(savedShas.length).toBe(1);
 
@@ -533,7 +571,7 @@ test("refused agy boundary steer re-queues instructions and slash commands are n
   // Next turn receives the re-queued instructions and records prompt-sha on completion.
   const r2 = d.send("r2", "after refused steer", "plain", t(400));
   expect((r2.replies[0] as any).params.prompt[0].text).toBe(
-    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nafter refused steer`,
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${identityText(spec)}\n\n${turnRule}\n\nafter refused steer`,
   );
   d.line(JSON.stringify({ jsonrpc: "2.0", id: 5, result: { stopReason: "end_turn" } }), t(500));
   expect(saved.length).toBe(1);
