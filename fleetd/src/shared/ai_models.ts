@@ -324,8 +324,9 @@ export function enabledOf(models: readonly AiCatalogModel[], overrides: Readonly
 }
 
 /**
- * `served` with the model IDs added in Settings › AI: each worked on one real call when it was added, so a models list
- * that leaves it out (a proxy's, behind a routing prefix) doesn't stop a task on it.
+ * `served` with the model IDs added in Settings › AI: each was checked when it was added, either on one real call or as
+ * a chat model the key's own models list names exactly, so a models list that leaves it out (a proxy's, behind a
+ * routing prefix) doesn't stop a task on it.
  */
 export function servedWithCustom(served: ServedModels, custom: readonly string[]): ServedModels {
   const out: ServedModels = { ...served };

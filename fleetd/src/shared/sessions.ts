@@ -467,7 +467,12 @@ export type BaseError = { kind: BaseErrorKind; message: string };
 /** Where a writer's worktree branch started. `ref` is Rust's `base_ref`. */
 export type WorktreeBase = { ref: string; sha: string; fetchedAt?: Timestamp; error?: BaseError; forkBehind?: number };
 
-export type ApiModel = { id: string; displayName?: string };
+/**
+ * One model a key's models list names. `chat` when the list itself says it answers a chat turn (Gemini's
+ * `supportedGenerationMethods` has `generateContent`; Anthropic's own Models API lists only Messages models), so Add a
+ * model ID may add it with no test call; absent when the list doesn't say (OpenAI's, a proxy's, an older node's).
+ */
+export type ApiModel = { id: string; displayName?: string; chat?: true };
 
 /** One commit on the default branch's own line. */
 export type GitCommit = {
