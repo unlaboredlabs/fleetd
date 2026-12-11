@@ -3,7 +3,7 @@
 import type { StartRepo, StartView } from "./model";
 
 // The code as the cloud mints it: one long token, which the line has to wrap.
-const LINE = "curl -fsSL https://fleetd.sh | sh -s -- --join https://sam.fleetd.dev --code fle_q7k4m2xdw9pt3vbn6hc8rj5ysa2ezu4gkf7lwo3xmd6ncp";
+const LINE = "curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=fle_q7k4m2xdw9pt3vbn6hc8rj5ysa2ezu4gkf7lwo3xmd6ncp sh -s -- --join https://sam.fleetd.dev";
 
 const REPOS: readonly StartRepo[] = [
   { owner: "sam-dev", name: "notes-api", pushed: "Today" },

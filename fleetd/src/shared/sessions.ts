@@ -455,6 +455,9 @@ export type RunnerInfo = {
   /** The file the machine's own Claude key comes from (`~/.fleetd/claude.env`), when one sets it: a refused key is
    * fixed there, not with `claude auth login`. */
   loginFile?: string;
+  /** Claude Code isn't on the machine, and its node installs it at the first Claude session (runner/claude_first.ts),
+   * which then runs on the Claude account the workspace sealed to it: nothing holds the machine back. */
+  installsOnUse?: boolean;
 };
 
 export type BaseErrorKind = "offline" | "auth" | "no_access" | "no_ssh" | "no_default_branch" | "no_remote" | "failed";

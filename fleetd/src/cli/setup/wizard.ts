@@ -13,6 +13,9 @@ import * as tty from "../tty.ts";
 import { Checklist } from "./checklist.ts";
 import { claudeLogin } from "./claude_login.ts";
 import { ensureGh } from "./gh_join.ts";
+import * as antigravity from "../../node/runner/antigravity.ts";
+import * as fx from "../../node/runner/fx.ts";
+import { JOIN_USES_ALL, JOIN_USES_FILE, type JoinUses, joinUsesOf } from "../../shared/node_link.ts";
 import { asOwner, claudeKey } from "./connect_steps.ts";
 import { type Added, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
 import { setupRows } from "../../node/agents_mac/rows.ts";
@@ -320,11 +323,6 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
     return 1;
   }
   list.sectionHeader("Worker");
-  // The join refused a machine without Claude Code, and Get started asks about Claude only in its next step (S2).
-  if (!opts.mac && !(await ensureClaude(list))) {
-    list.outro(list.needsYou(), JOIN_AGAIN);
-    return 1;
-  }
   list.start(`Joining ${hub.trim()}`);
   capture();
   let added: Added | undefined;
@@ -354,8 +352,7 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
     macRows(list, hubNameOf(hub.trim()));
     return workerEnd(list, "This Mac is the agents' Mac now.", true);
   }
-  await workerClaude(ui, list, added);
-  await ensureGh(list, (prompt) => ui.offerToRun(list, prompt));
+  await setUpUses(ui, list, added, keptUses(added.layout.nodeHome));
   return workerEnd(list, "This machine is a worker now.", true);
 }
 
@@ -393,10 +390,72 @@ async function repairWorker(opts: InitOptions, ui: Ui, list: Checklist, joined: 
   } else {
     nodeLine(list, title, added, `connected to ${joined.hub}`);
     notes(list, said);
-    await workerClaude(ui, list, added);
-    await ensureGh(list, (prompt) => ui.offerToRun(list, prompt));
+    await setUpUses(ui, list, added, keptUses(added.layout.nodeHome));
   }
   return workerEnd(list, "This machine is a worker.", true);
+}
+
+/** What the workspace this machine joined said it uses (the hub's welcome, kept by node/index.ts); a hub too old to say,
+ * or a file that can't be read, leaves the old answer: Claude Code, its login, and gh. */
+export function keptUses(nodeHome: string): JoinUses {
+  try {
+    return joinUsesOf(JSON.parse(readFileSync(join(nodeHome, JOIN_USES_FILE), "utf8"))) ?? JOIN_USES_ALL;
+  } catch {
+    return JOIN_USES_ALL;
+  }
+}
+
+export type SetUpDeps = {
+  readonly claude: (list: Checklist) => Promise<boolean>;
+  readonly findClaude: () => string | undefined;
+  readonly fx: () => Promise<string>;
+  readonly agy: () => Promise<string>;
+  readonly gh: (list: Checklist, offer: (prompt: string) => Promise<boolean>) => Promise<void>;
+  readonly workerClaude: typeof workerClaude;
+};
+
+const realSetUp: SetUpDeps = {
+  claude: (list) => ensureClaude(list),
+  findClaude: () => findClaude(),
+  fx: () => fx.ensure(),
+  agy: () => antigravity.ensure(),
+  gh: (list, offer) => ensureGh(list, offer),
+  workerClaude,
+};
+
+/**
+ * What this machine's agents run with, for the models its workspace uses and nothing else: Claude Code and its login
+ * only for Claude (and the login only when the workspace seals no Claude account to its machines), fx for OpenAI,
+ * Antigravity for Google, and gh only when a bot's repo is on GitHub. A person who connected only OpenAI isn't sent
+ * through Claude Code's login. A company connected later installs its program at its first session (node/sessions).
+ */
+export async function setUpUses(ui: Ui, list: Checklist, added: Added, uses: JoinUses, deps: SetUpDeps = realSetUp): Promise<void> {
+  if (uses.models.includes("claude")) {
+    let machine = added;
+    if (machine.claude === "") {
+      const bin = (await deps.claude(list)) ? deps.findClaude() : undefined;
+      machine = bin === undefined ? machine : { ...machine, claude: bin, loggedIn: false };
+    }
+    if (machine.claude !== "") {
+      await deps.workerClaude(ui, list, machine, uses.claudeLogin === true || machine.loggedIn ? undefined : "the workspace's Claude account");
+    }
+  }
+  for (const [company, title, ensure] of [
+    ["openai", "fx for OpenAI's models", deps.fx],
+    ["google", "Antigravity for Google's models", deps.agy],
+  ] as const) {
+    if (!uses.models.includes(company)) continue;
+    list.start(`Installing ${title}`);
+    try {
+      const at = await ensure();
+      const home = process.env.HOME ?? "";
+      list.done(`Installing ${title}`, `at ${home !== "" && at.startsWith(home) ? `~${at.slice(home.length)}` : at}`);
+    } catch (error) {
+      // Not a failure: the machine's first session that needs it tries again.
+      list.warn(title, `${(error as Error).message}; it tries again at the first session that needs it`);
+    }
+  }
+  if (uses.gh) await deps.gh(list, (prompt) => ui.offerToRun(list, prompt));
 }
 
 /** Where the machine's claude is, as the join's probe looks for it (machine_plan.ts probeCommand); undefined: none. */
@@ -414,8 +473,8 @@ async function runClaudeInstall(): Promise<{ readonly ok: boolean; readonly said
 }
 
 /**
- * Claude Code on this machine before it joins, installed by the join itself when it has none: fleetd runs its agents
- * through it. False, with the checklist's line and its fix, when it isn't there afterwards.
+ * Claude Code on a machine joining a workspace that runs Claude, installed by the join itself when it has none: fleetd
+ * runs its Claude agents through it. False, with the checklist's line and its fix, when it isn't there afterwards.
  */
 export async function ensureClaude(
   list: Checklist,
@@ -429,7 +488,7 @@ export async function ensureClaude(
     list.done(title, `${CLAUDE_TESTED}: fleetd runs its agents through it`);
     return true;
   }
-  list.failed(title, tried.said === "" ? "Claude Code's installer didn't finish" : tried.said, `run ${CLAUDE_INSTALL}, then paste the join line again`);
+  list.failed(title, tried.said === "" ? "Claude Code's installer didn't finish" : tried.said, `run ${CLAUDE_INSTALL}, then run fleetd init again`);
   return false;
 }
 

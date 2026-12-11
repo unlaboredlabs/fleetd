@@ -4,7 +4,7 @@
 import { ioMessage } from "../cli/common.ts";
 import { refreshOwnUnit } from "../cli/setup/units.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { chmodSync, type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { runNodeAction } from "./actions/index.ts";
@@ -43,7 +43,7 @@ import { broker, screenHooks } from "./browser/index.ts";
 import { router as screens } from "./device/router.ts";
 import { sandboxesOf } from "./sandbox/hosted.ts";
 import { keepTokens, useGithubTokens } from "./repos/github.ts";
-import { CAP_AGENTS_MAC } from "../shared/node_link.ts";
+import { CAP_AGENTS_MAC, JOIN_USES_FILE } from "../shared/node_link.ts";
 import { CAP_RUNNER, RUNNER_NAME } from "../shared/sandbox.ts";
 import { router as sessionRoute } from "./session_route/index.ts";
 import { ANSWER_WAIT_MS, HEALTH_WAIT_SECS, markAnswered, markUp } from "../update/finish.ts";
@@ -369,7 +369,15 @@ async function enrollNode(home: string, config: NodeConfig, enrollToken: string)
       machineFingerprint: machineFingerprint(),
       enrollToken,
       joinWithinMs: JOIN_WAIT_MS,
-      onEnrolled: (machineId) => {
+      onEnrolled: (machineId, uses) => {
+        // What the workspace said this machine sets up, for the fleetd init --join that ran this (cli/setup/wizard.ts).
+        // A hub too old to say leaves none, so an earlier join's answer isn't read as this one's.
+        try {
+          if (uses !== undefined) writeFileSync(join(home, JOIN_USES_FILE), `${JSON.stringify(uses)}\n`);
+          else rmSync(join(home, JOIN_USES_FILE), { force: true });
+        } catch (error) {
+          console.warn(`cannot keep what the workspace uses: ${String(error)}`);
+        }
         const renamed = machineId !== config.machineId && isMachineId(machineId);
         const name = renamed && config.name === config.machineId ? machineId : config.name;
         try {
