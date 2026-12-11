@@ -35,12 +35,14 @@ build() {
 
 built() { [[ -f $STAMP && $(cat "$STAMP") == "$(head_sha)" ]]; }
 
-# libfaketime's LD_PRELOAD, where it is installed: the lab's processes pass it on (tests/lab/factory/kit.ts).
+# libfaketime's LD_PRELOAD, where it is installed, as `env` arguments in the array FAKETIME_ENV (empty where it isn't):
+# the lab's processes pass it on (tests/lab/factory/kit.ts). An array, as FROZEN holds a space.
+FAKETIME_ENV=()
 faketime_env() {
   local lib
   for lib in /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 /usr/lib/aarch64-linux-gnu/faketime/libfaketime.so.1 /usr/lib/faketime/libfaketime.so.1; do
     if [[ -f $lib ]]; then
-      echo "LD_PRELOAD=$lib FAKETIME=$FROZEN FAKETIME_DONT_RESET=1"
+      FAKETIME_ENV=("LD_PRELOAD=$lib" "FAKETIME=$FROZEN" "FAKETIME_DONT_RESET=1")
       return
     fi
   done
@@ -61,6 +63,7 @@ field() { node -e 'process.stdout.write(String(JSON.parse(require("fs").readFile
 run() {
   mkdir -p "$DIR"
   : >"$LOG"
+  faketime_env
   if built; then
     say "The app is built (1 of 3)."
   else
@@ -70,8 +73,7 @@ run() {
 
   say "Starting a throwaway hub with sample data (2 of 3)..."
   # Its own process group, so the session's end can't kill it outright: the watchdog below stops it by SIGTERM.
-  # shellcheck disable=SC2046
-  env $(faketime_env) FLEETD_BIN="$REPO/fleetd/dist/fleetd" FLEETD_LAB="$DIR/lab-root" \
+  env ${FAKETIME_ENV[@]+"${FAKETIME_ENV[@]}"} FLEETD_BIN="$REPO/fleetd/dist/fleetd" FLEETD_LAB="$DIR/lab-root" \
     setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR/lab" 127.0.0.1 >>"$LOG" 2>&1 </dev/null &
   local lab=$!
   echo "$lab" >"$DIR/lab.pid"
@@ -86,8 +88,7 @@ run() {
   say "Opening the app (3 of 3)..."
   local key
   key=$(cat "$(field fleetdHome)/person.key")
-  # shellcheck disable=SC2046
-  env $(faketime_env) FLEETD_HOME="$DIR/app-home" FLEETD_HUB_URL="$(field hubUrl)" FLEETD_AGENT_KEY="$key" TZ=UTC \
+  env ${FAKETIME_ENV[@]+"${FAKETIME_ENV[@]}"} FLEETD_HOME="$DIR/app-home" FLEETD_HUB_URL="$(field hubUrl)" FLEETD_AGENT_KEY="$key" TZ=UTC \
     "$REPO/app/desktop/node_modules/.bin/electron" --no-sandbox "$REPO/app/desktop" >>"$DIR/app.log" 2>&1 </dev/null &
   local app=$!
   sleep 5
@@ -100,6 +101,7 @@ run() {
 # its hub, node and their sessions by PID (phoneLab.ts). What is left of its own group after 30 s is killed.
 watchdog() {
   local lab=$1 owner=$2
+  # shellcheck disable=SC2016 # its own script: $1, $2 and $3 are its arguments
   setsid bash -c '
     while kill -0 "$2" 2>/dev/null; do sleep 2; done
     kill -TERM "$1" 2>/dev/null

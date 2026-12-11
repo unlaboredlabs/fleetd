@@ -2,7 +2,7 @@
 // what its checker is told, what one run of it found, when it runs once more, and the line the PR shows. ./screens.ts
 // runs it on the train. The cloud imports these as they are.
 import type { UserStep } from "../../shared/contracts.ts";
-import type { ReviewFinding } from "./verdict_input.ts";
+import { type ReviewFinding, SUMMARY_MIN } from "./verdict_input.ts";
 import { globRegex } from "../train/merge_rules.ts";
 
 /** The file on a repo's base that turns the check on for the PRs it covers. */
@@ -165,6 +165,16 @@ function firstNote(steps: readonly UserStep[], first: Seen): string {
   return u ? `${stepName(steps, u.n)} couldn't be tried the first time` : "the first try didn't pass";
 }
 
+/** The check's task's title, as the bot's Screens show its desktop. */
+export const checkTitle = (prNumber: number) => `Check PR #${prNumber} on screens`;
+
+/**
+ * Where the PR's line sends people to watch a check's clip, its desktop's recording: `link`, which only the workspace's
+ * members open (the train's host gives one where it can: fleetd cloud's web app), else where in fleetd the clip is.
+ */
+export const clipPart = (prNumber: number, link: string | undefined) =>
+  link ? `[Watch the clip](${link}), for members only.` : `The clip is in fleetd, under the bot's Screens: ${checkTitle(prNumber)}.`;
+
 /** The line while a check runs. */
 export const runningLine = (steps: readonly UserStep[]) => `Being checked on screens: ${steps.length} step${steps.length === 1 ? "" : "s"}.`;
 
@@ -187,13 +197,13 @@ export function forWriter(steps: readonly UserStep[], s: Extract<Settled, { kind
 export const CHECKER_PROMPT = [
   "You try a change to an app the way a user would, on screens, and say whether each step works. You never see the change's code or diff, and you don't need to.",
   "",
-  "1. Open a Linux desktop: `session_start` with kind linux_desktop. The app opens on it by itself: first a small window says how its start goes (building it, a throwaway hub with sample data, then the app), then the app's window. Take a screenshot about every 20 seconds until the app's window is up, for at most 5 minutes.",
+  "1. Open a Linux desktop: `session_start` with kind linux_desktop. The app opens on it by itself: first a small window says how its start goes (building it, a throwaway hub with sample data, then the app), then the app's window. Take a screenshot about every 20 seconds until the app's window is up, for at most 5 minutes. If session_start's answer has no `app`, or its `app` says it didn't start, the app won't come: record \"Couldn't run it:\" with what it says, and stop.",
   "2. Do the steps below in order, the way a user would: click, type, scroll, and read what the screen shows. Take no workarounds: a step that can't be done the way it says has failed.",
   "3. Record your verdict once, with `report`:",
   '   - each step that failed: a blocking finding whose claim starts "Step N:" and says in one plain sentence what you saw, e.g. "Step 3: the Save button stays grey after typing a name".',
   '   - each step you couldn\'t try (it needs one that failed): a non-blocking finding starting "Step N couldn\'t be tried:" and why.',
   '   - the desktop or the app never came up: one non-blocking finding starting "Couldn\'t run it:" with what the screen shows, and nothing else.',
-  '   - the summary: one line, e.g. "5 of 5 steps passed".',
+  `   - the summary: one line of at least ${SUMMARY_MIN} characters, e.g. "5 of 5 steps passed on the app as the PR builds it".`,
   "4. End the desktop with `session_end`, then stop. Your result is the summary line.",
   "",
   "Keep it short: at most 40 desktop actions in all. The desktop's recording is the clip people watch.",

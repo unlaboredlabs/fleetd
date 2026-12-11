@@ -4,7 +4,8 @@
 // nothing.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { ReviewSpawn, TrainHost } from "../src/hub/train/host.ts";
-import { HOLD_MS, RUN_MAX_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
+import { CHECKER_PROMPT, HOLD_MS, RUN_MAX_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
+import { refusePlaceholder } from "../src/hub/reviews/verdict_input.ts";
 import { SCREENS_HOLD } from "../src/hub/reviews/screens.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { UserStep } from "../src/shared/contracts.ts";
@@ -80,13 +81,20 @@ test("a hidden step that fails twice holds the merge and goes to the writer once
   expect(k.host.sends.filter(([to]) => to === "T7").length).toBe(1);
 });
 
-test("a step that fails once in two tries holds nothing, and says so on the PR", async () => {
+test("a step that fails once in two tries holds nothing, and says so on the PR, with its clip for members", async () => {
   const { k, checks, reviewers, verdict, body } = lab();
+  // fleetd cloud's host: its web app's route to the check's desktop, which only members open.
+  (k.host as TrainHost).clipLink = (task) => `https://app.devbox.test/#/session/m1/p1/${task}`;
   k.pr(7, "fleetd/T7-a", { "app/settings.tsx": "x\n" });
   const change = await k.enqueue(7);
   await verdict(checks()[0]!, change.headSha, [{ severity: "blocking", claim: "Step 3: the sidebar still shows the old name" }]);
+  expect(body(7)).toContain(`again: step 2 failed the first time. [Watch the clip](https://app.devbox.test/#/session/m1/p1/${checks()[0]}), for members only.`);
   await verdict(checks()[1]!, change.headSha);
-  expect(body(7)).toContain("Checked on screens: 3 of 3 steps passed on a second try (step 2 failed the first time).");
+  expect(body(7)).toContain(
+    `Checked on screens: 3 of 3 steps passed on a second try (step 2 failed the first time). [Watch the clip](https://app.devbox.test/#/session/m1/p1/${checks()[1]}), for members only.`,
+  );
+  // The train's status has the line alone.
+  expect(k.change(7).lastError ?? "").not.toContain("Watch the clip");
   await verdict(reviewers()[0]!, change.headSha);
   expect(k.change(7).state).toBe("ready");
   await k.settle();
@@ -103,7 +111,8 @@ test("a check that couldn't run says so on the PR and holds nothing; one still a
   // #7's checker: the app never came up, then its second run ended without a verdict.
   await verdict(check7!, seven.headSha, [{ severity: "nonBlocking", claim: "Couldn't run it: the app's window never opened" }]);
   await ended(checks()[2]!);
-  expect(body(7)).toContain("Checked on screens: couldn't run it: its checker ended without a verdict.");
+  // A hub on its own has no web app to link: the line says where in fleetd the clip is.
+  expect(body(7)).toContain("Checked on screens: couldn't run it: its checker ended without a verdict. The clip is in fleetd, under the bot's Screens: Check PR #7 on screens.");
   await verdict(reviewers()[0]!, seven.headSha);
   expect(k.change(7).state).toBe("ready");
   // #8's review passed while its check works: it waits, then goes on without it.
@@ -151,4 +160,12 @@ test("a blocking count with no step named is a failure, never a pass; the PR's l
   const once = withLine("## Design\nkept", "Being checked on screens: 3 steps.");
   const twice = withLine(once, "Checked on screens: 3 of 3 steps passed.");
   expect(twice).toBe("<!-- fleetd:screens -->\nChecked on screens: 3 of 3 steps passed.\n<!-- /fleetd:screens -->\n\n## Design\nkept");
+});
+
+test("the verdict the checker's prompt shows as its example is one report records", () => {
+  const summary = /the summary: [^"]*"([^"]+)"/.exec(CHECKER_PROMPT)?.[1];
+  const claim = /"(Step 3: [^"]+)"/.exec(CHECKER_PROMPT)?.[1];
+  expect(summary && claim).toBeTruthy();
+  expect(() => refusePlaceholder({ blocking: 0, nonBlocking: 0, summary: summary!, findings: [] })).not.toThrow();
+  expect(() => refusePlaceholder({ blocking: 1, nonBlocking: 0, summary: summary!, findings: [{ severity: "blocking", claim: claim! }] })).not.toThrow();
 });

@@ -16,6 +16,8 @@ import { fixYourPr, type Train } from "../train/service.ts";
 import {
   cappedLine,
   CHECKER_PROMPT,
+  checkTitle,
+  clipPart,
   CONFIG_PATH,
   type Config,
   forWriter,
@@ -206,7 +208,7 @@ export class Screens {
         projectRef: change.projectRef,
         by: SCREENS_BY,
         workstreamId: change.workstreamId,
-        title: `Check PR #${change.prNumber} on screens`,
+        title: checkTitle(change.prNumber),
         prompt: CHECKER_PROMPT,
         pr: change.prUrl,
         ...(model ? { model, reasoning: "medium" as const } : {}),
@@ -289,7 +291,7 @@ export class Screens {
     }
     if (settled && settled.kind !== "rerun") s.final = settled;
     this.save(changeId, patch, s);
-    await this.post(change, settled ? line(steps, settled) : runningLine(steps));
+    await this.post(change, settled ? this.withClip(change, line(steps, settled), s) : runningLine(steps));
     if (s.final) this.statusNote(change, line(steps, s.final));
     if (s.final?.kind === "failed") await this.block(change, patch, s, steps);
     return changeId;
@@ -356,6 +358,15 @@ export class Screens {
     const now = this.train.records.get(change.changeId);
     const held = (e: string | undefined) => !!e && (e.startsWith(BLOCKED_PREFIX) || e.startsWith(ROUND_LIMIT_PREFIX) || e.startsWith(PEOPLE));
     if (now && now.state === "reviewing" && !held(now.lastError)) this.train.note(now.changeId, text);
+  }
+
+  /** A settled line on the PR, and where to watch the clip of its newest run that ran. */
+  private withClip(change: Change, text: string, s: State): string {
+    const run = s.runs.findLast((r) => r.task !== "" && r.seen !== undefined);
+    if (!run) return text;
+    if (!this.host.clipLink) return `${text} ${clipPart(change.prNumber, undefined)}`;
+    const link = this.host.clipLink(run.task);
+    return link ? `${text} ${clipPart(change.prNumber, link)}` : text;
   }
 
   /** The line at the top of the PR's description. */

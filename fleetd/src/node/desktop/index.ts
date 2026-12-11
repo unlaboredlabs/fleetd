@@ -43,7 +43,7 @@ import { MacScreen } from "./mac/screen.ts";
 import { host as macHost, isAgentsMac } from "../mac_tool/index.ts";
 import type { Screen } from "./screen.ts";
 import { type DesktopCall, Session } from "./session.ts";
-import { DesktopSessions, IDLE_MINUTES } from "./desktops.ts";
+import { appNote, DesktopSessions, IDLE_MINUTES } from "./desktops.ts";
 import { DiskDesktopRecordings } from "./disk_recordings.ts";
 import { hasBox, hostedBox } from "../place/hosted.ts";
 import { BOX_NO_DESKTOP_LAUNCH, inBox as agentInBox } from "../place/index.ts";
@@ -279,6 +279,7 @@ export class Desktops extends DesktopSessions implements Screens {
       send: (frame) => void toHub(node, frame),
       secrets: (thread) => late.d!.hooks.secretsFor(thread),
       inBox: (thread) => hostedBox(thread) ?? (hasBox(thread) ? "starting" : undefined),
+      appStart: (thread) => late.d!.hooks.startFor?.(thread),
       recordings: disk,
       encoder: liveEncoder(() => ensureFfmpeg(node.home)),
       load: machineLoad,
@@ -449,12 +450,13 @@ export class Desktops extends DesktopSessions implements Screens {
       this.sessions.set(thread, session);
       session.open();
       session.logStep("session_start", { purpose, kind: "linux_desktop", backend: display.backend, worktree: mount ?? null }, true);
-      this.startApp(thread, display, session);
+      const app = this.startApp(thread, display, session);
       await this.report(session, "live");
       return {
         sessionId: session.id,
         desktop: display.backend,
         ...(mount ? { worktree: mount } : {}),
+        ...(app ? { app } : {}),
         startMs: Math.round(performance.now() - started),
       };
     } finally {
@@ -462,19 +464,21 @@ export class Desktops extends DesktopSessions implements Screens {
     }
   }
 
-  /** What the session's launch starts on its desktop (SessionLaunch.desktopStart), on this machine in its worktree; never
-   * for an agent in a box, whose apps run in its box. A start that fails says so in the session's steps, and the agent
-   * sees no app. */
-  private startApp(thread: string, display: Display, session: Session): void {
+  /** What the session's launch starts on its desktop (SessionLaunch.desktopStart), on this machine in its worktree; for
+   * an agent in a box, its box starts it (DesktopSessions' boxStart). Says how it went, for session_start's answer
+   * (`app`), and in the session's steps. */
+  private startApp(thread: string, display: Display, session: Session): string | undefined {
     const command = this.hooks.startFor?.(thread);
     const cwd = this.hooks.worktreeFor(thread);
-    if (command === undefined || cwd === undefined || agentInBox(thread)) return;
+    if (command === undefined || cwd === undefined || agentInBox(thread)) return undefined;
+    let why: string | undefined;
     try {
       display.startHere(command, cwd);
-      session.logStep("app_started", { command }, true);
     } catch (e) {
-      session.logStep("app_started", { command }, false, (e as Error).message);
+      why = (e as Error).message;
     }
+    session.logStep("app_started", { command }, why === undefined, why);
+    return appNote(why);
   }
 
   /** A hosted agent on this machine's display: what it launches would run outside its box. */

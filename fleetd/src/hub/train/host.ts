@@ -141,6 +141,10 @@ export interface TrainHost {
   /** Every user step of the order, hidden ones too, for the proof run alone (leads/steps.ts `proofSteps`): null while
    * its bot doesn't check changes on screens, or it has none. Never into a prompt, a PR or a commit. */
   proofSteps?(workstreamId: string): UserStep[] | null;
+  /** A link to a screen check's clip (its task's Linux desktop recording) that only the workspace's members open: fleetd
+   * cloud's web app's route to the session. Undefined while the task has no desktop session. Absent (a hub on its own,
+   * which has no web app): the PR's line says where in fleetd the clip is instead (screens_rules.ts clipPart). */
+  clipLink?(taskId: string): string | undefined;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
