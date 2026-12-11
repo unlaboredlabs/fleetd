@@ -42,15 +42,15 @@ test("every example publish_artifact's description teaches checks", () => {
   const said = tools.tools.find((t) => t.name === "publish_artifact")?.description ?? "";
   const seen: string[] = [];
   for (const kind of REPORT_BLOCK_KINDS) {
-    const at = said.indexOf(`\`\`\`${kind} {`);
+    const at = said.indexOf(`\`\`\`${kind} `);
     expect(at).toBeGreaterThan(-1);
-    // The JSON runs from its first brace to the brace that closes it.
-    const start = said.indexOf("{", at);
+    // The JSON runs from the bracket after the fence to the one that closes it.
+    const start = at + kind.length + 4;
     let depth = 0;
     let end = start;
     for (; end < said.length; end++) {
-      if (said[end] === "{") depth++;
-      if (said[end] === "}" && --depth === 0) break;
+      if (said[end] === "{" || said[end] === "[") depth++;
+      if ((said[end] === "}" || said[end] === "]") && --depth === 0) break;
     }
     const got = parseReportBlock(kind as ReportBlockKind, said.slice(start, end + 1));
     expect(got.ok ? kind : `${kind}: ${got.note}`).toBe(kind);
