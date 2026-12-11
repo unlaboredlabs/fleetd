@@ -92,6 +92,8 @@ export const fixtures = [
   "sidebar-hidden",
   // The panel's Artifacts tab with a published artifact (fixtures/artifacts).
   "artifacts-published",
+  // A Markdown report drawn with every report block, and a bad one as a table (fixtures/artifacts).
+  "artifacts-report",
   // W533: agents' DMs to each other, on an agent's work, in Activity and in the lead chat's island (fixtures/dms).
   "dms-relays",
   // W46's design preview: storefront's browser sessions, one agent driving and one asking you to take over
@@ -617,6 +619,8 @@ export const screens: readonly Screen[] = [
   { id: "sessions", route: `${CHAT}/phone/${SESSION.lend}`, fixtures: ["sessions-phone"], variant: "phone" },
   { id: "settings.hub.machine", route: "#/settings/hub/machines/mac", fixtures: ["sessions-phone"] },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
+  // A Markdown report drawn with every report block: charts, tiles, a heatmap, a diagram, checks, a bad block's table.
+  { id: "artifact", route: `${CHAT}/artifacts/checkout-week-49`, fixtures: ["artifacts-report"] },
 ];
 
 const AGENT_ROUTE = `#/project/${AGENT.machineId}/${AGENT.projectId}/agents/${AGENT.laneId}`;

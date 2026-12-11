@@ -48,7 +48,7 @@ import {
   RISKY_LINES,
   samePlace,
 } from "./panel_rules.ts";
-import { oneLine, revertBar, type RevertOf, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
+import { oneLine, revertBar, type RevertOf, reviewPrompt, reviewTitle, stepsPart, unsureLine } from "./rules.ts";
 import {
   COMPANY_DISPLAY,
   type CouncilMember,
@@ -91,6 +91,7 @@ export type CouncilHost = TrainHost & {
   profileFor?(on: RunsOn): string;
   instructions?(r: ProjectRef): string[];
   workstreamGoal?(id: string): string | undefined;
+  workstreamSteps?(id: string): string[];
 };
 
 type CouncilTaskView = TaskView & { model?: string; company?: AiCompany };
@@ -310,6 +311,8 @@ export function memberPrompt(
   opts: {
     mode: "council" | "single";
     goal?: string;
+    /** The brief's visible user steps. */
+    steps?: readonly string[];
     body?: string | null;
     reviewedSha?: string;
     earlierMustFixes?: readonly Merged[];
@@ -324,6 +327,7 @@ export function memberPrompt(
   if (opts.goal) {
     parts.push(`The order's goal (judge scope against this; work outside it is a follow-up, not a blocker): ${oneLine(opts.goal, 600)}`);
   }
+  if (opts.revert === undefined) parts.push(...stepsPart(opts.steps));
   const unsure = unsureLine(opts.body);
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
   if (opts.reviewedSha !== undefined && opts.reviewedSha !== change.headSha) {
@@ -968,6 +972,7 @@ export class Panel {
       const prompt = memberPrompt(set, change, {
         mode,
         ...(goal !== undefined ? { goal } : {}),
+        steps: this.host.workstreamSteps?.(change.workstreamId) ?? [],
         body,
         ...(reviewedSha !== undefined ? { reviewedSha } : {}),
         earlierMustFixes: opts.earlierMustFixes,
@@ -1075,6 +1080,7 @@ export class Panel {
           : memberPrompt(set, change, {
               mode: row.mode,
               ...(goal !== undefined ? { goal } : {}),
+              steps: this.host.workstreamSteps?.(change.workstreamId) ?? [],
               body,
               ...(reviewed !== undefined ? { reviewedSha: reviewed } : {}),
               earlierMustFixes: ctx?.earlierMustFixes ?? [],
@@ -1817,6 +1823,7 @@ export class Panel {
             : memberPrompt(set, change, {
                 mode: council.mode,
                 ...(goal !== undefined ? { goal } : {}),
+                steps: this.host.workstreamSteps?.(change.workstreamId) ?? [],
                 body,
                 ...(reviewed !== undefined ? { reviewedSha: reviewed } : {}),
                 earlierMustFixes: ctx?.earlierMustFixes ?? [],

@@ -87,6 +87,20 @@ A long report, such as a dependency check or a chart, shows as a card in the lea
 - An HTML report opens in a closed-off frame that can't reach the internet or your other pages.
 - **Files** under the reports lists every file sent in the chat. Click one to open or save it.
 
+### Charts, tiles and diagrams in a report {#report-blocks}
+
+A Markdown report can hold blocks that the app draws in its own look, light or dark, on the desktop, the web and the phone. Agents write only the data, as a fenced block of JSON:
+
+| Block | What it draws |
+| --- | --- |
+| `chart` | Line, area or bar chart, stacked or sideways. Hover or use the arrow keys to read every series at a point. Weekly dates get **4W**, **8W** and **12W**. **Table** shows the numbers. |
+| `stats` | Tiles: a label, a value, its change in green or red by whether it's good news, and a sparkline. |
+| `heatmap` | Rows by columns, shaded by value, with a scale. |
+| `diagram` | Boxes and labelled arrows, laid out by themselves, in groups, some highlighted. |
+| `checks` | A pass, fail and warn list. |
+
+A block that can't be drawn shows its data as a plain table under a line saying what's wrong, and the agent that published it is told.
+
 ## Search {#search}
 
 Press ⌘F (Ctrl+F) in a chat. Search covers the whole chat, back to its first message.

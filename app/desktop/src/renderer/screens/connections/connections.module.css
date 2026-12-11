@@ -483,7 +483,7 @@
 }
 
 /* ---- The same list as a part of Settings › Workspace › Connections: in the page's column, read as a document (a
-   quiet label over a hairline, rows edge to edge), as Settings' own sections are ---- */
+   title over its rows, rows edge to edge, no lines), as Settings' own sections are ---- */
 .inline {
   display: flex;
   flex-direction: column;
@@ -495,26 +495,28 @@
   padding: 0;
   overflow: visible;
 }
+/* Spaced as Settings' sections are: room over each label, its rows close under it. */
 .inline .label {
   min-height: 0;
-  margin: var(--space-8) 0 var(--space-2);
+  margin: var(--space-10) 0 var(--space-1);
+}
+.inline .body > .label:first-child {
+  margin-top: 0;
 }
 .inline .labelText {
-  color: var(--quiet);
+  color: var(--text);
   font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-strong);
 }
 .inline .group {
   border: 0;
-  border-top: 1px solid var(--hairline);
   border-radius: 0;
   background: transparent;
 }
 .inline .row {
-  padding-left: 0;
-  padding-right: 0;
+  min-height: 44px;
+  padding: 6px 0;
 }
 .inline .row + .row::before {
-  left: 0;
-  right: 0;
+  display: none;
 }

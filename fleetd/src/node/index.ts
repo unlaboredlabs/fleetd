@@ -581,6 +581,7 @@ export async function startNode(
   node.area("sessions", () => ({
     maskFor: (thread: string) => sessions.maskFor(thread),
     sessionCwd: (thread: string) => sessions.sessionCwd(thread),
+    desktopStart: (thread: string) => sessions.desktopStart(thread),
     secretsFor: (thread: string) => sessions.secretsFor(thread),
     hasProject: (projectId: string) => sessions.store.project(projectId) !== undefined,
   }));

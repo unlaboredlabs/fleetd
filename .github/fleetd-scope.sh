@@ -32,6 +32,8 @@ paths=(
   app/desktop/src/shared/files.ts
   # An artifact link's target, which artifact_read reads another bot's by as the apps' chats do.
   app/desktop/src/shared/artifactTarget.ts
+  # A report's blocks (```chart and the rest), which publish_artifact checks as the apps draw them.
+  app/desktop/src/shared/reportBlocks
   # The reasoning levels each model takes, which the hub lists, agy's spec clamps to and the apps' picker offers.
   app/desktop/src/shared/efforts.ts
   # The desktop app's check whether a build or a renderer hot update was pulled, which the rollout's tests read

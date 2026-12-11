@@ -3,7 +3,7 @@
 // as if there were nothing while it is absent: Tasks' spawn, message and cancel (`tasks`), the order intake (`intake`,
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
-import type { AiModel, Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, Task } from "../../shared/contracts.ts";
+import type { AiModel, Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
@@ -19,6 +19,7 @@ import { secondOpinion } from "../reviews/second.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
+import { proofSteps, visibleSteps } from "../leads/steps.ts";
 import * as seams from "./seams.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { TRAIN_BY } from "./service.ts";
@@ -222,6 +223,7 @@ export class HubHost implements TrainHost {
         prompt: spawn.prompt,
         pr: spawn.pr,
         ...(reviewProfile !== undefined ? { reviewProfile } : {}),
+        ...(spawn.screens !== undefined ? { screens: spawn.screens, qa: true } : {}),
       },
     );
     const model = spawn.model ?? (task.profile !== undefined ? profiles(this.hub).byName(task.profile)?.model : undefined);
@@ -313,6 +315,18 @@ export class HubHost implements TrainHost {
     } catch {
       return undefined;
     }
+  }
+
+  workstreamSteps(id: string): string[] {
+    try {
+      return visibleSteps(workstreamGet(this.hub.db.conn, id)?.brief);
+    } catch {
+      return [];
+    }
+  }
+
+  proofSteps(id: string): UserStep[] | null {
+    return proofSteps(this.hub, id);
   }
 
   /** The profile the bot's Agents pick runs on: a writer on another is riskier. */

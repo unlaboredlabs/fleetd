@@ -91,10 +91,12 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
           ? "in a container of its own, without your worktree; write in /home/desktop or /tmp, which go with the " +
             "container"
           : "on a display of its own, with a fresh home directory";
+    // A screen check's app: whether it started on this desktop (node/desktop's appNote), which its checker waits on.
+    const app = at(result, "app");
     return text(
       `Desktop session ${id} is open (${startMs} ms): a fresh Linux desktop (${where}), thrown away at session_end, ` +
         "recorded. Drive it with the desktop tool: start with a screenshot, launch apps with action launch. End it " +
-        "with session_end when done.",
+        `with session_end when done.${typeof app === "string" && app ? ` ${app}` : ""}`,
       false,
     );
   }

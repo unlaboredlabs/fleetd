@@ -89,13 +89,13 @@ export function AdminGithub({ title }: { title?: string } = {}) {
   }
   if (cloud && app !== undefined) {
     return (
-      <SettingsSection reveal="admin.github" {...named}>
+      <SettingsSection reveal="admin.github" card {...named}>
         <CloudApp app={app} me={read.data.me} back={back} />
       </SettingsSection>
     );
   }
   return (
-    <SettingsSection reveal="admin.github" {...named}>
+    <SettingsSection reveal="admin.github" card={app !== undefined} {...named}>
       <SelfGithub info={read.data} />
     </SettingsSection>
   );

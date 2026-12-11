@@ -16,6 +16,7 @@ import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
+import { proofOn } from "./steps.ts";
 
 /** The trigger's kind as `lead.woken` lists it. */
 const triggerKind = (t: Trigger) => (t.kind === "intent" ? "intent" : t.line);
@@ -272,6 +273,7 @@ export class LeadWakes {
         return checklist ? { checklist } : {};
       })(),
       facts: this.workstreamFacts(workstreams),
+      proofByUse: proofOn(this.hub, r),
     });
     return { text, ...(idleSince === undefined ? {} : { idleSince }) };
   }

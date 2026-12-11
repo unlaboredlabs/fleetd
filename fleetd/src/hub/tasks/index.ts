@@ -18,6 +18,7 @@ import type {
   TaskFile,
   TaskResult,
   TaskResultStatus,
+  TaskScreens,
   TaskState,
   ThreadRef,
   Workstream,
@@ -59,6 +60,8 @@ import {
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
 import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
 import { withParts } from "./report.ts";
+import { agentBrief, proofSteps } from "../leads/steps.ts";
+import { stepsPart } from "../reviews/screens_rules.ts";
 import { KeptSteps } from "./steps_kept.ts";
 import * as recovery from "./recovery.ts";
 import {
@@ -106,6 +109,8 @@ export type SpawnInput = {
   /** The review gate's pick of a review's profile (a panel's second opinion); never from a lead's call. */
   reviewProfile?: string;
   qa?: boolean;
+  /** The review gate's check on screens (reviews/screens.ts); never from a lead's call. */
+  screens?: TaskScreens;
   pr?: string;
   paths?: string[];
   repo?: string;
@@ -446,7 +451,9 @@ export class Tasks {
     }
     // Its rules are its checkout's.
     const policy = await this.ports.policy(checkout);
-    const brief = this.workstream(task.workstreamId)?.brief;
+    // Its hidden steps never reach an agent (leads/steps.ts).
+    const stored = this.workstream(task.workstreamId)?.brief;
+    const brief = stored ? agentBrief(stored) : undefined;
     const write = task.kind === "write";
     // Every task gets a worktree of its own from the default branch, a writer's on its branch and a reader's
     // detached. A reader still runs in the checkout on a node too old for a detached workspace.
@@ -472,17 +479,19 @@ export class Tasks {
         console.warn("tasks: memory not read for the brief:", error);
       }
     }
-    const decisions = brief ? this.ports.decisionsCited(r, briefText(brief)) : [];
-    const rendered = renderTaskPrompt(set, {
-      task,
-      projectTitle: project.title,
-      ...(brief ? { brief, doneWhen: this.ports.doneWhenText(brief) } : {}),
-      decisions,
-      ...(branch !== undefined ? { branch } : {}),
-      ...(baseBranch !== undefined ? { baseBranch } : {}),
-      elsewhere,
-      memory,
-    });
+    // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief, no rules.
+    const rendered = task.screens
+      ? { first: `${task.prompt}\n\n${stepsPart(proofSteps(this.hub, task.workstreamId))}`, system: "" }
+      : renderTaskPrompt(set, {
+          task,
+          projectTitle: project.title,
+          ...(brief ? { brief, doneWhen: this.ports.doneWhenText(brief) } : {}),
+          decisions: brief ? this.ports.decisionsCited(r, briefText(brief)) : [],
+          ...(branch !== undefined ? { branch } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
+          elsewhere,
+          memory,
+        });
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
@@ -508,6 +517,7 @@ export class Tasks {
           }
         : {}),
       orderId: task.workstreamId,
+      ...(task.screens !== undefined ? { screens: task.screens } : {}),
       ...(this.placeOf(task) !== undefined ? { place: this.placeOf(task) } : {}),
       ...(this.sizeOf(task) !== undefined ? { size: this.sizeOf(task) } : {}),
     });
@@ -1995,6 +2005,7 @@ export class Tasks {
         prompt: input.prompt,
         profile,
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
+        ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),
         ...(input.paths !== undefined ? { paths: input.paths } : {}),
         state: "queued",
@@ -2577,7 +2588,7 @@ export class Tasks {
     return {
       workstreamId: w.workstreamId,
       title: w.title,
-      ...(w.brief ? { brief: w.brief } : { next: "Your workstream has no brief yet: your task message is all there is." }),
+      ...(w.brief ? { brief: agentBrief(w.brief) } : { next: "Your workstream has no brief yet: your task message is all there is." }),
     };
   }
 

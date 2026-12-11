@@ -45,7 +45,9 @@ type Pending =
   | { what: "initialize" | "authenticate" | "resume" | "new" | "config" | "compact" }
   | { what: "prompt"; runId: string };
 /** `status`: the agent's latest word on the call (`pending` while it asks, `in_progress` once it runs). */
-type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string };
+/** `subagent`: the agent's own subagent tool (`harnessSubagent`), read off the call's first frame: later ones may not
+ * name it. */
+type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string; subagent?: boolean };
 type Ask = { rpcId: string | number; allow: string; deny: string; toolName: string; summary: string };
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
@@ -145,6 +147,27 @@ export function ruleName(call: Record<string, any>, servers: string[] = []): [st
   if (name.includes("search_web") || name === "web_search") return ["WebSearch", str(input.query) ?? str(input.Query)];
   return [name, undefined];
 }
+
+/** The agent's own subagent tool: agy's invoke_subagent, manage_subagents, define_subagent, browser_subagent and the
+ * like, its swarm (parallel worker conversations) and run_workflow (agents in a pipeline), fx's subagent. Neither agent
+ * can switch these off, so fleetd refuses every call to one (`#agentRequest`) and cancels the turn of one that ran
+ * unasked: every helper is a fleetd agent, started with fleetd's own tools. */
+export function harnessSubagent(call: Record<string, any>, servers: string[] = []): boolean {
+  if (mcpTool(call, servers)) return false;
+  const name = str(call.name) ?? "";
+  return /subagent/i.test(name) || name === "swarm" || name === "run_workflow";
+}
+
+/** agy's tools it announces in progress before it asks for them (then pending, then its permission request): only a
+ * later frame says one runs. */
+const ASKED_AFTER_START = new Set(["run_workflow"]);
+
+/** Why a turn whose agent ran its own subagent anyway ends failed. */
+export const SUBAGENT_TEXT =
+  "The agent started a subagent of its own, which fleetd doesn't allow: fleetd ended the turn. Agents start helpers only with fleetd's own tools.";
+
+/** Why a send still waiting when the agent's process ended for its subagent fails: the node keeps it for the next. */
+const CLOSED_TEXT = "fleetd ended the agent's process to stop the subagent it ran; the next message starts it again.";
 
 /** True when one of `rules` names the call, as Claude reads them: `Edit`, `Bash(git *)`, and `mcp__fleetd` for every
  * tool of the server. */
@@ -313,6 +336,14 @@ export class AcpDriver {
   #carried: { runId: string; usage: RunUsage } | undefined;
   /** How often agy refused run `runId`'s `/compact`: past COMPACT_REFUSALS it tries no other. */
   #refused: { runId: string; n: number } | undefined;
+  /** The turn was cancelled because the agent ran its own subagent unasked: it ends Failed with SUBAGENT_TEXT. */
+  #ranSubagent = false;
+  /** The subagent calls fleetd refused: their end is the refusal, not a run. */
+  readonly #refusedCalls = new Set<string>();
+  /** The turn that ran a subagent ended, and the agent's input closed: the subagent lives in the agent's process (fx's
+   * goes on calling the model after the turn, and hands its report to the next one), so the process ends with it.
+   * No prompt goes to it any more; the next message starts another, which resumes the session. */
+  #closed = false;
   readonly #fx: boolean;
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
@@ -480,7 +511,7 @@ export class AcpDriver {
       const outcome: RunOutcome =
         this.#stopping || this.#cancelled
           ? "Interrupted"
-          : { Failed: this.#failure(evidence({ isError: true, text: this.#startError ?? "", exit, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
+          : { Failed: this.#failure(evidence({ isError: true, text: this.#startError ?? (this.#closed ? CLOSED_TEXT : ""), exit, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
       this.#end(runId, outcome, undefined, now, out);
     }
     out.events.push({ Exited: exit });
@@ -629,7 +660,7 @@ export class AcpDriver {
 
   /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
   #next(now: Now, out: AcpOut): void {
-    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined) return;
+    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined || this.#closed) return;
     const w = this.#waiting.shift();
     if (!w) return;
     this.#begin(w.runId, now, out);
@@ -734,6 +765,8 @@ export class AcpDriver {
     this.#lastChunk = "";
     this.#limit = undefined;
     this.#limited = undefined;
+    this.#ranSubagent = false;
+    this.#refusedCalls.clear();
     this.#sessionCostUsd = undefined;
     this.#toolCalls.set(runId, 0);
     this.#spans.runStarted(runId, now.ms);
@@ -788,7 +821,8 @@ export class AcpDriver {
     // notice of agy's included, as the steer's prompt asks the model again.
     const steer = this.#steering !== runId ? this.#steering : undefined;
     let outcome: RunOutcome;
-    if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
+    if (this.#ranSubagent && this.#active === runId) outcome = { Failed: this.#failure(evidence({ isError: true, text: SUBAGENT_TEXT, nowMs: now.ms })) };
+    else if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
     else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
     else if (failed) outcome = { Failed: this.#failure(evidence({ isError: true, text: failed, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
@@ -804,6 +838,11 @@ export class AcpDriver {
       }
     }
     this.#end(runId, outcome, usage, now, out);
+    if (this.#ranSubagent && this.#active === undefined) {
+      this.#closed = true;
+      out.close = true;
+      return;
+    }
     if (steer !== undefined) {
       this.#steering = undefined;
       this.#begin(steer, now, out);
@@ -1001,7 +1040,7 @@ export class AcpDriver {
           // The woken turn's model step goes on with a call: its words are yet to come.
           this.#wokeDone = false;
           const [k, title] = toolKind(u, this.#servers);
-          tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
+          tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool", ...(harnessSubagent(u, this.#servers) ? { subagent: true } : {}) };
           this.#tools.set(id, tool);
           this.#toolCalls.set(runId, (this.#toolCalls.get(runId) ?? 0) + 1);
           const [spanName, spanIn] = spanTool(u, this.#servers, title);
@@ -1009,6 +1048,16 @@ export class AcpDriver {
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
         if (status) tool.status = status;
+        // A subagent call that runs though fleetd never allowed it (the agent didn't ask): the turn ends, failed. fx's
+        // names it only in its first frame, `pending`, and says it runs in a later one with no name: what the first
+        // said is kept on the tool. agy's run_workflow starts `in_progress` and asks after: its first frame isn't one.
+        const runs = status === "in_progress" || status === "completed";
+        const said = kind === "tool_call_update" || !ASKED_AFTER_START.has(tool.toolName);
+        if (runs && said && tool.subagent === true && !this.#refusedCalls.has(id) && this.#active === runId && !this.#ranSubagent) {
+          this.warn(`${this.#name} ran its own subagent (${tool.toolName}) unasked: the turn is cancelled`);
+          this.#ranSubagent = true;
+          if (!this.#cancelled) this.#cancel(out, now);
+        }
         if (status === "completed" || status === "failed") {
           this.#tools.delete(id);
           // A command in the background exited: the node stops keeping agy up for it, and its call shows how it ended.
@@ -1118,6 +1167,12 @@ export class AcpDriver {
     const pick = (kinds: string[]) => str(options.find((o) => kinds.includes(o?.kind))?.optionId);
     const allow = pick(["allow_once", "allow_always"]) ?? "allow";
     const deny = pick(["reject_once", "reject_always"]) ?? "deny";
+    if (harnessSubagent(call, this.#servers)) {
+      const id = str(call.toolCallId);
+      if (id) this.#refusedCalls.add(id);
+      out.replies.push(this.#selected(rpcId, deny));
+      return;
+    }
     if (fenced(this.spec.deny, call, this.#servers)) {
       out.replies.push(this.#selected(rpcId, deny));
       return;

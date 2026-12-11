@@ -1,0 +1,103 @@
+/*
+ * Several pictures in a message: one strip, the same box whatever the pictures are (480 × 128, narrower with the
+ * column: STRIP_BOX in shots.ts), split evenly into its tiles with 4 px between them. Each tile is its picture cropped
+ * to fill it, with the hairline a single picture has (view.module.css .attachmentImage). The strip's outer corners
+ * round as a single picture's do and its inner ones stay square, so it reads as one piece, as the phone's does. Its
+ * height is set before anything loads: nothing below it moves as they come.
+ */
+.strip {
+  display: grid;
+  gap: 4px;
+}
+.tile {
+  position: relative;
+  display: block;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+  background: var(--bubble);
+  cursor: zoom-in;
+}
+/* The strip's outer corners: the first tile's start, the last's end. */
+.tile:first-child {
+  border-start-start-radius: var(--radius-sm);
+  border-end-start-radius: var(--radius-sm);
+}
+.tile:last-child {
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+}
+/* The hairline over the picture, so a dark one keeps its edge on a dark chat. */
+.tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--border);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.tile[aria-busy="true"] {
+  animation: wait 1.6s var(--ease-out) infinite alternate;
+}
+@keyframes wait {
+  to {
+    opacity: 0.55;
+  }
+}
+.tile:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    filter var(--dur-fast) var(--ease-out);
+}
+.tile[data-loaded] .image {
+  opacity: 1;
+}
+.tile:hover .image {
+  filter: brightness(0.9);
+}
+.broken {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 16px;
+  height: 16px;
+  color: var(--quiet);
+}
+/* The last tile, past the strip's: its picture dimmed under how many more there are. */
+.more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.5);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+.tile:hover .more {
+  background: rgb(0 0 0 / 0.58);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile[aria-busy="true"] {
+    animation: none;
+  }
+  .image,
+  .more {
+    transition: none;
+  }
+}

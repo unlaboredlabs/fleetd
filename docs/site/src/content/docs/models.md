@@ -53,19 +53,23 @@ Enter picks. A model Claude refused for your account says so until you pick it a
 
 ### Which models are on {#models-on}
 
-**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see every model it
-offers: what the workspace's key lists live where there is one, else fleetd's own list. Each model has a switch. Only
+**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see its current models
+from fleetd's own list, only those the workspace's key can use where the company lists them. Older models, aliases and
+routing variants aren't listed; add any of them by ID (below). Each model has a switch. Only
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
 Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
 
-To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. fleetd makes one
-tiny call on it and saves it only if that works; otherwise it shows the provider's own words. An ID behind your proxy's
+To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. When the
+workspace's key has a models list that names the ID, fleetd adds it at once, with no paid call. Otherwise it makes one
+tiny call on it and saves it only if that works; if not, it shows the provider's own words, and says plainly when the
+call was turned down for credit or billing rather than for the ID. An ID behind your proxy's
 routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed. For
 Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-neon`, `openai/cyber/gpt-7`). An added
 ID runs even when the provider's models list leaves it out. **Remove** beside an added ID takes it off the list.
 
 Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
-keeps running on it, and its row says so; one on a company no longer connected says that instead.
+keeps running on it, and its row says so, as does one on a model no longer listed; one on a company no longer
+connected says that instead.
 
 ### One bot's own {#bot-models}
 
