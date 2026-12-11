@@ -32,7 +32,7 @@ import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { checkFanOut } from "../lead_calls/policy.ts";
 import { Memory, youForTask } from "../memory/index.ts";
-import { archived } from "../project_lead/store.ts";
+import { archived, cheapHelpersOn } from "../project_lead/store.ts";
 import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
@@ -91,6 +91,7 @@ import {
 import type { SpawnAsk } from "./resolve.ts";
 import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
 import { requestId, StartError, withPending } from "./launch.ts";
+import { helperAnswer } from "./cheap_rules.ts";
 
 /** Who asks: the project's lead, as the lead-call handler attributes it. */
 export type TaskCaller = { projectRef: ProjectRef; by: string };
@@ -110,6 +111,8 @@ export type SpawnInput = {
   reviewProfile?: string;
   /** A routine job (tasks/ladder.ts): it starts on Sonnet while its bot's cheap-helpers switch is on. */
   routine?: boolean;
+  /** A helper's writer (tasks/helpers.ts); never from a lead's call. */
+  helperOf?: TaskId;
   qa?: boolean;
   /** The review gate's check on screens (reviews/screens.ts); never from a lead's call. */
   screens?: TaskScreens;
@@ -383,6 +386,12 @@ export class Tasks {
    * lead knew of before this turn, which a PR found for it now is new against.
    */
   private wakeResult(task: Task, result: TaskResult, escalated: boolean, prBefore?: string): void {
+    // A helper answers its writer, not the lead (tasks/helpers.ts).
+    if (task.helperOf !== undefined && this.ports.tellWriter !== undefined) {
+      const text = helperAnswer(task, result, this.tryDb(() => this.fullResult(task.taskId)));
+      spawnInBackground(`${task.taskId}'s answer to ${task.helperOf}`, this.ports.tellWriter(task, task.helperOf, text));
+      return;
+    }
     const waits = this.waitingOn(task.taskId);
     const fold = `task:${task.taskId}`;
     const asked = this.reportsBack.delete(task.taskId);
@@ -469,6 +478,10 @@ export class Tasks {
       );
     }
     if (write && baseBranch === undefined) throw new StartError(false, `no branch with a commit at ${workspaceRoot}`);
+    // A helper runs commands: only in a worktree of its own, never in the bot's checkout, which is the human's.
+    if (task.helperOf !== undefined && baseBranch === undefined) {
+      throw new StartError(false, `a helper needs a worktree of its own: update ${checkout.machineId}, or ${workspaceRoot} has no commits yet`);
+    }
     const branch = write ? branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
@@ -493,6 +506,7 @@ export class Tasks {
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           elsewhere,
           memory,
+          ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
         });
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
@@ -520,6 +534,7 @@ export class Tasks {
         : {}),
       orderId: task.workstreamId,
       ...(task.screens !== undefined ? { screens: task.screens } : {}),
+      ...(task.helperOf !== undefined ? { helper: true } : {}),
       ...(this.placeOf(task) !== undefined ? { place: this.placeOf(task) } : {}),
       ...(this.sizeOf(task) !== undefined ? { size: this.sizeOf(task) } : {}),
     });
@@ -2020,6 +2035,7 @@ export class Tasks {
         prompt: input.prompt,
         profile,
         ...(input.routine === true ? { routine: true } : {}),
+        ...(input.helperOf !== undefined ? { helperOf: input.helperOf } : {}),
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),

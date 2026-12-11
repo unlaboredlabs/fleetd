@@ -1819,6 +1819,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/HelperStartCall",
+          "properties": {
+            "op": {
+              "const": "helper_start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/RememberCall",
           "properties": {
             "op": {
@@ -4590,6 +4603,21 @@
       },
       "required": [
         "url"
+      ],
+      "type": "object"
+    },
+    "HelperStartCall": {
+      "description": "`helper_start`: a writer starts a helper, a read task on Haiku in its order that looks into `question` and edits\nnothing; its answer reaches the writer as a message from it (tasks/helpers.ts). Only while the bot's cheap helpers are on.",
+      "properties": {
+        "question": {
+          "description": "One question, with what you know: the paths, names or commands to start from, and what you want back.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
       ],
       "type": "object"
     },

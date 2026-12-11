@@ -8569,9 +8569,10 @@ export type ProjectRowState = KnownProjectRowState | (string & {});
 
 export type ProjectSetInput = {
   /**
-   * Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text)
-   * start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in
-   * Settings › AI. An owner's or admin's key only; absent: unchanged.
+   * Its cheap-helpers switch, off by default: its writers may hand looking to helpers on Haiku (`start_helper`), and
+   * its routine jobs (rebases, conflict fixes, repeat reviews, PR text) start on Sonnet and move up to its Agents pick
+   * on a failure. It turns on only while Sonnet 5.5 and Haiku 5.5 are switched on in Settings › AI. An owner's or
+   * admin's key only; absent: unchanged.
    */
   cheapHelpers?: boolean;
   /** Drop its lead's own profile: its lead switches back to the hub's lead profile at its next idle moment. */
@@ -11094,6 +11095,11 @@ export type Task = {
   branch?: string;
   createdAt: Timestamp;
   endedAt?: Timestamp;
+  /**
+   * A writer's helper: a read task on Haiku its writer started with `start_helper`, whose answer goes to that
+   * writer as a message, not to the lead.
+   */
+  helperOf?: TaskId;
   kind: TaskKind;
   /** M4: its thread hit a usage limit; the task is idle until fleetd sends "continue" at `resumeAt`. */
   parked?: UsageParked;

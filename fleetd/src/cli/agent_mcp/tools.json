@@ -1941,6 +1941,28 @@
    }
   },
   {
+   "name": "start_helper",
+   "op": "helper_start",
+   "lead": false,
+   "worker": true,
+   "browser": false,
+   "description": "Start a helper: a cheap agent on Haiku that looks into one question for you and reports, while you go on. It searches code, reads files and logs, and runs tests in a worktree of its own at the default branch, and edits nothing. Its answer, file:line pointers and a short summary, arrives as a message from it; end your turn and it wakes you. Use one for looking that would fill your context: where something is defined or used, what a log or a failing test says, how an area works. Ask one clear question each; several at once are fine (4 at most). Open what it points to yourself before you edit or decide on it. Only while your bot's cheap helpers are on: otherwise it refuses, and you look yourself.",
+   "inputSchema": {
+    "properties": {
+     "question": {
+      "description": "One question, with what you know: the paths, names or commands to start from, and what you want back.",
+      "maxLength": 4000,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "question"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "monitor",
    "op": "monitor",
    "lead": false,
@@ -4066,6 +4088,11 @@
     "expected": "a boolean"
    },
    "/url": {
+    "expected": "a string"
+   }
+  },
+  "start_helper": {
+   "/question": {
     "expected": "a string"
    }
   },
