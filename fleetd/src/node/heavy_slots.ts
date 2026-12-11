@@ -29,6 +29,7 @@ import { runInherited, take, writeWrapper } from "./build_slots.ts";
 import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
+import { AGENTS_SLICE } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
 
 export const COMMAND = "heavy-slot";
@@ -224,20 +225,35 @@ export function callerUnit(path: string): string | undefined {
   return manager >= 0 && parts.length - 1 > manager && last !== undefined && /\.(scope|service)$/.test(last) ? last : undefined;
 }
 
-/** How a heavy run's scope is set up: its CPUs, its memory cap (memoryLeft), the unit it is bound to (callerUnit), and
- * whether the quota's period is short (`CPUQuotaPeriodSec=10ms`, where this systemd takes it). */
-export type RunScope = { cpus: number; memory?: Memory; unit?: string; shortPeriod: boolean };
+/** The shared agents slice (`AGENTS_SLICE`) to place a heavy run into, when the caller already runs in it or the user
+ * manager has activated it (for a session that started before the node upgraded). Undefined outside a user manager or
+ * when the slice isn't active. */
+export function callerSlice(path: string, cgroupRoot = "/sys/fs/cgroup"): string | undefined {
+  const parts = path.split("/");
+  const manager = parts.findIndex((p) => p.startsWith("user@") && p.endsWith(".service"));
+  if (manager < 0) return undefined;
+  if (parts.slice(manager + 1, -1).includes(AGENTS_SLICE)) return AGENTS_SLICE;
+  const dir = join(cgroupRoot, ...parts.slice(0, manager + 1), AGENTS_SLICE);
+  return existsSync(dir) ? AGENTS_SLICE : undefined;
+}
+
+/** How a heavy run's scope is set up: its CPUs, its memory cap (memoryLeft), the shared agents slice (`callerSlice`),
+ * the unit it is bound to (callerUnit), and whether the quota's period is short (`CPUQuotaPeriodSec=10ms`, where this
+ * systemd takes it). */
+export type RunScope = { cpus: number; memory?: Memory; slice?: string; unit?: string; shortPeriod: boolean };
 
 /** The quota's period: a run held back waits at most this long at a time, where the default 100 ms let a run that sized
  * itself to all 32 CPUs stall a test's 5 ms timer for up to 103 ms. */
 export const PERIOD = "10ms";
 
-/** `systemd-run`'s arguments that start a run in a scope of its own, up to the `--`: capped at `cpus` CPUs, inside what
- * its session's memory cap has left, with the session's OOM policy (runner/scope.ts), and bound to the caller's unit: a
- * stopped agent's run stops with it, and one whose wrapper the node's restart stops (sessions without scopes of their
- * own run in its unit) stops with its slot. */
+/** `systemd-run`'s arguments that start a run in a scope of its own, up to the `--`: capped at `cpus` CPUs, inside the
+ * shared agents slice and what its session's memory cap has left, with the session's OOM policy (runner/scope.ts), and
+ * bound to the caller's unit: a stopped agent's run stops with it, and one whose wrapper the node's restart stops
+ * (sessions without scopes of their own run in its unit) stops with its slot. */
 export function quotaArgs(r: RunScope): string[] {
-  const args = ["--user", "--scope", "--quiet", "--collect", "--description=fleetd heavy run", `--property=CPUQuota=${r.cpus * 100}%`];
+  const args = ["--user", "--scope", "--quiet", "--collect", "--description=fleetd heavy run"];
+  if (r.slice !== undefined) args.push(`--slice=${r.slice}`);
+  args.push(`--property=CPUQuota=${r.cpus * 100}%`);
   if (r.shortPeriod) args.push(`--property=CPUQuotaPeriodSec=${PERIOD}`);
   args.push("--property=OOMPolicy=continue");
   if (r.memory) {
@@ -259,8 +275,8 @@ function cgroupPath(pid: number | "self" = "self"): string | undefined {
 }
 
 /** How to start this run held to its slot's share: `systemd-run` and its arguments, once it has started `true` the same
- * way (with the short period, else the default one); undefined off Linux, without a user manager, or when both fail,
- * and the run starts uncapped, as before. */
+ * way (with the shared slice and short period, falling back without); undefined off Linux, without a user manager, or
+ * when all fail, and the run starts uncapped, as before. */
 function capped(home: string, slots: number): string[] | undefined {
   if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR) return undefined;
   const systemdRun = Bun.which("systemd-run");
@@ -268,15 +284,24 @@ function capped(home: string, slots: number): string[] | undefined {
   const path = cgroupPath() ?? "";
   const m = machineHere(home);
   const memory = path ? memoryLeft(join("/sys/fs/cgroup", path)) : undefined;
+  const slice = path ? callerSlice(path) : undefined;
   const unit = callerUnit(path);
   let why = "";
-  for (const shortPeriod of [true, false]) {
-    const r: RunScope = { cpus: slotShare(m.cores, reservedCpus(m.cores), slots), shortPeriod, ...(memory ? { memory } : {}), ...(unit ? { unit } : {}) };
-    const args = [systemdRun, ...quotaArgs(r)];
-    const probe = Bun.spawnSync([...args, "true"], { stdout: "ignore", stderr: "pipe", timeout: 5_000 });
-    if (probe.exitCode === 0) return args;
-    why = probe.stderr.toString().trim() || "systemd-run failed";
-  }
+  const slices = slice !== undefined ? [slice, undefined] : [undefined];
+  for (const s of slices)
+    for (const shortPeriod of [true, false]) {
+      const r: RunScope = {
+        cpus: slotShare(m.cores, reservedCpus(m.cores), slots),
+        shortPeriod,
+        ...(memory ? { memory } : {}),
+        ...(s !== undefined ? { slice: s } : {}),
+        ...(unit ? { unit } : {}),
+      };
+      const args = [systemdRun, ...quotaArgs(r)];
+      const probe = Bun.spawnSync([...args, "true"], { stdout: "ignore", stderr: "pipe", timeout: 5_000 });
+      if (probe.exitCode === 0) return args;
+      why = probe.stderr.toString().trim() || "systemd-run failed";
+    }
   process.stderr.write(`fleetd: couldn't cap this run at its slot's share of the CPUs (${why}): it may use every CPU\n`);
   return undefined;
 }

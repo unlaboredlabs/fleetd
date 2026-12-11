@@ -9,10 +9,12 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Router, start as startRoute } from "../src/node/session_route/index.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { controlPath, PAUSED, sessionDir, VERSION, wrapperScript, entry, binDir } from "../src/node/device/agent_device.ts";
+import { maxEmulators, Pool } from "../src/node/device/emulator.ts";
 import { capabilities, health, start as startDevices } from "../src/node/device/index.ts";
 import { router } from "../src/node/device/router.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
 import { PASSTHROUGH_KBPS, recordingsDir } from "../src/node/device/session.ts";
+import { AGENTS_SLICE, type Scope } from "../src/node/runner/scope.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -333,3 +335,65 @@ test("an Android screen hosted for another machine runs only sealed device steps
   expect(log).toContain("***TOKEN***");
   expect(log).not.toContain("hunter2");
 }, 20_000);
+
+test("local Android emulator pool caps concurrent emulators and spawns them in the shared agents slice", async () => {
+  // Devbox (~59.5 GiB usable / 64 GB) fits 5; 32 GB fits 3; 16 GB and 8 GB fit 1.
+  expect(maxEmulators(59.5 * 1024 ** 3, 8 * 1024 ** 3)).toBe(5);
+  expect(maxEmulators(32 * 1024 ** 3, 8 * 1024 ** 3)).toBe(3);
+  expect(maxEmulators(16 * 1024 ** 3, 8 * 1024 ** 3)).toBe(1);
+  expect(maxEmulators(8 * 1024 ** 3, 0)).toBe(1);
+
+  const home = tempHome();
+  cleanups.push(home.done);
+  fakeInstall(home.dir, 0, join(home.dir, "adb.log"));
+  const scopeLog = join(home.dir, "scope.log");
+  const fakeSystemdRun = join(home.dir, "systemd-run");
+  // Logs systemd-run's args, strips up to "--", then execs the emulator stand-in.
+  writeFileSync(
+    fakeSystemdRun,
+    `#!/bin/sh
+echo "$*" >> '${scopeLog}'
+while [ "$#" -gt 0 ]; do
+  a="$1"
+  shift
+  if [ "$a" = "--" ]; then break; fi
+done
+exec "$@"
+`,
+  );
+  chmodSync(fakeSystemdRun, 0o755);
+  const fakeScope: Scope = {
+    program: fakeSystemdRun,
+    nodeUnit: "fleetd-node.service",
+    oomContinue: true,
+    slice: AGENTS_SLICE,
+    env: {},
+  };
+  const pool = new Pool(sdkAt(home.dir), 1, () => ({ ok: "direct" as const }), { max: 2, scope: async () => fakeScope });
+  cleanups.push(() => pool.drain());
+
+  pool.refill();
+  await until(() => pool.warm() === 1);
+  const first = await pool.take();
+  cleanups.push(() => first.release());
+  const second = await pool.take();
+  cleanups.push(() => second.release());
+  // Both slots in use: a 3rd take is refused cleanly and background refill doesn't exceed max.
+  await expect(pool.take()).rejects.toThrow("all 2 Android emulator slots on this machine are in use");
+  expect(pool.warm()).toBe(0);
+
+  const lines = readFileSync(scopeLog, "utf8").trim().split("\n");
+  expect(lines.length).toBe(2);
+  for (const line of lines) {
+    expect(line).toContain(`--slice=${AGENTS_SLICE}`);
+    expect(line).toContain("--property=PartOf=fleetd-node.service");
+    expect(line).toContain("--description=fleetd agent android-");
+  }
+
+  // Releasing one frees a slot and lets the next session (or warm refill) proceed.
+  first.release();
+  await until(() => pool.warm() === 1);
+  const third = await pool.take();
+  cleanups.push(() => third.release());
+  expect(third.emulator.serial).toMatch(/^emulator-\d+$/);
+});

@@ -14,6 +14,14 @@
 // kernel kills the scope's largest process there, the rest of the machine untouched, and the agent is told
 // (./host/memory.ts).
 //
+// Per-session caps alone still let many agents together exhaust the machine: on 2026-12-11 concurrent mobile builds
+// (several sessions peaking at 8-20 GB each, Gradle/Ninja spawning 120+ clang++ processes) plus 4-6 unscoped Android
+// emulators in the node's own cgroup (23 GB peak) drove the devbox to 58.6/59 GB RAM, 8/8 GB swap and load 295, stalling
+// the node, cloudflared and tailscaled for ~5 minutes with no single scope crossing 44.6 GB. Every agent scope, heavy
+// run (../heavy_slots.ts), held browser and local Android emulator now runs in one shared user slice (`AGENTS_SLICE`)
+// configured with the same aggregate memory and swap caps plus a CPU quota (`sliceCpuQuota`) that leaves 1/8 of the
+// cores for the system, the hub and the node.
+//
 // `systemd-run --scope` moves itself into the new scope and then execs the command, so the host keeps the pid and the
 // session the node gave it. A scope never fails a session: when systemd-run doesn't start the host, the session starts
 // again without one (`spawnScoped`), scopes stay off until the next check (`RECHECK_MS`), and the node says so once.
@@ -21,9 +29,16 @@
 // node's own cgroup.
 import { type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { totalmem } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { nowIso } from "../util.ts";
+
+/** Shared systemd user slice that holds every agent scope, heavy run, held browser and local emulator under one cap. */
+export const AGENTS_SLICE = "fleetd-agents.slice";
+/** Lower scheduling weight than the default 100 of `fleetd-node.service` and system services. */
+export const SLICE_CPU_WEIGHT = 50;
+/** Short quota period so throttled threads wait milliseconds, not 100 ms (heavy_slots.ts `PERIOD`). */
+export const SLICE_QUOTA_PERIOD = "10ms";
 
 /** systemd-run reaches the user manager through these, and a session's environment starts empty. */
 const BUS_VARS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] as const;
@@ -47,6 +62,10 @@ export type Scope = {
   oomContinue: boolean;
   /** The session's memory cap (`memoryCap`), in bytes; a systemd that can't set it still gets a scope. */
   memory?: Cap;
+  /** Shared user slice (`AGENTS_SLICE`) that caps every agent workload together; absent where slice properties aren't supported. */
+  slice?: string;
+  /** The properties applied to `slice`, for the startup log. */
+  sliceProps?: string[];
   /** The node's `BUS_VARS`, added to the session's environment. */
   env: Record<string, string>;
 };
@@ -62,6 +81,59 @@ export const reserve = (total: number) => Math.min(Math.max(total / 4, MIN_RESER
 
 /** The cap of every session on a machine with `memory` bytes of memory and `swap` of swap: each less its reserve. */
 export const memoryCap = (memory: number, swap: number): Cap => ({ max: Math.floor(memory - reserve(memory)), swapMax: Math.floor(swap - reserve(swap)) });
+
+/** The CPUs every agent workload in `AGENTS_SLICE` may use together, of `cores`: leaves `Math.ceil(cores / 8)` for the
+ * system, the hub and the node (as `heavy_slots.ts` `reservedCpus` and `load/index.ts` `agentsFit` leave them).
+ * Undefined on a 1-CPU machine, where no CPU can be held back. */
+export function sliceCpuQuota(cores: number): number | undefined {
+  const reserved = Math.ceil(cores / 8);
+  return cores > reserved ? cores - reserved : undefined;
+}
+
+/** Property lists tried in order on `AGENTS_SLICE` via `systemctl --user set-property --runtime`: strictest first, down
+ * to memory-only for older systemd managers that refuse CPU quota or swap properties on a user slice. */
+export function slicePropertyTries(cap: Cap, cpus: number | undefined): string[][] {
+  const mem = [`MemoryMax=${cap.max}`, `MemorySwapMax=${cap.swapMax}`];
+  const tries: string[][] = [];
+  if (cpus !== undefined) {
+    tries.push([...mem, `CPUQuota=${cpus * 100}%`, `CPUQuotaPeriodSec=${SLICE_QUOTA_PERIOD}`, `CPUWeight=${SLICE_CPU_WEIGHT}`]);
+    tries.push([...mem, `CPUQuota=${cpus * 100}%`, `CPUWeight=${SLICE_CPU_WEIGHT}`]);
+  } else {
+    tries.push([...mem, `CPUWeight=${SLICE_CPU_WEIGHT}`]);
+  }
+  tries.push(mem, [`MemoryMax=${cap.max}`]);
+  return tries;
+}
+
+/** Configures `slice` at runtime with the most complete cap from `slicePropertyTries` that `systemctl --user` accepts.
+ * Returns the properties applied, or undefined if none succeeded. */
+export async function configureSlice(
+  systemctl: string,
+  slice: string,
+  cap: Cap,
+  cpus: number | undefined,
+  env: Record<string, string>,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<string[] | undefined> {
+  const fullEnv = { ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}), ...env };
+  for (const props of slicePropertyTries(cap, cpus)) {
+    try {
+      const proc = Bun.spawn([systemctl, "--user", "set-property", "--runtime", slice, ...props], {
+        env: fullEnv,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      const timer = setTimeout(() => proc.kill("SIGKILL"), timeoutMs);
+      const code = await proc.exited;
+      clearTimeout(timer);
+      if (code === 0 && proc.signalCode === null) return props;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 /** This machine's swap, in bytes, from `/proc/meminfo`; 0 where it can't be read. */
 export function swapTotal(meminfo = readMeminfo()): number {
@@ -82,12 +154,15 @@ export const hostScope = (scope: Scope): Scope => ({
   program: scope.program,
   oomContinue: scope.oomContinue,
   ...(scope.memory ? { memory: scope.memory } : {}),
+  ...(scope.slice !== undefined ? { slice: scope.slice } : {}),
+  ...(scope.sliceProps !== undefined ? { sliceProps: scope.sliceProps } : {}),
   env: scope.env,
 });
 
 /** `systemd-run`'s own arguments, up to and including the `--` before the command. */
 function scopeArgs(scope: Scope, sessionId: string): string[] {
   const args = ["--user", "--scope", "--collect", "--quiet", `--description=fleetd agent ${sessionId}`];
+  if (scope.slice !== undefined) args.push(`--slice=${scope.slice}`);
   if (scope.oomContinue) args.push("--property=OOMPolicy=continue");
   if (scope.memory) args.push(`--property=MemoryMax=${scope.memory.max}`, `--property=MemorySwapMax=${scope.memory.swapMax}`);
   if (scope.nodeUnit !== undefined) args.push(`--property=PartOf=${scope.nodeUnit}`, `--property=Before=${scope.nodeUnit}`);
@@ -284,20 +359,23 @@ function settle(scope: Scope | undefined, why: string): void {
 function log(before: Scope | undefined, now: Scope | undefined, why: string): void {
   if (!before && now) {
     console.log(
-      `${nowIso()} INFO each session runs in a systemd scope of its own {"nodeUnit":${JSON.stringify(now.nodeUnit ?? null)},"oomContinue":${now.oomContinue},"memoryMax":${now.memory?.max ?? null},"memorySwapMax":${now.memory?.swapMax ?? null}}`,
+      `${nowIso()} INFO each session runs in a systemd scope of its own {"nodeUnit":${JSON.stringify(now.nodeUnit ?? null)},"slice":${JSON.stringify(now.slice ?? null)},"sliceProps":${JSON.stringify(now.sliceProps ?? null)},"oomContinue":${now.oomContinue},"memoryMax":${now.memory?.max ?? null},"memorySwapMax":${now.memory?.swapMax ?? null}}`,
     );
   } else if (before && !now) {
     console.warn(`${nowIso()} WARN sessions start without a systemd scope until the next check in ${RECHECK_MS / 60_000} min: ${why}`);
   }
 }
 
-async function probe(): Promise<Scope | undefined> {
-  if (process.platform !== "linux") return undefined;
-  const program = (process.env.PATH ?? "")
+const findOnPath = (name: string) =>
+  (process.env.PATH ?? "")
     .split(delimiter)
     .filter((d) => d !== "")
-    .map((d) => join(d, "systemd-run"))
+    .map((d) => join(d, name))
     .find((bin) => existsSync(bin));
+
+async function probe(): Promise<Scope | undefined> {
+  if (process.platform !== "linux") return undefined;
+  const program = findOnPath("systemd-run");
   if (!program) return undefined;
   const env: Record<string, string> = {};
   for (const k of BUS_VARS) if (process.env[k] !== undefined) env[k] = process.env[k] as string;
@@ -305,16 +383,26 @@ async function probe(): Promise<Scope | undefined> {
   try {
     nodeUnit = ownUnit(readFileSync("/proc/self/cgroup", "utf8"));
   } catch {}
-  // An older systemd may refuse a property on a scope: the most it takes wins, and a bare scope still keeps the node
-  // alive.
+  // An older systemd may refuse a property on a scope or slice: the most it takes wins, and a bare scope still keeps
+  // the node alive.
   const cap = memoryCap(totalmem(), swapTotal());
+  const systemctl = findOnPath("systemctl");
+  const sliceProps = systemctl ? await configureSlice(systemctl, AGENTS_SLICE, cap, sliceCpuQuota(availableParallelism()), env) : undefined;
+  const slices: (string | undefined)[] = sliceProps ? [AGENTS_SLICE, undefined] : [undefined];
   const tries: Scope[] = [];
-  for (const memory of [cap, undefined])
-    for (const oomContinue of [true, false]) {
-      const props = { program, oomContinue, ...(memory ? { memory } : {}), env };
-      if (nodeUnit !== undefined) tries.push({ ...props, nodeUnit });
-      tries.push(props);
-    }
+  for (const slice of slices)
+    for (const memory of [cap, undefined])
+      for (const oomContinue of [true, false]) {
+        const props: Scope = {
+          program,
+          oomContinue,
+          ...(memory ? { memory } : {}),
+          ...(slice !== undefined ? { slice, ...(sliceProps ? { sliceProps } : {}) } : {}),
+          env,
+        };
+        if (nodeUnit !== undefined) tries.push({ ...props, nodeUnit });
+        tries.push(props);
+      }
   for (const scope of tries) if (await starts(scope)) return scope;
   return undefined;
 }

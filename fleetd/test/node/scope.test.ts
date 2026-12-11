@@ -2,11 +2,23 @@
 // recheck, and a session that starts in its scope, or without one when systemd-run doesn't start it.
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runNodeAction } from "../../src/node/actions/index.ts";
 import { PROTOCOL } from "../../src/node/runner/host.ts";
-import { type Build, type Scope, spawnScoped } from "../../src/node/runner/scope.ts";
+import { noteFile, parentSlice, watchMemory, words } from "../../src/node/runner/host/memory.ts";
+import {
+  AGENTS_SLICE,
+  type Build,
+  command,
+  configureSlice,
+  hostScope,
+  memoryCap,
+  type Scope,
+  sliceCpuQuota,
+  slicePropertyTries,
+  spawnScoped,
+} from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
 
 const home = tempHome();
@@ -80,4 +92,108 @@ test("a hold asked with unhosted holds nothing where hosts outlive the node, and
       steps: 3,
     });
   }
+});
+
+test("shared agents slice reserves CPUs and memory, falls back cleanly on older systemd, and stays on host scopes", async () => {
+  expect(sliceCpuQuota(32)).toBe(28);
+  expect(sliceCpuQuota(16)).toBe(14);
+  expect(sliceCpuQuota(8)).toBe(7);
+  expect(sliceCpuQuota(2)).toBe(1);
+  expect(sliceCpuQuota(1)).toBeUndefined();
+
+  const cap = memoryCap(64 * 1024 ** 3, 8 * 1024 ** 3);
+  expect(cap).toEqual({ max: 48 * 1024 ** 3, swapMax: 4 * 1024 ** 3 });
+
+  const tries = slicePropertyTries(cap, 28);
+  expect(tries[0]).toEqual([
+    `MemoryMax=${cap.max}`,
+    `MemorySwapMax=${cap.swapMax}`,
+    "CPUQuota=2800%",
+    "CPUQuotaPeriodSec=10ms",
+    "CPUWeight=50",
+  ]);
+  expect(tries[1]).toEqual([`MemoryMax=${cap.max}`, `MemorySwapMax=${cap.swapMax}`, "CPUQuota=2800%", "CPUWeight=50"]);
+  expect(tries[2]).toEqual([`MemoryMax=${cap.max}`, `MemorySwapMax=${cap.swapMax}`]);
+  expect(tries[3]).toEqual([`MemoryMax=${cap.max}`]);
+  expect(slicePropertyTries(cap, undefined)[0]).toEqual([`MemoryMax=${cap.max}`, `MemorySwapMax=${cap.swapMax}`, "CPUWeight=50"]);
+
+  // Fake systemctl: rejects CPUQuotaPeriodSec, accepts the next try without it.
+  const dir = join(home.dir, "slice-cfg");
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "calls.log");
+  const fakeCtl = join(dir, "systemctl");
+  writeFileSync(
+    fakeCtl,
+    `#!/bin/sh
+echo "$*" >> '${log}'
+case "$*" in
+  *CPUQuotaPeriodSec*) exit 1 ;;
+esac
+exit 0
+`,
+  );
+  chmodSync(fakeCtl, 0o755);
+  const applied = await configureSlice(fakeCtl, AGENTS_SLICE, cap, 28, {});
+  expect(applied).toEqual(tries[1]);
+  const calls = readFileSync(log, "utf8").trim().split("\n");
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toStartWith(`--user set-property --runtime ${AGENTS_SLICE} `);
+  expect(calls[1]).toBe(`--user set-property --runtime ${AGENTS_SLICE} ${tries[1]!.join(" ")}`);
+
+  // Failing systemctl returns undefined instead of throwing.
+  const failCtl = join(dir, "systemctl-fail");
+  writeFileSync(failCtl, "#!/bin/sh\nexit 1\n");
+  chmodSync(failCtl, 0o755);
+  expect(await configureSlice(failCtl, AGENTS_SLICE, cap, 28, {})).toBeUndefined();
+
+  // Both agent scopes and host scopes keep --slice=fleetd-agents.slice; hostScope drops PartOf/Before.
+  const base: Scope = {
+    program: "/usr/bin/systemd-run",
+    nodeUnit: "fleetd-node.service",
+    oomContinue: true,
+    memory: cap,
+    slice: AGENTS_SLICE,
+    sliceProps: applied,
+    env: {},
+  };
+  const [, withNode] = command("/bin/true", [], base, "s1");
+  expect(withNode).toContain(`--slice=${AGENTS_SLICE}`);
+  expect(withNode).toContain("--property=PartOf=fleetd-node.service");
+  const [, hosted] = command("/bin/true", [], hostScope(base), "s1");
+  expect(hosted).toContain(`--slice=${AGENTS_SLICE}`);
+  expect(hosted).not.toContain("--property=PartOf=fleetd-node.service");
+});
+
+test("watchMemory reports shared slice OOM kills when the enclosing slice hits its cap", async () => {
+  const dir = join(home.dir, "slice-oom");
+  const sliceDir = join(dir, AGENTS_SLICE);
+  const scopeDir = join(sliceDir, "run-p1.scope");
+  mkdirSync(scopeDir, { recursive: true });
+  const cap = 48 * 1024 ** 3;
+  writeFileSync(join(sliceDir, "memory.max"), `${cap}\n`);
+  // Slice is past 25% of its cap, while the individual scope is small (< 25%).
+  writeFileSync(join(sliceDir, "memory.current"), `${20 * 1024 ** 3}\n`);
+  writeFileSync(join(scopeDir, "memory.max"), `${cap}\n`);
+  writeFileSync(join(scopeDir, "memory.current"), `${2 * 1024 ** 3}\n`);
+  writeFileSync(join(scopeDir, "memory.events"), "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n");
+  writeFileSync(join(scopeDir, "cgroup.procs"), "");
+
+  expect(parentSlice(scopeDir)).toEqual({ dir: sliceDir, max: cap });
+
+  const file = noteFile(join(dir, "host"));
+  const stop = watchMemory(file, scopeDir, 20);
+  try {
+    // Parent slice triggered OOM: oom_kill increments on the scope while the scope's own oom stays 0.
+    writeFileSync(join(scopeDir, "memory.events"), "low 0\nhigh 0\nmax 0\noom 0\noom_kill 1\n");
+    for (const end = Date.now() + 2_000; !existsSync(file) && Date.now() < end; ) await Bun.sleep(20);
+    expect(existsSync(file)).toBe(true);
+    const noted = JSON.parse(readFileSync(file, "utf8")) as string;
+    expect(noted).toContain("agents on this machine went past their shared memory cap of 48.0 GB");
+  } finally {
+    stop();
+  }
+
+  // Distinct wording for per-session vs shared slice kills.
+  expect(words(undefined, cap, "2026-12-11T13:51:00.000Z", 64 * 1024 ** 3, false)).toContain("this session went past its memory cap");
+  expect(words(undefined, cap, "2026-12-11T13:51:00.000Z", 64 * 1024 ** 3, true)).toContain("agents on this machine went past their shared memory cap");
 });

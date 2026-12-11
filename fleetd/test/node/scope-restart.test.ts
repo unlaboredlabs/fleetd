@@ -93,11 +93,14 @@ const cgroup = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8");
 test.skipIf(!scopes)("an agent's host in its own scope survives its node's restart, and the next node re-adopts it", async () => {
   const n = await node("scoped");
   expect(alive(n.pid)).toBe(true);
-  // Its own transient scope, outside the node's unit.
-  const scope = /\/(run-[^/]+\.scope)\n/.exec(cgroup(n.pid))?.[1];
+  // Its own transient scope inside the shared agents slice, outside the node's unit.
+  const cg = cgroup(n.pid);
+  const scope = /\/(run-[^/]+\.scope)\n/.exec(cg)?.[1];
   expect(scope).toBeDefined();
   hostScopes.push(scope!);
-  expect(cgroup(n.pid)).not.toContain(n.unit);
+  expect(cg).not.toContain(n.unit);
+  const probed = await current();
+  if (probed?.slice) expect(cg).toContain(`/${probed.slice}/`);
   const restarted = run(["systemctl", "--user", "restart", n.unit]);
   expect(restarted.exitCode).toBe(0);
   await until("the next node re-adopted it", () => existsSync(join(n.dir, "adopted")));
