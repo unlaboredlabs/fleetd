@@ -11,6 +11,7 @@ import { Panel } from "../src/hub/reviews/panel.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { CheckVerdict, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
+import { KEY_MISSING_TEXT, KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/fx_spec.ts";
 import { listModels, type RunsOn } from "../src/shared/ai_models.ts";
 import type { Change } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -369,7 +370,7 @@ test("a low-risk reviewer that lost its sign-in hands over, and its company neve
   const { k, ended, report, spawned } = train([opus, astra]);
   k.pr(43, "fleetd/T43-a", { "src/format.ts": "export const trim = (s: string) => s.trim();\n" });
   const change = await k.enqueue(43);
-  await ended("T50", "failed", "Claude: not signed in");
+  await ended("T50", "failed", "[auth] Not logged in · Please run /login");
   await report("T51", change.headSha, [blocker("src/format.ts", "trim() crashes on null")]);
   // Claude couldn't run: OpenAI's own pick proves the blocker with a failing test.
   expect(spawned()).toEqual([
@@ -378,7 +379,7 @@ test("a low-risk reviewer that lost its sign-in hands over, and its company neve
     ["breaker", "gpt-6.3-astra"],
   ]);
   // That proof loses its sign-in too: nothing is left to check it, so the blocker stands and reaches the writer.
-  await ended("T52", "failed", "OpenAI: not signed in");
+  await ended("T52", "failed", `[auth] ${SIGNIN_TEXT}`);
   await k.settle();
   expect(k.change(43).state).toBe("reviewing");
   expect(k.host.sends.map(([to, text]) => [to, text.includes("trim() crashes on null")])).toEqual([["T43", true]]);
@@ -411,16 +412,26 @@ test("a low-risk PR whose first pick can't start is reviewed by the next, and th
   expect(spawned().at(-1)).toEqual(["breaker", "gpt-6.3-astra"]);
 });
 
-test("a check that loses its sign-in refutes nothing: the blocker goes to the picked model left", async () => {
-  const { k, ended, report, spawned } = train([opus, astra]);
-  k.pr(46, "fleetd/T46-a", { "src/billing/pay.ts": "export const pay = () => 1;\n" });
-  const change = await k.enqueue(46);
-  const lane = (l: string) => `T${50 + spawned().findIndex(([x]) => x === l)}`;
-  await report(lane("openai"), change.headSha, []);
-  await report(lane("claude"), change.headSha, [blocker("src/billing/pay.ts", "pay() charges twice on retry")]);
-  expect(spawned().at(-1)).toEqual(["check", "gpt-6.3-astra"]);
-  await ended(lane("check"), "failed", "OpenAI: not signed in");
-  await k.settle();
-  expect(k.change(46).state).toBe("reviewing");
-  expect(spawned().at(-1)).toEqual(["breaker", "claude-opus-5-5"]);
-});
+/** How a run ends when its sign-in or key was gone, expired or refused, in the node's own words (src/node/runner/fx_spec.ts). */
+const SIGNED_OUT_ENDS = [
+  ["its ChatGPT sign-in expired", `[auth] ${SIGNIN_TEXT}`],
+  ["OpenAI refused its key", `[auth] ${KEY_TEXT}`],
+  ["the devbox doesn't hold the workspace's OpenAI key", KEY_MISSING_TEXT],
+  ["its start found no sign-in", "OpenAI: not signed in"],
+] as const;
+
+for (const [how, tail] of SIGNED_OUT_ENDS) {
+  test(`a check that couldn't run as ${how} refutes nothing: the blocker goes to the picked model left`, async () => {
+    const { k, ended, report, spawned } = train([opus, astra]);
+    k.pr(46, "fleetd/T46-a", { "src/billing/pay.ts": "export const pay = () => 1;\n" });
+    const change = await k.enqueue(46);
+    const lane = (l: string) => `T${50 + spawned().findIndex(([x]) => x === l)}`;
+    await report(lane("openai"), change.headSha, []);
+    await report(lane("claude"), change.headSha, [blocker("src/billing/pay.ts", "pay() charges twice on retry")]);
+    expect(spawned().at(-1)).toEqual(["check", "gpt-6.3-astra"]);
+    await ended(lane("check"), "failed", tail);
+    await k.settle();
+    expect(k.change(46).state).toBe("reviewing");
+    expect(spawned().at(-1)).toEqual(["breaker", "claude-opus-5-5"]);
+  });
+}
