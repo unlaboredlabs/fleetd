@@ -19,6 +19,7 @@ export type BrowserRtcLink = {
   controlTo(control: BrowserControl): void;
   rtc(frame: Omit<BrowserRtcFrame, "sessionId">): void;
   record(on: boolean): void;
+  recordPort(port: number | null, continued?: boolean): void;
   url(u: string): void;
   flush(): void;
   drop(): void;
@@ -156,6 +157,7 @@ export async function startAndDialBrowserRtc(
     controlTo: (control) => sendJson({ control }),
     rtc: (frame) => sendJson({ rtc: frame }),
     record: (on) => sendJson({ record: on }),
+    recordPort: (port, continued) => sendJson({ recordPort: port, ...(continued ? { recordContinued: true } : {}) }),
     url: (u) => sendJson({ url: u }),
     flush: () => {
       send(1, Buffer.alloc(0));

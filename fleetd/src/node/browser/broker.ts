@@ -609,7 +609,8 @@ export class BrowserBroker {
     };
     session.outgoingHook = outgoing;
     session.recording = { to: recording, steps: this.steps_ };
-    entry.browser.rtcLink?.record(Boolean(recording.video));
+    if (recording.boxVideoPort) entry.browser.rtcLink?.recordPort(recording.boxVideoPort);
+    else entry.browser.rtcLink?.record(Boolean(recording.video));
     entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
     this.watchDrop(thread, entry);
@@ -654,7 +655,8 @@ export class BrowserBroker {
       }
       entry.gen += 1;
       entry.browser = { ...again, handle };
-      again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
+      if (entry.session.recording?.to.boxVideoPort) again.rtcLink?.recordPort(entry.session.recording.to.boxVideoPort, true);
+      else again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
@@ -760,6 +762,7 @@ export class BrowserBroker {
       if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
       open.legacy.release();
     }
+    open.browser.rtcLink?.recordPort(null);
     const r = session.recording;
     const endedAt = new Date().toISOString();
     if (!r) {
