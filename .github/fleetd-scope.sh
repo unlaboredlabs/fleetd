@@ -37,6 +37,8 @@ paths=(
   # The desktop app's check whether a build or a renderer hot update was pulled, which the rollout's tests read
   # rollout.json with as the app does.
   app/desktop/src/main/update-stage.ts
+  # Connect GitHub's one trip, which `fleetd init` and `fleetd github-app create` run as the desktop app does.
+  app/desktop/src/shared/githubTrip.ts
 )
 
 run=true

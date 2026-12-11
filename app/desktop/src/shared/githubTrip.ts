@@ -204,7 +204,7 @@ export async function githubTrip(opts: {
       const mine = signIn !== undefined && theirs === signIn.state;
       // An organization's member asked its owners to install it: nothing more happens until one approves.
       if (q.get("setup_action") === "request" && (code === null || code === "")) {
-        return finish({ kind: "approval", line: TRIP_LINES.approval }, "Waiting for approval", `${TRIP_LINES.approval} The step finishes once they do.`);
+        return finish({ kind: "approval", line: TRIP_LINES.approval }, "Waiting for approval", `${TRIP_LINES.approval} Once they have, connect GitHub again in fleetd.`);
       }
       if (code === null || code === "" || (!mine && theirs !== state)) {
         // Not a code of this trip's: fleetd's own sign-in, once.
@@ -216,7 +216,7 @@ export async function githubTrip(opts: {
       const linked = await calls.connect(code, mine ? signIn?.verifier : undefined, callback);
       if (!linked.ok) return finish({ kind: "failed", line: linked.message }, "Not connected", back(linked.message));
       if (q.get("setup_action") === "request") {
-        return finish({ kind: "approval", line: TRIP_LINES.approval }, "Waiting for approval", `${TRIP_LINES.approval} The step finishes once they do.`);
+        return finish({ kind: "approval", line: TRIP_LINES.approval }, "Waiting for approval", `${TRIP_LINES.approval} Once they have, connect GitHub again in fleetd.`);
       }
       return finish({ kind: "ok", me: linked.me, ...(app === undefined ? {} : { app }) }, "GitHub is connected", "You can close this tab and go back to fleetd.");
     }

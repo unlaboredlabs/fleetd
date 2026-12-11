@@ -250,7 +250,7 @@ export class GithubApps {
       body = ((await this.call("POST", `/app-manifests/${code}/conversions`)) ?? {}) as Record<string, unknown>;
     } catch (error) {
       if (error instanceof GithubError && error.message.includes("(404)")) {
-        return fail("GitHub doesn't know that code: each one is used once, within an hour. Create the App again");
+        return fail("GitHub didn't make the App: its code had expired or was already used.");
       }
       throw error;
     }
