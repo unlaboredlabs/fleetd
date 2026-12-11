@@ -421,11 +421,26 @@ function countOf(v: Parsed, name: string): number | undefined {
 export const padEnd = (text: string, width: number) => text + " ".repeat(Math.max(0, width - [...text].length));
 export const padStart = (text: string, width: number) => " ".repeat(Math.max(0, width - [...text].length)) + text;
 
-/** A model's short name ("Opus 5.5 Fast"), or its id when the list doesn't have it. */
+/** A model's short name and its speed ("Opus 5.5 Fast"), or its id when the list doesn't have it. */
 function modelWords(ref: any, models: AiModel[]): string {
   const model = typeof ref?.model === "string" ? ref.model : "?";
-  const fast = ref?.fast === true;
-  return models.find((m) => m.id === model && (m.fast === true) === fast)?.name ?? (fast ? `${model} fast` : model);
+  const speed = ref?.ultrafast === true ? "Ultrafast" : ref?.fast === true ? "Fast" : "";
+  // An older hub lists a fast mode as its own entry, named with it.
+  const old = models.find((m) => m.id === model && (m.fast === true) === (speed === "Fast"));
+  if (old?.fast === true) return old.name;
+  const name = models.find((m) => m.id === model && m.fast !== true)?.name ?? model;
+  return speed === "" ? name : `${name} ${speed}`;
+}
+
+/** A model's name with a speed after it ("Opus 5.5 Fast", "GPT-6.2 Sol Ultrafast"): the model and its speed's flags. */
+function speedNamed(v: string, models: AiModel[]): { model: AiModel; flags: { fast?: true; ultrafast?: true } } | undefined {
+  const named = /^(.*\S)\s+(fast|ultrafast)$/iu.exec(v);
+  if (named === null) return undefined;
+  const [, name, word] = named as unknown as [string, string, string];
+  const speed = word.toLowerCase() as "fast" | "ultrafast";
+  const model = models.find((m) => m.fast !== true && (m.name.toLowerCase() === name.toLowerCase() || m.id === name));
+  if (model === undefined || !(model.speeds ?? []).includes(speed)) return undefined;
+  return { model, flags: speed === "fast" ? { fast: true } : { ultrafast: true } };
 }
 
 /** A pick, in words: "Auto", or a model's short name and its reasoning level. */
@@ -452,7 +467,9 @@ export function modelsLines(view: any, bot: boolean): string[] {
     const idWidth = Math.max(...models.map((m) => [...m.id].length));
     lines.push("", "Models:");
     for (const m of models) {
-      lines.push(`  ${padEnd(m.name, width)}  ${padEnd(m.id, idWidth)}  ${m.efforts.join(", ")} (starts at ${m.defaultEffort})`);
+      const speeds = (m.speeds ?? []).map((sp) => (sp === "ultrafast" ? "Ultrafast" : sp === "fast" ? "Fast" : sp));
+      const at = speeds.length === 0 ? "" : `; speeds Standard, ${speeds.join(", ")} (faster costs more)`;
+      lines.push(`  ${padEnd(m.name, width)}  ${padEnd(m.id, idWidth)}  ${m.efforts.join(", ")} (starts at ${m.defaultEffort})${at}`);
       if (typeof m.refused === "string") lines.push(`  ! ${m.refused}`);
     }
   }
@@ -461,7 +478,7 @@ export function modelsLines(view: any, bot: boolean): string[] {
 
 /**
  * `--leads` or `--agents`'s pick: auto; workspace (a bot's only: back to the workspace's, null); or a model by its
- * short name ("Opus 5.5", "Opus 5.5 Fast") or id, at --reasoning or the level it starts at.
+ * short name ("Opus 5.5", "Opus 5.5 Fast", "GPT-6.2 Sol Ultrafast") or id, at --reasoning or the level it starts at.
  */
 export function pickFlag(flag: string, value: string, reasoning: string | undefined, models: AiModel[], bot: boolean): AiPick | null {
   const v = value.trim();
@@ -471,10 +488,12 @@ export function pickFlag(flag: string, value: string, reasoning: string | undefi
     return null;
   }
   const lower = v.toLowerCase();
+  const sped = speedNamed(v, models);
   const model =
     models.find((m) => m.name.toLowerCase() === lower) ??
     models.find((m) => m.id === v && m.fast !== true) ??
-    models.find((m) => m.id === v);
+    models.find((m) => m.id === v) ??
+    sped?.model;
   if (model === undefined) {
     const names = models.map((m) => m.name).join(", ");
     throw new ArgError(`--${flag} takes auto${bot ? ", workspace" : ""} or a model: ${names === "" ? "none is connected" : names}`);
@@ -483,7 +502,8 @@ export function pickFlag(flag: string, value: string, reasoning: string | undefi
   if (!(model.efforts as string[]).includes(level)) {
     throw new ArgError(`${model.name} takes --reasoning ${model.efforts.join(", ")}, got '${level}'`);
   }
-  return { model: model.id, ...(model.fast === true ? { fast: true as const } : {}), reasoning: level as Effort };
+  const flags = model === sped?.model ? sped.flags : model.fast === true ? { fast: true as const } : {};
+  return { model: model.id, ...flags, reasoning: level as Effort };
 }
 
 async function models(client: McpClient, out: Out, v: Parsed) {

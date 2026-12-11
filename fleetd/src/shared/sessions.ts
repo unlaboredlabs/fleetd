@@ -169,7 +169,10 @@ export type SessionLaunch = {
   profile?: ProfileName;
   model?: string;
   effort?: Effort;
+  /** Fast: Claude Code's fast mode, OpenAI's Fast service tier. Also set with `ultrafast`, for nodes from before it. */
   fast?: boolean;
+  /** OpenAI's Ultrafast service tier; `fast` is set too. */
+  ultrafast?: boolean;
   /** Older nodes read this for ANTHROPIC_DEFAULT_HAIKU_MODEL; newer nodes follow `model` directly. */
   helperModel?: string;
   runtimeMode: RuntimeMode;

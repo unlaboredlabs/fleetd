@@ -13,6 +13,7 @@ import type {
   ProjectProblem,
   ProjectRef,
 } from "../../shared/contracts.ts";
+import { speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_FOLDER_MAKE } from "../../shared/node_link.ts";
 import { type CloneProgressFrame, FOLDER_NOT_EMPTY, type RepoFacts } from "../../shared/sessions.ts";
@@ -175,7 +176,7 @@ const newBot = (input: ProjectAddInput): NewBot => ({
 function ownProfile(hub: Hub, r: ProjectRef, name: string): void {
   const picked = profiles(hub).byName(name);
   if (picked === undefined) return;
-  picks(hub).set(r, "leads", { model: picked.model, ...(picked.fast ? { fast: true as const } : {}), reasoning: picked.effort });
+  picks(hub).set(r, "leads", { model: picked.model, ...speedFlags(speedOf(picked)), reasoning: picked.effort });
 }
 
 /** `project_add` with `dryRun`: what it would add, and for a url where it would clone; nothing is added. */

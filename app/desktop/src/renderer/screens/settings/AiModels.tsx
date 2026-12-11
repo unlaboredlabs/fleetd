@@ -11,7 +11,7 @@ import { Button, Dialog, Input } from "../../ui";
 import { Problem } from "./claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ListDetail } from "./ListDetail";
-import { companyName, modelKey } from "./modelsModel";
+import { companyName, modelKey, SPEED_WORD, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
 import { GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "./parts";
 import a from "./ai.module.css";
 
@@ -122,12 +122,15 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
                 ? { line: `Refused: ${x.refused}`, lineTone: "danger" as const }
                 : !on && x.pinned === true
                   ? { line: "Off · a pick still runs on it" }
-                  : {};
+                  : x.ultrafastAsFast === true
+                    ? { line: ULTRAFAST_AS_FAST }
+                    : {};
+          const speeds = speedsOf(x);
           return (
             <SwitchRow
               key={key}
               title={x.name}
-              hint={`${x.hint === undefined ? "" : `${capital(x.hint)}. `}Its ID is ${x.id}${x.fast === true ? ", in fast mode" : ""}.${x.custom === true ? " Added in this workspace." : ""}`}
+              hint={`${x.hint === undefined ? "" : `${capital(x.hint)}. `}Its ID is ${x.id}${x.fast === true ? ", in fast mode" : ""}.${speeds.length === 0 ? "" : ` A pick may run it at ${speeds.map((sp) => SPEED_WORD[sp]).join(" or ")}, which ${speeds.length > 1 ? "cost" : "costs"} more.`}${x.custom === true ? " Added in this workspace." : ""}`}
               {...line}
               checked={on}
               disabled={!edit}

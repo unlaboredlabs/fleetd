@@ -5,7 +5,9 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { leadModels, moveGuides, modelsText, picks, SHIPPED_GUIDE, withModels } from "../src/hub/projects/picks.ts";
+import { leadModels, leadProfileOf, moveGuides, modelsText, picks, runsOn, SHIPPED_GUIDE, withModels } from "../src/hub/projects/picks.ts";
+import { ModelAccountStore } from "../src/hub/model_accounts/index.ts";
+import { providerFor } from "../src/hub/model_accounts/providers.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
 import { entryOr, prompts } from "../src/hub/prompts/store.ts";
@@ -45,7 +47,7 @@ function hub(on: readonly string[] = ["claude-sonnet-5-5", "claude-haiku-5-5"]) 
   const t = testHub();
   cleanups.push(t.done);
   t.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0), ('p-mem', 'Mem', 'member', 0)");
-  for (const m of on) switches(t.hub).set(m, false, true);
+  for (const m of on) switches(t.hub).set(m, true);
   const tools = new Registry();
   registerAll(tools);
   const call = async <T>(tool: string, input: unknown, who = OWNER): Promise<T> => {
@@ -163,7 +165,7 @@ test("ai_picks_set: the workspace's by an owner or admin, a bot's own over it, n
 
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-9", reasoning: "high" } })).rejects.toThrow(/not a model fleetd offers/);
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-haiku-5-5", fast: true, reasoning: "high" } })).rejects.toThrow(
-    /Haiku 5\.5 has no fast mode/,
+    /Haiku 5\.5 has no Fast speed/,
   );
   await expect(t.call("ai_picks_get", { machineId: "lab-a", projectId: "nope" })).rejects.toThrow();
 });
@@ -188,10 +190,11 @@ test("every pick set or dropped tells every device, a bot's with its bot", async
   ]);
 });
 
-test("an agent row shows its model's short name: the one it reports, else its profile's, with fast mode", () => {
-  const runs: Record<string, { model: string; fast: boolean }> = {
+test("an agent row shows its model's short name: the one it reports, else its profile's, with its speed", () => {
+  const runs: Record<string, { model: string; fast: boolean; ultrafast?: boolean }> = {
     quick: { model: "claude-opus-5-5", fast: true },
     sol: { model: "openai/gpt-6.2-sol", fast: false },
+    zip: { model: "gpt-6.2-sol", fast: false, ultrafast: true },
   };
   const look = { thread: () => undefined, live: () => undefined, leadProfile: () => undefined, profileRuns: (n: string) => runs[n] };
   expect(modelShown("claude-sonnet-5-5", undefined, look)).toEqual({ modelName: "Sonnet 5.5" });
@@ -201,6 +204,7 @@ test("an agent row shows its model's short name: the one it reports, else its pr
   // Reporting another model than its profile's: that one, not fast.
   expect(modelShown("claude-fable-5-1", "quick", look)).toEqual({ modelName: "Fable 5.1" });
   expect(modelShown("gpt-6.2-sol", "sol", look)).toEqual({ modelName: "GPT-6.2 Sol" });
+  expect(modelShown("openai/gpt-6.2-sol", "zip", look)).toEqual({ modelName: "GPT-6.2 Sol Ultrafast", ultrafast: true });
   expect(modelShown(undefined, undefined, look)).toEqual({});
   // An older hub's lookups know no profile's model.
   expect(modelShown(undefined, "quick", { ...look, profileRuns: undefined })).toEqual({});
@@ -502,7 +506,8 @@ test("Settings › AI lists only fleetd's own current models: a live list hides 
   for (const id of ["claude-opus-5-5-high", "claude-opus-4-8", "claude-fable-5-dd-dereit-hsalf-8.3-inimeg", "claude-haiku-5-5"]) {
     expect(listed("claude", id, false, served)).toBe(false);
   }
-  expect(listed("claude", "claude-opus-5-5", true)).toBe(false);
+  // Fast is a speed on Opus 5.5's own row, not a row of its own.
+  expect(listed("claude", "claude-opus-5-5", true)).toBe(true);
   // Anything else stays reachable as a model ID a person adds.
   expect(catalogOf("claude", live.claude, ["claude-opus-4-8"]).map((m) => [m.name, m.custom ?? false])).toEqual([
     ["Opus 5.5", false],
@@ -518,21 +523,88 @@ test("a pin on a model no longer listed keeps running on it, shown off, and take
   picks(t.hub).set(PROJECT, "leads", { model: "claude-opus-5-5", fast: true, reasoning: "high" });
   expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("claude-opus-4-7-high");
   const got = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
-  expect(got.models.filter((m) => m.off === true).map((m) => [m.name, m.fast ?? false])).toEqual([
-    ["Opus 5.5 Fast", true],
-    ["Opus 4.7", false],
-  ]);
+  expect(got.models.filter((m) => m.off === true).map((m) => [m.name, m.fast ?? false])).toEqual([["Opus 4.7", false]]);
+  // Opus 5.5 is listed: its Fast pin is a speed on its row, still pinned.
+  expect(got.bot?.leads).toEqual({ model: "claude-opus-5-5", fast: true, reasoning: "high" });
   const lower = await t.call<AiPicksSetOutput>("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "claude-opus-4-7", reasoning: "low" } });
   expect(lower.bot?.agents).toEqual({ model: "claude-opus-4-7", reasoning: "low" });
   // Another scope can't newly pick it.
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-4-7", reasoning: "high" } })).rejects.toThrow(/not a model fleetd offers/);
 });
 
-test("Opus 5.5 Fast and an older model fleetd no longer lists get one plain answer from both the pick and its switch", async () => {
+test("Opus 5.5 at Fast is a pick on Opus 5.5's own row, and leads run on it in fast mode", async () => {
   const t = hub([]);
-  const fast = { model: "claude-opus-5-5", fast: true, reasoning: "high" };
-  await expect(t.call("ai_picks_set", { part: "leads", pick: fast })).rejects.toThrow("Opus 5.5 Fast isn't offered any more; pick Opus 5.5.");
-  await expect(t.call("ai_model_set", { model: "claude-opus-5-5", fast: true, enabled: true })).rejects.toThrow("Opus 5.5 Fast isn't offered any more; pick Opus 5.5.");
+  const got = await t.call<AiPicksGetOutput>("ai_picks_get", {});
+  const opus = got.models.find((m) => m.id === "claude-opus-5-5")!;
+  expect([opus.name, opus.speeds, opus.fast]).toEqual(["Opus 5.5", ["fast"], undefined]);
+  expect(got.models.filter((m) => m.id === "claude-opus-5-5")).toHaveLength(1);
+  expect(got.models.find((m) => m.id === "claude-haiku-5-5")?.speeds).toBeUndefined();
+  const fast = { model: "claude-opus-5-5", fast: true, reasoning: "high" } as const;
+  const set = await t.call<AiPicksSetOutput>("ai_picks_set", { part: "leads", pick: fast });
+  expect(set.leads).toEqual(fast);
+  expect(runsOn(t.hub, PROJECT, "leads")).toEqual({ model: "claude-opus-5-5", fast: true, effort: "high" });
+  expect(profiles(t.hub).chosen(leadProfileOf(t.hub, PROJECT).name)).toMatchObject({ model: "claude-opus-5-5", fast: true });
+  // An app from before speeds switching Opus 5.5 Fast switches Opus 5.5.
+  await t.call("ai_model_set", { model: "claude-opus-5-5", fast: true, enabled: false });
+  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.find((m) => m.id === "claude-opus-5-5")?.off).toBe(true);
+});
+
+test("OpenAI's speeds: Fast on a sign-in or a key, Ultrafast only on the workspace's key, an Ultrafast pin without one runs in Fast", async () => {
+  const t = hub(["gpt-6.2-sol", "gpt-6.3-astra"]);
+  // Someone's own ChatGPT sign-in connects OpenAI.
+  new ModelAccountStore(t.hub.db, providerFor("openai")!).putSubscription("p-mem", {
+    sealedOn: [],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-mem", name: "Mem" },
+  } as never);
+  const speeds = async () => {
+    const got = await t.call<AiPicksGetOutput>("ai_picks_get", {});
+    return Object.fromEntries(got.models.filter((m) => m.company === "openai").map((m) => [m.id, m.speeds]));
+  };
+  // No key: Fast only.
+  expect(await speeds()).toMatchObject({ "gpt-6.2-sol": ["fast"], "gpt-6.3-astra": ["fast"] });
+  const ultra = { model: "gpt-6.2-sol", ultrafast: true, reasoning: "high" } as const;
+  await expect(t.call("ai_picks_set", { part: "agents", pick: ultra })).rejects.toThrow(
+    "GPT-6.2 Sol Ultrafast runs only on the workspace's OpenAI API key, which this workspace hasn't added.",
+  );
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { ...ultra, fast: true } })).rejects.toThrow(/Fast or Ultrafast, not both/);
+  await t.call("ai_picks_set", { part: "agents", pick: { model: "gpt-6.2-sol", fast: true, reasoning: "high" } });
+  expect(runsOn(t.hub, PROJECT, "agents")).toEqual({ model: "gpt-6.2-sol", fast: true, effort: "high" });
+
+  const key = {
+    endpoint: "https://api.openai.com/v1",
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2026-11-08T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  };
+  new ClaudeAccountStore(t.hub.db).putOpenaiKey(key);
+  expect(await speeds()).toMatchObject({ "gpt-6.2-sol": ["fast", "ultrafast"], "gpt-6.3-astra": ["fast"] });
+  // GPT-6.3 Astra offers no Ultrafast.
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "gpt-6.3-astra", ultrafast: true, reasoning: "high" } })).rejects.toThrow(
+    /GPT-6.3 Astra has no Ultrafast speed/,
+  );
+  const set = await t.call<AiPicksSetOutput>("ai_picks_set", { part: "agents", pick: ultra });
+  expect(set.agents).toEqual(ultra);
+  expect(runsOn(t.hub, PROJECT, "agents")).toEqual({ model: "gpt-6.2-sol", fast: false, ultrafast: true, effort: "high" });
+  const profile = spawnProfile(t.hub, PROJECT, { kind: "write" });
+  expect(profile).toBe("gpt-6.2-sol-ultrafast-high");
+  expect(profiles(t.hub).chosen(profile)).toMatchObject({ model: "gpt-6.2-sol", fast: false, ultrafast: true });
+  expect((await t.call<AiModelsGetOutput>("ai_models_get", {})).companies.flatMap((c) => c.models).find((m) => m.id === "gpt-6.2-sol")?.ultrafastAsFast).toBeUndefined();
+
+  // The key removed: the pin stays, runs in Fast, and Settings › AI says so on its row.
+  new ClaudeAccountStore(t.hub.db).removeOpenaiKey();
+  expect(new ClaudeAccountStore(t.hub.db).openaiKey()).toBeUndefined();
+  expect(picks(t.hub).resolved({ machineId: "lab-a", projectId: "x" }, "agents")).toEqual(ultra);
+  expect(runsOn(t.hub, PROJECT, "agents")).toEqual({ model: "gpt-6.2-sol", fast: true, effort: "high" });
+  const sol = (await t.call<AiModelsGetOutput>("ai_models_get", {})).companies.flatMap((c) => c.models).find((m) => m.id === "gpt-6.2-sol")!;
+  expect([sol.speeds, sol.ultrafastAsFast]).toEqual([["fast"], true]);
+  // Its own pick may be set again at Ultrafast (a reasoning change keeps it), another can't newly take it.
+  await t.call("ai_picks_set", { part: "agents", pick: { ...ultra, reasoning: "low" } });
+  await expect(t.call("ai_picks_set", { part: "leads", pick: ultra })).rejects.toThrow(/runs only on the workspace's OpenAI API key/);
+});
+
+test("an older model fleetd no longer lists gets one plain answer from both the pick and its switch", async () => {
+  const t = hub([]);
   const old = /^Opus 5 isn't listed in Settings › AI any more; add it there with Add a model ID\.$/;
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-5", reasoning: "high" } })).rejects.toThrow(old);
   await expect(t.call("ai_model_set", { model: "claude-opus-5", enabled: true })).rejects.toThrow(old);

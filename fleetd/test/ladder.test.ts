@@ -27,7 +27,7 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   };
   const set = (on: boolean) => call("project_set", { ...PROJECT, cheapHelpers: on });
   // As an owner switches it in Settings › AI (ai_model_set).
-  const sonnet = (enabled: boolean) => switches(t.hub).set(LADDER_MODEL, false, enabled);
+  const sonnet = (enabled: boolean) => switches(t.hub).set(LADDER_MODEL, enabled);
   const modelOf = (ask: Parameters<typeof spawnProfile>[2]) => profiles(t.hub).chosen(spawnProfile(t.hub, PROJECT, ask)).model;
   const pick = modelOf({ kind: "write" });
   expect(pick).not.toBe(LADDER_MODEL);

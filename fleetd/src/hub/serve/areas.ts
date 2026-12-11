@@ -55,6 +55,7 @@ import { register as r48 } from "../workspace_usage/tools.ts";
 import { register as rShare } from "../share_links/tools.ts";
 import { register as r49 } from "../app_errors/tools.ts";
 import { register as r50 } from "../app_builds/tools.ts";
+import { register as rTimings } from "../timings/tools.ts";
 
 /** Every module that serves MCP tools, each replacing the registry's stubs for its own. */
 export function registerAll(tools: Registry): void {
@@ -113,4 +114,5 @@ export function registerAll(tools: Registry): void {
   rShare(tools); // hub/share_links
   r49(tools); // hub/app_errors
   r50(tools); // hub/app_builds
+  rTimings(tools); // hub/timings
 }
