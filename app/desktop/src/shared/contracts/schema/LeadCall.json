@@ -1819,6 +1819,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/HelperStartCall",
+          "properties": {
+            "op": {
+              "const": "helper_start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/RememberCall",
           "properties": {
             "op": {
@@ -4593,9 +4606,37 @@
       ],
       "type": "object"
     },
+    "HelperStartCall": {
+      "description": "`helper_start`: a writer starts a helper, a read task on Haiku in its order that looks into `question` and edits\nnothing; its answer reaches the writer as a message from it (tasks/helpers.ts). Only while the bot's cheap helpers are on.",
+      "properties": {
+        "question": {
+          "description": "One question, with what you know: the paths, names or commands to start from, and what you want back.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
     "SharePortCall": {
       "description": "`share_port`: a lead or task shares a port on its own session's machine as a share link, for the workspace's signed-in\nmembers only. The same port again renews its link.",
       "properties": {
+        "command": {
+          "description": "The one-line shell command that serves the port (`npm run start -- --port 4173`). fleetd runs it in cwd when\nthe port isn't answering, keeps it running after you end, and runs it again when a person taps Restart.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The folder command runs in, a full path; default your working directory.",
+          "maxLength": 1000,
+          "pattern": "^/[^\\r\\n]*$",
+          "type": "string"
+        },
         "label": {
           "description": "What it shows (\"The login page\").",
           "maxLength": 120,

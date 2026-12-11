@@ -5,7 +5,9 @@
 //
 // fx runs on a ChatGPT sign-in (`fx login codex`, kept as FX_HOME/chatgpt-auth.json) or on an OpenAI API key with an
 // endpoint of its own (`OPENAI_API_KEY`, `OPENAI_BASE_URL`), as its home's settings.json says.
+import { createHash } from "node:crypto";
 import type { Effort } from "../../shared/contracts.ts";
+import { effortsOf } from "../../shared/efforts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
 import { type AcpSpec, mcpServers } from "./antigravity_spec.ts";
 export { signInUrl } from "./sign_in_url.ts";
@@ -133,34 +135,45 @@ export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars
   return out;
 }
 
-/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
+/** The prompt cache key a session's every model call carries on the key: one per fleetd session, the same through a
+ * resume, a node's restart and the hub's, so OpenAI routes the session's calls to the cache holding its prefix. */
+export const cacheKey = (sessionId: string) => `fleetd-${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}`;
+
+/**
+ * fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
  * Ultrafast the model's requests' `service_tier` (fx sends a model's `request` fields as written). The key itself
  * never goes in the file: it names AUTH_ENV (`FLEETD_FX_API_KEY`), which the session host turns into a relay on
  * 127.0.0.1 that adds the key (./host/fx_relay.ts), so fx itself runs with no key. fx takes the home only when no one
- * else can write to it (0700). */
-export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, speed?: Speed): Record<string, unknown> {
+ * else can write to it (0700).
+ *
+ * A provider of fx's own naming knows nothing of the model, so fx would send no reasoning at all, and keep none of it
+ * through a resume: its `model_metadata` lists the levels the profile picks from (each one's request fragment, which fx
+ * adds when the session runs at it: the effort and a reasoning summary; listing them also has fx ask for the encrypted
+ * reasoning it sends back on later calls) and a fragment fx adds to every call, the session's cache key (and the
+ * speed's tier). On a ChatGPT sign-in fx's own `codex` provider sends the effort and summary itself and refuses
+ * settings of fleetd's; its cache key is the `session-id` header fx sends, the same through a resume.
+ */
+export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, sessionId: string, speed?: Speed): Record<string, unknown> {
   const id = fxModel(model) ?? model;
-  const tier = speed === undefined ? {} : { model_metadata: { [id]: { request: { service_tier: SERVICE_TIER[speed] } } } };
+  const reasoning_efforts = Object.fromEntries(effortsOf(model).map((effort) => [effort, { reasoning: { effort, summary: "auto" } }]));
+  const request = { prompt_cache_key: cacheKey(sessionId), ...(speed === undefined ? {} : { service_tier: SERVICE_TIER[speed] }) };
   return {
     provider: "openai",
-    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV }, ...tier } },
+    providers: {
+      openai: {
+        protocol: "openai-responses",
+        base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""),
+        auth: { type: "bearer", env: AUTH_ENV },
+        model_metadata: { [id]: { reasoning_efforts, request } },
+      },
+    },
     models: { openai: id },
     auto_upgrade: false,
   };
 }
 
-/** An endpoint fx takes: https, or http on this machine only. Undefined when fine, else why not. */
-export function endpointProblem(endpoint: string): string | undefined {
-  let url: URL;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    return "isn't a web address";
-  }
-  if (url.protocol === "https:") return undefined;
-  if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return undefined;
-  return "must start with https:// (http:// only for this machine itself)";
-}
+/** An endpoint fx takes: https, or http on the person's own network only. Undefined when fine, else why not. */
+export { endpointProblem } from "../../shared/model_endpoint.ts";
 
 /** The profile's effort as fx's: fx's levels run past Claude's, so each is its own. */
 export const thinking = (effort: Effort) => effort;
@@ -335,3 +348,109 @@ export const LIMIT_TRIES = 3;
 export const LIMIT_WAIT_MS = 90_000;
 /** On an API key, whose rate limit passes in seconds, fx retries on its own this long before the host cancels it. */
 export const KEY_LIMIT_WAIT_MS = 5 * 60_000;
+
+/** Where fx asks ChatGPT for a turn on a ChatGPT sign-in (fx 0.0.18's own address). */
+export const CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses";
+
+/** ChatGPT's words in an error's body: its `detail` (a string, or `{ message }`) or `error.message`, else the start. */
+function codexWords(body: string): string {
+  try {
+    const v = JSON.parse(body) as { detail?: unknown; error?: unknown };
+    for (const said of [v.detail, v.error]) {
+      const message = typeof said === "object" && said !== null ? (said as { message?: unknown }).message : said;
+      if (typeof message === "string" && message.trim() !== "") return message.replace(/\s+/gu, " ").trim().slice(0, 300);
+    }
+  } catch {}
+  return body.trim().split("\n")[0]?.slice(0, 300) || "no reason given";
+}
+
+/** A turn's events that show the model at work (it answered), and those that end it refused. */
+const ANSWERED = /^response\.(output_|content_part|reasoning|completed)/u;
+const FAILED = /^(response\.failed|response\.incomplete|error)$/u;
+
+/**
+ * Add a model ID's one tiny call on a person's ChatGPT sign-in (`text`, fx's chatgpt-auth.json): the request fx makes
+ * to title a conversation, on `model`, read only until ChatGPT shows the model answering, then let go. Undefined when
+ * it answered; else ChatGPT's refusal in its own words (`OpenAI refused it (HTTP 400): …`), never the sign-in's token.
+ * It never renews the sign-in (only the workspace does, hub/model_accounts/renew.ts), so one whose access has ended is
+ * refused as such. `url`: a test's stand-in for ChatGPT.
+ */
+export async function signinTry(
+  text: string,
+  model: string,
+  fetcher: (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<Response> = fetch,
+  url = CODEX_RESPONSES_URL,
+  timeoutMs = 30_000,
+): Promise<string | undefined> {
+  const s = signin(text);
+  const token = s?.access_token as string | undefined;
+  const account = accountOf(text);
+  if (!s || !token || account === undefined) return "the ChatGPT sign-in held here isn't one fx can run on: sign in with ChatGPT again";
+  const ends = expiresAt(text);
+  if (ends !== undefined && ends <= Date.now()) return "the ChatGPT sign-in's access has ended and the workspace hasn't renewed it yet: try again shortly, or sign in with ChatGPT again";
+  const mask = (said: string) => said.split(token).join("…");
+  const id = crypto.randomUUID();
+  const body = {
+    model: fxModel(model) ?? model,
+    store: false,
+    stream: true,
+    input: [
+      { role: "developer", content: [{ type: "input_text", text: "Reply with OK." }] },
+      { role: "user", content: [{ type: "input_text", text: "OK" }] },
+    ],
+    tool_choice: "none",
+    parallel_tool_calls: true,
+    include: ["reasoning.encrypted_content"],
+    text: { verbosity: "low" },
+  };
+  const headers = {
+    accept: "text/event-stream",
+    authorization: `Bearer ${token}`,
+    "chatgpt-account-id": account,
+    "content-type": "application/json",
+    "openai-beta": "responses=experimental",
+    originator: "fx",
+    "user-agent": `fx/${TESTED}`,
+    "session-id": id,
+    "x-client-request-id": id,
+  };
+  let response: Response;
+  try {
+    response = await fetcher(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    return mask(`ChatGPT didn't answer: ${(error as Error).message}`);
+  }
+  if (!response.ok) return mask(`OpenAI refused it (HTTP ${response.status}): ${codexWords(await response.text().catch(() => ""))}`);
+  const reader = response.body?.getReader();
+  if (reader === undefined) return undefined;
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return undefined;
+      pending += decoder.decode(value, { stream: true });
+      // Server-sent events, one blank line apart: `event: <type>` and `data: <json>`.
+      let end: number;
+      while ((end = pending.indexOf("\n\n")) >= 0) {
+        const event = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        const data = /^data: (.*)$/mu.exec(event)?.[1];
+        let parsed: { type?: unknown; response?: { error?: unknown }; error?: unknown; message?: unknown } = {};
+        try {
+          parsed = data ? (JSON.parse(data) as typeof parsed) : {};
+        } catch {}
+        const type = /^event: (\S+)$/mu.exec(event)?.[1] ?? (typeof parsed.type === "string" ? parsed.type : "");
+        if (FAILED.test(type)) {
+          const said = parsed.response?.error ?? parsed.error ?? parsed;
+          return mask(`OpenAI refused it: ${codexWords(JSON.stringify({ error: said }))}`);
+        }
+        if (ANSWERED.test(type)) return undefined;
+      }
+    }
+  } catch (error) {
+    return mask(`ChatGPT stopped answering: ${(error as Error).message}`);
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}

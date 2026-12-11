@@ -41,7 +41,7 @@ async function tiers(speed: fx.Speed | undefined): Promise<unknown[]> {
   const home = join(dir, "fx");
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const auth = { kind: "key", key: KEY, endpoint: `http://127.0.0.1:${upstream.port}/v1` } as const;
-  writeFileSync(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, "gpt-6.2-sol", speed)), { mode: 0o600 });
+  writeFileSync(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, "gpt-6.2-sol", "s1", speed)), { mode: 0o600 });
   const cwd = join(dir, "work");
   mkdirSync(cwd);
   const spec = fx.spec({ cwd, addDirs: [], mcpConfig: JSON.stringify({ mcpServers: {} }), model: "gpt-6.2-sol", effort: "low", approval: false, deny: [], allow: [], ask: [], stateFile: join(dir, "fx-session"), apiKey: true });

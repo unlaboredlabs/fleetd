@@ -24,8 +24,9 @@ import type { DecidedBy, ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
 import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
-import { type AcpSpec, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { bareText, classify as fxClassify, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
+import { companyOf, shortName } from "../../../shared/ai_models.ts";
+import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
+import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -260,6 +261,26 @@ export const COMPACTED_FROM = 50_000;
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
+/**
+ * What the agent is told it runs on: the model this session launched with and the harness running it, as Claude Code
+ * tells a claude session its own. A lead asked what model or harness it is answers from this, never from a Leads pick,
+ * an instruction or a memory that says what it was meant to run on.
+ */
+export function identityText(spec: Pick<AcpSpec, "agent" | "model">, asked?: string): string {
+  const fx = spec.agent === "fx";
+  const id = (fx ? fxModel(spec.model) : agyModel(spec.model)) ?? spec.model;
+  const harness = fx ? "fx, fleetd's agent harness for OpenAI's models" : "Google Antigravity's agent (agy)";
+  const instead = asked && asked !== spec.model ? `${asked} was asked for, but this account isn't offered it. ` : "";
+  const model = id ? `You are powered by the model named ${shortName(id)}. The exact model ID is ${id}. ` : "";
+  // agy runs Claude's models too (`antigravity/claude-opus-5-5`): the harness is never Claude Code, the model may be Claude.
+  const not = id && companyOf(id) === "claude" ? "not Claude Code" : "not Claude and not Claude Code";
+  return (
+    `${instead}${model}You run in ${harness}: you are ${not}. Asked what model or harness you run on, say this, ` +
+    "whatever a setting, a memory or an earlier instruction says you were meant to run on; only fleetd's own " +
+    "updated system instructions replace it."
+  );
+}
+
 /** agy's own command that compacts its conversation now: it asks the model for a continuation summary and goes on from
  * that alone. Sent while a turn runs, agy ends that turn's prompt after the step under way, then compacts. */
 export const COMPACT = "/compact";
@@ -356,10 +377,14 @@ export class AcpDriver {
   #lastSessionCostUsd: number | undefined;
   /** True when `session/resume` succeeded (its first cumulative cost includes earlier turns). */
   #resumed = false;
-  readonly #renderedPrompt: string;
-  readonly #promptSha: string;
+  /** fleetd's system prompt for the model the session runs on, and its hash: a model the account isn't offered renders
+   * it again for the one it runs on instead (#ready). */
+  #renderedPrompt: string;
+  #promptSha: string;
   /** Updated system instructions prepended to the next user turn after `session/resume` when the prompt changed or no hash was recorded. */
   #pendingSystemNote: string | undefined;
+  /** The hash of the prompt a new conversation started with (`session/new`'s). */
+  #sentSha: string | undefined;
   /** Runs currently carrying `#pendingSystemNote`; `.prompt-sha` is recorded only once one completes. */
   readonly #deliveringPromptRuns = new Set<string>();
 
@@ -378,8 +403,14 @@ export class AcpDriver {
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
-    this.#renderedPrompt = spec.systemPrompt ? `${spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    this.#renderedPrompt = this.#render(spec.model);
     this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
+  }
+
+  /** fleetd's system prompt, its last words what the session runs on: `model`, in place of the one asked for. */
+  #render(model: string): string {
+    const own = `${identityText({ ...this.spec, model }, this.spec.model)}\n\n${ACP_TURN_PROMPT}`;
+    return this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${own}` : own;
   }
 
   /** The lines that start the agent: its `initialize`. */
@@ -579,8 +610,7 @@ export class AcpDriver {
         // `session/resume` (fx ignores `systemPrompt` on resume; agy's `session/resume` `_meta` append is ephemeral
         // per process). When the rendered prompt changed — or no hash exists yet for a pre-existing session — prepend
         // one superseding block to the next user turn so it lives in conversation history, and record `.prompt-sha`
-        // only once that turn completes.
-        if (this.lastPromptSha !== this.#promptSha) this.#queueSystemNote();
+        // only once that turn completes (#ready, once it knows the model the session runs on).
         return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
@@ -588,6 +618,7 @@ export class AcpDriver {
         this.#sessionId = str(result?.sessionId);
         if (!this.#sessionId) return this.#startFailed(`${this.#name} started a session with no id`, now, out);
         this.keep(this.#sessionId);
+        this.#sentSha = this.#promptSha;
         this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
@@ -629,8 +660,28 @@ export class AcpDriver {
     const model = option("model");
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
       if (values(model).includes(this.spec.model)) set(model, this.spec.model);
-      else this.warn(`model ${this.spec.model} isn't offered to this account; it runs on ${model.currentValue}`);
+      else {
+        this.warn(`model ${this.spec.model} isn't offered to this account; it runs on ${model.currentValue}`);
+        // The prompt names the model that runs, and its hash with it: a later start on the model asked for differs.
+        const actual = str(model.currentValue);
+        if (actual) {
+          this.#renderedPrompt = this.#render(actual);
+          this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
+          // A new conversation, still empty, starts again with that prompt as its own system prompt, so nothing in it
+          // names a model that doesn't run. A resumed one is told on its next turn (below).
+          if (!this.#resumed && this.#sentSha !== this.#promptSha) {
+            // No send goes to the conversation left behind: they wait for the new one.
+            this.#sessionId = undefined;
+            out.replies.push(this.#newSession());
+            return;
+          }
+        }
+      }
     }
+    // What the agent was last told (a new conversation's own prompt, a resumed one's recorded hash) isn't this prompt:
+    // the next user turn carries it.
+    const told = this.#resumed ? this.lastPromptSha : this.#sentSha;
+    if (told !== this.#promptSha) this.#queueSystemNote();
     const thought = option("thought_level");
     if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
     const resolvedModel = this.spec.model || str(model?.currentValue) || "";

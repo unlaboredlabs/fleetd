@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
 import { marker } from "../../src/node/runner/host.ts";
-import { type AcpSpec, gaveUp, SUBAGENT_TEXT } from "../../src/node/runner/host/acp.ts";
+import { type AcpSpec, gaveUp, identityText, SUBAGENT_TEXT } from "../../src/node/runner/host/acp.ts";
 import { classify, evidence } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { servedModel } from "../../src/node/runner/host/gemini_relay.ts";
@@ -101,7 +101,7 @@ test("a turn streams and ends with its reply; MCP servers, the system prompt, mo
   expect(created.params._meta).toEqual({
     antigravity: {
       systemPrompt: {
-        append: "You are a fleetd agent.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.",
+        append: `You are a fleetd agent.\n\n${identityText({ agent: "antigravity", model: "gemini-4-argon" })}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.`,
       },
     },
   });
@@ -360,7 +360,7 @@ test("Antigravity ACP runs emit Spans with model, tokens, tool spans, and permis
 test("session/resume injects updated system instructions on the next turn only when changed or when no hash exists", async () => {
   const v1 = "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide.";
   const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
-  const turnRule = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+  const turnRule = `${identityText({ agent: "antigravity", model: "gemini-4-argon" })}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.`;
   const first = await Run.fresh({ systemPrompt: v1 });
   expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
   await first.end();

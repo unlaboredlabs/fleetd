@@ -67,6 +67,8 @@ export type LaunchRequest = {
   size?: { cpu: number; memGb: number };
   /** A check on screens: its desktop and verdict tools alone, its app built in setup and opened on its desktop. */
   screens?: TaskScreens;
+  /** A writer's helper (tasks/helpers.ts): HELPER_TOOLS alone, so it edits nothing. */
+  helper?: boolean;
 };
 
 export type Worktree = {

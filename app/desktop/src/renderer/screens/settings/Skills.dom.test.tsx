@@ -118,9 +118,11 @@ it("writes a member's install into the bot, never hub-wide", async () => {
   expect(sent("skill_install")).toEqual([{ scope: "project", projectRef: storefront, source: "acme/agent-skills" }]);
 });
 
-it("keeps Every bot's skills from a member, and reads none of it", async () => {
+it("keeps the skills every bot gets from a member, and reads none of it", async () => {
+  // Every bot's old address lands on All bots, whose foot a member never sees.
   await render("admin", false);
-  expect(document.querySelector("[data-screen='settings.hub.denied']")).not.toBeNull();
+  expect(document.querySelector("[data-screen='settings.projects.list']")).not.toBeNull();
+  expect(document.querySelector("[data-screen='settings.hub.tools']")).toBeNull();
   expect(sent("skills_list")).toEqual([]);
   expect(document.querySelector("button[aria-label='Add a skill']")).toBeNull();
 });

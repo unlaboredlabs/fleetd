@@ -160,10 +160,10 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
     hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),
     hubPage("go:hub.share", "Share links", "Machines: dev servers shared as links, and stopping them", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
     hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates, share links", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade", "move to the cloud"]),
-    hubPage("go:hub.agents", "Every bot", "Instructions, skills and built-in prompts every bot gets", "hub.agents", ["skills", "every bot", "bot defaults", "instructions"]),
+    hubPage("go:hub.agents", "What every bot gets", "All bots: the instructions, skills and built-in prompts every bot gets", "hub.agents", ["skills", "every bot", "all bots", "bot defaults", "instructions"]),
     hubPage("go:hub.profiles", "Models", "AI: what leads and agents think with, and how hard they reason", "hub.profiles", ["models", "model", "reasoning", "lead model", "profiles"]),
-    hubPage("go:hub.tools", "Tools & skills", "Every bot: workspace-wide skills", "hub.tools", ["skills", "global", "every bot"]),
-    hubPage("go:hub.instructions", "Instructions for every bot", "Every bot: instructions and shared memory", "hub.instructions", ["instructions", "memory caps", "global"]),
+    hubPage("go:hub.tools", "Workspace-wide skills", "All bots: the skills every bot gets", "hub.tools", ["skills", "tools & skills", "global", "every bot"]),
+    hubPage("go:hub.instructions", "Instructions for every bot", "All bots: what every agent of every bot is told", "hub.instructions", ["instructions", "global", "every bot"]),
     hubPage("go:hub.github", "Connections", "The workspace's GitHub App, and the apps and servers bots reach", "hub.github", ["connections", "github", "github app", "install", "repositories", "repos", "mcp", "apps"]),
     // Its page opens the setup guide itself: #/setup, or Get started on a fleetd cloud team.
     hubPage("go:hub.setup", "Setup guide", "Walk through setting up the workspace again", "hub.setup", ["setup", "guided setup", "first run", "steps", "fleetd init"]),

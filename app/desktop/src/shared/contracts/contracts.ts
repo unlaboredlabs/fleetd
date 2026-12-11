@@ -8571,9 +8571,10 @@ export type ProjectRowState = KnownProjectRowState | (string & {});
 
 export type ProjectSetInput = {
   /**
-   * Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text)
-   * start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in
-   * Settings › AI. An owner's or admin's key only; absent: unchanged.
+   * Its cheap-helpers switch, off by default: its writers may hand looking to helpers on Haiku (`start_helper`), and
+   * its routine jobs (rebases, conflict fixes, repeat reviews, PR text) start on Sonnet and move up to its Agents pick
+   * on a failure. It turns on only while Sonnet 5.5 and Haiku 5.5 are switched on in Settings › AI. An owner's or
+   * admin's key only; absent: unchanged.
    */
   cheapHelpers?: boolean;
   /** Drop its lead's own profile: its lead switches back to the hub's lead profile at its next idle moment. */
@@ -10114,16 +10115,27 @@ export type ShareLinkRevokeInput = {
 
 export type ShareLinkRevokeOutput = { [key: string]: unknown };
 
-/** `share_link_open`: the link's address with a one-time code that signs this person in on it for a while. */
+/**
+ * `share_link_open`: the link's address with a one-time code that signs this person in on it for a while. The port is
+ * checked first: while nothing answers there it says so (`stopped`) instead.
+ */
 export type ShareLinkOpenInput = {
   name: string;
+  /** Start the link's server again (its agent's `command`) when its port doesn't answer, then open it. */
+  restart?: boolean;
   /** A path on the preview to land on; default `/`. */
   to?: string;
 };
 
 export type ShareLinkOpenOutput = {
-  /** Good once, for a minute. */
-  url: string;
+  /** Whether Restart can start its server again: its agent shared the command that starts it. With `stopped` only. */
+  restartable?: boolean;
+  /** Nothing answers on the link's port: the preview stopped, and there is no `url`. */
+  stopped?: boolean;
+  /** Good once, for a minute; absent while `stopped`. */
+  url?: string;
+  /** After a Restart that didn't bring it back, why, in plain words. */
+  why?: string;
 };
 
 /** The workspace's share links: on or off, and (self-hosted) where they live. Owners and admins only. */
@@ -11096,6 +11108,11 @@ export type Task = {
   branch?: string;
   createdAt: Timestamp;
   endedAt?: Timestamp;
+  /**
+   * A writer's helper: a read task on Haiku its writer started with `start_helper`, whose answer goes to that
+   * writer as a message, not to the lead.
+   */
+  helperOf?: TaskId;
   kind: TaskKind;
   /** M4: its thread hit a usage limit; the task is idle until fleetd sends "continue" at `resumeAt`. */
   parked?: UsageParked;

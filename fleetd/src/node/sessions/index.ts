@@ -37,7 +37,7 @@ import { WRITER_ENV } from "../runner/host/unpushed.ts";
 import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxReadyToPush, checkpoint, hasBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -58,6 +58,7 @@ import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVar
 import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
 import { keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
+import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
 import * as mcp from "../actions/mcp.ts";
@@ -1185,6 +1186,38 @@ export class SessionService {
         }
         return { kind: "done" };
       }
+      case "preview_serve": {
+        // A shared port's server (../share/serve.ts): checked, and started by fleetd when asked. A hosted box's port is
+        // checked in the box; its server is whoever drives the box's to start.
+        if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65535) throw invalid("port: 1 to 65535");
+        // A person's link names no session: its port is only checked. The hub's runner runs nothing on its machine, so
+        // its own loopback says nothing of a link's: it can't say.
+        if (c.thread === undefined) {
+          if (isRunner()) throw invalid("thread: the hub's runner checks a port only in a session's box");
+          return { kind: "preview_serve", answering: await answers(c.port) };
+        }
+        if (typeof c.thread !== "string" || !pathSafe(c.thread)) throw invalid("thread: a session id");
+        // A hosted session's server is in its box, live or gone: never on this machine, where the agent's command would
+        // run outside its sandbox. A box that is gone takes its server with it: stopped, and only the agent can share
+        // it again.
+        if (isRunner() || hasBox(c.thread) || hostedOf(this.store.session(c.thread)?.local.hosted) !== undefined || readRecord(hostDir(this.home, c.thread)) !== undefined) {
+          const answering = hasBox(c.thread) && (await boxAnswers(c.thread, c.port));
+          const why = !hasBox(c.thread)
+            ? "The agent's hosted computer has stopped, and its server with it: ask the agent to share it again."
+            : "Its server runs in the agent's hosted computer, which starts it itself.";
+          return { kind: "preview_serve", answering, ...(c.start && !answering ? { why } : {}) };
+        }
+        const cwd = c.cwd ?? this.store.session(c.thread)?.local.cwd;
+        const out = await servePort(join(this.home, "hosts"), {
+          thread: c.thread,
+          port: c.port,
+          start: c.start === true,
+          ...(c.command !== undefined ? { command: c.command } : {}),
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(c.untilMs !== undefined ? { untilMs: c.untilMs } : {}),
+        });
+        return { kind: "preview_serve", ...out, ...(cwd !== undefined ? { cwd } : {}) };
+      }
       case "has_file":
         return { kind: "has_file", has: hasFile(this.#projectRoot(c.projectId), c.relPath, c.sha256) };
       case "folder_make":
@@ -1433,7 +1466,7 @@ export class SessionService {
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
-      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha);
+      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
       const sha = prHead ?? ((ws.head && (await worktree.knownCommit(root, ws.head))) || base.sha);
@@ -2068,7 +2101,7 @@ export class SessionService {
       if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${auth.endpoint} ${problem}`);
       home = join(dir, "fx");
       mkdirPrivate(home);
-      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, speed)));
+      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, row.summary.sessionId, speed)));
     }
     const acpSpec = fx.spec({
       cwd: spec.cwd,
@@ -2959,12 +2992,12 @@ export class SessionService {
     return row && (row.local.setupPending || lost || freshBox) ? row.local.setup : undefined;
   }
 
-  /** Where a writer's worktree that is gone comes back from; undefined while it is there, or for a session in the
-   * root. */
+  /** Where a writer's worktree that is gone comes back from, fetched with its order's GitHub token; undefined while it
+   * is there, or for a session in the root. */
   async #lostWorktree(row: SessionRow): Promise<worktree.Source | undefined> {
-    const { baseRef, branch, cwd, workspaceRoot } = row.local;
+    const { baseRef, branch, cwd, workspaceRoot, orderId } = row.local;
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
-    return worktree.source(workspaceRoot, branch, baseRef);
+    return worktree.source(workspaceRoot, branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
   }
 
   /** Brings back a session's worktree that is gone, at the same path, so the session still resumes from what is left

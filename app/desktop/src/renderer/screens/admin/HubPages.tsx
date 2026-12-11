@@ -8,8 +8,8 @@
 // workspace and each machine stand, Update now and Update automatically; Share links; on a fleetd cloud workspace that
 // can, Route browser traffic; on a self-hosted one an owner can move, Move to the cloud at its foot). Usage & billing: Usage,
 // and on a fleetd cloud workspace with fleetd's computers Billing beside it under tabs, Delete workspace at the foot of
-// the last. Audit log. Every bot: the instructions and skills every bot gets, and the workspace-wide built-in prompts
-// from its foot. Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
+// the last. Audit log. The workspace-wide built-in prompts, which open from the foot of Bots › All bots (where Every
+// bot, a page of this group once, is now). Setup is no page: its address opens the setup guide (setup/reopen.ts), whose steps embed these pages'
 // own controls. With several workspaces the group manages one at a time, named above every page, and switches between
 // the ones this person administers: nothing here acts on a workspace the page doesn't name.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
@@ -19,7 +19,7 @@ import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react"
 import { HUB_COLOR } from "../shell/hubColor";
 import type { View } from "../addMachine";
 import { Part, UsageFrame } from "../settings/Frames";
-import { PageHead, SettingsSection } from "../settings/parts";
+import { PageHead } from "../settings/parts";
 import { revealNext, useReveal } from "../settings/search";
 import { hostedReveal, RUNNER_ID } from "../../../shared/providers";
 import { HUB_PAGES } from "../../../shared/settingsPages";
@@ -44,9 +44,6 @@ const MachinePage = preloadable(() => import("./MachinePage").then((m) => m.Mach
 const Prompts = preloadable(() => import("../settings/Prompts").then((m) => m.Prompts));
 const AdminGithub = preloadable(() => import("../github/AdminGithub").then((m) => m.AdminGithub));
 const ConnectionsSheet = preloadable(() => import("../connections/ConnectionsSheet").then((m) => m.ConnectionsSheet));
-const HubInstructions = preloadable(() => import("../settings/Instructions").then((m) => m.HubInstructions));
-const BuiltInPrompts = preloadable(() => import("../settings/Instructions").then((m) => m.BuiltInPrompts));
-const HubSkills = preloadable(() => import("../settings/Skills").then((m) => m.HubSkills));
 const AddMachine = preloadable(() => import("../addMachine").then((m) => m.AddMachine));
 const FleetCap = preloadable(() => import("../settings/FleetCap").then((m) => m.FleetCap));
 const ListenRow = preloadable(() => import("./Listen").then((m) => m.ListenRow));
@@ -84,10 +81,6 @@ export const preloadHubTab = (tab: string): Promise<void> => {
         BrowserAddress.preload(),
         MoveToCloud.preload(),
       ]).then(ignore, ignore);
-    case "hub.agents":
-    case "hub.tools":
-    case "hub.instructions":
-      return Promise.all([HubInstructions.preload(), BuiltInPrompts.preload(), HubSkills.preload()]).then(ignore, ignore);
     case "hub.prompts":
       return Prompts.preload().then(ignore, ignore);
     case "hub.github":
@@ -105,7 +98,6 @@ export const preloadAllHubTabs = (): Promise<void> =>
     preloadHubTab("hub.usage"),
     preloadHubTab("hub.audit"),
     preloadHubTab("hub.machines"),
-    preloadHubTab("hub.agents"),
     preloadHubTab("hub.prompts"),
     preloadHubTab("hub.github"),
     MachinePage.preload().catch(() => undefined),
@@ -230,8 +222,8 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
     );
   }
   switch (tab) {
-    // Sign-in is a part of People; Updates, Share links and Route browser traffic of Machines; Tools & skills and Instructions
-    // of Every bot; Hub accounts (Setup's once) of Connections, the GitHub App's page once (settings/route.ts).
+    // Sign-in is a part of People; Updates, Share links and Route browser traffic of Machines; Hub accounts (Setup's
+    // once) of Connections, the GitHub App's page once (settings/route.ts).
     case "hub.people":
     case "hub.signin":
       return (
@@ -250,10 +242,6 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
     case "hub.share":
     case "hub.browser":
       return <Machines />;
-    case "hub.agents":
-    case "hub.tools":
-    case "hub.instructions":
-      return <EveryBot />;
     case "hub.prompts":
       return <Prompts where="hub" route={{ tab: "hub.prompts", prompt: route.prompt, for: null }} />;
     case "hub.github":
@@ -261,8 +249,12 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
       return <Connections />;
     case "hub.setup":
       return <ToGuide />;
-    // The vault key is Vault's (settings/route.ts): Settings opens that page for it, never this one.
+    // The vault key is Vault's, and Every bot with its parts is All bots' (settings/route.ts): Settings opens that page
+    // for them, never this one.
     case "hub.vault":
+    case "hub.agents":
+    case "hub.tools":
+    case "hub.instructions":
       return null;
   }
 }
@@ -340,29 +332,6 @@ function Connections() {
         <PageHead title={HUB_PAGES.connections} />
         <AdminGithub title="GitHub" />
         <ConnectionsSheet inline onClose={() => undefined} />
-      </div>
-    </div>
-  );
-}
-
-/**
- * Every bot: what every bot gets before its own: the instructions, then the skills, and the workspace-wide built-in
- * prompts at the foot. Bot defaults' Agents and Instructions tabs once: a link to one lands on its part.
- */
-function EveryBot() {
-  return (
-    <div className={s.scroll} data-screen="settings.hub.agents">
-      <div className={s.column}>
-        <PageHead title={HUB_PAGES.everyBot} />
-        <Part reveal="hub.instructions" screen="settings.hub.instructions">
-          <SettingsSection title="Instructions" hint="What every agent of every bot is told, the lead too, before a bot's own." bare>
-            <HubInstructions />
-          </SettingsSection>
-        </Part>
-        <Part reveal="hub.tools" screen="settings.hub.tools">
-          <HubSkills />
-        </Part>
-        <BuiltInPrompts project={null} />
       </div>
     </div>
   );

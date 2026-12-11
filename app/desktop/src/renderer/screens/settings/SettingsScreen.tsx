@@ -16,7 +16,8 @@ import { DetailHost } from "./ListDetail";
 import { Part, ProjectFrame } from "./Frames";
 import { PageHead, SettingsSection, useProjects } from "./parts";
 import { revealNext } from "./reveal";
-import { isHubTab, isProjectTab, pageOf, projectFor, useSettingsRoute } from "./route";
+import { parseHash, toHash } from "../shell/routes";
+import { isEveryBot, isHubTab, isProjectTab, pageOf, projectFor, replaceHash, useSettingsRoute } from "./route";
 import s from "./settings.module.css";
 
 // General stays eager (it is what ⌘, opens on); every other page loads on demand and preloads on sidebar hover/focus.
@@ -41,6 +42,8 @@ const Prompts = preloadable(() => import("./Prompts").then((m) => m.Prompts));
 /** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
 export const preloadSettingsTab = (key: string): Promise<void> => {
   const ignore = () => undefined;
+  // Every bot's old tabs are All bots' foot now.
+  if (key === "hub.agents" || key === "hub.tools" || key === "hub.instructions") return preloadSettingsTab("projects");
   if (key.startsWith("hub.")) {
     return HubPage.preload()
       .then(() => import("../admin/HubPages"))
@@ -65,7 +68,10 @@ export const preloadSettingsTab = (key: string): Promise<void> => {
     case "your-memory":
       return Promise.all([YourMemory.preload(), ImportMemory.preload()]).then(ignore, ignore);
     case "projects":
-      return ProjectList.preload().then(ignore, ignore);
+      return ProjectList.preload()
+        .then(() => import("./ProjectList"))
+        .then((m) => m.preloadEveryBot())
+        .then(ignore, ignore);
     case "instructions":
       return Instructions.preload().then(ignore, ignore);
     case "automations":
@@ -112,8 +118,15 @@ export function SettingsScreen() {
   useEffect(() => {
     if (route.tab !== tab) revealNext(route.tab);
   }, [route.tab, tab]);
+  // Every bot's old addresses (a Workspace page once) are All bots' now: its own address takes their place, and the
+  // reveal above lands on What every bot gets, or the part of it they name.
+  useEffect(() => {
+    if (!isEveryBot(route.tab)) return;
+    const here = parseHash(window.location.hash);
+    if (here.id === "settings") replaceHash(toHash({ id: "settings", tab: "projects", ...(here.at === undefined ? {} : { at: here.at }) }));
+  }, [route.tab]);
   // Only Bots itself is the list: a link to a part of a bot's page (its Agents tab once) with no bot opens the last one.
-  const list = route.tab === "projects" && route.for === null;
+  const list = (route.tab === "projects" && route.for === null) || isEveryBot(route.tab);
   const project = isProjectTab(tab) && !list ? projectFor(route, projects) : route.for;
   const r = { ...route, for: project };
   const page = (

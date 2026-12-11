@@ -287,8 +287,9 @@ export type SessionCall =
   | { op: "vault_import_search"; personId: PersonId; query: string; kinds?: VaultKind[] }
   /** The models the workspace's key for `provider` (default `"claude"`) lists at its endpoint. */
   | { op: "claude_models"; provider?: AiCompany }
-  /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login. */
-  | { op: "model_test"; provider: AiCompany; model: string }
+  /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login; OpenAI's
+   * with `personId` on that person's ChatGPT sign-in held there (CAP_MODEL_TEST_SIGNIN). */
+  | { op: "model_test"; provider: AiCompany; model: string; personId?: PersonId }
   | { op: "project_worktrees"; projectId: ProjectId }
   /** The checkout's computer image for `setup` (its repo's): one due starts building, `rebuild` builds it again. */
   | { op: "project_image"; projectId: ProjectId; setup: WorktreeSetup; rebuild?: boolean; base?: string }
@@ -344,6 +345,12 @@ export type SessionCall =
   | { op: "skills_list"; projectId: ProjectId }
   | { op: "put_file"; projectId: ProjectId; relPath: string; dataB64: string }
   | { op: "has_file"; projectId: ProjectId; relPath: string; sha256: string }
+  /**
+   * A shared port's server (node/share/serve.ts): whether `port` answers for session `thread` (a person's link: none, only checked), and with `start`, when it
+   * doesn't, `command` started by fleetd in `cwd` (the session's worktree when absent), kept until `untilMs`. Only
+   * nodes listing CAP_PREVIEW_SERVE take it.
+   */
+  | { op: "preview_serve"; thread?: ThreadId; port: number; start: boolean; command?: string; cwd?: string; untilMs?: number }
   | { op: "read_image"; sessionId: ThreadId; path: string; offset?: number; file?: boolean }
   /** A piece of a file a screen's browser downloaded (node/browser/downloads.ts), by its name in the session's list. */
   | { op: "read_download"; sessionId: BrowserSessionId; name: string; offset?: number }
@@ -518,6 +525,9 @@ export type SessionOutput =
   | { kind: "window"; entries: WindowEntry[]; focus?: number }
   | { kind: "withdrawn"; cancelled: boolean }
   | { kind: "has_file"; has: boolean }
+  /** `preview_serve`'s answer: whether the port answers now, whether fleetd started it, its log, why it doesn't
+   * answer, and the folder a start runs in. */
+  | { kind: "preview_serve"; answering: boolean; started?: boolean; log?: string; why?: string; cwd?: string }
   | { kind: "files"; paths: string[]; truncated: boolean }
   | { kind: "repos"; cloneRoot: string; repos: ScannedRepo[]; projectsRoot?: string }
   | ({ kind: "repo_facts" } & RepoFacts)
