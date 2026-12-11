@@ -5,7 +5,8 @@ fetch user agents and `home.html` to everyone else. `install.sh` is also at `/in
 answer carries a Content-Security-Policy (`vercel.json`'s `/(.*)` headers): scripts and styles from the site itself
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
-with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
+with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (two sentences for a reader who
+doesn't know the term, then the loop shown with the app's own pieces in `factory/`, wired together, one under another below 1250 px), why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
 agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
 go to the cloud's web app, app.fleetd.dev. The models section's marks are each company's own (Anthropic's press kit, Google's own
@@ -129,10 +130,23 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 
 | still | section | shows |
 |---|---|---|
-| `dms` | Agents message each other, in the open | an agent's work, its DMs to and from other agents among its steps (`dms-relays`) |
-| `dmlog` | Agents message each other, in the open | the bot's log of DMs, who read each and when (`dms-relays`) |
+| `relay` | Agents message each other, in the open | storefront's chat: you ask for Apple Pay, its lead texts billing's lead and billing answers, each text one small centred "Message to/from" line (`showcase-relay`, "showcase still relay") |
 
-"Others chase complexity. We chase simplicity.", under the hero, shows the app in a small window of its own
+"What is a software factory?", under the hero, draws the loop with the app's own pieces: the request, three agents' rows,
+their pull requests (each in review with its checks running, then approved by three models with its checks passed),
+and the lead's word that they merged, back under the request. Each is cut out of the app at 2x on a transparent ground
+and wired together by the page's own script (the wires draw in, each piece rising as its wire reaches it, each agent
+turning done as its PR opens and each PR turning approved a moment later, once the loop is in view; reduced motion
+shows it whole, done and approved).
+`QA_SCALE=2 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g "showcase still factory"` in
+`app/desktop` cuts them out of the `showcase-factory` fixture (the order's, with the PRs' times staggered and each one
+reviewed) as PNGs in the test's output, `<piece>-<theme>.png` (`ask`, `agent-<n>` at work, `agent-<n>-done` as its
+order's own view lists it once finished, `pr-<n>-review`, `pr-<n>-ready`, `done-wide` for the loop and `done` for one
+column); each becomes `factory/<piece>-<theme>.webp`, lossless (Pillow's
+`save(..., lossless=True, method=6)`), and the page sizes them at half their pixels. They're small and served from
+Vercel with the page, not R2.
+
+"Others chase complexity. We chase simplicity.", after it, shows the app in a small window of its own
 (1024x640 points, a Mac's frame and traffic lights) as it closes its sidebar (⌘B), then its panel (⌥⌘B), with the app's
 own slides: `showcase-simple-<theme>.webm` (VP9) and `.mp4` (H.264, level 5.1) at 2x, 60 fps, its first frame
 `showcase-simple-open-<theme>.jpg` (the poster) and its last `showcase-simple-folded-<theme>.jpg` (what reduced motion
