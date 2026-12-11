@@ -683,7 +683,7 @@ test("review_read hides sibling council members' verdicts on the same patch, whi
       prHeadSha: sha1,
       blocking: 1,
       nonBlocking: 1,
-      summary: "round 1",
+      summary: "round 1: one blocker in a.ts and one folded note",
       findings: [
         f("a.ts", 1, "Round 1 blocker"),
         { severity: "nonBlocking", path: "a.ts", line: 2, claim: "Round 1 folded note" },
@@ -698,7 +698,7 @@ test("review_read hides sibling council members' verdicts on the same patch, whi
       prHeadSha: sha2,
       blocking: 1,
       nonBlocking: 0,
-      summary: "sibling claude verdict on p2",
+      summary: "sibling claude verdict on p2, one blocker found",
       findings: [f("a.ts", 3, "Sibling secret finding on p2")],
     },
   );
