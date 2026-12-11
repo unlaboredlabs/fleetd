@@ -143,3 +143,14 @@ test("a session running cat on env.sh, printf %q, and base64 wrap shows no line 
     expect(b64Lines.filter((l) => text.includes(l))).toEqual([]);
   }
 });
+
+test("a command with a secret in it that claude asks before runs as claude wrote it, never the masked copy the node keeps", async () => {
+  // Under full access the node allows it itself; its copy of the input is masked, and the allow carries none of it.
+  await ok("launch", { sessionId: "s9", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "ask:DEPLOY_TOKEN", runId: "r1" });
+  await until("the allowed run", () => service.store.session("s9")?.summary.latestRun?.status === "completed");
+  expect(service.store.newestMessages("s9", 5)[0].at(-1)?.text).toBe("ok: ask:DEPLOY_TOKEN (ran claude's command)");
+  // In manual mode the prompt waits for the hub with the masked copy, what a person sees.
+  await ok("launch", { sessionId: "s10", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "ask:DEPLOY_TOKEN", runId: "r1" });
+  const pending = await until("the prompt", () => service.store.session("s10")?.summary.pendingPermission);
+  expect(pending.input).toEqual({ command: "echo '***DEPLOY_TOKEN***' | wc -c" });
+});

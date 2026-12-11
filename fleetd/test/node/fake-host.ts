@@ -2,7 +2,8 @@
 // <session id> -- <program> <args…>`. It registers in <dir> (host.json), serves <dir>/sock with the host's lines
 // ({"seq","event"} out, {"ack"} / {"command"} / "stop" in), and plays a claude that answers each Send with one run:
 // RunStarted, an AssistantText "ok: <text>", RunEnded Completed. A Send whose text holds `ask:` asks permission for
-// Bash first and ends its run once answered; one with `auth:` fails as a refused login, one with `plan-limit:` as a plan at its usage limit
+// Bash first and ends its run once answered (`ask:<NAME>`: a command with that variable's value in it, its answer saying
+// whether the command allowed was claude's own, as the session host runs it: an allow without input runs claude's); one with `auth:` fails as a refused login, one with `plan-limit:` as a plan at its usage limit
 // while claude runs on a token without a key; one with `declined:` as
 // a turn the model declined, and so does every later one of this claude; one with `print:<NAME>` runs a
 // command that prints that variable whole and line by line (as `env | cut -d= -f1` does), one with `pieces:<NAME>` one
@@ -52,7 +53,7 @@ const emit = (event: unknown) => {
   kept.push([seq, line]);
   conn?.write(`${line}\n`);
 };
-let waiting: { run: string; text: string } | undefined;
+let waiting: { run: string; text: string; command?: string } | undefined;
 const queued: { run: string; text: string }[] = [];
 // A turn the model declined (`declined:`): this claude holds the refused request, so it is refused again on every later
 // turn, as claude is, until it exits.
@@ -274,13 +275,17 @@ Bun.listen({
             continue;
           }
           if (text.includes("ask:")) {
-            waiting = { run: run_id, text };
-            emit({ PermissionRequest: { request_id: `req-${run_id}`, tool_use_id: "tu1", tool_name: "Bash", input: { command: "ls" }, summary: "ls" } });
+            const [, holding] = /ask:([A-Z_]+)/.exec(text) ?? [];
+            const command = holding === undefined ? "ls" : `echo '${shellVar(holding)}' | wc -c`;
+            waiting = { run: run_id, text, command };
+            emit({ PermissionRequest: { request_id: `req-${run_id}`, tool_use_id: "tu1", tool_name: "Bash", input: { command }, summary: command.slice(0, 40) } });
           } else answer(run_id, text);
         } else if (cmd?.Answer && waiting) {
           const w = waiting;
           waiting = undefined;
-          answer(w.run, w.text);
+          const decided = cmd.Answer.decision as { behavior?: string; updatedInput?: { command?: string } | null };
+          const ran = decided?.behavior === "allow" ? (decided.updatedInput?.command ?? w.command) : undefined;
+          answer(w.run, /ask:[A-Z_]/.test(w.text) ? `${w.text} (${ran === undefined ? "not run" : ran === w.command ? "ran claude's command" : "ran a changed command"})` : w.text);
           for (const q of queued.splice(0)) {
             emit({ RunStarted: { run_id: q.run } });
             answer(q.run, q.text);
