@@ -224,6 +224,7 @@ export class HubHost implements TrainHost {
         pr: spawn.pr,
         ...(reviewProfile !== undefined ? { reviewProfile } : {}),
         ...(spawn.screens !== undefined ? { screens: spawn.screens, qa: true } : {}),
+        ...(spawn.routine === true ? { routine: true } : {}),
       },
     );
     const model = spawn.model ?? (task.profile !== undefined ? profiles(this.hub).byName(task.profile)?.model : undefined);

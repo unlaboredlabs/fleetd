@@ -41,6 +41,7 @@ import { executors } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
+import { cheapHelpersOn } from "../project_lead/store.ts";
 import { INSTRUCTIONS } from "../prompts/entry.ts";
 import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
@@ -356,9 +357,16 @@ export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
   return modelsGuide(new Prompts(hub.db).current(r).instructions.map((i) => i.text));
 }
 
+/** What a lead with its bot's cheap helpers on is told of the routine ladder (tasks/ladder.ts `ledRoutine`): here, as
+ * the lead's tools have no room left in Antigravity's budget for it. */
+export const ROUTINE_LINE =
+  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to the Agents pick.";
+
 /** `modelsText` for the bot `r` now. */
-export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string =>
-  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served), agentsGuide(hub, r) !== undefined);
+export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string => {
+  const text = modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served), agentsGuide(hub, r) !== undefined);
+  return cheapHelpersOn(hub.db.conn, r) ? `${text.trimEnd()}\n${ROUTINE_LINE}\n` : text;
+};
 
 /** The shipped "Which profile for what", folded from the two shipped profiles' notes: it names profiles that are gone. */
 export const SHIPPED_GUIDE =

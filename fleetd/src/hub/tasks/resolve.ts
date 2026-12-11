@@ -7,7 +7,15 @@ import { ToolError } from "../../shared/errors.ts";
 const GUIDE_QUOTE_MAX = 800;
 
 /** What a spawn asks to run on; `profile` is from a lead started before Settings › AI. */
-export type SpawnAsk = { kind: TaskKind; model?: string; reasoning?: Effort; profile?: string; reviewProfile?: string };
+export type SpawnAsk = {
+  kind: TaskKind;
+  model?: string;
+  reasoning?: Effort;
+  profile?: string;
+  reviewProfile?: string;
+  /** A routine job (tasks/ladder.ts): on Sonnet while its bot's cheap-helpers switch is on. */
+  routine?: boolean;
+};
 
 /**
  * What a spawn runs on, `agents` being the bot's Agents pick now. A review runs on the pick, whatever the lead named
