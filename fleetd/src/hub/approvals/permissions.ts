@@ -476,7 +476,8 @@ export async function refusePrompt(a: Approvals, r: HumanRequest, why: string): 
 }
 
 /**
- * A tool prompt's request was answered: approved runs the tool with exactly the input shown; denied (by a person, or
+ * A tool prompt's request was answered: approved runs the tool with the input claude asked with, never the copy shown,
+ * which the node or the cloud masked (`***NAME***`, `[secret hidden]` in place of a secret); denied (by a person, or
  * withdrawn by the lead) refuses it, saying who. An approval the node didn't take goes back to the person.
  */
 export async function answerPrompt(a: Approvals, r: HumanRequest, said: string | undefined): Promise<void> {
@@ -499,7 +500,7 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   }
   if (allow && p.site !== undefined) await a.deps.hooks.allowSite(project, p.site, by);
   const decision: PermissionDecision = allow
-    ? { behavior: "allow", ...(p.input !== undefined ? { updatedInput: p.input } : {}) }
+    ? { behavior: "allow" }
     : deny(`${by} said no (${r.requestId})${said !== undefined ? `: ${said}` : ""}`);
   const verb = allow ? "allowed" : "denied";
   let evidence: string;

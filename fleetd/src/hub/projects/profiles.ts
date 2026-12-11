@@ -54,6 +54,7 @@ const antigravityModels = (): ProfileModel[] => ANTIGRAVITY_MODELS.map(([id, nam
  * subscription or the workspace's OpenAI key. Any other model fx offers runs too, named `openai/<model>`. */
 export const OPENAI_MODELS: [string, string][] = [
   ["gpt-6.2-sol", "GPT-6.2 Sol (OpenAI)"],
+  ["gpt-6.3-astra", "GPT-6.3 Astra (OpenAI)"],
   ["gpt-6.2-astra", "GPT-6.2 Astra (OpenAI)"],
   ["gpt-6.1-sol", "GPT-6.1 Sol (OpenAI)"],
   ["gpt-6.1-terra", "GPT-6.1 Terra (OpenAI)"],

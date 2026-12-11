@@ -22,20 +22,8 @@ export { RefMark, RefsContext, RefText, type RenderRef } from "./text/Refs";
 export { humanizeKey } from "./text/humanize";
 
 export { Button, Kbd, type ButtonProps, type ButtonVariant, type ButtonSize } from "./primitives/Button";
-export {
-  Field,
-  Input,
-  SecretInput,
-  Textarea,
-  Checkbox,
-  Switch,
-  Toggle,
-  RadioGroup,
-  Radio,
-  type InputProps,
-  type TextareaProps,
-  type CheckboxProps,
-} from "./primitives/Field";
+export { Field, Input, SecretInput, Textarea, type InputProps, type TextareaProps } from "./primitives/Field";
+export { Checkbox, Switch, Toggle, RadioGroup, Radio, type CheckboxProps } from "./primitives/Choice";
 export { Select, type SelectProps, type SelectOption } from "./primitives/Select";
 export { Segmented, type SegmentOption } from "./primitives/Segmented";
 export { Menu, MenuTrigger, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuCheckboxItem, MenuLabel, MenuSub, MenuSeparator } from "./primitives/Menu";
