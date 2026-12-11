@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+import {
+  compactNumber,
+  dateAxis,
+  formatDelta,
+  formatValue,
+  layoutDiagram,
+  parseReportBlock,
+  rangeChips,
+  reportBlockWarnings,
+  reportFences,
+  type ReportDiagram,
+} from ".";
+
+const parse = (kind: Parameters<typeof parseReportBlock>[0], spec: unknown) => parseReportBlock(kind, JSON.stringify(spec));
+
+describe("report block validation", () => {
+  it("normalizes a good chart and keeps the chat chart's fields", () => {
+    const got = parse("chart", { chart: "bar", title: "Merged", x: ["Claude", "Gemini"], series: [{ name: "PRs", values: [101, 125] }] });
+    expect(got).toEqual({
+      ok: true,
+      block: { kind: "chart", chart: "bar", title: "Merged", x: ["Claude", "Gemini"], series: [{ name: "PRs", values: [101, 125] }], stacked: false, horizontal: false },
+    });
+  });
+
+  it("degrades a chart whose series is short to its data as a table, with what was wrong", () => {
+    const got = parse("chart", { title: "WAU", x: ["Mon", "Tue", "Wed"], series: [{ name: "Web", values: [1, 2] }] });
+    expect(got.ok).toBe(false);
+    if (got.ok) return;
+    expect(got.note).toBe('series "Web" has 2 values for 3 x labels');
+    expect(got.title).toBe("WAU");
+    expect(got.table).toEqual({ columns: ["", "Web"], rows: [["Mon", "1"], ["Tue", "2"], ["Wed", ""]] });
+  });
+
+  it("refuses what would draw wrong rather than drawing it", () => {
+    const why = (kind: Parameters<typeof parseReportBlock>[0], spec: unknown) => {
+      const got = parse(kind, spec);
+      return got.ok ? "ok" : got.note;
+    };
+    const x = ["a", "b"];
+    expect(why("chart", { chart: "pie", x, series: [{ name: "s", values: [1, 2] }] })).toBe('chart is line, area or bar, not "pie"');
+    expect(why("chart", { chart: "line", stacked: true, x, series: [{ name: "s", values: [1, 2] }] })).toBe("stacked is for bar and area charts");
+    expect(why("chart", { x, series: [{ name: "s", values: [1, "2"] }] })).toBe('series "s" value 2 should be a number, not "2"');
+    expect(why("chart", { x, series: [1, 2, 3, 4, 5, 6].map((i) => ({ name: String(i), values: [1, 2] })) })).toContain("at most 5 series");
+    expect(why("chart", { x, series: [{ name: "s", values: [1, 2] }], colors: ["red"] })).toContain('no field "colors"');
+    expect(why("heatmap", { rows: ["Mon"], columns: ["1", "2"], values: [[1]] })).toBe('values row 1 ("Mon") has 1 values for 2 columns');
+    expect(why("diagram", { nodes: [{ id: "a" }], edges: [{ from: "a", to: "b" }] })).toBe('an edge ends at "b", which is no node\'s id');
+    expect(why("checks", [{ label: "Lint", status: "ok" }])).toBe('"Lint" status is pass, fail or warn, not "ok"');
+    expect(why("stats", [{ label: "Rows" }])).toBe("Rows's value is missing");
+  });
+
+  it("tells where JSON that doesn't parse broke, with no table", () => {
+    const got = parseReportBlock("stats", '[\n  {"label": "Rows", "value": "150,000"},\n  {"label": oops}\n]');
+    expect(got.ok).toBe(false);
+    if (got.ok) return;
+    expect(got.note).toMatch(/^the JSON doesn't parse/);
+    expect(got.table).toBeUndefined();
+  });
+
+  it("reads a stat's delta direction and whether it is good news", () => {
+    const got = parse("stats", [
+      { label: "WAU", value: "48.2K", delta: "+2.1%" },
+      { label: "Latency", value: "182 ms", delta: "-12 ms", good: "down" },
+      { label: "Conversion", value: "3.4%", delta: -0.2 },
+      { label: "Rows", value: 150000 },
+    ]);
+    expect(got.ok).toBe(true);
+    if (!got.ok || got.block.kind !== "stats") return;
+    expect(got.block.tiles.map((t) => t.delta)).toEqual([
+      { text: "+2.1%", direction: "up", tone: "good" },
+      { text: "−12 ms", direction: "down", tone: "good" },
+      { text: "−0.2", direction: "down", tone: "bad" },
+      undefined,
+    ]);
+    expect(got.block.tiles[3]?.value).toBe("150,000");
+  });
+
+  it("gives a diagram's nodes the groups they name, in order", () => {
+    const got = parse("diagram", { nodes: [{ id: "a", group: "Training" }, { id: "b", group: "Serving" }, "c"], edges: [{ from: "a", to: "b" }] });
+    expect(got.ok).toBe(true);
+    if (!got.ok || got.block.kind !== "diagram") return;
+    expect(got.block.groups).toEqual([
+      { id: "Training", label: "Training" },
+      { id: "Serving", label: "Serving" },
+    ]);
+  });
+});
+
+describe("a report's blocks", () => {
+  const report = [
+    "# Report",
+    "```chart",
+    '{"x": ["a"], "series": [{"name": "s", "values": [1]}]}',
+    "```",
+    "",
+    "````md",
+    "```checks",
+    "[]",
+    "```",
+    "````",
+    "",
+    "~~~heatmap",
+    '{"rows": ["r"], "columns": ["c"], "values": [[1, 2]]}',
+    "~~~",
+    "```python",
+    "print(1)",
+    "```",
+  ].join("\n");
+
+  it("finds only top-level fences whose language is a kind", () => {
+    expect(reportFences(report).map((f) => [f.kind, f.line])).toEqual([
+      ["chart", 2],
+      ["heatmap", 12],
+    ]);
+  });
+
+  it("warns the publisher about each bad block by its line", () => {
+    expect(reportBlockWarnings(report)).toEqual(['The heatmap block at line 12 shows as a plain table: values row 1 ("r") has 2 values for 1 columns.']);
+  });
+});
+
+describe("numbers and dates", () => {
+  it("formats values short, with their unit where it belongs", () => {
+    expect([9800, 48_200, 13_500_000, 1_000_000, 3.4, 0.25].map((v) => compactNumber(v))).toEqual(["9,800", "48.2K", "13.5M", "1M", "3.4", "0.25"]);
+    expect(formatValue(72, "%")).toBe("72%");
+    expect(formatValue(182, "ms")).toBe("182 ms");
+    expect(formatValue(4200, "$")).toBe("$4,200");
+    expect(formatDelta(-12, "ms")).toBe("−12 ms");
+  });
+
+  it("offers range chips for weekly dates, the last one every point", () => {
+    const weeks = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 8, 21 + 7 * i)).toISOString().slice(0, 10));
+    const axis = dateAxis(weeks);
+    expect(axis?.short[0]).toBe("Sep 21");
+    expect(rangeChips(axis).map((c) => c.label)).toEqual(["4W", "8W", "12W"]);
+    expect(rangeChips(dateAxis(["Mon", "Tue"]))).toEqual([]);
+  });
+});
+
+describe("diagram layout", () => {
+  const diagram: ReportDiagram = {
+    kind: "diagram",
+    groups: [
+      { id: "t", label: "Training" },
+      { id: "s", label: "Serving" },
+    ],
+    nodes: [
+      { id: "src", label: "Sources", group: "t", highlight: false },
+      { id: "w", label: "Weights", group: "t", highlight: false },
+      { id: "app", label: "Web app", group: "s", highlight: false },
+      { id: "eng", label: "Engine", group: "s", highlight: true },
+      { id: "model", label: "Model", group: "s", highlight: false },
+    ],
+    edges: [
+      { from: "src", to: "w" },
+      { from: "w", to: "model", label: "deploy" },
+      { from: "app", to: "eng" },
+      { from: "eng", to: "model", label: "writes" },
+      { from: "model", to: "eng" },
+    ],
+  };
+  const sizes = { nodeSize: () => ({ w: 120, h: 44 }), labelSize: (t: string) => ({ w: t.length * 7, h: 16 }) };
+
+  it("lays flows out left to right without overlapping boxes, a hand-off between bands running straight down", () => {
+    const got = layoutDiagram(diagram, { direction: "right", ...sizes });
+    const at = new Map(got.nodes.map((n) => [n.node.id, n]));
+    for (const a of got.nodes) {
+      for (const b of got.nodes) {
+        if (a === b) continue;
+        expect(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y).toBe(true);
+      }
+    }
+    expect((at.get("app")?.x ?? 0) < (at.get("eng")?.x ?? 0)).toBe(true);
+    expect((at.get("eng")?.x ?? 0) < (at.get("model")?.x ?? 0)).toBe(true);
+    expect(at.get("model")?.x).toBe(at.get("w")?.x);
+    expect((at.get("w")?.y ?? 0) < (at.get("model")?.y ?? 0)).toBe(true);
+    expect(got.groups.map((g) => g.group.label)).toEqual(["Training", "Serving"]);
+    expect(got.edges).toHaveLength(5);
+  });
+
+  it("stacks ranks top to bottom when asked, still without overlaps", () => {
+    const got = layoutDiagram(diagram, { direction: "down", ...sizes });
+    const at = new Map(got.nodes.map((n) => [n.node.id, n]));
+    expect((at.get("app")?.y ?? 0) < (at.get("eng")?.y ?? 0)).toBe(true);
+    expect(got.width).toBeLessThan(layoutDiagram(diagram, { direction: "right", ...sizes }).width);
+  });
+});
