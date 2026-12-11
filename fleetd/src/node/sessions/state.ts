@@ -177,3 +177,14 @@ export function bounded(item: ThreadItem): ThreadItem {
   }
   return item;
 }
+
+/** How long a local (non-hosted) lead process stays alive when idle, matching LEAD_FRESH_AFTER_MS (1h). */
+export const LEAD_IDLE_REAP_MS = 3_600_000;
+
+/** Idle reap limit for a session: local leads stay warm for 1h (zero cloud spend) unless a non-default override is set;
+ * hosted and worker sessions keep the default. */
+export function idleReapLimitMs(configuredMs: number | undefined, defaultMs: number, isHosted: boolean, role: string | undefined): number {
+  if (configuredMs !== undefined && configuredMs !== defaultMs) return configuredMs;
+  if (!isHosted && (role === "lead" || role === "assistant")) return Math.max(defaultMs, LEAD_IDLE_REAP_MS);
+  return defaultMs;
+}
