@@ -3263,6 +3263,13 @@ export class SessionService {
     // idle reap closes it once the screen ends, and the nightly sweep removes the worktree after.
     if (removeWorktree && this.screens?.holdsScreen(id))
       throw invalid(`${row.local.cwd} not removed: its session's browser is still open, maybe for a person to take over`);
+    // Cancel any pending network-retry timers for this session so it never restarts after being stopped.
+    for (const [runId, wait] of this.#retryWaits) {
+      if (wait.sessionId === id) {
+        clearTimeout(wait.timer);
+        this.#retryWaits.delete(runId);
+      }
+    }
     const live = this.#live.get(id);
     if (live) {
       live.ending = { kind: "requested", why };
@@ -3275,6 +3282,16 @@ export class SessionService {
         } catch {}
         await Promise.race([live.exited, Bun.sleep(5_000)]);
       }
+    }
+    // Clear armed Monitors and close any remaining active runs (e.g. a stopped stale session with no live host).
+    if ((row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
+      this.update(id, (c) => {
+        c.row.local.monitors = undefined;
+        if (!live && c.runs.some((r) => isActive(r.status))) {
+          state.closeOut(c.runs, { kind: "requested", why }, c.at);
+          this.#cancelPending(c);
+        }
+      });
     }
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
     if (row.local.role === "worker") {
