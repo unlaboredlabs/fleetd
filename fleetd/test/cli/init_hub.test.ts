@@ -2,7 +2,7 @@
 // or claude. It must end with what needs doing, never a stack trace or a prompt for the commit author. A fresh home
 // under $TMPDIR, and --no-service.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-init-hub-"));
@@ -22,12 +22,8 @@ test("a bare PATH: init lists what needs you and exits 1", async () => {
   // No author to type: one is derived (here, with no gh or git, the neutral one) and nothing asks for it.
   expect(said).toContain("commit author fleetd until GitHub is connected");
   expect(said).not.toContain("--git-identity");
-  // Its installer's own output stays hidden: the row says what it lacks. A machine with a system-wide claude (a devbox's
-  // /usr/local/bin/claude, which init finds off PATH too) has nothing to install.
-  if (!["/usr/local/bin/claude", "/opt/homebrew/bin/claude"].some((p) => existsSync(p))) {
-    // Its installer is curl piped to bash: with neither on PATH, whichever of the two fails last is the one named.
-    expect(said).toMatch(/Claude Code didn't install: it needs (curl|bash), which isn't installed/);
-  }
+  // Its installer's own output stays hidden: the row says what it lacks.
+  expect(said).toContain("Claude Code didn't install: it needs curl and bash, which aren't installed");
   // The workspace isn't running, so no pairing code is minted for an address nothing answers at.
   expect(said).toContain("app pairs once the workspace runs");
   expect(said).not.toMatch(/pairing code|fleetd pair /i);

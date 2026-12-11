@@ -238,9 +238,13 @@ async function installClaude(ui: Ui, list: Checklist): Promise<string | undefine
       list.done(title, `${CLAUDE_TESTED} installed`);
       return binary;
     }
-    // Its installer runs on curl and bash: one missing says so, not the shell's "not found".
-    const missing = /\b(curl|bash): (?:\d+: )?(?:command )?not found/.exec(tried.said)?.[1];
-    if (missing !== undefined) list.failed(title, `didn't install: it needs ${missing}, which isn't installed`, `install ${missing}, then run fleetd init again`);
+    // Its installer runs on curl and bash: those missing are named, curl first, not the shell's "not found" (whose
+    // order between the two ends of the pipe is a race).
+    const missing = ["curl", "bash"].filter((tool) => Bun.which(tool) === null).join(" and ");
+    if (missing !== "") {
+      const are = missing.includes(" and ") ? "aren't" : "isn't";
+      list.failed(title, `didn't install: it needs ${missing}, which ${are} installed`, `install ${missing}, then run fleetd init again`);
+    }
     else list.failed(title, `didn't install${tried.said === "" ? "" : `: ${tried.said}`}`, "check this machine's internet connection, then run fleetd init again");
     if (!ui.interactive || !(await ui.confirm(list, "Try again?", true))) return undefined;
     list.settle((item) => item.title === title);
