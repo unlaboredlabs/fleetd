@@ -259,17 +259,17 @@ const unknownModel = (model: string, fast: boolean) =>
 /**
  * A pick as given, checked: a model fleetd offers and the endpoint serves, at a level it takes (the nearest below
  * otherwise). With `switched`, it is also one switched on in Settings › AI, or `current`'s own model (a pin on a model
- * switched off since keeps taking a new level).
+ * switched off or no longer listed since keeps taking a new level).
  */
 export function checkedPick(pick: AiPick, served?: ServedModels, switched?: ModelsOn, current?: AiPick): AiPick {
   if (!("model" in pick)) return { auto: true };
   const fast = pick.fast === true;
   const key = modelKey(pick.model, fast);
-  if (!known(pick.model, fast, switched?.keys)) throw unknownModel(pick.model, fast);
+  const same = current !== undefined && "model" in current && current.model === pick.model && (current.fast === true) === fast;
+  if (!same && !known(pick.model, fast, switched?.keys)) throw unknownModel(pick.model, fast);
   const custom = switched?.custom.includes(pick.model) === true && !fast;
   const why = custom ? undefined : unservedReason(pick.model, served);
   if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
-  const same = current !== undefined && "model" in current && current.model === pick.model && (current.fast === true) === fast;
   if (switched !== undefined && !switched.enabled.has(key) && !same) {
     throw new ToolError("invalid", `${shortName(pick.model, fast)} is switched off in ${AI_PAGE}.`, "Switch it on there, or pick one of ai_picks_get's models.");
   }

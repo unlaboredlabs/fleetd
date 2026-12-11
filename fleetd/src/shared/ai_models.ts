@@ -1,11 +1,11 @@
 // The models a person picks from in Settings › AI (Leads and Agents, a workspace's and a bot's), which of them are on,
 // and how a pick resolves: pure, so the hub, the apps and fleetd cloud (`fleetd/shared/ai_models`) read one answer.
 //
-// Each company's list is what its live models list serves (a workspace key's `/models`), else fleetd's own FALLBACK:
-// every model of each family, strongest first within a company, newest first within a tier. Custom model IDs a person
-// added join it. A model is on (`isEnabled`) by a person's switch, else by default: the newest Opus, Fable and Gemini
+// Each company's list is fleetd's own: its current models a person should pick (`listed`), those of them its live
+// models list serves when fleetd can read one (a workspace key's `/models`); a live list never adds a row. Custom model
+// IDs a person added join it. A model is on (`isEnabled`) by a person's switch, else by default: the newest Opus, Fable and Gemini
 // Neon, and each company's newest flagship (`defaultEnabled`). The pickers, the lead's Models list and Auto use only
-// enabled models. Fast mode is its own entry (`fast: true`) on the model that has it. A pick is Auto or a model with a
+// enabled models. A pick is Auto or a model with a
 // reasoning level; a bot's own pick wins over the workspace's, and Auto resolves to the strongest enabled model of a
 // connected company that Claude hasn't refused.
 import type { AiCompany, AiModel, AiModelRef, AiPick, Effort } from "./contracts.ts";
@@ -49,39 +49,48 @@ const entry = (id: string, name: string, company: AiCompany, fast = false): Entr
 };
 
 /**
- * Every model fleetd knows without asking a provider, strongest first within each company, newest first within a tier:
- * what Settings › AI lists for a company whose live list fleetd can't read (a person's own plan or sign-in).
+ * fleetd's own list: each company's current models a person should pick, strongest first, newest first within a tier.
+ * Settings › AI lists only these (`listed`), whatever a provider's live list names; any other model a person adds by
+ * its ID.
  */
-export const FALLBACK: readonly Entry[] = [
+const CURRENT: readonly Entry[] = [
   entry("claude-opus-5-5", "Opus 5.5", "claude"),
-  entry("claude-opus-5-5", "Opus 5.5 Fast", "claude", true),
-  entry("claude-opus-5", "Opus 5", "claude"),
-  entry("claude-opus-4-8", "Opus 4.8", "claude"),
   entry("claude-fable-5-2", "Fable 5.2", "claude"),
-  entry("claude-fable-5-1", "Fable 5.1", "claude"),
-  entry("claude-fable-5", "Fable 5", "claude"),
   entry("claude-sonnet-5-5", "Sonnet 5.5", "claude"),
-  entry("claude-sonnet-5", "Sonnet 5", "claude"),
   entry("claude-haiku-5-5", "Haiku 5.5", "claude"),
   entry("gemini-4-neon", "Gemini 4 Neon", "google"),
   entry("gemini-4-argon", "Gemini 4 Argon", "google"),
   entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google"),
-  entry("gemini-3.8-flash", "Gemini 3.8 Flash", "google"),
+  entry("gemini-4-carbon", "Gemini 4 Carbon", "google"),
   entry("gpt-6.2-sol", "GPT-6.2 Sol", "openai"),
-  entry("gpt-6.1-sol", "GPT-6.1 Sol", "openai"),
-  entry("gpt-6-sol", "GPT-6 Sol", "openai"),
   entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai"),
-  entry("gpt-6-astra", "GPT-6 Astra", "openai"),
   entry("gpt-6.1-terra", "GPT-6.1 Terra", "openai"),
   entry("gpt-6-luna", "GPT-6 Luna", "openai"),
+];
+
+/**
+ * Models fleetd still knows by name, tier and hint but no longer lists: Opus's fast mode and older generations. A
+ * pick on one keeps running on it, shown with a quiet note.
+ */
+const UNLISTED: readonly Entry[] = [
+  entry("claude-opus-5-5", "Opus 5.5 Fast", "claude", true),
+  entry("claude-opus-5", "Opus 5", "claude"),
+  entry("claude-opus-4-8", "Opus 4.8", "claude"),
+  entry("claude-fable-5-1", "Fable 5.1", "claude"),
+  entry("claude-fable-5", "Fable 5", "claude"),
+  entry("claude-sonnet-5", "Sonnet 5", "claude"),
+  entry("gemini-3.8-flash", "Gemini 3.8 Flash", "google"),
+  entry("gpt-6.1-sol", "GPT-6.1 Sol", "openai"),
+  entry("gpt-6-sol", "GPT-6 Sol", "openai"),
+  entry("gpt-6-astra", "GPT-6 Astra", "openai"),
   entry("gpt-5.6-luna", "GPT-5.6 Luna", "openai"),
 ];
 
+/** Every model fleetd knows without asking a provider: the ones it lists first, then the ones it no longer lists. */
+export const FALLBACK: readonly Entry[] = [...CURRENT, ...UNLISTED];
+
 /** The fallback list, by its older name. */
 export const CATALOG = FALLBACK;
-
-/** The models Claude Code offers fast mode on. */
-export const FAST_MODELS: readonly string[] = ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"];
 
 /** The companies, in the order Settings › AI lists them and Auto prefers them. */
 export const COMPANIES: readonly AiCompany[] = ["claude", "google", "openai"];
@@ -207,13 +216,6 @@ export function unservedReason(model: string, served?: ServedModels): string | u
   return `${shortName(model)} is not served by this workspace's ${ENDPOINT_NAME[company]} endpoint`;
 }
 
-/** Whether a live list's `id` is a model an agent can talk with: not an embedding, speech, image or realtime model. */
-export function chatModel(company: AiCompany, id: string): boolean {
-  if (company === "google") return /^gemini-/u.test(id) && !/(embedding|tts|image|imagen|live|audio|aqa|robotics|computer-use|native|veo)/u.test(id);
-  if (company === "openai") return /^gpt-/u.test(id) && !/(audio|realtime|tts|transcribe|search|image|instruct|embedding|moderation)/u.test(id);
-  return /^claude-/u.test(bareId(id));
-}
-
 /** A model's version, for newest first: "claude-opus-4-8" → [4, 8], "gemini-3.8-flash" → [3, 8], "gpt-6" → [6]. */
 function versionOf(model: string): number[] {
   const id = bareId(model).replace(DATED, "");
@@ -245,45 +247,36 @@ const fromEntry = (e: Entry): AiCatalogModel => ({
   ...(e.fast === true ? { fast: true as const } : {}),
 });
 
-const madeFor = (id: string, company: AiCompany, custom: boolean): AiCatalogModel => {
+const added = (id: string, company: AiCompany): AiCatalogModel => {
   const hint = hintOf(id);
-  return { id, name: nameOf(id), company, tier: tierOf(id), ...(hint !== undefined ? { hint } : {}), ...(custom ? { custom: true as const } : {}) };
+  return { id, name: nameOf(id), company, tier: tierOf(id), ...(hint !== undefined ? { hint } : {}), custom: true };
 };
 
 /**
- * Every model of `company` a person can switch on: those its live list serves (`live`, a workspace key's `/models`),
- * else fleetd's FALLBACK, then the custom IDs a person added (`custom`, of this company only), each once. A live list
- * names fleetd's models by their own names, drops what is no chat model (`chatModel`), a dated snapshot of an alias it
- * also lists and a proxy's `-<level>` copies, and names the rest from their ids. Strongest first, newest first within a
- * tier; a fast mode right after its model.
+ * Whether Settings › AI lists `id` (its fast mode: `fast`) for `company`: only one of fleetd's own current models
+ * (`CURRENT`), and when the company's live list is known (`served`, a workspace key's `/models`), only one it serves.
+ * A live list never adds a model: its proxy aliases, effort copies, routing and internal variants and older generations
+ * reach the pickers only as a model ID a person adds.
+ */
+export function listed(company: AiCompany, id: string, fast: boolean, served?: ReadonlySet<string>): boolean {
+  const own = CURRENT.some((e) => e.company === company && e.id === id && (e.fast ?? false) === fast);
+  return own && (served === undefined || isModelServed(company, id, served));
+}
+
+/**
+ * Every model of `company` a person can switch on: fleetd's own it lists (`listed`, by `live`, a workspace key's
+ * `/models`, when known), then the custom IDs a person added (`custom`, of this company only), each once. Strongest
+ * first, newest first within a tier.
  */
 export function catalogOf(company: AiCompany, live?: readonly string[], custom: readonly string[] = []): AiCatalogModel[] {
-  const out: AiCatalogModel[] = [];
-  const have = new Set<string>();
-  const add = (m: AiCatalogModel) => {
-    const key = modelKey(m.id, m.fast);
-    if (have.has(key)) return;
-    have.add(key);
-    out.push(m);
-  };
-  const fallback = FALLBACK.filter((e) => e.company === company);
-  if (live === undefined) for (const e of fallback) add(fromEntry(e));
-  else {
-    const served = new Set(live);
-    for (const e of fallback) if (isModelServed(company, e.id, served)) add(fromEntry(e));
-    const ids = new Set(live.filter((id) => chatModel(company, id)));
-    for (const raw of ids) {
-      let id = raw;
-      const level = GEMINI_LEVELS.find((l) => id.endsWith(`-${l}`));
-      if (company === "google" && level !== undefined) id = id.slice(0, -(level.length + 1));
-      const alias = id.replace(DATED, "");
-      if (alias !== id && (ids.has(alias) || have.has(alias))) continue;
-      if (have.has(id)) continue;
-      add(madeFor(id, company, false));
-      if (FAST_MODELS.includes(id)) add({ ...madeFor(id, company, false), name: `${nameOf(id)} Fast`, hint: FAST_HINT, fast: true });
-    }
+  const served = live === undefined ? undefined : new Set(live);
+  const out = CURRENT.filter((e) => listed(company, e.id, e.fast === true, served)).map(fromEntry);
+  const have = new Set(out.map((m) => m.id));
+  for (const id of custom) {
+    if (companyOf(id) !== company || have.has(id)) continue;
+    have.add(id);
+    out.push(added(id, company));
   }
-  for (const id of custom) if (companyOf(id) === company && !have.has(id)) add(madeFor(id, company, true));
   const index = (m: AiCatalogModel) => {
     const i = FALLBACK.findIndex((e) => e.id === m.id && (e.fast ?? false) === (m.fast === true));
     return i < 0 ? FALLBACK.length : i;
