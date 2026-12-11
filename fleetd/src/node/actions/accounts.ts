@@ -211,7 +211,7 @@ export function accountSettingsEnv(accountVars: Vars): Env {
 export async function hubModels(home: string, fetcher: Fetcher = fetch): Promise<ApiModel[]> {
   const file = read(home, { kind: "hub" });
   if (!file) throw new Error("this machine holds no workspace API key");
-  const base = (file.endpoint ?? "https://api.anthropic.com").replace(/\/+$/, "");
+  const base = (file.endpoint ?? ANTHROPIC_API).replace(/\/+$/, "");
   const masker = new Masker([[API_KEY_ENV, file.value]]);
   let response: Response;
   try {
@@ -230,11 +230,21 @@ export async function hubModels(home: string, fetcher: Fetcher = fetch): Promise
   } catch (error) {
     throw new Error(masker.text(`the Models API at ${base} sent no model list: ${(error as Error).message}`));
   }
+  // Anthropic's own Models API lists only Messages models; a proxy's list may name anything, so it says nothing.
+  const chat = base === ANTHROPIC_API ? ({ chat: true } as const) : {};
   const models = page.data!.flatMap((m) =>
-    typeof m.id === "string" ? [{ id: m.id, ...(typeof m.display_name === "string" ? { displayName: m.display_name } : {}) }] : [],
+    typeof m.id === "string" ? [{ id: m.id, ...(typeof m.display_name === "string" ? { displayName: m.display_name } : {}), ...chat }] : [],
   );
   if (!models.length) throw new Error(`the Models API at ${base} listed no models`);
   return models;
+}
+
+/**
+ * Whether Gemini's list says `id` answers a chat turn: it takes `generateContent`, and its ID isn't one that only makes
+ * speech, images or embeddings (those take `generateContent` too, but not a plain text turn).
+ */
+export function geminiChat(id: string, methods: unknown): boolean {
+  return Array.isArray(methods) && methods.includes("generateContent") && !/\b(tts|image|audio|live|embedding)\b/u.test(id);
 }
 
 /** The models the workspace's Gemini key offers: paginated `GET /v1beta/models` at its endpoint, else Google's API. */
@@ -255,7 +265,7 @@ export async function geminiModels(home: string, fetcher: Fetcher = fetch): Prom
       throw new Error(masker.text(`the Gemini Models API at ${base} didn't answer: ${(error as Error).message}`));
     }
     if (!response.ok) throw new Error(`the Gemini Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
-    let body: { models?: { name?: unknown; displayName?: unknown }[]; nextPageToken?: unknown };
+    let body: { models?: { name?: unknown; displayName?: unknown; supportedGenerationMethods?: unknown }[]; nextPageToken?: unknown };
     try {
       body = (await response.json()) as typeof body;
       if (!Array.isArray(body.models)) throw new Error("no models");
@@ -265,7 +275,7 @@ export async function geminiModels(home: string, fetcher: Fetcher = fetch): Prom
     for (const m of body.models) {
       if (typeof m?.name !== "string") continue;
       const id = m.name.replace(/^models\//, "");
-      if (id) models.push({ id, ...(typeof m.displayName === "string" ? { displayName: m.displayName } : {}) });
+      if (id) models.push({ id, ...(typeof m.displayName === "string" ? { displayName: m.displayName } : {}), ...(geminiChat(id, m.supportedGenerationMethods) ? { chat: true as const } : {}) });
     }
     page = typeof body.nextPageToken === "string" && body.nextPageToken ? body.nextPageToken : undefined;
     if (!page) break;
