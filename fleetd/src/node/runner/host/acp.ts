@@ -237,7 +237,10 @@ export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only wh
  * that alone. Sent while a turn runs, agy ends that turn's prompt after the step under way, then compacts. */
 export const COMPACT = "/compact";
 /** The prompt a turn a mid-turn compaction ended goes on with, as the same run. */
-export const CARRY_ON = "Your conversation was just compacted to save context. Carry on with the task from where you left off.";
+export const CARRY_ON = "fleetd compacted your conversation to save context. Carry on with the task from where you left off; if it is already done, end your turn.";
+/** How often agy may refuse a run's `/compact` (it refuses one while the turn waits on a permission's answer) before
+ * that run tries no other. */
+const COMPACT_REFUSALS = 3;
 
 export class AcpDriver {
   #nextId = 0;
@@ -302,8 +305,8 @@ export class AcpDriver {
   #compacting: { runId: string; then: string; running: boolean; done: boolean } | undefined;
   /** The usage of run `runId`'s prompts and compactions so far, added to its last prompt's at its end. */
   #carried: { runId: string; usage: RunUsage } | undefined;
-  /** A run whose compaction agy refused tries no other. */
-  #noCompact: string | undefined;
+  /** How often agy refused run `runId`'s `/compact`: past COMPACT_REFUSALS it tries no other. */
+  #refused: { runId: string; n: number } | undefined;
   readonly #fx: boolean;
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
@@ -629,12 +632,15 @@ export class AcpDriver {
     else out.replies.push(this.#prompt(w.runId, w.text));
   }
 
-  /** The running turn made a call with its context past the role's size: agy compacts once this step is done, and the
-   * turn goes on from its summary (CARRY_ON). Never a turn agy woke into by itself, which no prompt of fleetd's ends,
-   * nor one being cancelled or steered. */
+  /** A call of the running turn ended with its context past the role's size, and none other is open (one may wait on
+   * a permission's answer, when agy takes no prompt): agy compacts once the step it takes next is done, and the turn
+   * goes on from its summary (CARRY_ON). Never a turn agy woke into by itself, which no prompt of fleetd's ends, nor
+   * one being cancelled or steered. */
   #compactMidTurn(runId: string, out: AcpOut): void {
     if (!this.#over || this.#fx || this.#compacting !== undefined || runId !== this.#active || runId === this.#woken) return;
-    if (this.#cancelled || this.#steering !== undefined || this.#superseding !== undefined || this.#noCompact === runId) return;
+    if (this.#cancelled || this.#steering !== undefined || this.#superseding !== undefined || this.#asks.size > 0) return;
+    if ([...this.#tools.values()].some((t) => t.runId === runId)) return;
+    if (this.#refused?.runId === runId && this.#refused.n >= COMPACT_REFUSALS) return;
     this.#compact(runId, CARRY_ON, true, out);
   }
 
@@ -644,7 +650,8 @@ export class AcpDriver {
   }
 
   /** agy answered fleetd's `/compact`: its summary call's usage is the run's, and the run goes on once the prompt the
-   * compaction ended has answered too. One agy refused leaves the context as it was, and the run goes on as well. */
+   * compaction ended has answered too. One agy refused ended nothing: the context is as it was, and a turn still
+   * running goes on and ends by itself (a later call may try again). */
   #compacted(result: Record<string, any> | undefined, failed: string | undefined, now: Now, out: AcpOut): void {
     const c = this.#compacting;
     if (!c) return;
@@ -652,7 +659,11 @@ export class AcpDriver {
     this.#carry(c.runId, result);
     if (failed) {
       this.warn(`${this.#name} refused to compact its conversation: ${failed}`);
-      this.#noCompact = c.runId;
+      this.#refused = { runId: c.runId, n: (this.#refused?.runId === c.runId ? this.#refused.n : 0) + 1 };
+      if (c.running) {
+        this.#compacting = undefined;
+        return this.#next(now, out);
+      }
     } else if (str(result?.stopReason) !== "cancelled") this.#over = false;
     if (!c.running) this.#afterCompact(now, out);
   }
@@ -755,6 +766,12 @@ export class AcpDriver {
       this.#carry(runId, result);
       if (c.done) this.#afterCompact(now, out);
       return;
+    }
+    // A stop, a `now` send or a failure ended it instead: the run ends here, and the compaction, once it answers (or
+    // now, if it has), only lets the next send go (#afterCompact).
+    if (c?.runId === runId && c.running) {
+      c.running = false;
+      if (c.done) this.#compacting = undefined;
     }
     this.#flush(now, out);
     const own = this.#usageOf(result);
@@ -979,7 +996,6 @@ export class AcpDriver {
           const [spanName, spanIn] = spanTool(u, this.#servers, title);
           this.#spans.toolUse(id, spanName, spanIn, now.ms);
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
-          this.#compactMidTurn(runId, out);
         }
         if (status) tool.status = status;
         if (status === "completed" || status === "failed") {
@@ -1008,6 +1024,7 @@ export class AcpDriver {
           if (k.type === "command") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false, ...(exit !== undefined ? { exitCode: exit } : {}) };
           else if (k.type === "tool") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false };
           out.events.push({ Item: { ...this.#item(id, itemStatus, tool.title, tool.startedAt, now, k), runId: tool.runId } });
+          if (runId !== undefined && tool.runId === runId) this.#compactMidTurn(runId, out);
         }
         return;
       }
