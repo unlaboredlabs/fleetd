@@ -1,31 +1,33 @@
 // Models: what leads and agents think with. Settings › AI holds the workspace's two picks under the companies, and a
-// bot's Agents page its own: Leads and Agents, each Auto (fleetd runs leads on the strongest model connected, and a
-// lead picks each agent's model per task) or one model pinned, with a reasoning picker beside it. A bot's picks start
+// bot's Agents page its own: Leads and Agents, each Auto (fleetd runs leads on the strongest model switched on, and a
+// lead picks each agent's model per task) or one model pinned at a reasoning level, both picked in one menu
+// (ModelMenu.tsx) that lists the models switched on in Settings › AI. A pin on a model switched off since keeps running
+// on it, and its row says so, quietly. A bot's picks start
 // at Workspace's, which follows the workspace's, and its Lead has Restart lead. Owners and admins change them; anyone
 // else reads them in words.
 // Reads `ai_picks_get`, writes `ai_picks_set`.
-import { useState, type ReactNode } from "react";
-import type { AiModel, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
+import { useMemo, useState, type ReactNode } from "react";
+import type { AiCompany, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
-import { Button, Select, Text, type SelectOption } from "../../ui";
+import { Button, Text } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
 import { errorText, useHubCall, useLive } from "./hub";
-import { AUTO, autoWords, EFFORT_WORD, effortsFor, modelOptions, pickKey, pickOf, pickWords, WORKSPACE } from "./modelsModel";
+import { ModelMenu } from "./ModelMenu";
+import { autoWords, modelOf, offWords, pickWords } from "./modelsModel";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
-import a from "./ai.module.css";
 import s from "./settings.module.css";
 
 const noInput = {};
 
 const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   leads: {
-    workspace: "What every bot's lead thinks with. Auto runs them on the strongest model you have connected. A running lead switches the next time it's idle and keeps its chat.",
+    workspace: "What every bot's lead thinks with. Auto runs them on the strongest model switched on below. A running lead switches the next time it's idle and keeps its chat.",
     bot: "What this bot's lead thinks with. Workspace's follows Leads in Settings › AI. A running lead switches the next time it's idle and keeps its chat.",
   },
   agents: {
     workspace:
-      "What the agents a lead starts think with. Auto lets the lead pick per task from what you have connected: the strongest for design and subtle work, a faster one for small, clear changes. Running agents keep theirs.",
+      "What the agents a lead starts think with. Auto lets the lead pick per task from the models switched on below: the strongest for design and subtle work, a faster one for small, clear changes. Running agents keep theirs.",
     bot: "What the agents this bot's lead starts think with. Workspace's follows Agents in Settings › AI. Tell the lead in chat which kind of work wants which; it keeps that in the bot's instructions.",
   },
 };
@@ -60,6 +62,7 @@ export function WorkspaceModels() {
   const live = useLive();
   const admin = useAdministers();
   const read = useToolQuery("ai_picks_get", noInput, { enabled: live });
+  const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(undefined);
   const view = read.data;
   const row = (v: AiPicksGetOutput, part: AiPickPart) => {
@@ -67,11 +70,10 @@ export function WorkspaceModels() {
     return {
       title: part === "leads" ? "Leads" : "Agents",
       hint: HINT[part].workspace,
-      line: problem[part] === undefined ? undefined : `Not changed: ${problem[part]}`,
-      lineTone: "danger" as const,
+      ...rowLine(v, value, problem[part], unconnected),
       data: { "data-pick": part },
       control: admin ? (
-        <PickPair view={v} part={part} value={value} disabled={!live} onChange={(p) => set(part, p ?? { auto: true })} />
+        <PickMenu view={v} part={part} value={value} unconnected={unconnected} disabled={!live} onChange={(p) => set(part, p ?? { auto: true })} />
       ) : (
         <Text tone="quiet">{pickWords(v, part, value)}</Text>
       ),
@@ -100,6 +102,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   const live = useLive();
   const locked = useBotLocked();
   const read = useToolQuery("ai_picks_get", projectRef, { enabled: live });
+  const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(projectRef);
   const view = read.data;
   const restart = useRestart(projectRef, view);
@@ -109,13 +112,12 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     const pick = locked ? (
       <Text tone="quiet">{own === undefined ? `Workspace's · ${pickWords(v, part, v[part])}` : pickWords(v, part, own)}</Text>
     ) : (
-      <PickPair view={v} part={part} value={own} workspace={v[part]} disabled={!live} onChange={(p) => set(part, p)} />
+      <PickMenu view={v} part={part} value={own} workspace={v[part]} unconnected={unconnected} disabled={!live} onChange={(p) => set(part, p)} />
     );
     return {
       title: part === "leads" ? "Lead" : "Agents",
       hint: `${HINT[part].bot}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`,
-      line: said === undefined ? undefined : `Not changed: ${said}`,
-      lineTone: "danger" as const,
+      ...rowLine(v, own, said, unconnected),
       data: { "data-pick": part },
       control:
         part === "agents" ? (
@@ -178,100 +180,51 @@ function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) 
   return { waiting, busy, problem, go };
 }
 
-/** "Auto · Opus 5.5": the word, then what it means now, quiet. */
-const quiet = (main: string, more: string) => (
-  <>
-    {main}
-    {more === "" ? null : <span className={a.more}>{` · ${more}`}</span>}
-  </>
-);
-
 /**
- * The model picker, and once a model is pinned, how hard it reasons beside it. With `workspace` (a bot's), its first
- * option is Workspace's, saying what that is; `value` undefined is that one, and picking it gives null.
+ * A pick's row's line: why the last change didn't take, in the danger's tone; else, quietly, why its model isn't offered
+ * now (off in Settings › AI, or its company not connected).
  */
-function PickPair(props: {
+function rowLine(
+  view: AiPicksGetOutput,
+  pick: AiPick | undefined,
+  problem: string | undefined,
+  unconnected: ReadonlySet<AiCompany>,
+): { line?: string; lineTone?: "danger" } {
+  if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
+  const model = pick !== undefined && "model" in pick ? modelOf(view.models, pick) : undefined;
+  return model?.off === true ? { line: offWords(model, unconnected) } : {};
+}
+
+const NONE: ReadonlySet<AiCompany> = new Set();
+
+/** The companies Settings › AI says aren't connected (`ai_models_get`); none while it is read. */
+function useUnconnected(): ReadonlySet<AiCompany> {
+  const live = useLive();
+  const companies = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies;
+  return useMemo(() => (companies === undefined ? NONE : new Set(companies.filter((c) => !c.connected).map((c) => c.company))), [companies]);
+}
+
+/** The menu for one of a view's picks. With `workspace` (a bot's), its first entry is Workspace's; `value` undefined is that one, and picking it gives null. */
+function PickMenu(props: {
   view: AiPicksGetOutput;
   part: AiPickPart;
   value: AiPick | undefined;
   workspace?: AiPick | undefined;
+  unconnected: ReadonlySet<AiCompany>;
   disabled: boolean;
   onChange: (p: AiPick | null) => void;
 }) {
   const { view, part } = props;
-  const who = part === "leads" ? "Leads" : "Agents";
   return (
-    <ModelPick
-      label={`${who} think with`}
-      reasoningLabel={`${who}' reasoning`}
+    <ModelMenu
+      label={`${part === "leads" ? "Leads" : "Agents"} think with`}
       models={view.models}
+      unconnected={props.unconnected}
       auto={autoWords(view, part)}
       value={props.value}
       {...(props.workspace === undefined ? {} : { workspace: pickWords(view, part, props.workspace) })}
       disabled={props.disabled}
       onChange={props.onChange}
     />
-  );
-}
-
-/**
- * One model picker for every pick of what thinks (Leads, Agents, a bot's, Review's second opinion): Auto, saying
- * what it runs on now, or one of `models` by company, with a reasoning picker beside a pinned one. With `workspace`
- * (what the workspace's pick is, in words), its first option is Workspace's; `value` undefined is that one, and
- * picking it gives null.
- */
-export function ModelPick(props: {
-  label: string;
-  reasoningLabel: string;
-  models: readonly AiModel[];
-  auto: string;
-  value: AiPick | undefined;
-  workspace?: string;
-  /**
-   * Auto shows, unchecked, and can be picked: a person's pick the hub can't use now stands behind it until it is (a
-   * picker sends nothing for its own value again).
-   */
-  autoAgain?: boolean;
-  disabled: boolean;
-  onChange: (p: AiPick | null) => void;
-}) {
-  const { models, value, onChange } = props;
-  const options: SelectOption<string>[] = [
-    // What the workspace's pick is shows in the open list only; closed, the picker says Workspace's.
-    ...(props.workspace === undefined ? [] : [{ value: WORKSPACE, label: "Workspace's", textValue: "Workspace's", more: props.workspace }]),
-    { value: AUTO, label: quiet("Auto", props.auto), textValue: "Auto" },
-    ...modelOptions(models, value),
-  ];
-  const pinned = value !== undefined && "model" in value ? value : undefined;
-  const efforts = pinned === undefined ? [] : effortsFor(models, pinned);
-  return (
-    <div className={a.pair}>
-      <Select
-        aria-label={props.label}
-        className={a.model}
-        value={props.autoAgain === true ? "" : value === undefined ? WORKSPACE : pickKey(value)}
-        {...(props.autoAgain === true ? { placeholder: props.auto === "" ? "Auto" : `Auto · ${props.auto}` } : {})}
-        options={options}
-        disabled={props.disabled}
-        onValueChange={(v) => {
-          if (v === (value === undefined ? WORKSPACE : pickKey(value)) && props.autoAgain !== true) return;
-          onChange(v === WORKSPACE ? null : pickOf(v, models, value));
-        }}
-      />
-      {pinned === undefined || efforts.length === 0 ? (
-        <span />
-      ) : (
-        <Select
-          aria-label={props.reasoningLabel}
-          className={a.reasoning}
-          value={pinned.reasoning}
-          options={efforts.map((r) => ({ value: r, label: `${EFFORT_WORD[r]} reasoning`, textValue: `${EFFORT_WORD[r]} reasoning` }))}
-          disabled={props.disabled}
-          onValueChange={(r) => {
-            if (r !== pinned.reasoning) onChange({ ...pinned, reasoning: r });
-          }}
-        />
-      )}
-    </div>
   );
 }
