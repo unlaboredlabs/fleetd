@@ -3,10 +3,12 @@
 // - Which patches get the council: fleetd's risk check (`councilRiskOf` / `panel_rules.riskOf`) triggers on person
 //   paths (money/billing, auth, data deletion, migrations — with no 50-line floor), >400 lines changed, a real doubt
 //   on the author's `Unsure:` line, files reverted in the last 30 days, or the bot's instructions asking for it.
-//   Low-risk PRs get a single reviewer (the workspace's strongest connected model).
-// - Council members: one strongest model per connected company from `second.ts` (Claude, Google Antigravity, OpenAI
-//   via fx.sh), grouped by `familyOf`. Two companies connected = two members; one = that model plus a breaker lane;
-//   never fails for want of a provider.
+//   Low-risk PRs get a single reviewer (the first model the person picked).
+// - Council members: one per company from the models the person picked in Settings › AI (the bot's Agents pick, then
+//   its Leads pick; `second.ts`), grouped by `familyOf`; a company no pick names gets no lane. Two companies picked = two
+//   members; one = that model plus a breaker lane.
+// - A lane that can't run (its sign-in is gone, it's parked on a usage limit, or it was stopped) is dropped with a note
+//   while another company's lane is in the council, never started again on its model; the other lanes' verdicts decide.
 // - Independence: every member runs with the repo checked out and reports findings through the same MCP `report` tool,
 //   tagged with company and model. Members never see each other's findings or the PR description — only the brief's goal
 //   and the author's `Unsure:` line.
@@ -24,7 +26,7 @@ import type { ReviewSpawn, TaskView, TrainHost } from "../train/host.ts";
 import { globRegex, matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
 import type { PromptSetLike } from "../train/prompts.ts";
 import type { Train } from "../train/service.ts";
-import { limitStop, type LimitStop } from "./endings.ts";
+import { limitStop, type LimitStop, providerUnavailable } from "./endings.ts";
 import { checkFindingsText, findingText } from "./finding_text.ts";
 import * as panelRules from "./panel_rules.ts";
 import {
@@ -49,15 +51,7 @@ import {
   samePlace,
 } from "./panel_rules.ts";
 import { oneLine, revertBar, type RevertOf, reviewPrompt, reviewTitle, stepsPart, unsureLine } from "./rules.ts";
-import {
-  COMPANY_DISPLAY,
-  type CouncilMember,
-  councilMembers,
-  councilPlan,
-  familyOf,
-  lowRiskReviewer,
-  strongestOf,
-} from "./second.ts";
+import { chosenMembers, COMPANY_DISPLAY, type CouncilMember, councilPlan, familyOf } from "./second.ts";
 import type { CheckVerdict, MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** How often a lane starts on one patch, limits aside, before it holds the PR. */
@@ -68,6 +62,8 @@ const REVERTS_READ = 20;
 
 const LANE_ROLES = ["panel", "panel_limited", "unrun", "dropped"];
 const HELD_ROLES = ["unrun", "dropped"];
+/** Why a PR has no reviewer: nothing picked in Settings › AI can review it. */
+const NO_PICK = "no model picked in Settings › AI can review it";
 /** The Change's line while a lane that couldn't run holds it. */
 export const HELD_PREFIX = "held: ";
 
@@ -220,6 +216,11 @@ const isCouncilLane = (v: string | null | undefined): v is CouncilLane =>
 const laneOf = (v: string | null | undefined): Lane => (v === "breaker" || v === "second" || v === "check" ? v : "reviewer");
 const councilLaneOf = (v: string | null | undefined): CouncilLane => (isCouncilLane(v) ? v : "reviewer");
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Who runs a lane, as a person reads it: "OpenAI's reviewer", "the failing-test check". */
+const whose = (lane: CouncilLane): string => (isCompanyLane(lane) ? `${laneWord(lane)}'s reviewer` : laneWord(lane));
+/** Why a lane has no model to run on. */
+const unpicked = (lane: CouncilLane): string =>
+  isCompanyLane(lane) ? `no ${laneWord(lane)} model is picked and connected in Settings › AI` : `no model picked in Settings › AI can run ${laneWord(lane)}`;
 const isTask = (id: string) => /^T\d+$/.test(id);
 
 /** Paths touching money (beyond `billing` kind) or data deletion. */
@@ -347,21 +348,6 @@ export function memberPrompt(
   return parts.join("\n\n");
 }
 
-/** True when a spawn error means the provider/account/binary isn't configured or connected on this workspace/machine. */
-function providerUnavailable(message: string): boolean {
-  const m = message.toLowerCase();
-  return (
-    m.includes("not signed in") ||
-    m.includes("no key") ||
-    m.includes("no account") ||
-    m.includes("not connected") ||
-    m.includes("not offered") ||
-    m.includes("not installed") ||
-    m.includes("enoent") ||
-    m.includes("api key") && m.includes("missing")
-  );
-}
-
 /** The Change's line while `lane` holds it. */
 export const heldLine = (lane: CouncilLane, why: string) =>
   `${HELD_PREFIX}${laneWord(lane)} couldn't run (${why}), so this PR doesn't merge until it reports; enqueue it again to start it again`;
@@ -449,8 +435,9 @@ export class Panel {
     return this.hasProfilesTableCache;
   }
 
-  private offeredModels(change: Change): AiModel[] {
-    return this.host.offeredModels?.(change.projectRef, change.workstreamId) ?? [];
+  /** The reviewers the person picked for `change`'s bot, one per company: never a model nobody picked. */
+  private reviewers(change: Change): CouncilMember[] {
+    return chosenMembers(this.host.reviewModels?.(change.projectRef, change.workstreamId) ?? []);
   }
 
   private resolveProfile(member: CouncilMember): string | undefined {
@@ -894,7 +881,7 @@ export class Panel {
    */
   async startCouncil(change: Change, patchId: string, opts: CouncilStartOpts): Promise<boolean> {
     if (this.councilRow(change.changeId, patchId)) return false;
-    const models = this.offeredModels(change);
+    const picked = this.reviewers(change);
     const pull = await this.pull(change);
     const body = opts.body !== undefined ? opts.body : pull?.body;
     const goal = opts.goal ?? this.host.workstreamGoal?.(change.workstreamId);
@@ -916,23 +903,17 @@ export class Panel {
       if (blockedCompanies.length > 0 && (earlier === null || earlier.why !== "")) {
         mode = "council";
         why = earlier?.why || "blocking findings from the previous round";
-        const seen = new Set<AiCompany>();
-        for (const c of blockedCompanies) {
-          if (seen.has(c)) continue;
-          seen.add(c);
-          const m = strongestOf(models, c);
-          if (m) members.push(m);
-        }
-        if (members.length === 0) members = [lowRiskReviewer(models)];
+        members = picked.filter((m) => blockedCompanies.includes(m.company));
+        if (members.length === 0) members = picked.slice(0, 1);
       } else {
         mode = earlier && earlier.why !== "" ? "council" : "single";
         why = mode === "council" ? earlier!.why : "";
-        members = [lowRiskReviewer(models)];
+        members = picked.slice(0, 1);
       }
       reviewedSha = reviewedSha ?? this.reviewedBefore(change.changeId, patchId);
     } else {
       const risky = await this.risk(change, body);
-      const plan = councilPlan(models, risky !== undefined);
+      const plan = councilPlan(picked, risky !== undefined);
       mode = risky !== undefined ? "council" : "single";
       why = risky ?? "";
       members = plan.members;
@@ -941,14 +922,15 @@ export class Panel {
     }
 
     const memberLane = (m: CouncilMember): CouncilLane => (mode === "single" ? "reviewer" : m.company);
-    const plannedLanes: CouncilLane[] = [...members.map(memberLane), ...(withBreaker ? (["breaker"] as const) : [])];
+    const plannedLanes: CouncilLane[] =
+      members.length === 0 ? ["reviewer"] : [...members.map(memberLane), ...(withBreaker ? (["breaker"] as const) : [])];
     const memberByLane = new Map<CouncilLane, CouncilMember>();
     for (const m of members) memberByLane.set(memberLane(m), m);
     if (withBreaker && members[0]) memberByLane.set("breaker", members[0]);
 
     const ctx: RoundContext = {
       mode,
-      connectedCompanies: councilMembers(models).length,
+      connectedCompanies: picked.length,
       body,
       ...(goal !== undefined ? { goal } : {}),
       ...(reviewedSha !== undefined ? { reviewedSha } : {}),
@@ -960,7 +942,11 @@ export class Panel {
 
     this.db
       .query("INSERT OR IGNORE INTO review_panels (change_id, patch_id, lanes, why, note) VALUES (?1, ?2, ?3, ?4, ?5)")
-      .run(change.changeId, patchId, plannedLanes.join(","), mode === "single" ? "" : why, null);
+      .run(change.changeId, patchId, plannedLanes.join(","), mode === "single" || members.length === 0 ? "" : why, null);
+    if (members.length === 0) {
+      await this.hold(change, patchId, "reviewer", NO_PICK);
+      return true;
+    }
 
     const activeLanes: CouncilLane[] = [...plannedLanes];
     const notes: string[] = [];
@@ -988,6 +974,21 @@ export class Panel {
         notes.push(`${member.companyName} wasn't available, so the council ran without it.`);
         continue;
       }
+      if (first.unavailable) {
+        // The only reviewer can't sign in: another picked model reviews instead, never the same one again.
+        let instead: CouncilMember | undefined;
+        for (const other of mode === "single" ? picked.filter((m) => m.model !== member.model) : []) {
+          if ((await this.spawnCouncilTask(change, patchId, lane, title, prompt, other)).ok) {
+            instead = other;
+            break;
+          }
+        }
+        if (instead !== undefined) {
+          memberByLane.set(lane, instead);
+          notes.push(`${member.companyName} wasn't available, so ${instead.modelName} reviewed instead.`);
+        } else await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+        continue;
+      }
       const second = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
       if (second.ok) continue;
       if (second.unavailable && activeLanes.filter((l) => isCompanyLane(l)).length > 1) {
@@ -1009,7 +1010,7 @@ export class Panel {
     }
 
     if (withBreaker && activeLanes.includes("breaker")) {
-      const breakerMember = memberByLane.get("breaker") ?? members[0] ?? lowRiskReviewer(models);
+      const breakerMember = memberByLane.get("breaker") ?? members[0]!;
       const prompt = this.breakerPrompt(set, change, {
         ...(goal !== undefined ? { goal } : {}),
         body,
@@ -1048,7 +1049,7 @@ export class Panel {
   async advanceCouncil(change: Change, patchId: string, opts?: MergeCouncilOptions): Promise<void> {
     const row = this.councilRow(change.changeId, patchId);
     if (!row) return;
-    const models = this.offeredModels(change);
+    const picked = this.reviewers(change);
     const ctx = this.contexts.get(this.contextKey(change.changeId, patchId));
     const pull = await this.pull(change);
     const set = this.g.train.prompts.current(change.projectRef);
@@ -1057,19 +1058,45 @@ export class Panel {
       const rows = this.laneRows(change.changeId, patchId, lane);
       if (rows.some((t) => HELD_ROLES.includes(t.role))) continue;
       const tasks = rows.filter((t) => t.role === "panel" || t.role === "panel_limited");
-      if (tasks.some((t) => this.bound(t.taskId, patchId) || this.live(t.taskId))) continue;
+      if (tasks.some((t) => this.bound(t.taskId, patchId))) continue;
       const last = tasks.at(-1);
       if (last === undefined) continue;
-      if (last.role === "panel_limited") {
-        if (this.g.train.nowMs() < (this.limitedUntil.get(last.taskId) ?? 0)) continue;
-      } else if (tasks.filter((t) => t.role === "panel").length >= LANE_TRIES) {
-        await this.hold(change, patchId, lane, this.heldWhy(tasks.filter((t) => t.role === "panel")));
-        continue;
+      const cant = this.cantRun(last);
+      let member: CouncilMember | undefined;
+      if (cant === undefined) {
+        if (tasks.some((t) => this.live(t.taskId))) continue;
+        if (tasks.filter((t) => t.role === "panel").length >= LANE_TRIES) {
+          await this.giveUp(change, patchId, lane, this.heldWhy(tasks.filter((t) => t.role === "panel")));
+          continue;
+        }
+        member = this.memberFor(lane, picked, ctx);
+        if (member === undefined) {
+          const why = unpicked(lane);
+          if (!(await this.dropLane(change, patchId, lane, why, tasks))) await this.hold(change, patchId, lane, why);
+          continue;
+        }
+      } else {
+        const why = `${whose(lane)} ${last.taskId} ${cant.why}`;
+        // A lane that can't run never holds the PR while another company's lane can decide it.
+        if (await this.dropLane(change, patchId, lane, why, tasks)) continue;
+        // The only lane left: another picked model takes it, never the one that couldn't run.
+        const tried = new Set(tasks.map((t) => t.model).filter((m): m is string => typeof m === "string" && m !== ""));
+        member = lane === "reviewer" ? picked.find((m) => !tried.has(m.model)) : undefined;
+        if (member !== undefined) {
+          if (this.live(last.taskId)) await this.stop(change, last.taskId, `${capital(why)}, so ${member.modelName} reviews instead.`);
+          this.g.note(change.changeId, `review: ${why}, so ${member.modelName} reviews instead`);
+        } else if (cant.kind === "parked") {
+          continue; // it goes on by itself once the limit resets
+        } else if (cant.kind === "limited") {
+          // Nothing else can review it: once the limit resets, its own pick again.
+          if (this.g.train.nowMs() < (this.limitedUntil.get(last.taskId) ?? 0)) continue;
+          member = this.memberFor(lane, picked, ctx);
+        }
+        if (member === undefined) {
+          await this.hold(change, patchId, lane, why);
+          continue;
+        }
       }
-      const member =
-        ctx?.members.get(lane) ??
-        (isCompanyLane(lane) ? strongestOf(models, lane) : undefined) ??
-        lowRiskReviewer(models);
       const reviewed = ctx?.reviewedSha ?? this.reviewedBefore(change.changeId, patchId);
       const goal = ctx?.goal ?? this.host.workstreamGoal?.(change.workstreamId);
       const body = ctx?.body !== undefined ? ctx.body : pull?.body;
@@ -1094,11 +1121,11 @@ export class Panel {
             ? reviewTitle(pull?.title, change.prNumber)
             : councilTitle(pull?.title, change.prNumber, member.companyName);
       const res = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
-      if (!res.ok) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+      if (!res.ok) await this.giveUp(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
     }
 
     // Wait until every member lane has reported (or been held) so cross-company agreement resolves before spawning proofs.
-    const lanesConcluded = row.lanes.every((lane) => {
+    const lanesConcluded = (this.councilRow(change.changeId, patchId) ?? row).lanes.every((lane) => {
       const s = this.standing(change.changeId, patchId, lane);
       return s.reported || s.held !== undefined;
     });
@@ -1106,7 +1133,7 @@ export class Panel {
       const state = this.stateCouncil(change.changeId, patchId, opts);
       if (state) {
         const pending = this.proofPending(state.merged as CouncilMerged[]);
-        if (pending.length > 0) await this.proofBatch(change, patchId, pending, models, ctx);
+        if (pending.length > 0) await this.proofBatch(change, patchId, pending, picked.length > 0 ? picked : [...new Set(ctx?.members.values() ?? [])], ctx);
       }
     }
 
@@ -1430,7 +1457,7 @@ export class Panel {
     change: Change,
     patchId: string,
     pending: readonly CouncilMerged[],
-    models: AiModel[],
+    members: readonly CouncilMember[],
     ctx?: RoundContext,
   ): Promise<void> {
     const fresh: (Merged & { needsProof: ProofNeed })[] = [];
@@ -1466,7 +1493,7 @@ export class Panel {
     }
     if (fresh.length === 0) return;
 
-    const batches = planChecks(fresh, models);
+    const batches = planChecks(fresh, members);
     const set = this.g.train.prompts.current(change.projectRef);
     const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
     const goal = ctx?.goal ?? this.host.workstreamGoal?.(change.workstreamId);
@@ -1760,7 +1787,67 @@ export class Panel {
     const limited = this.tasks(change.changeId, patchId, lane).filter((t) => t.role === "panel_limited").length;
     const at = limit.resetMs ?? this.g.train.nowMs() + checkAfterMs(limited - 1);
     this.limitedUntil.set(taskId, at);
-    this.g.note(change.changeId, `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}, and the PR waits for it`);
+    this.g.note(change.changeId, `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit`);
+  }
+
+  /**
+   * Why a lane's newest task can't go on, if it can't: it was stopped, it's parked on a usage limit (it goes on by itself
+   * once the limit resets), a usage limit ended it, or its sign-in is gone.
+   */
+  private cantRun(last: { taskId: string; role: string }): { kind: "stopped" | "parked" | "limited" | "signin"; why: string } | undefined {
+    const t = this.g.host.task(last.taskId);
+    if (t?.state === "cancelled") return { kind: "stopped", why: "was stopped" };
+    if (last.role === "panel_limited") return { kind: "limited", why: "was stopped by a usage limit" };
+    if (t?.parked === true && this.live(last.taskId)) return { kind: "parked", why: "is parked on a usage limit" };
+    if (t?.state === "failed" && providerUnavailable(t.resultTail ?? "")) return { kind: "signin", why: "couldn't sign in" };
+    return undefined;
+  }
+
+  /** The picked model a lane runs on now: its company's pick for a company lane, else the one it ran on while still
+   * picked, else the first pick. Undefined when nobody picked one for it. */
+  private memberFor(lane: CouncilLane, picked: readonly CouncilMember[], ctx: RoundContext | undefined): CouncilMember | undefined {
+    if (isCompanyLane(lane)) return picked.find((m) => m.company === lane);
+    const was = ctx?.members.get(lane);
+    return picked.find((m) => m.model === was?.model) ?? picked[0];
+  }
+
+  /**
+   * Drops `lane` from the patch's council while another company's lane is in it to decide: its tasks no longer count, a
+   * live one is stopped, and the PR's comment and line say why. False, and nothing done, when no other company's lane is.
+   */
+  private async dropLane(change: Change, patchId: string, lane: CouncilLane, why: string, tasks: readonly { taskId: string }[]): Promise<boolean> {
+    const row = this.councilRow(change.changeId, patchId);
+    if (!row || !row.lanes.includes(lane) || !row.lanes.some((l) => l !== lane && isCompanyLane(l))) return false;
+    const said = `${capital(why)}, so the review went on without ${laneWord(lane)}.`;
+    this.db
+      .query("UPDATE review_panels SET lanes = ?3, note = ?4 WHERE change_id = ?1 AND patch_id = ?2")
+      .run(change.changeId, patchId, row.lanes.filter((l) => l !== lane).join(","), [row.note, said].filter((n) => n !== undefined).join(" "));
+    for (const t of tasks) {
+      this.db.query("UPDATE review_tasks SET role = 'dropped' WHERE task_id = ?1").run(t.taskId);
+      if (this.live(t.taskId)) await this.stop(change, t.taskId, said);
+    }
+    this.g.note(change.changeId, `review council: ${said}`);
+    return true;
+  }
+
+  /** Stops a lane's task fleetd no longer waits on, so it doesn't run on (a parked one would at the limit's reset). */
+  private async stop(change: Change, taskId: string, reason: string): Promise<void> {
+    if (this.g.host.task(taskId) === undefined) return;
+    try {
+      await this.g.host.cancelTask(change.projectRef, this.g.by, taskId, reason);
+    } catch (error) {
+      console.warn(`reviews: ${taskId} not stopped: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * A lane that started and can't run again (out of tries, or it can't start): dropped while another company's lane
+   * can decide, saying why; else it holds the PR.
+   */
+  private async giveUp(change: Change, patchId: string, lane: CouncilLane, why: string): Promise<void> {
+    const tasks = this.laneRows(change.changeId, patchId, lane).filter((t) => isTask(t.taskId) && (t.role === "panel" || t.role === "panel_limited"));
+    const said = why === "it couldn't start" ? `${whose(lane)} couldn't start` : `${whose(lane)} ${why}`;
+    if (!(await this.dropLane(change, patchId, lane, said, tasks))) await this.hold(change, patchId, lane, why);
   }
 
   /** A lane that can't run holds the PR, by a row of its own: its line once on the Change, and its lead woken once. */
@@ -1798,7 +1885,7 @@ export class Panel {
     });
     if (held.length === 0) return false;
     const isCouncil = council !== undefined;
-    const models = isCouncil ? this.offeredModels(change) : [];
+    const picked = isCouncil ? this.reviewers(change) : [];
     const ctx = this.contexts.get(this.contextKey(change.changeId, patchId));
     const pull = isCouncil ? await this.pull(change) : undefined;
     const set = this.g.train.prompts.current(change.projectRef);
@@ -1810,10 +1897,12 @@ export class Panel {
       }
       const reviewed = ctx?.reviewedSha ?? this.reviewedBefore(change.changeId, patchId);
       if (isCouncil) {
-        const member =
-          ctx?.members.get(lane) ??
-          (isCompanyLane(lane) ? strongestOf(models, lane) : undefined) ??
-          lowRiskReviewer(models);
+        const member = this.memberFor(lane, picked, ctx);
+        if (member === undefined) {
+          const why = unpicked(lane);
+          if (!(await this.dropLane(change, patchId, lane, why, []))) await this.hold(change, patchId, lane, why);
+          continue;
+        }
         const goal = ctx?.goal ?? this.host.workstreamGoal?.(change.workstreamId);
         const body = ctx?.body !== undefined ? ctx.body : pull?.body;
         const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
@@ -1837,7 +1926,7 @@ export class Panel {
               ? reviewTitle(pull?.title, change.prNumber)
               : councilTitle(pull?.title, change.prNumber, member.companyName);
         const res = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
-        if (!res.ok) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+        if (!res.ok) await this.giveUp(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
       } else {
         const started = await this.spawn(change, patchId, lane as ExtraLane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
         if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));

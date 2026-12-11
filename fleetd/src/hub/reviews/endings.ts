@@ -30,3 +30,18 @@ export function limitStop(resultTail: string, atMs: number): LimitStop | undefin
 const textOf = (message: string, atMs: number) => gatewayLimit(message, atMs) ?? textLimit(message, atMs);
 
 const stop = (found: { resetMs?: number } | undefined): LimitStop => (found?.resetMs !== undefined ? { resetMs: found.resetMs } : {});
+
+/** True when a reviewer's start or end says its company can't run it here: no sign-in, key or account, or not installed. */
+export function providerUnavailable(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes("not signed in") ||
+    m.includes("no key") ||
+    m.includes("no account") ||
+    m.includes("not connected") ||
+    m.includes("not offered") ||
+    m.includes("not installed") ||
+    m.includes("enoent") ||
+    m.includes("api key") && m.includes("missing")
+  );
+}

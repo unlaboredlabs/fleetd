@@ -35,6 +35,7 @@ import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TO
 import { checkFindingsText, findingText, findingsText as listText, where } from "./finding_text.ts";
 import { ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { heldLine, Panel, panelHead } from "./panel.ts";
+import { chosenMembers } from "./second.ts";
 import {
   attributionOf,
   blockedCompanies,
@@ -372,14 +373,11 @@ export class Reviews implements ReviewGate {
     );
   }
 
-  /** Distinct connected companies for `change`, from `TrainHost.offeredModels` (falling back to verdicts). */
+  /** The companies that review `change`, one per model the person picked (`TrainHost.reviewModels`), falling back to
+   * the verdicts'. */
   private connectedCompaniesFor(change: Change, verdicts: readonly LaneVerdict[]): AiCompany[] {
-    const offered = this.host.offeredModels?.(change.projectRef, change.workstreamId);
-    if (offered !== undefined) {
-      const usable = offered.filter((m) => m.fast !== true && m.refused === undefined);
-      const companies = COMPANIES.filter((c) => usable.some((m) => m.company === c));
-      if (companies.length > 0) return companies;
-    }
+    const picked = chosenMembers(this.host.reviewModels?.(change.projectRef, change.workstreamId) ?? []);
+    if (picked.length > 0) return picked.map((m) => m.company);
     const seen = new Set<AiCompany>();
     for (const v of verdicts) if (v.lane !== "breaker" && v.lane !== "check") seen.add(verdictCompany(v));
     return seen.size > 0 ? [...seen] : ["claude"];
@@ -660,9 +658,7 @@ export class Reviews implements ReviewGate {
   private async ensureProofs(change: Change, patchId: string, merged: readonly Merged[]): Promise<boolean> {
     let settledAny = false;
     const set = this.train.prompts.current(change.projectRef);
-    const offered = (this.host.offeredModels?.(change.projectRef, change.workstreamId) ?? []).filter(
-      (m) => m.fast !== true && m.refused === undefined,
-    );
+    const picked = chosenMembers(this.host.reviewModels?.(change.projectRef, change.workstreamId) ?? []);
 
     const fresh: ReturnType<typeof needsProof> = [];
     for (const m of needsProof(merged)) {
@@ -693,7 +689,7 @@ export class Reviews implements ReviewGate {
     if (fresh.length === 0) return settledAny;
 
     const goal = this.host.workstreamGoal?.(change.workstreamId);
-    for (const batch of planChecks(fresh, offered)) {
+    for (const batch of planChecks(fresh, picked)) {
       const inserted: typeof batch.items = [];
       for (const item of batch.items) {
         const ok =
