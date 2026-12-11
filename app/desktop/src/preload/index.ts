@@ -61,6 +61,12 @@ ipcRenderer.on(IPC.appNote, (_event: IpcRendererEvent, text: string) => {
   for (const listener of noteListeners) listener(text);
 });
 
+/** Each file transfer's progress listeners, by the page's name for it. */
+const progressListeners = new Map<string, Set<(done: number, total: number) => void>>();
+ipcRenderer.on(IPC.fileProgress, (_event: IpcRendererEvent, transfer: string, done: number, total: number) => {
+  for (const listener of progressListeners.get(transfer) ?? []) listener(done, total);
+});
+
 const macJoinListeners = new Set<(join: MacJoin) => void>();
 ipcRenderer.on(IPC.macSetupJoinChanged, (_event: IpcRendererEvent, join: MacJoin) => {
   for (const listener of macJoinListeners) listener(join);
@@ -119,6 +125,16 @@ const api: FleetdApi = {
     download: (hub, request) => ipcRenderer.invoke(IPC.fileDownload, hub, request) as Promise<DownloadOutcome>,
     show: (path) => ipcRenderer.invoke(IPC.fileShow, path) as Promise<OpenOutcome>,
     copyImage: (hub, request) => ipcRenderer.invoke(IPC.fileCopyImage, hub, request) as Promise<OpenOutcome>,
+    progress: (transfer, listener) => {
+      const set = progressListeners.get(transfer) ?? new Set();
+      set.add(listener);
+      progressListeners.set(transfer, set);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0 && progressListeners.get(transfer) === set) progressListeners.delete(transfer);
+      };
+    },
+    cancel: (transfer) => ipcRenderer.invoke(IPC.fileCancel, transfer) as Promise<void>,
   },
   hubs: {
     initial: initialHubs,
