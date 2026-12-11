@@ -3,7 +3,7 @@
 // width fits them. A chart fits the width (no sideways scroll: that is the table view's), its x labels thinned to what
 // fits, its end labels kept only where they don't collide, and a finger's x (or y, on sideways bars) read as the point
 // nearest it.
-import { SERIES, STATUS, type ReportChart, type ReportTheme } from "../../desktop/src/shared/reportBlocks";
+import { formatTick, SERIES, STATUS, type ReportChart, type ReportTheme } from "../../desktop/src/shared/reportBlocks";
 
 export * from "../../desktop/src/shared/reportBlocks";
 
@@ -51,25 +51,37 @@ export const textWidth = (text: string, size: number, bold = false): number => {
 export const lastPoints = (c: ReportChart, count: number): ReportChart =>
   count >= c.x.length ? c : { ...c, x: c.x.slice(-count), series: c.series.map((s) => ({ ...s, values: s.values.slice(-count) })) };
 
-/** Each x's stacked total, or each series' own extent: the value axis's [min, max]. */
+/** Each x's stacked total from 0, or the values' own extent: the value axis's [min, max]. */
 export const valueExtent = (c: ReportChart): { min: number; max: number } => {
-  let min = 0;
-  let max = 0;
   if (c.stacked) {
+    let max = 0;
     for (let i = 0; i < c.x.length; i++) {
       let sum = 0;
       for (const s of c.series) sum += s.values[i] ?? 0;
       if (sum > max) max = sum;
     }
-    return { min, max };
+    return { min: 0, max };
   }
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
   for (const s of c.series)
     for (const v of s.values) {
       if (v < min) min = v;
       if (v > max) max = v;
     }
-  return { min, max };
+  return Number.isFinite(min) ? { min, max } : { min: 0, max: 0 };
 };
+
+/**
+ * Whether the value axis starts at 0, as the desktop's: bars and areas always do; a line does unless every value sits
+ * well above it (its lowest over 55% of its highest), where 0 would squash the lines flat at the top.
+ */
+export const axisFromZero = (c: ReportChart, ext: { min: number; max: number }): boolean =>
+  c.chart !== "line" || c.stacked || !(ext.min > 0 && ext.min > ext.max * 0.55);
+
+/** The unit printed over the value axis when its ticks don't carry it ("ms", "h"; not "$" or "%"), as the desktop's. */
+export const axisUnit = (unit: string | undefined): string | undefined =>
+  unit === undefined || formatTick(1, unit) !== formatTick(1) ? undefined : unit;
 
 /** Where point `i` of `n` sits along `length`: lines span edge to edge; bars sit in the middle of equal bands. */
 export const along = (i: number, n: number, length: number, banded: boolean): number =>
