@@ -57,6 +57,8 @@ export type ReviewSpawn = {
   lane?: Lane;
   /** A check on screens (reviews/screens.ts): a QA review that tries the order's user steps on the PR's app. */
   screens?: TaskScreens;
+  /** A routine job (tasks/ladder.ts): on Sonnet while its bot's cheap-helpers switch is on. */
+  routine?: boolean;
 };
 
 /** A write task as Tasks.spawn takes it, pointed at the PR `pr` its prompt hands it, past that PR's own Change. */

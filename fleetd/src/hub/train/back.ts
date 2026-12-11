@@ -144,6 +144,8 @@ async function handOn(t: Train, change: Change, taskId: string, text: string): P
       prompt,
       pr: change.prUrl,
       ...(old?.profile !== undefined ? { profile: old.profile } : {}),
+      // A rebase or a conflict fix is a routine job: on the ladder while the bot's switch is on (tasks/ladder.ts).
+      ...(change.state === "needs_rebase" ? { routine: true } : {}),
       notDuplicateOf: [change.changeId, taskId],
       notDuplicateWhy: `the PR's own writer ${taskId} was cancelled: this one takes the PR over`,
     });

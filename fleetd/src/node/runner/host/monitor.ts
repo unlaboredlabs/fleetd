@@ -17,6 +17,9 @@ export const MONITOR_DEFAULT_MS = 5 * 60_000;
 export const MONITOR_MAX_MS = 30 * 60_000;
 export const MONITOR_PACE_MS = 60_000;
 const OUTPUT_TAIL = 4000;
+/** How long after a command exits its output may stay open (a background process it started holds the pipe) before
+ * the agent is woken without waiting for it. */
+export const MONITOR_STDIO_GRACE_MS = 2_000;
 
 export type MonitorRequest = {
   command: string;
@@ -46,6 +49,9 @@ export type HostMonitorsOptions = {
   paceMs?: number;
   onWake: (text: string) => void;
   onAllEnded?: () => void;
+  /** How a command is started; tests pass a fake child. */
+  spawn?: typeof spawn;
+  stdioGraceMs?: number;
 };
 
 function killGroup(pid: number | undefined, sig: NodeJS.Signals): void {
@@ -69,6 +75,8 @@ export class HostMonitors {
   readonly #paceMs: number;
   readonly #onWake: (text: string) => void;
   readonly #onAllEnded: (() => void) | undefined;
+  readonly #spawn: typeof spawn;
+  readonly #stdioGraceMs: number;
   readonly #active = new Map<string, Active>();
   readonly #spawnId = randomUUID().slice(0, 8);
   #server: NetServer | undefined;
@@ -82,6 +90,8 @@ export class HostMonitors {
     this.#paceMs = opts.paceMs ?? MONITOR_PACE_MS;
     this.#onWake = opts.onWake;
     this.#onAllEnded = opts.onAllEnded;
+    this.#spawn = opts.spawn ?? spawn;
+    this.#stdioGraceMs = opts.stdioGraceMs ?? MONITOR_STDIO_GRACE_MS;
     const candidate = opts.dir ? join(opts.dir, "monitor.sock") : "";
     this.sockPath =
       candidate && (candidate.length < 100 || process.platform !== "linux")
@@ -139,7 +149,7 @@ export class HostMonitors {
     // dedicated workspace-key channel (FLEETD_FX_API_KEY) is removed so bot vars in process env stay intact.
     delete env[FX_AUTH_ENV];
     if (env.BASH_ENV) for (const k of HARNESS_AUTH_VARS) delete env[k];
-    const child = spawn("bash", ["-c", req.command], {
+    const child = this.#spawn("bash", ["-c", req.command], {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -228,9 +238,15 @@ export class HostMonitors {
       finish(`failed to start: ${err.message}`);
     });
 
+    // `exit` can come before the command's last output is read (the pre-push check's result line is printed as it
+    // exits), so the wake waits for `close`, once its output pipes have drained. A background process the command
+    // started may hold them open: then it wakes a moment after the exit with what was read.
+    const how = (code: number | null, sig: NodeJS.Signals | null) => (sig ? `killed (${sig})` : `exited (code ${code ?? 0})`);
     child.once("exit", (code, sig) => {
-      const how = sig ? `killed (${sig})` : `exited (code ${code ?? 0})`;
-      finish(how);
+      setTimeout(() => finish(how(code, sig)), this.#stdioGraceMs).unref();
+    });
+    child.once("close", (code, sig) => {
+      finish(how(code, sig));
     });
 
     return { ok: true, id, ...(description ? { description } : {}) };

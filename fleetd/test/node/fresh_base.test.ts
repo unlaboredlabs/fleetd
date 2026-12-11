@@ -10,15 +10,18 @@ import { tempHome } from "../helpers.ts";
 const git = (cwd: string, ...args: string[]) =>
   spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
 
-/** An origin, a checkout of it, and a commit on origin the checkout hasn't fetched yet. */
+/** An origin, a checkout of it, and a commit on origin the checkout hasn't fetched yet. The checkout is a repository
+ * with origin as its remote, not a clone: a clone's own fetch is the slowest step and nothing here reads what it
+ * brings. */
 function rig(dir: string) {
   const origin = join(dir, "origin");
   const root = join(dir, "root");
   mkdirSync(origin);
+  mkdirSync(root);
   git(origin, "init", "-q", "-b", "main");
   git(origin, "commit", "-q", "--allow-empty", "-m", "one");
-  git(dir, "clone", "-q", origin, root);
-  git(origin, "commit", "-q", "--allow-empty", "-m", "two");
+  git(root, "init", "-q", "-b", "main");
+  git(root, "remote", "add", "origin", origin);
   const head = git(origin, "rev-parse", "HEAD").stdout.trim();
   // What git leaves while another fetch in the checkout updates origin/main.
   const lock = join(root, ".git", "refs", "remotes", "origin", "main.lock");

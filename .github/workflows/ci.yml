@@ -127,6 +127,10 @@ jobs:
       - run: npm ci --prefix tests/lab --no-audit --no-fund
         if: steps.scope.outputs.run == 'true'
         working-directory: ${{ github.workspace }}
+      - name: The bench's card, verdicts and scrubbing (tests/lab/bench)
+        if: steps.scope.outputs.run == 'true'
+        working-directory: ${{ github.workspace }}
+        run: npm run bench:test --prefix tests/lab
       - name: Lab scenarios on a project that isn't fleetd
         id: lab
         if: steps.scope.outputs.run == 'true'
