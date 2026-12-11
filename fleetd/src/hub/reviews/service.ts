@@ -17,7 +17,7 @@ import { fixYourPr, RESOLVED, RESTARTED, type ReviewGate, type Train, type Verdi
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
 import { Screens } from "./screens.ts";
 import { postVerdict } from "./post.ts";
-import { limitStop } from "./endings.ts";
+import { limitStop, providerUnavailable } from "./endings.ts";
 import { compare, type Rebase } from "./rebase.ts";
 import { checkAfterMs } from "../usage/state.ts";
 import { isoMs } from "../store/time.ts";
@@ -34,7 +34,8 @@ import {
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
 import { checkFindingsText, findingText, findingsText as listText, where } from "./finding_text.ts";
 import { ROUND_LIMIT_PREFIX } from "../train/notes.ts";
-import { heldLine, Panel, panelHead } from "./panel.ts";
+import { droppedCompanies, heldLine, markOut, Panel, panelHead } from "./panel.ts";
+import { chosenMembers } from "./second.ts";
 import {
   attributionOf,
   blockedCompanies,
@@ -60,6 +61,7 @@ import {
   planChecks,
   type ProofAnswer,
   resolveCheckVerdicts,
+  UNCHECKED,
   verdictCompany,
 } from "./panel_rules.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, limitCopy, toStoredFinding } from "./council_view.ts";
@@ -106,7 +108,8 @@ type CouncilPanel = Panel & {
 type Ending = "reviewer" | "tools_failed" | "limited";
 
 /** A review task the gate spawned: its Change, the patch its round was for, its lane, and whether it counts no more. */
-type Round = { changeId: string; patchId: string; lane: Lane; company?: AiCompany; model?: string; ignored: boolean };
+/** A review task's place: `council` when its patch's council (panel.ts) started it, a single reviewer included. */
+type Round = { changeId: string; patchId: string; lane: Lane; company?: AiCompany; model?: string; ignored: boolean; council: boolean };
 
 const ended = (state: string) => state === "done" || state === "failed" || state === "cancelled";
 
@@ -311,6 +314,7 @@ export class Reviews implements ReviewGate {
       ...(company !== undefined ? { company } : {}),
       ...(row.model !== null ? { model: row.model } : {}),
       ignored: row.role === "superseded" || row.role === "resolved" || row.role === "dropped",
+      council: row.lane !== null,
     };
   }
 
@@ -372,14 +376,12 @@ export class Reviews implements ReviewGate {
     );
   }
 
-  /** Distinct connected companies for `change`, from `TrainHost.offeredModels` (falling back to verdicts). */
-  private connectedCompaniesFor(change: Change, verdicts: readonly LaneVerdict[]): AiCompany[] {
-    const offered = this.host.offeredModels?.(change.projectRef, change.workstreamId);
-    if (offered !== undefined) {
-      const usable = offered.filter((m) => m.fast !== true && m.refused === undefined);
-      const companies = COMPANIES.filter((c) => usable.some((m) => m.company === c));
-      if (companies.length > 0) return companies;
-    }
+  /** The companies that review `change` on `patchId`, one per model the person picked (`TrainHost.reviewModels`) whose
+   * lane wasn't dropped as it couldn't run, falling back to the verdicts'. */
+  private connectedCompaniesFor(change: Change, patchId: string, verdicts: readonly LaneVerdict[]): AiCompany[] {
+    const out = droppedCompanies(this.db, change.changeId, patchId);
+    const picked = chosenMembers(this.host.reviewModels?.(change.projectRef, change.workstreamId) ?? []).filter((m) => !out.has(m.company));
+    if (picked.length > 0) return picked.map((m) => m.company);
     const seen = new Set<AiCompany>();
     for (const v of verdicts) if (v.lane !== "breaker" && v.lane !== "check") seen.add(verdictCompany(v));
     return seen.size > 0 ? [...seen] : ["claude"];
@@ -463,7 +465,7 @@ export class Reviews implements ReviewGate {
     const round = existingIdx >= 0 ? stored[existingIdx]!.round : isCarried ? 1 : stored.length + 1;
     const prior = existingIdx >= 0 ? (resolvedHere ? stored : stored.slice(0, existingIdx)) : isCarried ? [] : stored;
     const earlierMustFixes = prior.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
-    const connected = this.connectedCompaniesFor(change, verdicts).length;
+    const connected = this.connectedCompaniesFor(change, patchId, verdicts).length;
     return {
       round,
       connectedCompanies: connected,
@@ -660,9 +662,9 @@ export class Reviews implements ReviewGate {
   private async ensureProofs(change: Change, patchId: string, merged: readonly Merged[]): Promise<boolean> {
     let settledAny = false;
     const set = this.train.prompts.current(change.projectRef);
-    const offered = (this.host.offeredModels?.(change.projectRef, change.workstreamId) ?? []).filter(
-      (m) => m.fast !== true && m.refused === undefined,
-    );
+    // Never a company whose lane on the patch was dropped as it couldn't run: its proof would wait on it as long.
+    const out = droppedCompanies(this.db, change.changeId, patchId);
+    const picked = chosenMembers(this.host.reviewModels?.(change.projectRef, change.workstreamId) ?? []).filter((m) => !out.has(m.company));
 
     const fresh: ReturnType<typeof needsProof> = [];
     for (const m of needsProof(merged)) {
@@ -691,9 +693,17 @@ export class Reviews implements ReviewGate {
       fresh.push(m);
     }
     if (fresh.length === 0) return settledAny;
+    if (picked.length === 0) {
+      // No picked model is left to check them: they stand.
+      for (const m of fresh) {
+        this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n);
+        this.answerProof(m.taskId, m.n, "upheld", UNCHECKED, { blocking: true });
+      }
+      return true;
+    }
 
     const goal = this.host.workstreamGoal?.(change.workstreamId);
-    for (const batch of planChecks(fresh, offered)) {
+    for (const batch of planChecks(fresh, picked)) {
       const inserted: typeof batch.items = [];
       for (const item of batch.items) {
         const ok =
@@ -743,12 +753,12 @@ export class Reviews implements ReviewGate {
           lane,
         });
       } catch {
-        for (const item of inserted) this.answerProof(item.taskId, item.n, "refuted", "its proof task couldn't start");
+        for (const item of inserted) this.answerProof(item.taskId, item.n, "upheld", UNCHECKED, { blocking: true });
         settledAny = true;
         continue;
       }
       if (task.state === "failed" || task.taskId === "") {
-        for (const item of inserted) this.answerProof(item.taskId, item.n, "refuted", "its proof task failed to start");
+        for (const item of inserted) this.answerProof(item.taskId, item.n, "upheld", UNCHECKED, { blocking: true });
         settledAny = true;
         continue;
       }
@@ -1076,6 +1086,10 @@ export class Reviews implements ReviewGate {
         this.refreshSnapshot(change, patchId, false);
         return "council";
       }
+      // The patch's council is planned already (a lane held, dropped or ended): it goes on with the person's picks,
+      // never a reviewer nobody picked.
+      await this.advanceAndSettle(change, patchId);
+      return "council";
     }
 
     const prompt =
@@ -1888,6 +1902,13 @@ export class Reviews implements ReviewGate {
             )
             .get(round.changeId, round.patchId, round.lane)?.c ?? 1;
           this.limitedUntil.set(taskId, limit.resetMs ?? this.nowMs() + checkAfterMs(Math.max(limited - 1, 0)));
+        } else if (this.host.task(taskId)?.state === "cancelled" || providerUnavailable(this.finalText(taskId))) {
+          // A proof that couldn't run (stopped, or its sign-in gone) refutes nothing: its company is out of the patch, and
+          // another picked model proves its findings, or they stand.
+          const company = round.company ?? (round.model ? companyOf(round.model) : undefined);
+          if (company !== undefined) markOut(this.db, round.changeId, round.patchId, company);
+          this.db.query("DELETE FROM review_checks WHERE check_task = ?1 AND outcome IS NULL").run(taskId);
+          this.note(round.changeId, `review: the check ${taskId} couldn't run, so another picked model checks its findings, or they stand`);
         } else {
           for (const proofRow of proofRows) {
             if (proofRow.outcome === null) this.answerProof(proofRow.task_id, proofRow.n, "refuted", "its proof check ended without an answer");
@@ -1898,7 +1919,9 @@ export class Reviews implements ReviewGate {
       return;
     }
 
-    if (round.lane !== "reviewer") return this.panelTaskEnded(round, taskId, bound);
+    // A council's own reviewer goes on through its council: a limit or a stop moves it to the next pick, never to a
+    // reviewer nobody picked.
+    if (round.lane !== "reviewer" || round.council) return this.panelTaskEnded(round, taskId, bound);
     await this.evaluate(round.changeId);
     if (bound || round.ignored) return;
     const how = event.eventType.startsWith("task.") ? event.eventType.slice(5) : event.eventType;

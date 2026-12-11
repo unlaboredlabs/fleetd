@@ -10,7 +10,7 @@ import { chat } from "../chat/index.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
-import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
+import { connectedCompanies, offered, pickProfile, profileFor, refusedModels, runsOn } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
 import { Prompts } from "../prompts/store.ts";
 import { companyOf, defaultEffortOf, pinned, type RunsOn, speedFlags, speedOf } from "../../shared/ai_models.ts";
@@ -68,6 +68,7 @@ export function taskView(task: Task, model?: string): TaskView {
   if (result?.prUrl !== undefined) view.prUrl = result.prUrl;
   if (result?.tail !== undefined) view.resultTail = result.tail;
   if (task.profile !== undefined) view.profile = task.profile;
+  if (task.parked !== undefined) view.parked = true;
   if (model !== undefined) {
     view.model = model;
     view.company = companyOf(model);
@@ -284,8 +285,13 @@ export class HubHost implements TrainHost {
   }
 
   secondOpinion(r: ProjectRef): { profile?: string; line: string } {
-    // Second opinion pick is removed; auto-pick kept only while old panel.ts transitions.
-    const second = secondOpinion(offered(this.hub), runsOn(this.hub, r, "agents"), undefined);
+    // Second opinion pick is removed; auto-pick kept only while old panel.ts transitions, among the picked models only.
+    const picked = this.reviewModels(r);
+    const second = secondOpinion(
+      offered(this.hub).filter((m) => m.fast !== true && picked.some((on) => on.model === m.id)),
+      runsOn(this.hub, r, "agents"),
+      undefined,
+    );
     if (second.model === undefined) return { line: second.line };
     const on = pinned({ model: second.model, ...speedFlags(speedOf(second)), reasoning: second.reasoning ?? "high" });
     return { profile: profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now())), line: second.line };
@@ -295,6 +301,22 @@ export class HubHost implements TrainHost {
     const all = offered(this.hub);
     if (workstreamId === undefined) return all;
     return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);
+  }
+
+  reviewModels(r: ProjectRef, workstreamId?: string): RunsOn[] {
+    const refused = refusedModels(this.hub.db.conn);
+    // A pick of a company not connected (no workspace key, no one's sign-in) can't run.
+    const connected = connectedCompanies(this.hub);
+    return (["agents", "leads"] as const)
+      .map((part) => runsOn(this.hub, r, part))
+      // Never in a fast mode: a review runs at the pick's own model and level.
+      .map((on): RunsOn => ({ model: on.model, fast: false, effort: on.effort }))
+      .filter(
+        (on) =>
+          connected.includes(companyOf(on.model)) &&
+          !refused.has(on.model) &&
+          (workstreamId === undefined || orderRefusal(this.hub.db, on.model, workstreamId) === undefined),
+      );
   }
 
   profileFor(on: RunsOn): string {

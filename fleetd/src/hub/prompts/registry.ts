@@ -126,7 +126,7 @@ export const ENTRIES: RegistryEntry[] = [
     default: d4,
     placeholders: "models!=what its agents run on: under Auto, each model the workspace has connected with what it is for and its levels; under a pin, that model",
     rules: [
-      { id: "reviews-on-agents-pick", label: "reviews always run on the bot's Agents pick", needle: "Reviews always run on this bot's Agents pick", enforced: "code" },
+      { id: "reviews-on-agents-pick", label: "reviews run only on the bot's Agents and Leads picks", needle: "Reviews run only on the models the person picked", enforced: "code" },
       { id: "instructions-win", label: "the person's instructions on which model for what win", needle: "they win over this", enforced: "prompt" },
     ],
   },

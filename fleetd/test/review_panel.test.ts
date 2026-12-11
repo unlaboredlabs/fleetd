@@ -70,6 +70,9 @@ function lab(companies: AiCompany[] = ["claude", "google"]) {
   kits.push(k);
   const host = k.host as unknown as Record<string, unknown>;
   host.offeredModels = () => listModels(companies);
+  // The person's picks in Settings › AI, one per company: reviews run only on these.
+  const picks = { claude: "claude-opus-5-5", google: "gemini-4-neon", openai: "gpt-6.3-astra" } as const;
+  host.reviewModels = () => companies.filter((c) => c in picks).map((c) => ({ model: picks[c as keyof typeof picks], fast: false, effort: "high" }));
   const reviews = withReviews(k.train, k.host);
   const notes: string[] = [];
   const note = k.train.note.bind(k.train);
@@ -119,7 +122,7 @@ test("Risky PR council: connected companies start side by side; clean from all m
   expect(k.change(7).state).toBe("merged");
 });
 
-test("a lane that ends twice without a verdict holds the PR, never merged on one member alone; single-company council runs the failing-test check", async () => {
+test("a lane that ends twice without a verdict is dropped, saying so, while a company's lane decides; single-company council runs the failing-test check", async () => {
   const { k, verdict, ended, notes } = lab(["claude"]);
   k.pr(9, "fleetd/T9-a", { "db/migrations/001.sql": "create table x(id int);\n" });
   const change = await k.enqueue(9);
@@ -130,15 +133,30 @@ test("a lane that ends twice without a verdict holds the PR, never merged on one
   expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Testing: PR 9");
   expect(k.change(9).state).toBe("reviewing");
   await ended("T52", "still nothing");
-  expect(k.change(9)).toMatchObject({
-    state: "reviewing",
-    lastError: "held: the failing-test check couldn't run (T52 ended without a verdict, 2 tries), so this PR doesn't merge until it reports; enqueue it again to start it again",
-  });
+  expect(notes).toContain("review council: The failing-test check T52 ended without a verdict, 2 tries, so the review went on without the failing-test check.");
+  expect(k.host.wakes).toEqual([]);
+  expect(k.change(9).state).toBe("ready");
   await k.settle();
-  expect(k.change(9).state).toBe("reviewing");
+  expect(k.change(9).state).toBe("merged");
 });
 
-test("a council member that fails to start is started again; failing again, the PR is held, never merged, and its comment names it", async () => {
+test("the only company's lane that ends twice without a verdict holds the PR: the failing-test check alone never merges it", async () => {
+  const { k, verdict, ended } = lab(["claude"]);
+  k.pr(10, "fleetd/T10-a", { "db/migrations/001.sql": "create table x(id int);\n" });
+  const change = await k.enqueue(10);
+  await verdict("T51", change.headSha, []);
+  await ended("T50", "I ran out of ideas");
+  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Reviewing (Claude): PR 10");
+  await ended("T52", "still nothing");
+  expect(k.change(10)).toMatchObject({
+    state: "reviewing",
+    lastError: "held: Claude couldn't run (T52 ended without a verdict, 2 tries), so this PR doesn't merge until it reports; enqueue it again to start it again",
+  });
+  await k.settle();
+  expect(k.change(10).state).toBe("reviewing");
+});
+
+test("a council member that fails to start is started again; failing again, it is dropped, its comment names it, and the others' verdicts decide", async () => {
   const { k, verdict, failed, reviews } = lab(["claude", "google"]);
   k.pr(13, "fleetd/T13-a", { "db/migrations/001.sql": "create table x(id int);\n" });
   const change = await k.enqueue(13);
@@ -148,24 +166,18 @@ test("a council member that fails to start is started again; failing again, the 
   expect(k.host.spawns.at(-1)!.title).toBe("Reviewing (Google Antigravity): PR 13");
   expect(k.change(13).state).toBe("reviewing");
   await failed("T52", "Its computer didn't start in 60 minutes of trying: the box's link dropped");
-  const held = "held: Google Antigravity couldn't run (T52 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped), so this PR doesn't merge until it reports; enqueue it again to start it again";
-  expect(k.change(13)).toMatchObject({ state: "reviewing", lastError: held });
-  expect(k.host.wakes.filter((w) => w.includes("Google Antigravity couldn't run")).length).toBe(1);
-  await k.settle();
-  expect(k.change(13).state).toBe("reviewing");
-  expect(k.host.spawns.length).toBe(3);
-  // Its comment lists only the reviewers that reported, and names the one that didn't.
+  expect(k.host.wakes).toEqual([]);
+  expect(k.change(13).state).toBe("ready");
+  expect(k.host.spawns.length).toBe(2 + 1);
+  // Its comment lists the reviewers that reported, and says why the other was dropped.
   await reviews.posted();
   const comment = k.gh.pulls.get(13)!.comments.at(-1)!;
   expect(comment).toContain("Review council (Claude)");
-  expect(comment).toContain("Google Antigravity didn't report (T52 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped): this PR doesn't merge until it does.");
-  // Enqueued again, the held lane starts again; once it reports clean, the PR merges.
-  await k.enqueue(13);
-  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Reviewing (Google Antigravity): PR 13");
-  await verdict("T53", change.headSha, []);
-  expect(k.change(13).state).toBe("ready");
-  await reviews.posted();
-  expect(k.gh.pulls.get(13)!.comments.at(-1)!).toContain("Review council (Claude, Google Antigravity)");
+  expect(comment).toContain(
+    "Google Antigravity's reviewer T52 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped, so the review went on without Google Antigravity.",
+  );
+  await k.settle();
+  expect(k.change(13).state).toBe("merged");
 });
 
 test("a push before the council reported starts the whole council afresh on the new head; it never merges on one member alone", async () => {

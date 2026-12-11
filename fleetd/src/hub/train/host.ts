@@ -14,6 +14,8 @@ export type TaskView = {
   kind: string;
   /** "done", "failed", "running", ... */
   state: string;
+  /** Parked on a usage limit: it goes on by itself once the limit resets. */
+  parked?: boolean;
   /** `result.prUrl`. */
   prUrl?: string;
   /** `result.tail`. */
@@ -132,6 +134,10 @@ export interface TrainHost {
   defaultProfile?(r: ProjectRef): string | undefined;
   /** The models the workspace offers (filtered to accounts usable for `workstreamId` when given). */
   offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
+  /** The models the person picked that the bot's reviews may run on, in order: its Agents pick, then its Leads pick,
+   * each as it runs now, of a company connected in Settings › AI (filtered to those usable for `workstreamId` when
+   * given). Absent or empty: no review starts. */
+  reviewModels?(r: ProjectRef, workstreamId?: string): RunsOn[];
   /** Profile name for a resolved model + reasoning run (`projects/picks.ts` `profileFor`). */
   profileFor?(on: RunsOn): string;
   /** Custom instructions (global + bot) for checking council steering lines. */
