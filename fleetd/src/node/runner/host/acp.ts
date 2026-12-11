@@ -16,6 +16,7 @@
 // A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
 // LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does. On an
 // API key (`spec.apiKey`) fx's tries ride out a rate limit of seconds; past KEY_LIMIT_WAIT_MS it ends as the key's rate limit.
+import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
@@ -287,6 +288,12 @@ export class AcpDriver {
   #lastSessionCostUsd: number | undefined;
   /** True when `session/resume` succeeded (its first cumulative cost includes earlier turns). */
   #resumed = false;
+  readonly #renderedPrompt: string;
+  readonly #promptSha: string;
+  /** Updated system instructions prepended to the next user turn after `session/resume` when the prompt changed or no hash was recorded. */
+  #pendingSystemNote: string | undefined;
+  /** Runs currently carrying `#pendingSystemNote`; `.prompt-sha` is recorded only once one completes. */
+  readonly #deliveringPromptRuns = new Set<string>();
 
   constructor(
     readonly spec: AcpSpec,
@@ -295,12 +302,16 @@ export class AcpDriver {
     readonly keep: (sessionId: string) => void = () => {},
     readonly warn: (message: string) => void = () => {},
     readonly sessionId = "acp",
+    readonly lastPromptSha?: string,
+    readonly keepPromptSha: (sha: string) => void = () => {},
   ) {
     this.#fx = spec.agent === "fx";
     this.#name = this.#fx ? "fx" : "Antigravity";
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
     this.#model = spec.model || undefined;
+    this.#renderedPrompt = spec.systemPrompt ? `${spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
+    this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
   }
 
   /** The lines that start the agent: its `initialize`. */
@@ -490,11 +501,18 @@ export class AcpDriver {
         // A conversation the agent no longer has starts anew.
         if (failed) {
           this.warn(`session/resume refused, starting a new conversation: ${failed}`);
+          this.#pendingSystemNote = undefined;
           out.replies.push(this.#newSession());
           return;
         }
         this.#sessionId = this.resumeId;
         this.#resumed = true;
+        // Both harnesses persist `session/new`'s system prompt across fresh processes, but neither replaces it on
+        // `session/resume` (fx ignores `systemPrompt` on resume; agy's `session/resume` `_meta` append is ephemeral
+        // per process). When the rendered prompt changed — or no hash exists yet for a pre-existing session — prepend
+        // one superseding block to the next user turn so it lives in conversation history, and record `.prompt-sha`
+        // only once that turn completes.
+        if (this.lastPromptSha !== this.#promptSha) this.#queueSystemNote();
         return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
@@ -502,6 +520,7 @@ export class AcpDriver {
         this.#sessionId = str(result?.sessionId);
         if (!this.#sessionId) return this.#startFailed(`${this.#name} started a session with no id`, now, out);
         this.keep(this.#sessionId);
+        this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
         if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
@@ -514,15 +533,18 @@ export class AcpDriver {
 
   /** The conversation the session had, else a new one. */
   #openSession(out: AcpOut): void {
-    out.replies.push(this.resumeId ? this.#request("session/resume", { what: "resume" }, { sessionId: this.resumeId, ...this.#setup() }) : this.#newSession());
+    out.replies.push(
+      this.resumeId
+        ? this.#request("session/resume", { what: "resume" }, { sessionId: this.resumeId, ...this.#setup() })
+        : this.#newSession(),
+    );
   }
 
   #newSession(): unknown {
     // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
-    const prompt = this.spec.systemPrompt ? `${this.spec.systemPrompt.trimEnd()}\n\n${ACP_TURN_PROMPT}` : ACP_TURN_PROMPT;
     const meta = this.#fx
-      ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
-      : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
+      ? { systemPrompt: [{ type: "text", text: this.#renderedPrompt }], systemPromptMode: "append" }
+      : { _meta: { antigravity: { systemPrompt: { append: this.#renderedPrompt } } } };
     return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...meta });
   }
 
@@ -575,8 +597,18 @@ export class AcpDriver {
     out.replies.push(this.#prompt(w.runId, w.text));
   }
 
+  #queueSystemNote(): void {
+    this.#pendingSystemNote = `## Updated system instructions (supersede earlier ones)\n${this.#renderedPrompt}`;
+  }
+
   #prompt(runId: string, text: string): unknown {
-    return this.#request("session/prompt", { what: "prompt", runId }, { sessionId: this.#sessionId, prompt: [{ type: "text", text }] });
+    let body = text;
+    if (!text.trimStart().startsWith("/") && this.#pendingSystemNote !== undefined) {
+      body = `${this.#pendingSystemNote}\n\n${text}`;
+      this.#pendingSystemNote = undefined;
+      this.#deliveringPromptRuns.add(runId);
+    }
+    return this.#request("session/prompt", { what: "prompt", runId }, { sessionId: this.#sessionId, prompt: [{ type: "text", text: body }] });
   }
 
   #begin(runId: string, now: Now, out: AcpOut): void {
@@ -597,6 +629,7 @@ export class AcpDriver {
   #promptEnded(runId: string, result: Record<string, any> | undefined, failed: string | undefined, now: Now, out: AcpOut): void {
     if (runId === this.#dropped) {
       this.#dropped = undefined;
+      if (this.#deliveringPromptRuns.delete(runId)) this.#queueSystemNote();
       out.events.push({ Withdrawn: { run_id: runId, cancelled: true, by_stop: true } });
       this.#end(runId, "Interrupted", undefined, now, out);
       if (this.#active === undefined) this.#next(now, out);
@@ -606,6 +639,7 @@ export class AcpDriver {
       // A steer agy refused ends alone, and the turn it meant to steer runs on.
       if (failed) {
         this.#steering = undefined;
+        if (this.#deliveringPromptRuns.delete(runId)) this.#queueSystemNote();
         this.#end(runId, { Failed: this.#failure(evidence({ isError: true, text: failed, nowMs: now.ms })) }, undefined, now, out);
         return;
       }
@@ -640,6 +674,13 @@ export class AcpDriver {
     else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
     else outcome = steer !== undefined ? { Superseded: { by: steer } } : this.#replied(now);
     this.#superseding = undefined;
+    if (this.#deliveringPromptRuns.delete(runId)) {
+      if (typeof outcome === "object" && "Completed" in outcome) {
+        if (this.#pendingSystemNote === undefined) this.keepPromptSha(this.#promptSha);
+      } else {
+        this.#queueSystemNote();
+      }
+    }
     this.#end(runId, outcome, usage, now, out);
     if (steer !== undefined) {
       this.#steering = undefined;

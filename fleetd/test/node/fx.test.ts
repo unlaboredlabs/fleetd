@@ -378,3 +378,139 @@ test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool s
   )!;
   expect(of(outRes2.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBe(0.04);
 });
+
+test("session/resume injects updated system instructions on the next turn only when changed or when no hash exists", async () => {
+  const v1 = "You are a fleetd agent.\n\n## Custom instructions from the human\nOld guide.";
+  const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
+  const turnRule = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+  const first = await Run.fresh({ systemPrompt: v1 });
+  expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  await first.end();
+
+  const stateFile = join(first.dir, "fx-session");
+
+  // Unchanged prompt on resume: next turn is sent verbatim with no prepended block.
+  const same = await Run.fresh({ stateFile, systemPrompt: v1 });
+  expect((await same.turn("r2", "hi same")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(same.requests().find((m) => m.method === "session/resume")?.params.systemPrompt).toBeUndefined();
+  expect(same.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe("hi same");
+  await same.end();
+
+  // Changed prompt on resume: injected once on the next user turn, then hash is recorded.
+  const changed = await Run.fresh({ stateFile, systemPrompt: v2 });
+  expect((await changed.turn("r3", "hi changed")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(changed.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe(
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nhi changed`,
+  );
+  await changed.end();
+
+  // Subsequent resume with the same updated prompt: no duplicate block.
+  const again = await Run.fresh({ stateFile, systemPrompt: v2 });
+  expect((await again.turn("r4", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(again.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe("hi again");
+  await again.end();
+
+  // Pre-existing session with no `.prompt-sha` file: injects once on resume and records the hash.
+  rmSync(`${stateFile}.prompt-sha`, { force: true });
+  const legacy = await Run.fresh({ stateFile, systemPrompt: v2 });
+  expect((await legacy.turn("r5", "hi legacy")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(legacy.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe(
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nhi legacy`,
+  );
+  await legacy.end();
+});
+
+test("prompt-sha is recorded only after the turn carrying the update succeeds, and compaction re-queues instructions", () => {
+  const classify = () => ({ class: "other" as const, message: "transient failure", retries: 0 });
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  const v2 = "You are a fleetd agent.\n\n## Custom instructions from the human\nUpdated Models guide.";
+  const turnRule = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+  const savedShas: string[] = [];
+  const spec: AcpSpec = {
+    agent: "fx",
+    cwd: "/tmp",
+    addDirs: [],
+    mcpServers: [],
+    systemPrompt: v2,
+    model: "gpt-6-luna",
+    effort: "high",
+    approval: false,
+    deny: [],
+    allow: [],
+    ask: [],
+    stateFile: "/tmp/unused",
+  };
+
+  // Resumed session with stale hash: first turn fails -> hash NOT recorded, second turn retries update -> hash recorded.
+  const driver = new AcpDriver(spec, "fx-1", classify, () => {}, () => {}, "sess-1", "old-sha", (sha) => savedShas.push(sha));
+  driver.start();
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentInfo: { version: "0.0.18" } } }), t(100));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { configOptions: [] } }), t(200));
+
+  const send1 = driver.send("r1", "first try", "plain", t(300));
+  const prompt1 = (send1.replies[0] as any).params.prompt[0].text;
+  expect(prompt1).toBe(`## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nfirst try`);
+  expect(savedShas).toEqual([]);
+
+  // First turn fails: hash still not recorded, update re-queued for next turn.
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 3, error: { code: -32603, message: "transient failure" } }), t(400));
+  expect(savedShas).toEqual([]);
+
+  const send2 = driver.send("r2", "second try", "plain", t(500));
+  const prompt2 = (send2.replies[0] as any).params.prompt[0].text;
+  expect(prompt2).toBe(`## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nsecond try`);
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 4, result: { stopReason: "end_turn" } }), t(600));
+  expect(savedShas.length).toBe(1);
+
+  // Next turn is plain.
+  const send3 = driver.send("r3", "plain turn", "plain", t(700));
+  expect((send3.replies[0] as any).params.prompt[0].text).toBe("plain turn");
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 5, result: { stopReason: "end_turn" } }), t(800));
+});
+
+test("refused agy boundary steer re-queues instructions and slash commands are never prepended", () => {
+  const classify = () => ({ class: "other" as const, message: "refused", retries: 0 });
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  const v2 = "Updated Models guide.";
+  const turnRule = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
+  const spec: AcpSpec = {
+    agent: "antigravity",
+    cwd: "/tmp",
+    addDirs: [],
+    mcpServers: [],
+    systemPrompt: v2,
+    model: "gemini-4-neon",
+    effort: "high",
+    approval: false,
+    deny: [],
+    allow: [],
+    ask: [],
+    stateFile: "/tmp/unused",
+  };
+
+  const saved: string[] = [];
+  const d = new AcpDriver(spec, "agy-1", classify, () => {}, () => {}, "s1", "old-sha", (s) => saved.push(s));
+  d.start();
+  d.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentInfo: { version: "1.5.28" } } }), t(100));
+  d.line(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { configOptions: [] } }), t(200));
+
+  // Slash command is sent verbatim without prepending instructions.
+  const slash = d.send("r0", "/compact", "plain", t(250));
+  expect((slash.replies[0] as any).params.prompt[0].text).toBe("/compact");
+
+  // Boundary steer consumes the pending note while r0 is active, then is refused -> note is re-queued.
+  const steer = d.send("r1", "steer", "boundary", t(260));
+  expect((steer.replies[0] as any).params.prompt[0].text).toContain("Updated system instructions");
+  d.line(JSON.stringify({ jsonrpc: "2.0", id: 4, error: { code: -32000, message: "steer refused" } }), t(270));
+  d.line(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } }), t(300));
+  expect(saved).toEqual([]);
+
+  // Next turn receives the re-queued instructions and records prompt-sha on completion.
+  const r2 = d.send("r2", "after refused steer", "plain", t(400));
+  expect((r2.replies[0] as any).params.prompt[0].text).toBe(
+    `## Updated system instructions (supersede earlier ones)\n${v2}\n\n${turnRule}\n\nafter refused steer`,
+  );
+  d.line(JSON.stringify({ jsonrpc: "2.0", id: 5, result: { stopReason: "end_turn" } }), t(500));
+  expect(saved.length).toBe(1);
+});
+

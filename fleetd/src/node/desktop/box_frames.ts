@@ -21,7 +21,7 @@
 // Box side (docs/CONTRIBUTING.md "The package"): the binary the box already runs, never a copy of it.
 import { existsSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import type { BrowserControl, BrowserFrame } from "../../shared/contracts.ts";
+import type { BrowserControl, BrowserControlTo, BrowserFrame } from "../../shared/contracts.ts";
 import type { Recording, Video } from "../browser/recording.ts";
 import { machineLoad } from "../screen/load.ts";
 import { materializeBase64 } from "../screen/live.ts";
@@ -210,7 +210,10 @@ export async function serve(o: ServeOptions): Promise<void> {
       return;
     }
     if (line.key) return session.key();
-    if (typeof line.control === "string") return session.setControl(line.control as BrowserControl, "holder");
+    if (typeof line.control === "string") {
+      peers.fromHubControl({ sessionId: session.id, control: line.control as BrowserControlTo, by: "holder" });
+      return session.setControl(line.control as BrowserControl, "holder");
+    }
     if (line.videoJpeg) return void (videoKind = "jpeg");
     if (typeof line.shot === "number") {
       const id = line.shot;
