@@ -50,7 +50,6 @@ let seq = 0;
 let wantJpeg = !cfg.packets;
 let sizeNow = [576, 1280];
 let configNal = null;
-let needKeyReset = false;
 
 const log = (m) => process.stderr.write(`${new Date().toISOString()} ${m}\n`);
 function record(type, body) {
@@ -183,8 +182,9 @@ function feedDecoder(au, key) {
 }
 
 function requestKeyframe() {
-  if (control && !control.destroyed) control.write(RESET_VIDEO);
-  else needKeyReset = true;
+  // A fresh scrcpy stream already starts with SPS/PPS + IDR; sending RESET_VIDEO before the first frame races with
+  // scrcpy's initial encoder startup and aborts the stream.
+  if (control && !control.destroyed && seq > 0) control.write(RESET_VIDEO);
 }
 
 function emitH264(au, key) {
@@ -256,10 +256,6 @@ async function start() {
   control = c;
   control.on("error", () => {});
   control.on("data", () => {});
-  if (needKeyReset) {
-    needKeyReset = false;
-    requestKeyframe();
-  }
   video.on("error", () => {});
   video.once("close", () => fail("the screen's stream ended"));
   if (cfg.packets) {

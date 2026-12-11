@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionLine, nodeLine, type SessionAction } from "./model";
+import { actionLine, frameSize, nodeLine, waitingFor, type SessionAction } from "./model";
 
 const act = (at: number, kind: SessionAction["kind"], more: Partial<SessionAction> = {}): SessionAction => ({ at, by: "agent", kind, ...more });
 
@@ -21,5 +21,22 @@ describe("a step's page snapshot", () => {
     expect(nodeLine({ depth: 1, role: "textbox", name: "6-digit code", secret: "person" })).toEqual({ role: "textbox", name: "“6-digit code”", hidden: "typed by you, hidden" });
     expect(nodeLine({ depth: 2, role: "textbox", name: "Email", value: "qa@acme.test" })).toEqual({ role: "textbox", name: "“Email”", value: "qa@acme.test" });
   });
+});
 
+describe("waitingFor", () => {
+  it("shows a stream failure note instead of a silent waiting message", () => {
+    expect(waitingFor({ kind: "android" })).toBe("Waiting for the emulator…");
+    expect(waitingFor({ kind: "android", note: "no video or live view: the screen's stream ended" })).toBe(
+      "no video or live view: the screen's stream ended",
+    );
+  });
+});
+
+describe("frameSize", () => {
+  it("falls back to picture or decoded video dimensions when no JPEG image has arrived", () => {
+    expect(frameSize(undefined, undefined, undefined)).toBeUndefined();
+    expect(frameSize(undefined, { width: 576, height: 1280 }, undefined)).toEqual({ width: 576, height: 1280 });
+    expect(frameSize(undefined, undefined, { on: true, width: 576, height: 1280 })).toEqual({ width: 576, height: 1280 });
+    expect(frameSize(undefined, undefined, { on: false, width: 576, height: 1280 })).toBeUndefined();
+  });
 });

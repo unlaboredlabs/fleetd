@@ -38,6 +38,7 @@ import {
   STATE_WORD,
   TARGET_WORD,
   FRAME,
+  frameSize,
   waitingFor,
   type BrowserSession,
   type FrameBox,
@@ -365,13 +366,16 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
             {...(frame === undefined || picture?.jpegB64 === undefined
               ? {}
               : { image: { src: `data:image/jpeg;base64,${picture.jpegB64}`, seq: picture.seq, url: frame.url ?? picture.url, width: frame.width, height: frame.height } })}
+            {...(frame !== undefined && picture?.jpegB64 === undefined && frame.width > 0 && frame.height > 0
+              ? { picture: { width: frame.width, height: frame.height } }
+              : {})}
             videoSurface={videoSurface}
             videoOn={videoOn}
             kind={x.kind}
             yours={yours}
             pageRef={page}
             input={input}
-            caption={away ? "It shows in its own window." : (waiting ?? (slow ? waitingFor(x) : undefined))}
+            caption={away ? "It shows in its own window." : (waiting ?? (x.note || slow ? waitingFor(x) : undefined))}
             {...(away || waiting === undefined ? {} : { waiting })}
             {...(nav === undefined ? {} : { nav })}
             rail={rail}
@@ -476,7 +480,11 @@ function Frame({
   const takes = input !== undefined;
   const url = image?.url ?? given;
   const phone = kind === "ios" || kind === "android";
-  const size = image ?? (picture !== undefined && picture.width > 0 && picture.height > 0 ? picture : undefined);
+  const size = frameSize(
+    image,
+    picture,
+    videoSurface === undefined ? undefined : { on: videoOn, width: videoSurface.width, height: videoSurface.height },
+  );
   const aspect = size === undefined ? 16 / 10 : size.width / size.height;
   // A phone's device takes the picture's shape: it stands up from the start, so its first frame lands without moving.
   const { body, pose } = useDevice(kind, model, device?.fold, device?.orientation, size);

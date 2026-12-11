@@ -186,8 +186,21 @@ export const waitLine = (w: ScreenWaiting, machine: string): { readonly title: s
   }
 };
 
-/** What a live screen says until its first frame comes: a browser's page, or the device it shows. */
-export const waitingFor = (s: Pick<BrowserSession, "kind">): string => {
+/** Size of a live or replayed frame: JPEG image if present, else explicit picture size, else decoded video canvas size. */
+export const frameSize = (
+  image?: { readonly width: number; readonly height: number },
+  picture?: { readonly width: number; readonly height: number },
+  video?: { readonly on: boolean; readonly width: number; readonly height: number },
+): { readonly width: number; readonly height: number } | undefined => {
+  if (image !== undefined) return image;
+  if (picture !== undefined && picture.width > 0 && picture.height > 0) return picture;
+  if (video?.on && video.width > 0 && video.height > 0) return { width: video.width, height: video.height };
+  return undefined;
+};
+
+/** What a live screen says until its first frame comes: its failure note if the stream failed, else the page or device it shows. */
+export const waitingFor = (s: Pick<BrowserSession, "kind" | "note">): string => {
+  if (s.note) return s.note;
   switch (s.kind) {
     case "ios":
       return "Waiting for the simulator…";
