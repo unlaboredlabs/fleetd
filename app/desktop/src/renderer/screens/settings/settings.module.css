@@ -702,7 +702,6 @@
 .lookPanel {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--hairline);
 }
 /* Lines to add under an instructions editor: what were switches that only shaped how agents work. */
 .suggest {
