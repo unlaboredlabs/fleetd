@@ -146,8 +146,8 @@ that machine. See [Machines](/docs/machines#service-manager).
 
 ### The app doesn't open on Linux
 
-"AppImages require FUSE to run" means FUSE 2 is missing. Run `sudo apt install libfuse2t64` (`libfuse2` before
-Ubuntu 24.04).
+"AppImages require FUSE to run" means the AppImage was started by hand on a machine without FUSE 2. Open fleetd from
+your app menu instead: there it runs unpacked, without FUSE. Installed before that, run the installer again.
 
 ## Keep a machine awake {#sleep}
 
