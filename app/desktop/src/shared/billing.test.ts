@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { capFromInput, capToInput, readBilling, readCap, readPage, readLimit, readWarningsOn, type BillingState } from "./billing";
+import { capFromInput, capToInput, freeLine, freeSpent, readBilling, readCap, readPage, readLimit, readWarningsOn, type BillingState } from "./billing";
 import { heldLine } from "./provided";
-import { BILLING_SAMPLES, type BillingSample } from "./billing.samples";
+import { BILLING_SAMPLES, SAMPLE_NOW, type BillingSample } from "./billing.samples";
 
 describe("the service's billing answer", () => {
   it("reads every state the page shows", () => {
@@ -12,6 +12,30 @@ describe("the service's billing answer", () => {
     const { providedOn: _on, held: _held, rates: _rates, ...older } = BILLING_SAMPLES.plan;
     const read = readBilling({ ...older, credits: { leftCents: 500, capCents: null } });
     expect(read).toMatchObject({ providedOn: true, held: null, rates: [], credits: { leftCents: 500, capCents: null, capSpentCents: 0, expiring: null } });
+  });
+
+  it("reads a new workspace's free $1 and says quietly what is left of it, or that it is spent or ended", () => {
+    const read = (s: unknown): BillingState => {
+      const b = readBilling(s);
+      if (b === null) throw new Error("sample doesn't read");
+      return b;
+    };
+    const free = read(BILLING_SAMPLES.free);
+    const given = { grantCents: 100, leftCents: 62, expires: "2026-11-18T10:30:00.000Z" };
+    expect(free.free).toEqual(given);
+    expect(freeLine(free, SAMPLE_NOW)).toBe("$0.62 of your free $1 left · ends Nov 18");
+    expect(freeSpent(free)).toBe(false);
+    const spent = { ...free, free: { ...given, leftCents: 0 } };
+    expect(freeLine(spent, SAMPLE_NOW)).toBe("Your free $1 is used up");
+    expect(freeSpent(spent)).toBe(true);
+    expect(freeLine(spent, Date.parse("2026-11-19T00:00:00.000Z"))).toBe("Your free $1 has ended");
+    // A cloud before it, a workspace that paid, or a malformed one: none, and credits read as ever.
+    for (const v of [undefined, null, { grantCents: 100, leftCents: 120, expires: null }, { grantCents: "100", leftCents: 0, expires: null }]) {
+      const other = read({ ...BILLING_SAMPLES.plan, free: v });
+      expect(other.free).toBeNull();
+      expect(freeLine(other, SAMPLE_NOW)).toBeNull();
+      expect(freeSpent(other)).toBe(false);
+    }
   });
 
   it("refuses what isn't an answer", () => {

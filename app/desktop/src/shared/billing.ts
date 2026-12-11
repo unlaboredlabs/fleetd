@@ -92,6 +92,12 @@ export type LimitOf = { readonly personId: string } | { readonly projectId: stri
 /** Why the team's boxes are held: no plan and no credits ever, credits used up, or the cap reached this month. */
 export type BillingHeld = "none" | "empty" | "cap";
 
+export interface BillingFree {
+  readonly grantCents: number;
+  readonly leftCents: number;
+  readonly expires: string | null;
+}
+
 export interface BillingState {
   /** Stripe is set up on the service; false: nothing can be bought yet. */
   readonly setUp: boolean;
@@ -108,6 +114,11 @@ export interface BillingState {
     /** The soonest-expiring credits still left, any date. */
     readonly expiring: { readonly cents: number; readonly at: string } | null;
   };
+  /**
+   * A new cloud workspace's free $1 of computer time, while it has had no plan and no other credit: what it was, what
+   * is left of it (0 once spent or expired) and when it expires. Null otherwise, and from a cloud before it.
+   */
+  readonly free?: BillingFree | null;
   readonly usage: { readonly from: string; readonly to: string; readonly seconds: number; readonly cents: number; readonly bySize: readonly BillingSize[] };
   readonly held: BillingHeld | null;
   readonly notice: BillingNotice | null;
@@ -184,6 +195,14 @@ const expiring = (v: unknown): BillingState["credits"]["expiring"] | undefined =
   if (v === null || v === undefined) return null;
   const e = record(v);
   return e !== null && int(e.cents, 1) && time(e.at) ? { cents: e.cents, at: e.at } : undefined;
+};
+
+/** The free $1, read quietly: anything but a well-formed one is none. */
+const free = (v: unknown): BillingFree | null => {
+  const f = record(v);
+  if (f === null || !int(f.grantCents, 1) || !int(f.leftCents) || f.leftCents > f.grantCents) return null;
+  const expires = timeOrNull(f.expires);
+  return expires === undefined ? null : { grantCents: f.grantCents, leftCents: f.leftCents, expires };
 };
 
 const warnings = (v: unknown): BillingWarnings | null | undefined => {
@@ -275,6 +294,7 @@ export const readBilling = (json: unknown): BillingState | null => {
     currency: o.currency,
     plan: p,
     credits: { leftCents: credits.leftCents, capCents: credits.capCents, capSpentCents: int(credits.capSpentCents) ? credits.capSpentCents : 0, expiring: exp },
+    free: free(o.free),
     usage: { from: usage.from, to: usage.to, seconds: usage.seconds, cents: usage.cents, bySize },
     held,
     notice: n,
@@ -373,6 +393,21 @@ export const expiringSoon = (state: BillingState, nowMs: number): { cents: numbe
   const at = Date.parse(e.at);
   return at > nowMs && at - nowMs <= EXPIRY_SHOWN_MS ? e : null;
 };
+
+/**
+ * Credits' line on a workspace on its free $1 alone: "$0.62 of your free $1 left · ends Jan 10", "Your free $1 is used
+ * up" once spent, "Your free $1 has ended" once it lapsed; null without one, where credits read as ever.
+ */
+export const freeLine = (state: BillingState, nowMs: number): string | null => {
+  const f = state.free ?? null;
+  if (f === null) return null;
+  const grant = money(f.grantCents, state.currency);
+  if (f.leftCents > 0) return `${money(f.leftCents, state.currency)} of your free ${grant} left${f.expires === null ? "" : ` · ends ${dayWord(f.expires, nowMs)}`}`;
+  return f.expires !== null && Date.parse(f.expires) <= nowMs ? `Your free ${grant} has ended` : `Your free ${grant} is used up`;
+};
+
+/** Whether the free $1 is all gone: then Billing's plan button reads Subscribe. */
+export const freeSpent = (state: BillingState): boolean => state.free != null && state.free.leftCents <= 0;
 
 /** What fixes the top line: the portal (a card), checkout (plan or credits), the cap, or nothing to press. */
 export type TopFix = "portal" | "buy" | "cap" | null;
