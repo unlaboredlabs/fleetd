@@ -13,11 +13,13 @@ import { errorText, useHubCall, useLive } from "./hub";
 import { AddButton, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { Computer, RepoComputer } from "./SetupSetting";
 import { CallError } from "../../src/data/queries";
+import { useSectionShown } from "../../src/data/react";
 import { tilde } from "../projects/source";
 import { addInput, checkoutPath, copyThere, isOwn, mayRemove, sourceProblem } from "./repoModel";
 import s from "./settings.module.css";
 
 type Echo = { ok: boolean; text: string };
+const NO_CALLS = [] as const;
 /** The project as the page knows it before project_settings_get answers. */
 type Project = Pick<Settings, "machineId" | "projectId" | "title"> & { workspaceRoot?: string | undefined };
 
@@ -27,7 +29,10 @@ type Project = Pick<Settings, "machineId" | "projectId" | "title"> & { workspace
  * project's own repo is listed from its first agent on). Until `settings` comes, each Computer holds its place unread.
  */
 export function RepoSection({ project, settings, children }: { project: Project; settings: Settings | undefined; children?: ReactNode }) {
-  const projects = useProjects() ?? [];
+  const known = useProjects();
+  // Its repos come with the workspace's snapshot, not a call.
+  useSectionShown("settings.bot.repos", known !== undefined, NO_CALLS);
+  const projects = known ?? [];
   const repos = projects.find((p) => p.machineId === project.machineId && p.projectId === project.projectId)?.repos ?? [];
   const [echo, setEcho] = useState<Echo | null>(null);
   const [adding, setAdding] = useState(false);

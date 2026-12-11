@@ -350,8 +350,8 @@ export class HubClient implements HubSource {
       return Promise.resolve(fail("offline", "Not connected to the workspace.", "Wait for the connection to come back."));
     }
     const id = `c${++this.#nextCallId}`;
-    const { tool, input } = request;
-    const text = JSON.stringify({ t: "call", id, tool, input } satisfies ClientMessage);
+    const { tool, input, rid } = request;
+    const text = JSON.stringify({ t: "call", id, tool, input, ...(rid === undefined ? {} : { rid }) } satisfies ClientMessage);
     // A UTF-16 unit is at most three bytes: only a frame that could be over is encoded to count.
     if (text.length * 3 > MAX_FRAME_BYTES && utf8.encode(text).byteLength > MAX_FRAME_BYTES) {
       return Promise.resolve(fail("invalid", `The ${tool} request is too large to send.`));

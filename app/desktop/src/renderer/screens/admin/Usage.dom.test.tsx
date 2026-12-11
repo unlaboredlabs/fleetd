@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 // Settings › Workspace › Usage: the hub's figures as the page writes them (the tiles, a row per person, the No one row,
 // a row per bot), the period asked for again when another is picked, on fleetd cloud the computer time and spend, and
-// the work that went on on the workspace's key when a person's plan hit its limit or their sign-in was removed.
+// the work that went on on the workspace's key when a person's plan hit its limit or their sign-in was removed, and the
+// slowest parts of the app and calls with what each waited on.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
+import type { TimingsGetOutput, WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
@@ -54,6 +55,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = "";
@@ -61,12 +63,14 @@ afterEach(() => {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
-async function render(cloud: boolean, output: WorkspaceUsageOutput = answer(cloud)) {
+/** An older hub has no timings_get: it answers not found, as every tool not faked here. */
+async function render(cloud: boolean, output: WorkspaceUsageOutput = answer(cloud), timings?: TimingsGetOutput) {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
       if (tool === "workspace_usage") asked.push(input as Record<string, unknown>);
-      return Promise.resolve(tool === "workspace_usage" ? ({ ok: true, output } as never) : ({ ok: false, error: { code: "not_found", message: "not faked" } } as never));
+      const faked = tool === "workspace_usage" ? output : tool === "timings_get" ? timings : undefined;
+      return Promise.resolve(faked !== undefined ? ({ ok: true, output: faked } as never) : ({ ok: false, error: { code: "not_found", message: "not faked" } } as never));
     },
     subscribe: (l) => ((listener = l), () => undefined),
     resync: () => Promise.resolve(),
@@ -167,4 +171,37 @@ it("shows per-lane review cost under Review and hides the section when no review
   root = createRoot(host);
   await render(false);
   expect(host.querySelector("table[aria-label='Review']")).toBeNull();
+});
+
+it("lists the slowest sections and calls with what each waited on; a hub without timings shows no section", async () => {
+  // Only the date is held: when each was is read on a minute's clock.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-26T12:00:30.000Z"));
+  const at = "2026-11-26T11:57:00.000Z";
+  await render(false, answer(false), {
+    budgetMs: 300,
+    since: "2026-11-26T08:00:00.000Z",
+    counts: [],
+    slowest: [
+      { what: "section", name: "settings.bot.computer", at, ms: 2400, calls: [{ tool: "project_settings_get", ms: 2390, rid: "k3j2x8" }] },
+      {
+        what: "call",
+        name: "project_settings_get",
+        at,
+        ms: 2390,
+        rid: "k3j2x8",
+        waits: { node: 2301, db: 4, other: 85 },
+        steps: [{ kind: "node", what: "read project_worktrees", ms: 2301, count: 1 }],
+      },
+    ],
+  });
+  const lines = [...host.querySelectorAll("ul[aria-label='Slowest sections and calls'] li")].map((li) => li.textContent);
+  expect(lines).toEqual([
+    "Bot settings › ComputerWaited for project_settings_get 2.4 s2.4 s · 3 min ago",
+    "project_settings_getMachine 2.3 s (read project_worktrees) · Its own work 85 ms2.4 s · 3 min ago",
+  ]);
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render(false);
+  expect(host.textContent).not.toContain("Slowest sections and calls");
 });

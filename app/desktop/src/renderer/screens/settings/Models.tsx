@@ -8,7 +8,7 @@
 // Reads `ai_picks_get`, writes `ai_picks_set`.
 import { useMemo, useState, type ReactNode } from "react";
 import type { AiCompany, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
-import { useDataLayer, useToolQuery } from "../../src/data/react";
+import { useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
@@ -93,6 +93,8 @@ export function WorkspaceModels() {
   );
 }
 
+const PICKS_READ = ["ai_picks_get"] as const;
+
 /**
  * A bot's models (its Bot page, AI): Lead and Agents, each Workspace's until the bot pins its own, then `children` (how
  * many agents at once). Restart lead before the Lead's picker switches it now rather than at its next idle moment, and
@@ -102,6 +104,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   const live = useLive();
   const locked = useBotLocked();
   const read = useToolQuery("ai_picks_get", projectRef, { enabled: live });
+  useSectionShown("settings.bot.ai", read.data !== undefined || read.isError, PICKS_READ);
   const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(projectRef);
   const view = read.data;

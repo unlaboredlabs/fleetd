@@ -208,11 +208,13 @@ describe("HubClient", () => {
     const { hub, client } = setup();
     client.start();
     hub.ready();
-    const ok = client.call({ tool: "fleetd_status", input: {} });
+    const ok = client.call({ tool: "fleetd_status", input: {}, rid: "k3j2x8" });
     const refused = client.call({ tool: "task_cancel", input: { taskId: "t1" } });
     const slow = client.call({ tool: "events_wait", input: {}, timeoutMs: 1000 });
     const calls = hub.sent.filter((m) => m["t"] === "call");
     expect(calls.map((c) => c["id"])).toEqual(["c1", "c2", "c3"]);
+    // The request id the hub times a call by goes with it; one sent none gets one from the hub.
+    expect(calls.map((c) => c["rid"])).toEqual(["k3j2x8", undefined, undefined]);
     hub.frame({ t: "result", id: "c1", output: { cursor: 3 } });
     hub.frame({ t: "error", id: "c2", code: "forbidden", message: "This key lacks the operate role.", fix: "Use an operator key.", reason: "no_project" });
     await expect(ok).resolves.toEqual({ ok: true, output: { cursor: 3 } });

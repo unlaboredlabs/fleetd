@@ -1,7 +1,7 @@
 // The data layer in React: one layer per hub (hubs.ts), read through selectors. `HubScope` puts one hub's layer under
 // whatever it wraps, so a screen inside it reads and calls that hub and needs to know of no other.
 import { hashKey, keepPreviousData, QueryClientProvider, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import type { ToolInput, ToolName, ToolOutput } from "../../../shared/contracts";
@@ -230,4 +230,19 @@ export const useReadOf = <T extends ToolName>(tool: T, input: ToolInput<T>): num
     [queryClient, hash],
   );
   return useSyncExternalStore(subscribe, () => (queryClient.getQueryData(key) === undefined ? undefined : readOf(tool, input)));
+};
+
+/**
+ * Times the section `name` (dotted: `settings.bot.ai`) from its first render until `shown`, its data on screen, once
+ * per mount, with the calls of `tools` answered meanwhile; the workspace keeps it when slow (data/timings.ts).
+ */
+export const useSectionShown = (name: string, shown: boolean, tools: readonly ToolName[]): void => {
+  const layer = useContext(DataContext);
+  const [opened] = useState(() => layer?.timings.now());
+  const done = useRef(false);
+  useEffect(() => {
+    if (!shown || done.current || layer === undefined || opened === undefined) return;
+    done.current = true;
+    layer.timings.shown(name, opened, tools);
+  }, [shown, layer, name, opened, tools]);
 };
