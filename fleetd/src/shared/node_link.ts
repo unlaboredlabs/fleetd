@@ -207,7 +207,39 @@ export type HubChallenge = { nonce: string };
 
 /** `machineId`: the id the hub links the node as, which a code minted for no machine settles (a hub before it sends
  * none). */
-export type HubWelcome = { hubId: string; protocol: number; nonce?: string; capabilities?: string[]; machineId?: string };
+/** A model company whose agent program a machine runs: Claude Code, Google's Antigravity, OpenAI's fx. */
+export type ModelCompany = "claude" | "google" | "openai" | (string & {});
+/** What a machine joining the workspace sets up (hub/link/join_uses.ts): the agent program of each company the
+ * workspace connected, and gh when a bot's repo is on GitHub. A hub from before it sends none: the join sets up Claude
+ * Code and gh, as it always did. */
+export type JoinUses = {
+  models: ModelCompany[];
+  gh: boolean;
+  /** Claude runs on each machine's own `claude` login: the workspace holds no Claude key or subscription to seal to it. */
+  claudeLogin?: boolean;
+};
+/** What a joining machine set up before the welcome said, and still does with a hub that says nothing: Claude Code,
+ * its login, and gh. */
+export const JOIN_USES_ALL: JoinUses = { models: ["claude"], gh: true, claudeLogin: true };
+/** Where `node join --enroll-only` keeps the welcome's JoinUses in its node home, for the fleetd init --join that ran it. */
+export const JOIN_USES_FILE = "join-uses.json";
+
+/** The welcome's `uses`, when it reads as JoinUses. */
+export function joinUsesOf(v: unknown): JoinUses | undefined {
+  if (v === null || typeof v !== "object") return undefined;
+  const { models, gh, claudeLogin } = v as { models?: unknown; gh?: unknown; claudeLogin?: unknown };
+  if (!Array.isArray(models) || !models.every((m) => typeof m === "string") || typeof gh !== "boolean") return undefined;
+  return { models: models as string[], gh, ...(claudeLogin === true ? { claudeLogin } : {}) };
+}
+export type HubWelcome = {
+  hubId: string;
+  protocol: number;
+  nonce?: string;
+  capabilities?: string[];
+  machineId?: string;
+  /** In the welcome of a link that carried an enroll code: what the joining machine sets up. */
+  uses?: JoinUses;
+};
 
 /** Both directions every 15 s; `load`, `steps` and `busy` are node -> hub only, `bulk` hub -> node only, right before
  * a frame of that many bytes (LINK_BULK_BYTES). */

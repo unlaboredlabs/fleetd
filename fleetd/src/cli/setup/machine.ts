@@ -431,6 +431,8 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     service: !a.noService,
     ...(a.claudeConfigDir === undefined ? {} : { claudeConfigDir: a.claudeConfigDir }),
     mac: a.mac,
+    // A machine joining by itself sets up Claude Code only when its workspace runs Claude (fleetd init --join).
+    ...(joining ? { claudeLater: true } : {}),
   };
   const again =
     a.enroll.kind === "token"
@@ -696,11 +698,13 @@ export async function execute(
     }
     progress.say(`${r.machineId} is online.`);
   }
+  // "" when the machine has no Claude Code yet (a join, `claudeLater`): fleetd init --join installs it if the workspace
+  // runs Claude, and asks about its login then.
   const claude = facts.claude ?? "";
   const ok =
-    r.input.mac || loggedIn((await runner.run(r.target, loginStatusCommand(plan.layout, claude, r.claudeConfigDir))).stdout);
+    r.input.mac || (claude !== "" && loggedIn((await runner.run(r.target, loginStatusCommand(plan.layout, claude, r.claudeConfigDir))).stdout));
   const notes = [...plan.notes];
-  if (!ok) {
+  if (!ok && claude !== "" && !r.input.mac) {
     const login = loginCommand(claude, r.claudeConfigDir);
     notes.push(
       `claude on ${machineId} is not logged in, so agents can't start there. Fix: ${r.local ? login : `ssh -t ${r.host} ${q(login)}`}`,

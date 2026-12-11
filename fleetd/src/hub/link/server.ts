@@ -27,6 +27,7 @@ import { type NodeSessions, type NodeToHubSession, READ_TIMEOUT_MS } from "../ex
 import { executorsOf, SESSION_FRAMES } from "./executor.ts";
 import { BadFrames, FrameError, undecodable } from "./frames.ts";
 import { problem as networkProblemOf } from "./network.ts";
+import { joinUses, usesClaude } from "./join_uses.ts";
 import { brake, brakeText } from "../usage/state.ts";
 import { pausedText, why as guardWhy } from "./guard.ts";
 import {
@@ -127,16 +128,24 @@ export function hubId(): string {
   return `fleetd-${host === "" ? "localhost" : host}`;
 }
 
-/** `executor::providers::runner_problem`: None while logged in, else the runner's own problem or "not logged in". */
-export function runnerProblem(info: { login?: string; problem?: string }): string | undefined {
-  if (info.login === "logged_in") return undefined;
+/** `executor::providers::runner_problem`: None while logged in, or while Claude Code is missing and its node installs
+ * it at first use; else the runner's own problem or "not logged in". */
+export function runnerProblem(info: { login?: string; problem?: string; installsOnUse?: boolean }): string | undefined {
+  if (info.login === "logged_in" || info.installsOnUse === true) return undefined;
   return info.problem ?? "claude is not logged in on this machine";
 }
 
 /** The runner's verdict: its problem, and why when a client acts on it (`claude_login`: no Claude login reaches it). */
 type RunnerVerdict = { problem: string; cause?: DegradedCause };
 
-const verdictOf = (info: { login?: string; problem?: string }): RunnerVerdict | undefined => {
+/**
+ * The runner's verdict, which is Claude Code's: none when the workspace runs no Claude (`claude` false: it connected
+ * only OpenAI or Google, whose agents never start claude), so a machine with no Claude Code, or one not logged in,
+ * still takes their work. With no company connected, Claude counts as the workspace's (join_uses.ts), so a fresh
+ * workspace's logged-out machine stays degraded with `claude_login`, which the apps read as "Connect a model".
+ */
+export const verdictOf = (info: { login?: string; problem?: string; installsOnUse?: boolean }, claude = true): RunnerVerdict | undefined => {
+  if (!claude) return undefined;
   const problem = runnerProblem(info);
   if (problem === undefined) return undefined;
   return info.login === "logged_out" ? { problem, cause: "claude_login" } : { problem };
@@ -614,6 +623,8 @@ export class Link {
       machineId,
       protocol: PROTOCOL_VERSION,
       capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_MACHINE_LEAVE, HUB_CAP_BROWSER_GONE],
+      // A joining machine sets up only what the workspace uses (fleetd init --join, cli/setup/wizard.ts).
+      ...(hello.enrollToken ? { uses: joinUses(this.hub.db) } : {}),
     });
     // Compressed both ways from here on, for a node that asked.
     if (caps.includes(CAP_LINK_DEFLATE)) {
@@ -709,7 +720,7 @@ export class Link {
       case "machine_event": {
         const event = frame.event as { type?: string } | undefined;
         // The runner the node pushes (a probe, a login that expired or came back) while the link lives.
-        if (event?.type === "runner_info") this.applyRunner(machineId, verdictOf(event as never));
+        if (event?.type === "runner_info") this.applyRunner(machineId, verdictOf(event as never, this.usesClaude()));
         break;
       }
       case "lead_call":
@@ -952,13 +963,24 @@ export class Link {
     }
   }
 
+  /** Whether the workspace runs Claude, read again at each runner check: one that connects Claude later holds back
+   * the machines whose Claude Code can't run from their next check on. */
+  private usesClaude(): boolean {
+    try {
+      return usesClaude(this.hub.db);
+    } catch (error) {
+      console.error("node link: whether the workspace runs Claude wasn't read:", error);
+      return true;
+    }
+  }
+
   /** Asks the node how its runner is, and announces the machine online or degraded by the answer. */
   private checkRunner(machineId: string): void {
     // Through the executor, as the Rust hub's `executors.runner_info`: its session call, and its read timeout.
     executorsOf(this.hub)
       .call(machineId, "read", { op: "runner_info" }, READ_TIMEOUT_MS)
       .then((output) =>
-        output.kind === "runner_info" ? verdictOf(output as never) : { problem: `${machineId}'s node answered runner_info with something else` },
+        output.kind === "runner_info" ? verdictOf(output as never, this.usesClaude()) : { problem: `${machineId}'s node answered runner_info with something else` },
       )
       .catch((error: Error) => ({ problem: error.message }))
       .then((problem) => this.applyRunner(machineId, problem));

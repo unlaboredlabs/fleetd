@@ -27,6 +27,7 @@ import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
+import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
 import * as fx from "../runner/fx.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
@@ -1605,8 +1606,56 @@ export class SessionService {
       );
       return recorded.queued;
     }
+    // A start that first installs its agent program on this machine (the first Claude, Antigravity or OpenAI session
+    // since it joined without it) says so while it does, as a hosted start says its steps.
+    const installing = !this.#live.has(id) && provider === undefined ? this.#installing(row?.summary.model) : undefined;
+    if (installing !== undefined) {
+      const end = this.#installProgress(id, runId, installing);
+      void send().then(
+        () => end(true),
+        () => end(false),
+      );
+      return recorded.queued;
+    }
     await send();
     return recorded.queued;
+  }
+
+  /** The agent program a local start of `model` installs first, by name; undefined when it is here (or can't be). */
+  #installing(model: string | undefined): string | undefined {
+    if (model !== undefined && antigravity.agyModel(model) !== undefined) return antigravity.found() === undefined ? "Antigravity" : undefined;
+    if (model !== undefined && fx.fxModel(model) !== undefined) return fx.found() === undefined ? "fx for OpenAI's models" : undefined;
+    return claudeAt(this.config.claudeBin) === undefined && installsItself() ? "Claude Code" : undefined;
+  }
+
+  /** The run's progress line while its start installs `what` on this machine (#installing), as #hostedProgress's. */
+  #installProgress(id: string, runId: string, what: string): (started: boolean) => void {
+    const itemId = `starting-${runId}`;
+    const startedAt = nowIso();
+    const text = `Installing ${what} on this machine (first time)`;
+    const put = (status: "running" | "completed" | "failed") => {
+      try {
+        this.update(id, (c) =>
+          this.#putItem(c, {
+            id: itemId,
+            runId,
+            status,
+            title: "Starting",
+            startedAt,
+            ...(status === "running" ? {} : { completedAt: c.at }),
+            updatedAt: c.at,
+            kind: { type: "starting", text, step: "session", startedAt },
+          }),
+        );
+      } catch {}
+    };
+    put("running");
+    let ended = false;
+    return (started) => {
+      if (ended) return;
+      ended = true;
+      put(started ? "completed" : "failed");
+    };
   }
 
   /** The run's progress line while the session's hosted computer starts (place/hosted_steps.ts): one item whose words
@@ -1755,6 +1804,23 @@ export class SessionService {
     if (agy && provider !== undefined) throw new Refusal("runner_unavailable", "Antigravity agents run on this workspace's own machines, not in hosted sandboxes yet");
     if (onFx && provider !== undefined) throw new Refusal("runner_unavailable", "OpenAI agents run on this workspace's own machines, not in hosted sandboxes yet");
     const agent = agy ? await this.#antigravity(row, spec, mark) : onFx ? await this.#fx(row, spec, mark) : undefined;
+    // A machine that joined with only what its workspace's models needed has no Claude Code: its first Claude session
+    // installs it (the chat shows it, #send), never a command for the person to copy.
+    if (!agent && provider === undefined) {
+      const found = claudeAt(this.config.claudeBin);
+      if (found === undefined && installsItself()) {
+        try {
+          this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+        } catch (error) {
+          throw new Refusal("runner_unavailable", (error as Error).message);
+        }
+        stages.done("claude install");
+        void this.runnerInfo().catch(() => {});
+      } else if (found !== undefined && found !== this.config.claudeBin && !this.config.claudeBin.includes("/")) {
+        // The node started before the join installed it: the bare `claude` it looked for is a path now.
+        this.config.claudeBin = found;
+      }
+    }
     const place = pick({ sessionId: id, dir: spec.hostDir!, role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(provider ? { hosted: provider } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     const launch = {
       fleetd: this.config.fleetd,
@@ -3447,6 +3513,17 @@ export class SessionService {
         const onAccount = await claude.probe(this.config.claudeBin, env);
         if (onAccount.login === "logged_in") info = onAccount;
       } catch {}
+    }
+    // No Claude Code here (the machine joined for another company's models, or before `fleetd init --join` installed
+    // it). With a Claude account the workspace sealed it, its first Claude session installs Claude Code and runs on
+    // that account, so nothing holds it back now. Without one, what it lacks is a Claude login, not a command to run:
+    // read as logged out, the apps ask to connect a model (hub/link/server.ts verdictOf).
+    if (info.version === undefined && installsItself() && claudeAt(this.config.claudeBin) === undefined) {
+      if (held(this.home)) info.installsOnUse = true;
+      else {
+        info.login = "logged_out";
+        delete info.problem;
+      }
     }
     // Behind a proxy the login is the proxy's, fixed where nothing here changes: any probe that finds it logged in
     // clears a refusal, as before.

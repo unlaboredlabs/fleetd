@@ -521,7 +521,7 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
       {line !== null ? (
         <>
           <div className={s.line}>
-            {/* Each word whole on its line: the command breaks only between its words, never inside a flag. */}
+            {/* Each word whole: the command breaks only between its words, never inside one (the code ends in … instead). */}
             <code className={s.lineText}>
               {line.split(" ").map((word, i) => (
                 <span key={i}>
