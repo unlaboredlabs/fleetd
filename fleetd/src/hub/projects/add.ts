@@ -430,8 +430,8 @@ export async function cloneAndRegister(
   let last: Last | undefined = { atMs: Date.now(), phase: "starting", percent: 0 };
   run.watch((frame) => {
     const pct = Math.min(Math.max(Math.trunc(frame.percent ?? 0), 0), 255);
-    if (progressDue(last, frame.phase, pct, Date.now())) {
-      last = { atMs: Date.now(), phase: frame.phase, percent: pct };
+    if (progressDue(last, frame.phase, pct, Date.now(), frame.detail)) {
+      last = { atMs: Date.now(), phase: frame.phase, percent: pct, ...(frame.detail !== undefined ? { detail: frame.detail } : {}) };
       progress(frame.phase, frame.percent, frame.detail);
     }
   });

@@ -328,7 +328,9 @@ export type SessionCall =
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
   | { op: "repo_inspect"; path: string }
-  | { op: "repo_clone"; addId: string; url: string; dest: string }
+  /** `token`: the workspace's GitHub App token for a GitHub repo the App reaches, sealed to the node's box key
+   * (base64): the clone reads a private repo with it, so a joined machine needs no `gh auth login` of its own. */
+  | { op: "repo_clone"; addId: string; url: string; dest: string; token?: string }
   | { op: "folder_make"; path: string; gitInit?: boolean; dryRun?: boolean }
   | { op: "gh_repo_list" }
   | { op: "landed_log"; projectId: ProjectId; branch: string; sinceMs: number; stopAt?: string }

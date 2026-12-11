@@ -25,6 +25,8 @@ import type { Hub } from "../api/hub.ts";
 import { unknownMachine } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
+import { githubApps } from "../github_app/index.ts";
+import { sealedTo } from "../github_app/sessions.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
 import { eligibleLeadMachines } from "../leads/placement.ts";
 import { githubApps } from "../github_app/index.ts";
@@ -138,13 +140,30 @@ export async function ghRepoListOn(hub: Hub, m: MachineId): Promise<GhRepos> {
   return repos;
 }
 
+/** The workspace's GitHub App token for the GitHub repo at `url`, sealed to machine `m`: what its clone reads a
+ * private repo with, so no machine needs a `gh auth login` for it. Undefined where the App doesn't reach the repo
+ * (the machine's own login clones it, as before) or the machine can't take a secret. */
+export async function cloneToken(hub: Hub, m: MachineId, url: string): Promise<string | undefined> {
+  const repo = /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url)?.[1];
+  if (repo === undefined) return undefined;
+  try {
+    const token = await githubApps(hub).tokenFor(repo);
+    return token === undefined ? undefined : sealedTo(hub, m, token);
+  } catch (error) {
+    console.warn(`a clone of ${repo} on ${m} goes without the workspace's GitHub token: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
 /** Clones on the node; its progress frames go to the run's watcher (`clones`) until this returns. */
 export async function repoClone(hub: Hub, m: MachineId, addId: string, url: string, dest: string): Promise<RepoFacts> {
+  const token = await cloneToken(hub, m, url);
   const call: SessionCall = {
     op: "repo_clone",
     addId: nonEmpty(m, "project", "add id", addId),
     url: nonEmpty(m, "project", "url", url),
     dest: nonEmpty(m, "project", "destination", dest),
+    ...(token !== undefined ? { token } : {}),
   };
   const out = await executors(hub).call(m, "project", call, CLONE_TIMEOUT_MS);
   if (out.kind !== "repo_facts") throw ExecutorError.failed(m, "project", "the node sent no repo facts");
