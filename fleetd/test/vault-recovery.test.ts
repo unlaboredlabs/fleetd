@@ -5,10 +5,9 @@ import { expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
-import { HubDb } from "../src/hub/store/db.ts";
 import { Vault } from "../src/hub/vault/index.ts";
 import { keyDir, recoveryCode, VaultKeys } from "../src/hub/vault/keys.ts";
-import { tempHome } from "./helpers.ts";
+import { openHubDb, tempHome } from "./helpers.ts";
 
 const login = (label: string) =>
   ({ kind: "login", scope: "hub", label, meta: { sites: ["shop.example"], fields: ["username", "password"], source: { kind: "typed" } } }) as never;
@@ -17,7 +16,7 @@ test("a lost key file isn't replaced while items are sealed under it, and restor
   const tmp = tempHome();
   try {
     const home = join(tmp.dir, "hub");
-    const hub = new Hub({ home, listen: { host: "127.0.0.1", port: 4790 } }, HubDb.open(home), { now: () => 1_792_000_000_000 });
+    const hub = new Hub({ home, listen: { host: "127.0.0.1", port: 4790 } }, openHubDb(home), { now: () => 1_792_000_000_000 });
     const first = new Vault(hub);
     await first.load();
     expect(first.problem).toBeUndefined();

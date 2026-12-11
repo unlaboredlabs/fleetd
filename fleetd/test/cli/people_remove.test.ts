@@ -9,12 +9,12 @@ import { accounts } from "../../src/hub/claude_accounts/tools.ts";
 import { people } from "../../src/hub/people/store.ts";
 import { HubDb } from "../../src/hub/store/db.ts";
 import { events } from "../../src/hub/store/events.ts";
-import { tempHome } from "../helpers.ts";
+import { seedHubDb, tempHome } from "../helpers.ts";
 
 test("people remove hands what waited on them to the owner and forgets their subscription, as the app does", async () => {
   const tmp = tempHome();
   try {
-    const home = join(tmp.dir, "hub");
+    const home = seedHubDb(join(tmp.dir, "hub"));
     const open = () => new Hub({ home, listen: { host: "127.0.0.1", port: 4790 } }, HubDb.open(home), { now: () => Date.now() });
     const before = open();
     const owner = people(before).ensureOwner();

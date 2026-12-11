@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { backupDir, Backups, copies, KEEP } from "../src/hub/backup/index.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
-import { HubDb } from "../src/hub/store/db.ts";
+import { openHubDb } from "./helpers.ts";
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -20,9 +20,9 @@ afterEach(() => {
 });
 
 
-/** A hub on a real file, as far as Backups reads one: its database and clock. */
+/** A hub on a real file, as far as Backups reads one: its database (from the run's migrated copy) and clock. */
 function fileHub(home: string, now: { ms: number }): Hub {
-  const db = HubDb.open(home);
+  const db = openHubDb(home);
   return { db, clock: { now: () => now.ms } } as unknown as Hub;
 }
 
