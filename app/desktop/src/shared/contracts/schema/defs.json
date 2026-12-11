@@ -5567,6 +5567,10 @@
         "endedAt": {
           "$ref": "#/$defs/Timestamp"
         },
+        "helperOf": {
+          "$ref": "#/$defs/TaskId",
+          "description": "A writer's helper: a read task on Haiku its writer started with `start_helper`, whose answer goes to that\nwriter as a message, not to the lead."
+        },
         "kind": {
           "$ref": "#/$defs/TaskKind"
         },

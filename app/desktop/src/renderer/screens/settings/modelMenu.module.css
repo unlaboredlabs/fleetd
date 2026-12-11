@@ -55,11 +55,14 @@
   color: var(--quiet);
 }
 
-/* The open menu: the search fixed at its top, the list scrolling under it. Doubled to win over the popover's padding. */
+/* The open menu: the search fixed at its top, the list scrolling under it. Doubled to win over the popover's padding.
+ * Wide enough for a lit row's name beside both its speeds (Fast, Ultrafast) and its five levels: past the floating
+ * surface's own 452 px cap (ui/primitives/Overlay.module.css). */
 .menu.menu {
   display: flex;
   flex-direction: column;
-  width: 460px;
+  width: min(550px, calc(100vw - 2 * var(--edge-inset)));
+  max-width: min(550px, calc(100vw - 2 * var(--edge-inset)));
   max-height: min(480px, var(--radix-popover-content-available-height, 70vh));
   padding: 0;
   overflow: hidden;

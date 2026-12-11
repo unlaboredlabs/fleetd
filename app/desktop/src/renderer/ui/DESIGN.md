@@ -11,14 +11,17 @@ breaks a rule changes this page in the same PR and says why.
 - **Spacing and type come first.** A list's rows (the sidebar's, the panel's) are separated by space, never a line
   between them; groups by a quiet label with room above it. The title is the row's one line in full voice. Everything
   under it is smaller and `--quiet`. Rows that have ended (merged, closed, done) step back to `--quiet`. A line between
-  every row of a list reads as clutter, Settings' included (below).
+  every row of a list reads as clutter, Settings' included (below), where a quiet card holds what belongs together.
 - **Settings are a document** (`screens/settings/parts.tsx`; every Settings page, and the Vault's, is built from these
   and has no row, line or card style of its own):
   - a section is its title (13 px, strong, `--text`) with **its rows close under it, and room, not a line, between
-    sections** (`SettingsSection`, `groups.module.css`): no hairline under a title or between two rows. No fill, no
-    edge, no rounded box around a section: a card around every section reads as a stock component kit. A section
-    that holds one thing standing on its own (the workspace's GitHub App, the plan on Billing) is a card (`card`: a
-    hairline edge, `md` corners, its words on the column's line); never a list or a section of settings. A table
+    sections** (`SettingsSection`, `groups.module.css`): no hairline under a title or between two rows. **What belongs
+    together sits on a quiet card**, by one rule the parts apply themselves: a list of items (repos, machines,
+    memory entries, automations, and the list's loading or empty state), or two rows or more under one heading. A
+    lone row, an editor, a form and a note stay on the page. The card is a faint fill (`--settings-card`) and a
+    hairline edge (`--settings-card-edge`), `md` corners, no shadow; its edge reaches 16 px past the column, so its
+    words keep the column's line. A section that holds one thing standing on its own (the workspace's GitHub App,
+    the plan on Billing) is a card too (`card`). A table
     (Usage's per-bot spend, the Audit log) keeps one hairline under its head and none between rows; Usage's figures
     sit on the page, apart by room, never a box each. A row that opens a page
     lights on hover a little past the column's edges, with small corners. A flow inside a page (Add machine, an
@@ -86,8 +89,8 @@ breaks a rule changes this page in the same PR and says why.
   run's inner corners 6 px): bubbles keep their soft rounding, the human's call, so a one-line bubble is near a
   capsule and reads as speech. A thing inside another is never rounder than it. Pills (`--radius-pill`) only for what is one by nature: a capsule, a pin, an avatar, a dot.
 - **Cards only where they earn it:** one thing that stands apart from the list around it (what merges now, a PR's
-  summary, a floating surface, a Settings section that is one thing such as a plan). Never a card per row, and never a
-  page of cards.
+  summary, a floating surface, a Settings list or set of rows by its rule above). Never a card per row, and never a
+  card for a lone row.
 - **No coloured left edge** on a card, row or callout. A quote or indent rule is a neutral `--hairline`.
   `leftEdges.test.ts` fails on a coloured `border-left`, `border-inline-start` or left-stripe `box-shadow`.
 - **Colour is for meaning only:** danger for failure, warning for waiting on you, success for done and at work. A

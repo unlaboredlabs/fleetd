@@ -1,7 +1,7 @@
 // The App Store submission's choices (.github/release/app-store.ts): which version to prepare, what the new version
 // takes over from the live one, and which countries to switch.
 import { expect, test } from "bun:test";
-import { editable, itemsOf, live, missing, pending, REVIEW_FIELDS, territoryChanges, versionOf, type Version } from "../../.github/release/app-store.ts";
+import { editable, itemsOf, live, missing, pending, REVIEW_FIELDS, shown, territoryChanges, versionOf, type Version } from "../../.github/release/app-store.ts";
 
 const v = (versionString: string, state: string): Version => ({ id: versionString, versionString, state, releaseType: "MANUAL", createdDate: "" });
 
@@ -50,4 +50,12 @@ test("the unsent submission's items holding the version are the ones taken out b
   const items = [item("i1", "v2"), item("i2", "v1"), { id: "i3", type: "reviewSubmissionItems", relationships: { appStoreVersion: { data: null } } }];
   expect(itemsOf(items, "v2").map((i) => i.id)).toEqual(["i1"]);
   expect(itemsOf(items, "v9")).toEqual([]);
+});
+
+test("the review details print which are filled, never the contact, the demo sign-in or the notes", () => {
+  const line = shown({ contactFirstName: "Ada", contactLastName: "Example", contactPhone: "+1 555 0100", contactEmail: "ada@example.com", demoAccountName: "demo@example.com", demoAccountPassword: "123456", demoAccountRequired: true, notes: "" });
+  for (const value of ["Ada", "Example", "555", "ada@example.com", "demo@example.com", "123456"]) expect(line).not.toContain(value);
+  expect(line).toContain("contactPhone: (set)");
+  expect(line).toContain("notes: (empty)");
+  expect(line).toContain("demoAccountRequired: true");
 });

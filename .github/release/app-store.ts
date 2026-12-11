@@ -9,7 +9,7 @@
 //                                 and review details from the live version where they are missing, keeps every country
 //                                 but those left out (France, mainland China: D745), and submits it for review
 //
-// The review details' demo password is copied, never printed.
+// The review details are copied, never printed: the log and the job summary say only which are filled (shown).
 
 import { appendFileSync } from "node:fs";
 import { token } from "./testflight.ts";
@@ -188,9 +188,17 @@ async function detach(appId: string, versionId: string): Promise<void> {
   throw new Error("the version stayed READY_FOR_REVIEW after it was taken out of its unsent review submission, so it can't be changed");
 }
 
-/** The review details without the demo password, for the summary. */
-const shown = (attrs: Record<string, unknown> | undefined) =>
-  REVIEW_FIELDS.map((f) => `${f}: ${attrs?.[f] === undefined || attrs?.[f] === null || attrs?.[f] === "" ? "(empty)" : f === "demoAccountPassword" ? "(set)" : f === "notes" ? `${String(attrs[f]).length} characters` : String(attrs[f])}`).join("; ");
+/**
+ * Which review details are filled, for the log and the job summary, never their values: the repo is public, so are a
+ * run's log and summary, and the contact's name, phone and email, the demo sign-in and the notes stay out of them.
+ * Only demoAccountRequired, a yes or no, shows.
+ */
+export const shown = (attrs: Record<string, unknown> | undefined) =>
+  REVIEW_FIELDS.map((f) => {
+    const v = attrs?.[f];
+    if (v === undefined || v === null || v === "") return `${f}: (empty)`;
+    return `${f}: ${f === "demoAccountRequired" ? String(v) : "(set)"}`;
+  }).join("; ");
 
 async function main(argv: string[]): Promise<number> {
   const [command, number] = argv;

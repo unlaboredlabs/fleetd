@@ -31,6 +31,9 @@ const RECENT_DROP_MS = 60_000;
 const ANSWER_TIMEOUT_MS = 30_000;
 /** A box's `mac_where` and `mac_send`: past the hub's own wait for the Mac (hub/mac_tool SEND_WAIT, 170 s). */
 const MAC_WAIT_MS = 180_000;
+/** A `share_port`, which may start its server and wait for its port: past the hub's own wait for the machine
+ * (hub/share_links/tools.ts START_WAIT_MS, 45 s). */
+const SHARE_WAIT_MS = 60_000;
 const MAX_FRAME_BYTES = 256 * 1024;
 export const MAX_BROWSER_FRAME_BYTES = 8 << 20;
 
@@ -268,7 +271,7 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
       }),
     );
   }
-  return reply(await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }));
+  return reply(await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }, op === "share_port" ? SHARE_WAIT_MS : undefined));
 }
 
 /** One connection to a box's node.sock forward (../sandbox/box.ts), as one to the socket: a line in, one line out,

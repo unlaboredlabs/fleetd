@@ -1,7 +1,7 @@
 // Leads' and Agents' picks (Settings › AI's Models, a bot's Models) in words and options: Auto, or a model of a
-// connected company pinned at a reasoning level. The hub lists the models (`ai_picks_get`'s `models`: those switched on
-// in Settings › AI, a fast mode its own entry, each with the levels it takes, and any a pick still names once switched
-// off); the menus offer only those (ModelMenu.tsx).
+// connected company pinned at a reasoning level and a speed. The hub lists the models (`ai_picks_get`'s `models`: those
+// switched on in Settings › AI, each with the levels it takes and the faster speeds it offers here, and any a pick still
+// names once switched off; an older hub lists a fast mode as its own entry); the menus offer only those (ModelMenu.tsx).
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort } from "../../../shared/contracts";
 import { effortsOf, nearestBelow } from "../../../shared/efforts";
 
@@ -15,19 +15,50 @@ export const companyName = (c: AiCompany): string => COMPANY_NAME[c] ?? c;
 export const AUTO = "auto";
 export const WORKSPACE = "workspace";
 
-/** A model's value in a picker: its id, `+fast` for its fast mode. */
-export const modelKey = (m: { model?: string; id?: string; fast?: true | undefined }): string => `${m.model ?? m.id ?? ""}${m.fast === true ? "+fast" : ""}`;
+/** A speed a pick runs at besides Standard: Fast (Claude's fast mode, OpenAI's Fast) or Ultrafast (OpenAI's). */
+export type Speed = "fast" | "ultrafast";
+export const SPEED_WORD: Record<Speed, string> = { fast: "Fast", ultrafast: "Ultrafast" };
+/** The note a model with speeds says: plainly, that a faster speed costs more. */
+export const speedCost = (speeds: readonly Speed[]): string => (speeds.includes("ultrafast") ? "Faster costs more" : "Fast costs more");
+
+/** What an Ultrafast pick says where the workspace's OpenAI isn't an API key (the hub runs it in Fast there). */
+export const ULTRAFAST_AS_FAST = "Ultrafast runs only on the workspace's OpenAI API key; this runs in Fast.";
+
+type Sped = { fast?: true | undefined; ultrafast?: true | undefined };
+
+/** A pick's speed: Ultrafast, Fast, else none (Standard). */
+export const speedOf = (p: Sped): Speed | undefined => (p.ultrafast === true ? "ultrafast" : p.fast === true ? "fast" : undefined);
+/** A speed as a pick's flags: `fast` or `ultrafast`, none for Standard. */
+export const speedFlags = (speed: Speed | undefined): { fast?: true; ultrafast?: true } => (speed === "ultrafast" ? { ultrafast: true } : speed === "fast" ? { fast: true } : {});
+
+/** The faster speeds a listed model offers here, Fast first; an older hub's fast-mode entry offers none of its own. */
+export const speedsOf = (m: Pick<AiModel, "speeds">): Speed[] => (m.speeds ?? []).filter((s): s is Speed => s === "fast" || s === "ultrafast");
+
+/** A model's value in a picker: its id (`+fast` for an older hub's fast-mode entry); a pick's, with its speed. */
+export const modelKey = (m: { model?: string; id?: string } & Sped): string => {
+  const speed = speedOf(m);
+  return `${m.model ?? m.id ?? ""}${speed === undefined ? "" : `+${speed}`}`;
+};
 
 /** A pick's value in a picker. */
 export const pickKey = (p: AiPick): string => ("model" in p ? modelKey(p) : AUTO);
 
-/** The listed model a pin names, if the hub lists it now. */
-export const modelOf = (models: readonly AiModel[], p: { model: string; fast?: true | undefined }): AiModel | undefined =>
-  models.find((m) => m.id === p.model && (m.fast === true) === (p.fast === true));
+/** An older hub's own entry for a pin's fast mode. */
+const fastEntry = (models: readonly AiModel[], p: { model: string } & Sped): AiModel | undefined =>
+  p.fast === true ? models.find((m) => m.id === p.model && m.fast === true) : undefined;
+
+/** The listed model a pin names, if the hub lists it now: its one row (an older hub's fast-mode entry for a Fast pin). */
+export const modelOf = (models: readonly AiModel[], p: { model: string } & Sped): AiModel | undefined =>
+  fastEntry(models, p) ?? models.find((m) => m.id === p.model && m.fast !== true);
 
 /** A model's short name: the hub's, else its id (a pin on a company no longer connected). */
-export const nameOf = (models: readonly AiModel[], p: { model: string; fast?: true | undefined }): string =>
-  modelOf(models, p)?.name ?? `${p.model}${p.fast === true ? " (fast)" : ""}`;
+export const nameOf = (models: readonly AiModel[], p: { model: string } & Sped): string => modelOf(models, p)?.name ?? p.model;
+
+/** A pin's model and speed in words: "Opus 5.5 · Fast", "GPT-6.2 Sol". */
+export const pinWords = (models: readonly AiModel[], p: { model: string } & Sped): string => {
+  const speed = speedOf(p);
+  return speed === undefined || fastEntry(models, p) !== undefined ? nameOf(models, p) : `${nameOf(models, p)} · ${SPEED_WORD[speed]}`;
+};
 
 /**
  * Why a pick's model is listed though it isn't offered (`ai_picks_get`'s `off`): its company isn't connected now
@@ -39,31 +70,34 @@ export function offWords(model: Pick<AiModel, "company">, unconnected: ReadonlyS
 }
 
 /** The levels a pinned model takes, lowest first. */
-export const effortsFor = (models: readonly AiModel[], p: { model: string; fast?: true | undefined }): Effort[] => modelOf(models, p)?.efforts ?? effortsOf(p.model);
+export const effortsFor = (models: readonly AiModel[], p: { model: string } & Sped): Effort[] => modelOf(models, p)?.efforts ?? effortsOf(p.model);
 
 /** What Auto runs on now, in a word or two: the strongest model for leads; the lead's pick for agents. */
 export function autoWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, part: AiPickPart): string {
   if (part === "agents") return "lead picks";
-  return view.autoLead === undefined ? "" : nameOf(view.models, view.autoLead);
+  return view.autoLead === undefined ? "" : pinWords(view.models, view.autoLead);
 }
 
-/** A pick in a few words: "Auto · Opus 5.5", "GPT-6.2 Sol · high reasoning". */
+/** A pick in a few words: "Auto · Opus 5.5", "GPT-6.2 Sol · high reasoning", "Opus 5.5 · Fast · high reasoning". */
 export function pickWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, part: AiPickPart, p: AiPick): string {
   if (!("model" in p)) {
     const more = autoWords(view, part);
     return more === "" ? "Auto" : `Auto · ${more}`;
   }
-  return `${nameOf(view.models, p)} · ${EFFORT_WORD[p.reasoning]} reasoning`;
+  return `${pinWords(view.models, p)} · ${EFFORT_WORD[p.reasoning]} reasoning`;
 }
 
-/** The pick a picker's value makes: Auto, or the model at the level it had, the nearest it takes, else its default. */
-export function pickOf(key: string, models: readonly AiModel[], was: AiPick | undefined): AiPick {
+/**
+ * The pick a picker's value makes: Auto, or the model at the level it had (the nearest it takes, else its default) and
+ * at `speed` (an older hub's fast-mode entry, Fast).
+ */
+export function pickOf(key: string, models: readonly AiModel[], was: AiPick | undefined, speed?: Speed): AiPick {
   if (key === AUTO) return { auto: true };
   const m = models.find((x) => modelKey(x) === key);
-  const [id, fast] = key.endsWith("+fast") ? [key.slice(0, -"+fast".length), true] : [key, false];
+  const [id, keyed] = key.endsWith("+fast") ? [key.slice(0, -"+fast".length), "fast" as const] : key.endsWith("+ultrafast") ? [key.slice(0, -"+ultrafast".length), "ultrafast" as const] : [key, undefined];
   const efforts = m?.efforts ?? effortsOf(id);
   const reasoning = was !== undefined && "model" in was && efforts.length > 0 ? nearestBelow(efforts, was.reasoning) : (m?.defaultEffort ?? "high");
-  return { model: id, ...(fast ? { fast: true as const } : {}), reasoning };
+  return { model: id, ...speedFlags(speed ?? keyed), reasoning };
 }
 
 /**
