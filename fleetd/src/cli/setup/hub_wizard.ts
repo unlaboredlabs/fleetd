@@ -7,7 +7,7 @@ import { describe, setupLine } from "../../node/runner/claude/describe.ts";
 import { ClaudeAccountStore } from "../../hub/claude_accounts/index.ts";
 import type { HubDb } from "../../hub/store/db.ts";
 import { HubStore } from "../../hub/store/hub_store.ts";
-import { type GitIdentity, homeDir, type MachineRecord, parseGitIdentity, readSetup, type SetupState, writeSetup } from "../common.ts";
+import { type GitIdentity, homeDir, type MachineRecord, parseGitIdentity, readSetup } from "../common.ts";
 import { mint } from "../pair.ts";
 import { listKeys, openHub } from "../store.ts";
 import type { Checklist } from "./checklist.ts";
@@ -889,7 +889,7 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   const claudeHere = await hubClaude(opts, ui, list, account);
   const ghOk = ghCheck(list);
   await toolsCheck(list);
-  let [identity, derived] = await commitIdentity(opts, list, ghOk);
+  const [identity, derived] = await commitIdentity(opts, list, ghOk);
   list.sectionHeader("Workspace");
   list.start("Starting the workspace");
   let hubUp = false;
@@ -918,11 +918,9 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   if (hubUp) {
     // GitHub's one trip needs the workspace running, and its account is the author the nodes below start with.
     if (derived && (await linkedIdentity(opts.home).catch(() => undefined)) === undefined) {
-      const fromGithub = await githubTrip(opts, ui, list);
-      if (fromGithub !== undefined) {
-        identity = fromGithub;
-        rewriteIdentity(opts.home, identity);
-      }
+      // The trip keeps setup.json's author itself (adoptAuthor: only a derived or absent one is replaced, never one
+      // set with --git-identity); the nodes below read it from there.
+      await githubTrip(opts, ui, list);
     }
     const [local, ids, byHand] = await workers(opts, ui, list, net, claudeHere, account, background);
     summary.workers = [...ids, ...byHand];
@@ -949,11 +947,3 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   return list.failures().length > 0 ? 1 : 0;
 }
 
-/** setup.json's author replaced by GitHub's, still derived. */
-function rewriteIdentity(home: string, identity: GitIdentity) {
-  try {
-    const setup = readSetup(home);
-    if (setup === undefined) return;
-    writeSetup(home, { ...setup, gitIdentity: identity, gitIdentityDerived: true } as SetupState);
-  } catch {}
-}
