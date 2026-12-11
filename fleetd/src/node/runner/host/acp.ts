@@ -667,6 +667,12 @@ export class AcpDriver {
         if (actual) {
           this.#renderedPrompt = this.#render(actual);
           this.#promptSha = createHash("sha256").update(this.#renderedPrompt).digest("hex");
+          // A new conversation, still empty, starts again with that prompt as its own system prompt, so nothing in it
+          // names a model that doesn't run. A resumed one is told on its next turn (below).
+          if (!this.#resumed && this.#sentSha !== this.#promptSha) {
+            out.replies.push(this.#newSession());
+            return;
+          }
         }
       }
     }

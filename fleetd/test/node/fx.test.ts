@@ -120,18 +120,20 @@ test("a Claude model in Antigravity is told it is Claude's model in agy, not Cla
   expect(own).not.toContain("not Claude and");
 });
 
-test("a model the account isn't offered: the first turn's updated system instructions name the model it really runs on", async () => {
+test("a model the account isn't offered: the conversation starts again with a system prompt naming the model it really runs on", async () => {
   const run = await Run.fresh({ model: "gpt-7-nova" });
   expect((await run.turn("r1", "what model are you")).outcome).toEqual({ Completed: { text: "hello" } });
   const sent = run.requests();
-  // session/new goes out before fx says which models the account has; its prompt yields to fleetd's update.
-  expect(sent.find((m) => m.method === "session/new")!.params.systemPrompt[0].text).toContain("only fleetd's own updated system instructions replace it.");
+  const news = sent.filter((m) => m.method === "session/new").map((m) => m.params.systemPrompt[0].text as string);
+  // fx says which models the account has only once a conversation is open: that first one, still empty, is left.
+  expect(news.length).toBe(2);
+  expect(news[0]).toContain("The exact model ID is gpt-7-nova.");
   const sol = identityText({ agent: "fx", model: "gpt-6.2-sol" }, "gpt-7-nova");
   expect(sol).toStartWith("gpt-7-nova was asked for, but this account isn't offered it. You are powered by the model named GPT-6.2 Sol. The exact model ID is gpt-6.2-sol.");
-  const first: string = sent.find((m) => m.method === "session/prompt")!.params.prompt[0].text;
-  expect(first).toBe(
-    `## Updated system instructions (supersede earlier ones)\nYou are a fleetd agent.\n\n${sol}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.\n\nwhat model are you`,
-  );
+  expect(news[1]).toBe(`You are a fleetd agent.\n\n${sol}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.`);
+  expect(news[1]).not.toContain("The exact model ID is gpt-7-nova.");
+  // The turn itself carries nothing more.
+  expect(sent.find((m) => m.method === "session/prompt")!.params.prompt[0].text).toBe("what model are you");
   await run.end();
 });
 
@@ -139,7 +141,7 @@ test("a resumed lead that ran on a fallback model is told again once it runs on 
   // Its account isn't offered GPT-6 Luna at first: it runs on GPT-6.2 Sol, and is told so.
   const first = await Run.fresh({ model: "gpt-6-luna" }, { FX_MODELS: "gpt-6.2-sol" });
   expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
-  expect(first.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toContain("The exact model ID is gpt-6.2-sol.");
+  expect(first.requests().findLast((m) => m.method === "session/new")?.params.systemPrompt[0].text).toContain("The exact model ID is gpt-6.2-sol.");
   await first.end();
   const stateFile = join(first.dir, "fx-session");
 
