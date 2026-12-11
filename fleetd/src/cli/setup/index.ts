@@ -1,7 +1,7 @@
 // `fleetd init` and `fleetd uninstall`. `init` without a terminal and without
 // --yes (or --join) only sets up the hub, as scripts expect: setup.json, and unless --no-service the user service
 // that runs it. The wizard (a terminal, --yes, --join, --step) is listed as not ported in PORT_MAP.md.
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { NotImplemented } from "../../shared/errors.ts";
@@ -42,6 +42,10 @@ function serviceFailure(said: string): string {
 
 /** This machine was booted with systemd and has systemctl, as the user services need (sd_booted's own test). */
 export const systemdHere = () => existsSync("/run/systemd/system") && Bun.which("systemctl") !== null;
+
+/** A service manager fleetd's services run under here: launchd on macOS, systemd on Linux. Without one (a container,
+ * WSL without systemd), `fleetd init` starts the workspace and node itself, in the background. */
+export const serviceHere = () => process.platform === "darwin" || (process.platform === "linux" && systemdHere());
 
 /** The hub service runs this very binary. */
 export function hubServiceSpec(home: string, listen: string, exe: string, path: string, userHome: string): ServiceSpec {
@@ -127,7 +131,48 @@ async function taken([host, port]: [string, number], url: string, hubs: number[]
   return { ...(by === undefined ? {} : { by }), move };
 }
 
-export type HubPlan = { home: string; listen: string; url: string; identity?: GitIdentity; withService: boolean; restart: boolean };
+export type HubPlan = {
+  home: string;
+  listen: string;
+  url: string;
+  identity?: GitIdentity;
+  /** The author was derived, not given with --git-identity (setup.json's gitIdentityDerived). */
+  derived?: boolean;
+  withService: boolean;
+  /** No service manager here: started in the background, its pid in hub.pid, when it isn't running yet. */
+  background?: boolean;
+  restart: boolean;
+};
+
+/** The workspace started in the background, as its service would run it; resolves once it answers. Throws a Failure. */
+async function startHubInBackground(plan: HubPlan, listen: [string, number]): Promise<void> {
+  let exe: string;
+  try {
+    exe = currentExe();
+  } catch (error) {
+    throw { message: (error as Error).message, fix: "run fleetd init again" } satisfies Failure;
+  }
+  const spec = hubServiceSpec(plan.home, plan.listen, exe, `${dirname(exe)}:${process.env.PATH ?? ""}`, localDirs().home);
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("FLEETD_JOIN")) env[k] = v;
+  for (const [k, v] of spec.env) env[k] = v;
+  let proc: ReturnType<typeof Bun.spawn>;
+  try {
+    const fd = openSync(spec.logPath, "a");
+    proc = Bun.spawn(spec.program, { cwd: plan.home, env, stdin: "ignore", stdout: fd, stderr: fd, detached: true });
+    proc.unref();
+    writeFileSync(join(plan.home, "hub.pid"), `${proc.pid}\n`);
+  } catch (error) {
+    throw { message: `the workspace didn't start: ${ioMessage(error)}`, fix: "run fleetd init again" } satisfies Failure;
+  }
+  const deadline = Date.now() + 30_000;
+  while ((await probeListen(listen)) !== "hub") {
+    if (proc.exitCode !== null || Date.now() > deadline) {
+      throw { message: `the workspace didn't start; its log is ${spec.logPath}`, fix: "run fleetd init again" } satisfies Failure;
+    }
+    await Bun.sleep(250);
+  }
+}
 
 /** The hub home, setup.json and, unless --no-service, the user service that runs the hub; how the hub runs now. */
 export async function installHub(plan: HubPlan, log: (line: string) => void): Promise<string> {
@@ -141,7 +186,8 @@ export async function installHub(plan: HubPlan, log: (line: string) => void): Pr
       fix: "fleetd init --no-service, then run fleetd workspace start yourself",
     } satisfies Failure;
   }
-  // Said before a unit is written: systemctl's own "not found" pointed at systemctl again.
+  // Said before a unit is written: systemctl's own "not found" pointed at systemctl again. (`fleetd init` in a terminal
+  // starts it in the background instead: plan.background.)
   if (plan.withService && platform === "linux" && !systemdHere()) {
     throw {
       message: "this machine has no systemd to run the workspace as a service (a container, or WSL without systemd)",
@@ -182,13 +228,20 @@ export async function installHub(plan: HubPlan, log: (line: string) => void): Pr
       listen: plan.listen,
       url: plan.url,
       ...(plan.identity === undefined ? {} : { gitIdentity: plan.identity }),
+      // Kept by writeSetup once cli/common.ts knows the field.
+      ...(plan.identity !== undefined && plan.derived === true ? { gitIdentityDerived: true } : {}),
       machines,
-    });
+    } as SetupState);
   } catch (error) {
     throw failure((error as Error).message);
   }
   if (action === "keep") return `runs as a service and answers at ${plan.listen}`;
+  if (plan.background && action === "by_hand") return `runs in the background and answers at ${plan.listen}`;
   if (action === "by_hand") return `answers at ${plan.listen}; you run it yourself`;
+  if (plan.background && action === "not_running") {
+    await startHubInBackground(plan, listen);
+    return `runs in the background and answers at ${plan.listen}`;
+  }
   if (action === "not_running") {
     return `not started; run it yourself with: fleetd workspace start --home ${plan.home} --listen ${plan.listen}`;
   }
@@ -299,15 +352,19 @@ export function initOptions(argv: string[], env: Record<string, string | undefin
 async function initPlain(opts: InitOptions): Promise<number> {
   const listen = opts.listen ?? opts.previous?.listen ?? DEFAULT_LISTEN;
   const url = opts.url ?? opts.previous?.url ?? `http://${listen}`;
-  const identity = opts.identity ?? opts.previous?.gitIdentity;
+  const { deriveIdentity, derivedIn } = await import("./hub_wizard.ts");
+  // A person's own author stays; one fleetd derived is derived again, as the GitHub account may be connected since.
+  const kept = opts.identity ?? (derivedIn(opts.previous) ? undefined : opts.previous?.gitIdentity);
+  const identity = kept ?? (await deriveIdentity(opts.home, Bun.which("gh") !== null));
+  const derived = kept === undefined;
+  const background = opts.withService && !serviceHere();
   say(`workspace home ${opts.home}`);
-  if (identity === undefined) {
-    say(`no commit identity yet: add one with --git-identity "Name <id+user@users.noreply.github.com>" before adding machines`);
-  } else {
-    say(`commit identity ${identity.name} <${identity.email}>${isNoreply(identity) ? "" : " (not a GitHub noreply address: commits in public repos will show it)"}`);
-  }
+  say(`commit author ${identity.name} <${identity.email}>${isNoreply(identity) || derived ? "" : " (not a GitHub noreply address: commits in public repos will show it)"}`);
   try {
-    const how = await installHub({ home: opts.home, listen, url, ...(identity ? { identity } : {}), withService: opts.withService, restart: false }, say);
+    const how = await installHub(
+      { home: opts.home, listen, url, identity, derived, withService: opts.withService && !background, background, restart: false },
+      say,
+    );
     say(`the workspace ${how}`);
   } catch (f) {
     const failure = f as Failure;

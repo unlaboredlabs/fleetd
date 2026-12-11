@@ -1,15 +1,14 @@
 // `fleetd init` on the hub machine (crates/fleetd/src/cli/setup/wizard.rs `steps` past "This machine"): where the hub
 // listens, the logins it needs (claude through T2248's describe(), gh, the commit author), the hub itself, the
 // machines that run agents, a first project, the app's pairing, then the hub's setup steps and the doctor.
-import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, setupLine } from "../../node/runner/claude/describe.ts";
 import { ClaudeAccountStore } from "../../hub/claude_accounts/index.ts";
 import type { HubDb } from "../../hub/store/db.ts";
 import { HubStore } from "../../hub/store/hub_store.ts";
-import { type GitIdentity, homeDir, isNoreply, type MachineRecord, parseGitIdentity, readSetup } from "../common.ts";
+import { type GitIdentity, homeDir, type MachineRecord, parseGitIdentity, readSetup, type SetupState, writeSetup } from "../common.ts";
 import { mint } from "../pair.ts";
-import { terminal } from "../tty.ts";
 import { listKeys, openHub } from "../store.ts";
 import type { Checklist } from "./checklist.ts";
 import {
@@ -26,20 +25,21 @@ import {
 } from "./detect.ts";
 import { ghOldText, ghTooOld, ghVersion } from "../../hub/doctor/checks.ts";
 import { addProject, connect, hubHasTool, run as runDoctor, show as showChecks, stillChecking, tally } from "./doctor.ts";
-import { installHub } from "./index.ts";
 import { type Added, add as addMachine, candidates, Stop } from "./machine.ts";
-import { CLAUDE_INSTALL, claudeVerdict, verdictFix, verdictProblem } from "./machine_plan.ts";
-import { capture, probeListen, release } from "./shared.ts";
+import { CLAUDE_INSTALL, CLAUDE_TESTED, claudeVerdict, gitIdentityEnv, machineLayout, machineLayoutAt, verdictFix, verdictProblem } from "./machine_plan.ts";
+import { keepAnswer, readAnswers } from "./answers.ts";
+import { installNode, NODE_FLOOR, nodeMajorOf, ownNode } from "./node_install.ts";
+import { relocated } from "../../shared/home.ts";
+import { handStartedNodes, installHub, serviceHere } from "./index.ts";
+import { capture, localDirs, probeListen, release } from "./shared.ts";
 import { runLocal } from "./ssh.ts";
 import { isFailure } from "./steps.ts";
 import { q } from "./units.ts";
 import { claudeLogin, hasDisplay } from "./claude_login.ts";
-import { failedWithLog, type InitOptions, nodeLine, notes, splitFix, type Ui, workerClaude } from "./wizard.ts";
+import { failedWithLog, type InitOptions, joinIdentity, nodeLine, notes, splitFix, type Ui, workerClaude } from "./wizard.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
 const PORT = 4790;
-/** The installer's line, with the desktop app or without. */
-const INSTALLER = ["curl -fsSL https://fleetd.sh", "sh"].join(" | ");
 
 /** `bin` on PATH, without running anything. */
 function which(bin: string): string | undefined {
@@ -74,16 +74,6 @@ function hubEnvRun(program: string, args: string[]): { code: number; stdout: str
   }
 }
 
-/** A login flow or a clone with this terminal attached. */
-function attached(list: Checklist, program: string, args: string[], env?: Record<string, string>): boolean {
-  list.stopSpinner();
-  try {
-    return Bun.spawnSync([program, ...args], { stdio: [terminal(), "inherit", "inherit"], ...(env ? { env: { ...process.env, ...env } } : {}) }).exitCode === 0;
-  } catch {
-    return false;
-  }
-}
-
 function install(tool: string): string {
   let osRelease: string | undefined;
   try {
@@ -104,19 +94,16 @@ const tildeOf = (path: string) => {
 };
 
 /** Whether the desktop app is installed here, and how to open (or install) it. */
-function appHint(): [boolean, string] {
+/** The fleetd app is installed on this machine. */
+function appHere(): boolean {
   const home = homeDir();
-  if (process.platform === "darwin") {
-    for (const app of ["/Applications/fleetd.app", join(home, "Applications/fleetd.app")]) {
-      if (isDir(app)) return [true, `open ${tildeOf(app)}`];
-    }
-    return [false, INSTALLER];
-  }
+  if (process.platform === "darwin") return ["/Applications/fleetd.app", join(home, "Applications/fleetd.app")].some(isDir);
   const data = process.env.XDG_DATA_HOME || join(home, ".local/share");
   try {
-    if (statSync(join(data, "fleetd/app/fleetd-desktop.AppImage")).isFile()) return [true, "open fleetd from your app menu"];
-  } catch {}
-  return [false, `${INSTALLER} -s -- --app`];
+    return statSync(join(data, "fleetd/app/fleetd-desktop.AppImage")).isFile();
+  } catch {
+    return false;
+  }
 }
 
 type Summary = { hub?: string; workers: string[]; project?: string; pairing?: string; opened?: boolean };
@@ -157,7 +144,7 @@ async function reachability(
   // and machines can join later, else this machine only. fleetd init --listen moves it.
   const [listen, found] = addrs[0]!;
   const url = opts.url ?? found;
-  list.done("reachable at", `${url} · ${choices[0]![1].toLowerCase()}; another: fleetd init --listen <ip>:<port>`);
+  list.done("reachable at", `${url} · ${choices[0]![1].toLowerCase()}`);
   return [listen, url];
 }
 
@@ -207,45 +194,91 @@ export function hubClaudeAccount(home: string): string | undefined {
   }
 }
 
-/**
- * The user's own claude, as fleetd's sessions run it: installed first (offered here, as the machines that run agents
- * need it), then logged in, or not, when the hub has an account of its own (`account`). Logged out with none, the
- * login is offered; turned down, the app's Get started has the other ways (Connect a model: Claude's token or API key,
- * or Antigravity). Whether claude is installed now.
- */
-async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): Promise<boolean> {
-  let binary = claudeBinary();
-  if (binary === undefined) {
-    const command = install("claude");
-    if (await ui.offerToRun(list, `claude isn't installed; fleetd's agents run through it. Install it now? (${command})`)) {
-      attached(list, "/bin/sh", ["-c", command]);
-      binary = claudeBinary();
-    }
-    if (binary === undefined) {
-      list.failed("claude", "is not installed; fleetd's agents run through it", command);
-      return false;
-    }
+/** Claude Code's own installer, or `command` (an update), run with its output kept off the screen: its newest line is
+ * the checklist row's progress. Its last lines when it failed. */
+async function quietly(list: Checklist, command: string): Promise<{ ok: boolean; said: string }> {
+  let said = "";
+  try {
+    const proc = Bun.spawn(["/bin/sh", "-c", command], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) {
+        said += decoder.decode(chunk, { stream: true });
+        // eslint-disable-next-line no-control-regex
+        const last = said.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l !== "").at(-1);
+        if (last !== undefined) list.progress(last.replace(/[^\p{L}\p{N} .,:%()/+-]/gu, "").trim());
+      }
+    };
+    const [, , code] = await Promise.all([read(proc.stdout), read(proc.stderr), proc.exited]);
+    return { ok: code === 0, said: lastLines(said) };
+  } catch (error) {
+    return { ok: false, said: (error as Error).message };
   }
+}
+
+const lastLines = (text: string) =>
+  text
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter((l) => l !== "")
+    .slice(-2)
+    .join(" ");
+
+/** Claude Code, installed as one row with its progress, its installer's own output hidden. A failure offers Try again
+ * to a person at the terminal. The claude installed, or undefined. */
+async function installClaude(ui: Ui, list: Checklist): Promise<string | undefined> {
+  const title = "Claude Code";
+  for (;;) {
+    list.start("Installing Claude Code, which runs your agents", true);
+    const tried = await quietly(list, `${CLAUDE_INSTALL} -s ${CLAUDE_TESTED}`);
+    const binary = claudeBinary();
+    if (binary !== undefined) {
+      list.done(title, `${CLAUDE_TESTED} installed`);
+      return binary;
+    }
+    // Its installer runs on curl and bash: one missing says so, not the shell's "not found".
+    const missing = /\b(curl|bash): (?:\d+: )?(?:command )?not found/.exec(tried.said)?.[1];
+    if (missing !== undefined) list.failed(title, `didn't install: it needs ${missing}, which isn't installed`, `install ${missing}, then run fleetd init again`);
+    else list.failed(title, `didn't install${tried.said === "" ? "" : `: ${tried.said}`}`, "check this machine's internet connection, then run fleetd init again");
+    if (!ui.interactive || !(await ui.confirm(list, "Try again?", true))) return undefined;
+    list.settle((item) => item.title === title);
+  }
+}
+
+/**
+ * The user's own claude, as fleetd's sessions run it: installed first, quietly (the machines that run agents need it),
+ * then signed in, or not, when the hub has an account of its own (`account`). Signed out with none, the sign-in is
+ * offered once: skipped, it is never asked again (init.json), and the app's Connect a model has the other ways.
+ * Whether claude is installed now.
+ */
+async function hubClaude(opts: InitOptions, ui: Ui, list: Checklist, account: string | undefined): Promise<boolean> {
+  let binary = claudeBinary() ?? (await installClaude(ui, list));
+  if (binary === undefined) return false;
   let real = binary;
   try {
     real = realpathSync(binary);
   } catch {}
   let [logged, updated] = [false, false];
   for (;;) {
-    list.start("Checking claude");
+    list.start("Checking Claude Code");
     const setup = await describe(binary);
     const printed = setup.version ?? "";
     const verdict = claudeVerdict(printed);
     // The version first, then always the login: an old claude's login still matters.
+    if (setup.version !== undefined && verdict === "older" && !updated && ui.interactive) {
+      updated = true;
+      list.start("Updating Claude Code to the version fleetd is tested with", true);
+      const tried = await quietly(list, updateCommandFor(real));
+      if (!tried.ok) list.warn("Claude Code update", `didn't finish${tried.said === "" ? "" : `: ${tried.said}`}; agents still run on ${printed.split(/\s+/)[0]}`);
+      binary = claudeBinary() ?? binary;
+      continue;
+    }
     if (setup.version !== undefined && verdict !== "ok") {
       const fix = verdict === "older" ? updateCommandFor(real) : verdictFix(verdict) || updateCommandFor(real);
       const why = verdictProblem(verdict, printed).replace(/\.+$/, "").replace(/^claude /, "");
       list.warn("claude version", why, fix);
-      if (!updated && verdict !== "newer" && (await ui.offerToRun(list, `Update claude now? (${fix})`))) {
-        updated = true;
-        attached(list, "/bin/sh", ["-c", fix]);
-        continue;
-      }
     }
     const detail = setupLine(setup).replace(/^claude /, "");
     if (setup.loginKind === undefined) {
@@ -254,10 +287,13 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
         claudeWorks = true;
         return true;
       }
-      if (setup.version !== undefined && !logged && (await ui.offerToRun(list, "claude isn't logged in. Log in now? (No: connect a model in the app's Get started instead)"))) {
+      const skippedBefore = readAnswers(opts.home).claudeLogin === "skipped";
+      if (setup.version !== undefined && !logged && !skippedBefore && ui.interactive) {
         logged = true;
-        await claudeLogin(ui, list, [binary, "auth", "login"], true);
-        continue;
+        const signedIn = await claudeLogin(ui, list, [binary, "auth", "login"], true);
+        // Skipped on purpose: never asked again; the app's Connect a model is where it's done now.
+        if (signedIn === "skipped") keepAnswer(opts.home, { claudeLogin: "skipped" });
+        if (signedIn === "in") continue;
       }
       if (setup.version === undefined && setup.problem !== undefined) {
         const [why, fix] = splitFix(setup.problem);
@@ -265,7 +301,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
       } else {
         // Not a failure of its own: Get started's Connect a model, in the app, is where a model is required, with every
         // way to connect one.
-        list.skipped("claude", `${detail}: log in with claude auth login, or connect Claude or Antigravity in the app's Get started`);
+        list.skipped("Claude", "not signed in: connect a model in the app");
       }
       return true;
     }
@@ -286,41 +322,40 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
   }
 }
 
-/** gh installed, new enough for the merge train, and logged in, as the hub service runs it; offers `gh auth login`
- * right here. */
-async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
+/** gh logged in, as the hub service runs it: the first PR goes through it, or through the workspace's GitHub App,
+ * which the app connects. Asked nothing here, and no install line: without it GitHub is the app's to connect. */
+function ghCheck(list: Checklist): boolean {
   if (which("gh") === undefined) {
-    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Connections")}, or ${ghInstall(install("gh"))})`);
+    list.skipped("GitHub", "connect it in the app");
     return false;
   }
   const version = ghVersion(hubEnvRun("gh", ["--version"])?.stdout ?? "");
   if (version !== undefined && ghTooOld(version)) {
-    list.failed("gh", ghOldText(version), `${install("gh")}, then run fleetd init again`);
+    list.skipped("GitHub", `connect it in the app (${ghOldText(version)})`);
     return false;
   }
-  let offered = false;
-  for (;;) {
-    list.start("Checking gh");
-    const out = hubEnvRun("gh", ["auth", "status"]);
-    if (out !== undefined && out.code === 0) {
-      const account = /account (\S+)/.exec(`${out.stdout}\n${out.stderr}`)?.[1];
-      list.done("gh", account === undefined ? "logged in" : `logged in as ${account}`);
-      return true;
-    }
-    // Not asked now: nothing before the first PR needs GitHub, and the app asks for it there.
-    void offered;
-    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Connections")}, or gh auth login)`);
-    return false;
+  list.start("Checking gh");
+  const out = hubEnvRun("gh", ["auth", "status"]);
+  if (out !== undefined && out.code === 0) {
+    const account = /account (\S+)/.exec(`${out.stdout}\n${out.stderr}`)?.[1];
+    list.done("gh", account === undefined ? "logged in" : `logged in as ${account}`);
+    return true;
   }
+  list.skipped("GitHub", "connect it in the app");
+  return false;
 }
 
-/** The oldest Node.js agent browsers install with (Playwright's installer runs on it): Ubuntu 24.04's is 18. */
-export const NODE_FLOOR = 20;
+export { NODE_FLOOR };
 
 /** The programs fleetd runs besides claude and gh: git for every agent, and on Linux xz (the node unpacks its tools
- * with it) and ip (pairing reads the LAN address with it); Node.js 20 or newer for agent browsers. A minimal server
- * image has none of them. */
-export function toolsCheck(list: Checklist, has = (bin: string) => which(bin) !== undefined, nodeVersion = nodeMajor): void {
+ * with it) and ip (pairing reads the LAN address with it). A minimal server image has none of them. Node.js for agents'
+ * browsers is installed into fleetd's own dir when it's missing or too old (no root, no package manager). */
+export async function toolsCheck(
+  list: Checklist,
+  has = (bin: string) => which(bin) !== undefined,
+  nodeVersion = nodeMajor,
+  install_ = (progress: (text: string) => void) => installNode(undefined, undefined, undefined, undefined, progress),
+): Promise<void> {
   const missing = ["git", ...(process.platform === "linux" ? ["xz", "ip"] : [])].filter((t) => !has(t));
   if (missing.includes("git")) list.failed("git", "is not installed; every agent works in a git checkout", install("git"));
   const rest = missing.filter((t) => t !== "git");
@@ -329,49 +364,75 @@ export function toolsCheck(list: Checklist, has = (bin: string) => which(bin) !=
     list.warn("tools", `${why.join(" and ")} ${rest.length === 1 ? "isn't" : "aren't"} installed`, rest.map(install).join(" && "));
   }
   const node = nodeVersion();
-  if (node === undefined) {
-    list.warn("node", `Node.js isn't installed; agents' browsers need Node.js ${NODE_FLOOR} or newer to install`, install("node"));
-  } else if (node < NODE_FLOOR) {
-    list.warn("node", `Node.js ${node} is too old for agents' browsers, which need ${NODE_FLOOR} or newer`, install("node"));
+  if (node !== undefined && node >= NODE_FLOOR) return;
+  // tar unpacks it; without tar there is nothing fleetd can do quietly, and the browser waits until an agent needs it.
+  if (!has("tar")) {
+    list.skipped("Node.js", "agents' browsers install it when they first need it");
+    return;
+  }
+  list.start("Installing Node.js for agents' browsers", true);
+  try {
+    await install_((text) => list.progress(text));
+    list.done("Node.js", "installed for agents' browsers");
+  } catch (error) {
+    list.warn("Node.js", `didn't install: ${(error as Error).message}; agents' browsers try again when they need it`);
   }
 }
 
-/** The major version of the `node` on PATH; undefined without one. */
+/** The major version of the Node.js agents run: fleetd's own when it installed one, else the `node` on PATH. */
 function nodeMajor(): number | undefined {
-  if (which("node") === undefined) return undefined;
-  const out = hubEnvRun("node", ["--version"]);
-  const m = /^v(\d+)\./.exec(out?.stdout.trim() ?? "");
-  return m ? Number(m[1]) : undefined;
+  const node = ownNode() ?? which("node");
+  if (node === undefined) return undefined;
+  return nodeMajorOf(hubEnvRun(node, ["--version"])?.stdout ?? "");
 }
 
-async function commitIdentity(opts: InitOptions, ui: Ui, list: Checklist, ghOk: boolean): Promise<GitIdentity | undefined> {
-  let identity = opts.identity ?? opts.previous?.gitIdentity;
-  let asked = false;
-  if (identity === undefined) {
-    const fromGh = ghOk ? noreplyIdentity((await runLocal("gh", ["api", "user"])).stdout) : undefined;
-    // No git on this machine yet is no identity from it.
-    const git = async (key: string) => (await runLocal("git", ["config", "--global", key])).stdout.trim();
-    const [name, email] = [await git("user.name"), await git("user.email")];
-    const fromGit = name && email ? `${name} <${email}>` : undefined;
-    // Taken as found, asked nothing; asked only when neither gh nor git has one.
-    const found = fromGh ?? fromGit;
-    if (found !== undefined) identity = parseGitIdentity(found);
-    else {
-      asked = ui.interactive;
-      const text = await ui.input(list, "Commit author for your agents", "", "Name <id+user@users.noreply.github.com>", (s) =>
-        parseGitIdentity(s) ? undefined : "like: Name <id+user@users.noreply.github.com>",
-      );
-      identity = parseGitIdentity(text);
-    }
+/** The neutral author until GitHub is connected: never the person's guess at their GitHub id. */
+export const NEUTRAL_IDENTITY: GitIdentity = joinIdentity(undefined, undefined, "http://127.0.0.1");
+
+/**
+ * The author agents commit as, asked nothing: the one passed with --git-identity (the person's, kept), else derived:
+ * the workspace's linked GitHub account, gh's account (GitHub's noreply address), git's own user, else a neutral one.
+ * A derived author is derived again each run, so connecting GitHub later improves it.
+ */
+export async function deriveIdentity(
+  home: string,
+  ghOk: boolean,
+  deps: {
+    linked?: (home: string) => Promise<GitIdentity | undefined>;
+    ghUser?: () => Promise<string>;
+    gitConfig?: (key: string) => Promise<string>;
+  } = {},
+): Promise<GitIdentity> {
+  const linked = await (deps.linked ?? linkedIdentity)(home).catch(() => undefined);
+  if (linked !== undefined) return linked;
+  if (ghOk) {
+    const fromGh = noreplyIdentity(await (deps.ghUser ?? (async () => (await runLocal("gh", ["api", "user"])).stdout))().catch(() => ""));
+    const id = fromGh === undefined ? undefined : parseGitIdentity(fromGh);
+    if (id !== undefined) return id;
   }
-  const fix = 'fleetd init --git-identity "Name <id+user@users.noreply.github.com>"';
-  if (identity && isNoreply(identity)) {
-    // Just answered above: no second line saying the same.
-    if (!asked) list.done("commit author", `${identity.name} <${identity.email}>`);
-  } else if (identity) {
-    list.warn("commit author", `${identity.name} <${identity.email}> isn't a GitHub noreply address; public repos will show it`, fix);
-  } else list.failed("commit author", "none set; agents need one to commit", fix);
-  return identity;
+  // No git on this machine yet is no identity from it.
+  const git = deps.gitConfig ?? (async (key: string) => (await runLocal("git", ["config", "--global", key])).stdout.trim());
+  const [name, email] = [await git("user.name").catch(() => ""), await git("user.email").catch(() => "")];
+  const fromGit = name && email ? parseGitIdentity(`${name} <${email}>`) : undefined;
+  return fromGit ?? NEUTRAL_IDENTITY;
+}
+
+/** The workspace's own linked GitHub account's author, where this fleetd has that ("Connect GitHub in one trip"). */
+async function linkedIdentity(home: string): Promise<GitIdentity | undefined> {
+  const mod = (await import("../github_app.ts")) as Record<string, unknown>;
+  const fn = mod.linkedIdentity as ((home: string) => GitIdentity | undefined | Promise<GitIdentity | undefined>) | undefined;
+  return typeof fn === "function" ? await fn(home) : undefined;
+}
+
+/** setup.json's mark that its author was derived, not given (cli/common.ts keeps it once it knows the field). */
+export const derivedIn = (setup: unknown) => (setup as { gitIdentityDerived?: unknown } | undefined)?.gitIdentityDerived === true;
+
+async function commitIdentity(opts: InitOptions, list: Checklist, ghOk: boolean): Promise<[GitIdentity, boolean]> {
+  const kept = opts.identity ?? (derivedIn(opts.previous) ? undefined : opts.previous?.gitIdentity);
+  const identity = kept ?? (await deriveIdentity(opts.home, ghOk));
+  const neutral = identity.email === NEUTRAL_IDENTITY.email;
+  list.finish("commit author", neutral ? "skipped" : "done", neutral ? `${identity.name} until GitHub is connected` : `${identity.name} <${identity.email}>`);
+  return [identity, kept === undefined];
 }
 
 /** The machines that run agents, each set up with `machine add`: this machine's id when it is one, those whose node
@@ -383,6 +444,7 @@ async function workers(
   net: Tailnet | undefined,
   claudeHere: boolean,
   account: string | undefined,
+  background: boolean,
 ): Promise<[string | undefined, string[], string[]]> {
   let recorded: Record<string, MachineRecord> = {};
   try {
@@ -437,7 +499,7 @@ async function workers(
         ...(c.sshConfig === undefined ? {} : { sshConfig: c.sshConfig }),
         home: opts.home,
         enroll: { kind: "hub" },
-        noService: !opts.withService,
+        noService: !opts.withService || background,
         ...(opts.claudeConfigDir === undefined ? {} : { claudeConfigDir: opts.claudeConfigDir }),
         mac: false,
       });
@@ -453,6 +515,18 @@ async function workers(
       failedWithLog(list, c.machineId, "setup stopped", said, `fix the cause, then run ${again}`);
       continue;
     }
+    // No service manager here: fleetd starts this machine's node itself, in the background, and waits until it's online.
+    if (background && c.host === undefined && added.runByHand !== undefined) {
+      const setup = readSetup(opts.home);
+      const started = await startNodeInBackground(opts.home, list, added, setup?.gitIdentity, derivedIn(setup));
+      if (started) {
+        list.done(c.machineId, "online · runs in the background");
+        notes(list, said);
+        ids.push(added.machineId);
+        local = added.machineId;
+        continue;
+      }
+    }
     nodeLine(list, c.machineId, added, "online");
     notes(list, said);
     // This machine's claude was checked under Logins, its login offered there.
@@ -461,6 +535,71 @@ async function workers(
     if (c.host === undefined) local = added.machineId;
   }
   return [local, ids, byHand];
+}
+
+/** `argv` started in a session of its own, in the background, its output appended to `log` and its pid in `pidFile`:
+ * what a service would run, on a machine with no service manager (a container, WSL without systemd). */
+export function startInBackground(argv: string[], env: Record<string, string>, log: string, pidFile: string, cwd: string): number {
+  mkdirSync(join(log, ".."), { recursive: true });
+  const fd = openSync(log, "a");
+  const proc = Bun.spawn(argv, { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, detached: true });
+  proc.unref();
+  writeFileSync(pidFile, `${proc.pid}\n`);
+  return proc.pid;
+}
+
+/** The PATH fleetd's own processes run with: its bin (fleetd, and the Node.js it installed) and claude's dir first. */
+const servicePath = (bin: string, claude: string | undefined) =>
+  [...new Set([bin, ...(claude === undefined ? [] : [join(claude, "..")]), join(homeDir(), ".local/bin"), ...(process.env.PATH ?? "").split(":")])].filter((d) => d !== "").join(":");
+
+/** This machine's node, set up without a service, started in the background (a node of this home already running is
+ * stopped first, as a service restart would, so it reads what setup just changed), then waited for until it's online.
+ * Whether it came online; else its row says why. */
+async function startNodeInBackground(home: string, list: Checklist, added: Added, author: GitIdentity | undefined, derived: boolean): Promise<boolean> {
+  const fleetd = relocated();
+  const layout = fleetd === undefined ? machineLayout(localDirs().home) : machineLayoutAt(localDirs().home, fleetd);
+  list.start(`Starting ${added.machineId}`);
+  const running = () => handStartedNodes(layout.nodeHome, fleetd === undefined);
+  for (const pid of running()) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  for (let i = 0; i < 20 && running().length > 0; i++) await Bun.sleep(250);
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("FLEETD_JOIN")) env[k] = v;
+  // The author the node commits as, as its service would have it (machine_plan.ts gitIdentityEnv).
+  for (const [k, v] of gitIdentityEnv(author, derived)) env[k] = v;
+  env.PATH = servicePath(layout.binDir, added.claude === "" ? undefined : added.claude);
+  env.LANG = env.LANG ?? "C.UTF-8";
+  const since = Date.now();
+  try {
+    startInBackground([layout.bin, "node", "run", "--home", layout.nodeHome], env, join(layout.logs, "node.log"), join(layout.nodeHome, "node.pid"), homeDir());
+  } catch (error) {
+    list.failed(added.machineId, `didn't start: ${(error as Error).message}`, "run fleetd init again");
+    return false;
+  }
+  let db: HubDb;
+  try {
+    db = openHub(home);
+  } catch (error) {
+    list.failed(added.machineId, `started, but the workspace can't be read: ${(error as Error).message}`, "run fleetd init again");
+    return false;
+  }
+  try {
+    const store = new HubStore(db);
+    while (Date.now() < since + 60_000) {
+      const m = store.machineGet(added.machineId) as { status?: string; lastSeenAt?: string } | undefined;
+      const seen = m?.lastSeenAt === undefined ? Number.NaN : Date.parse(m.lastSeenAt);
+      if (m !== undefined && m.status !== "offline" && seen >= since) return true;
+      if (running().length === 0 && Date.now() > since + 3000) break;
+      await Bun.sleep(500);
+    }
+  } finally {
+    db.conn.close();
+  }
+  list.failed(added.machineId, `didn't come online; its log is ${tildeOf(join(layout.logs, "node.log"))}`, "run fleetd init again");
+  return false;
 }
 
 /** A node that just linked is "degraded: checking …" until its first claude check answers, about a second later. */
@@ -494,13 +633,10 @@ async function awaitRunnerChecks(opts: InitOptions, list: Checklist, ids: string
   }
 }
 
-/** gh's fix where it isn't installed: the gh line's and a clone's, so the end list says it once. */
-const ghInstall = (installGh: string) => `${installGh}, then gh auth login`;
-
 /** A clone that failed, and what to do: without gh logged in, a private repo needs it first (the gh line said how). */
-export function cloneFailed(full: string, path: string, ghOk: boolean, installGh: string, ghThere = which("gh") !== undefined): [string, string] {
+export function cloneFailed(full: string, path: string, ghOk: boolean, ghThere = which("gh") !== undefined): [string, string] {
   if (ghOk) return [`cloning ${full} failed`, `gh repo clone ${full} ${path}, then run fleetd init again`];
-  return [`cloning ${full} failed; a private repo needs your GitHub login on this machine`, ghThere ? "gh auth login" : ghInstall(installGh)];
+  return [`cloning ${full} failed; a private repo needs GitHub connected`, ghThere ? "gh auth login, then run fleetd init again" : "connect GitHub in the app, then pick the repo there"];
 }
 
 async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: string | undefined, ghOk: boolean): Promise<string | undefined> {
@@ -554,11 +690,16 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
       mkdirSync(parent, { recursive: true });
       const full = `${repo[0]}/${repo[1]}`;
       // Without gh, git never asks for a GitHub password, which GitHub refuses anyway: a private repo fails plainly.
-      const cloned = ghOk
-        ? attached(list, "gh", ["repo", "clone", full, path])
-        : attached(list, "git", ["clone", `https://github.com/${full}`, path], { GIT_TERMINAL_PROMPT: "0" });
+      // Its output stays hidden: one row with git's progress.
+      list.start(`Cloning ${full}`, true);
+      const cloned = (
+        await quietly(
+          list,
+          ghOk ? `gh repo clone ${q(full)} ${q(path)} -- --progress` : `GIT_TERMINAL_PROMPT=0 git clone --progress ${q(`https://github.com/${full}`)} ${q(path)}`,
+        )
+      ).ok;
       if (!cloned) {
-        const [why, fix] = cloneFailed(full, tildeOf(path), ghOk, install("gh"));
+        const [why, fix] = cloneFailed(full, tildeOf(path), ghOk);
         list.failed(title, why, fix);
         return undefined;
       }
@@ -568,7 +709,7 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
   try {
     await addProject(opts.home, local, path, true);
     const what = `${tildeOf(path)} on ${local}`;
-    list.done(title, claudeWorks ? `${what} · its lead is reading the repo now` : `${what} · its lead reads the repo once Claude is logged in here (claude auth login)`);
+    list.done(title, claudeWorks ? `${what} · its lead is reading the repo now` : `${what} · its lead reads the repo once a model is connected in the app`);
     return what;
   } catch (f) {
     if (!isFailure(f)) throw f;
@@ -600,7 +741,7 @@ async function app(opts: InitOptions, ui: Ui, list: Checklist, summary: Summary)
   }
   try {
     const minted = mint(opts.home, undefined, "admin");
-    const [installed] = appHint();
+    const installed = appHere();
     summary.pairing = `code ${minted.code}`;
     if (installed && hasDisplay()) {
       const opener = process.platform === "darwin" ? "open" : "xdg-open";
@@ -660,7 +801,17 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
   // Only what stops the first bot is said here; the rest waits until it's needed, where it's needed (the app asks for
   // GitHub at the first PR, 1Password at the first login), and fleetd doctor lists every check.
   const required = all.filter((s) => s.need?.kind === "required" && s.status !== "done");
-  steps.show(list, required);
+  // What the app's setup does (a model, GitHub) is a row pointing there, not a failure with a command.
+  const inApp = (s: any) => s.id === "claude" || s.id === "github";
+  // Said once: the Logins rows above already point there when they did.
+  const said = new Set(list.items.filter((i) => i.state === "skipped").map((i) => i.title));
+  for (const s of required.filter((s) => inApp(s) && !said.has(s.title))) {
+    list.skipped(s.title, s.id === "claude" ? "connect a model in the app" : "connect it in the app");
+  }
+  // A machine whose only trouble is claude's login is the model step's, said once above.
+  const modelOpen = required.some((s) => s.id === "claude");
+  const onlyClaudeLogin = (s: any) => modelOpen && /\bclaude is not logged in\b/i.test(String(s.said ?? ""));
+  steps.show(list, required.filter((s) => !inApp(s) && !onlyClaudeLogin(s)));
   const failing = steps.unowned(checks, all).filter((c) => c.status === "fail");
   if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
   const later = all.filter((s) => s.status !== "done" && s.need?.kind !== "required").map((s) => s.title);
@@ -693,7 +844,7 @@ function finish(list: Checklist, summary: Summary, paired: boolean) {
     process.stderr.write("\nfleetd is ready\n");
     for (const l of lines) process.stderr.write(`  ${l}\n`);
   }
-  const [installed] = appHint();
+  const installed = appHere();
   const chat = summary.project !== undefined ? "its chat, where the lead writes first" : "Get started, to pick a repo";
   const next = summary.opened
     ? `The fleetd app opened on ${chat}.`
@@ -701,8 +852,27 @@ function finish(list: Checklist, summary: Summary, paired: boolean) {
       ? paired
         ? `Next: open the fleetd app; it connects by itself and opens on ${chat}.`
         : "Next: run fleetd pair, then open the fleetd app."
-      : `Next: get the fleetd app (${INSTALLER}) and enter the code.`;
+      : "Next: in the fleetd app (fleetd.sh has it), enter the code.";
   list.outro([], next);
+}
+
+/** The workspace's GitHub in one browser trip, where this fleetd has it ("Connect GitHub in one trip",
+ * cli/github_app.ts githubOneTrip): the App made, installed on the repos picked, the owner linked. On ok, the author is
+ * that account's. Undefined where this fleetd has no such trip: the gh row above stands. */
+async function githubTrip(opts: InitOptions, ui: Ui, list: Checklist): Promise<GitIdentity | undefined> {
+  type Trip = { ok: true; login: string; identity: GitIdentity } | { ok: false; line: string; skipped?: true };
+  const mod = (await import("../github_app.ts")) as Record<string, unknown>;
+  const trip = mod.githubOneTrip as ((home: string, o: { interactive: boolean; say: (line: string) => void }) => Promise<Trip>) | undefined;
+  if (typeof trip !== "function") return undefined;
+  list.stopSpinner();
+  const got = await trip(opts.home, { interactive: ui.interactive, say: (line) => list.note(line) });
+  if (!got.ok) {
+    if (got.skipped) list.skipped("GitHub", got.line);
+    else list.warn("GitHub", got.line, "run fleetd init again");
+    return undefined;
+  }
+  list.done("GitHub", `connected as ${got.login}`);
+  return got.identity;
 }
 
 /** The hub machine's setup, from where it listens to the summary. */
@@ -710,19 +880,22 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   const net = await tailnet();
   const [listen, url] = await reachability(opts, ui, list, net, await lanIpv4());
   const summary: Summary = { hub: url, workers: [] };
+  // No systemd or launchd here (a container, WSL without systemd): fleetd runs the workspace and this machine's node
+  // itself, in the background, rather than leaving them to the person. --no-service still leaves them to the person.
+  const background = opts.withService && !serviceHere();
   list.sectionHeader("Logins");
   // A hub set up before may hold a Claude account of its own: then no machine needs claude logged in.
   const account = opts.previous === undefined ? undefined : hubClaudeAccount(opts.home);
-  const claudeHere = await hubClaude(ui, list, account);
-  const ghOk = await ghCheck(ui, list);
-  toolsCheck(list);
-  const identity = await commitIdentity(opts, ui, list, ghOk);
+  const claudeHere = await hubClaude(opts, ui, list, account);
+  const ghOk = ghCheck(list);
+  await toolsCheck(list);
+  let [identity, derived] = await commitIdentity(opts, list, ghOk);
   list.sectionHeader("Workspace");
   list.start("Starting the workspace");
   let hubUp = false;
   try {
     const how = await installHub(
-      { home: opts.home, listen, url, ...(identity ? { identity } : {}), withService: opts.withService, restart: false },
+      { home: opts.home, listen, url, identity, derived, withService: opts.withService && !background, background, restart: false },
       () => {},
     );
     if (how.startsWith("not started")) {
@@ -743,7 +916,15 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   let added: string[] = [];
   let idle: string[] = [];
   if (hubUp) {
-    const [local, ids, byHand] = await workers(opts, ui, list, net, claudeHere, account);
+    // GitHub's one trip needs the workspace running, and its account is the author the nodes below start with.
+    if (derived && (await linkedIdentity(opts.home).catch(() => undefined)) === undefined) {
+      const fromGithub = await githubTrip(opts, ui, list);
+      if (fromGithub !== undefined) {
+        identity = fromGithub;
+        rewriteIdentity(opts.home, identity);
+      }
+    }
+    const [local, ids, byHand] = await workers(opts, ui, list, net, claudeHere, account, background);
     summary.workers = [...ids, ...byHand];
     [added, idle] = [ids, byHand];
     list.sectionHeader("Your first bot");
@@ -755,11 +936,24 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
     list.skipped("bot", "needs the workspace running");
   }
   list.sectionHeader("App");
-  const paired = await app(opts, ui, list, summary);
+  // A pairing code only for a workspace that runs: one minted for a workspace that failed named an address (the
+  // default 127.0.0.1) where nothing answers.
+  let paired = false;
+  if (hubUp) paired = await app(opts, ui, list, summary);
+  else list.skipped("app", "pairs once the workspace runs");
   if (hubUp) {
     await awaitRunnerChecks(opts, list, added);
     await setupSteps(opts, ui, list, idle);
   }
   finish(list, summary, paired);
   return list.failures().length > 0 ? 1 : 0;
+}
+
+/** setup.json's author replaced by GitHub's, still derived. */
+function rewriteIdentity(home: string, identity: GitIdentity) {
+  try {
+    const setup = readSetup(home);
+    if (setup === undefined) return;
+    writeSetup(home, { ...setup, gitIdentity: identity, gitIdentityDerived: true } as SetupState);
+  } catch {}
 }
