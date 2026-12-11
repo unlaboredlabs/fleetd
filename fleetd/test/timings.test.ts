@@ -3,6 +3,7 @@
 // names and times only; people read them as admins, agents with their keys.
 import { expect, spyOn, test } from "bun:test";
 import { inTrace, Ledger, SLOW_MS, step, Trace } from "../src/shared/timing.ts";
+import { timedCall, timings } from "../src/hub/timings/index.ts";
 import type { TimingsGetOutput } from "../src/shared/contracts.ts";
 import { refusal, testHub } from "./people-kit.ts";
 
@@ -46,6 +47,25 @@ test("a step is the timed call's, awaited or thrown, and outside one it only run
     ["node", 1000, 1250],
     ["github", 1250, 1400],
   ]);
+});
+
+test("a call just under the budget, kept as 300 ms, answers its result and is kept with its breakdown", async () => {
+  const info = spyOn(console, "info").mockImplementation(() => undefined);
+  const kit = testHub();
+  let now = 1000;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    const out = await timedCall(kit.hub, "r1", "project_settings_get", async () => {
+      now += 299.6;
+      return "answered";
+    });
+    expect(out).toBe("answered");
+    expect(timings(kit.hub).slowest()).toEqual([{ what: "call", name: "project_settings_get", at: expect.any(String), rid: "r1", ms: 300, waits: { other: 300 }, steps: [] }]);
+  } finally {
+    clock.mockRestore();
+    info.mockRestore();
+    kit.hub.db.close();
+  }
 });
 
 test("under the budget is only counted; at it or over is kept, and the kept stay bounded", () => {
