@@ -117,7 +117,16 @@ const claudeSettings = (): Record<string, unknown> => {
   return Object.fromEntries(Object.entries(all).filter(([k]) => keep.includes(k)));
 };
 
-const GH_SHIM = `#!/bin/sh
+/**
+ * The replay's `gh`: it refuses whatever would reach GitHub. `gh auth token` answers from GH_TOKEN or GITHUB_TOKEN as gh
+ * does, since that reaches nothing, and a repo's own tests use it (fleetd-cloud's test/hosted/github.test.ts). Refusing
+ * that would fail their check on every replay, the writer's own run and the bench's.
+ */
+export const GH_SHIM = `#!/bin/sh
+if [ "$1 $2" = "auth token" ] && [ -n "\${GH_TOKEN:-\${GITHUB_TOKEN:-}}" ]; then
+  echo "\${GH_TOKEN:-\$GITHUB_TOKEN}"
+  exit 0
+fi
 echo "gh: this is a bench replay with no GitHub: nothing on GitHub can be read or opened here. ${NUDGE.replaceAll('"', '\\"')}" >&2
 exit 1
 `;
@@ -310,7 +319,11 @@ const gateRecorded = (root: string, head: string, log: string) => {
   return passed;
 };
 
-/** Runs `command` in a fresh clone of `head` (on one of the devbox's heavy-run slots), for a repo with no pre-push gate. */
+/**
+ * Runs `command` in a fresh clone of `head` (on one of the devbox's heavy-run slots), for a repo with no pre-push gate.
+ * A failed check runs once more before it counts, as the train re-runs a failed check (fleetd/src/hub/train/flaky.ts
+ * FAILED_RERUNS): on a busy devbox a test's timeout fails where CI's own machine wouldn't.
+ */
 const runCheck = async (m: Machine, head: string, command: string, log: string) => {
   const dir = path.join(m.dir, "check");
   fs.rmSync(dir, { recursive: true, force: true });
@@ -319,7 +332,10 @@ const runCheck = async (m: Machine, head: string, command: string, log: string) 
   try {
     const heavy = path.join(os.homedir(), ".fleetd/node/build-slots/bin/fleetd-heavy");
     const run = `${fs.existsSync(heavy) ? `'${heavy}' ` : ""}${command}`;
-    return (await sh(`bun install --frozen-lockfile && ${run}`, { cwd: dir, env: m.env, log, timeoutMs: 60 * 60_000 })) === 0;
+    const opts = { cwd: dir, env: m.env, log, timeoutMs: 60 * 60_000 };
+    if ((await sh(`bun install --frozen-lockfile && ${run}`, opts)) === 0) return true;
+    fs.appendFileSync(log, "\nbench: the check failed: once more, as the train re-runs a failed check\n");
+    return (await sh(run, opts)) === 0;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

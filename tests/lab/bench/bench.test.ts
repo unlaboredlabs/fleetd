@@ -13,7 +13,7 @@ import { type Case, notReplayable, sampleOf, scrub } from "./cases.ts";
 import { groupOf, passedIn } from "./hidden_tests.ts";
 import { roundsOf, verdictOf } from "./history.ts";
 import { dataReports, publishData, publishReport, readData, type Tool } from "./reports.ts";
-import { afterSendBack, fixPrompt, parseScore, parseVerdict, reviewPrompt, type RunResult, nodeDirName, sandboxFor, transcriptUsage } from "./run_case.ts";
+import { afterSendBack, fixPrompt, GH_SHIM, parseScore, parseVerdict, reviewPrompt, type RunResult, nodeDirName, sandboxFor, transcriptUsage } from "./run_case.ts";
 
 const usage = (tokens: number, costUsd: number) => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: tokens, cacheWriteTokens: 0, costUsd });
 const run = (caseId: string, rep: number, over: Partial<RunResult> = {}): RunResult => ({
@@ -346,6 +346,18 @@ test("afterSendBack: a new head is reviewed; the same head checked again only wh
   // Sent back with findings and no fix pushed, or a check the bench runs itself (the same tree, the same answer).
   assert.equal(afterSendBack("a1", "a1", false, true), "stop");
   assert.equal(afterSendBack("a1", "a1", true, false), "stop");
+});
+
+test("GH_SHIM: refuses GitHub, but answers `gh auth token` from the environment as gh does", () => {
+  const gh = (args: Array<string>, env: Record<string, string> = {}) => spawnSync("sh", ["-c", GH_SHIM, "gh", ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env } });
+  // fleetd-cloud's test/hosted/github.test.ts: a lead's box hands gh its token in GH_TOKEN.
+  assert.deepEqual([gh(["auth", "token"], { GH_TOKEN: "ghs_given" }).status, gh(["auth", "token"], { GH_TOKEN: "ghs_given" }).stdout], [0, "ghs_given\n"]);
+  assert.equal(gh(["auth", "token"], { GITHUB_TOKEN: "ghs_other" }).stdout, "ghs_other\n");
+  for (const [args, env] of [[["auth", "token"], {}], [["pr", "create"], { GH_TOKEN: "ghs_given" }], [["api", "repos/x/y"], {}]] as const) {
+    const out = gh([...args], env);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /bench replay with no GitHub/u);
+  }
 });
 
 // A replay dir under the devbox user's home (an agent's TMPDIR is), which the sandbox hides with the rest of it.
