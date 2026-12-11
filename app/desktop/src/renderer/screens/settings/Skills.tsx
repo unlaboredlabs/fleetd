@@ -58,7 +58,7 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
             control={
               administers ? (
                 <Button size="sm" variant="quiet" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.tools" }))}>
-                  Workspace-wide skills in Every bot
+                  Workspace-wide skills in All bots
                 </Button>
               ) : undefined
             }
@@ -70,14 +70,14 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
 }
 
 /**
- * Settings › Hub › Every project › Agents: the hub-wide skills every project's agents get, written, installed from
+ * Settings › Bots › All bots, below the list: the workspace-wide skills every bot's agents get, written, installed from
  * skills.sh, updated and removed by an owner or admin (skill_install and the rest at scope global need one).
  */
 export function HubSkills() {
   const live = useLive();
   const [dialog, setDialog] = useState<Dialogs>(null);
   return (
-    <SettingsSection title="Skills" reveal="hub.skills" aside={live ? <SkillActions onOpen={setDialog} /> : undefined}>
+    <SettingsSection title="Skills" part="hub.skills" aside={live ? <SkillActions onOpen={setDialog} /> : undefined}>
       {live ? <SkillList scope={HUB} where="every bot" dialog={dialog} onDialog={setDialog} /> : <GroupNote>Not connected. Connect to a workspace to see its skills.</GroupNote>}
     </SettingsSection>
   );

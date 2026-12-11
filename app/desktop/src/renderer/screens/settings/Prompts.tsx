@@ -6,8 +6,8 @@
 // block a save. A running session keeps the text it started with.
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Button, cx, Dialog, Dot, Text, Textarea, Tooltip } from "../../ui";
-import { settingsPath } from "../../../shared/settingsPages";
-import { useCloudTeam, useToolQuery } from "../../src/data/react";
+import { ALL_BOTS, allBotsPath } from "../../../shared/settingsPages";
+import { useToolQuery } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
 import { describe, listed, type CatalogRow } from "./catalog";
 import { type PromptDetail, type PromptSummary, type PromptWarning, type RetiredPromptOverride } from "./contracts";
@@ -61,7 +61,6 @@ function placeRoute(where: PromptsWhere, prompt: string | null, project: string 
 
 export function Prompts({ route, where = "project" }: { route: SettingsRoute; where?: PromptsWhere }) {
   const live = useLive();
-  const cloud = useCloudTeam();
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const refetchPrompts = () => refetch(["prompt_get"]);
@@ -208,8 +207,10 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
   };
 
   const screen = where === "hub" ? "settings.hub.prompts" : "settings.prompts";
+  // The workspace-wide ones open from the foot of All bots' What every bot gets, and go back there.
+  const back = where === "hub" ? ALL_BOTS : "Instructions";
   const toInstructions = () => {
-    if (where === "hub") navigate({ id: "settings", tab: "hub.instructions" });
+    if (where === "hub") navigate({ id: "settings", tab: "hub.agents" });
     else window.location.hash = formatRoute({ tab: "instructions", for: forKey });
   };
   const toList = { to: "Built-in prompts", onClick: () => request({ scope, id: null }) };
@@ -219,7 +220,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     return (
       <div className={s.scroll} data-screen={screen}>
         <div className={s.column}>
-          <PageHead title="Built-in prompts" back={{ to: "Instructions", onClick: toInstructions }} />
+          <PageHead title="Built-in prompts" back={{ to: back, onClick: toInstructions }} />
           {live ? (
             <SettingsSection bare>
               <NoProject />
@@ -251,7 +252,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
     <div className={s.scroll} data-screen={screen}>
       {selected === null ? (
         <div className={s.column}>
-          <PageHead title="Built-in prompts" back={{ to: "Instructions", onClick: toInstructions }} />
+          <PageHead title="Built-in prompts" back={{ to: back, onClick: toInstructions }} />
           {list.data === undefined ? (
             <SettingsSection>
               {list.isError ? (
@@ -304,7 +305,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         // A prompt with one text for the whole hub can't be edited for a project: its page shows it, read only.
         <div className={cx(s.column, s.wide)}>
           <PageHead title={name} back={toList}>
-            One text for every bot: the workspace&apos;s owners and admins change it in {settingsPath(cloud, "Every bot")}.
+            One text for every bot: the workspace&apos;s owners and admins change it in {allBotsPath()}.
           </PageHead>
           <SettingsSection bare>
             <div data-text="code">

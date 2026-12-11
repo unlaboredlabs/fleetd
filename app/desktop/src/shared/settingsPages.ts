@@ -10,7 +10,7 @@ export const YOU_PAGES = { general: "General", accounts: "Account", ai: "AI", me
  * workspace connects or keeps. Setup guide is no page: its row opens the first run's guide again while steps are left.
  * What was a page of its own once is a part of one of these now (renderer/screens/settings/route.ts): Sign-in of
  * People, Share links, Updates, Route browser traffic and Move to the cloud of Machines, Billing a tab of Usage & billing (Delete
- * workspace at its foot), the vault key of Vault.
+ * workspace at its foot), the vault key of Vault. Every bot, a page of its own once, is the foot of Bots › All bots.
  */
 export const HUB_PAGES = {
   setup: "Setup guide",
@@ -19,8 +19,17 @@ export const HUB_PAGES = {
   machines: "Machines",
   usage: "Usage & billing",
   audit: "Audit log",
-  everyBot: "Every bot",
 } as const;
+
+/**
+ * Bots › All bots: the list of bots, and below it, for owners and admins, what every bot gets (the instructions, skills
+ * and built-in prompts every bot's agents get before a bot's own; Workspace's Every bot page once).
+ */
+export const ALL_BOTS = "All bots";
+export const EVERY_BOT_HEADING = "What every bot gets";
+
+/** "Settings › Bots › All bots" (fleetd's, shared/settings_path.ts `allBotsPath`). */
+export const allBotsPath = (): string => ["Settings", "Bots", ALL_BOTS].join(" › ");
 
 /** Move to the cloud (a self-hosted workspace's), at Machines' foot. */
 export const MOVE_TO_CLOUD = "Move to the cloud";

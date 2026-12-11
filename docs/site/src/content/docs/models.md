@@ -62,8 +62,11 @@ Neon start on, as does each company's newest flagship (for OpenAI, the newest GP
 To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. When the
 workspace's key has a models list that names the ID as a chat model, fleetd adds it at once, with no paid call: Google's
 list says which models are chat models, and so does Anthropic's own. Otherwise (an image or embedding model, OpenAI's
-list, a proxy's list) it makes one tiny call on it and saves it only if that works; if not, it shows the provider's own words, and says plainly when the
-call was turned down for credit or billing rather than for the ID. An ID behind your proxy's
+list, a proxy's list) it makes one tiny call on it and saves it only if that works. For OpenAI the call goes on the
+workspace's OpenAI key, or on a ChatGPT sign-in when there is no key or the key can't be used (out of credit, refused).
+If the provider has no model by that ID, fleetd says so and names the model you probably meant (`gpt-astra-6.3`: "Did
+you mean gpt-6.3-astra?"); otherwise it shows the provider's own words, and says plainly when the call was turned down
+for credit or billing rather than for the ID. An ID behind your proxy's
 routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed. For
 Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-neon`, `openai/cyber/gpt-7`). An added
 ID runs even when the provider's models list leaves it out. **Remove** beside an added ID takes it off the list.

@@ -22,7 +22,7 @@ export type Finding = Use & { in: string; via: string[] };
 type Import = { spec: string; typeOnly: boolean };
 
 /** Node's and Bun's own modules an exported module may import: they compute, and touch nothing outside the process. */
-const PURE_BUILTINS = new Set(["path", "crypto", "zlib", "url", "util", "buffer", "events", "assert", "string_decoder", "stream"]);
+const PURE_BUILTINS = new Set(["path", "crypto", "zlib", "url", "util", "buffer", "events", "assert", "string_decoder", "stream", "async_hooks"]);
 
 const BUILTINS: [RegExp, Taint][] = [
   [/^bun:sqlite$/, "database"],

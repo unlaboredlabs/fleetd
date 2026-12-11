@@ -1,7 +1,11 @@
 // A page left open learns that the cloud serves a newer build and switches to it by itself, with no banner: it asks
 // for index.html now and then (past the service worker, which leaves a page's own fetch to the network) and compares
-// the script it starts from with its own, named by content. Once one differs, the page loads again, `fresh` (so no
-// worker serves it an older index), once its tab is hidden, or at once on the person's next move to another screen.
+// the build it names with its own. Once that one is newer, the page loads again, `fresh` (so no worker serves it an
+// older index), once its tab is hidden, or at once on the person's next move to another screen. Only newer: an index
+// from a server still on an older build (a deploy rolling out, a cloud whose newest page is waiting on its pin) never
+// takes a page back to it. A build names itself by its stamp (`<meta name="fleetd-build" content="<at>.<commit>">`,
+// FLEETD_WEB_BUILD at its build: vite.web.config.ts), the commit's time first; a build with none (a local one) by the
+// script it starts from, named by content, which counts as older than any stamped one.
 // Never in sight otherwise (people read long chats and watch screens without a key or pointer), never offline (the new
 // build's page couldn't load), and never while a field holds words they typed in this load, a dialog is open, or a
 // draft holds files (only a draft's words outlive a reload).
@@ -20,9 +24,41 @@ const EDITABLE = 'textarea, [contenteditable]:not([contenteditable="false"]), in
 /** The script an index.html starts from, its build's entry, or null (the dev server's index names none). */
 export const entryOf = (html: string): string | null => /<script\b[^>]*\ssrc="(\/assets\/[^"]+\.js)"/.exec(html)?.[1] ?? null;
 
+/** A build's stamp, `<at>.<commit>`: the commit's time in seconds since the epoch, then the commit. */
+const STAMP = /^(\d{1,12})\.([0-9a-f]{40})$/u;
+/** The stamp an index.html names (vite.web.config.ts), or null for a build without one. */
+export const buildOf = (html: string): string | null => {
+  const stamp = /<meta\b[^>]*\bname="fleetd-build"[^>]*\bcontent="([^"]*)"/u.exec(html)?.[1] ?? null;
+  return stamp !== null && STAMP.test(stamp) ? stamp : null;
+};
+
+export interface Build {
+  /** Its entry script (entryOf). */
+  readonly entry: string;
+  /** Its stamp (buildOf), or null. */
+  readonly stamp: string | null;
+}
+
+/**
+ * Whether `served` is newer than `own`: by their stamps' times (then commits, so two of one second still have an
+ * order); a stamped build is newer than an unstamped one; two unstamped ones are told apart by their entries only, as
+ * before stamps, so one that differs counts as newer.
+ */
+export const isNewerBuild = (served: Build, own: Build): boolean => {
+  if (served.entry === own.entry) return false;
+  const a = served.stamp === null ? null : STAMP.exec(served.stamp);
+  const b = own.stamp === null ? null : STAMP.exec(own.stamp);
+  if (a === null) return b === null;
+  if (b === null) return true;
+  const [at, mine] = [Number(a[1]), Number(b[1])];
+  return at !== mine ? at > mine : (a[2] ?? "") > (b[2] ?? "");
+};
+
 export interface NewBuildDeps {
   /** The entry this page started from (`entryOf` its own index); null, it isn't a built page and nothing runs. */
   readonly own: string | null;
+  /** This page's stamp (its index's `fleetd-build`), or null. */
+  readonly ownBuild?: string | null;
   readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
   /** Loads `url` in this page's place. */
   readonly go: (url: string) => void;
@@ -31,8 +67,8 @@ export interface NewBuildDeps {
 }
 
 export const followNewBuild = (page: Pick<Window, "document" | "location" | "sessionStorage" | "addEventListener">, deps: NewBuildDeps): void => {
-  const own = deps.own;
-  if (own === null) return;
+  if (deps.own === null) return;
+  const own: Build = { entry: deps.own, stamp: deps.ownBuild ?? null };
   const { document } = page;
   let newer = false;
   let checked = Number.NEGATIVE_INFINITY;
@@ -57,8 +93,9 @@ export const followNewBuild = (page: Pick<Window, "document" | "location" | "ses
     checked = Date.now();
     try {
       const answer = await deps.fetch("/index.html", { cache: "no-store" });
-      const entry = answer.ok ? entryOf(await answer.text()) : null;
-      if (entry !== null && entry !== own) newer = true;
+      const html = answer.ok ? await answer.text() : "";
+      const entry = entryOf(html);
+      if (entry !== null && isNewerBuild({ entry, stamp: buildOf(html) }, own)) newer = true;
     } catch {
       // Offline or a deploy's restart: asked again later.
     }

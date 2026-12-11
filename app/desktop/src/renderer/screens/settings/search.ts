@@ -1,11 +1,11 @@
 // Settings search: every page and option by its own name, plus the words people use for it ("dark", "theme"), so
 // typing in the sidebar's field narrows to the option and opening one lands on it. Matching is pure and tested; the
 // reveal is a one-shot "focus this option" that the page showing it takes up when it renders.
-import { HUB_PAGES, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
+import { ALL_BOTS, EVERY_BOT_HEADING, HUB_PAGES, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
 import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
 import { openItem, revealNext } from "./reveal";
-import { isHubTab, pageOf, tabHref, type Tab } from "./route";
+import { isEveryBot, isHubTab, pageOf, tabHref, type Tab } from "./route";
 import { ASK_TITLE } from "./approvalsModel";
 
 export { revealNext, useReveal } from "./reveal";
@@ -48,10 +48,10 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.audit": "Audit log",
   "hub.share": "Share links",
   "hub.updates": "Updates",
-  "hub.agents": "Every bot",
+  "hub.agents": EVERY_BOT_HEADING,
   "hub.profiles": "Models",
-  "hub.tools": "Tools & skills",
-  "hub.instructions": "Instructions",
+  "hub.tools": "Workspace-wide skills",
+  "hub.instructions": "Instructions for every bot",
   "hub.prompts": "Built-in prompts",
   "hub.accounts": "Workspace accounts",
   "hub.vault": "Vault",
@@ -61,14 +61,15 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
 /**
  * Where a search result is, beside its name: the page that holds it (route.ts's pageOf, for what was a page once),
  * and for a Workspace page its group, as the sidebar nests them; Billing and the built-in prompts under the page they
- * open from.
+ * open from. What every bot gets, and the workspace-wide built-in prompts from its foot, are All bots'.
  */
 export const pagePath = (tab: Tab): string => {
   const on = pageOf(tab);
   if (on === "project-vault") return "Bot › Vault";
+  if (isEveryBot(tab)) return ALL_BOTS;
+  if (on === "hub.prompts") return `${ALL_BOTS} › ${PAGE_LABEL[on]}`;
   if (!isHubTab(on)) return PAGE_LABEL[on];
   if (on === "hub.billing") return `Workspace › ${HUB_PAGES.usage} › ${PAGE_LABEL[on]}`;
-  if (on === "hub.prompts") return `Workspace › ${HUB_PAGES.everyBot} › ${PAGE_LABEL[on]}`;
   return `Workspace › ${PAGE_LABEL[on]}`;
 };
 
@@ -207,10 +208,10 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.recordings", label: "Screen recordings", tab: "hub.machines", keywords: ["recordings", "retention", "keep", "days", "screens"] },
   { key: "hub.update_speed", label: "Update speed", tab: "hub.machines", keywords: ["update speed", "fast", "steady", "stable", "edge", "channel", "rollout"] },
   { key: "hub.updates", label: PAGE_LABEL["hub.updates"], tab: "hub.machines", keywords: ["update", "upgrade", "update automatically", "automatic updates", "auto update", "update now", "fleetd update", "release", "version", "build"] },
-  page("hub.agents", ["bot defaults", "defaults", "every bot", "all bots", "workspace-wide", "hub-wide"]),
-  { key: "hub.tools", label: PAGE_LABEL["hub.tools"], tab: "hub.agents", keywords: ["every bot", "workspace-wide", "hub-wide", "global"] },
-  { key: "hub.skills", label: "Workspace-wide skills", tab: "hub.agents", keywords: ["skill", "skills", "SKILL.md", "skills.sh", "global", "every bot"] },
-  { key: "hub.instructions", label: "Instructions for every bot", tab: "hub.instructions", keywords: ["custom instructions", "rules", "global", "workspace-wide", "hub-wide"] },
+  // Every bot, a Workspace page once, is the foot of All bots (route.ts): its old names land there.
+  page("hub.agents", ["every bot", "all bots", "bot defaults", "defaults", "workspace-wide", "hub-wide"]),
+  page("hub.tools", ["skill", "skills", "SKILL.md", "skills.sh", "tools & skills", "global", "every bot", "workspace-wide", "hub-wide"]),
+  page("hub.instructions", ["custom instructions", "rules", "global", "every bot", "workspace-wide", "hub-wide"]),
   { key: "hub.vault", label: "Vault key", tab: "hub.vault", keywords: ["vault key", "recovery code", "rotate", "unlock", "passphrase", "locked"] },
   // Its page opens the setup guide itself (admin/HubPages.tsx).
   page("hub.setup", ["setup", "guided setup", "first run", "fleetd init", "steps"]),
