@@ -32,7 +32,8 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { answerFor, markAnswers } from "./answers.ts";
+import { markAnswers } from "./answers.ts";
+import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
 import {
@@ -49,7 +50,6 @@ import {
   jsTake,
   type NewMessage,
   nudgeWaiting,
-  parse,
   PENDING_MS,
   serialize,
   textOf,
@@ -273,7 +273,7 @@ export class Chat {
            AND ((request IS NOT NULL AND request = ?3) OR (source IS NOT NULL AND source = ?4))`,
         )
         .get(r.machineId, r.projectId, n.request ?? null, n.source ?? null);
-      if (existing) return { message: parse(existing.data), created: false };
+      if (existing) return { message: readStored(c, existing.data), created: false };
       const { seq } = c
         .query<{ seq: number }, [string, string]>(
           "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2",
@@ -335,27 +335,7 @@ export class Chat {
   /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
   private answers(c: Database, m: ChatMessage): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
-    const { machineId, projectId } = m.projectRef;
-    let latest: number | null | undefined;
-    let many: boolean | undefined;
-    markAnswers(m, (id) => {
-      const row = c.query<{ data: string }, [number]>("SELECT data FROM chat_messages WHERE n = ?1").get(numberOf(id));
-      const answered = row ? parse(row.data) : undefined;
-      latest ??= c
-        .query<{ seq: number | null }, [string, string, number]>(
-          `SELECT MAX(seq) AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
-           AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
-        )
-        .get(machineId, projectId, m.seq)?.seq;
-      many ??=
-        (c
-          .query<{ n: number }, [string, string]>(
-            `SELECT COUNT(DISTINCT json_extract(data, '$.person.personId')) AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-             AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
-          )
-          .get(machineId, projectId)?.n ?? 0) > 1;
-      return answerFor(m, answered, latest ?? undefined, many);
-    });
+    markAnswers(m, answerFinder(c, m));
   }
 
   /**
@@ -518,7 +498,7 @@ export class Chat {
 
   private one(sql: string, ...params: (string | number | null)[]): ChatMessage | undefined {
     const row = this.db.conn.query<{ data: string }, (string | number | null)[]>(sql).get(...params);
-    return row ? parse(row.data) : undefined;
+    return row ? readStored(this.db.conn, row.data) : undefined;
   }
 
   private many(sql: string, ...params: (string | number | null)[]): ChatMessage[] {
@@ -527,7 +507,7 @@ export class Chat {
       .all(...params)
       .flatMap((row) => {
         try {
-          return [parse(row.data)];
+          return [readStored(this.db.conn, row.data)];
         } catch {
           return [];
         }
@@ -639,7 +619,7 @@ export class Chat {
     return this.db.transaction((c: Database) => {
       const row = c.query<{ data: string }, [number]>("SELECT data FROM chat_messages WHERE n = ?1").get(n);
       if (!row) return undefined;
-      const message = parse(row.data);
+      const message = readStored(c, row.data);
       if (!f(message)) return undefined;
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), n);
       if (!this.db.readonly) showIndexed(c, n, message);
@@ -877,7 +857,7 @@ export class Chat {
         : before !== undefined
           ? exists(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq >= ?3 AND ${VISIBLE_SQL}) AS e`, before)
           : false;
-    return { messages: rows.map((row) => parse(row.data)), moreBefore, moreAfter };
+    return { messages: rows.map((row) => readStored(this.db.conn, row.data)), moreBefore, moreAfter };
   }
 
   /**
@@ -948,7 +928,7 @@ export class Chat {
       `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND ${VISIBLE_SQL}) AS e`,
       rows[rows.length - 1]?.seq ?? seq,
     );
-    return { messages: rows.map((row) => parse(row.data)), moreBefore, moreAfter };
+    return { messages: rows.map((row) => readStored(this.db.conn, row.data)), moreBefore, moreAfter };
   }
 
   /**
