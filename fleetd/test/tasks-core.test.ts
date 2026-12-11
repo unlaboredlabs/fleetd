@@ -352,3 +352,101 @@ test("the nightly sweep removes old worktrees, keeps one holding work and tells 
   expect(await cancelClosedQueued(k.t)).toBe(1);
   expect(k.t.get("T4")?.result?.tail).toBe("Cancelled: its order W1 is closed.");
 });
+
+test("a watchdog-stalled agent with a queued steer resumes as promised instead of failing as requested", async () => {
+  const { applyMachineEvent, newShellState, transitionEvent } = await import("../src/hub/executor/shell_mapper.ts");
+  const k = tasksKit();
+  void k.t.run();
+  await k.spawn("Snapshot boot");
+  k.ports.runs.set("s1", "r1");
+
+  const shell = newShellState();
+  const baseRow = (minute: number, latestRun: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({
+      sessionId: "s1",
+      projectId: "p1",
+      title: "Snapshot boot",
+      status: "running",
+      model: "gemini-4-neon",
+      effort: "xhigh",
+      runtimeMode: "full-access",
+      createdAt: "2026-12-11T00:00:00.000Z",
+      updatedAt: `2026-12-11T00:${String(minute).padStart(2, "0")}:00.000Z`,
+      latestRun,
+      ...extra,
+    }) as import("../src/shared/sessions.ts").SessionSummary;
+  const feed = (seq: number, summary: import("../src/shared/sessions.ts").SessionSummary) => {
+    const applied = applyMachineEvent(shell, seq, { type: "session_updated", ...summary }, {
+      machineId: "lab-a",
+      now: new Date(k.clock.ms).toISOString(),
+      stored: new Map(),
+      baseline: false,
+    });
+    for (const tr of applied.transitions) {
+      const ev = transitionEvent(tr, shell.threads.get("s1")!, "lab-a");
+      k.thread(ev.type as never, "s1", (ev.data ?? {}) as Record<string, unknown>);
+    }
+  };
+
+  // Run r1 is active and steer r2 is queued behind it.
+  feed(1, baseRow(16, { id: "r1", status: "running", ordinal: 1 }, { activeRunId: "r1" }));
+  feed(2, baseRow(19, { id: "r2", status: "queued", ordinal: 2 }, { activeRunId: "r1" }));
+
+  // Watchdog detects the stall on r1: task queues for automatic recovery.
+  k.thread("thread.failed", "s1", {
+    status: "failed",
+    runId: "r1",
+    reason: "stalled",
+    inTool: false,
+    error: { class: "stalled", message: "no progress for 601 s outside a tool, so fleetd interrupted it" },
+  });
+  await until(() => k.t.get("T1")?.state === "queued" && k.t.get("T1")?.recovery?.nextAt !== undefined);
+  const queued = k.t.get("T1") as Task;
+  expect(queued.recovery).toMatchObject({ count: 1, lastCause: "stalled", mode: "resume", max: 3 });
+
+  // Watchdog's interrupt withdraws queued r2 first (reverting latestRun to r1), then ends r1 as requested/watchdog.
+  feed(3, baseRow(35, { id: "r1", status: "running", ordinal: 1 }, { activeRunId: "r1" }));
+  feed(
+    4,
+    baseRow(
+      36,
+      {
+        id: "r1",
+        status: "interrupted",
+        ordinal: 1,
+        end: "requested",
+        endedBy: "watchdog",
+        failure: { class: "process_exited", message: "watchdog", retries: 0 },
+      },
+      { status: "interrupted" },
+    ),
+  );
+  // Even a stale thread.started naming the dead run r1 itself must not cancel recovery.
+  k.thread("thread.started", "s1", { status: "running", runId: "r1" });
+  k.thread("thread.interrupted", "s1", {
+    status: "interrupted",
+    runId: "r1",
+    endCause: "requested",
+    error: { class: "process_exited", message: "watchdog" },
+  });
+  // Flush the follower past T1's events deterministically (no sleep) via a sentinel task on s2.
+  await k.spawn("Sentinel", "read");
+  k.ports.runs.set("s2", "s2-r1");
+  k.thread("thread.completed", "s2", { runId: "s2-r1", endCause: "completed" });
+  await until(() => k.t.get("T2")?.state === "done");
+
+  // Task must still be queued to resume, never flipped to failed/requested.
+  const stillQueued = k.t.get("T1") as Task;
+  expect(stillQueued.state).toBe("queued");
+  expect(stillQueued.recovery?.nextAt).toBeDefined();
+  expect(stillQueued.result).toBeUndefined();
+
+  // Once the recovery delay elapses, fleetd resumes it automatically.
+  k.clock.ms = Date.parse(stillQueued.recovery!.nextAt!) + 1000;
+  k.t.retrySoon();
+  await until(() => k.t.get("T1")?.state === "running");
+  const resumed = k.ports.sends.at(-1);
+  expect(resumed?.thread).toEqual({ machineId: "lab-a", threadId: "s1" });
+  expect(resumed?.message).toContain("no progress for 601 s outside a tool");
+  k.hub.shutdown.abort();
+});

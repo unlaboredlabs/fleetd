@@ -188,9 +188,9 @@ export function hubWatch(hub: Hub): WatchPort {
   const waitsToStart = (r: { machineId: string; threadId: string }): boolean => {
     const tracked = ex().tracked(r);
     if (tracked?.activeRunId === undefined) return false;
-    if (tracked.runId === tracked.activeRunId) return tracked.activeRunStarting;
     const status = ex().views.runStatus(r, tracked.activeRunId);
-    return status === "queued" || status === "starting";
+    if (status !== undefined) return status === "queued" || status === "starting";
+    return tracked.activeRunStarting;
   };
   const isLeadThread = (machineId: string, threadId: string): boolean => {
     try {

@@ -167,3 +167,50 @@ test("a waiting permission with a long or escaping-heavy summary stays within MA
   });
 });
 
+test("a queued run behind an active run and its withdrawal on interrupt emit no spurious thread.started", () => {
+  const state = beforeTurns();
+  const events: [string, string | undefined, string | undefined][] = [];
+  const push = (seq: number, s: SessionSummary) => {
+    const applied = applyMachineEvent(state, seq, updated(s), { machineId: MACHINE, now: NOW, stored: new Map(), baseline: false });
+    for (const tr of applied.transitions) {
+      const ev = transitionEvent(tr, state.threads.get(tr.threadId)!, MACHINE);
+      const data = ev.data as Record<string, unknown>;
+      events.push([ev.type, data.runId as string | undefined, data.endCause as string | undefined]);
+    }
+  };
+  // Active run r1 starts, then steer r2 is queued behind it.
+  push(BEFORE + 1, running("c", 1, "r1", 1));
+  push(BEFORE + 2, row("c", 2, run("r2", "queued", 2), { status: "running", activeRunId: "r1" }));
+  // Watchdog interrupts: queued r2 ends withdrawn first, so settle() reverts latestRun back to r1 while r1 is still running.
+  push(BEFORE + 3, running("c", 3, "r1", 1));
+  // Active run r1 then ends interrupted by the watchdog.
+  push(
+    BEFORE + 4,
+    row("c", 4, run("r1", "interrupted", 1, { end: "requested", endedBy: "watchdog", failure: { class: "process_exited", message: "watchdog", retries: 0 } }), {
+      status: "interrupted",
+    }),
+  );
+  expect(events).toEqual([
+    ["thread.started", "r1", undefined],
+    ["thread.interrupted", "r1", "requested"],
+  ]);
+
+  // When a queued steer r4 genuinely takes over from r3, thread.started fires once r4 becomes active.
+  events.length = 0;
+  push(BEFORE + 5, running("c", 5, "r3", 3));
+  push(BEFORE + 6, row("c", 6, run("r4", "queued", 4), { status: "running", activeRunId: "r3" }));
+  push(BEFORE + 7, running("c", 7, "r4", 4));
+  push(BEFORE + 8, row("c", 8, run("r4", "completed", 4, { end: "completed" }), { status: "idle" }));
+  expect(events).toEqual([
+    ["thread.started", "r3", undefined],
+    ["thread.started", "r4", undefined],
+    ["thread.completed", "r4", "completed"],
+  ]);
+
+  // Queueing behind a starting run preserves activeRunStarting until the active run itself leaves starting.
+  push(BEFORE + 9, row("d", 9, run("d1", "starting", 1), { status: "running", activeRunId: "d1" }));
+  expect(state.threads.get("s-d")?.activeRunStarting).toBe(true);
+  push(BEFORE + 10, row("d", 10, run("d2", "queued", 2), { status: "running", activeRunId: "d1" }));
+  expect(state.threads.get("s-d")?.activeRunStarting).toBe(true);
+});
+
