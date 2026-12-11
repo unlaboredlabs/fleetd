@@ -66,6 +66,7 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
       const start = JSON.parse(readFileSync(started, "utf8")) as { env: Record<string, string> };
       return {
         auth: [JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).authMethod, start.env.GEMINI_API_KEY, start.env.GOOGLE_GEMINI_BASE_URL],
+        compactAt: JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).compactAt,
         env: start.env,
       };
     };
@@ -73,6 +74,10 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
     expect(r4.auth).toEqual(["gemini-api-key", "team-key", "https://gw.devbox.example"]);
     // Workspace Gemini key and endpoint do not leak into shell commands when the bot hasn't set them.
     expect(shellOf(r4.env, ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"])).toEqual([undefined, undefined]);
+    // A writer's agy compacts at 200k, as Claude's writers do, not past 540k as `agy acp` does by itself: its host
+    // sends agy's `/compact` at that size (host/acp.ts), and agy is told the size too, should it read it.
+    expect(r4.compactAt).toBe(200_000);
+    expect(r4.env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("200000");
 
     // A bot's own GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL never hijack agy, and reach bash commands via BASH_ENV.
     await ok("project_env", {
