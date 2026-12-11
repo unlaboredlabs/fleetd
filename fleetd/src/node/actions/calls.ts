@@ -10,6 +10,7 @@ import { readConfig } from "../config.ts";
 import { adopt } from "../secrets/adopt.ts";
 import { exportable, HARNESS_AUTH_VARS, projectSecrets, projectVars } from "../secrets/env.ts";
 import { seal } from "../../shared/sealed_box.ts";
+import { NO_HTTPS } from "../../shared/model_endpoint.ts";
 import type { ClaudeAccount, VaultImportCandidate, VaultImportError } from "../../shared/contracts.ts";
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
@@ -313,7 +314,8 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       const via: { fetcher: Fetcher; ms?: number } = endpoint === undefined ? { fetcher: fetch } : endpointFetch(endpoint);
       const silent = endpoint === undefined ? undefined : await endpointSilent(endpoint, via.fetcher, via.ms);
       if (silent !== undefined) {
-        const hint = await silentHint(endpoint!);
+        // A TLS mismatch says what to change itself: no "check that it runs" after it.
+        const hint = silent.startsWith(NO_HTTPS) ? undefined : await silentHint(endpoint!);
         return { kind: "claude_account_tested", ok: false, error: new Masker(account.secrets).text(hint ? `${silent}: ${hint}` : silent) };
       }
       try {

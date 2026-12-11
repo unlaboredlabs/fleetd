@@ -361,8 +361,8 @@ export function providerModels(home: string, provider: AiCompany = "claude", fet
 
 export const ENDPOINT_PROBE_MS = 5_000;
 
-/** Why the hub's endpoint `base` doesn't answer at all within `ms`, by its host; none when it answers anything, even an
- * error status. Sends no key: a Test says first whether the endpoint is there, before claude's own words about it. */
+/** Why the hub's endpoint `base` doesn't answer at all within `ms`, by its host (or `tlsMismatch`'s plain words when an
+ * https `base` speaks no TLS); none when it answers anything, even an error status. Sends no key: a Test says first whether the endpoint is there, before claude's own words about it. */
 export async function endpointSilent(base: string, fetcher: Fetcher = fetch, ms = ENDPOINT_PROBE_MS): Promise<string | undefined> {
   let host = base;
   try {
@@ -373,6 +373,8 @@ export async function endpointSilent(base: string, fetcher: Fetcher = fetch, ms 
     await response.body?.cancel();
     return undefined;
   } catch (error) {
+    const tls = tlsMismatch(base, error);
+    if (tls !== undefined) return tls;
     const why = (error as Error).name === "TimeoutError" ? `no answer within ${ms / 1000}s` : (error as Error).message;
     return `the endpoint ${host} doesn't answer (${why})`;
   }
@@ -425,7 +427,7 @@ export async function tryAccount(binary: string, env: Env, accountVars: Vars): P
 /** Why a call to `base` got no answer, as `who` "didn't answer", or in plain words when an https `base` speaks no TLS. */
 export const unanswered = (who: string, base: string, error: unknown): string => {
   const said = error instanceof Error ? error.message : String(error);
-  return tlsMismatch(base, said) ?? `${who} didn't answer: ${said}`;
+  return tlsMismatch(base, error) ?? `${who} didn't answer: ${said}`;
 };
 
 /** An account's Test where no Claude Code runs (the hub's runner, whose agents' Claude Code is in their boxes): the

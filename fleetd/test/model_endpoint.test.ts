@@ -2,7 +2,9 @@
 // an https endpoint whose server speaks plain http said so plainly.
 import { expect, test } from "bun:test";
 import { endpointProblem, tlsMismatch } from "../src/shared/model_endpoint.ts";
-import { unanswered } from "../src/node/actions/accounts.ts";
+import { createConnection, type Socket } from "node:net";
+import { endpointSilent, unanswered } from "../src/node/actions/accounts.ts";
+import { dialFetch } from "../src/node/sandbox/tailnet_fetch.ts";
 
 test("plain http only on this machine, a LAN or a tailnet; https anywhere", () => {
   const own = [
@@ -51,6 +53,34 @@ test("an https endpoint that speaks plain http says to try http://, by its port"
     );
     expect(unanswered(base, base, error)).toBe(`This server doesn't speak https on port ${server.port}. Try http://127.0.0.1:${server.port}/v1 instead.`);
     expect(unanswered(base, base, new Error("ECONNREFUSED"))).toBe(`${base} didn't answer: ECONNREFUSED`);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a hosted runner's tailnet call (node:tls) and the endpoint probe say it as plainly", async () => {
+  // node:tls under Bun: message "error:100000f7:SSL routines:OPENSSL_internal:WRONG_VERSION_NUMBER", code ERR_SSL_….
+  const boring = Object.assign(new Error("error:100000f7:SSL routines:OPENSSL_internal:WRONG_VERSION_NUMBER"), { code: "ERR_SSL_WRONG_VERSION_NUMBER" });
+  expect(tlsMismatch("https://devbox.local:8317/v1", boring)).toBe("This server doesn't speak https on port 8317. Try http://devbox.local:8317/v1 instead.");
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") });
+  try {
+    const base = `https://127.0.0.1:${server.port}/v1`;
+    const plain = `This server doesn't speak https on port ${server.port}. Try http://127.0.0.1:${server.port}/v1 instead.`;
+    const dial = dialFetch(
+      (host, port) =>
+        new Promise<Socket>((resolve, reject) => {
+          const socket = createConnection({ host, port }, () => resolve(socket));
+          socket.once("error", reject);
+        }),
+    );
+    const error = await dial(`${base}/models`).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(unanswered(base, base, error)).toBe(plain);
+    // A Claude key's Test probes the endpoint first: its silence is worded the same, by fetch and by the tailnet.
+    expect(await endpointSilent(base)).toBe(plain);
+    expect(await endpointSilent(base, dial)).toBe(plain);
   } finally {
     server.stop(true);
   }
