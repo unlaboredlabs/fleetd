@@ -33,10 +33,14 @@ const at = (url: string) => new URL(url, `http://127.0.0.1:${server.port}/app`).
 
 test("a link fetches the file with its length, and from a byte on", async () => {
   const id = await fileId();
+  // The hub's clock is real here: the link's few minutes start at a moment between these two readings.
+  const before = hub.clock.now();
   const out = link(hub, me, { projectRef: app, attachmentId: id });
+  const after = hub.clock.now();
   expect([out.attachmentId, out.name, out.mime, out.bytes]).toEqual([id, "launch video.zip", "application/zip", zip.length]);
   expect(out.url).toMatch(/^files\/[0-9a-f]{64}$/u);
-  expect(out.expiresAtMs).toBe(hub.clock.now() + FILE_LINK_MS);
+  expect(out.expiresAtMs).toBeGreaterThanOrEqual(before + FILE_LINK_MS);
+  expect(out.expiresAtMs).toBeLessThanOrEqual(after + FILE_LINK_MS);
 
   const whole = await fetch(at(out.url));
   expect(whole.status).toBe(200);
