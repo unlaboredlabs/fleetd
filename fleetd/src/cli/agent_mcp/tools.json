@@ -218,7 +218,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Open and start an order. Without workstreamId it opens one from text (the human's words) and this brief, even with every order closed; with workstreamId it sets or edits that order's brief. For another bot's ask give asked (its N<n>): the asker hears when it lands. steps, when your digest asks for them: user steps, e.g. {text: \"open Settings › AI, click Sign in on Claude: the row shows Connected\"}; hidden: true keeps one from agents.",
+   "description": "Open and start an order. Without workstreamId it opens one from text (the human's words) and this brief, even with every order closed; with workstreamId it sets or edits that order's brief. For another bot's ask give asked (its N<n>): the asker hears when it lands. steps, when your digest asks for them: user steps the sample bots can do, e.g. {text: \"open the storefront bot, type a message, click Send: it shows in the chat\"}; hidden: true keeps one from agents.",
    "inputSchema": {
     "properties": {
      "asked": {
