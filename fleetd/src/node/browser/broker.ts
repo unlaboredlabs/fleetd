@@ -620,8 +620,7 @@ export class BrowserBroker {
     };
     session.outgoingHook = outgoing;
     session.recording = { to: recording, steps: this.steps_ };
-    if (recording.boxVideoPort) entry.browser.rtcLink?.recordPort(recording.boxVideoPort, session.offsetMs() > 0, session.offsetMs());
-    else entry.browser.rtcLink?.record(Boolean(recording.video));
+    entry.browser.rtcLink?.record(Boolean(recording.video));
     entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
     this.watchDrop(thread, entry);
@@ -667,11 +666,7 @@ export class BrowserBroker {
       entry.gen += 1;
       entry.browser = { ...again, handle };
       entry.rtcPeers?.clear();
-      if (entry.session.recording?.to.boxVideoPort) {
-        again.rtcLink?.recordPort(entry.session.recording.to.boxVideoPort, true, entry.session.offsetMs());
-      } else {
-        again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
-      }
+      again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
@@ -777,7 +772,6 @@ export class BrowserBroker {
       if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
       open.legacy.release();
     }
-    open.browser.rtcLink?.recordPort(null);
     const r = session.recording;
     const endedAt = new Date().toISOString();
     if (!r) {
@@ -1029,17 +1023,12 @@ export class BrowserBroker {
     });
   }
 
-  /** An app's screen peer (`browser_rtc`): answered in the box by `box-browser-rtc` when available. */
+  /** An app's screen peer (`browser_rtc`): answered in the box by `box-browser-rtc` when the session is boxed.
+   * Returns `false` when the session isn't boxed (or isn't here), so the node's own `Peers` can answer it. */
   rtc(frame: BrowserRtcFrame): boolean {
     const entry = this.entryById(frame.sessionId);
-    if (!entry) return false;
-    if (entry.browser.rtcLink) {
-      entry.browser.rtcLink.rtc({ peer: frame.peer, offer: frame.offer, input: frame.input });
-      return true;
-    }
-    if (frame.offer !== undefined) {
-      this.host.send({ t: "browser_rtc", sessionId: frame.sessionId, peer: frame.peer, error: "this screen takes no peer here", closed: true });
-    }
+    if (!entry?.browser.rtcLink) return false;
+    entry.browser.rtcLink.rtc({ peer: frame.peer, offer: frame.offer, input: frame.input });
     return true;
   }
 

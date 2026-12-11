@@ -14,7 +14,6 @@ import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../..
 import { Peers } from "../rtc/index.ts";
 import { attachBytes } from "../screen/live.ts";
 import { jpegSize } from "./fit.ts";
-import { MkvVideo } from "./recording.ts";
 
 const WAIT_MS = 30_000;
 const BRIDGE_ID_START = 2_000_000_000;
@@ -84,54 +83,10 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
     let head: Buffer = Buffer.alloc(0);
     let control: BrowserControl = "agent";
     let recording = false;
-    let localVideo: MkvVideo | undefined;
-    let localVideoSock: Socket | undefined;
-    let localVideoTicker: ReturnType<typeof setInterval> | undefined;
-    let localVideoStart = 0;
     let url: string | undefined;
     let seq = 0;
     let bridgeId = BRIDGE_ID_START;
     const pendingBridgeIds = new Set<number>();
-
-    const stopLocalVideo = (atMs?: number) => {
-      if (localVideoTicker) {
-        clearInterval(localVideoTicker);
-        localVideoTicker = undefined;
-      }
-      const v = localVideo;
-      localVideo = undefined;
-      if (v) void v.finish(atMs ?? Math.max(0, Date.now() - localVideoStart)).catch(() => {});
-      try {
-        localVideoSock?.end();
-      } catch {}
-      localVideoSock = undefined;
-    };
-
-    const startLocalVideo = (recordPort: number, continued = false, offsetMs = 0) => {
-      stopLocalVideo();
-      localVideoStart = Date.now() - Math.max(0, offsetMs);
-      const vs = connect({ host: "127.0.0.1", port: recordPort, noDelay: true });
-      localVideoSock = vs;
-      vs.on("error", () => {
-        if (localVideoSock === vs) localVideoSock = undefined;
-      });
-      localVideo = new MkvVideo(
-        [1280, 800],
-        {
-          write: (chunk: Uint8Array) => {
-            if (!vs.destroyed && vs.writable) vs.write(chunk);
-          },
-          end: async () => {
-            vs.end();
-            return undefined;
-          },
-        },
-        { continued },
-      );
-      localVideoTicker = setInterval(() => {
-        localVideo?.tick(Math.max(0, Date.now() - localVideoStart));
-      }, 1000);
-    };
 
     const sendHolder = (type: number, body: Buffer | Uint8Array) => {
       if (!s.destroyed) s.write(pack(type, body));
@@ -173,12 +128,6 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
           return;
         }
         if (typeof msg.record === "boolean") recording = msg.record;
-        if (typeof msg.recordPort === "number" && Number.isInteger(msg.recordPort) && msg.recordPort > 0) {
-          recording = false;
-          const offsetMs = typeof msg.recordOffsetMs === "number" && Number.isFinite(msg.recordOffsetMs) ? msg.recordOffsetMs : 0;
-          startLocalVideo(msg.recordPort, msg.recordContinued === true, offsetMs);
-        }
-        if (msg.recordPort === null) stopLocalVideo();
         if (typeof msg.url === "string") url = msg.url;
         if ("watch" in msg) {
           const w = msg.watch as BrowserWatchFrame | null;
@@ -210,7 +159,6 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
           };
           if (parsed.method === "Page.screencastFrame" && typeof parsed.params?.data === "string") {
             const jpeg = Buffer.from(parsed.params.data, "base64");
-            if (localVideo) localVideo.frame(jpeg, Math.max(0, Date.now() - localVideoStart));
             const sz = jpegSize(jpeg);
             let relay = true;
             if (sz) {
@@ -274,14 +222,8 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
           if (msg.length > 0) handleChromeMessage(msg);
         }
       });
-      c.on("close", () => {
-        stopLocalVideo();
-        finish();
-      });
-      c.on("error", () => {
-        stopLocalVideo();
-        finish();
-      });
+      c.on("close", finish);
+      c.on("error", finish);
     };
 
     s.on("data", (chunk: Buffer) => {

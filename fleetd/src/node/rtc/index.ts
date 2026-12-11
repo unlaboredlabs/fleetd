@@ -346,6 +346,7 @@ export function start(node: Node, make?: ConstructorParameters<typeof Peers>[1])
   const screens = link.handler("browser_watch");
   const input = link.handler("browser_input");
   const control = link.handler("browser_control");
+  const boxRtc = link.handler("browser_rtc");
   const ctx = () => link.current;
   const p = new Peers(
     {
@@ -362,7 +363,10 @@ export function start(node: Node, make?: ConstructorParameters<typeof Peers>[1])
     make,
   );
   link.on("browser_watch", (frame, c) => screens?.({ ...(p.fromHub(frame as unknown as BrowserWatchFrame) as object), t: "browser_watch" } as never, c));
-  link.on("browser_rtc", (frame) => void p.rtc(frame as unknown as BrowserRtcFrame));
+  link.on("browser_rtc", (frame, c) => {
+    if ((boxRtc?.(frame, c) as unknown) === true) return;
+    void p.rtc(frame as unknown as BrowserRtcFrame);
+  });
   link.on("browser_control", (frame, c) => {
     p.fromHubControl(frame as unknown as BrowserControlFrame);
     return control?.(frame, c);

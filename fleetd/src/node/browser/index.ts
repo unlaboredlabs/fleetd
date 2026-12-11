@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
 import { signinsKept } from "../actions/signins.ts";
 import { findChrome, install as installChrome, installDir, Kept, keptDir, type Launched, launch, Pool, wipeDir } from "./chrome.ts";
-import type { BrowserControlFrame, BrowserInputFrame, BrowserWatchFrame } from "../../shared/screens_wire.ts";
+import type { BrowserControlFrame, BrowserInputFrame, BrowserRtcFrame, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import { CAP_BROWSER, CAP_SESSION_END, CAP_SESSION_HOST, CAP_SESSION_SEAL } from "../../shared/screens_wire.ts";
 import { HUB_CAP } from "../wire.ts";
 import {
@@ -442,6 +442,7 @@ export function start(node: Node, given?: Broker): Broker {
   onHub(node, "browser_watch", (f) => b.watch(f as unknown as BrowserWatchFrame));
   onHub(node, "browser_input", (f) => b.input(f as unknown as BrowserInputFrame));
   onHub(node, "browser_control", (f) => b.control(f as unknown as BrowserControlFrame));
+  node.area("link").on("browser_rtc", (f) => b.rtc(f as unknown as BrowserRtcFrame));
   node.area("items").on((thread, item) => void b.item(thread, item));
   // As the Rust node lists them for its sessions (node/link.rs `hello`): live view and takeover, hosting a session for
   // an agent elsewhere (sealed to this node), and ending a screen whose task ended. The agents' Mac lists them too
