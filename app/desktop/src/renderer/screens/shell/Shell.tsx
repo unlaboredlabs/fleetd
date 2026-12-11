@@ -37,6 +37,7 @@ import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { useAdministers } from "../admin/role";
+import { FirstOpen } from "../start/firstOpen";
 import { asksFirst } from "../start/kept";
 import { display } from "../../../shared/shortcuts";
 import s from "./shell.module.css";
@@ -65,8 +66,6 @@ const JUMPS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 // The empty home: setup's welcome for an admin while a required step is left, else Get started.
 const FirstRun = lazy(() => import("../setup/FirstRun").then((m) => ({ default: m.FirstRun })));
-// The first open of a self-hosted workspace, which may go to Get started instead (start/firstOpen.tsx), in FirstRun's chunk.
-const FirstOpen = lazy(() => import("../setup/FirstRun").then((m) => ({ default: m.FirstOpen })));
 
 /** The project `#/` opens, kept across launches: the app opens where you left it. */
 const LAST_PROJECT = "fleetd.lastProject";
@@ -237,12 +236,26 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const base = sheet ? { ...beneath, at: route.at } : route;
   const named = useNamesHub();
   const own = sheet || named;
-  // The first time this app opens a self-hosted workspace with a bot, its chat draws at once while beside it Status is
-  // asked whether Get started opens instead (start/firstOpen.tsx); going to a screen other than a chat ends the asking.
+  // The first time this app opens a self-hosted workspace with a bot, its chat loads unseen while Status is asked
+  // whether Get started opens instead (start/firstOpen.tsx), so neither flashes before the other; a workspace this app
+  // has opened before draws its chat at once. Going to a screen other than a chat ends the asking.
   const scope = useHub();
-  const [firstOpen, setFirstOpen] = useState(() => asksFirst(scope, base.id === "home", readLast(route.at) !== null));
-  const firstOpenDone = useCallback(() => setFirstOpen(false), []);
-  const asking = firstOpen && (base.id === "home" || base.id === "project") && projects?.some((p) => p.hub === route.at) === true;
+  // "ask" while it's asked; "start" once Get started is on its way, the chat still unseen until the route is there.
+  const [firstOpen, setFirstOpen] = useState<"ask" | "start" | false>(() => (asksFirst(scope, base.id === "home", readLast(route.at) !== null) ? "ask" : false));
+  const firstOpenDone = useCallback((start: boolean) => setFirstOpen(start ? "start" : false), []);
+  const onChat = (base.id === "home" || base.id === "project") && projects?.some((p) => p.hub === route.at) === true;
+  const asking = firstOpen === "ask" && onChat;
+  const unseen = firstOpen !== false && onChat;
+  // Get started reached: the chat is seen again whenever it's next opened.
+  if (firstOpen === "start" && !onChat) setFirstOpen(false);
+  // Its composer couldn't take the focus while it loaded unseen: once the chat shows, it does.
+  const wasUnseen = useRef(false);
+  useEffect(() => {
+    if (wasUnseen.current && !unseen && onChat && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>("[data-composer] textarea")?.focus({ preventScroll: true });
+    }
+    wasUnseen.current = unseen;
+  }, [unseen, onChat]);
   const homeRow = base.id === "home" && projects !== undefined ? homeProject(own ? projects.filter((p) => p.hub === route.at) : projects, readLast(own ? route.at : undefined)) : null;
   const home: Screen | null = homeRow === null ? null : { id: "project", project: routeOf(homeRow), message: null, at: homeRow.hub };
   const screen: Screen = useMemo(
@@ -490,7 +503,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
               </Suspense>
             ) : null}
           </div>
-          <div className={s.screen} data-held={held || undefined}>
+          <div className={s.screen} data-held={held || undefined} data-asking={unseen || undefined}>
             {stray ? null : shown.id === "home" && projects !== undefined && !projects.some((p) => p.hub === route.at) ? (
               <div data-screen="home.empty" style={{ display: "contents" }}>
                 <Suspense fallback={null}>
@@ -499,11 +512,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
               </div>
             ) : (
               <>
-                {asking ? (
-                  <Suspense fallback={null}>
-                    <FirstOpen onDone={firstOpenDone} />
-                  </Suspense>
-                ) : null}
+                {asking ? <FirstOpen onDone={firstOpenDone} /> : null}
                 <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
                 {shown.id === "project" ? null : (
                   // Keyed by the screen, so going elsewhere after an error opens that screen, not the card.
