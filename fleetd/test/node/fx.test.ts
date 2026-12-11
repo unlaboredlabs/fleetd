@@ -137,6 +137,26 @@ test("a model the account isn't offered: the conversation starts again with a sy
   await run.end();
 });
 
+test("a send while the conversation starts again on the model that runs waits for the new conversation", () => {
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  const spec: AcpSpec = { agent: "fx", cwd: "/tmp", addDirs: [], mcpServers: [], systemPrompt: "You are a fleetd agent.", model: "gpt-7-nova", effort: "high", approval: false, deny: [], allow: [], ask: [], stateFile: "/tmp/unused" };
+  const config = [{ id: "model", category: "model", type: "select", currentValue: "gpt-6.2-sol", options: [{ value: "gpt-6.2-sol" }] }];
+  const d = new AcpDriver(spec, undefined, classify);
+  d.start();
+  d.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentInfo: { version: "0.0.18" } } }), t(100));
+  // The first conversation says the account has no gpt-7-nova: another starts, with Sol in its system prompt.
+  const left = d.line(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { sessionId: "fx-left", configOptions: config } }), t(200));
+  const again = left!.replies.find((r: any) => r.method === "session/new") as any;
+  expect(again.params.systemPrompt[0].text).toContain("The exact model ID is gpt-6.2-sol.");
+  // A send before it answers goes nowhere yet: not to the conversation left behind.
+  const early = d.send("r1", "what model are you", "plain", t(250));
+  expect(early.replies.filter((r: any) => r.method === "session/prompt")).toEqual([]);
+  const ready = d.line(JSON.stringify({ jsonrpc: "2.0", id: again.id, result: { sessionId: "fx-sol", configOptions: config } }), t(300));
+  const prompt = ready!.replies.find((r: any) => r.method === "session/prompt") as any;
+  expect(prompt.params.sessionId).toBe("fx-sol");
+  expect(prompt.params.prompt[0].text).toBe("what model are you");
+});
+
 test("a resumed lead that ran on a fallback model is told again once it runs on the model asked for", async () => {
   // Its account isn't offered GPT-6 Luna at first: it runs on GPT-6.2 Sol, and is told so.
   const first = await Run.fresh({ model: "gpt-6-luna" }, { FX_MODELS: "gpt-6.2-sol" });

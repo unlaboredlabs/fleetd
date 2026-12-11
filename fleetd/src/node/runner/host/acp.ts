@@ -670,6 +670,8 @@ export class AcpDriver {
           // A new conversation, still empty, starts again with that prompt as its own system prompt, so nothing in it
           // names a model that doesn't run. A resumed one is told on its next turn (below).
           if (!this.#resumed && this.#sentSha !== this.#promptSha) {
+            // No send goes to the conversation left behind: they wait for the new one.
+            this.#sessionId = undefined;
             out.replies.push(this.#newSession());
             return;
           }
