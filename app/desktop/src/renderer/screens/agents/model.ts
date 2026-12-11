@@ -1,5 +1,5 @@
-// What the panel's agents show, as plain view data: one project's agents under the orders they work on, the other
-// projects' under their names, each agent's state and where its work is, one line per step of an agent's work, and the work elsewhere
+// What the panel's agents show, as plain view data: one project's agents in one flat list, the other projects' under
+// their names, each agent's state and where its work is, one line per step of an agent's work, and the work elsewhere
 // on the project's repo. Pure, so it is unit-tested.
 import type { AgentRow, ChangeState, ClaimOwner, LaneStatus, RecentLanding, WorkItem, WorkListOutput, WorkStep } from "../../../shared/contracts";
 import type { LiveAgent } from "../../src/data/selectors";
@@ -9,21 +9,16 @@ import type { Line } from "../live/words";
 import { agoText } from "../projects/machineText";
 import { providerName } from "../../../shared/providers";
 
-/** A line above agents: the order they work on, or (under Other projects) their project's name. */
+/** A line above agents under Other projects: their project's name. */
 export interface GroupLine {
-  /** Unique in the list: "project:<key>" or "order:<key>/<workstream>". */
+  /** Unique in the list: "project:<key>". */
   readonly group: string;
   readonly title: string;
-  readonly level: "project" | "order";
+  readonly level: "project";
   /** Its agents, and how many of them wait on you. */
   readonly count: number;
   readonly waiting: number;
 }
-
-/** An order's title by its workstream id; undefined when the board doesn't hold it. */
-export type OrderTitle = (workstreamId: string) => string | undefined;
-
-const noTitles: OrderTitle = () => undefined;
 
 const waits = (a: LiveAgent): boolean => a.row.status === "waiting";
 
@@ -45,33 +40,20 @@ export const projectAgents = (agents: readonly LiveAgent[], project: string): re
   return [...mine.filter(waits), ...mine.filter((a) => !waits(a))];
 };
 
+const working = (a: LiveAgent): boolean => agentState(a.row.status) === "working";
+
+/** Newest start first; by lane after that, so equal starts keep one order. */
+const newestFirst = (a: LiveAgent, b: LiveAgent): number =>
+  (b.row.startedAt ?? "").localeCompare(a.row.startedAt ?? "") || a.row.laneId.localeCompare(b.row.laneId);
+
 /**
- * One project's agents under the orders they work on, each order under a line with its title: the orders with an
- * agent waiting on you first, then by their oldest agent; in each, as `projectAgents`. An agent of no order the board
- * holds goes under "Other agents", a line left out when it would be the only one.
+ * The Agents tab's list: one project's agents in one flat list, no order lines. Those waiting on you first, then those
+ * working now, then the rest (idle on their own Monitor or box, queued, paused); in each, the newest started first. A
+ * row moves only when its status changes part, never as its line updates. Not the lead.
  */
-export const projectGroups = (agents: readonly LiveAgent[], project: string, titleOf: OrderTitle = noTitles): readonly (GroupLine | LiveAgent)[] => {
-  const byOrder = new Map<string, LiveAgent[]>();
-  for (const a of mineOf(agents, project)) {
-    const ws = a.row.workstreamId;
-    const id = ws !== undefined && titleOf(ws) !== undefined ? ws : "";
-    const group = byOrder.get(id);
-    if (group === undefined) byOrder.set(id, [a]);
-    else group.push(a);
-  }
-  const groups = [...byOrder].map(([id, list]) => ({ id, agents: [...list.filter(waits), ...list.filter((a) => !waits(a))] }));
-  // "Other agents" alone heads nothing worth a line: the agents stand on their own.
-  if (groups.length === 1 && groups[0]?.id === "") return groups[0].agents;
-  return waitingFirst(groups).flatMap(({ id, agents: list }) => [
-    {
-      group: `order:${project}/${id}`,
-      title: (id === "" ? undefined : titleOf(id)) ?? "Other agents",
-      level: "order" as const,
-      count: list.length,
-      waiting: list.filter(waits).length,
-    },
-    ...list,
-  ]);
+export const projectList = (agents: readonly LiveAgent[], project: string): readonly LiveAgent[] => {
+  const mine = [...mineOf(agents, project)].sort(newestFirst);
+  return [...mine.filter(waits), ...mine.filter((a) => !waits(a) && working(a)), ...mine.filter((a) => !waits(a) && !working(a))];
 };
 
 /**

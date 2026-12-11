@@ -81,13 +81,15 @@ export interface MarkdownProps {
   breaks?: boolean;
   /** Structured mentions carried by a chat message: matching `@Name` tokens render as mention chips. */
   mentions?: readonly MarkdownMention[] | undefined;
+  /** A report (a Markdown artifact): ```chart, ```stats, ```heatmap, ```diagram and ```checks fences draw as their blocks. */
+  reports?: boolean;
 }
 
 /**
  * Rendered markdown (GFM: tables, task lists, strikethrough, autolinks). Raw HTML is dropped, never rendered.
  * Memoized on its props, so a message parses once and re-renders of the list around it cost nothing.
  */
-export const Markdown = memo(function Markdown({ source, className, rawToggle, initialRaw = false, blocks = true, breaks = false, mentions }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ source, className, rawToggle, initialRaw = false, blocks = true, breaks = false, mentions, reports = false }: MarkdownProps) {
   const [raw, setRaw] = useState(initialRaw);
   const ready = useParser();
   const body =
@@ -99,7 +101,7 @@ export const Markdown = memo(function Markdown({ source, className, rawToggle, i
       <div className={cx(s.root, !rawToggle && className)} data-text="wrap">
         {/* aria-busy until the parser has loaded, which the QA gate waits out. */}
         {ready ? (
-          <Parsed source={source} blocks={blocks} breaks={breaks} mentions={mentions} />
+          <Parsed source={source} blocks={blocks} breaks={breaks} mentions={mentions} reports={reports} />
         ) : (
           <p className={s.plain} aria-busy="true">
             {plainWords(source, blocks)}

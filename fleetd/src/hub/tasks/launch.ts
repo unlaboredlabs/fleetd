@@ -1,6 +1,6 @@
 // A task's launch as the hub asks a node for it, without the hub (ports.ts and index.ts make the calls): the request
 // and its worktree, the session's workspace, why a start failed, and its request ids.
-import type { MachineId, ProjectRef, RepoId, TaskKind, Task, WorkstreamId } from "../../shared/contracts.ts";
+import type { MachineId, ProjectRef, RepoId, TaskKind, Task, TaskScreens, WorkstreamId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { SessionWorkspace } from "../../shared/sessions.ts";
 import { ExecutorError } from "../executor/error.ts";
@@ -65,6 +65,8 @@ export type LaunchRequest = {
   place?: string;
   /** Its bot's pick of the computer there, exactly; absent: the default. */
   size?: { cpu: number; memGb: number };
+  /** A check on screens: its desktop and verdict tools alone, its app built in setup and opened on its desktop. */
+  screens?: TaskScreens;
 };
 
 export type Worktree = {

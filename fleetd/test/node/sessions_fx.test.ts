@@ -131,6 +131,48 @@ test("OpenAI refusing the key fails the turn in plain words, leaves the machine'
   await until("the next turn to complete", () => (service.store.runs("b1").find((r) => r.id === "r2")?.status === "completed" ? true : undefined));
 });
 
+test("messages sent while fx ran its own subagent go to a new fx at once, and run as sent, never failed", async () => {
+  const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
+  expect((await launch("q1", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the subagent turn to run", () => (summary("q1")?.latestRun?.status === "running" ? true : undefined));
+  // Sent while that turn still runs: it waits behind it, and fx's process ends with that turn (host/acp.ts).
+  for (const runId of ["r2", "r3"]) expect((await call("send", { sessionId: "q1", runId, text: "hi" })).result).toMatchObject({ ok: {} });
+  const seen = new Set<string>();
+  await until("the waiting messages to complete", () => {
+    const statuses = ["r2", "r3"].map((runId) => service.store.runs("q1").find((r) => r.id === runId)?.status);
+    for (const status of statuses) if (status) seen.add(status);
+    return statuses.every((status) => status === "completed") ? true : undefined;
+  });
+  expect(service.store.runs("q1").find((r) => r.id === "r1")).toMatchObject({ status: "failed", failure: { message: expect.stringContaining("subagent") } });
+  expect(seen.has("failed")).toBe(false);
+  // In the order sent.
+  const [r2, r3] = ["r2", "r3"].map((runId) => service.store.runs("q1").find((r) => r.id === runId)!);
+  expect(Date.parse(r2!.endedAt!)).toBeLessThanOrEqual(Date.parse(r3!.startedAt!));
+});
+
+test("a message waiting behind two subagent turns in a row still runs; one withdrawn after its resend is withdrawn", async () => {
+  const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
+  const run = (id: string, runId: string) => service.store.runs(id).find((r) => r.id === runId);
+  // The first message resent also runs a subagent: the one behind it goes to a third fx, not failed.
+  expect((await launch("q2", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the subagent turn to run", () => (summary("q2")?.latestRun?.status === "running" ? true : undefined));
+  for (const [runId, text] of [["r2", "sneak"], ["r3", "hi"]]) expect((await call("send", { sessionId: "q2", runId, text })).result).toMatchObject({ ok: {} });
+  await until("the last message to end", () => (["completed", "failed"].includes(run("q2", "r3")?.status ?? "") ? true : undefined));
+  expect(run("q2", "r2")).toMatchObject({ status: "failed", failure: { message: expect.stringContaining("subagent") } });
+  expect(run("q2", "r3")?.status).toBe("completed");
+  // Withdrawn while it waits, resent, behind a message the new fx runs: it never runs.
+  const gate = join(home.dir, "q3-gate");
+  expect((await launch("q3", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the subagent turn to run", () => (summary("q3")?.latestRun?.status === "running" ? true : undefined));
+  for (const [runId, text] of [["r2", `until ${gate}`], ["r3", "hi"]]) expect((await call("send", { sessionId: "q3", runId, text })).result).toMatchObject({ ok: {} });
+  await until("the resent message to run in the new fx", () => (run("q3", "r2")?.status === "running" ? true : undefined));
+  expect((await call("withdraw", { sessionId: "q3", runId: "r3" })).result).toEqual({ ok: { kind: "withdrawn", cancelled: true } });
+  writeFileSync(gate, "");
+  await until("the running message to complete", () => (run("q3", "r2")?.status === "completed" ? true : undefined));
+  await Bun.sleep(500);
+  expect(run("q3", "r3")?.status).not.toBe("completed");
+});
+
 test("fx refusing to start for want of a ChatGPT sign-in fails the turn as one, in plain words, not as fx going away", async () => {
   const signedOut = { ...config(), baseEnv: { ...config().baseEnv, FX_SIGNED_OUT: "1" } };
   const other = await SessionService.start({ ...signedOut, home: join(home.dir, "node-out") });

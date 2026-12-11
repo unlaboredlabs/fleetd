@@ -59,6 +59,8 @@ export type LaunchOptions = {
   model?: [string, Effort];
   /** Canonical bot ProjectRef when the session runs on a different machine than `projectRef.machineId`. */
   projectRef?: ProjectRef;
+  /** SessionLaunch.desktopStart. */
+  desktopStart?: string;
 };
 
 /** What a project's policy file says about its sessions' claude: `tools.allow` and `tools.deny`. */
@@ -126,6 +128,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(options.place !== undefined ? { place: options.place } : {}),
     ...(options.size !== undefined ? { size: options.size } : {}),
     ...(options.isolated ? { isolated: true } : {}),
+    ...(options.desktopStart !== undefined ? { desktopStart: options.desktopStart } : {}),
   };
   return call;
 }

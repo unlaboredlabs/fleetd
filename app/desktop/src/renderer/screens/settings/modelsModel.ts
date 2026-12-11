@@ -1,10 +1,12 @@
 // Leads' and Agents' picks (Settings › AI's Models, a bot's Models) in words and options: Auto, or a model of a
-// connected company pinned at a reasoning level. The hub lists the models (`ai_picks_get`'s `models`: the newest of
-// each family, a fast mode its own entry, each with the levels it takes); the pickers offer only those.
+// connected company pinned at a reasoning level. The hub lists the models (`ai_picks_get`'s `models`: those switched on
+// in Settings › AI, a fast mode its own entry, each with the levels it takes, and any a pick still names once switched
+// off); the menus offer only those (ModelMenu.tsx).
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort } from "../../../shared/contracts";
 import { effortsOf, nearestBelow } from "../../../shared/efforts";
 
-export const EFFORT_WORD: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+/** A reasoning level as the app writes it, everywhere: low, medium, high, xhigh, max. */
+export const EFFORT_WORD: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 
 const COMPANY_NAME: Record<string, string> = { claude: "Claude", google: "Google Antigravity", openai: "OpenAI" };
 export const companyName = (c: AiCompany): string => COMPANY_NAME[c] ?? c;
@@ -27,6 +29,15 @@ export const modelOf = (models: readonly AiModel[], p: { model: string; fast?: t
 export const nameOf = (models: readonly AiModel[], p: { model: string; fast?: true | undefined }): string =>
   modelOf(models, p)?.name ?? `${p.model}${p.fast === true ? " (fast)" : ""}`;
 
+/**
+ * Why a pick's model is listed though it isn't offered (`ai_picks_get`'s `off`): its company isn't connected now
+ * (`unconnected`, from `ai_models_get`'s `connected`; a connected company may have every model switched off), else it
+ * is off in Settings › AI (switched off, or an added ID removed) and keeps running.
+ */
+export function offWords(model: Pick<AiModel, "company">, unconnected: ReadonlySet<AiCompany>): string {
+  return unconnected.has(model.company) ? `${companyName(model.company)} isn't connected` : "Off in Settings › AI · still runs here";
+}
+
 /** The levels a pinned model takes, lowest first. */
 export const effortsFor = (models: readonly AiModel[], p: { model: string; fast?: true | undefined }): Effort[] => modelOf(models, p)?.efforts ?? effortsOf(p.model);
 
@@ -36,7 +47,7 @@ export function autoWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, p
   return view.autoLead === undefined ? "" : nameOf(view.models, view.autoLead);
 }
 
-/** A pick in a few words: "Auto · Opus 5.5", "GPT-6.2 Sol · High reasoning". */
+/** A pick in a few words: "Auto · Opus 5.5", "GPT-6.2 Sol · high reasoning". */
 export function pickWords(view: Pick<AiPicksGetOutput, "autoLead" | "models">, part: AiPickPart, p: AiPick): string {
   if (!("model" in p)) {
     const more = autoWords(view, part);
@@ -56,21 +67,14 @@ export function pickOf(key: string, models: readonly AiModel[], was: AiPick | un
 }
 
 /**
- * The models a picker lists, by company in the hub's order. One Claude refused for the account says Refused, and why
- * in its hover; picking it again tries it again (Auto skips it meanwhile).
+ * The company a model ID is of, for a pin on one the hub no longer lists, as the hub tells (shared/ai_models.ts
+ * `companyOf`): a runner's prefix, else the ID after the last `/` (`cyber/claude-mythos-5-2` is Claude's).
  */
-export function modelOptions(models: readonly AiModel[], current: AiPick | undefined): { value: string; label: string; textValue: string; group: string; title?: string }[] {
-  const listed = models.map((m) => ({
-    value: modelKey(m),
-    label: m.refused === undefined ? m.name : `${m.name} · Refused`,
-    textValue: m.name,
-    group: companyName(m.company),
-    ...(m.refused === undefined ? {} : { title: m.refused }),
-  }));
-  // A pin on a model the hub no longer lists (its company signed out) still shows as what it is.
-  if (current !== undefined && "model" in current && modelOf(models, current) === undefined) {
-    const name = nameOf(models, current);
-    listed.push({ value: modelKey(current), label: name, textValue: name, group: "Not connected" });
-  }
-  return listed;
+export function guessCompany(id: string): AiCompany {
+  if (id.startsWith("antigravity/")) return "google";
+  if (id.startsWith("openai/")) return "openai";
+  const bare = id.slice(id.lastIndexOf("/") + 1);
+  if (bare.startsWith("gemini-")) return "google";
+  if (bare.startsWith("gpt-")) return "openai";
+  return "claude";
 }

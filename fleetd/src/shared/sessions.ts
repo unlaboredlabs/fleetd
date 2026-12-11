@@ -212,6 +212,10 @@ export type SessionLaunch = {
   /** Its bot's pick of the computer at `place`, exactly: a hosted box's size, or a Local VM's ("local"). Absent: the
    * default there. A node too old for it starts the default; a size its place doesn't come in is refused. */
   size?: { cpu: number; memGb: number };
+  /** A command this machine runs in the session's worktree, on the Linux desktop the session's agent opens, as the
+   * desktop opens: the app a screen check tries (hub/reviews/screens.ts), shown to an agent that has no shell. A node
+   * before it ignores it, and its agent finds no app there. */
+  desktopStart?: string;
 };
 
 /** A launch's account on a provider beside Claude (`google`: Antigravity): `hub` the workspace's key for it (Google: the
@@ -402,6 +406,11 @@ export const RESUME_REFUSED = "the session can't resume: ";
 /** What a node's refusal says when the person's own sign-in a session ran on was removed and it may not go on on the
  * workspace's key (`signed_out`): the hub then waits for a sign-in or the key rather than fail the task. */
 export const SIGNED_OUT_MARK = "sign-in this agent ran on was removed";
+/** What a node's refusal says when work on the workspace's Gemini key starts on a machine that holds none (it was
+ * removed, or never came): `signed_out` too, so the hub waits for the key there rather than fail the task. */
+export const KEY_GONE_MARK = "holds no team Gemini key";
+/** Whether a refused start was refused as signed out (SIGNED_OUT_MARK, KEY_GONE_MARK). */
+export const signedOutRefusal = (message: string) => message.includes(SIGNED_OUT_MARK) || message.includes(KEY_GONE_MARK);
 /** How a relative `project_upsert`'s refusal starts when the folder is another project's. */
 export const FOLDER_TAKEN = "folder taken: ";
 /** How a `folder_make`'s refusal starts when the folder holds something. */
@@ -458,7 +467,12 @@ export type BaseError = { kind: BaseErrorKind; message: string };
 /** Where a writer's worktree branch started. `ref` is Rust's `base_ref`. */
 export type WorktreeBase = { ref: string; sha: string; fetchedAt?: Timestamp; error?: BaseError; forkBehind?: number };
 
-export type ApiModel = { id: string; displayName?: string };
+/**
+ * One model a key's models list names. `chat` when the list itself says it answers a chat turn (Gemini's
+ * `supportedGenerationMethods` has `generateContent`; Anthropic's own Models API lists only Messages models), so Add a
+ * model ID may add it with no test call; absent when the list doesn't say (OpenAI's, a proxy's, an older node's).
+ */
+export type ApiModel = { id: string; displayName?: string; chat?: true };
 
 /** One commit on the default branch's own line. */
 export type GitCommit = {

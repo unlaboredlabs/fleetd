@@ -40,20 +40,42 @@ Two picks decide which, both in **Settings › AI**:
 
 Both start on **Auto**:
 
-- **Leads** on Auto run on the strongest model of a company you've connected: Claude first, then Google Antigravity,
-  then OpenAI.
-- **Agents** on Auto: the lead picks a model for each piece of work. fleetd tells it which models you've connected and
+- **Leads** on Auto run on the strongest model switched on, of a company you've connected: Claude first, then Google
+  Antigravity, then OpenAI.
+- **Agents** on Auto: the lead picks a model for each piece of work. fleetd tells it which models are switched on and
   what each is for: the strongest for design and anything subtle, a faster one for a small, clear change. Reviews run
   on the strongest.
 
-Pick a model instead of Auto to pin it. A reasoning picker appears beside it, offering only the levels that model
-takes. Only the newest model of each family is listed, and only from companies you've connected (owners and admins
-connect them on the same page). A model Claude refused for your account is marked **Refused** until you pick it again.
+Each pick is one menu: **Auto** first, then the models switched on, by company, each by its name. Type to search by
+name, company or ID. The row under the pointer shows the reasoning levels that model takes: click one to pin the model
+at that level, or click the row to keep the level you had. With the keys, ↑ and ↓ move, ← and → change the level, and
+Enter picks. A model Claude refused for your account says so until you pick it again.
+
+### Which models are on {#models-on}
+
+**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see its current models
+from fleetd's own list, only those the workspace's key can use where the company lists them. Older models, aliases and
+routing variants aren't listed; add any of them by ID (below). Each model has a switch. Only
+models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
+Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
+
+To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. When the
+workspace's key has a models list that names the ID as a chat model, fleetd adds it at once, with no paid call: Google's
+list says which models are chat models, and so does Anthropic's own. Otherwise (an image or embedding model, OpenAI's
+list, a proxy's list) it makes one tiny call on it and saves it only if that works; if not, it shows the provider's own words, and says plainly when the
+call was turned down for credit or billing rather than for the ID. An ID behind your proxy's
+routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed. For
+Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-neon`, `openai/cyber/gpt-7`). An added
+ID runs even when the provider's models list leaves it out. **Remove** beside an added ID takes it off the list.
+
+Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
+keeps running on it, and its row says so, as does one on a model no longer listed; one on a company no longer
+connected says that instead.
 
 ### One bot's own {#bot-models}
 
 A bot can override either pick: **Settings › Bots** › *your bot* › Bot, under **AI**. Its pickers start on
-**Workspace's**, which says what the workspace's pick is; picked again, the bot follows the workspace's once more.
+**Workspace's**, which follows the workspace's pick; picked again, the bot follows the workspace's once more.
 
 To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its
 [Instructions](/docs/what-agents-are-told#instructions) under a **Models** heading. Your words win over fleetd's guide.

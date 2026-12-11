@@ -41,12 +41,13 @@ import { executors } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
+import { cheapHelpersOn } from "../project_lead/store.ts";
 import { INSTRUCTIONS } from "../prompts/entry.ts";
 import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { allModels, modelsOn, type ModelsOn } from "./models.ts";
+import { allModels, modelsOn, type ModelsOn, notListed } from "./models.ts";
 import { administrator, profiles } from "./profiles.ts";
 import { cachedServed, refreshServed } from "./served.ts";
 
@@ -259,18 +260,21 @@ const unknownModel = (model: string, fast: boolean) =>
 /**
  * A pick as given, checked: a model fleetd offers and the endpoint serves, at a level it takes (the nearest below
  * otherwise). With `switched`, it is also one switched on in Settings › AI, or `current`'s own model (a pin on a model
- * switched off since keeps taking a new level).
+ * switched off or no longer listed since keeps taking a new level).
  */
 export function checkedPick(pick: AiPick, served?: ServedModels, switched?: ModelsOn, current?: AiPick): AiPick {
   if (!("model" in pick)) return { auto: true };
   const fast = pick.fast === true;
   const key = modelKey(pick.model, fast);
-  if (!known(pick.model, fast, switched?.keys)) throw unknownModel(pick.model, fast);
+  const same = current !== undefined && "model" in current && current.model === pick.model && (current.fast === true) === fast;
+  if (!same && !known(pick.model, fast, switched?.keys)) throw unknownModel(pick.model, fast);
   const custom = switched?.custom.includes(pick.model) === true && !fast;
   const why = custom ? undefined : unservedReason(pick.model, served);
   if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
-  const same = current !== undefined && "model" in current && current.model === pick.model && (current.fast === true) === fast;
   if (switched !== undefined && !switched.enabled.has(key) && !same) {
+    // No switch to turn on: one fleetd no longer lists, unless added by its ID since.
+    const gone = switched.keys.has(key) ? undefined : notListed(pick.model, fast);
+    if (gone !== undefined) throw gone;
     throw new ToolError("invalid", `${shortName(pick.model, fast)} is switched off in ${AI_PAGE}.`, "Switch it on there, or pick one of ai_picks_get's models.");
   }
   const on = pinned(pick);
@@ -353,9 +357,16 @@ export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
   return modelsGuide(new Prompts(hub.db).current(r).instructions.map((i) => i.text));
 }
 
+/** What a lead with its bot's cheap helpers on is told of the routine ladder (tasks/ladder.ts `ledRoutine`): here, as
+ * the lead's tools have no room left in Antigravity's budget for it. */
+export const ROUTINE_LINE =
+  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to the Agents pick.";
+
 /** `modelsText` for the bot `r` now. */
-export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string =>
-  modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served), agentsGuide(hub, r) !== undefined);
+export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string => {
+  const text = modelsText(picks(hub).resolved(r, "agents"), runsOn(hub, r, "agents", served), offered(hub, served), agentsGuide(hub, r) !== undefined);
+  return cheapHelpersOn(hub.db.conn, r) ? `${text.trimEnd()}\n${ROUTINE_LINE}\n` : text;
+};
 
 /** The shipped "Which profile for what", folded from the two shipped profiles' notes: it names profiles that are gone. */
 export const SHIPPED_GUIDE =

@@ -16,6 +16,8 @@ export type Kept = {
   avatarShape?: BotShape;
   /** A person turned its issues-as-orders switch off; absent: on. */
   issueOrdersOff?: true;
+  /** A person turned its check-changes-on-screens switch on; absent: off. */
+  proofByUse?: true;
   /** fleetd's merge train merges its PRs; absent: people do, the default. */
   merges?: "fleetd";
   /** Its PRs merge, then verify; absent: test, then merge, the default. */
@@ -31,6 +33,7 @@ type KeptRow = {
   avatar_color: string | null;
   avatar_shape: string | null;
   issue_orders: number | null;
+  proof_by_use: number | null;
   merges: string | null;
   merge_mode: string | null;
   review_level: string | null;
@@ -43,6 +46,7 @@ function keptFromRow(row: KeptRow): Kept {
   if (row.avatar_color !== null) out.avatarColor = row.avatar_color;
   if (row.avatar_shape !== null) out.avatarShape = row.avatar_shape;
   if (row.issue_orders === 0) out.issueOrdersOff = true;
+  if (row.proof_by_use === 1) out.proofByUse = true;
   if (mergerOf(row.merges) === "fleetd") out.merges = "fleetd";
   if (modeOf(row.merge_mode) === "verify_after") out.mergeMode = "verify_after";
   return out;
@@ -52,7 +56,7 @@ function keptFromRow(row: KeptRow): Kept {
 export function kept(db: Database, r: ProjectRef): Kept | undefined {
   const row = db
     .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, merges, merge_mode, review_level FROM project_settings
+      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, merges, merge_mode, review_level FROM project_settings
          WHERE machine_id = ? AND project_id = ?`,
     )
     .get(r.machineId, r.projectId);
@@ -63,7 +67,7 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
 export function keptAll(db: Database): Map<string, Kept> {
   const rows = db
     .query<KeptRow & { machine_id: string; project_id: string }, []>(
-      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, merges, merge_mode, review_level FROM project_settings`,
+      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, merges, merge_mode, review_level FROM project_settings`,
     )
     .all();
   const out = new Map<string, Kept>();
@@ -85,6 +89,41 @@ export function setIssueOrders(db: Database, r: ProjectRef, on: boolean): void {
     `INSERT INTO project_settings (machine_id, project_id, issue_orders) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET issue_orders = excluded.issue_orders`,
   ).run(r.machineId, r.projectId, on ? null : 0);
+}
+
+/** Whether the bot's changes are checked on screens before they merge (`proofByUse`): off unless turned on. */
+export function proofByUseOn(db: Database, r: ProjectRef): boolean {
+  const row = db
+    .query<{ v: number | null }, [string, string]>("SELECT proof_by_use AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId);
+  return row?.v === 1;
+}
+
+/**
+ * Whether the bot's cheap-helpers switch is on, so its routine jobs start on Sonnet (tasks/ladder.ts): off unless
+ * turned on.
+ */
+export function cheapHelpersOn(db: Database, r: ProjectRef): boolean {
+  const row = db
+    .query<{ v: number | null }, [string, string]>("SELECT cheap_helpers AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId);
+  return row?.v === 1;
+}
+
+/** Turns the bot's check-changes-on-screens switch on or off; off, the default, is kept as none. */
+export function setProofByUse(db: Database, r: ProjectRef, on: boolean): void {
+  db.query(
+    `INSERT INTO project_settings (machine_id, project_id, proof_by_use) VALUES (?1, ?2, ?3)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET proof_by_use = excluded.proof_by_use`,
+  ).run(r.machineId, r.projectId, on ? 1 : null);
+}
+
+/** Turns the bot's cheap-helpers switch on or off; off, the default, is kept as none. */
+export function setCheapHelpers(db: Database, r: ProjectRef, on: boolean): void {
+  db.query(
+    `INSERT INTO project_settings (machine_id, project_id, cheap_helpers) VALUES (?1, ?2, ?3)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET cheap_helpers = excluded.cheap_helpers`,
+  ).run(r.machineId, r.projectId, on ? 1 : null);
 }
 
 /** A row's `merges`: NULL is people, the default for a bot made since who merges was a setting. */

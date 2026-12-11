@@ -161,8 +161,12 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
     layer.chat.open("devbox/storefront");
   });
   await vi.waitFor(() => expect(host.querySelectorAll('[data-entry="message"]').length).toBe(3));
+  // Who `me` is comes with hub_info, which can land after the history: the mark waits for it.
+  await vi.waitFor(() => expect(host.querySelector('[data-entry="message"] [data-mentioned]')).not.toBeNull());
 
   // 1. Teammate bubble mentioning `me` is subtly marked and chips only structured mentions (not plain `@nobody`).
+  // Who you are comes from hub_info, which may answer after the messages render.
+  await vi.waitFor(() => expect(host.querySelector('[data-entry="message"] [data-mentioned]')).not.toBeNull());
   const rows = [...host.querySelectorAll<HTMLElement>('[data-entry="message"]')];
   expect(rows[0]?.querySelector("[data-mentioned]")).not.toBeNull();
   const row0Chips = [...(rows[0]?.querySelectorAll("[data-mention]") ?? [])].map((el) => el.textContent);

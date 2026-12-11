@@ -116,9 +116,9 @@ export function NoProject() {
   );
 }
 
-// ---- Layout A, soft groups (DESIGN.md, Settings): every Settings page is built from these, and has no rows, lines or
-// cards of its own. A section is a quiet label over one soft group; a row is a title and one control at its right
-// end; nothing draws a line between rows. What explains a row or a section is its `hint`; the quiet line under a
+// ---- Settings as a document (DESIGN.md, Settings): every Settings page is built from these, and has no rows, lines or
+// cards of its own. A section is a short title over its rows, apart from the next by room; a row is a title and one
+// control at its right end; nothing draws a line between rows, and a card holds only one self-contained thing. What explains a row or a section is its `hint`; the quiet line under a
 // title (`line`, `intro`) is only for state the person needs now.
 
 const said = (hint: ReactNode): boolean => hint !== undefined && hint !== null && hint !== false && hint !== "";
@@ -175,7 +175,8 @@ function HintWords(props: { id: string; hint: ReactNode }) {
  * section can't be changed). A search or a link for `reveal` lands on it; a section that search finds by an option
  * inside it names itself with `part` instead, so one place is one search result. No `title` when it is the page's
  * first or only section, which the page title names. `aside` sits at the label's right end: a section's plus. `bare`
- * holds what is not rows (a long editor, a form that opens in place) without the group's fill.
+ * holds what is not rows (a long editor, a form that opens in place) as a plain block; `card` puts one self-contained
+ * thing on a card.
  */
 export function SettingsSection(props: {
   title?: string | undefined;
@@ -185,6 +186,11 @@ export function SettingsSection(props: {
   intro?: ReactNode | undefined;
   aside?: ReactNode | undefined;
   bare?: boolean | undefined;
+  /**
+   * The section holds one thing that stands on its own (the workspace's GitHub App, a plan): its rows on a card, a
+   * hairline edge and small corners. Never for a list or a section of settings (DESIGN.md, Cards).
+   */
+  card?: boolean | undefined;
   /**
    * A reveal lands on the section itself, at the top, never on its first control: for a section whose first control
    * acts at once on all it holds (the memory changes' Keep all), where a stray Enter would do too much.
@@ -229,7 +235,7 @@ export function SettingsSection(props: {
         </div>
       ) : null}
       {props.children === undefined || props.children === null || props.children === false ? null : (
-        <div className={props.bare === true ? g.bare : g.group}>{props.children}</div>
+        <div className={props.bare === true ? g.bare : cx(g.group, props.card === true && g.card)}>{props.children}</div>
       )}
     </section>
   );
@@ -313,6 +319,8 @@ export function SwitchRow(props: {
   checked: boolean;
   disabled?: boolean | undefined;
   onCheckedChange: (on: boolean) => void;
+  /** A control before the switch (an added model ID's Remove). */
+  before?: ReactNode | undefined;
 }) {
   const id = useId();
   const hintId = `${id}-hint`;
@@ -328,13 +336,16 @@ export function SwitchRow(props: {
       line={props.line}
       lineTone={props.lineTone}
       control={
-        <Toggle
-          id={id}
-          checked={props.checked}
-          disabled={props.disabled}
-          aria-describedby={said(props.hint) ? hintId : undefined}
-          onCheckedChange={props.onCheckedChange}
-        />
+        <>
+          {props.before}
+          <Toggle
+            id={id}
+            checked={props.checked}
+            disabled={props.disabled}
+            aria-describedby={said(props.hint) ? hintId : undefined}
+            onCheckedChange={props.onCheckedChange}
+          />
+        </>
       }
     />
   );

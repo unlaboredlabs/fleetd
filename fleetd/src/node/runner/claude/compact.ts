@@ -10,7 +10,8 @@
 //   prompt (its standing rules and memory) is never summarized.
 import type { SessionRole } from "../../sessions/types.ts";
 
-/** Context tokens at which a role's session compacts; none for a person's own thread, which keeps claude's default. */
+/** Context tokens at which a role's session compacts; none for a person's own thread, which keeps claude's default.
+ * agy's sessions compact at the same size (../antigravity_spec.ts `compactEnv`). */
 export const COMPACT_AT_WHY: readonly (readonly [readonly [SessionRole, number], string])[] = [
   [
     ["worker", 200_000],

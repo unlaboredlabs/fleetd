@@ -642,7 +642,7 @@ export type AiModel = {
   refused?: string;
 };
 
-/** Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked. */
+/** Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked. */
 export type AiModelAddInput = {
   company: AiCompany;
   /** The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`. Behind a proxy's routing
@@ -1678,7 +1678,22 @@ export type Brief = {
   doneWhen: string[];
   goal: string;
   pointers: string[];
+  /**
+   * What a user will try on screens before its PR merges, in the person's words: 3 to 6, at most 2 hidden. Only for an
+   * order that changes what users see, in a bot that checks changes on screens (`proofByUse`).
+   */
+  steps?: UserStep[];
   why: string;
+};
+
+/**
+ * One step a user takes on screens, with what they should see ("open Settings › AI, click Sign in on Claude, the row
+ * shows Connected"). A hidden one stays in the hub: its order's agents, reviewers, PRs and repo never get it.
+ */
+export type UserStep = {
+  /** Kept from its order's agents and reviewers; at most 2 a brief. */
+  hidden?: boolean;
+  text: string;
 };
 
 /**
@@ -8486,6 +8501,12 @@ export type KnownProjectRowState = "working" | "waiting_on_you" | "blocked" | "i
 export type ProjectRowState = KnownProjectRowState | (string & {});
 
 export type ProjectSetInput = {
+  /**
+   * Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text)
+   * start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in
+   * Settings › AI. An owner's or admin's key only; absent: unchanged.
+   */
+  cheapHelpers?: boolean;
   /** Drop its lead's own profile: its lead switches back to the hub's lead profile at its next idle moment. */
   leadDefault?: boolean;
   /** The profile its lead runs on, switching at its next idle moment, any of the hub's; absent: unchanged. */
@@ -8593,6 +8614,8 @@ export type ProjectSettingsSetInput = {
    * alone.
    */
   issueOrders?: boolean;
+  /** Turns on or off whether its changes are checked on screens before they merge (off by default). A person's alone. */
+  proofByUse?: boolean;
   /** Its agents' computer from now on: one of `computers`, exactly. */
   computer?: ComputerPick;
   /** Drop its pick: its agents are placed and sized by default again. */
@@ -8776,6 +8799,11 @@ export type ProjectSummary = {
    * hub. Absent for a bot with no repo on GitHub, and from an older hub.
    */
   issueOrders?: boolean;
+  /**
+   * Whether its changes are checked on screens before they merge (off unless a person turned it on), from the hub: its
+   * leads write user steps into briefs only while it is on. Absent from an older hub.
+   */
+  proofByUse?: boolean;
   /**
    * The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it
    * was recorded.
@@ -11017,11 +11045,21 @@ export type Task = {
   qa?: boolean;
   /** Why it is queued, e.g. "fleet cap: 40 of 40 running". */
   queuedReason?: string;
+  /**
+   * A review task that tries its order's user steps on the PR's own app, on a Linux desktop, without seeing the code
+   * (the merge train's check on screens): the commands of its repo's `.fleetd/screen-check.json`.
+   */
+  screens?: TaskScreens;
   /** Set once a run of it died (its node stopped, its process was killed, a stall) and fleetd resumed it or will. */
   recovery?: TaskRecovery;
   /** The project's repo it works in; absent for the project's own directory, and on rows an older hub stored. */
   repoId?: RepoId;
   result?: TaskResult;
+  /**
+   * A routine job (a rebase, a conflict fix, a repeat review, PR text) its bot's cheap-helpers switch started on
+   * Sonnet: a failed run there restarts it once on the bot's Agents pick.
+   */
+  routine?: boolean;
   startedAt?: Timestamp;
   state: TaskState;
   taskId: TaskId;
@@ -11029,6 +11067,14 @@ export type Task = {
   title: string;
   workstreamId: WorkstreamId;
   worktreePath?: string;
+};
+
+/** How a check on screens starts its app (`Task.screens`), each a command run in its worktree on the PR's head. */
+export type TaskScreens = {
+  /** Run on its agent's Linux desktop when the agent opens it: it builds what is left to build and opens the app. */
+  start: string;
+  /** Run before its agent starts, beside its repo's setup commands. */
+  build?: string;
 };
 
 /** One commit of a writer's branch. */

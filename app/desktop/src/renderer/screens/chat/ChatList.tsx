@@ -19,7 +19,6 @@ import { useChatWake, useTransientStatus } from "./wake";
 import { WakeRow } from "./WakeRow";
 import { MessageView, useEnter } from "./Bubble";
 import { ChatShotsContext } from "./viewing";
-import { chatShots } from "./shots";
 import { useGlide } from "./glide";
 import type * as Keys from "./keys";
 import { useBubbleActions } from "./actions";
@@ -647,7 +646,7 @@ export const ChatList = memo(function ChatList(props: {
   }, [rows, writing, streamed, hasWake, wakeShown]);
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a
   // streamed word re-renders no other message.
-  const pictures = useCallback(() => chatShots(rowsNow.current.flatMap(rowItems).flatMap((r) => (r.kind === "message" ? [r.item] : []))), []);
+  const pictures = useCallback(() => rowsNow.current.flatMap(rowItems).flatMap((r) => (r.kind === "message" ? [r.item] : [])), []);
   const onLayout = useCallback(() => repin.current?.(), []);
   return (
     <div className={s.log}>

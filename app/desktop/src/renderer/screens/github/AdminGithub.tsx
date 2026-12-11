@@ -103,7 +103,7 @@ export function AdminGithub({ title }: { title?: string } = {}) {
   }
   return (
     <>
-      <SettingsSection reveal="admin.github" {...named}>
+      <SettingsSection reveal="admin.github" card={app !== undefined} {...named}>
         {app === undefined ? <NoApp removed={removed} /> : cloud ? <CloudApp app={app} me={read.data.me} back={back} /> : <AppStatus app={app} onRemoved={setRemoved} />}
       </SettingsSection>
       {creates ? <Create info={read.data} /> : null}

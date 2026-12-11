@@ -241,6 +241,7 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
         {mergesOf(summary) === "fleetd" ? (
           <MergeModeSetting projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
         ) : null}
+        {summary?.proofByUse !== undefined ? <ProofSetting projectRef={ref} on={summary.proofByUse} /> : null}
         <ApprovalsSetting projectRef={ref} locked={locked} />
         <PaymentsSetting projectRef={ref} locked={locked} />
         <BotLimitSetting projectId={ref.projectId} administers={!locked} />
@@ -374,6 +375,36 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
     <SwitchRow
       title="Start orders from GitHub issues"
       hint="When someone with write access adds the fleetd label to an issue in its repos, the bot starts an order for it. fleetd comments on the issue when it starts and when its PR lands."
+      checked={shown}
+      line={problem !== null ? <span role="alert">{problem}</span> : null}
+      lineTone="danger"
+      onCheckedChange={flip}
+    />
+  );
+}
+
+/**
+ * Checks on screens (`proofByUse`, off by default): its lead writes user steps into the briefs of orders that change
+ * what users see, and a user agent tries them on each PR's build before it merges.
+ */
+function ProofSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
+  const hubCall = useHubCall();
+  const [picked, setPicked] = useState<{ on: boolean; over: boolean } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const shown = picked !== null && picked.over === on ? picked.on : on;
+  const flip = (next: boolean) => {
+    const mine = { on: next, over: on };
+    setPicked(mine);
+    setProblem(null);
+    hubCall("project_settings_set", { ...projectRef, proofByUse: next }).catch((e: unknown) => {
+      setPicked((p) => (p === mine ? null : p));
+      setProblem(errorText(e));
+    });
+  };
+  return (
+    <SwitchRow
+      reveal="projects.proof"
+      title="Check changes on screens before merge"
       checked={shown}
       line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone="danger"

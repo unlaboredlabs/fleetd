@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { SIGNED_OUT_NOTE } from "../../src/shared/key_fallback.ts";
+import { KEY_GONE_MARK, signedOutRefusal } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 
@@ -65,6 +66,7 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
       const start = JSON.parse(readFileSync(started, "utf8")) as { env: Record<string, string> };
       return {
         auth: [JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).authMethod, start.env.GEMINI_API_KEY, start.env.GOOGLE_GEMINI_BASE_URL],
+        compactAt: JSON.parse(readFileSync(join(home.dir, "node", "sessions", id, "acp.json"), "utf8")).compactAt,
         env: start.env,
       };
     };
@@ -72,6 +74,10 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
     expect(r4.auth).toEqual(["gemini-api-key", "team-key", "https://gw.devbox.example"]);
     // Workspace Gemini key and endpoint do not leak into shell commands when the bot hasn't set them.
     expect(shellOf(r4.env, ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"])).toEqual([undefined, undefined]);
+    // A writer's agy compacts at 200k, as Claude's writers do, not past 540k as `agy acp` does by itself: its host
+    // sends agy's `/compact` at that size (host/acp.ts), and agy is told the size too, should it read it.
+    expect(r4.compactAt).toBe(200_000);
+    expect(r4.env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("200000");
 
     // A bot's own GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL never hijack agy, and reach bash commands via BASH_ENV.
     await ok("project_env", {
@@ -243,6 +249,26 @@ test("a Gemini key or endpoint in the machine's own environment never runs work 
   }
 });
 
+test("work on the workspace's Gemini key, on a devbox that holds no key, is refused as signed out, so the hub waits for the key", async () => {
+  rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  const launch = (id: string) =>
+    call("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: { provider: "google", account: { kind: "hub" } } });
+  const before = existsSync(started) ? readFileSync(started, "utf8") : "";
+  const refused = (await launch("gk1")).result as { err?: { message: string } };
+  // The words the hub reads as signed out (tasks/index.ts `recordStart`), never agy started on the machine's own sign-in.
+  expect(signedOutRefusal(refused.err?.message ?? "")).toBe(true);
+  expect(refused.err?.message).toContain(KEY_GONE_MARK);
+  expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe(before);
+  // The key is back: the same start goes through.
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    expect((await launch("gk2")).result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the run to complete", () => summary("gk2")?.latestRun?.status === "completed");
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
 test("a turn agy ends on its network notice (its tries at the endpoint ran out) is tried again by the node, not finished", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   try {
@@ -346,6 +372,43 @@ test("a run queued behind a waiting permission is preserved when the session die
     await ok("interrupt", { sessionId: "q-stop", reason: "stopped by the person" });
     await until("q-stop interrupted cleanly", () => summary("q-stop")?.status === "interrupted" && !summary("q-stop")?.activeRunId);
     expect(service.store.session("q-stop")?.local.unsent).toBeUndefined();
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(agyLog, { force: true });
+  }
+});
+
+test("an agent kept to a few tools, as a screen check's checker is, has every other tool refused on agy, even at full access", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  // What fleetd answered agy's permission asks (fake-agy logs every line it gets).
+  const answered = () =>
+    readFileSync(agyLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((m) => String(m.id).startsWith("perm-"))
+      .map((m) => m.result?.outcome?.optionId as string);
+  const run = async (sessionId: string, only: boolean) => {
+    writeFileSync(agyLog, "");
+    await ok("launch", {
+      sessionId,
+      projectId: "p1",
+      runtimeMode: "full-access",
+      workspace: { type: "root" },
+      prompt: "cmd cat app/desktop/src/main/index.ts",
+      runId: `${sessionId}-1`,
+      profile: "gemini",
+      model: "gemini-4-neon",
+      effort: "high",
+      ...(only ? { allowedTools: ["mcp__fleetd__session_start", "mcp__fleetd__desktop", "mcp__fleetd__session_end", "mcp__fleetd__report"], allowedOnly: true } : {}),
+    });
+    await until(`${sessionId}'s turn ends`, () => summary(sessionId)?.latestRun?.status === "completed");
+    return answered();
+  };
+  try {
+    expect(await run("all-tools", false)).toEqual(["allow"]);
+    expect(await run("four-tools", true)).toEqual(["deny"]);
   } finally {
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
     rmSync(agyLog, { force: true });

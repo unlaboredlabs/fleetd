@@ -10,7 +10,8 @@ import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
-import { ArtifactLinks, Markdown } from "../../ui/Markdown";
+import { ArtifactLinks, Markdown, ReportBlocks } from "../../ui/Markdown";
+import { ReportBlock } from "../../ui/report/ReportBlock";
 import { EmptyState } from "../../ui/States";
 import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
 import { useNow } from "../time";
@@ -138,7 +139,9 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
       {older}
       <Text style={[type.footnote, { color: t.secondary }]}>{rowLine(a, listTime(a.at, now))}</Text>
       <ArtifactLinks.Provider value={openLink}>
-        <Markdown text={r.value.content} ink={t.label} holdsBlocks={false} ground={t.bg} />
+        <ReportBlocks.Provider value={ReportBlock}>
+          <Markdown text={r.value.content} ink={t.label} holdsBlocks={false} ground={t.bg} />
+        </ReportBlocks.Provider>
       </ArtifactLinks.Provider>
     </ScrollView>
   );

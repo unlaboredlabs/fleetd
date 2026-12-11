@@ -54,6 +54,7 @@ const MERGE_MODES: Record<string, string> = { test_first: "Test, then merge", ve
 const BOT_SETTINGS: Record<string, string> = {
   title: "name",
   issueOrders: "issues as orders",
+  proofByUse: "checks on screens",
   computer: "computer",
   computerDefault: "computer",
   repo: "repo",

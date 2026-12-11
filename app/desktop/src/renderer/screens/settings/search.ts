@@ -142,6 +142,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   },
   { key: "projects.merges", label: "Who merges", tab: "projects", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
   { key: "projects.merge_mode", label: "How it merges", tab: "projects", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
+  { key: "projects.proof", label: "Check changes on screens before merge", tab: "projects", keywords: ["proof", "qa", "test", "user steps", "screens", "clip", "try"] },
   { key: "projects.approvals", label: ASK_TITLE, tab: "projects", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
   { key: "projects.mcp", label: "Bot connections", tab: "projects", keywords: ["what this bot uses", "this bot's connections"] },
   { key: "projects.payments", label: "Payments", tab: "projects", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
@@ -179,6 +180,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   // Settings › AI's Models, marked by the old Profiles page's name, whose links land here (route.ts).
   { key: "hub.profiles", label: "Models", tab: "hub.profiles", keywords: ["models", "model", "auto", "reasoning", "effort", "fast mode", "profile", "task profiles", "default profile"] },
   { key: "ai.leads", label: "Leads' model", tab: "ai", keywords: ["lead", "lead model", "lead runs on", "lead profile", "model", "reasoning"] },
+  { key: "ai.models", label: "Models to pick from", tab: "ai", keywords: ["models", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model", "gemini", "opus", "fable", "gpt"] },
   { key: "ai.agents", label: "Agents' model", tab: "ai", keywords: ["agents", "agent model", "default profile", "which profile for what", "model", "reasoning"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),
   { key: "hub.billing.plan", label: "Plan", tab: "hub.billing", keywords: ["plan", "solo", "team", "scale", "upgrade", "subscription", "price"] },
