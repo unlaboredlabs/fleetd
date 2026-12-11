@@ -48,9 +48,12 @@ export type DigestInput = {
   proofByUse?: boolean;
 };
 
-/** The head's line while the bot checks changes on screens; without it a lead writes no steps. */
+/** The head's line while the bot checks changes on screens; without it a lead writes no steps. The sample bots are the ones
+ * scripts/screen-check.sh opens (tests/lab/phoneLab.ts): a step naming the person's own fails on them. */
 export const PROOF_LINE =
-  "Checks on screens: on. Give each order that changes what users see 3-6 user `steps` in `brief`, in the person's words; hide 2 at most.";
+  "Checks on screens: on. Give each order that changes what users see 3-6 user `steps` in `brief`, in the person's words; hide 2 at most. " +
+  "They're tried on a throwaway copy of the app with sample bots (inventory, storefront, payments, docs), canned replies and no sign-ins: " +
+  "name no bot, sign-in or data of the person's own.";
 
 /** The pause, when it ends, and who can lift it. */
 export function usageLine(_machine: string, paused: string): string {
