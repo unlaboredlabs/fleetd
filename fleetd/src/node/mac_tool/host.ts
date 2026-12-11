@@ -30,7 +30,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { lstat, readdir, rm, stat } from "node:fs/promises";
 import { dirname, basename, isAbsolute, join } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
@@ -113,14 +113,21 @@ runs=
 settings=
 own=
 jobs=
+dd_next=
+dd_path=
 for a in "$@"; do
+  if [ -n "$dd_next" ]; then
+    dd_path="$a"
+    dd_next=
+    continue
+  fi
   case "$a" in
     -list|-version|-showsdks|-showdestinations|-showTestPlans|-license|-checkFirstLaunchStatus|-runFirstLaunch|-downloadPlatform|-downloadAllPlatforms|-importPlatform|-exportArchive|-exportNotarizedApp|-exportLocalizations|-importLocalizations|-create-xcframework|-find-executable|-find-library|-usage|-help|-h)
       exec /usr/bin/xcodebuild "$@" ;;
     -showBuildSettings)
       settings=1 ;;
     -derivedDataPath)
-      own=1 ;;
+      own=1; dd_next=1 ;;
     -jobs)
       jobs=1 ;;
     test-without-building)
@@ -132,6 +139,13 @@ for a in "$@"; do
   esac
 done
 [ -n "$builds" ] || [ -n "$settings" ] || exec /usr/bin/xcodebuild "$@"
+if [ -n "$dd_path" ] && [ -n "$FLEETD_MAC_DIR" ]; then
+  case "$dd_path" in
+    /*) dd_abs="$dd_path" ;;
+    *) dd_abs="$PWD/$dd_path" ;;
+  esac
+  printf '%s\\n' "$dd_abs" >> "$FLEETD_MAC_DIR/.derived-data" 2>/dev/null || true
+fi
 [ -n "$own" ] || set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
 # Its settings, read where its builds go (expo run:ios finds the app by them), never wait for a slot.
 [ -z "$settings" ] || exec /usr/bin/xcodebuild "$@"
@@ -154,9 +168,11 @@ export const XCRUN = `#!/bin/sh
 at=xcrun
 skip=
 sub=
+sim_set=
 for a in "$@"; do
   shift
   if [ -n "$skip" ]; then
+    if [ "$skip" = set ]; then sim_set="$a"; fi
     skip=
   else
     case "$at" in
@@ -169,7 +185,8 @@ for a in "$@"; do
         esac ;;
       simctl)
         case "$a" in
-          --set|--profiles) skip=1 ;;
+          --set) skip=set ;;
+          --profiles) skip=1 ;;
           -*) ;;
           *) sub="$a"; at=device ;;
         esac ;;
@@ -190,6 +207,19 @@ for a in "$@"; do
   fi
   set -- "$@" "$a"
 done
+if [ "$sub" = create ] || [ "$sub" = clone ]; then
+  out=$(/usr/bin/xcrun "$@")
+  rc=$?
+  [ -n "$out" ] && printf '%s\\n' "$out"
+  if [ "$rc" -eq 0 ] && [ -n "$FLEETD_MAC_DIR" ]; then
+    udid=$(printf '%s\\n' "$out" | tail -n 1 | tr -d '\\r')
+    case "$udid" in
+      ????????-????-????-????-????????????)
+        printf '%s\\t%s\\n' "$sim_set" "$udid" >> "$FLEETD_MAC_DIR/.sims" 2>/dev/null || true ;;
+    esac
+  fi
+  exit "$rc"
+fi
 exec /usr/bin/xcrun "$@"
 `;
 /** The Tailscale app's own command: a job's line that names it by its path gets the `tailscale` wrapper (`shellLine`). */
@@ -234,6 +264,321 @@ const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 /** The steps that write to the Mac's disk: each makes room first (`room`). */
 const WRITES = new Set(["put", "checkout", "run", "sim_start"]);
 const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: ${e instanceof Error ? e.message : String(e)}`);
+
+/**
+ * Safely rebuildable, agent-made cache directories under the agents' Mac's home directory, freed automatically when
+ * disk space drops below LOW_FREE. Never touches user documents, Xcode itself, Xcode Archives, or simulator runtimes
+ * or devices in use. `alwaysSafe` caches can be cleared even while a job is running; package-manager caches wait for
+ * idle jobs above FLOOR and still clear below FLOOR so a forgotten background job cannot deadlock the Mac.
+ */
+export const REBUILDABLE_CACHES: readonly { rel: string; label: string; alwaysSafe?: boolean }[] = [
+  { rel: "Library/Developer/CoreSimulator/Caches", label: "CoreSimulator caches", alwaysSafe: true },
+  { rel: "Library/Logs/CoreSimulator", label: "CoreSimulator logs", alwaysSafe: true },
+  { rel: "Library/Caches/Homebrew", label: "Homebrew cache", alwaysSafe: true },
+  { rel: "Library/Caches/com.apple.dt.Xcode", label: "Xcode cache", alwaysSafe: true },
+  { rel: "Library/Caches/CocoaPods", label: "CocoaPods cache" },
+  { rel: "Library/Caches/pnpm", label: "pnpm cache" },
+  { rel: "Library/pnpm/store", label: "pnpm store" },
+  { rel: ".local/share/pnpm/store", label: "pnpm store" },
+  { rel: ".pnpm-store", label: "pnpm store" },
+  { rel: ".npm/_cacache", label: "npm cache" },
+  { rel: ".npm/_npx", label: "npx cache" },
+  { rel: ".bun/install/cache", label: "bun cache" },
+  { rel: "Library/Caches/Yarn", label: "Yarn cache" },
+  { rel: "Library/Caches/org.swift.swiftpm", label: "SwiftPM cache" },
+  { rel: "Library/Caches/Expo", label: "Expo cache" },
+  { rel: ".expo/ios-simulator-app-cache", label: "Expo simulator cache" },
+  { rel: "Library/Caches/node-gyp", label: "node-gyp cache" },
+  { rel: "Library/Caches/pip", label: "pip cache" },
+  { rel: "Library/Caches/uv", label: "uv cache" },
+  { rel: "Library/Caches/go-build", label: "Go build cache" },
+];
+
+/** Plain summary of the commands allowed to run via `mac run` even when disk space is below FLOOR. */
+export const CLEANUP_HINT =
+  "df, du, xcrun simctl list, xcrun simctl delete unavailable, pnpm store prune, npm cache clean, pod cache clean, bun pm cache rm, yarn cache clean, brew cleanup, or rm -rf on DerivedData/cache paths";
+
+/** Splits one simple shell command into words, rejecting command chaining, pipes, redirections and subshells. */
+function splitSimpleCommand(line: string): string[] | undefined {
+  // Strip harmless standalone stderr silencing (`2>/dev/null`) so inspection commands like `du -sh ... 2>/dev/null` pass.
+  const cleaned = line.replace(/(^|\s)2>\s*\/dev\/null(?=\s|$)/g, " ").trim();
+  if (!cleaned) return undefined;
+  const words: string[] = [];
+  let cur = "";
+  let inWord = false;
+  let quote: "'" | '"' | undefined;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = undefined;
+      } else if (ch === "`" || (ch === "$" && cleaned[i + 1] === "(")) {
+        return undefined;
+      } else if (ch === "\\" && i + 1 < cleaned.length) {
+        cur += cleaned[++i]!;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inWord = true;
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "`" || ch === ">" || ch === "<" || ch === "\n" || ch === "\r") {
+      return undefined;
+    }
+    if (ch === "$" && cleaned[i + 1] === "(") return undefined;
+    if (/\s/.test(ch)) {
+      if (inWord) {
+        words.push(cur);
+        cur = "";
+        inWord = false;
+      }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < cleaned.length) {
+      cur += cleaned[++i]!;
+      inWord = true;
+      continue;
+    }
+    cur += ch;
+    inWord = true;
+  }
+  if (quote !== undefined) return undefined;
+  if (inWord) words.push(cur);
+  return words.length > 0 ? words : undefined;
+}
+
+/** Known home-relative prefixes an agent may target with `rm` below FLOOR. */
+const SAFE_RM_PREFIXES = [
+  "Library/Developer/Xcode/DerivedData",
+  "Library/Developer/CoreSimulator/Caches",
+  "Library/Logs/CoreSimulator",
+  ...REBUILDABLE_CACHES.map((c) => c.rel),
+  ".npm",
+  "work/.cache",
+];
+
+/** Whether `raw` is strictly a safely rebuildable cache or agent DerivedData path that `rm` may target below FLOOR. */
+export function isSafeCleanupPath(raw: string, cacheHome?: string): boolean {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return false;
+  // Never allow path traversal anywhere in the argument.
+  if (trimmed.split("/").includes("..")) return false;
+  // Agent-scoped fleetd env vars (always rebuildable DerivedData or shared cache).
+  const envMatch = /^(\$\{?FLEETD_MAC_DERIVED_DATA\}?|\$\{?FLEETD_MAC_CACHE\}?|\$\{?FLEETD_MAC_DIR\}?\/DerivedData)(\/.*)?$/.exec(trimmed);
+  if (envMatch) {
+    const suffix = envMatch[2] ?? "";
+    return !/[${}]/.test(suffix);
+  }
+  let rel: string | undefined;
+  if (trimmed.startsWith("~/")) rel = trimmed.slice(2);
+  else if (trimmed.startsWith("$HOME/")) rel = trimmed.slice(6);
+  else if (trimmed.startsWith("${HOME}/")) rel = trimmed.slice(8);
+  else if (cacheHome && trimmed.startsWith(`${cacheHome.replace(/\/+$/, "")}/`)) {
+    rel = trimmed.slice(cacheHome.replace(/\/+$/, "").length + 1);
+  }
+  if (!rel || /[${}]/.test(rel)) return false;
+  // Strip a trailing glob like `/*` after verifying the parent prefix.
+  const withoutTrailingGlob = rel.replace(/\/\*+$/, "");
+  if (!withoutTrailingGlob) return false;
+  for (const prefix of SAFE_RM_PREFIXES) {
+    if (withoutTrailingGlob === prefix || withoutTrailingGlob.startsWith(`${prefix}/`)) return true;
+  }
+  // A named subfolder under `~/Library/Caches/<name>` (never `~/Library/Caches` or `~/Library/Caches/*`).
+  if (withoutTrailingGlob.startsWith("Library/Caches/")) {
+    const rest = withoutTrailingGlob.slice("Library/Caches/".length);
+    const first = rest.split("/")[0] ?? "";
+    if (first && !/[*?[\]]/.test(first)) return true;
+  }
+  // An agent's own DerivedData under `~/work/<agent>/DerivedData`.
+  const workMatch = /^work\/([^/]+)\/DerivedData(\/.*)?$/.exec(withoutTrailingGlob);
+  if (workMatch && OURS.test(workMatch[1]!)) return true;
+  return false;
+}
+
+/**
+ * Short allowlist of disk inspection and rebuildable-cache cleanup commands that still run via `mac run` when the
+ * Mac's disk is below FLOOR, so agents can inspect and free space instead of deadlocking.
+ */
+export function isCleanupCommand(args: string[], cacheHome?: string): boolean {
+  const words = splitSimpleCommand(args.join(" "));
+  if (!words || words.length === 0) return false;
+  const [cmd, a1, a2, a3] = words;
+  if (cmd === "df" || cmd === "du") return true;
+  if (cmd === "xcrun" && a1 === "simctl") {
+    if (a2 === "list") return true;
+    if (a2 === "delete" && a3 === "unavailable" && words.length === 4) return true;
+    return false;
+  }
+  if (cmd === "pnpm" && a1 === "store" && a2 === "prune" && words.length === 3) return true;
+  if (cmd === "npm" && a1 === "cache" && a2 === "clean") {
+    return words.slice(3).every((w) => w === "--force" || w === "-f");
+  }
+  if (cmd === "pod" && a1 === "cache" && a2 === "clean") {
+    return words.slice(3).every((w) => !w.startsWith("-") || w === "--all");
+  }
+  if (cmd === "bun" && a1 === "pm" && a2 === "cache" && a3 === "rm" && words.length === 4) return true;
+  if (cmd === "yarn" && a1 === "cache" && a2 === "clean" && words.length === 3) return true;
+  if (cmd === "brew" && a1 === "cleanup") {
+    return words.slice(2).every((w) => !w.startsWith("-") || w === "-s" || w === "--scrub" || /^--prune=/.test(w));
+  }
+  if (cmd === "rm") {
+    const paths: string[] = [];
+    let endOfFlags = false;
+    for (const w of words.slice(1)) {
+      if (!endOfFlags && w === "--") {
+        endOfFlags = true;
+        continue;
+      }
+      if (!endOfFlags && w.startsWith("-")) {
+        if (!/^-[rRfv]+$/.test(w)) return false;
+        continue;
+      }
+      paths.push(w);
+    }
+    return paths.length > 0 && paths.every((p) => isSafeCleanupPath(p, cacheHome));
+  }
+  return false;
+}
+
+/** Runs `argv` with a timeout, killing it if it hangs. */
+async function runTimed(argv: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  try {
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { code: child.signalCode ? null : code, stdout, stderr };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Deletes simulators whose runtime is no longer installed (`xcrun simctl delete unavailable`). Returns true only when
+ * unavailable simulators were actually present and deleted; never touches available simulators or runtimes in use. */
+export async function pruneUnavailableSims(xcrun = "xcrun"): Promise<boolean> {
+  const listed = await runTimed([xcrun, "simctl", "list", "devices", "unavailable", "-j"], 60_000).catch(() => undefined);
+  if (!listed || listed.code !== 0) return false;
+  let unavailable = 0;
+  try {
+    const parsed = JSON.parse(listed.stdout) as { devices?: Record<string, unknown[]> };
+    for (const list of Object.values(parsed.devices ?? {})) {
+      if (Array.isArray(list)) unavailable += list.length;
+    }
+  } catch {
+    return false;
+  }
+  if (unavailable === 0) return false;
+  const deleted = await runTimed([xcrun, "simctl", "delete", "unavailable"], 60_000).catch(() => undefined);
+  return deleted?.code === 0;
+}
+
+const TASK_ID = /^T[1-9][0-9]*$/;
+const UDID_RE = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
+
+/** Whether `name` contains task id `task` (e.g. `T42`) as a standalone token, never matching `T42` inside `T420`. */
+export function matchesTaskToken(name: string, task: string): boolean {
+  if (!TASK_ID.test(task)) return false;
+  return new RegExp(`(?:^|[^A-Za-z0-9])${task}(?:$|[^A-Za-z0-9])`).test(name);
+}
+
+/** A simulator recorded by a task's `xcrun` wrapper (`$FLEETD_MAC_DIR/.sims`). */
+export type RecordedSim = { set: string; udid: string };
+
+/** Reads `<dir>/.sims` recorded by `XCRUN` on `simctl create` / `clone`. */
+export function readRecordedSims(dir: string): RecordedSim[] {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, ".sims"), "utf8");
+  } catch {
+    return [];
+  }
+  const out: RecordedSim[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const tab = trimmed.indexOf("\t");
+    const set = tab >= 0 ? trimmed.slice(0, tab).trim() : "";
+    const udid = (tab >= 0 ? trimmed.slice(tab + 1) : trimmed).trim();
+    if (UDID_RE.test(udid)) out.push({ set, udid });
+  }
+  return out;
+}
+
+/** Reads `<dir>/.derived-data` recorded by `XCODEBUILD` when a task passes a custom `-derivedDataPath`. */
+export function readRecordedDerivedData(dir: string): string[] {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, ".derived-data"), "utf8");
+  } catch {
+    return [];
+  }
+  return [...new Set(raw.split("\n").map((l) => l.trim()).filter(Boolean))];
+}
+
+/** Whether custom `-derivedDataPath` `p` is safe to delete when `task` ends (inside `xcodeData`, the task's own
+ * folder, or OS temp dirs — never user files, Xcode Archives, or another task's folder). */
+export function isSafeTaskDerivedData(p: string, taskDir: string, xcodeData?: string): boolean {
+  if (!isAbsolute(p) || p.split("/").includes("..")) return false;
+  const norm = p.replace(/\/+$/, "");
+  if (!norm || norm === "/") return false;
+  const under = (base: string) => {
+    const b = base.replace(/\/+$/, "");
+    return norm.startsWith(`${b}/`) && norm.length > b.length + 1;
+  };
+  if (under(taskDir)) return true;
+  if (xcodeData && under(xcodeData)) return true;
+  if (under("/tmp") || under("/private/tmp") || under("/var/folders")) return true;
+  return false;
+}
+
+/**
+ * Shuts down and deletes simulators created by ended tasks: every `{ set, udid }` recorded by the task's `xcrun`
+ * wrapper, plus any simulator in CoreSimulator's default set whose device name carries an ended task's id token
+ * (`matchesTaskToken`). Never touches any UDID in `protectedUdids` (simulators held by running tasks).
+ */
+export async function pruneTaskSimulators(
+  tasks: string[],
+  recorded: RecordedSim[],
+  protectedUdids: Set<string>,
+  xcrun = "xcrun",
+): Promise<string[]> {
+  const deleted: string[] = [];
+  const seen = new Set<string>();
+  const drop = async (set: string, udid: string) => {
+    if (protectedUdids.has(udid) || seen.has(`${set}\t${udid}`)) return;
+    seen.add(`${set}\t${udid}`);
+    const prefix = set ? [xcrun, "simctl", "--set", set] : [xcrun, "simctl"];
+    await runTimed([...prefix, "shutdown", udid], 30_000).catch(() => undefined);
+    const out = await runTimed([...prefix, "delete", udid], 60_000).catch(() => undefined);
+    if (out?.code === 0) deleted.push(udid);
+  };
+  for (const s of recorded) await drop(s.set, s.udid);
+  const taskIds = tasks.filter((t) => TASK_ID.test(t));
+  if (taskIds.length === 0) return deleted;
+  const listed = await runTimed([xcrun, "simctl", "list", "devices", "-j"], 60_000).catch(() => undefined);
+  if (!listed || listed.code !== 0) return deleted;
+  try {
+    const parsed = JSON.parse(listed.stdout) as { devices?: Record<string, { udid?: string; name?: string }[]> };
+    for (const list of Object.values(parsed.devices ?? {})) {
+      if (!Array.isArray(list)) continue;
+      for (const dev of list) {
+        if (!dev?.udid || !dev?.name || !UDID_RE.test(dev.udid)) continue;
+        if (taskIds.some((t) => matchesTaskToken(dev.name!, t))) await drop("", dev.udid);
+      }
+    }
+  } catch {
+    // Unreadable simctl JSON: leave default set alone.
+  }
+  return deleted;
+}
 
 /** An agent's folder on the Mac, by task (else by session), and the project it works on; on its own Mac, the
  * worktree its jobs run in (`repo`). */
@@ -319,6 +664,14 @@ export class Host {
   simCap: number | undefined;
   /** Xcode's own DerivedData (`~/Library/Developer/Xcode/DerivedData`), for the builds that went past an agent's. */
   xcodeData: string | undefined;
+  /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
+  cacheHome: string | undefined;
+  /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
+  pruneUnavailableSims: (() => Promise<boolean>) | undefined;
+  /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
+  pruneTaskSims: ((tasks: string[], recorded: RecordedSim[], protectedUdids: Set<string>) => Promise<string[]>) | undefined;
+  /** Ended task ids whose name-based DerivedData/simulator prune already ran when no folder remained. */
+  private readonly prunedEnded = new Set<string>();
   /** The free bytes on the disk that holds `path`. */
   freeBytes: (path: string) => number = (path) => {
     const s = statfsSync(path);
@@ -335,7 +688,7 @@ export class Host {
   /** The node stopped: what watches its jobs lets go, and the jobs run on for the next one. */
   private stopped = false;
   /** The upkeep under way, which every caller shares (`housekeep`). */
-  private keeping: Promise<string[]> | undefined;
+  private keeping: Promise<{ gone: string[]; freedBytes: number }> | undefined;
 
   constructor(
     /** `~/work`: each agent's folder, and `.mirrors/` of each project's snapshots. */
@@ -376,7 +729,7 @@ export class Host {
     let out: Uint8Array = new Uint8Array();
     try {
       // Room first: on a full disk even the agent's folder can't be made.
-      if (WRITES.has(envelope.step.step)) await this.room();
+      if (WRITES.has(envelope.step.step)) await this.room(envelope.step);
       const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
@@ -438,6 +791,7 @@ export class Host {
       }
       // Touched by every step: what the sweep goes by.
       writeFileSync(join(dir, ".used"), "");
+      this.prunedEnded.delete(name);
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
@@ -536,7 +890,7 @@ export class Host {
     if (running >= RUNNING_MAX) {
       throw refuse(`you have ${running} jobs running on the Mac, the most at once`, "end some with mac kill (mac ps lists them)");
     }
-    if (!existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
+    if (!isCleanupCommand(args, this.cacheHome) && !existsSync(repoOf(agent)) && existsSync(join(agent.dir, FREED))) {
       throw refuse("Your pushed work on the Mac was freed for room after an hour unused.", "run mac push, then this command again");
     }
     mkdirSync(this.cache(), { recursive: true });
@@ -691,38 +1045,131 @@ export class Host {
     return new Set([...simulators.map((s) => s.agent), ...jobs.map((j) => j.agent)]);
   }
 
+  /** The agents with a `mac run` job running right now (excludes agents that only hold a simulator). */
+  busyJobs(): Set<string> {
+    return new Set(this.activity().jobs.map((j) => j.agent));
+  }
+
+  /** UDIDs of simulators that belong to active/kept tasks (lent or recorded in their `.sims`) so pruning never touches them. */
+  private protectedSimUdids(removing: Set<string>): Set<string> {
+    const keep = new Set<string>();
+    const held = (this.sims as { held?: Map<string, { lent?: { udid?: string } }> } | undefined)?.held;
+    if (held) {
+      for (const [agent, h] of held) {
+        if (!removing.has(agent) && h.lent?.udid) keep.add(h.lent.udid);
+      }
+    }
+    let names: string[];
+    try {
+      names = readdirSync(this.root);
+    } catch {
+      return keep;
+    }
+    for (const name of names) {
+      if (name.startsWith(".") || removing.has(name)) continue;
+      for (const s of readRecordedSims(join(this.root, name))) keep.add(s.udid);
+    }
+    return keep;
+  }
+
+  /** Prunes per-task DerivedData (recorded `-derivedDataPath` + task-named folders in `xcodeData`) and simulators
+   * created by `tasks` (recorded `.sims` + task-named devices), leaving every other task's alone. */
+  private async pruneTasksArtifacts(tasks: string[], withFolders: string[]): Promise<void> {
+    if (tasks.length === 0) return;
+    const removing = new Set(tasks);
+    const recordedSims: RecordedSim[] = [];
+    for (const t of withFolders) {
+      const dir = join(this.root, t);
+      for (const dd of readRecordedDerivedData(dir)) {
+        if (isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
+          await rm(dd, { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
+      recordedSims.push(...readRecordedSims(dir));
+    }
+    const taskIds = tasks.filter((t) => TASK_ID.test(t));
+    if (this.xcodeData && taskIds.length > 0) {
+      const keptTasks = new Set<string>();
+      try {
+        for (const name of readdirSync(this.root)) {
+          if (TASK_ID.test(name) && !removing.has(name)) keptTasks.add(name);
+        }
+      } catch {}
+      for (const b of await xcodeBuilds(this.xcodeData)) {
+        const matchesEnded = taskIds.some((t) => matchesTaskToken(b.name, t));
+        if (!matchesEnded) continue;
+        // Never remove a folder that also names a still-kept task.
+        if ([...keptTasks].some((k) => matchesTaskToken(b.name, k))) continue;
+        await rm(join(this.xcodeData, b.name), { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+    if (this.pruneTaskSims && (recordedSims.length > 0 || taskIds.length > 0)) {
+      const keep = this.protectedSimUdids(removing);
+      await this.pruneTaskSims(tasks, recordedSims, keep).catch(() => undefined);
+    }
+  }
+
   /**
-   * The hub's word that these tasks ended (`node_action` mac_ended): their folders go, with their snapshots, and what
-   * they left running there ends first (a background Metro, a simulator: fleetd's own jobs and clones, nothing else).
-   * One a step used within ENDED_QUIET stays for the next word: its task may have gone on since the hub looked.
+   * The hub's word that these tasks ended (`node_action` mac_ended): their folders go, with their snapshots, their
+   * per-task DerivedData and any simulators they created, and what they left running there ends first (a background
+   * Metro, a simulator: fleetd's own jobs and clones, nothing else). One a step used within ENDED_QUIET stays for the
+   * next word: its task may have gone on since the hub looked.
    */
   async ended(tasks: string[], now = Date.now()): Promise<string[]> {
+    const busy = this.busy();
     const names: string[] = [];
+    const orphanTasks: string[] = [];
     for (const t of tasks) {
       // The phone is the Mac's only one: a task that ended lets it go at once, however lately it used it.
       this.phone?.end(t, "its task ended");
-      if (safePart(t) !== t || !existsSync(join(this.root, t))) continue;
+      if (safePart(t) !== t) continue;
+      if (!existsSync(join(this.root, t))) {
+        if (TASK_ID.test(t) && !busy.has(t) && !this.prunedEnded.has(t)) orphanTasks.push(t);
+        continue;
+      }
       if ((usedAt(join(this.root, t)) ?? 0) > now - ENDED_QUIET) continue;
       for (const job of this.jobs.get(t)?.jobs.keys() ?? []) this.kill(t, job);
       this.jobs.delete(t);
       this.sims?.end(t);
       names.push(t);
     }
+    const allEnded = [...names, ...orphanTasks];
+    if (allEnded.length > 0) {
+      await this.pruneTasksArtifacts(allEnded, names);
+      if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
+      for (const t of allEnded) this.prunedEnded.add(t);
+    }
     return removeFolders(this.root, names);
   }
 
   /** The Mac's upkeep: folders nothing touched for FOLDER_DAYS and old builds in Xcode's own DerivedData go, then
-   * caches and idle folders while the disk is short of LOW_FREE. What went, by name. One runs at a time: a caller
-   * while it runs gets its answer. */
-  housekeep(now = Date.now()): Promise<string[]> {
+   * rebuildable caches and idle folders while the disk is short of LOW_FREE. What went, by name. One runs at a time:
+   * a caller while it runs gets its answer. */
+  private housekeepWithBytes(now = Date.now()): Promise<{ gone: string[]; freedBytes: number }> {
     this.keeping ??= (async () => {
+      const before = this.free();
       const busy = this.busy();
-      const gone = await sweep(this.root, FOLDER_DAYS, now, busy);
+      const busyJobs = this.busyJobs();
+      const old = now - FOLDER_DAYS * 86_400_000;
+      const stale = (await folders(this.root)).filter((f) => f.used < old && !busy.has(f.name)).map((f) => f.name);
+      if (stale.length > 0) await this.pruneTasksArtifacts(stale, stale);
+      const gone = await removeFolders(this.root, stale);
       if (this.xcodeData) gone.push(...(await sweepXcode(this.xcodeData, FOLDER_DAYS, now)));
-      gone.push(...(await relieve(this.root, this.xcodeData, busy, this.freeBytes, now)));
-      return gone;
+      gone.push(
+        ...(await relieve(this.root, this.xcodeData, busy, this.freeBytes, now, {
+          cacheHome: this.cacheHome,
+          pruneUnavailableSims: this.pruneUnavailableSims,
+          busyJobs,
+        })),
+      );
+      const after = this.free();
+      return { gone, freedBytes: Math.max(0, after - before) };
     })().finally(() => (this.keeping = undefined));
     return this.keeping;
+  }
+
+  housekeep(now = Date.now()): Promise<string[]> {
+    return this.housekeepWithBytes(now).then((r) => r.gone);
   }
 
   /** Free bytes where the agents' folders are; unknown reads as plenty. */
@@ -735,25 +1182,32 @@ export class Host {
   }
 
   /**
-   * Room for a step that writes: short of LOW_FREE the upkeep starts; under FLOOR the step waits for it, and is refused
-   * if it still has too little, saying how much is free and what went.
+   * Room for a step that writes: short of LOW_FREE the upkeep starts; under FLOOR the step waits for it, and if still
+   * short, allows only the cleanup command allowlist (`isCleanupCommand`) while refusing every other write plainly with
+   * what fleetd freed, what's left, and what the agent may run.
    */
-  async room(): Promise<void> {
+  async room(step?: Step): Promise<void> {
     if (this.free() >= LOW_FREE) return;
-    const keeping = this.housekeep().catch((e: unknown) => {
+    const keeping = this.housekeepWithBytes().catch((e: unknown) => {
       console.warn(`${new Date().toISOString()} WARN the Mac's agent folders were not swept {"error":${JSON.stringify(String(e))}}`);
-      return [] as string[];
+      return { gone: [] as string[], freedBytes: 0 };
     });
     if (this.free() >= FLOOR) return;
-    const gone = await keeping;
+    const { gone, freedBytes } = await keeping;
     const left = this.free();
     if (left >= FLOOR) return;
+    if (step?.step === "run" && isCleanupCommand(step.args, this.cacheHome)) return;
     const named = gone.length > 8 ? `${gone.slice(0, 8).join(", ")} and ${gone.length - 8} more` : gone.join(", ");
-    const freed = gone.length === 0 ? "fleetd found none of its own folders, builds or caches left to free" : `fleetd freed ${named} first`;
+    const freed =
+      gone.length === 0
+        ? "fleetd checked its folders and rebuildable caches and found nothing left to free"
+        : freedBytes >= 100e6
+          ? `fleetd freed ${named} (${gb(freedBytes)}) first`
+          : `fleetd freed ${named} first`;
     throw new ToolError(
       "failed",
-      `${this.called()} has ${gb(left)} free on its disk, under the ${gb(FLOOR)} a job, push or simulator needs; ${freed}.`,
-      `do without the Mac and say so in your result; a person frees space on it (${settingsPath("Machines")} shows its disk)`,
+      `${this.called()} has ${gb(left)} free on its disk, under the ${gb(FLOOR)} floor; ${freed}.`,
+      `you can still run disk inspection and cleanup via mac run (${CLEANUP_HINT}); otherwise do without the Mac and say so in your result (${settingsPath("Machines")} shows its disk)`,
     );
   }
 
@@ -950,11 +1404,50 @@ export async function sweepXcode(dir: string, days: number, now = Date.now()): P
   return gone;
 }
 
+/** Removes every entry inside real directory `dir` (never following a symlinked dir). Returns true if anything was removed. */
+async function emptyDirContents(dir: string): Promise<boolean> {
+  let st;
+  try {
+    st = await lstat(dir);
+  } catch {
+    return false;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return false;
+  }
+  if (entries.length === 0) return false;
+  let removed = false;
+  for (const name of entries) {
+    try {
+      await rm(join(dir, name), { recursive: true, force: true });
+      removed = true;
+    } catch {
+      // Leave locked/in-use entries alone and keep clearing the rest.
+    }
+  }
+  return removed;
+}
+
+export type RelieveOptions = {
+  /** Home directory on the agents' Mac where REBUILDABLE_CACHES live (absent on a person's own Mac). */
+  cacheHome?: string;
+  /** Prunes unavailable simulators (`xcrun simctl delete unavailable`); returns true when any were removed. */
+  pruneUnavailableSims?: () => Promise<boolean>;
+  /** Agents currently running a `mac run` job (subset of `busy`, which also includes held simulators). */
+  busyJobs?: Set<string>;
+};
+
 /**
- * While the disk holding `root` has less than LOW_FREE free, frees what fleetd made until it has ROOM_FREE, least
- * recently used first and none touched within CACHE_IDLE: Xcode's own DerivedData builds, then each idle agent's
- * DerivedData (its next build starts cold), then each idle agent's whole folder (its next job asks for a push first,
- * FREED), then the agents' shared cache while no agent is busy. `busy`'s are never touched. What went, by name.
+ * While the disk holding `root` has less than LOW_FREE free, frees what fleetd and agents made until it has ROOM_FREE:
+ * idle Xcode DerivedData builds, idle non-busy agents' DerivedData, unavailable simulators, safely rebuildable caches
+ * (CoreSimulator caches/logs, CocoaPods, pnpm, npm, bun, Homebrew, SwiftPM, Xcode cache, etc.), idle agents' folders
+ * (FREED), and the agents' shared cache. When still below FLOOR, also frees recent DerivedData for non-busy agents
+ * (and Xcode's own DerivedData and `.cache` while no job is running) so the Mac cannot deadlock on recent caches.
+ * `busy`'s folders are never touched. What went, by name.
  */
 export async function relieve(
   root: string,
@@ -962,6 +1455,7 @@ export async function relieve(
   busy: Set<string>,
   freeBytes: (path: string) => number,
   now = Date.now(),
+  opts: RelieveOptions = {},
 ): Promise<string[]> {
   const free = () => {
     try {
@@ -972,23 +1466,35 @@ export async function relieve(
   };
   if (free() >= LOW_FREE) return [];
   const idle = now - CACHE_IDLE;
+  const jobsBusy = (opts.busyJobs ?? busy).size;
   const gone: string[] = [];
+  const note = (label: string) => {
+    if (!gone.includes(label)) gone.push(label);
+  };
   for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
     if (free() >= ROOM_FREE) return gone;
     if (b.at >= idle) continue;
     await rm(join(xcodeData!, b.name), { recursive: true, force: true });
-    gone.push(`DerivedData/${b.name}`);
+    note(`DerivedData/${b.name}`);
   }
-  const agents = (await folders(root)).filter((f) => f.used < idle && !busy.has(f.name));
-  for (const f of agents) {
+  const allNonBusy = (await folders(root)).filter((f) => !busy.has(f.name));
+  const idleAgents = allNonBusy.filter((f) => f.used < idle);
+  for (const f of idleAgents) {
     if (free() >= ROOM_FREE) return gone;
     const data = join(root, f.name, "DerivedData");
-    if ((await readdir(data).catch(() => [])).length === 0) continue;
-    await rm(data, { recursive: true, force: true });
-    await mkdir(data, { recursive: true });
-    gone.push(`${f.name}/DerivedData`);
+    if (await emptyDirContents(data)) note(`${f.name}/DerivedData`);
   }
-  for (const f of agents) {
+  if (free() < ROOM_FREE && opts.pruneUnavailableSims) {
+    if (await opts.pruneUnavailableSims().catch(() => false)) note("unavailable simulators");
+  }
+  if (opts.cacheHome) {
+    for (const c of REBUILDABLE_CACHES) {
+      if (free() >= ROOM_FREE) return gone;
+      if (!c.alwaysSafe && jobsBusy > 0 && free() >= FLOOR) continue;
+      if (await emptyDirContents(join(opts.cacheHome, c.rel))) note(c.label);
+    }
+  }
+  for (const f of idleAgents) {
     if (free() >= ROOM_FREE) return gone;
     const dir = join(root, f.name);
     // Nothing pushed there, or freed already.
@@ -999,19 +1505,36 @@ export async function relieve(
     writeFileSync(join(dir, FREED), "");
     writeFileSync(join(dir, ".used"), "");
     utimesSync(join(dir, ".used"), f.used / 1000, f.used / 1000);
-    gone.push(f.name);
+    note(f.name);
   }
-  if (busy.size > 0) return gone;
-  const cache = join(root, ".cache");
-  const cached: { name: string; at: number }[] = [];
-  for (const name of await readdir(cache).catch(() => [] as string[])) {
-    const at = await stat(join(cache, name)).then((s) => s.mtimeMs, () => now);
-    if (at < idle) cached.push({ name, at });
+  if (busy.size === 0) {
+    const cache = join(root, ".cache");
+    const cached: { name: string; at: number }[] = [];
+    for (const name of await readdir(cache).catch(() => [] as string[])) {
+      const at = await stat(join(cache, name)).then((s) => s.mtimeMs, () => now);
+      if (at < idle) cached.push({ name, at });
+    }
+    for (const c of cached.sort((a, b) => a.at - b.at)) {
+      if (free() >= ROOM_FREE) return gone;
+      await rm(join(cache, c.name), { recursive: true, force: true });
+      note(`.cache/${c.name}`);
+    }
   }
-  for (const c of cached.sort((a, b) => a.at - b.at)) {
+  // Emergency pass below FLOOR: don't deadlock for an hour waiting on CACHE_IDLE when the disk is already below FLOOR.
+  if (free() >= FLOOR) return gone;
+  for (const f of allNonBusy) {
     if (free() >= ROOM_FREE) return gone;
-    await rm(join(cache, c.name), { recursive: true, force: true });
-    gone.push(`.cache/${c.name}`);
+    if (await emptyDirContents(join(root, f.name, "DerivedData"))) note(`${f.name}/DerivedData`);
+    if (free() >= ROOM_FREE) return gone;
+    if (await emptyDirContents(join(root, f.name, "tmp"))) note(`${f.name}/tmp`);
+  }
+  if (jobsBusy === 0) {
+    for (const b of xcodeData ? await xcodeBuilds(xcodeData) : []) {
+      if (free() >= ROOM_FREE) return gone;
+      await rm(join(xcodeData!, b.name), { recursive: true, force: true });
+      note(`DerivedData/${b.name}`);
+    }
+    if (free() < ROOM_FREE && (await emptyDirContents(join(root, ".cache")))) note(".cache");
   }
   return gone;
 }
