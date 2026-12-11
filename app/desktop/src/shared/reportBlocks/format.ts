@@ -57,15 +57,23 @@ export function formatDelta(v: number, unit?: string): string {
   return v > 0 ? `+${body}` : v < 0 ? `−${body}` : body;
 }
 
-/** An axis tick: the unit rides only on units read as part of the number (%, $, ×). */
-export function formatTick(v: number, unit?: string): string {
-  const n = compactNumber(v);
+/**
+ * An axis tick: the unit rides only on units read as part of the number (%, $, ×). `top`, the axis's largest tick,
+ * puts every tick in one scale: 0 · 2.5K · 5K · 7.5K · 10K, never 5,000 beside 10K.
+ */
+export function formatTick(v: number, unit?: string, top = v): string {
+  const a = Math.abs(top);
+  const [div, suffix] = a >= 1e9 ? [1e9, "B"] : a >= 1e6 ? [1e6, "M"] : a >= 1e4 ? [1e3, "K"] : [1, ""];
+  const n = div === 1 ? compactNumber(v) : `${plainNumber(v / div, 2)}${v === 0 ? "" : suffix}`;
   return unit !== undefined && (PREFIX_UNITS.has(unit) || TIGHT_UNITS.has(unit)) ? withUnit(n, unit) : n;
 }
 
-/** Round, evenly spaced ticks covering [min, max], from 0 unless the data is negative. */
-export function niceTicks(min: number, max: number, count = 4): number[] {
-  const lo = Math.min(0, min);
+/**
+ * Round, evenly spaced ticks covering [min, max], from 0 unless the data is negative; with `fromZero` false, from
+ * just below `min` (a line whose values sit far from zero).
+ */
+export function niceTicks(min: number, max: number, count = 4, fromZero = true): number[] {
+  const lo = fromZero ? Math.min(0, min) : min;
   const hi = max <= lo ? lo + 1 : max;
   const raw = (hi - lo) / count;
   const mag = 10 ** Math.floor(Math.log10(raw));

@@ -1,0 +1,557 @@
+/* Report blocks (```chart, ```stats, ```heatmap, ```diagram, ```checks in a Markdown artifact): words in the text
+   inks, marks in the series colours, one hairline card for the plotted kinds. Selectors start at .block so a report's
+   own Markdown rules (tables, lists) don't reach in. */
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  color: var(--text);
+}
+.card {
+  box-sizing: border-box;
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+
+/* Heading: title and subtitle left, the block's controls right; the controls drop under on a narrow report. */
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+}
+.titles {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.controls {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+.key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lineKey {
+  flex: none;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+}
+.boxKey {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+/* The plot: an SVG at the card's width; the readout floats over it. */
+.plot {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+  touch-action: pan-y;
+}
+.plot:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+.plot > svg {
+  display: block;
+  overflow: visible;
+}
+.grid {
+  stroke: var(--hairline);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.axis {
+  stroke: var(--border);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.tick {
+  fill: var(--quiet);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.unitLabel {
+  fill: var(--faint);
+  font-size: 12px;
+}
+.category {
+  fill: var(--text);
+  font-size: var(--text-sm);
+}
+.barValue {
+  fill: var(--quiet);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.endName {
+  fill: var(--text);
+  font-size: 12px;
+  font-weight: var(--weight-strong);
+}
+.endValue {
+  fill: var(--quiet);
+  font-size: 12px;
+  font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
+}
+.cross {
+  stroke: var(--border);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.band {
+  fill: var(--hover);
+}
+.ring {
+  stroke: var(--raised);
+  stroke-width: 2;
+}
+
+/* The readout: values strong, names quiet, each with its series' key. It fades in, then follows the pointer. */
+.tip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 3px var(--space-2);
+  align-items: center;
+  min-width: 96px;
+  max-width: 280px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--float-shadow);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  pointer-events: none;
+  animation: tipIn 120ms ease-out;
+}
+@keyframes tipIn {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tip {
+    animation: none;
+  }
+}
+.tipHead {
+  grid-column: 1 / -1;
+  margin-bottom: 2px;
+  color: var(--quiet);
+  font-weight: var(--weight-medium);
+}
+.tipRow {
+  display: contents;
+}
+.tipLine,
+.tipBox,
+.tipBlank {
+  width: 10px;
+}
+.tipLine {
+  height: 2px;
+  border-radius: 1px;
+}
+.tipBox {
+  height: 8px;
+  border-radius: 2px;
+}
+.tipValue {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.tipSolo {
+  grid-column: 1 / -1;
+  text-align: left;
+}
+.tipName {
+  overflow: hidden;
+  color: var(--quiet);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tables: the Table side of a chart, and a bad block's data. */
+.tableScroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.block .table {
+  width: 100%;
+  min-width: 0;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.block .table th,
+.block .table td {
+  padding: 6px var(--space-3) 6px 0;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+.block .table td:first-child {
+  white-space: normal;
+  min-width: 96px;
+}
+.block .table tbody tr:last-child td {
+  border-bottom: none;
+}
+.block .table th {
+  color: var(--quiet);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.block .table :is(th, td):last-child {
+  padding-right: 0;
+}
+.block .table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs, 4px);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sortButton:hover {
+  color: var(--text);
+}
+.sortButton:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.num .sortButton {
+  flex-direction: row-reverse;
+}
+.sortMark {
+  color: var(--faint);
+  opacity: 0;
+}
+.sortButton:hover .sortMark,
+.sortMark[data-on] {
+  opacity: 1;
+}
+.sortMark[data-on] {
+  color: var(--text);
+}
+
+/* Stats: a row of tiles that wraps by width. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-3);
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.tileLabel {
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tileValue {
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 24px;
+  font-weight: var(--weight-strong);
+  line-height: 30px;
+  letter-spacing: -0.01em;
+}
+.tileFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.delta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+.delta[data-tone="good"] {
+  color: var(--success);
+}
+.delta[data-tone="bad"] {
+  color: var(--danger);
+}
+.delta[data-tone="neutral"] {
+  color: var(--quiet);
+}
+.tileNote {
+  color: var(--quiet);
+}
+/* Pushed to the tile's foot, so a row of tiles' sparklines line up whatever their notes' lengths. */
+.sparkFoot {
+  flex: none;
+  margin-top: auto;
+  padding-top: var(--space-3);
+}
+.spark {
+  position: relative;
+  height: 28px;
+}
+.spark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sparkLine {
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.sparkDot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: var(--series-1);
+  box-shadow: 0 0 0 2px var(--raised);
+}
+
+/* Heatmap. */
+.heat {
+  position: relative;
+  min-width: 0;
+}
+.heatCell {
+  cursor: default;
+}
+.heatCell:focus {
+  outline: none;
+}
+.heatOn {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+.heatEmpty {
+  fill: color-mix(in srgb, var(--text) 5%, transparent);
+}
+.scale {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--quiet);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.scaleBar {
+  width: 120px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+/* Diagram: bare under its heading; the bands' labels small capitals in the quiet ink. */
+.diagram {
+  position: relative;
+  min-width: 0;
+}
+.diagram > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.bandFill {
+  fill: color-mix(in srgb, var(--text) 2.5%, transparent);
+  stroke: var(--hairline);
+  stroke-width: 1;
+}
+.bandLabel {
+  fill: var(--quiet);
+  font-size: 11px;
+  font-weight: var(--weight-strong);
+  letter-spacing: 0.06em;
+}
+.node {
+  fill: var(--raised);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.nodeHot {
+  fill: color-mix(in srgb, var(--series-1) 9%, var(--raised));
+  stroke: var(--series-1);
+  stroke-width: 1.5;
+}
+.nodeTitle {
+  fill: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+.nodeSub {
+  fill: var(--quiet);
+  font-size: 12px;
+}
+.edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--quiet) 70%, transparent);
+  stroke-width: 1.25;
+}
+.arrow {
+  fill: color-mix(in srgb, var(--quiet) 85%, transparent);
+}
+.edgeLabel {
+  fill: var(--quiet);
+  font-size: 12px;
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.edgeLabelOnBand {
+  stroke: color-mix(in srgb, var(--text) 2.5%, var(--bg));
+}
+
+/* Checks: two columns that fill top to bottom, one per item. */
+.block .checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  columns: 2 240px;
+  column-gap: var(--space-6);
+}
+.block .checks > li {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 5px 0;
+  break-inside: avoid;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.checkIcon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+.checkIcon[data-status="pass"] {
+  color: var(--success);
+}
+.checkIcon[data-status="fail"] {
+  color: var(--danger);
+}
+.checkIcon[data-status="warn"] {
+  color: var(--warning);
+}
+.checkText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.checkNote {
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.count > svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* A bad block: one quiet line saying why, above its data. */
+.note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--quiet);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.noteIcon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+@media (forced-colors: active) {
+  .node,
+  .nodeHot {
+    stroke: CanvasText;
+  }
+  .edge {
+    stroke: CanvasText;
+  }
+  .arrow {
+    fill: CanvasText;
+  }
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

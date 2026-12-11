@@ -199,6 +199,56 @@ type Side = "left" | "right" | "top" | "bottom";
 
 const fmt = (v: number) => (Math.round(v * 10) / 10).toString();
 
+interface Point {
+  x: number;
+  y: number;
+}
+
+/** Room between the boxes a detour passes and its lane. */
+const LANE = 20;
+
+const DIR: Record<Side, Point> = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 } };
+
+/** An edge's cubic from its port `p0` to the arrowhead's tip: the line ends where the arrowhead starts. */
+function curve(p0: Point, s0: Side, tip: Point, s1: Side): [Point, Point, Point, Point] {
+  const d0 = DIR[s0];
+  const d1 = DIR[s1];
+  const p3 = { x: tip.x + d1.x * ARROW, y: tip.y + d1.y * ARROW };
+  const span = Math.max(24, Math.abs(d0.x !== 0 ? p3.x - p0.x : p3.y - p0.y) * 0.5, s0 === s1 ? 36 : 0);
+  return [p0, { x: p0.x + d0.x * span, y: p0.y + d0.y * span }, { x: p3.x + d1.x * span, y: p3.y + d1.y * span }, p3];
+}
+
+/** Whether the curve passes through `b`, a little inside its border. */
+function hits(c: readonly [Point, Point, Point, Point], b: Box): boolean {
+  const [p0, p1, p2, p3] = c;
+  for (let k = 1; k < 32; k++) {
+    const t = k / 32;
+    const m = 1 - t;
+    const x = m * m * m * p0.x + 3 * m * m * t * p1.x + 3 * m * t * t * p2.x + t * t * t * p3.x;
+    const y = m * m * m * p0.y + 3 * m * m * t * p1.y + 3 * m * t * t * p2.y + t * t * t * p3.y;
+    if (x > b.x + 2 && x < b.x + b.w - 2 && y > b.y + 2 && y < b.y + b.h - 2) return true;
+  }
+  return false;
+}
+
+/** A path through `points` with its corners rounded. */
+function rounded(points: readonly Point[], r: number): string {
+  let path = `M${fmt(points[0]?.x ?? 0)},${fmt(points[0]?.y ?? 0)}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = points[i - 1] ?? { x: 0, y: 0 };
+    const at = points[i] ?? { x: 0, y: 0 };
+    const next = points[i + 1] ?? { x: 0, y: 0 };
+    const into = Math.hypot(at.x - prev.x, at.y - prev.y);
+    const out = Math.hypot(next.x - at.x, next.y - at.y);
+    const k = Math.min(r, into / 2, out / 2);
+    const a = { x: at.x - ((at.x - prev.x) / (into || 1)) * k, y: at.y - ((at.y - prev.y) / (into || 1)) * k };
+    const b = { x: at.x + ((next.x - at.x) / (out || 1)) * k, y: at.y + ((next.y - at.y) / (out || 1)) * k };
+    path += `L${fmt(a.x)},${fmt(a.y)}Q${fmt(at.x)},${fmt(at.y)} ${fmt(b.x)},${fmt(b.y)}`;
+  }
+  const last = points[points.length - 1] ?? { x: 0, y: 0 };
+  return `${path}L${fmt(last.x)},${fmt(last.y)}`;
+}
+
 /** Lays `d` out. Deterministic: the same diagram and sizes always give the same picture. */
 export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): DiagramLayout {
   const right = o.direction === "right";
@@ -330,7 +380,25 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
   const height = cursor;
 
   // Edges: which side each leaves and enters by, then the ports spread along each side.
-  const sides = pairs.map(([u, v]): [Side, Side] => {
+  const at = (u: number, side: Side, off: number) => {
+    const b = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
+    switch (side) {
+      case "left":
+        return { x: b.x, y: b.y + b.h / 2 + off };
+      case "right":
+        return { x: b.x + b.w, y: b.y + b.h / 2 + off };
+      case "top":
+        return { x: b.x + b.w / 2 + off, y: b.y };
+      case "bottom":
+        return { x: b.x + b.w / 2 + off, y: b.y + b.h };
+    }
+  };
+  const dir = DIR;
+
+  // An edge whose curve would cut through another box runs around them all instead, in a lane past their far side
+  // (right going down, below going right): a box a line passes under reads as a step it doesn't take.
+  const lanes = new Map<number, number>();
+  const sideOf = (u: number, v: number): [Side, Side] => {
     const a = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
     const b = box[v] ?? { x: 0, y: 0, w: 0, h: 0 };
     if (right) {
@@ -344,6 +412,20 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     if (b.x >= a.x + a.w) return ["right", "left"];
     if (b.x + b.w <= a.x) return ["left", "right"];
     return ["right", "right"];
+  };
+  const sides = pairs.map(([u, v], i): [Side, Side] => {
+    const s = sideOf(u, v);
+    if (u === v) return s;
+    const c = curve(at(u, s[0], 0), s[0], at(v, s[1], 0), s[1]);
+    const blocked = box.some((o, k) => k !== u && k !== v && hits(c, o));
+    if (!blocked) return s;
+    const a = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
+    const b = box[v] ?? { x: 0, y: 0, w: 0, h: 0 };
+    const lo = right ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+    const hi = right ? Math.max(a.x + a.w, b.x + b.w) : Math.max(a.y + a.h, b.y + b.h);
+    const across = box.filter((o) => (right ? o.x < hi && o.x + o.w > lo : o.y < hi && o.y + o.h > lo));
+    lanes.set(i, Math.max(...across.map((o) => (right ? o.y + o.h : o.x + o.w))) + LANE);
+    return right ? ["bottom", "bottom"] : ["right", "right"];
   });
   const centre = (u: number) => {
     const b = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
@@ -372,20 +454,6 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     const step = list.length < 2 ? 0 : Math.min(side === "left" || side === "right" ? 12 : 28, (len * 0.6) / (list.length - 1));
     list.forEach((p, i) => offset.set(`${String(p.edge)}:${String(p.end)}`, (i - (list.length - 1) / 2) * step));
   });
-  const at = (u: number, side: Side, off: number) => {
-    const b = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
-    switch (side) {
-      case "left":
-        return { x: b.x, y: b.y + b.h / 2 + off };
-      case "right":
-        return { x: b.x + b.w, y: b.y + b.h / 2 + off };
-      case "top":
-        return { x: b.x + b.w / 2 + off, y: b.y };
-      case "bottom":
-        return { x: b.x + b.w / 2 + off, y: b.y + b.h };
-    }
-  };
-  const dir: Record<Side, { x: number; y: number }> = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 } };
 
   const edges = d.edges.map((edge, i): PlacedEdge => {
     const [u, v] = pairs[i] ?? [0, 0];
@@ -394,14 +462,15 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
     const tip = at(v, s1, offset.get(`${String(i)}:1`) ?? 0);
     const d0 = dir[s0];
     const d1 = dir[s1];
-    const p3 = { x: tip.x + d1.x * ARROW, y: tip.y + d1.y * ARROW };
-    const span = Math.max(24, Math.abs(d0.x !== 0 ? p3.x - p0.x : p3.y - p0.y) * 0.5, s0 === s1 ? 36 : 0);
-    const p1 = { x: p0.x + d0.x * span, y: p0.y + d0.y * span };
-    const p2 = { x: p3.x + d1.x * span, y: p3.y + d1.y * span };
+    const [, p1, p2, p3] = curve(p0, s0, tip, s1);
+    const lane = lanes.get(i);
     const straight = (Math.abs(p0.y - p3.y) < 0.5 && d0.y === 0 && d1.y === 0) || (Math.abs(p0.x - p3.x) < 0.5 && d0.x === 0 && d1.x === 0);
-    const path = straight
-      ? `M${fmt(p0.x)},${fmt(p0.y)}L${fmt(p3.x)},${fmt(p3.y)}`
-      : `M${fmt(p0.x)},${fmt(p0.y)}C${fmt(p1.x)},${fmt(p1.y)} ${fmt(p2.x)},${fmt(p2.y)} ${fmt(p3.x)},${fmt(p3.y)}`;
+    const path =
+      lane !== undefined
+        ? rounded(right ? [p0, { x: p0.x, y: lane }, { x: p3.x, y: lane }, p3] : [p0, { x: lane, y: p0.y }, { x: lane, y: p3.y }, p3], 10)
+        : straight
+          ? `M${fmt(p0.x)},${fmt(p0.y)}L${fmt(p3.x)},${fmt(p3.y)}`
+          : `M${fmt(p0.x)},${fmt(p0.y)}C${fmt(p1.x)},${fmt(p1.y)} ${fmt(p2.x)},${fmt(p2.y)} ${fmt(p3.x)},${fmt(p3.y)}`;
     // The arrowhead points into the target, against its side's outward direction.
     const ax = -d1.x;
     const ay = -d1.y;
@@ -415,21 +484,27 @@ export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): Diagra
         : { x: (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8, y: (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8 };
       const vertical = d0.x === 0 && d1.x === 0;
       const flat = d0.y === 0 && d1.y === 0;
-      label = vertical
-        ? { text: edge.label, x: mid.x + 8 + size.w / 2, y: mid.y, w: size.w, h: size.h }
-        : flat && straight
-          ? { text: edge.label, x: mid.x, y: mid.y - 4 - size.h / 2, w: size.w, h: size.h }
-          : { text: edge.label, x: mid.x, y: mid.y, w: size.w, h: size.h };
+      label =
+        lane !== undefined
+          ? right
+            ? { text: edge.label, x: (p0.x + p3.x) / 2, y: lane + 4 + size.h / 2, w: size.w, h: size.h }
+            : { text: edge.label, x: lane + 8 + size.w / 2, y: (p0.y + p3.y) / 2, w: size.w, h: size.h }
+          : vertical
+            ? { text: edge.label, x: mid.x + 8 + size.w / 2, y: mid.y, w: size.w, h: size.h }
+            : flat && straight
+              ? { text: edge.label, x: mid.x, y: mid.y - 4 - size.h / 2, w: size.w, h: size.h }
+              : { text: edge.label, x: mid.x, y: mid.y, w: size.w, h: size.h };
     }
     return { edge, path, arrow, ...(label === undefined ? {} : { label }) };
   });
 
-  // Labels beside a line may poke past the right edge.
-  const reach = Math.max(width, ...edges.map((e) => (e.label === undefined ? 0 : e.label.x + e.label.w / 2)));
+  // Labels beside a line, and detour lanes, may poke past the right (or bottom) edge.
+  const reach = Math.max(width, ...edges.map((e) => (e.label === undefined ? 0 : e.label.x + e.label.w / 2)), ...(right ? [] : [...lanes.values()]));
+  const deep = Math.max(height, ...edges.map((e) => (e.label === undefined ? 0 : e.label.y + e.label.h / 2)), ...(right ? [...lanes.values()] : []));
   return {
     direction: o.direction,
     width: reach,
-    height,
+    height: deep,
     nodes: d.nodes.map((node, u) => {
       const b = box[u] ?? { x: 0, y: 0, w: 0, h: 0 };
       return { node, x: b.x, y: b.y, w: b.w, h: b.h };

@@ -3,6 +3,7 @@ import {
   compactNumber,
   dateAxis,
   formatDelta,
+  formatTick,
   formatValue,
   layoutDiagram,
   parseReportBlock,
@@ -19,7 +20,15 @@ describe("report block validation", () => {
     const got = parse("chart", { chart: "bar", title: "Merged", x: ["Claude", "Gemini"], series: [{ name: "PRs", values: [101, 125] }] });
     expect(got).toEqual({
       ok: true,
-      block: { kind: "chart", chart: "bar", title: "Merged", x: ["Claude", "Gemini"], series: [{ name: "PRs", values: [101, 125] }], stacked: false, horizontal: false },
+      block: {
+        kind: "chart",
+        chart: "bar",
+        title: "Merged",
+        x: ["Claude", "Gemini"],
+        series: [{ name: "PRs", values: [101, 125] }],
+        stacked: false,
+        horizontal: false,
+      },
     });
   });
 
@@ -29,7 +38,14 @@ describe("report block validation", () => {
     if (got.ok) return;
     expect(got.note).toBe('series "Web" has 2 values for 3 x labels');
     expect(got.title).toBe("WAU");
-    expect(got.table).toEqual({ columns: ["", "Web"], rows: [["Mon", "1"], ["Tue", "2"], ["Wed", ""]] });
+    expect(got.table).toEqual({
+      columns: ["", "Web"],
+      rows: [
+        ["Mon", "1"],
+        ["Tue", "2"],
+        ["Wed", ""],
+      ],
+    });
   });
 
   it("refuses what would draw wrong rather than drawing it", () => {
@@ -128,6 +144,12 @@ describe("numbers and dates", () => {
     expect(formatDelta(-12, "ms")).toBe("−12 ms");
   });
 
+  it("puts every tick of an axis in its largest tick's scale", () => {
+    expect([0, 2500, 5000, 7500, 10_000].map((t) => formatTick(t, undefined, 10_000))).toEqual(["0", "2.5K", "5K", "7.5K", "10K"]);
+    expect([0, 0.5e6, 1e6].map((t) => formatTick(t, "$", 1e6))).toEqual(["$0", "$0.5M", "$1M"]);
+    expect([0, 100, 200].map((t) => formatTick(t, "%", 200))).toEqual(["0%", "100%", "200%"]);
+  });
+
   it("offers range chips for weekly dates, the last one every point", () => {
     const weeks = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 8, 21 + 7 * i)).toISOString().slice(0, 10));
     const axis = dateAxis(weeks);
@@ -183,5 +205,31 @@ describe("diagram layout", () => {
     const at = new Map(got.nodes.map((n) => [n.node.id, n]));
     expect((at.get("app")?.y ?? 0) < (at.get("eng")?.y ?? 0)).toBe(true);
     expect(got.width).toBeLessThan(layoutDiagram(diagram, { direction: "right", ...sizes }).width);
+  });
+
+  it("routes an edge that skips a rank around the box in between, never under it", () => {
+    const skip: ReportDiagram = {
+      kind: "diagram",
+      groups: [],
+      nodes: ["a", "b", "c"].map((id) => ({ id, label: id, highlight: false })),
+      edges: [
+        { from: "a", to: "b" },
+        { from: "b", to: "c" },
+        { from: "a", to: "c", label: "direct" },
+      ],
+    };
+    for (const direction of ["right", "down"] as const) {
+      const got = layoutDiagram(skip, { direction, ...sizes });
+      const b = got.nodes[1];
+      const path = got.edges[2]?.path ?? "";
+      // Every point the path names, and every midpoint between two, stays outside b.
+      const pts = [...path.matchAll(/(-?[\d.]+),(-?[\d.]+)/gu)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
+      const probes = pts.flatMap((p, i) => [p, { x: (p.x + (pts[i + 1] ?? p).x) / 2, y: (p.y + (pts[i + 1] ?? p).y) / 2 }]);
+      expect(b).toBeDefined();
+      if (b === undefined) continue;
+      for (const p of probes) expect(p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h).toBe(false);
+      const label = got.edges[2]?.label;
+      expect(label !== undefined && label.x + label.w / 2 <= got.width + 0.5 && label.y + label.h / 2 <= got.height + 0.5).toBe(true);
+    }
   });
 });
