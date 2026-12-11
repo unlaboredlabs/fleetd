@@ -71,6 +71,7 @@ export const APP_FEATURES = [
   "chat_activity",
   "h264_frames",
   "browser_rtc",
+  "settings_quick",
 ] as const;
 export const APP_DEFLATE = "deflate";
 /** The upgrade's `auth`: the key as `Authorization: Bearer`, the features comma-separated in this header. */

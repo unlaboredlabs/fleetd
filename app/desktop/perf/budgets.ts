@@ -48,6 +48,11 @@ export interface Results {
    * opens: a row, a card or a picture, or the view's place.
    */
   readonly chatOpenMovedPx: number;
+  /**
+   * Ms from opening Settings › Bots › billing until its slowest section shows its data, as the app timed each one
+   * (useSectionShown's `fleetd settings.bot.*` measures), while its machine takes 2 s to answer (the scroll-open fixture).
+   */
+  readonly botSettingsShownMs: number;
 }
 
 export type Metric = keyof Results;
@@ -104,6 +109,9 @@ export const RULES: Record<Metric, Rule> = {
   // in frames and pixels, not time, so a slow runner reads what a fast one does; any at all is a regression.
   chatOpenBlankFrames: { label: "chat open blank", unit: "frames", higher: false, limit: 1, regress: { ratio: 0, slack: 0 } },
   chatOpenMovedPx: { label: "chat open moved", unit: "px", higher: false, limit: 1, regress: { ratio: 0, slack: 0 } },
+  // Every section of a bot's settings shows from the workspace's own answer, never waiting for its machine's. A page
+  // that waits for the machine again reads its 2 s, far past the slack a slow runner needs.
+  botSettingsShownMs: { label: "bot settings shown", unit: "ms", higher: false, limit: 300, regress: { ratio: 0, slack: 300 } },
 };
 
 /** A round of key presses' p95 and p50, ms, and how many took 16 ms or more (perf/run.ts keys). */

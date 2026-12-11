@@ -8,10 +8,11 @@
 // Reads `ai_picks_get`, writes `ai_picks_set`.
 import { useMemo, useState, type ReactNode } from "react";
 import type { AiCompany, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
-import { useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
+import { QUICK_SETTINGS } from "./botSettings";
 import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
 import { autoWords, modelOf, offWords, pickWords, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
@@ -164,8 +165,10 @@ function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) 
   const live = useLive();
   const call = useHubCall();
   const layer = useDataLayer();
-  // Neither said: an older hub, or a lead with no restart ahead; profiles_list answers right in both.
-  const older = view !== undefined && view.leadRestarting === undefined && view.leadRestart === undefined;
+  // Neither said: an older hub, or a lead with no restart ahead; profiles_list answers right in both. A workspace that
+  // serves settings_quick is newer than ai_picks_get saying it, so it isn't asked again there.
+  const sayRestarts = useData((d) => d.features.includes(QUICK_SETTINGS));
+  const older = view !== undefined && !sayRestarts && view.leadRestarting === undefined && view.leadRestart === undefined;
   const oldWaiting = useToolQuery("profiles_list", { projectRef }, { enabled: live && older }).data?.leadRestarting === true;
   const waiting = view?.leadRestarting === true || (older && oldWaiting);
   const [busy, setBusy] = useState(false);

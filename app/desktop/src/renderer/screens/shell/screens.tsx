@@ -23,8 +23,11 @@ const TimeScreen = lazy(() => import("../time/TimeScreen").then((m) => ({ defaul
 const StartScreen = lazy(() => import("../start/StartScreen").then((m) => ({ default: m.StartScreen })));
 const SetupScreen = lazy(() => import("../setup/SetupScreen").then((m) => ({ default: m.SetupScreen })));
 
+/** A bot's page in Settings, the part of it opened most. */
+const BotPage = { preload: () => settings().then((m) => m.preloadBotPage()) };
+
 /** Loads, once the app has painted, the screens opened often enough that a wait on their first open would show. */
-export const preloadScreens = (): void => preloadWhenIdle(SettingsScreen, SettingsSheet);
+export const preloadScreens = (): void => preloadWhenIdle(SettingsScreen, SettingsSheet, BotPage);
 
 /** Holds a screen's place, busy (which the QA gate waits out), while its chunk loads. */
 const Loading = ({ children }: { children: ReactNode }) => <Suspense fallback={<div aria-busy="true" />}>{children}</Suspense>;

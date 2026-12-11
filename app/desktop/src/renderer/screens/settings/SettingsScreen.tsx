@@ -39,6 +39,13 @@ const Instructions = preloadable(() => import("./Instructions").then((m) => m.In
 const Automations = preloadable(() => import("../automations").then((m) => m.Automations));
 const Prompts = preloadable(() => import("./Prompts").then((m) => m.Prompts));
 
+/**
+ * Loads a bot's page (Settings › Bots › <bot>), with Settings once the app has painted (preloadScreens): its first open
+ * never waits on its code. A page whose code is still loading shows its placeholder, and React then holds the page
+ * back until 300 ms after the placeholder showed, however soon the code is there.
+ */
+export const preloadBotPage = (): Promise<unknown> => ProjectSettings.preload();
+
 /** Preloads the chunk(s) for a Settings sidebar entry on hover or focus so clicking it never suspends. */
 export const preloadSettingsTab = (key: string): Promise<void> => {
   const ignore = () => undefined;

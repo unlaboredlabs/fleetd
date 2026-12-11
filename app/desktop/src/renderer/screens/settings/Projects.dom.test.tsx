@@ -103,6 +103,8 @@ let approvalsFail: number;
 let features: string[];
 /** How long the hub takes over a call that ends the list above. */
 let readMs: number;
+/** With "settings_quick" served, the read that asks the bot's machine answers once this settles. */
+let machineAnswers: Promise<void> | undefined;
 /** What the snapshot adds to the project's summary. */
 let summaryExtra: Record<string, unknown>;
 
@@ -115,6 +117,7 @@ beforeEach(() => {
   repoAnswers = {};
   approvalsFail = 0;
   readMs = 0;
+  machineAnswers = undefined;
   summaryExtra = {};
   others = [];
   routeFor = "devbox/p1";
@@ -149,6 +152,12 @@ const render = async (page: "project" | "instructions" = "project") => {
         return Promise.resolve(own ? { ok: true, output: { settings: own } } : { ok: false, error: { code: "not_found", message: `Bot p1 on devbox has no repo ${repo}.` } });
       }
       const now = (tool === "project_settings_get" && answers.length > 1 ? answers.shift() : answers[0]) ?? settings;
+      if (tool === "project_settings_get" && features.includes("settings_quick")) {
+        // The quick read answers from the workspace alone: no worktrees, which only the machine lists.
+        const { worktrees: _, ...quick } = now;
+        if ((input as { machine?: boolean }).machine === false) return Promise.resolve({ ok: true, output: { settings: quick } });
+        if (machineAnswers !== undefined) return machineAnswers.then(() => ({ ok: true, output: { settings: now } }));
+      }
       if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [] } });
       if (tool === "automation_list") return Promise.resolve({ ok: true, output: { automations: [], memoryRefresh: { on: true, at: "04:00", tz: "Europe/Berlin", lastRun: { at: AT, trigger: "schedule", state: "done", added: 2, replaced: 0, removed: 1 } } } });
       if (tool === "memory_refresh_run") return Promise.resolve({ ok: true, output: { memoryRefresh: { on: true, at: "04:00", tz: "Europe/Berlin" }, why: "Nothing new since the last refresh." } });
@@ -328,6 +337,28 @@ describe("Settings → Bots", () => {
     await click(button("Delete"));
     await settle();
     expect(calls.find((c) => c.tool === "project_remove")?.input).toEqual({ machineId: "devbox", projectId: "p1", removeWorktrees: true });
+  });
+
+  it("shows its settings from the workspace's quick answer while its machine is still to answer, and opens Delete once it has", async () => {
+    features = ["settings_quick"];
+    let machine: () => void = () => undefined;
+    machineAnswers = new Promise<void>((r) => (machine = r));
+    await render();
+    const reads = calls.filter((c) => c.tool === "project_settings_get").map((c) => c.input);
+    expect(reads).toContainEqual({ machineId: "devbox", projectId: "p1", machine: false });
+    expect(reads).toContainEqual({ machineId: "devbox", projectId: "p1" });
+    // Its variables at once; Delete waits for its working copies, with no line while it does.
+    expect(document.body.textContent).toContain("https://staging.example");
+    expect(button("Delete bot…").disabled).toBe(true);
+    expect(document.body.textContent).not.toContain("Delete opens once");
+    await act(async () => {
+      machine();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(button("Delete bot…").disabled).toBe(false);
+    await click(button("Delete bot…"));
+    expect(dialog().textContent).toContain("fleetd/T1-cart");
   });
 
   it("keeps Delete off while the machine can't list the worktrees, and refuses when a fresh listing fails", async () => {

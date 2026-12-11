@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectRef, SlotState } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useSectionShown, useToolQuery } from "../../src/data/react";
+import { useBotSettings } from "./botSettings";
 import { Button, Text } from "../../ui";
 import {
   appliedLine,
@@ -221,10 +222,10 @@ export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; t
   const call = useHubCall();
   // What holds it past its max: its machine's cap and the hosted limits it goes on to, or the provider its Runs on
   // picked, whose limit alone holds its agents (the hub's slot board places them so).
-  const settings = useToolQuery("project_settings_get", props.projectRef, { enabled: live });
+  const settings = useBotSettings(props.projectRef, { enabled: live });
   const pick = settings.data?.settings.computer;
   const sandboxes = useToolQuery("sandbox_get", NO_INPUT, { enabled: live });
-  useSectionShown("settings.bot.agents_at_once", !settings.isPending && !sandboxes.isPending, HOLD_READS);
+  useSectionShown("settings.bot.agents_at_once", (settings.data !== undefined || settings.failed) && !sandboxes.isPending, HOLD_READS);
   // A cloud team on fleetd's computers has no sandbox_get (the hub answers not found): its plan holds its agents.
   const cloud = useHub().cloud === true;
   const provided = cloud && sandboxes.error instanceof CallError && sandboxes.error.error.code === "not_found";
