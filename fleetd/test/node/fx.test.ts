@@ -203,6 +203,10 @@ test("a key OpenAI refuses, an account out of credit and a missing sign-in fail 
   const run = await Run.fresh();
   expect(failure(await run.turn("r1", "badkey"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.KEY_TEXT) });
   expect(failure(await run.turn("r2", "quota"))).toMatchObject({ class: "usage_limit", message: expect.stringContaining(fx.CREDIT_TEXT) });
+  // On the cloud a key at its spending limit passed as "out of credit"'s look-alike and a model's failure read only
+  // "ModelError": the limit is named, and a bare word says which model failed and where to look.
+  expect(failure(await run.turn("r3", "spend"))).toMatchObject({ class: "usage_limit", message: expect.stringContaining(fx.SPEND_TEXT) });
+  expect(failure(await run.turn("r4", "modelerror"))).toMatchObject({ class: "other", message: fx.bareText("gpt-6-luna", "ModelError") });
   await run.end();
   const out = await Run.fresh({}, { FX_SIGNED_OUT: "1" });
   expect(failure(await out.turn("r1", "hi"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.SIGNIN_TEXT) });

@@ -3,7 +3,8 @@
 // prompt's text picks what the turn does: `hang` waits for session/cancel, `until <file>` for the file; `cmd <command>` runs a shell command after
 // asking permission (`fail <command>` exits 2; `sh <command>` runs it for real, in fx's own environment as fx's shell
 // tool does, and replies with what it printed), `mcp <server> <tool> [arguments as JSON]` calls an MCP tool, `write <path>` writes a file;
-// `badkey` and `quota` end as fx ends a key OpenAI refuses and an account out of credit; `limit` tries again and
+// `badkey`, `quota` and `spend` end as fx ends a key OpenAI refuses, an account out of credit and a key at its
+// spending limit, `modelerror` as fx ends a model's failure it names only by its type; `limit` tries again and
 // again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
 // while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
 // $FX_SIGNED_OUT is set, and as it does when renewing its sign-in was refused when $FX_RENEW_REFUSED is. `login`
@@ -99,6 +100,14 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
   }
   if (text === "badkey") {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "configured provider authentication failed · HTTP 401" } });
+    return void reply(id, { stopReason: "refused" });
+  }
+  if (text === "spend") {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HTTP 429 · api_key_spend_limit_exceeded: You have exceeded the spending limit set for this API key." } });
+    return void reply(id, { stopReason: "refused" });
+  }
+  if (text === "modelerror") {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ModelError" } });
     return void reply(id, { stopReason: "refused" });
   }
   if (text === "quota") {

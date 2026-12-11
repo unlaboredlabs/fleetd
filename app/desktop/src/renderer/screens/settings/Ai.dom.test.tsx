@@ -88,6 +88,12 @@ const answer = (tool: string, input: unknown) => {
     case "claude_settings_set":
       claude = { ...claude, settings: { membersUseHubApi: (input as { membersUseHubApi: boolean }).membersUseHubApi } };
       return ok({ settings: claude.settings });
+    case "gemini_key_test": {
+      // Saved, then checked at once: Google refuses it, and the row says so in Google's words.
+      const test = { at: AT, machineId: "devbox", ok: false, error: "Google refused the key (HTTP 400): API key not valid" };
+      if (google.teamKey !== undefined) google = { ...google, teamKey: { ...google.teamKey, lastTest: test } };
+      return ok({ test });
+    }
     case "gemini_key_remove": {
       const { teamKey: _gone, ...rest } = google;
       google = rest;
@@ -197,8 +203,13 @@ it("adds Google's API key in place, sealed by main, then reads it as connected a
   await click(buttonIn(row("google"), "Save"));
   for (let i = 0; i < 3; i++) await settle();
   expect(sealed).toEqual([{ account: "gemini", key: "AIzaSy-team", boxes: [] }]);
+  // Saved, it is checked at once, and a key Google refuses says so on its row.
+  expect(calls.some((c) => c.tool === "gemini_key_test")).toBe(true);
+  expect(row("google").textContent).toContain("Failed on devbox");
+  expect(row("google").textContent).toContain("Google refused the key (HTTP 400): API key not valid.");
   // Keyed, Sign in stays for the person's own plan, and the rest is the menu's.
-  expect(shown("google")).toBe("Google AntigravityAPI keySign in");
+  expect(buttonIn(row("google"), "Sign in")).toBeDefined();
+  expect(row("google").textContent).not.toContain("Use an API key");
   await pick(buttonIn(row("google"), "Google Antigravity's menu"), "Remove the API key");
   await click(buttonIn(document.body, "Remove"));
   for (let i = 0; i < 3; i++) await settle();

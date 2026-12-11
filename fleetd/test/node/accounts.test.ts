@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { applyOpenaiKey, geminiVars, held, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
+import { applyOpenaiKey, geminiVars, held, OPENAI_KEY_UNKNOWN, OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT, tried, tryModel, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
 import { KEY_NO_CREDIT, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -368,4 +368,53 @@ test("an OpenAI key whose account has no credit fails its Test, though OpenAI li
     api.stop(true);
     dir.done();
   }
+});
+
+test("an OpenAI key's Test makes one real reply of one token, and says a spending limit or an unknown key in plain words", async () => {
+  const limit = '{"error":{"message":"You have exceeded the spending limit set for this API key.","type":"insufficient_quota","code":"api_key_spend_limit_exceeded"}}';
+  const seen: { path: string; model?: string; max?: number }[] = [];
+  const api = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const path = new URL(req.url).pathname;
+      const auth = req.headers.get("authorization");
+      if (path === "/models") {
+        seen.push({ path });
+        return auth === "Bearer sk-oa-gone" ? new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 }) : Response.json({ data: [{ id: "gpt-6" }, { id: "gpt-4o-mini" }, { id: "o9" }] });
+      }
+      const body = (await req.json()) as { model: string; max_completion_tokens: number };
+      seen.push({ path, model: body.model, max: body.max_completion_tokens });
+      if (auth === "Bearer sk-oa-limit") return new Response(limit, { status: 429 });
+      // A model the endpoint doesn't run says nothing of the key: the Test passes.
+      if (auth === "Bearer sk-oa-gateway") return new Response('{"error":{"message":"model not found"}}', { status: 404 });
+      return Response.json({ choices: [{ message: { content: "O" } }] });
+    },
+  });
+  const dir = tempHome();
+  try {
+    const endpoint = `http://127.0.0.1:${api.port}`;
+    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-limit"), endpoint }, boxKey);
+    await expect(tryOpenaiKey(dir.dir)).rejects.toThrow(OPENAI_SPEND_LIMIT);
+    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-gone"), endpoint }, boxKey);
+    await expect(tryOpenaiKey(dir.dir)).rejects.toThrow(OPENAI_KEY_UNKNOWN);
+    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-gateway"), endpoint }, boxKey);
+    await tryOpenaiKey(dir.dir);
+    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-good"), endpoint }, boxKey);
+    await tryOpenaiKey(dir.dir);
+    expect(seen.filter((s) => s.path === "/chat/completions")).toEqual([
+      { path: "/chat/completions", model: "gpt-4o-mini", max: 1 },
+      { path: "/chat/completions", model: "gpt-4o-mini", max: 1 },
+      { path: "/chat/completions", model: "gpt-4o-mini", max: 1 },
+    ]);
+  } finally {
+    api.stop(true);
+    dir.done();
+  }
+});
+
+test("an OpenAI key's Test replies on the cheapest model the key lists", () => {
+  expect(tryModel('{"data":[{"id":"gpt-6"},{"id":"gpt-4.1-nano"},{"id":"gpt-4o-mini"}]}')).toBe("gpt-4.1-nano");
+  expect(tryModel('{"data":[{"id":"gpt-6"},{"id":"gpt-6-mini"}]}')).toBe("gpt-6-mini");
+  expect(tryModel('{"data":[{"id":"o9"},{"id":"gpt-6"}]}')).toBe("gpt-6");
+  expect(tryModel("not json")).toBe("gpt-4.1-nano");
 });

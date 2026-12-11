@@ -4,9 +4,10 @@
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { failedLine } from "../src/hub/leads/cut_off.ts";
+import { failedLine, type LeadModel } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
+import { picks } from "../src/hub/projects/picks.ts";
 import { events } from "../src/hub/store/events.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -49,7 +50,10 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
     // Another run refused for something else says its own words; a usage limit is the usage layer's to say.
     await failed({ endCause: "failed", runId: "run-2", error: { class: "invalid_request", message: "model: gpt-x is not a model" } });
     await failed({ endCause: "failed", runId: "run-3", error: { class: "usage_limit", message: "usage limit reached" } });
-    expect(activities().map((a) => a.label)).toEqual([failedLine(CREDIT, false), failedLine("model: gpt-x is not a model", false)]);
+    const [, other] = activities().map((a) => a.label);
+    expect(other).toStartWith("The lead couldn’t answer: ");
+    expect(other).toContain("(Auto's pick) failed before it replied (“model: gpt-x is not a model”)");
+    expect(activities()).toHaveLength(2);
     expect(wakes).toEqual([]);
   } finally {
     done();
@@ -61,4 +65,29 @@ test("a failed turn's line names the workspace's key and where it is replaced, o
     "The lead couldn’t answer: the workspace’s Anthropic API key is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing), put in another key in Settings › AI, or pick another model in Settings › AI › Models, then send your message again.",
   );
   expect(failedLine("", false)).toBe("The lead couldn’t answer: its turn failed before it replied. Send your message again; if it fails the same way, pick another model in Settings › AI › Models.");
+});
+
+test("a failed turn names the model and where it was chosen: a bot's own pin points at the bot's settings, not Settings › AI", async () => {
+  const { hub, failed, activities, done } = await rig();
+  try {
+    // On the cloud, Settings › AI said Auto while the bot's own Leads pick held the model that failed, and the line
+    // said only "ModelError" and pointed at Settings › AI.
+    picks(hub).set(PROJECT, "leads", { model: "openai/gpt-5.4", reasoning: "high" });
+    await failed({ endCause: "failed", runId: "run-1", error: { class: "other", message: "ModelError" } });
+    const label = activities()[0]?.label ?? "";
+    expect(label).toContain("pinned in this bot's settings, which win over Settings › AI) failed before it replied (“ModelError”)");
+    expect(label).toEndWith("pick another model in this bot's settings › AI.");
+  } finally {
+    done();
+  }
+});
+
+test("a failed turn's line says the model and where it was chosen", () => {
+  const sol: LeadModel = { name: "GPT-6.2 Sol", chosen: "bot" };
+  expect(failedLine("ModelError", false, sol)).toBe(
+    "The lead couldn’t answer: GPT-6.2 Sol (pinned in this bot's settings, which win over Settings › AI) failed before it replied (“ModelError”). Send your message again; if it fails the same way, pick another model in this bot's settings › AI.",
+  );
+  expect(failedLine("ModelError", false, { ...sol, chosen: "workspace" })).toBe(
+    "The lead couldn’t answer: GPT-6.2 Sol (pinned in Settings › AI) failed before it replied (“ModelError”). Send your message again; if it fails the same way, pick another model in Settings › AI › Models.",
+  );
 });

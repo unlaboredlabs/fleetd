@@ -354,13 +354,14 @@ function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "
   };
 }
 
-/** A key's Test: the verdict, kept as the key's last test. */
+/** A key's Test, run by its menu and right after the key is saved: the verdict, kept as the key's last test. */
 function useKeyTest(tool: "gemini_key_test" | "openai_key_test", read: "antigravity_status" | "openai_status") {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   return (): Promise<Tried> =>
     hubCall(tool, {}).then(
-      (out): Tried => (refetch([read]), { test: out.test }),
+      // The step it completes (setup) and who runs on it read the verdict too.
+      (out): Tried => (refetch([read, "setup_list", "model_accounts_get"]), { test: out.test }),
       (e: unknown): Tried => ({ error: errorText(e) }),
     );
 }
@@ -655,7 +656,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's Gemini API key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list"])),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list"]))),
               }),
           },
         ]
@@ -666,7 +667,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     <CompanyRow
       company="google"
       ready={status !== undefined || plan.answered}
-      words={words}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
       hint={hint}
       connected={connected}
       signIn={signIn}
@@ -690,7 +691,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
+        <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
@@ -751,7 +752,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's OpenAI API key?",
                 description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list"])),
+                onRemove: () => hubCall("openai_key_remove", {}).then(() => (row.setTried(undefined), refetch(["openai_status", "model_accounts_get", "setup_list"]))),
               }),
           },
         ]
@@ -762,7 +763,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
     <CompanyRow
       company="openai"
       ready={status !== undefined || plan.answered}
-      words={words}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
       hint={hint}
       connected={connected}
       signIn={signIn}
@@ -786,7 +787,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
-        <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
+        <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
       ) : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>

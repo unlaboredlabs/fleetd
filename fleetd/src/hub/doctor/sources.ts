@@ -7,6 +7,7 @@ import type { NodeLoad } from "../../shared/node_link.ts";
 import type { RunnerInfo, WorktreeBase } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { accounts } from "../claude_accounts/tools.ts";
+import { ModelAccountStore, PROVIDERS } from "../model_accounts/index.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { githubApps } from "../github_app/index.ts";
 import { link } from "../link/index.ts";
@@ -19,6 +20,7 @@ import { readLogin, usage } from "../usage/wire.ts";
 import type {
   ClaudeSetupView,
   MachineView,
+  ModelSetupView,
   ProbeRead,
   RecoveryPaused,
   SetupFacts,
@@ -144,6 +146,22 @@ export function hubSources(hub: Hub): DoctorSources {
         const view: ClaudeSetupView = { configured: setup.configured(), machines };
         if (setup.hubApi) view.hubApi = setup.hubApi;
         if (owner) view.owner = [owner.name, setup.subscriptions.get(owner.personId)];
+        // The companies beside Claude: any one connected is a model to run on.
+        view.models = PROVIDERS.flatMap((p) => {
+          const id = p.name === "google" ? "google" : p.name === "openai" ? "openai" : undefined;
+          if (id === undefined) return [];
+          const m = new ModelAccountStore(hub.db, p);
+          const key = p.hubKey(accounts(hub));
+          const sub = owner ? m.subscription(owner.personId) : undefined;
+          const model: ModelSetupView = {
+            id,
+            title: id === "google" ? "Google" : p.title,
+            keysAt: id === "google" ? "Google AI Studio" : "OpenAI's platform",
+            ...(key ? { key } : {}),
+            ...(owner ? { owner: [owner.name, sub] as [string, typeof sub] } : {}),
+          };
+          return [model];
+        });
         return view;
       }),
     unownedSessions: () => [],

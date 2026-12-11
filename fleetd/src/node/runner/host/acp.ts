@@ -25,7 +25,7 @@ import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { type AcpSpec, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { classify as fxClassify, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT } from "../fx_spec.ts";
+import { bareText, classify as fxClassify, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -766,8 +766,13 @@ export class AcpDriver {
   #failure(e: FailureEvidence): RunFailure {
     const fx = this.#fx ? fxClassify(`${e.text}\n${e.stderr}`) : undefined;
     if (fx) return { ...fx, message: headUtf16(fx.message, MESSAGE_MAX) };
+    // fx's words named nothing ("ModelError"): which model failed and where to look, not the bare word alone.
+    const known = this.classify(e);
+    if (this.#fx && !e.exit && saidNothing(e.text) && (known === undefined || known.class === "other")) {
+      return { ...(known ?? { retries: 0 }), class: "other", message: bareText(this.#model, e.text.trim()) };
+    }
     return (
-      this.classify(e) ?? {
+      known ?? {
         class: e.exit ? "process_exited" : "other",
         message: headUtf16(e.text.trim(), MESSAGE_MAX) || `${this.#name} ended the run with an error`,
         retries: 0,
