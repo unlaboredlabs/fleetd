@@ -55,19 +55,29 @@ describe("node/rtc browser_rtc routing across all screen kinds", () => {
       closedCount++;
     });
 
-    // 2. Android devices chains before browser (returns true for boxed Android session A1)
+    // 2. Real AndroidSessions instance (routed by fleetd-cloud src/hosted/devices.ts on hosted boxes)
+    const { AndroidSessions } = await import("../../src/node/device/devices.ts");
+    const androidSessions = new AndroidSessions({
+      call: async () => ({}),
+      send: () => {},
+      secrets: () => [],
+      recordings: { open: () => ({ append: () => {}, filled: () => {}, end: async () => ({ files: [] }) }) },
+    } as never);
+    (androidSessions as unknown as { sessions: Map<string, unknown> }).sessions.set("t-android-box", {
+      id: "A1",
+      rtcLink: {
+        rtc: (f: { peer: string }) => routed.push(`android:${f.peer}`),
+        closePeers: () => {
+          closedCount++;
+        },
+      },
+    });
+    (androidSessions as unknown as { sessions: Map<string, unknown> }).sessions.set("t-android-unboxed", {
+      id: "A_unboxed",
+    });
     const beforeAndroid = link.handler("browser_rtc");
-    link.on("browser_rtc", (f, ctx) => {
-      const frame = f as unknown as BrowserRtcFrame;
-      if (frame.sessionId === "A1") {
-        routed.push(`android:${frame.peer}`);
-        return true;
-      }
-      return beforeAndroid?.(f, ctx);
-    });
-    link.onEnded(() => {
-      closedCount++;
-    });
+    link.on("browser_rtc", (f, ctx) => (androidSessions.rtc(f as unknown as BrowserRtcFrame) ? true : beforeAndroid?.(f, ctx)));
+    link.onEnded(() => androidSessions.closeRtcPeers());
 
     // 3. Desktop sessions chains before Android (returns true for boxed desktop session D1)
     const beforeDesktop = link.handler("browser_rtc");
@@ -97,7 +107,8 @@ describe("node/rtc browser_rtc routing across all screen kinds", () => {
     expect(localPeerCalls).toBe(0);
     expect(sent.length).toBe(0);
 
-    // 5. Unboxed session falls through to node-level Peers
+    // 5. Unboxed Android session and unknown session both fall through to node-level Peers
+    expect(androidSessions.rtc({ sessionId: "A_unboxed", peer: "p-unboxed", offer: "v=0" })).toBe(false);
     dispatch({ t: "browser_rtc", sessionId: "L1", peer: "p-local", offer: "invalid-sdp" }, {});
     expect(localPeerCalls).toBe(1);
 
