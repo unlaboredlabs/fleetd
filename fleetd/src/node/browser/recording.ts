@@ -34,6 +34,9 @@ export interface Recording {
   append(file: "actions" | "dom", line: string): void;
   /** Its video, where it keeps one; else `note` says why not. */
   readonly video?: Video;
+  /** Loopback port inside a hosted box where ffmpeg listens for Matroska video (set by fleetd-cloud's
+   * `recordingBox.video()`), so `box-browser-rtc` can feed it directly without bouncing frames through the holder. */
+  readonly boxVideoPort?: number;
   readonly note?: string;
   /** The session filled `count` values so far. */
   filled(count: number): void;

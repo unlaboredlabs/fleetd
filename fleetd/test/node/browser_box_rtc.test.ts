@@ -161,7 +161,37 @@ describe("box-browser-rtc", () => {
     const gotInput = await inputP.promise;
     expect(gotInput).toEqual({ kind: "key", action: "down", key: "a" });
 
-    // 5. rtcCloseAll closes open in-box peers (e.g. when the hub link drops)
+    // 5. Local in-box recording via recordPort: writes Matroska directly to local port with 0 bytes relayed to holder
+    let localVideoBytes = 0;
+    const videoGot = Promise.withResolvers<void>();
+    const videoServer = createServer((vs) => {
+      vs.on("data", (chunk: Buffer) => {
+        localVideoBytes += chunk.length;
+        if (localVideoBytes > 0) videoGot.resolve();
+      });
+    });
+    await new Promise<void>((r) => videoServer.listen(0, "127.0.0.1", r));
+    const videoPort = (videoServer.address() as { port: number }).port;
+
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: videoPort, recordOffsetMs: 5000 }), "utf8")));
+    await Bun.sleep(50);
+    const beforeLocalRecHolderCdp = holderCdp.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 43, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await videoGot.promise;
+    expect(localVideoBytes).toBeGreaterThan(0);
+    await Bun.sleep(50);
+    expect(holderCdp.length).toBe(beforeLocalRecHolderCdp);
+
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: null }), "utf8")));
+    videoServer.close();
+
+    // 6. rtcCloseAll closes open in-box peers (e.g. when the hub link drops)
     const peerClosed = Promise.withResolvers<void>();
     framesCh.onclose = () => peerClosed.resolve();
     holder.write(pack(2, Buffer.from(JSON.stringify({ rtcCloseAll: true }), "utf8")));
