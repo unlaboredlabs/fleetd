@@ -4,7 +4,7 @@
 // on boat.dev.
 import { afterEach, expect, test } from "bun:test";
 import { prepareScript } from "../../src/node/place/box_android.ts";
-import { bootIn, startScript, timing, type AndroidBox } from "../../src/node/place/box_emulator.ts";
+import { bootAndWaitScript, bootIn, startPart, startScript, timing, type AndroidBox } from "../../src/node/place/box_emulator.ts";
 import { EMULATOR_PACKAGES } from "../../src/node/device/sdk.ts";
 import { hosted, parse, templateCheck } from "../../src/sandbox/providers/recipe.ts";
 import { TESTED } from "../../src/node/runner/claude_pins.ts";
@@ -38,36 +38,19 @@ test("startScript preserves the baked snapshot by default and forces cold boot w
   expect(cold).toContain("-no-snapshot-load -no-snapshot-save");
 });
 
-test("bootIn boots from the baked snapshot and falls back to a cold boot if the snapshot is rejected", async () => {
+test("bootIn runs in a single round trip, checks snapshot.pb, avoids killing adb, and falls back to cold boot if snapshot is rejected", async () => {
   const origPoll = timing.pollMs;
-  timing.pollMs = 1;
+  timing.pollMs = 50;
   cleanups.push(() => {
     timing.pollMs = origPoll;
   });
 
-  const starts: string[] = [];
-  let bootedChecks = 0;
-  const fakeBox = (hasSnapshot: boolean, failSnapshotBoot: boolean): AndroidBox => ({
+  // 1. Verify bootIn makes a single box.run call and does not kill adb before starting.
+  const calls: string[] = [];
+  const captureBox = (output: string, exitCode = 0): AndroidBox => ({
     run: async ({ argv }) => {
-      const cmd = argv[2] ?? "";
-      if (cmd.includes("/dev/kvm")) return { exitCode: 0, timedOut: false, outputTail: "ok\n" };
-      if (cmd.includes("snapshots/default_boot")) return { exitCode: 0, timedOut: false, outputTail: hasSnapshot ? "yes\n" : "" };
-      if (cmd.includes("setsid") && cmd.includes("emulator")) {
-        starts.push(cmd);
-        return { exitCode: 0, timedOut: false, outputTail: "" };
-      }
-      if (cmd.includes("echo alive")) {
-        // Simulate emulator exiting on rejected snapshot on the first start.
-        const alive = !(failSnapshotBoot && starts.length === 1);
-        return { exitCode: 0, timedOut: false, outputTail: alive ? "alive\n" : "" };
-      }
-      if (cmd.includes("getprop sys.boot_completed")) {
-        if (cmd.includes("echo ready")) return { exitCode: 0, timedOut: false, outputTail: "" };
-        bootedChecks++;
-        const ready = failSnapshotBoot ? starts.length >= 2 : bootedChecks >= 1;
-        return { exitCode: 0, timedOut: false, outputTail: ready ? "1\n" : "" };
-      }
-      return { exitCode: 0, timedOut: false, outputTail: "" };
+      calls.push(argv[2] ?? "");
+      return { exitCode, timedOut: false, outputTail: output };
     },
     write: async () => {},
     read: async () => new Uint8Array(),
@@ -76,19 +59,107 @@ test("bootIn boots from the baked snapshot and falls back to a cold boot if the 
     },
   });
 
-  // Snapshot present and rejected -> falls back to cold boot.
-  await bootIn(fakeBox(true, true));
-  expect(starts).toHaveLength(2);
-  expect(starts[0]).toContain("-no-snapshot-save");
-  expect(starts[0]).not.toContain("-no-snapshot-load");
-  expect(starts[1]).toContain("-no-snapshot-load -no-snapshot-save");
+  const booted = await bootIn(captureBox("FLEETD_BOOTED\n"));
+  expect(booted).toEqual({ reattached: false });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain("snapshots/default_boot/snapshot.pb");
+  expect(calls[0]).toContain("-read-only -no-snapshot-save");
+  expect(calls[0]).toContain("-no-snapshot-load -no-snapshot-save");
+  // Must not kill adb before starting the emulator (only on timeout).
+  const beforeStart = calls[0]!.split("trying_snap=1")[0]!;
+  expect(beforeStart).not.toContain("kill-server");
 
-  // Snapshot missing -> boots cold directly.
-  starts.length = 0;
-  bootedChecks = 0;
-  await bootIn(fakeBox(false, false));
-  expect(starts).toHaveLength(1);
-  expect(starts[0]).toContain("-no-snapshot-load -no-snapshot-save");
+  // 2. Reattach returns reattached: true in a single round trip.
+  calls.length = 0;
+  const reattached = await bootIn(captureBox("FLEETD_REATTACHED\n"));
+  expect(reattached).toEqual({ reattached: true });
+  expect(calls).toHaveLength(1);
+
+  // 3. Missing /dev/kvm surfaces the expected error message.
+  await expect(bootIn(captureBox("FLEETD_NO_KVM:this sandbox has no /dev/kvm\n", 2))).rejects.toThrow("this sandbox has no /dev/kvm, and the Android emulator needs KVM");
+
+  // 4. Execute the generated bootAndWaitScript against stubbed adb & emulator binaries to verify snapshot fallback & settings.
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "fleetd-boot-test-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+  mkdirSync(join(root, "sdk/platform-tools"), { recursive: true });
+  mkdirSync(join(root, "sdk/emulator"), { recursive: true });
+  mkdirSync(join(root, "avd/fleetd-android-35.avd/snapshots/default_boot"), { recursive: true });
+  writeFileSync(join(root, "avd/fleetd-android-35.avd/snapshots/default_boot/snapshot.pb"), "snap");
+
+  const logFile = join(root, "calls.log");
+  const adbPath = join(root, "sdk/platform-tools/adb");
+  const emuPath = join(root, "sdk/emulator/emulator");
+
+  writeFileSync(
+    adbPath,
+    `#!/bin/sh
+echo "adb $*" >> ${JSON.stringify(logFile)}
+case "$*" in
+  *"getprop sys.boot_completed"*)
+    if [ -f ${JSON.stringify(join(root, "booted"))} ]; then echo 1; fi
+    ;;
+esac
+exit 0
+`,
+  );
+  chmodSync(adbPath, 0o755);
+
+  // Emulator exits immediately on snapshot load (-read-only) to simulate rejected snapshot, succeeds on cold boot (-no-snapshot-load).
+  writeFileSync(
+    emuPath,
+    `#!/bin/sh
+echo "emu $*" >> ${JSON.stringify(logFile)}
+case "$*" in
+  *"-no-snapshot-load"*)
+    touch ${JSON.stringify(join(root, "booted"))}
+    sleep 5
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+  );
+  chmodSync(emuPath, 0o755);
+
+  const script = bootAndWaitScript(join(root, "emulator.pid"), 5_000, { settle: true }).replaceAll("/var/tmp/fleetd-android", root);
+  const res = Bun.spawnSync(["sh", "-c", script], { stdout: "pipe", stderr: "pipe" });
+  expect(res.exitCode).toBe(0);
+  expect(res.stdout.toString()).toContain("FLEETD_BOOTED");
+
+  const recorded = readFileSync(logFile, "utf8").trim().split("\n");
+  const emuCalls = recorded.filter((l) => l.startsWith("emu "));
+  expect(emuCalls).toHaveLength(2);
+  expect(emuCalls[0]).toContain("-read-only -no-snapshot-save");
+  expect(emuCalls[1]).toContain("-no-snapshot-load -no-snapshot-save");
+  expect(recorded.some((l) => l.includes("window_animation_scale"))).toBe(true);
+});
+
+test("startPart waits for portFile in-box without box.read polling round trips", async () => {
+  let runs = 0;
+  let reads = 0;
+  const box: AndroidBox = {
+    run: async () => {
+      runs++;
+      return { exitCode: 0, timedOut: false, outputTail: "41234\n" };
+    },
+    write: async () => {},
+    read: async () => {
+      reads++;
+      return new Uint8Array();
+    },
+    dial: async () => {
+      throw new Error("unused");
+    },
+  };
+  const handle = await startPart(box, "test-sess");
+  expect(handle.port).toBe(41234);
+  expect(runs).toBe(1);
+  expect(reads).toBe(0);
 });
 
 test("hosted recipe bakes Android SDK, tools, and best-effort Quick Boot snapshot without blocking templateCheck", () => {

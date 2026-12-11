@@ -263,35 +263,74 @@ export function startScript(pidFile: string, options: { cold?: boolean } = {}): 
   ].join("\n");
 }
 
-const booted = async (box: AndroidBox) =>
-  (await sh(box, `${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null || true`, 30).catch(() => "")).trim() === "1";
+const SNAPSHOT_PB = () => `${boxSdk().avdHome}/${AVD}.avd/snapshots/default_boot/snapshot.pb`;
 
-const emulatorAlive = async (box: AndroidBox, pidFile = PID_FILE) =>
-  (await sh(box, `if [ -f ${shq(pidFile)} ] && kill -0 "$(cat ${shq(pidFile)})" 2>/dev/null; then echo alive; fi`, 15).catch(() => "")).trim() === "alive";
+/** In-box script that starts the emulator from the baked Quick Boot snapshot when present (falling back to a clean
+ * cold boot if the snapshot is missing or rejected) and polls `sys.boot_completed=1` in-box without extra round trips.
+ * Does not kill the adb server unless a snapshot boot fails and must be retried cold. */
+export function bootAndWaitScript(pidFile = PID_FILE, upMs = timing.upMs, options: { settle?: boolean } = {}): string {
+  const s = boxSdk();
+  const adb = shq(s.adb);
+  const logFile = shq(`${BOX_ROOT}/emulator.log`);
+  const upSec = Math.max(1, Math.ceil(upMs / 1000));
+  const pollSec = Math.max(0.05, timing.pollMs / 1000).toFixed(2);
+  const settleCmd = options.settle
+    ? `if [ "$trying_snap" -eq 0 ]; then ${adb} -s ${SERIAL} shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0' >/dev/null 2>&1 || true; fi`
+    : "";
+  return [
+    "set +e",
+    `${killSession(pidFile)}; rm -f ${shq(pidFile)}`,
+    `if [ -f ${shq(SNAPSHOT_PB())} ]; then trying_snap=1; else trying_snap=0; fi`,
+    `if [ "$trying_snap" -eq 1 ]; then`,
+    startScript(pidFile, { cold: false }),
+    "else",
+    startScript(pidFile, { cold: true }),
+    "fi",
+    `deadline=$(( $(date +%s) + ${upSec} ))`,
+    "while true; do",
+    `  if [ "$(${adb} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then`,
+    ...(settleCmd ? [`    ${settleCmd}`] : []),
+    "    echo FLEETD_BOOTED",
+    "    exit 0",
+    "  fi",
+    `  if [ "$trying_snap" -eq 1 ] && { [ ! -f ${shq(pidFile)} ] || ! kill -0 "$(cat ${shq(pidFile)})" 2>/dev/null; }; then`,
+    "    trying_snap=0",
+    `    ${killSession(pidFile)}; rm -f ${shq(pidFile)}`,
+    startScript(pidFile, { cold: true }),
+    "    continue",
+    "  fi",
+    '  if [ "$(date +%s)" -ge "$deadline" ]; then',
+    `    tail_log=$(tail -c 800 ${logFile} 2>/dev/null || true)`,
+    `    ${killSession(pidFile)}; rm -f ${shq(pidFile)}; ${adb} kill-server >/dev/null 2>&1 || true`,
+    '    printf "FLEETD_TIMEOUT:%s\\n" "$tail_log" >&2',
+    "    exit 3",
+    "  fi",
+    `  sleep ${pollSec}`,
+    "done",
+    "",
+  ].join("\n");
+}
 
-const hasQuickBootSnapshot = async (box: AndroidBox) =>
-  (await sh(box, `if [ -d ${shq(`${boxSdk().avdHome}/${AVD}.avd/snapshots/default_boot`)} ]; then echo yes; fi`, 15).catch(() => "")).trim() === "yes";
+function parseBootError(err: unknown, upMs: number): Error {
+  const msg = (err as Error).message ?? String(err);
+  const noKvm = msg.match(/FLEETD_NO_KVM:([^\n]+)/);
+  if (noKvm) return new Error(`${noKvm[1]!.trim()}, and the Android emulator needs KVM`);
+  const timeout = msg.match(/FLEETD_TIMEOUT:([\s\S]*)/);
+  if (timeout) {
+    const tail = timeout[1]!.trim();
+    return new Error(`the emulator in the sandbox didn't boot within ${upMs / 1000} s${tail ? `: ${tail}` : ""}`);
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
 
 /** Starts the emulator from the baked Quick Boot snapshot when present (falling back to a clean cold boot if the
  * snapshot is missing or rejected) and waits until `sys.boot_completed=1`. */
 export async function bootEmulator(box: AndroidBox, pidFile = PID_FILE, upMs = timing.upMs): Promise<void> {
-  let tryingSnapshot = await hasQuickBootSnapshot(box);
-  await sh(box, startScript(pidFile, { cold: !tryingSnapshot }));
-  const deadline = Date.now() + upMs;
-  while (!(await booted(box))) {
-    if (tryingSnapshot && !(await emulatorAlive(box, pidFile))) {
-      // Snapshot load failed and the emulator exited; fall back to a clean cold boot.
-      tryingSnapshot = false;
-      await stopEmulator(box);
-      await sh(box, startScript(pidFile, { cold: true }));
-      continue;
-    }
-    if (Date.now() > deadline) {
-      const log = await sh(box, `tail -c 800 ${shq(`${BOX_ROOT}/emulator.log`)} 2>/dev/null || true`).catch(() => "");
-      await stopEmulator(box);
-      throw new Error(`the emulator in the sandbox didn't boot within ${upMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
-    }
-    await Bun.sleep(timing.pollMs);
+  const timeoutSec = Math.max(60, Math.ceil(upMs / 1000) + 30);
+  try {
+    await sh(box, bootAndWaitScript(pidFile, upMs, { settle: false }), timeoutSec);
+  } catch (e) {
+    throw parseBootError(e, upMs);
   }
 }
 
@@ -299,24 +338,26 @@ export async function bootEmulator(box: AndroidBox, pidFile = PID_FILE, upMs = t
  * The box's emulator, booted, with everything that drives it fetched: if the hosted image baked the AVD and its
  * Quick Boot snapshot (`default_boot`), it boots from that snapshot without overwriting it, falling back to a normal
  * cold boot if the snapshot is missing or rejected; an emulator already booted there (a holder before started it) is
- * taken as it is (`reattached`).
+ * taken as it is (`reattached`). Runs in a single in-box round trip.
  */
 export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> {
-  const why = await kvmIn(box);
-  if (why) throw new Error(`${why}, and the Android emulator needs KVM`);
-  await sh(box, `${prepareScript()}\n${toolsScript()}`, 900);
-  const upAndBooted = await sh(
-    box,
-    `if [ -f ${shq(PID_FILE)} ] && kill -0 "$(cat ${shq(PID_FILE)})" 2>/dev/null && [ "$(${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then echo ready; fi`,
-    30,
-  ).catch(() => "");
-  if (upAndBooted.trim() === "ready") return { reattached: true };
-  await stopEmulator(box);
-  await bootEmulator(box, PID_FILE, timing.upMs);
-  // Settled for automation, as the node's own device is (../device/sdk.ts snapshot).
   const adb = shq(boxSdk().adb);
-  await sh(box, ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"].map((k) => `${adb} -s ${SERIAL} shell settings put global ${k} 0`).join("; "), 60).catch(() => "");
-  return { reattached: false };
+  const script = [
+    'if [ ! -e /dev/kvm ]; then echo "FLEETD_NO_KVM:this sandbox has no /dev/kvm" >&2; exit 2; fi',
+    'if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then echo "FLEETD_NO_KVM:this sandbox\'s /dev/kvm doesn\'t open for $(id -un)" >&2; exit 2; fi',
+    prepareScript(),
+    toolsScript(),
+    `if [ -f ${shq(PID_FILE)} ] && kill -0 "$(cat ${shq(PID_FILE)})" 2>/dev/null && [ "$(${adb} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then echo FLEETD_REATTACHED; exit 0; fi`,
+    bootAndWaitScript(PID_FILE, timing.upMs, { settle: true }),
+  ].join("\n");
+  const timeoutSec = Math.max(900, Math.ceil(timing.upMs / 1000) + 60);
+  let out: string;
+  try {
+    out = await sh(box, script, timeoutSec);
+  } catch (e) {
+    throw parseBootError(e, timing.upMs);
+  }
+  return { reattached: out.includes("FLEETD_REATTACHED") };
 }
 
 /** Kills the emulator's process session, and the box's adb server. */
@@ -376,18 +417,33 @@ export async function startPart(box: AndroidBox, sessionId: string): Promise<Par
     box.write(`${BOX_ROOT}/android_part.mjs`, enc(part), 0o644),
     box.write(`${dir}/config.json`, enc(JSON.stringify(config)), 0o600),
   ]);
-  await sh(box, `cd ${shq(dir)} && setsid bun ${shq(`${BOX_ROOT}/android_part.mjs`)} config.json </dev/null >>part.log 2>&1 & echo $! > ${shq(`${dir}/part.pid`)}`);
-  const deadline = Date.now() + timing.reachMs;
-  for (;;) {
-    const said = await box.read(portFile, 16).then((b) => Number(new TextDecoder().decode(b).trim()), () => 0);
-    if (Number.isInteger(said) && said > 0 && said < 65_536) return { port: said, token };
-    if (Date.now() > deadline) {
-      const log = await sh(box, `tail -c 400 ${shq(`${dir}/part.log`)} 2>/dev/null || true`).catch(() => "");
-      await stopPart(box, sessionId);
-      throw new Error(`the screen's part didn't start in the box within ${timing.reachMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
-    }
-    await Bun.sleep(Math.min(timing.pollMs, 25));
+  const reachMs = Math.max(100, timing.reachMs);
+  const pollMs = Math.min(timing.pollMs, 25);
+  const maxIter = Math.max(1, Math.ceil(reachMs / pollMs));
+  const pollSec = Math.max(0.01, pollMs / 1000).toFixed(3);
+  const startAndWait = [
+    `cd ${shq(dir)}`,
+    `rm -f ${shq(portFile)}`,
+    `setsid bun ${shq(`${BOX_ROOT}/android_part.mjs`)} config.json </dev/null >>part.log 2>&1 & echo $! > ${shq(`${dir}/part.pid`)}`,
+    `i=0; while [ "$i" -lt ${maxIter} ]; do`,
+    `  if [ -s ${shq(portFile)} ]; then p=$(tr -d '\\r\\n ' < ${shq(portFile)}); case "$p" in ''|*[!0-9]*) ;; *) echo "$p"; exit 0 ;; esac; fi`,
+    `  i=$((i + 1)); sleep ${pollSec}`,
+    "done",
+    `tail -c 400 ${shq(`${dir}/part.log`)} 2>/dev/null >&2 || true`,
+    "exit 1",
+  ].join("\n");
+  let out: string;
+  try {
+    out = await sh(box, startAndWait, Math.max(30, Math.ceil(reachMs / 1000) + 15));
+  } catch (e) {
+    await stopPart(box, sessionId);
+    const log = (e as Error).message.trim();
+    throw new Error(`the screen's part didn't start in the box within ${timing.reachMs / 1000} s${log ? `: ${log}` : ""}`);
   }
+  const said = Number(out.trim().split("\n").at(-1) ?? "");
+  if (Number.isInteger(said) && said > 0 && said < 65_536) return { port: said, token };
+  await stopPart(box, sessionId);
+  throw new Error(`the screen's part didn't start in the box within ${timing.reachMs / 1000} s`);
 }
 
 /** Ends a session's part (its stream, its decoder) and its folder. */
