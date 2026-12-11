@@ -274,7 +274,8 @@ export function readFindings(raw: unknown): ReviewFinding[] {
 /** A verdict's `resolved` list (round 2+ fixed/open answers keyed by must-fix id); refused as `invalid` otherwise. */
 export function readResolved(raw: unknown): MustFixAnswer[] {
   if (!Array.isArray(raw)) throw new ToolError("invalid", "resolved: expected a list");
-  if (raw.length > FINDINGS_MAX) throw new ToolError("invalid", `resolved: at most ${FINDINGS_MAX}`);
+  // A recheck answers all reviewers’ claims, not just one report’s fifty.
+  if (raw.length > 5000) throw new ToolError("invalid", "resolved: at most 5000");
   return raw.map((item, i) => {
     const at = `resolved[${i}]`;
     if (item === null || typeof item !== "object" || Array.isArray(item)) throw new ToolError("invalid", `${at}: expected an object`);

@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start a fleetd agent (a task). title is what the human sees: a short plain outcome (\"Saved carts survive a sign-out\"), never an id, status or PR number. kind write (its own worktree and branch), read, or review (needs pr). repo: which of the bot's repos; absent, pr's, else the bot's own. model, reasoning: see Models in your first message. A full board queues it. A writer that repeats work in flight is refused; when it is different work, call again with notDuplicateOf and notDuplicateWhy. Its result comes in a later wake: end your turn. For a writer, set reviewers for all its PRs: exact model ids and effort from Models, following the person’s instructions. The train runs them independently in parallel.",
+   "description": "Start an agent. title: a short plain outcome, no ids or PR numbers. Write: set reviewers for its PRs (exact models and effort per instructions). Review needs pr. repo defaults to the PR's or bot's. See Models. Full board queues; retry distinct work with notDuplicateOf and notDuplicateWhy. End your turn; results wake you.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -132,7 +132,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Steer a task: a running one takes the message at its next tool boundary (now: true stops its current step first), a waiting one gets it as its answer, and a done or failed one continues in its own thread (a stopped one can't).",
+   "description": "Steer at next tool boundary (now interrupts), answer a waiting task or continue a done or failed one. Stopped tasks cannot resume.",
    "inputSchema": {
     "properties": {
      "message": {
@@ -162,7 +162,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "The bot's agents (tasks), newest first: each one's title, state, branch, paths, PR (result.prUrl) and result. One by taskId, or by state or workstream. A long result is cut in its middle; with taskId, fullResult holds it whole, and a writer's files changed so far. For a task the list opens with the bot's newest notes (agent_message to [\"bot\"]): read them before you touch something shared outside your files; your brief and lead outrank them.",
+   "description": "Agents newest first: title, state, branch, paths, result.prUrl and result. taskId adds fullResult and changed files. Before touching shared resources read the bot notes at the top; your brief and lead outrank them.",
    "inputSchema": {
     "properties": {
      "state": {
@@ -247,7 +247,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Open and start an order. Without workstreamId it opens one from text (the human's words) and this brief, even with every order closed; with workstreamId it sets or edits that order's brief. For another bot's ask give asked (its N<n>): the asker hears when it lands. steps, when your digest asks for them: user steps the sample bots can do, e.g. {text: \"open the storefront bot, type a message, click Send: it shows in the chat\"}; hidden: true keeps one from agents.",
+   "description": "Open an order from text (human's words) and brief, or edit workstreamId. For another bot's ask include asked so it hears when it lands. When requested, include user steps the sample bots can try. hidden: true keeps a step from agents.",
    "inputSchema": {
     "properties": {
      "asked": {
@@ -575,7 +575,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Keep a memory entry for later sessions: scope user for how the person works, project for this bot. A scope has a short core every session reads and topic files (topic) for detail. replaces (an entry's exact words) takes its place: never two versions. A project file past its cap is refused: merge entries. Shown in chat with Undo. Never a secret.",
+   "description": "Save memory: user for personal preferences, project for this bot. Core loads every session; topic files hold details. replaces: old entry verbatim. Merge entries at cap. Chat shows Undo. Never store secrets.",
    "inputSchema": {
     "properties": {
      "effect": {
@@ -1050,7 +1050,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Keep the bot's checklist: the human's to-dos beside the chat, each todo, doing or done. An item's text is a short plain outcome (\"Gift cards apply before tax\"), never a status, id or PR number: its state and link carry those. Add items without an id, change one by id (text, state, link to its PR, agent or workstream) or remove it; replace sets the whole list. status: one line for the chat list on where things stand, what you need first.",
+   "description": "Chat to-dos: short plain outcomes, no ids, status or PR numbers in text. Add without id, update by id (text, state, link) or remove. replace sets the whole list. status: one line for chat, what you need first.",
    "inputSchema": {
     "properties": {
      "items": {
@@ -1484,7 +1484,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Text another bot's lead in its chat, as this bot's lead, when the work needs it: a question, a heads-up or an ask. Its reply wakes you. Returns a handle (N<n>); later wakes say when an order opened for it opens, closes, merges or fails. reply: the handle of a text you answer, only when the work needs an answer. project: a title or bot id from factory_status.",
+   "description": "Contact another bot's lead about the work. project: title or bot id from factory_status. Replies and order progress wake you. Returns a handle; include it as reply when answering.",
    "inputSchema": {
     "properties": {
      "project": {
@@ -1675,7 +1675,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Put a PR on its repo's merge train (only the train merges). after: PRs that must merge first. Enqueuing a blocked PR again starts a fresh review of its patch.",
+   "description": "Queue a PR for the train. after: prerequisites. Re-enqueue requests recheck, never waives blockers.",
    "inputSchema": {
     "properties": {
      "after": {
@@ -1713,7 +1713,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Record your verdict once, when the review is done, never a placeholder first. summary: 40 to 4000 characters on what you checked and found. findings: a list ([] when none, never false or null), each with severity (blocking or nonBlocking) and claim (at most 1000 characters); line and endLine from 1 or left out; evidence at most 4000. A checker sends checks; a later round, resolved for each earlier id.",
+   "description": "Record your verdict once, when the review is done, never a placeholder first. summary: 40 to 4000 characters on what you checked and found. findings: a list ([] when none, never false or null), each with severity (blocking or nonBlocking) and claim (at most 1000 characters); line and endLine from 1 or left out; evidence at most 4000. On recheck, give resolved for every earlier id, with why.",
    "inputSchema": {
     "properties": {
      "checks": {
@@ -1805,7 +1805,7 @@
        ],
        "type": "object"
       },
-      "maxItems": 50,
+      "maxItems": 5000,
       "type": "array"
      },
      "findings": {
@@ -2026,7 +2026,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read findings of the latest reviews and open people's reviews on PRs. pr (URL or number) picks one; omitted, reads your PRs or the bot's queued PRs.",
+   "description": "Read open findings, pending decisions and people's reviews. pr: URL or number; omitted: own or queued PRs.",
    "inputSchema": {
     "properties": {
      "pr": {
@@ -2044,7 +2044,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Answer a pending decision from review_read on this head. plan: supply reviewers for a missing or unavailable plan. retry: restart failed reviews unchanged. fix: send every open defect to the writer; optionally group duplicate ids. recheck: give a reason and ask the same independent reviewers to reassess all open claims. Never waive a blocker or relax the person’s requirements.",
+   "description": "Answer review_read's request: plan reviewers, retry failed slots, fix all open ids (group duplicates), or recheck with reason. Never waive a blocker or required reviewer.",
    "inputSchema": {
     "properties": {
      "repo": {

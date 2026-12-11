@@ -20,7 +20,7 @@ export type ReviewDecision = {
 export function reviewerError(reviewers: readonly Reviewer[] | undefined, offered: readonly AiModel[]): string | undefined {
   if (!Array.isArray(reviewers) || !reviewers.length || reviewers.length > 32) return "Choose 1 to 32 reviewers.";
   for (const pick of reviewers) {
-    const model = offered.find(m => m.id === pick?.model && !m.fast && !m.refused);
+    const model = offered.find(m => m.id === pick?.model && !m.fast && m.refused === undefined);
     if (!model || !model.efforts.includes(pick.effort)) return `Unavailable reviewer or effort: ${pick?.model} (${pick?.effort}).`;
   }
   return undefined;
@@ -44,12 +44,14 @@ export function asFinding(f: StoredFinding): ReviewFinding {
 export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonly StoredFinding[]) {
   const merged: Merged[] = [];
   const open = earlier.filter(f => f.bucket === "must");
-  const incomplete = verdicts.filter(v => (v.resolved?.length ?? 0) !== open.length || open.some(f =>
-    !f.id || v.resolved?.filter(a => a.id === f.id && (a.status === "fixed" || a.status === "open")).length !== 1,
-  )).map(v => v.taskId);
+  const answers = verdicts.map(v => new Map(v.resolved?.map(a => [a.id, a.status])));
+  const incomplete = verdicts.filter((v, i) => (v.resolved?.length ?? 0) !== open.length || open.some(f => {
+    const status = f.id && answers[i]!.get(f.id);
+    return status !== "open" && status !== "fixed";
+  })).map(v => v.taskId);
   let disputed = false;
   for (const f of open) {
-    const fixed = verdicts.filter(v => v.resolved?.some(a => a.id === f.id && a.status === "fixed"));
+    const fixed = answers.filter(a => a.get(f.id!) === "fixed");
     if (verdicts.length && !incomplete.length && fixed.length === verdicts.length) continue;
     if (fixed.length && fixed.length < verdicts.length) disputed = true;
     merged.push({ id: f.id!, mustFixId: f.id, taskId: "", n: 0, lane: "reviewer", finding: asFinding(f), by: f.by,

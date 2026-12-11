@@ -12,6 +12,7 @@ import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/review
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change } from "../src/shared/contracts.ts";
+import { assignedReviewer } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 import { Kit, PROJECT, REPO } from "./train_kit.ts";
@@ -171,6 +172,7 @@ test("disputed benchmark: grouping preserves evidence; every reviewer checks eve
   expect(l.k.host.spawns).toHaveLength(2);
   await expect(l.reviews.decide(PROJECT, l.decide("fix", { groups: [{ ids: ["M1", "M3"] }] }))).rejects.toThrow("distinct");
   await l.reviews.decide(PROJECT, l.decide("fix", { groups: [{ ids: ["M1", "M2"] }] }));
+  expect(getCouncil(l.k.db.conn, l.change().changeId)?.snapshot?.verdict).toBe("fixing");
   const message = l.k.host.sends.at(-1)![1];
   for (const part of ["One fix for M1, M2", "trace: refund applied twice", "trace: balance credited twice"]) expect(message).toContain(part);
   l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
@@ -226,4 +228,73 @@ test("three blocked rounds hold for a decision; only a person can accept the ope
   expect(l.reviews.gateReady(l.change())).toBe(false);
   await l.reviews.choose(REPO, 32, "merge", { by: "person", isPerson: true });
   expect(l.reviews.gateReady(l.change())).toBe(true);
+});
+
+
+test("legacy checker crash cannot refute three open claims; re-planning preserves all the evidence", async () => {
+  const l = lab();
+  const c = await l.start();
+  const claims = [bug("First unproved claim"), bug("Second unproved claim"), bug("Third unproved claim")];
+  l.write("T50", claims);
+  l.k.db.conn.query("UPDATE review_tasks SET lane = 'check' WHERE task_id = 'T51'").run();
+  l.k.db.conn.query("UPDATE review_councils SET plan = NULL WHERE change_id = ?").run(c.changeId);
+  l.k.host.tasks.get("T51")!.state = "failed";
+  l.k.host.assignedReviewers = () => undefined;
+  l.restart();
+  await l.reviews.again(c);
+  expect(l.run().pending?.kind).toBe("plan");
+  expect(l.change().state).toBe("reviewing");
+  expect(openFindings(l.run()).map(f => f.evidence)).toEqual(claims.map(f => f.evidence));
+  await l.reviews.decide(PROJECT, l.decide("plan", { reviewers: pair }));
+  expect(l.k.host.spawns.at(-1)?.prompt).toContain("trace: Third unproved claim");
+  await l.report("T52");
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  expect(openFindings(l.run())).toHaveLength(3);
+});
+
+test("a queued train review never follows an edited profile to a different effort", async () => {
+  const l = lab();
+  await l.start();
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  const profile = new HubHost(hub).profileFor({ ...pair[0]!, fast: false });
+  const request = { profile, reviewTask: "T50" };
+  expect(assignedReviewer(hub, request)).toMatchObject(pair[0]!);
+  l.k.db.conn.query("UPDATE profiles SET effort = 'low' WHERE name = ?").run(profile);
+  expect(() => assignedReviewer(hub, request)).toThrow("stale");
+});
+
+test("a new head during partial review carries claims but no approvals, and rejects stale decisions", async () => {
+  const l = lab();
+  await l.start();
+  await l.report("T50", [bug("save loses data")]);
+  l.k.host.tasks.get("T51")!.state = "cancelled";
+  await l.reviews.again(l.change());
+  const stale = l.decide("retry");
+  l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
+  await l.k.train.step(REPO);
+  await expect(l.reviews.decide(PROJECT, stale)).rejects.toThrow("changed");
+  expect(l.k.host.spawns).toHaveLength(4);
+  expect(l.k.host.spawns[2]?.prompt).toContain("trace: save loses data");
+  const fixed = [{ id: "M1", status: "fixed" as const, why: "checked save on this head" }];
+  await l.report("T52", [], fixed);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  await l.report("T53", [], fixed);
+  expect(l.reviews.gateReady(l.change())).toBe(true);
+});
+
+
+test("priority never turns a partial plan into approval, including two independent slots on the same model", async () => {
+  const l = lab();
+  l.k.host.picked = [l.k.host.picked[0]!, l.k.host.picked[0]!];
+  const change = await l.start();
+  const urgent = { ...change, urgent: true };
+  l.k.train.records.put(urgent);
+  await l.report("T50");
+  expect((await l.reviews.again(urgent)).kind).toBe("pending");
+  expect(l.reviews.gateReady(urgent)).toBe(false);
+  l.k.host.tasks.get("T51")!.state = "failed";
+  await l.reviews.again(urgent);
+  expect(l.run().pending?.kind).toBe("failure");
+  expect(l.reviews.gateReady(urgent)).toBe(false);
+  expect(l.k.host.spawns).toHaveLength(2);
 });

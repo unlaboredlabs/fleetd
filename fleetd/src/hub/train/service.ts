@@ -1911,9 +1911,8 @@ export class Train {
     if (!wait || wait.state !== WAITING || now - wait.sinceMs < BLOCKED_WAKE_MS) return;
     this.records.setWait(change.changeId, WAIT_BLOCKED, head, "told");
     const text =
-      `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you resolved them ` +
-      "without a patch (by narrowing the brief, say), call `change_enqueue` for it again: a fresh full review of " +
-      "it starts. Otherwise check on its writer.";
+      `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you dispute them, ` +
+      "call `change_enqueue` for an independent recheck of all open findings. Otherwise check on its writer.";
     await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
   }
 

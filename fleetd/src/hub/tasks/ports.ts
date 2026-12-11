@@ -53,6 +53,8 @@ import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
 import { taskSetup } from "../projects/settings.ts";
+import { runOf } from "../reviews/run.ts";
+import { reviewerError, type Reviewer } from "../reviews/plan.ts";
 import { CHECKER_TOOLS } from "../reviews/screens_rules.ts";
 import { store } from "../store/hub_store.ts";
 import { changeRecords } from "../train/index.ts";
@@ -272,6 +274,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 
     launch: (m, request) =>
       call(async () => {
+        const assigned = assignedReviewer(hub, request);
         // A new worktree is set up first, by a node that can, with its repo's commands; a check on screens's build after.
         const canSetup = request.worktree !== undefined && link(hub).can(m, CAP_WORKTREE_SETUP);
         const repoSetup = canSetup ? taskSetup(hub, request.projectRef, request.repoId) : undefined;
@@ -324,6 +327,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
+            model: assigned ? [assigned.model, assigned.effort] : undefined,
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
             ...(request.orderId !== undefined ? { orderId: request.orderId } : {}),
             ...(setup ? { setup } : {}),
@@ -573,4 +577,21 @@ function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string |
   } catch {
     return undefined;
   }
+}
+
+/** A queued or resumed review must not follow a renamed profile to the default model. */
+export function assignedReviewer(hub: Hub, request: Pick<LaunchRequest, "reviewTask" | "profile">): Reviewer | undefined {
+  if (!request.reviewTask) return;
+  const row = hub.db.conn.query<{ change_id: string }, [string]>("SELECT change_id FROM review_tasks WHERE task_id = ?").get(request.reviewTask);
+  if (!row) return; // manual review
+  const run = runOf(hub.db.conn, row.change_id);
+  const slot = run?.slots.find(s => s.taskId === request.reviewTask);
+  const change = changeRecords(hub).get(row.change_id);
+  const profile = profiles(hub).byName(request.profile);
+  if (!run || run.settled || !slot || slot.failure || !change || change.headSha !== run.headSha ||
+      !profile || profile.model !== slot.model || profile.effort !== slot.effort || profile.fast || profile.ultrafast ||
+      reviewerError([slot], offered(hub))) {
+    throw new PortError(false, "This review assignment is stale or no longer available.");
+  }
+  return slot;
 }

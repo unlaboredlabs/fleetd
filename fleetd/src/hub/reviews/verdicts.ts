@@ -8,6 +8,7 @@ import type { Hub } from "../api/hub.ts";
 import { runOf } from "./run.ts";
 import { evaluateRound } from "./plan.ts";
 import { profiles } from "../projects/profiles.ts";
+import { ChangeRecords } from "../train/records.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
@@ -58,8 +59,11 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
     const run = runOf(hub.db.conn, bound.change_id);
     if (run) {
       const slot = run.slots.find(s => s.taskId === taskId);
+      const current = new ChangeRecords(hub.db).get(bound.change_id);
+      const reviewer = readTask(hub.db.conn, taskId);
       if (!slot || slot.failure || caller.task !== taskId || bound.role !== "reviewer" || sha !== run.headSha || run.settled ||
-          task.state === "failed" || task.state === "cancelled" || hub.db.conn.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(taskId)) {
+          !current || current.headSha !== sha || current.patchId !== run.patchId || !reviewer ||
+          reviewer.state === "failed" || reviewer.state === "cancelled" || hub.db.conn.query("SELECT 1 FROM review_verdicts WHERE task_id = ?").get(taskId)) {
         throw new ToolError("forbidden", "Only the current reviewer may report once on its assigned head.");
       }
       recorded.model = slot.model;

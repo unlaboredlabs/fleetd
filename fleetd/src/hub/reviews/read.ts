@@ -12,12 +12,13 @@ import { clip, isoMs, task as readTask } from "../train/seams.ts";
 import { openOf } from "./people.ts";
 import { prKey, type ReviewVerdict } from "./verdicts.ts";
 import { at, names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
-import { findingsText } from "./finding_text.ts";
+import { findingText, findingsText } from "./finding_text.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 import type { ReviewItem } from "./findings.ts";
 import type { Lane } from "./panel_rules.ts";
 import { runOf } from "./run.ts";
-import { openFindings, roster } from "./plan.ts";
+import { asFinding, openFindings, roster } from "./plan.ts";
+import { ChangeRecords, parsePrUrl } from "../train/records.ts";
 import { getCouncil } from "./council_store.ts";
 import type { StoredFinding } from "./council_view.ts";
 
@@ -123,7 +124,12 @@ export function openBlocking(db: HubDb, pr: string): string {
       return false;
     }
   };
-  const open = latest(db, pr)
+  const parsed = parsePrUrl(pr);
+  const change = parsed && new ChangeRecords(db).openFor(parsed.repo, parsed.number);
+  const run = change && runOf(db.conn, change.changeId);
+  const choice = change && getCouncil(db.conn, change.changeId)?.choice;
+  const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run?.headSha;
+  const open = run ? (waived ? [] : openFindings(run).map(f => `${f.id}: ${findingText(asFinding(f), undefined, f.by)}`)) : latest(db, pr)
     .filter((r) => r.blocking > 0 && !closed(r.taskId))
     .map((r) => `${r.taskId} at ${short(r.prHeadSha ?? "")} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${r.items ? `${findingsText(r.items)}\n\n` : ""}${r.findings}`);
   for (const f of openOf(db.conn, pr)) {
@@ -190,7 +196,7 @@ export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; 
       taskId: r.task_id,
       ...(lane !== "reviewer" ? { lane } : {}),
       ...(v.prHeadSha !== undefined ? { prHeadSha: v.prHeadSha } : {}),
-      ...(v.resolved ? { resolved: v.resolved.map(a => ({...a, why: a.why && redact(a.why)})) } : {}),
+      ...(v.resolved ? { resolved: v.resolved.map(a => ({ ...a, why: a.why && redact(a.why) })) } : {}),
       blocking: v.blocking,
       nonBlocking: opts?.blockingOnly ? 0 : v.nonBlocking,
       findings: clip(redact(v.summary), 4000),

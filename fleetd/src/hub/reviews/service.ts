@@ -21,7 +21,7 @@ import { findingsMessage, oneLine, reviewPrompt, reviewTitle } from "./rules.ts"
 import { findingText, where } from "./finding_text.ts";
 import { BLOCKED_WAKE_MS, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
-import { asFinding, evaluateRound, groupError, type ReviewDecision, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
+import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type StoredFinding } from "./council_view.ts";
 import { getCouncil, listFollowups, listRounds, putRound, recordChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
@@ -305,10 +305,11 @@ export class Reviews implements ReviewGate {
   private prior(change: Change, run?: Run): StoredFinding[] {
     if (run?.settled) return openFindings(run);
     const rounds = listRounds(this.db, change.changeId);
-    const earlier = run?.earlier ?? rounds.at(-1)?.findings.filter(f => f.bucket === "must") ?? [];
+    const last = rounds.at(-1);
+    const earlier = run?.earlier ?? last?.findings.filter(f => f.bucket === "must") ?? [];
     const rows = this.db.query<{ task_id: string; data: string; model: string | null }, [string]>(
       `SELECT t.task_id, v.data, t.model FROM review_tasks t JOIN review_verdicts v ON t.task_id = v.task_id
-       WHERE t.change_id = ? AND t.role NOT IN ('resolved','superseded') AND COALESCE(t.lane,'') NOT IN ('check','breaker')
+       WHERE t.change_id = ? AND t.role NOT IN ('resolved','superseded') AND COALESCE(t.lane,'') != 'check' AND (t.head_sha IS NULL OR v.sha = t.head_sha)
        ORDER BY v.n`).all(change.changeId);
     const claims = rows.flatMap(r => {
       const v: ReviewVerdict = JSON.parse(r.data);
@@ -316,29 +317,37 @@ export class Reviews implements ReviewGate {
       return evaluateRound([{ taskId: r.task_id, lane: "reviewer", model: r.model ?? v.model, findings }], []).merged
         .filter(m => m.counts).map(toStoredFinding);
     });
-    return assignMustFixIds([...earlier, ...claims], rounds);
+    // A legacy stored round can already include the same task's report. Keep distinct evidence.
+    const fresh = claims.filter(f => !earlier.some(a => findingFingerprint(a) === findingFingerprint(f) &&
+      a.by === f.by && a.evidence === f.evidence && JSON.stringify(a.repro) === JSON.stringify(f.repro)));
+    return assignMustFixIds([...earlier, ...fresh], rounds);
   }
 
-  private async begin(change: Change, previous?: Run, reason?: string): Promise<Run> {
+  private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[]): Promise<Run> {
     this.notified.delete(change.changeId);
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Starting a fresh review.");
     const last = listRounds(this.db, change.changeId).at(-1);
-    const slots = roster(previous?.slots ?? this.host.assignedReviewers?.(change) ?? []);
+    const slots = roster(replacement ?? previous?.slots ?? this.host.assignedReviewers?.(change) ?? []);
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
-      earlier: this.prior(change, previous), previous: last?.headSha, reason };
+      earlier: this.prior(change, previous), previous: last?.headSha, reason, answered: previous?.pending?.request };
     const old = this.db.query<{task_id:string},[string]>(
       "SELECT task_id FROM review_tasks WHERE change_id = ? AND role NOT IN ('resolved','superseded')").all(change.changeId);
     this.db.transaction(() => {
       this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND role != 'resolved'").run(change.changeId);
       this.save(change, run);
+      this.snapshot(change, run);
     })();
-    await Promise.all(old.map(async ({ task_id }) => {
+    await this.cancel(change, old.map(r => r.task_id));
+    return run;
+  }
+
+  private async cancel(change: Change, ids: string[]) {
+    await Promise.all(ids.map(async task_id => {
       const task = this.host.task(task_id);
       if (!task || !["running", "queued", "idle"].includes(task.state)) return;
       try { await this.host.cancelTask(change.projectRef, REVIEWS_BY, task_id, "A new review superseded this one."); }
       catch (error) { console.warn(`reviews: could not stop ${task_id}: ${error}`); }
     }));
-    return run;
   }
 
   private async startSlots(change: Change, run: Run) {
@@ -442,6 +451,7 @@ export class Reviews implements ReviewGate {
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
       const { action, groups, reason } = input;
       let next = run;
+      const stopped: string[] = [];
       if (pending.kind === "dispute") {
         const error = groupError(groups, openFindings(run));
         if (error) throw new ToolError("invalid", error);
@@ -454,14 +464,27 @@ export class Reviews implements ReviewGate {
         const error = reviewerError(reviewers, offered);
         if (!reviewers || error) throw new ToolError("invalid", error ?? "Choose reviewers.", autoGuide(offered));
         if (action === "plan" && run.slots.length && !reason?.trim()) throw new ToolError("invalid", "Explain any change to an assigned plan. Never drop a required reviewer.");
-        if (action === "plan" && run.slots.length) next = await this.begin(change, run);
-        next.slots = reviewers.map((pick, i) => action === "retry" && !run.slots[i]?.failure ? run.slots[i]! : { ...pick });
+        const failed = run.slots.flatMap(s => s.failure && s.taskId ? [s.taskId] : []);
+        const reported = failed.some(id => this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ? AND sha = ? AND blocking > 0").get(id, run.headSha));
+        if ((action === "plan" && run.slots.length) || reported) {
+          // Preserve any claims submitted before a crash, including when a new team must reassess them.
+          next = await this.begin(change, run, undefined, reviewers);
+        } else {
+          stopped.push(...failed);
+          next.slots = roster(reviewers).map((pick, i) => action === "retry" && !run.slots[i]?.failure ? run.slots[i]! : pick);
+        }
       }
       this.notified.delete(change.changeId);
       delete next.pending;
       next.answered = input.request;
-      this.save(change, next);
-      this.note(change.changeId, "Review decision recorded.");
+      this.db.transaction(() => {
+        for (const id of stopped) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
+        this.save(change, next);
+        this.snapshot(change, next);
+      })();
+      await this.cancel(change, stopped);
+      if (!this.current(change)) return { next: "The PR changed. The train will review the new head." };
+      this.note(change.changeId, `Lead chose ${action}.${reason ? ` ${redact(oneLine(reason, 300))}` : ""}`);
       await this.evaluate(change.changeId);
       this.train.kick(change.repo);
       return { next: "The train continues the review. No action needed unless another request arrives." };
@@ -472,7 +495,7 @@ export class Reviews implements ReviewGate {
     const rounds = listRounds(this.db, change.changeId);
     const rec = getCouncil(this.db, change.changeId);
     const lanes = run.slots.map(slot => {
-      const report = slot.taskId && !slot.failure ? this.db.query<{data:string},[string]>(
+      const report = slot.taskId && slot.reportId && !slot.failure ? this.db.query<{data:string},[string]>(
         "SELECT data FROM review_verdicts WHERE task_id = ? ORDER BY n DESC LIMIT 1").get(slot.taskId) : undefined;
       const v: ReviewVerdict | undefined = report ? JSON.parse(report.data) : undefined;
       const blocked = v?.findings?.some(f => f.severity === "blocking" && !f.outOfScope) || v?.resolved?.some(a => a.status === "open");
@@ -483,6 +506,10 @@ export class Reviews implements ReviewGate {
       ...(run.settled ? {} : { currentFindings: run.earlier }), settled: !!run.settled && !run.pending,
       mergedAsIs: this.override(change), needsYou: rec?.needsYou, followups: listFollowups(this.db, change.changeId),
       commentUrl: reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl)), repo: change.repo, headSha: change.headSha });
+    if (run.pending && !rec?.needsYou) {
+      council.line = "Waiting for the lead to answer a review question.";
+      council.short = "Waiting for lead";
+    }
     setSnapshot(this.db, change.changeId, council, this.nowMs());
     return council;
   }
@@ -525,14 +552,15 @@ export class Reviews implements ReviewGate {
     catch (error) { console.warn(`reviews: screen check not started: ${error}`); return { kind: "pending" }; }
     let run = runOf(this.db, id);
     if (run && run.patchId !== patchId && !this.override(change)) await this.carry(change, run);
+    if (!this.current(change)) return { kind: "pending" };
     const approved = this.approved(change, run);
     if (approved) return this.unlessHeld(change, { kind: "ready", reviews: approved });
-    if (!this.current(change)) return { kind: "pending" };
     if (run?.settled && !run.pending && !openFindings(run).length && run.patchId === patchId) {
       // A late legacy update invalidated an approval. Preserve its claims; never trust a cached clean snapshot.
       delete run.settled;
       run = await this.begin(change, run);
     } else if (!run || run.patchId !== patchId || run.headSha !== change.headSha) run = await this.begin(change, run);
+    if (!this.current(change)) return { kind: "pending" };
     if (!run.pending && !run.settled) {
       if (!run.slots.length) this.request(run, "plan", "The lead needs to choose reviewers and effort.");
       else {
@@ -664,7 +692,8 @@ export class Reviews implements ReviewGate {
       }
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
       const run = runOf(this.db, change.changeId);
-      if (choice === "merge" && (!run?.settled || run.pending || run.headSha !== change.headSha || run.patchId !== patchId)) {
+      if (choice === "merge" && (!run?.settled || run.pending || run.headSha !== change.headSha || run.patchId !== patchId ||
+          !openFindings(run).length || (isOverride && rec?.choice?.headSha !== change.headSha))) {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }
 

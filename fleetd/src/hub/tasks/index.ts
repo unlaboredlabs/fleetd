@@ -544,6 +544,7 @@ export class Tasks {
       prompt,
       ...(rendered.system !== "" ? { systemPrompt: rendered.system } : {}),
       profile: task.profile ?? "high",
+      ...(task.kind === "review" && !task.screens ? { reviewTask: task.taskId } : {}),
       title: jsPrefix(`${task.taskId}: ${task.title}`, 80),
       // The node's launch is idempotent on the request id, so a retried launch returns the same thread.
       clientRequestId: requestId(task, [String(task.attempt)]),

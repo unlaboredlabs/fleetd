@@ -3668,7 +3668,7 @@
           "items": {
             "$ref": "#/$defs/ReviewResolution"
           },
-          "maxItems": 50,
+          "maxItems": 5000,
           "type": "array"
         },
         "summary": {
