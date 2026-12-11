@@ -106,6 +106,21 @@ test("fx starts on the person's sign-in or a key, with no OpenAI variable of the
   expect(fx.endpointProblem("http://gw.example/v1")).toBeDefined();
 });
 
+test("a speed reaches OpenAI: on a ChatGPT sign-in fx's --fast (Ultrafast too, which runs at Fast there), on a key the model's service_tier", () => {
+  const signin = { kind: "signin" } as const;
+  const key = { kind: "key", key: "sk-team" } as const;
+  expect(fx.args("openai/gpt-6.2-sol")).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol"]);
+  expect(fx.args("gpt-6.2-sol", "fast", signin)).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol", "--fast"]);
+  expect([fx.speedOn(signin, "ultrafast"), fx.speedOn(key, "ultrafast"), fx.speedOn(signin, undefined)]).toEqual(["fast", "ultrafast", undefined]);
+  expect(fx.args("gpt-6.2-sol", fx.speedOn(signin, "ultrafast"), signin)).toContain("--fast");
+  // On a key fx's --fast sends no tier: the settings carry it, and the argv none.
+  for (const speed of [undefined, "fast", "ultrafast"] as const) expect(fx.args("gpt-6.2-sol", speed, key)).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol"]);
+  const tier = (speed?: fx.Speed) => (fx.settingsFor(key, "openai/gpt-6.2-sol", speed) as { providers: { openai: { model_metadata?: unknown } } }).providers.openai.model_metadata;
+  expect(tier()).toBeUndefined();
+  expect(tier("fast")).toEqual({ "gpt-6.2-sol": { request: { service_tier: "priority" } } });
+  expect(tier("ultrafast")).toEqual({ "gpt-6.2-sol": { request: { service_tier: "ultrafast" } } });
+});
+
 test("a turn streams and ends with its reply; the system prompt goes in session/new and the effort by fx's own option", async () => {
   const run = await Run.fresh();
   const ended = await run.turn("r1", "hi");

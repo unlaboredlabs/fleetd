@@ -227,6 +227,11 @@
         "title": {
           "maxLength": 80,
           "type": "string"
+        },
+        "ultrafast": {
+          "const": true,
+          "description": "It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -489,6 +494,11 @@
           "maxLength": 80,
           "type": "string"
         },
+        "ultrafast": {
+          "const": true,
+          "description": "It runs in its model's Ultrafast mode (OpenAI's `ultrafast` service tier).",
+          "type": "boolean"
+        },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId",
           "description": "The work it belongs to; `live { focus }` with it streams this agent's text too. Absent for a lead."
@@ -642,7 +652,7 @@
         },
         "fast": {
           "const": true,
-          "description": "Its fast mode: `id` with fast on, its own entry.",
+          "description": "From older hubs only: its fast mode as an entry of its own, `id` with fast on.",
           "type": "boolean"
         },
         "hint": {
@@ -654,7 +664,7 @@
           "$ref": "#/$defs/ModelName"
         },
         "name": {
-          "description": "Its short name: \"Opus 5.5\", \"Opus 5.5 Fast\", \"GPT-6.2 Sol\".",
+          "description": "Its short name: \"Opus 5.5\", \"GPT-6.2 Sol\".",
           "maxLength": 80,
           "type": "string"
         },
@@ -666,6 +676,14 @@
         "refused": {
           "description": "Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model.",
           "type": "string"
+        },
+        "speeds": {
+          "description": "The speeds a pick may run it at beside Standard, where it offers them and they would run: \"fast\", \"ultrafast\".",
+          "items": {
+            "$ref": "#/$defs/AiSpeed"
+          },
+          "maxItems": 4,
+          "type": "array"
         }
       },
       "required": [
@@ -698,7 +716,7 @@
       "$ref": "#/$defs/AiModelsGetOutput"
     },
     "AiModelRef": {
-      "description": "A model, fast or not.",
+      "description": "A model, at Standard or a speed (`fast` or `ultrafast`, never both).",
       "properties": {
         "fast": {
           "const": true,
@@ -706,6 +724,10 @@
         },
         "model": {
           "$ref": "#/$defs/ModelName"
+        },
+        "ultrafast": {
+          "const": true,
+          "type": "boolean"
         }
       },
       "required": [
@@ -736,7 +758,7 @@
         },
         "fast": {
           "const": true,
-          "description": "Its fast mode's entry.",
+          "description": "Sent by apps from before speeds, for a fast mode's own entry: switches the model itself.",
           "type": "boolean"
         },
         "model": {
@@ -816,7 +838,7 @@
         },
         "fast": {
           "const": true,
-          "description": "Its fast mode: `id` with fast on, its own entry.",
+          "description": "From older hubs only: its fast mode as an entry of its own, `id` with fast on.",
           "type": "boolean"
         },
         "hint": {
@@ -840,6 +862,19 @@
         "refused": {
           "description": "Claude refused it, in Claude's words.",
           "type": "string"
+        },
+        "speeds": {
+          "description": "The speeds a pick may run it at beside Standard, where it offers them and they would run: \"fast\", \"ultrafast\".",
+          "items": {
+            "$ref": "#/$defs/AiSpeed"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "ultrafastAsFast": {
+          "const": true,
+          "description": "A pick names it at Ultrafast, which runs only on the workspace's OpenAI API key: without one it runs in Fast.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -900,13 +935,19 @@
           "properties": {
             "fast": {
               "const": true,
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Its model's Fast speed."
             },
             "model": {
               "$ref": "#/$defs/ModelName"
             },
             "reasoning": {
               "$ref": "#/$defs/Effort"
+            },
+            "ultrafast": {
+              "const": true,
+              "description": "Its model's Ultrafast speed (never with `fast`).",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1019,6 +1060,15 @@
     },
     "AiPicksSetOutput": {
       "$ref": "#/$defs/AiPicksGetOutput"
+    },
+    "AiSpeed": {
+      "description": "A speed a model may offer beside Standard, the same model answering sooner for a higher price.",
+      "enum": [
+        "fast",
+        "ultrafast"
+      ],
+      "type": "string",
+      "x-open": true
     },
     "AntigravityMachine": {
       "properties": {
@@ -16215,7 +16265,7 @@
           "$ref": "#/$defs/Effort"
         },
         "fast": {
-          "description": "Claude Code's fast mode (`fastMode`), only on a model that has it.",
+          "description": "Its model's fast mode (Claude Code's `fastMode`, OpenAI's Fast), only on a model that has it.",
           "type": "boolean"
         },
         "id": {
@@ -16242,6 +16292,11 @@
         "refused": {
           "description": "Set by the hub: claude refused `model`, so its agents run on the runner's own model until a person sets the\nmodel again. What claude said, and where.",
           "type": "string"
+        },
+        "ultrafast": {
+          "const": true,
+          "description": "Its model's Ultrafast speed (OpenAI's `ultrafast` service tier), only on a model that has it; `fast` is then false.",
+          "type": "boolean"
         },
         "updatedAt": {
           "$ref": "defs.json#/$defs/Timestamp"
@@ -19985,7 +20040,7 @@
       "properties": {
         "fast": {
           "const": true,
-          "description": "Its fast mode.",
+          "description": "Its Fast speed.",
           "type": "boolean"
         },
         "line": {
@@ -20011,6 +20066,11 @@
         "reasoning": {
           "$ref": "#/$defs/Effort",
           "description": "Its reasoning level."
+        },
+        "ultrafast": {
+          "const": true,
+          "description": "Its Ultrafast speed.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -20031,6 +20091,10 @@
         },
         "reasoning": {
           "$ref": "#/$defs/Effort"
+        },
+        "ultrafast": {
+          "const": true,
+          "type": "boolean"
         }
       },
       "required": [

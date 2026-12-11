@@ -21,7 +21,7 @@ import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
 import { AI_PAGE, leadProfileOf, pickProfile, picks, profileOf, runsOn } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
-import { isModelServed, pinned, type RunsOn, shortName } from "../../shared/ai_models.ts";
+import { columnSpeed, isModelServed, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "../../shared/ai_models.ts";
 import { refreshServed } from "./served.ts";
 
 export type { Chosen } from "./chosen.ts";
@@ -63,15 +63,22 @@ export const OPENAI_MODELS: [string, string][] = [
   ["gpt-6-luna", "GPT-6 Luna (OpenAI)"],
   ["gpt-5.6-luna", "GPT-5.6 Luna (OpenAI)"],
 ];
-const openaiModels = (): ProfileModel[] => OPENAI_MODELS.map(([id, name]) => ({ id, displayName: name, fast: false }) as ProfileModel);
+const openaiModels = (): ProfileModel[] => OPENAI_MODELS.map(([id, name]) => ({ id, displayName: name, fast: hasFast(id) }) as ProfileModel);
 
 /** How a chat line names what a lead runs on: its model's short name and level ("Opus 5.5, high reasoning"), never a profile's name. */
-export const runsOnLabel = (c: { model?: string | undefined; effort?: string | undefined; fast?: boolean | undefined }): string =>
-  c.model === undefined ? "its default model" : `${shortName(c.model, c.fast === true)}${c.effort === undefined ? "" : `, ${c.effort} reasoning`}`;
+export const runsOnLabel = (c: { model?: string | undefined; effort?: string | undefined; fast?: boolean | undefined; ultrafast?: boolean | undefined }): string =>
+  c.model === undefined ? "its default model" : `${shortName(c.model, speedOf(c))}${c.effort === undefined ? "" : `, ${c.effort} reasoning`}`;
 
-/** The models Claude Code offers fast mode on. */
+/** The models Claude Code offers fast mode on (shared/ai_models.ts lists each model's speeds). */
 export const FAST_MODELS = ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"];
-export const hasFast = (model: string) => FAST_MODELS.includes(model);
+/** Whether `model` has a Fast speed: Claude Code's fast mode, OpenAI's Fast. */
+export const hasFast = (model: string) => speedsOf(model).includes("fast");
+
+/** `speed` on `model` if the model offers it; an Ultrafast on a model without it Fast if it has that; else Standard. */
+const offeredSpeed = (model: string, speed: Speed | undefined): Speed | undefined => {
+  if (speed === undefined || speedsOf(model).includes(speed)) return speed;
+  return speed === "ultrafast" && hasFast(model) ? "fast" : undefined;
+};
 
 /** A profile's model unless claude refused it. */
 export const usableModel = (p: Profile) => (p.refused === undefined ? p.model : undefined);
@@ -82,6 +89,8 @@ export type ProfileEdit = {
   model?: string;
   effort?: Effort;
   fast?: boolean;
+  /** Ultrafast (`fast` 2 in the row); `fast` then false. */
+  ultrafast?: boolean;
   default: boolean;
   /** true makes it the lead's (on the default: leads follow the default). */
   lead?: boolean;
@@ -111,7 +120,8 @@ function rowOf(r: Row): Profile {
     name: r.name,
     model: r.model,
     effort,
-    fast: Boolean(r.fast),
+    fast: columnSpeed(r.fast) === "fast",
+    ...(columnSpeed(r.fast) === "ultrafast" ? { ultrafast: true } : {}),
     default: Boolean(r.is_default),
     lead: Boolean(r.is_lead),
     // Always "": an app from before Which profile for what reads it, and a missing one broke it.
@@ -170,7 +180,7 @@ export class ProfileStore {
             `INSERT INTO profiles (name, model, effort, fast, is_default, set_at, is_lead)
                    VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(name, model, effort, edit.fast ? 1 : 0, edit.default ? 1 : 0, at, edit.lead === true && !edit.default ? 1 : 0)
+          .run(name, model, effort, speedColumn(speedOf(edit)), edit.default ? 1 : 0, at, edit.lead === true && !edit.default ? 1 : 0)
           .lastInsertRowid,
       );
     })();
@@ -204,7 +214,7 @@ export class ProfileStore {
           edit.name ?? old.name,
           model,
           edit.effort ?? old.effort,
-          (edit.fast ?? old.fast) ? 1 : 0,
+          speedColumn(edit.fast === undefined && edit.ultrafast === undefined ? speedOf(old) : speedOf(edit)),
           isDefault ? 1 : 0,
           keptRefusal,
           at,
@@ -256,11 +266,13 @@ export class ProfileStore {
   chosen(name: string): Chosen {
     const profile = this.byName(name) ?? this.defaultProfile();
     const model = usableModel(profile);
+    const speed = offeredSpeed(profile.model, speedOf(profile));
     return {
       profile: profile.name,
       ...(model !== undefined ? { model } : {}),
       effort: profile.effort,
-      fast: profile.fast && hasFast(profile.model),
+      fast: speed === "fast",
+      ...(speed === "ultrafast" ? { ultrafast: true } : {}),
     };
   }
 }
@@ -384,7 +396,7 @@ const leadLine = (lead: Profile) => ` Leads run on ${runsOnLabel(lead)}: each ru
 
 /** An app from before Settings › AI marked `p` the lead's or the default: the workspace's Leads or Agents pick becomes its model. */
 function pinFrom(hub: Hub, p: Profile, lead: boolean | undefined, isDefault: boolean | undefined): void {
-  const pick = { model: p.model, ...(p.fast ? { fast: true as const } : {}), reasoning: p.effort };
+  const pick = { model: p.model, ...speedFlags(speedOf(p)), reasoning: p.effort };
   if (lead === true) picks(hub).set(undefined, "leads", pick);
   if (isDefault === true) picks(hub).set(undefined, "agents", pick);
 }
@@ -406,8 +418,8 @@ type Scope = { r: ProjectRef | undefined; part: AiPickPart };
  * fast mode, when it is the profile those resolve to (the oldest of them).
  */
 function following(hub: Hub, old: Profile): Scope[] {
-  const same = (on: RunsOn) => on.model === old.model && on.effort === old.effort && on.fast === old.fast;
-  if (profileOf(hub.db.conn, { model: old.model, effort: old.effort, fast: old.fast }) !== old.name) return [];
+  const same = (on: RunsOn) => on.model === old.model && on.effort === old.effort && speedOf(on) === speedOf(old);
+  if (profileOf(hub.db.conn, { model: old.model, effort: old.effort, ...speedFlags(speedOf(old)), fast: old.fast }) !== old.name) return [];
   const out: Scope[] = [];
   for (const part of ["leads", "agents"] as const) if (same(runsOn(hub, undefined, part))) out.push({ r: undefined, part });
   const rows = hub.db.conn
@@ -418,7 +430,7 @@ function following(hub: Hub, old: Profile): Scope[] {
   for (const row of rows) {
     const r = { machineId: row.machine_id, projectId: row.project_id } as ProjectRef;
     const pick = picks(hub).get(r, row.part);
-    if (pick !== undefined && "model" in pick && same(pinned(pick))) out.push({ r, part: row.part });
+    if (pick !== undefined && "model" in pick && same(pinned(pick, true))) out.push({ r, part: row.part });
   }
   return out;
 }
@@ -441,7 +453,7 @@ async function checkModel(hub: Hub, model: string | undefined, kept: string | un
   }
   const effective = model ?? kept;
   if (effective !== undefined && fast && !hasFast(effective)) {
-    throw new ToolError("invalid", `${effective} has no fast mode.`, `Turn fast off, or pick one of: ${FAST_MODELS.join(", ")}.`);
+    throw new ToolError("invalid", `${effective} has no fast mode.`, "Turn fast off, or pick a model whose speeds include Fast.");
   }
 }
 
@@ -507,8 +519,10 @@ export function register(tools: Registry): void {
       throw new ToolError("invalid", `${old.name} is the default.`, "Make another profile the default instead.");
     }
     const model = input.model ?? old.model;
-    // A model without fast mode turns it off unless the update asks for it.
-    const fast = (input.fast ?? old.fast) && (input.fast === true || hasFast(model));
+    // A model without the profile's speed drops it unless the update asks for Fast; an Ultrafast falls to Fast where
+    // the new model has only that. An app that sends no `fast` keeps the profile's speed.
+    const speed = input.fast === true ? "fast" : input.fast === false ? undefined : offeredSpeed(model, speedOf(old));
+    const fast = speed === "fast";
     await checkModel(hub, model, old.model, fast);
     const moving = following(hub, old);
     const profile = s.update(
@@ -518,13 +532,14 @@ export function register(tools: Registry): void {
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.effort !== undefined ? { effort: input.effort } : {}),
         fast,
+        ultrafast: speed === "ultrafast",
         default: input.default === true,
       },
       now(hub),
     );
-    const runs = profile.model !== old.model || profile.effort !== old.effort || profile.fast !== old.fast;
+    const runs = profile.model !== old.model || profile.effort !== old.effort || speedOf(profile) !== speedOf(old);
     // An older app edits the profile a pick runs on to change what runs: the pick moves with it.
-    if (runs) for (const { r, part } of moving) picks(hub).set(r, part, { model: profile.model, ...(profile.fast ? { fast: true as const } : {}), reasoning: profile.effort });
+    if (runs) for (const { r, part } of moving) picks(hub).set(r, part, { model: profile.model, ...speedFlags(speedOf(profile)), reasoning: profile.effort });
     pinFrom(hub, profile, input.lead, input.default);
     const lead = input.lead === true ? leadLine(profile) : "";
     // An edit of the profile leads run on (its model, effort or fast mode) reaches them as a new pick does.
@@ -533,7 +548,7 @@ export function register(tools: Registry): void {
       profile.name !== old.name ? ` Ended tasks keep ${old.name} in their history; the ones not yet ended are on ${profile.name} now.` : "";
     return {
       profile: marks(hub)(profile),
-      next: `New agents on ${profile.name} run ${profile.model} at ${profile.effort}${profile.fast ? ", fast" : ""} from their next start; running agents keep theirs${runs && input.lead === undefined ? ", and leads on it switch at their next idle moment" : ""}.${renamed}${lead}`,
+      next: `New agents on ${profile.name} run ${profile.model} at ${profile.effort}${speedOf(profile) === undefined ? "" : `, ${speedOf(profile)}`} from their next start; running agents keep theirs${runs && input.lead === undefined ? ", and leads on it switch at their next idle moment" : ""}.${renamed}${lead}`,
     };
   });
 

@@ -88,9 +88,28 @@ export type Auth = { kind: "signin" } | { kind: "key"; key: string; endpoint?: s
 export const authOf = (vars: Env): Auth =>
   vars[KEY_ENV] ? { kind: "key", key: vars[KEY_ENV]!, ...(vars[ENDPOINT_ENV] ? { endpoint: vars[ENDPOINT_ENV] } : {}) } : { kind: "signin" };
 
+/** A speed a session runs at: OpenAI's Fast or Ultrafast service tier; none, Standard. */
+export type Speed = "fast" | "ultrafast";
+
+/** The `service_tier` a key session's requests carry for a speed (OpenAI's API: `priority` is Fast, 2x Standard's
+ * price; `ultrafast` its own tier, on the models that offer it). */
+export const SERVICE_TIER: Record<Speed, string> = { fast: "priority", ultrafast: "ultrafast" };
+
+/** The speed a session on `auth` runs at for `speed`: a ChatGPT sign-in runs Ultrafast at Fast, since fx sends its
+ * `--ultrafast` through its own Gateway only and its `--fast` is the sign-in's one tier (`priority`). */
+export const speedOn = (auth: Auth, speed: Speed | undefined): Speed | undefined =>
+  auth.kind === "signin" && speed === "ultrafast" ? "fast" : speed;
+
 /** fx's argv: ACP, every shell command, file write and MCP call asked of fleetd first (./host/acp.ts answers them by
- * the role's rules), on the profile's model. */
-export const args = (model: string): string[] => ["acp", "--ask", "--model", fxModel(model) ?? model];
+ * the role's rules), on the profile's model; on a ChatGPT sign-in at Fast (or Ultrafast, which runs at Fast there)
+ * `--fast`. A key session's speed is in its settings (settingsFor): fx's `--fast` sends no tier on a key. */
+export const args = (model: string, speed?: Speed, auth: Auth = { kind: "signin" }): string[] => [
+  "acp",
+  "--ask",
+  "--model",
+  fxModel(model) ?? model,
+  ...(auth.kind === "signin" && speed !== undefined ? ["--fast"] : []),
+];
 
 /** fx's provider for an auth: `codex` is its ChatGPT sign-in, `openai` the key's, as settingsFor defines it. */
 const providerOf = (auth: Auth) => (auth.kind === "signin" ? "codex" : "openai");
@@ -114,15 +133,18 @@ export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars
   return out;
 }
 
-/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint. The key itself
+/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
+ * Ultrafast the model's requests' `service_tier` (fx sends a model's `request` fields as written). The key itself
  * never goes in the file: it names AUTH_ENV (`FLEETD_FX_API_KEY`), which the session host turns into a relay on
  * 127.0.0.1 that adds the key (./host/fx_relay.ts), so fx itself runs with no key. fx takes the home only when no one
  * else can write to it (0700). */
-export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string): Record<string, unknown> {
+export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, speed?: Speed): Record<string, unknown> {
+  const id = fxModel(model) ?? model;
+  const tier = speed === undefined ? {} : { model_metadata: { [id]: { request: { service_tier: SERVICE_TIER[speed] } } } };
   return {
     provider: "openai",
-    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV } } },
-    models: { openai: fxModel(model) ?? model },
+    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV }, ...tier } },
+    models: { openai: id },
     auto_upgrade: false,
   };
 }

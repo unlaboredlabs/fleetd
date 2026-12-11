@@ -1486,6 +1486,7 @@ export class SessionService {
         ...(launch.orderId ? { orderId: launch.orderId } : {}),
         profile,
         ...(launch.fast ? { fast: true } : {}),
+        ...(launch.ultrafast ? { ultrafast: true } : {}),
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
@@ -2057,12 +2058,17 @@ export class SessionService {
       for (const [k, v] of team) authEnv[k] = v;
     }
     const auth = fx.authOf(authEnv);
+    const asked: fx.Speed | undefined = row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined;
+    const speed = fx.speedOn(auth, asked);
+    if (speed !== asked) {
+      console.warn(`${nowIso()} WARN Ultrafast runs only on an OpenAI API key; this ChatGPT sign-in runs it at Fast {"sessionId":"${row.summary.sessionId}"}`);
+    }
     if (auth.kind === "key") {
       const problem = auth.endpoint ? fx.endpointProblem(auth.endpoint) : undefined;
       if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${auth.endpoint} ${problem}`);
       home = join(dir, "fx");
       mkdirPrivate(home);
-      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model)));
+      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model, speed)));
     }
     const acpSpec = fx.spec({
       cwd: spec.cwd,
@@ -2099,7 +2105,7 @@ export class SessionService {
     if (hostedOf(row.local.hosted) === undefined) env.FLEETD_MASK_HOME = this.home;
     env.FLEETD_MASK_PROJECT = row.summary.projectId;
     if (row.local.orderId) env.FLEETD_MASK_ORDER = row.local.orderId;
-    return { program, args: fx.args(spec.model), env };
+    return { program, args: fx.args(spec.model, speed, auth), env };
   }
 
   /** The text of the session's first run: an agent's brief. */
