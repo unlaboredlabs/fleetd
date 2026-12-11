@@ -97,6 +97,8 @@ export class Cdp {
 
   private event(e: Event): void {
     for (const fn of this.listeners) fn(e);
+    const session = e.sessionId ?? (e.params.sessionId as string | undefined);
+    if (session !== undefined && this.ownSessions.has(session)) return;
     if (e.method === "Target.attachedToTarget") {
       const target = (e.params.targetInfo as { targetId?: string } | undefined)?.targetId ?? "";
       const held = this.attaching.get(target);
@@ -105,8 +107,6 @@ export class Cdp {
         return;
       }
     }
-    const session = e.sessionId ?? (e.params.sessionId as string | undefined);
-    if (session !== undefined && this.ownSessions.has(session)) return;
     this.proxy?.(toMessage(e));
   }
 
@@ -128,7 +128,8 @@ export class Cdp {
         this.ownTargets.add(w.target);
       }
       for (const held of this.attaching.get(w.target) ?? []) {
-        if (held.params.sessionId !== mine) this.proxy?.(toMessage(held));
+        const sid = held.params.sessionId;
+        if (sid !== mine && (typeof sid !== "string" || !this.ownSessions.has(sid))) this.proxy?.(toMessage(held));
       }
       this.attaching.delete(w.target);
       if (error) w.reject(new Error(error.message ?? "the browser refused the command"));
@@ -149,6 +150,16 @@ export class Cdp {
 
   isOwn(session: string): boolean {
     return this.ownSessions.has(session);
+  }
+
+  /** Marks an auto-attached child session of a broker-owned session as broker-owned, hidden from the driver. */
+  ownSession(session: string): void {
+    this.ownSessions.add(session);
+  }
+
+  /** Forgets a broker-owned session once it has detached. */
+  releaseSession(session: string): void {
+    this.ownSessions.delete(session);
   }
 
   isOwnTarget(target: string): boolean {

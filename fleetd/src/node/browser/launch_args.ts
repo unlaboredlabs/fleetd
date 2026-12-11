@@ -3,6 +3,7 @@
 // pool are ./chrome.ts; a hosted box's Chrome is ../place/box_chrome.ts.
 import type { Cdp } from "./cdp.ts";
 import { HEIGHT, WIDTH } from "./session.ts";
+import type { HostPlatform } from "./user_agent.ts";
 
 /** Chrome's flags for a session on `profile`: its pipe, no first-run, background or sync work, `extra`, then a blank page. */
 export function args(chrome: string, profile: string, sandboxed: boolean, extra: string[] = []): string[] {
@@ -44,6 +45,8 @@ export type Launched = {
   lease?: KeptLease;
   /** Where a box's Chrome is, to dial it again after its connection dropped (../place/box_chrome.ts): plain JSON. */
   handle?: ChromeHandle;
+  /** The machine running this Chrome, for User-Agent Client Hints (./user_agent.ts). */
+  platform?: HostPlatform;
 };
 
 /** A box's Chrome by its folder, the port on the box's loopback its pipe is reached at, and the bot's kept profile it
