@@ -8502,9 +8502,9 @@ export type ProjectRowState = KnownProjectRowState | (string & {});
 
 export type ProjectSetInput = {
   /**
-   * Its cheap-helpers switch, off by default: its writers may start Haiku helpers that look and report, and its
-   * routine jobs (rebases, conflict fixes, repeat reviews, PR text) start on Sonnet and move up to Opus on a failure.
-   * An owner's or admin's key only; absent: unchanged.
+   * Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text)
+   * start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in
+   * Settings › AI. An owner's or admin's key only; absent: unchanged.
    */
   cheapHelpers?: boolean;
   /** Drop its lead's own profile: its lead switches back to the hub's lead profile at its next idle moment. */

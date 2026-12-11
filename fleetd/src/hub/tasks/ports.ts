@@ -538,7 +538,7 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
     return ask.reviewProfile;
   }
   if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined) {
-    const routine = routineProfile(hub.db.conn, r, served, isoMs(hub.clock.now()));
+    const routine = routineProfile(hub.db.conn, r, models, isoMs(hub.clock.now()));
     if (routine !== undefined) return routine;
   }
   const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;

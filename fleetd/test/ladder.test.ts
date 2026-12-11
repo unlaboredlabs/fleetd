@@ -2,6 +2,7 @@
 // the switch is on, and a run of it that fails there restarts once, fresh, on the bot's Agents pick.
 import { afterEach, expect, test } from "bun:test";
 import { Registry } from "../src/hub/api/registry.ts";
+import { switches } from "../src/hub/projects/models.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { LADDER_MODEL } from "../src/hub/tasks/ladder.ts";
@@ -20,21 +21,31 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   cleanups.push(t.done);
   const tools = new Registry();
   registerAll(tools);
-  const set = async (on: boolean) => {
-    const out = await tools.call(t.hub, caller("admin", true), "project_set", { ...PROJECT, cheapHelpers: on });
+  const call = async (name: string, input: Record<string, unknown>) => {
+    const out = await tools.call(t.hub, caller("admin", true), name, input);
     if (!("output" in out)) throw new Error(JSON.stringify(out.error));
   };
+  const set = (on: boolean) => call("project_set", { ...PROJECT, cheapHelpers: on });
+  // As an owner switches it in Settings › AI (ai_model_set).
+  const sonnet = (enabled: boolean) => switches(t.hub).set(LADDER_MODEL, false, enabled);
   const modelOf = (ask: Parameters<typeof spawnProfile>[2]) => profiles(t.hub).chosen(spawnProfile(t.hub, PROJECT, ask)).model;
   const pick = modelOf({ kind: "write" });
   expect(pick).not.toBe(LADDER_MODEL);
   // Off, the default: routine or not, the pick.
   expect(modelOf({ kind: "write", routine: true })).toBe(pick);
+  // The catalog ships Sonnet switched off: the switch won't go on until it is, and says where.
+  await expect(set(true)).rejects.toThrow(/switch it on in Settings › AI/);
+  sonnet(true);
   await set(true);
   expect(modelOf({ kind: "write", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "review", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "write" })).toBe(pick);
   // A lead that names a model gets it.
   expect(modelOf({ kind: "write", routine: true, model: "claude-opus-5-5" })).toBe("claude-opus-5-5");
+  // Sonnet switched off later: the job runs on the pick, not refused.
+  sonnet(false);
+  expect(modelOf({ kind: "write", routine: true })).toBe(pick);
+  sonnet(true);
   await set(false);
   expect(modelOf({ kind: "write", routine: true })).toBe(pick);
 });

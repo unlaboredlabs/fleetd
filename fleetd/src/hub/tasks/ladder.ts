@@ -3,8 +3,8 @@
 // lead marks routine: a rebase, PR text) starts on Sonnet. Its run failing there restarts it once, fresh, on the bot's
 // Agents pick. It is one rule in the spawn's model pick (`spawnProfile`) and one in a dead run's end (`died`).
 import type { Database } from "bun:sqlite";
-import type { ProjectRef } from "../../shared/contracts.ts";
-import { defaultEffortOf, pinned, type ServedModels, unservedReason } from "../../shared/ai_models.ts";
+import type { AiModel, ProjectRef } from "../../shared/contracts.ts";
+import { defaultEffortOf, pinned, shortName } from "../../shared/ai_models.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
 import { profileFor } from "../projects/picks.ts";
 
@@ -12,10 +12,27 @@ import { profileFor } from "../projects/picks.ts";
 export const LADDER_MODEL = "claude-sonnet-5-5";
 
 /**
- * The profile a routine spawn of `r` starts on: Sonnet while the bot's switch is on and the workspace's endpoint
- * serves it; else undefined, and it runs on the pick as any spawn.
+ * Why the ladder can't start a job on Sonnet in a workspace offering `models` (`offered`): switched off in Settings ›
+ * AI (the catalog's default), gone from the endpoint's list, or refused by Claude; else undefined. Turning a bot's
+ * switch on is refused with it, so nobody turns on a ladder that would never run.
  */
-export function routineProfile(db: Database, r: ProjectRef, served: ServedModels | undefined, at: string): string | undefined {
-  if (!cheapHelpersOn(db, r) || unservedReason(LADDER_MODEL, served) !== undefined) return undefined;
+export function ladderOff(models: readonly AiModel[]): string | undefined {
+  const sonnet = models.find((m) => m.id === LADDER_MODEL && m.fast !== true);
+  if (sonnet === undefined) return `${shortName(LADDER_MODEL)} is switched off in this workspace: switch it on in Settings › AI first, as cheap helpers start routine jobs on it`;
+  if (sonnet.refused !== undefined) return `Claude refused ${sonnet.name}: ${sonnet.refused}`;
+  return undefined;
+}
+
+/**
+ * The profile a routine spawn of `r` starts on: Sonnet while the bot's switch is on and the workspace offers it; else
+ * undefined, and it runs on the pick as any spawn (Sonnet switched off since the switch went on: logged).
+ */
+export function routineProfile(db: Database, r: ProjectRef, models: readonly AiModel[], at: string): string | undefined {
+  if (!cheapHelpersOn(db, r)) return undefined;
+  const off = ladderOff(models);
+  if (off !== undefined) {
+    console.warn(`tasks: ${r.projectId}'s routine job runs on its Agents pick: ${off}`);
+    return undefined;
+  }
   return profileFor(db, pinned({ model: LADDER_MODEL, reasoning: defaultEffortOf(LADDER_MODEL) }), at);
 }

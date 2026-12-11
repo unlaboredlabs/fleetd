@@ -5,9 +5,11 @@ import { mergeModeNext, setHowItMerges, setWhoMerges, whoMergesNext } from "../p
 import { requireBotAdmin } from "../api/bot_admin.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
-import { leadProfileOf, picks } from "../projects/picks.ts";
+import { leadProfileOf, offered, picks } from "../projects/picks.ts";
 import { cheapHelpersOn, setCheapHelpers } from "../project_lead/store.ts";
 import { runsOnLabel } from "../projects/profiles.ts";
+import { ladderOff } from "../tasks/ladder.ts";
+import { ToolError } from "../../shared/errors.ts";
 import { store } from "../store/hub_store.ts";
 import { leads } from "./index.ts";
 import { unknownProject } from "./seams.ts";
@@ -31,6 +33,9 @@ export function register(tools: Registry): void {
     if (!project) throw unknownProject(r);
     if (input.merges !== undefined || input.mergeMode !== undefined) requireBotAdmin(hub, caller, r, "merges");
     if (input.cheapHelpers !== undefined) requireBotAdmin(hub, caller, r, "models");
+    // On only where the models it runs on are: the catalog ships Sonnet switched off.
+    const off = input.cheapHelpers === true ? ladderOff(offered(hub)) : undefined;
+    if (off !== undefined) throw new ToolError("invalid", `${off}.`, "Switch it on in Settings › AI, then turn cheap helpers on again.");
     const area = leads(hub);
     const said: string[] = [];
     if (input.merges !== undefined) {
@@ -48,7 +53,7 @@ export function register(tools: Registry): void {
     if (input.cheapHelpers !== undefined) {
       said.push(
         input.cheapHelpers
-          ? "Its writers may start Haiku helpers, and its routine jobs start on Sonnet, moving up to Opus on a failure."
+          ? "Its routine jobs start on Sonnet, moving up to its Agents pick on a failure."
           : "Its cheap helpers are off: every job runs on its Agents pick.",
       );
     }

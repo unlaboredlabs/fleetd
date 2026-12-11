@@ -100,7 +100,7 @@ export function proofByUseOn(db: Database, r: ProjectRef): boolean {
 }
 
 /**
- * Whether the bot's writers may start Haiku helpers and its routine jobs start on Sonnet (tasks/ladder.ts): off unless
+ * Whether the bot's cheap-helpers switch is on, so its routine jobs start on Sonnet (tasks/ladder.ts): off unless
  * turned on.
  */
 export function cheapHelpersOn(db: Database, r: ProjectRef): boolean {
