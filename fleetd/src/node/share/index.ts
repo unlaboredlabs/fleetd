@@ -10,7 +10,7 @@ import type { Node } from "../api.ts";
 import { onHub } from "../browser/node.ts";
 import { join } from "node:path";
 import { boxOf, inBox } from "../place/index.ts";
-import { CAP_SHARE_KEPT, keptLinks } from "../../shared/share_kept.ts";
+import { CAP_PREVIEW_SERVE, CAP_SHARE_KEPT, keptLinks } from "../../shared/share_kept.ts";
 import { Keeper, TICK_MS } from "./keep.ts";
 
 /** How much the dial-back may hold unsent before the port's socket is paused. */
@@ -110,7 +110,7 @@ export async function dial(hub: string, token: string, port: number, thread?: st
 export function start(node: Node): void {
   // The dev servers agents' open links keep past their sessions (./keep.ts).
   const keeper = new Keeper(join(node.home, "hosts"), { now: Date.now, boxed: inBox });
-  node.area("caps").contribute(() => [CAP_SHARE_KEPT]);
+  node.area("caps").contribute(() => [CAP_SHARE_KEPT, CAP_PREVIEW_SERVE]);
   onHub(node, "share_kept", (f) => void keeper.sync(keptLinks(f.links)).catch((e) => console.warn(`share links' kept ports not synced: ${(e as Error).message}`)));
   setInterval(() => void keeper.tick().catch((e) => console.warn(`share links' kept ports not looked at: ${(e as Error).message}`)), TICK_MS).unref();
   onHub(node, "preview_dial", (f) => {

@@ -1,6 +1,7 @@
 // Who may start and steer agents: enforced on every lead call by the hub,
 // whatever a prompt says or a tool list offers. A lead is depth 0 and its tasks depth 1; nothing goes deeper, so a
-// task's agent never starts another agent. A lead has at most `maxOpenTasks` tasks open at once.
+// task's agent never starts another agent, but for a writer's helper (`helper_start`): a read task in the writer's
+// order that starts nothing. A lead has at most `maxOpenTasks` tasks open at once.
 import { ToolError } from "../../shared/errors.ts";
 import type { CallerAgent, LeadCall } from "./types.ts";
 
@@ -29,6 +30,8 @@ export const WORKER_OPS: readonly string[] = [
   "vault_items",
   "vault_store",
   "share_port",
+  // A writer's helper (tasks/helpers.ts): a read task with no fleetd tools, so it goes no deeper.
+  "helper_start",
 ];
 /** The calls a task's node makes for it: its browser sessions (node/browser), and a project's purchases in them. */
 export const NODE_OPS: readonly string[] = [

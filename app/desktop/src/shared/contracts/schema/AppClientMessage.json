@@ -67,6 +67,13 @@
               "type": "string"
             },
             "input": true,
+            "rid": {
+              "description": "The call's request id: the workspace times the call under it and names it in its log when the call is slow.",
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
             "t": {
               "const": "call",
               "type": "string"
