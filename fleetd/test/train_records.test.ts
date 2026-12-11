@@ -5,7 +5,11 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import { ChangeRecords } from "../src/hub/train/records.ts";
+import { ChangeRecords, DRAFT } from "../src/hub/train/records.ts";
+import { time } from "../src/hub/time/index.ts";
+import { trainArea } from "../src/hub/train/index.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
 import type { Change } from "../src/shared/contracts.ts";
 
 const AT = "2026-10-22T10:00:00.000Z";
@@ -28,6 +32,33 @@ function change(project: string, n: number, extra: Partial<Change> = {}): Change
     ...extra,
   };
 }
+
+test("close checks queued PRs before refusing: a closed draft no longer blocks its order", async () => {
+  const { hub, done } = testHub();
+  try {
+    const orders = workstreams(hub);
+    const { workstreamId } = orders.open({ projectRef: PROJECT, text: "Pricing", clientRequestId: "pricing", channel: "app", by: "human" });
+    const { train } = trainArea(hub);
+    const draft = train.records.create(change("web", 7, { workstreamId, projectRef: PROJECT, lastError: DRAFT }));
+    const close = () => orders.close(PROJECT, workstreamId, "superseded", "lead");
+    train.github.pull = async () => { throw new Error("GitHub unavailable"); };
+    await expect(close()).rejects.toThrow("#7 queued");
+    let state = "open";
+    train.github.pull = async () => ({ number: 7, title: "Pricing", draft: true, state, merged: false, head: { ref: draft.branch, sha: SHA }, base: { ref: "main" }, labels: [] });
+    await expect(close()).rejects.toThrow("#7 queued");
+    state = "closed";
+    // A closing keyword is the sweep's to undo. A close request never reopens anything on GitHub.
+    train.github.closedBy = async () => "#8";
+    await expect(close()).rejects.toThrow("#7 queued");
+    train.github.closedBy = async () => undefined;
+    expect(await close()).toMatchObject({ state: "done" });
+    expect(train.records.get(draft.changeId)).toMatchObject({ state: "abandoned", lastError: "was closed" });
+    expect(train.records.unlanded(PROJECT, workstreamId)).toEqual([]);
+  } finally {
+    time(hub).flush();
+    done();
+  }
+});
 
 function lab() {
   const hub = new Hub({ home: "/nonexistent", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), { now: () => Date.parse(AT) });

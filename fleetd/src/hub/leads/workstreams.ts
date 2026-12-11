@@ -7,7 +7,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { leadWakes } from "./seams.ts";
-import { leadWiring, unlanded } from "./ports.ts";
+import { checkQueued, leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
 import { runHuman, setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
@@ -139,8 +139,11 @@ export class Workstreams {
    * Refused while any of its PRs is still in the train.
    */
   async close(caller: ProjectRef, workstreamId: string, why: string, by: string): Promise<{ workstreamId: string; state: WorkstreamState; next: string }> {
-    const w = this.own(caller, workstreamId);
-    const id = w.workstreamId;
+    const order = this.own(caller, workstreamId);
+    const id = order.workstreamId;
+    if (!isClosed(order.state)) await checkQueued(this.hub, caller, id);
+    // The order and its PRs may have changed during the GitHub read. Check both again before writing.
+    const w = this.own(caller, id);
     if (isClosed(w.state)) throw new ToolError("invalid", `${id} is already ${w.state}.`, "Open a new workstream if there is more to do.");
     const left = unlanded(this.hub, caller, id);
     if (left.length > 0) {

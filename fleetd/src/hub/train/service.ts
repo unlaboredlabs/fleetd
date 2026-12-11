@@ -75,6 +75,7 @@ import {
   CI_SUPERSEDED,
   CI_TIMED_OUT,
   CI_WATCHED,
+  CLOSED,
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
   BASE_MOVED,
@@ -202,8 +203,6 @@ const MERGED = "merged";
  * then verify", or a repo with no CI): never a sha. */
 const MOVED = "moved";
 const NOT_CHECKED = "";
-/** The `lastError` of a Change whose PR was closed on GitHub. */
-const CLOSED = "was closed";
 const CI_FIRST_WAIT_MS = 2000;
 const MERGE_RETRY_FIRST_MS = 15_000;
 const MERGE_RETRY_MAX_MS = 5 * 60_000;
@@ -1971,19 +1970,34 @@ export class Train {
   }
 
   /**
-   * A queued Change enqueued again: its PR read from GitHub now, not what the train last saw. Still a draft, it waits
-   * at its new head; marked ready, or no draft, it goes on to review as a new one does. Merged or closed, it is the
-   * next pass's (refresh) to take off. Orvo's #202 sat as a draft at its first head after it was marked ready.
+   * A queued PR read before the next sweep. A close by a person takes it off now. Leave a closing keyword to the
+   * sweep (which may reopen it): reading the queue or closing an order must never write to GitHub. On a failed
+   * read it still counts against its order.
    */
-  private async rereadQueued(change: Change): Promise<void> {
-    let pull: Pull;
+  private async readQueued(change: Change): Promise<Pull | undefined> {
+    if (this.host.moved?.() !== undefined) return;
     try {
-      pull = await this.github.pull(change.repo, change.prNumber);
+      const pull = await this.github.pull(change.repo, change.prNumber);
+      if (pull.merged) return;
+      if (pull.state === "open") return pull;
+      if (pull.state === "closed" && (await this.github.closedBy(change.repo, change.prNumber)) === undefined) {
+        await this.abandon(change, CLOSED);
+      }
     } catch (error) {
-      return this.warnHourly([`train: reread of ${change.changeId} failed`], ghMessage(error), `train: reread of ${change.changeId} failed: ${ghMessage(error)}`);
+      this.warnHourly([`train: reread of ${change.changeId} failed`], ghMessage(error), `train: reread of ${change.changeId} failed: ${ghMessage(error)}`);
     }
+  }
+
+  /** Only reconcile closures: an order close must not admit or start reviews on the PRs it reads. */
+  async reconcileQueued(changes: Change[]): Promise<void> {
+    for (const change of changes) if (change.state === "queued") await this.readQueued(change);
+  }
+
+  /** Enqueued again: still a draft, it waits at its new head; marked ready, it goes on to review. */
+  private async rereadQueued(change: Change): Promise<void> {
+    const pull = await this.readQueued(change);
     const now = this.records.get(change.changeId);
-    if (now?.state !== "queued" || pull.merged || pull.state !== "open") return;
+    if (!pull || now?.state !== "queued") return;
     if (pull.draft) return this.holdDraft(now, pull);
     try {
       await this.admit(now, pull);
