@@ -3273,6 +3273,12 @@ export class SessionService {
         this.#retryWaits.delete(runId);
       }
     }
+    // Mark superseded before sending shutdown/awaiting exit so RunEnded, #autoPush, or send during shutdown cannot push or run it.
+    if (superseded && !row.local.superseded) {
+      this.update(id, (c) => {
+        c.row.local.superseded = true;
+      });
+    }
     const live = this.#live.get(id);
     if (live) {
       live.ending = { kind: "requested", why };
@@ -3286,10 +3292,9 @@ export class SessionService {
         await Promise.race([live.exited, Bun.sleep(5_000)]);
       }
     }
-    // Clear armed Monitors, mark superseded when replaced by a newer thread, and close any remaining active runs.
-    if (superseded || (row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
+    // Clear armed Monitors and close any remaining active runs (e.g. a stopped stale session with no live host).
+    if ((row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
       this.update(id, (c) => {
-        if (superseded) c.row.local.superseded = true;
         c.row.local.monitors = undefined;
         if (!live && c.runs.some((r) => isActive(r.status))) {
           state.closeOut(c.runs, { kind: "requested", why }, c.at);
@@ -3622,14 +3627,18 @@ export class SessionService {
    * - For turn end (`fromTurnEnd: true`), still checkpoints the box's work back even when not ready to push.
    */
   #pushSession(id: string, opts?: { fromTurnEnd?: boolean }): void {
-    if (this.#stopping || !this.#subscribed) return;
     const row = this.store.session(id);
-    if (!row?.local.branch || row.local.superseded) return;
+    const canPush = !this.#stopping && this.#subscribed && !!row?.local.branch && !row.local.superseded;
+    if (!canPush) {
+      if (opts?.fromTurnEnd && hasBox(id)) void checkpoint(id);
+      return;
+    }
     if (this.#pushing.has(id)) {
       if (opts?.fromTurnEnd && hasBox(id)) void checkpoint(id);
       return;
     }
     const { cwd, branch } = row.local;
+    if (!branch) return;
     this.#pushing.add(id);
     void (async () => {
       if (hasBox(id)) {
