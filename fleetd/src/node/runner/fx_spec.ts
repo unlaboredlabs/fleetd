@@ -149,18 +149,8 @@ export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string,
   };
 }
 
-/** An endpoint fx takes: https, or http on this machine only. Undefined when fine, else why not. */
-export function endpointProblem(endpoint: string): string | undefined {
-  let url: URL;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    return "isn't a web address";
-  }
-  if (url.protocol === "https:") return undefined;
-  if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return undefined;
-  return "must start with https:// (http:// only for this machine itself)";
-}
+/** An endpoint fx takes: https, or http on the person's own network only. Undefined when fine, else why not. */
+export { endpointProblem } from "../../shared/model_endpoint.ts";
 
 /** The profile's effort as fx's: fx's levels run past Claude's, so each is its own. */
 export const thinking = (effort: Effort) => effort;

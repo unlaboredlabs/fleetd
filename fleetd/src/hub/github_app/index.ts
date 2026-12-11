@@ -19,6 +19,7 @@ import type { Hub } from "../api/hub.ts";
 import { isoMs, parseMs } from "../train/seams.ts";
 import { Mutex } from "../train/mutex.ts";
 import { DEFAULT_ENDPOINTS, type Endpoints, jwt, nameTries, readTest, signer, slugOf, testSaid } from "./app_rules.ts";
+import { step } from "../../shared/timing.ts";
 
 export { DEFAULT_ENDPOINTS, type Endpoints, GITHUB_APP_PERMISSIONS, GITHUB_CONNECT_REFUSAL, GITHUB_TOKEN_ENV, jwt, manifest, nameTries, newAppPage, slugOf, USER_CALLBACK } from "./app_rules.ts";
 
@@ -209,7 +210,7 @@ export class GithubApps {
     if (bearer !== undefined) headers.authorization = `Bearer ${bearer}`;
     let answer: Response;
     try {
-      answer = await fetch(`${this.ep.api}${path}`, { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      answer = await step("github", `${method} api`, () => fetch(`${this.ep.api}${path}`, { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS) }));
     } catch (error) {
       return fail(`GitHub can't be reached: ${(error as Error).message}`);
     }

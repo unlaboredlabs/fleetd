@@ -2101,9 +2101,22 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Share a dev server you started (a port on your own machine) as a link only the workspace's signed-in members open, on a computer or phone, hot reload included. The server keeps running after you end, until the link expires or is stopped; then fleetd stops it. Returns the link and a block: put the block in your result as a ```fleetd-block fence for an Open preview card. Sharing the port again renews it.",
+   "description": "Share a server on a port of your own machine as a link only the workspace's signed-in members open, on a computer or phone. For a preview people will look at, build first and share the production server; share a dev server only for your own checks. Give command, with nothing on the port yet: fleetd runs it, keeps it running after you end until the link ends or your order closes, and a person's Restart runs it again. Returns the link and a block: put the block in your result as a ```fleetd-block fence for an Open preview card. Sharing the port again renews it.",
    "inputSchema": {
     "properties": {
+     "command": {
+      "description": "The one-line shell command that serves the port (`npm run start -- --port 4173`), run in cwd when the port isn't answering.",
+      "maxLength": 2000,
+      "minLength": 1,
+      "pattern": "^[^\\r\\n]*$",
+      "type": "string"
+     },
+     "cwd": {
+      "description": "The folder command runs in, a full path; default your working directory.",
+      "maxLength": 1000,
+      "pattern": "^/[^\\r\\n]*$",
+      "type": "string"
+     },
      "label": {
       "description": "What it shows (\"The login page\").",
       "maxLength": 120,
@@ -3583,6 +3596,12 @@
    }
   },
   "share_port": {
+   "/command": {
+    "expected": "a string"
+   },
+   "/cwd": {
+    "expected": "a string"
+   },
    "/label": {
     "expected": "a string"
    },

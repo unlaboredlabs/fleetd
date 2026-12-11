@@ -871,6 +871,8 @@ export type AppClientMessage = {
 } | {
   id: string;
   input: unknown;
+  /** The call's request id: the workspace times the call under it and names it in its log when the call is slow. */
+  rid?: string;
   t: "call";
   tool: string;
 } | {
@@ -10112,16 +10114,27 @@ export type ShareLinkRevokeInput = {
 
 export type ShareLinkRevokeOutput = { [key: string]: unknown };
 
-/** `share_link_open`: the link's address with a one-time code that signs this person in on it for a while. */
+/**
+ * `share_link_open`: the link's address with a one-time code that signs this person in on it for a while. The port is
+ * checked first: while nothing answers there it says so (`stopped`) instead.
+ */
 export type ShareLinkOpenInput = {
   name: string;
+  /** Start the link's server again (its agent's `command`) when its port doesn't answer, then open it. */
+  restart?: boolean;
   /** A path on the preview to land on; default `/`. */
   to?: string;
 };
 
 export type ShareLinkOpenOutput = {
-  /** Good once, for a minute. */
-  url: string;
+  /** Whether Restart can start its server again: its agent shared the command that starts it. With `stopped` only. */
+  restartable?: boolean;
+  /** Nothing answers on the link's port: the preview stopped, and there is no `url`. */
+  stopped?: boolean;
+  /** Good once, for a minute; absent while `stopped`. */
+  url?: string;
+  /** After a Restart that didn't bring it back, why, in plain words. */
+  why?: string;
 };
 
 /** The workspace's share links: on or off, and (self-hosted) where they live. Owners and admins only. */
@@ -11502,6 +11515,106 @@ export type TimeSpansOutput = {
 export type TimeZone = string;
 
 export type Timestamp = string;
+
+/** A call an app made and waited on for a section: its tool, its time, and its request id. */
+export type TimingCall = {
+  ms: number;
+  /** The call's request id, as the app sent it with the call (`rid`). */
+  rid?: string;
+  tool: string;
+};
+
+/** How many calls or sections of one name were timed since `since`, how many took the budget or more, and the worst. */
+export type TimingCount = {
+  count: number;
+  name: string;
+  slow: number;
+  what: TimingWhat;
+  worstMs: number;
+};
+
+/** One kind of step a slow call waited on, by name (a computer's operation, a gh subcommand): its share and how many. */
+export type TimingStep = {
+  count: number;
+  kind: TimingStepKind;
+  ms: number;
+  /** The step's name, never a value: `read project_worktrees`, `gh api`, `transaction`. */
+  what: string;
+};
+
+/**
+ * What a slow call waited on: the workspace's database (`db`), a free connection to it (`dbQueue`, fleetd's cloud), a
+ * computer's fleetd (`node`), GitHub (`github`), git (`git`).
+ */
+export type TimingStepKind = "db" | "dbQueue" | "node" | "github" | "git";
+
+/** Where a call's time went, in ms: each part's own share, overlapping parts counted once. */
+export type TimingWaits = {
+  db?: number;
+  dbQueue?: number;
+  git?: number;
+  github?: number;
+  node?: number;
+  /** None of those: the workspace's own work, and its turn to do it. */
+  other: number;
+};
+
+/** What was timed: a call an app made, or a section of an app's screen from open until its data showed. */
+export type TimingWhat = "call" | "section";
+
+/** One section an app showed: how long from its open until its data showed, and the calls it waited for. */
+export type SectionTiming = {
+  /** The calls it waited for, slowest first. */
+  calls?: TimingCall[];
+  ms: number;
+  /** The screen's and the section's names, dotted: `settings.bot.repos`. */
+  name: string;
+};
+
+/** A call or section that took the budget or more, kept with what it waited on. */
+export type SlowTiming = {
+  at: Timestamp;
+  /** A section's: the calls it waited for, slowest first. */
+  calls?: TimingCall[];
+  ms: number;
+  /** The tool's name, or the section's. */
+  name: string;
+  /** A call's request id: the workspace's log line for it names it too. */
+  rid?: string;
+  /** A call's: its slowest steps. */
+  steps?: TimingStep[];
+  /** A call's: where its time went. */
+  waits?: TimingWaits;
+  what: TimingWhat;
+};
+
+export type TimingsGetInput = {
+  /** How many slow ones at most (default 20). */
+  limit?: number;
+  /** Only calls, or only sections. */
+  what?: TimingWhat;
+};
+
+export type TimingsGetOutput = {
+  /** A call or section this slow or slower is kept with what it waited on. */
+  budgetMs: number;
+  /** Each name timed, the one with the most slow ones first; at most 50. */
+  counts: TimingCount[];
+  next?: string;
+  /** When the workspace started timing: it keeps them until it restarts. */
+  since: Timestamp;
+  /** The slow ones kept, the slowest first. */
+  slowest: SlowTiming[];
+};
+
+export type TimingsReportInput = {
+  sections: SectionTiming[];
+};
+
+export type TimingsReportOutput = {
+  /** How many were slow enough to keep. */
+  kept: number;
+};
 
 export type TodoItem = {
   /** Unique in its project, never reused. */
@@ -13176,6 +13289,8 @@ export interface ToolMap {
   time_breakdown: { input: TimeBreakdownInput; output: TimeBreakdownOutput };
   time_insights: { input: TimeInsightsInput; output: TimeInsightsOutput };
   time_spans: { input: TimeSpansInput; output: TimeSpansOutput };
+  timings_get: { input: TimingsGetInput; output: TimingsGetOutput };
+  timings_report: { input: TimingsReportInput; output: TimingsReportOutput };
   usage_resume: { input: UsageResumeInput; output: UsageResumeOutput };
   usage_status: { input: UsageStatusInput; output: UsageStatusOutput };
   vault_audit: { input: VaultAuditInput; output: VaultAuditOutput };
