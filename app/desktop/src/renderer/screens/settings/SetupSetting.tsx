@@ -11,7 +11,8 @@ import { useCallback, useState } from "react";
 import { Button, Select, Textarea } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
 import { useNow } from "../live";
-import { useData, useHub, useSectionShown, useToolQuery } from "../../src/data/react";
+import { useData, useHub, useSectionShown } from "../../src/data/react";
+import { useBotSettings } from "./botSettings";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { CommandLine } from "../onboarding/Prose";
 import { HoldsPlace } from "./HoldsPlace";
@@ -21,8 +22,8 @@ import s from "./settings.module.css";
 
 /** One of the project's other repos' computer, read with `repo`: in its place at once, filled in once the hub answers. */
 export function RepoComputer({ project, repo }: { project: { machineId: string; projectId: string }; repo: RepoName }) {
-  const read = useToolQuery("project_settings_get", { machineId: project.machineId, projectId: project.projectId, repo });
-  if (read.isError) return null;
+  const read = useBotSettings(project, { repo });
+  if (read.failed) return null;
   return <Computer project={project} settings={read.data?.settings} title={`Computer: ${repo}`} repo={repo} />;
 }
 

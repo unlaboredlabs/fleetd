@@ -8661,6 +8661,12 @@ export type ProjectSettings = {
 };
 
 export type ProjectSettingsGetInput = {
+  /**
+   * false: answered from the workspace alone, without asking the bot's machine, so at once: no `worktrees`,
+   * `worktreesUnknown` or `image`, and `signinsKept` counts only the workspace's sign-ins. Absent or true: the machine is
+   * asked too. A workspace without the `settings_quick` feature asks it anyway.
+   */
+  machine?: boolean;
   machineId: MachineId;
   projectId: ProjectId;
   /** The repo whose own setup to read; absent, or the project's own directory: the project's. */

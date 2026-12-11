@@ -15,7 +15,8 @@ import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, Tool
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
-import { useData, useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useSectionShown } from "../../src/data/react";
+import { useBotSettings } from "./botSettings";
 import { projectKey } from "../../src/data/store";
 import { RemoveProjectDialog, type RemoveTarget } from "../projects/RemoveProjectDialog";
 import { archiveProject } from "../projects/actions";
@@ -88,7 +89,8 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
     replaceRoute({ tab: "projects", for: key });
   }, [key]);
 
-  const read = useToolQuery("project_settings_get", { machineId: ref?.machineId ?? "", projectId: ref?.projectId ?? "" }, { enabled: live && ref !== undefined });
+  // Every section shows from the workspace's quick answer; its machine's (Delete's working copies) fills in after.
+  const read = useBotSettings(ref, { enabled: live });
   const summary = useData((d) => (ref ? d.projects[projectKey(ref)] : undefined));
   // A repo's checkout that a bot holds, reached by its id, is no bot: its bot's settings open instead, never a page
   // offering Who merges for it (W791, fleetd cloud: Who merges set on a checkout changed nothing).
@@ -124,14 +126,14 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
         <PageHead title="Bot" />
         {ref === undefined ? <NoProject /> : null}
         {/* One plain line: the workspace's own words (a call and its arguments) stay behind Copy details. */}
-        {read.isLoadingError ? (
+        {read.failed ? (
           <SettingsSection data={{ "data-settings-failed": "" }}>
             <GroupNote
               tone="danger"
               action={
                 <span className={s.inline}>
                   <Button onClick={() => void copyText(errorText(read.error))}>Copy details</Button>
-                  <Button onClick={() => void read.refetch()}>Try again</Button>
+                  <Button onClick={() => void read.retry()}>Try again</Button>
                 </span>
               }
             >
@@ -139,15 +141,16 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
             </GroupNote>
           </SettingsSection>
         ) : null}
-        {project && ref && !read.isLoadingError ? (
+        {project && ref && !read.failed ? (
           <ProjectPage
             key={key}
             project={project}
             settings={settings}
+            machineAnswered={read.machineAnswered}
             refresh={async () => (await read.refetch()).data?.settings}
             onDeleted={() => navigate({ id: "settings", tab: "projects" })}
           />
-        ) : ref && !read.isLoadingError ? (
+        ) : ref && !read.failed ? (
           <Text tone="quiet">Loading…</Text>
         ) : null}
       </div>
@@ -160,10 +163,18 @@ export function ProjectSettings({ route }: { route: SettingsRoute }) {
  * changes: while its machine is offline, too old, or can't list them, Delete is off and says why. A project whose
  * machine was removed has no worktrees anywhere: its Delete only forgets it in fleetd (RemoveProjectDialog's `gone`).
  * Until project_settings_get answers (`settings` undefined) the page shows from `project`, the app's summary, and each
- * row that needs the answer keeps its place: its count, its computer's setup and Delete fill in when it comes.
+ * row that needs the answer keeps its place: its count, its computer's setup and Delete fill in when it comes. The
+ * workspace's quick answer fills all but Delete, which waits for its machine's (`machineAnswered`).
  */
-function ProjectPage(props: { project: Shell; settings: Settings | undefined; refresh: () => Promise<Settings | undefined>; onDeleted: () => void }) {
-  const { project, settings, refresh, onDeleted } = props;
+function ProjectPage(props: {
+  project: Shell;
+  settings: Settings | undefined;
+  /** Its machine has answered (its working copies), not only the workspace. */
+  machineAnswered: boolean;
+  refresh: () => Promise<Settings | undefined>;
+  onDeleted: () => void;
+}) {
+  const { project, settings, machineAnswered, refresh, onDeleted } = props;
   const ref = { machineId: project.machineId, projectId: project.projectId };
   const summary = useData((d) => d.projects[projectKey(ref)]);
   const vault = useData((d) => vaultServed(d.features));
@@ -178,7 +189,9 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
   const reading = settings === undefined;
   // Its variables (their count, in a vault) and its rules come with the bot's settings.
   useSectionShown("settings.bot.env", !reading, SETTINGS_READ);
-  const unknown = settings === undefined || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its working copies yet.");
+  // Until its machine answers, Delete stays off with no line: most answer in a moment.
+  const listing = !reading && !machineAnswered;
+  const unknown = settings === undefined || listing || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its working copies yet.");
   const open = async () => {
     setChecking(true);
     setBlocked(null);
@@ -258,7 +271,7 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
           <ArchiveSetting projectRef={ref} title={project.title} archivedAt={summary?.archivedAt} />
           {locked ? null : (
             <Revealed reveal="projects.delete">
-              <button type="button" className={s.footDanger} disabled={reading || unknown !== null || checking} onClick={() => void open()}>
+              <button type="button" className={s.footDanger} disabled={reading || listing || unknown !== null || checking} onClick={() => void open()}>
                 {checking ? "Checking its working copies…" : "Delete bot…"}
               </button>
             </Revealed>

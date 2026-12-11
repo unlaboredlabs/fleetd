@@ -164,6 +164,8 @@ const jpegSize = (data: Buffer): { width: number; height: number } => {
 
 /** A cloud workspace's round trip, ms: what a chat's read takes in scroll-open, for the bots but the first. */
 export const OPEN_READ_MS = 150;
+/** What billing's machine takes to list its working copies in scroll-open: Settings › Bots shows without waiting for it. */
+export const MACHINE_READ_MS = 2_000;
 
 /**
  * The busy chat's history in billing's chat, the window opening on storefront's, and every read of the other bots'
@@ -192,6 +194,12 @@ const opening = (base: Fixture): Fixture => {
     }
   for (const tool of ["chat_history", "attachment_get"])
     for (const a of f.answers(tool)) if (obj(a.input?.["projectRef"])["projectId"] !== first.projectId) f.answer(tool, a.input, a.output, OPEN_READ_MS);
+  // Settings › Bots › billing (perf/run.ts botSettingsOpen): the workspace answers its settings after a round trip; its
+  // machine, asked for its working copies beside, after MACHINE_READ_MS.
+  const settings = obj(obj(f.answers("project_settings_get").find((a) => obj(a.input)["projectId"] === ref.projectId)?.output)["settings"]);
+  f.answer("project_settings_get", { ...ref, machine: false }, { settings }, OPEN_READ_MS);
+  f.answer("project_settings_get", { ...ref }, { settings: { ...settings, worktrees: { dir: "/home/dev/.fleetd/node/worktrees/billing", worktrees: [] } } }, MACHINE_READ_MS);
+  if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "settings_quick"] };
   return f;
 };
 

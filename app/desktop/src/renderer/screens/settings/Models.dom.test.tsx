@@ -37,6 +37,10 @@ let role: "owner" | "member";
 let workspace: { leads: AiPick; agents: AiPick };
 let bot: AiBotPicks;
 let restarting: boolean;
+/** The bot's lead runs on its pick: ai_picks_get says no restart. */
+let noRestart: boolean;
+/** The hub's app features. */
+let features: string[];
 
 const dom = domRoot({
   before: () => {
@@ -46,12 +50,14 @@ const dom = domRoot({
     workspace = { leads: { auto: true }, agents: { auto: true } };
     bot = {};
     restarting = false;
+    noRestart = false;
+    features = [];
   },
 });
 
 const view = (withBot: boolean): AiPicksGetOutput => ({
   ...workspace,
-  ...(withBot ? { bot, ...(restarting ? { leadRestarting: true as const } : { leadRestart: true as const }) } : {}),
+  ...(withBot ? { bot, ...(noRestart ? {} : restarting ? { leadRestarting: true as const } : { leadRestart: true as const }) } : {}),
   autoLead: { model: "claude-opus-5-5" },
   models: [...models, ...[OFF, GONE].filter((m) => [workspace.leads, workspace.agents].some((p) => "model" in p && p.model === m.id))],
 });
@@ -96,7 +102,7 @@ const render = async (node: React.ReactNode, calls: Call[] = []) => {
     await Promise.resolve();
   });
   await act(async () => {
-    fake.push(LIVE);
+    fake.push(features.length > 0 ? { t: "state", state: { ...(LIVE as { state: object }).state, features } } as never : LIVE);
     fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } } as never);
     await Promise.resolve();
   });
@@ -284,6 +290,15 @@ it("restarts a bot's lead now from its Lead row, then says it waits on its turn"
   for (let i = 0; i < 3; i++) await settle();
   expect(calls.find((c) => c.tool === "project_set")?.input).toEqual({ ...BOT, leadRestart: true });
   expect(row("leads")).toContain("Restarts after its turn");
+});
+it("a bot whose lead has no restart ahead reads its picks alone, without profiles_list", async () => {
+  noRestart = true;
+  features = ["settings_quick"];
+  const calls: Call[] = [];
+  await render(<BotModels projectRef={BOT} />, calls);
+  expect(row("leads")).not.toContain("Restarts after its turn");
+  // A hub from before ai_picks_get said restarts says them only in profiles_list: a bigger, slower read.
+  expect(calls.map((c) => c.tool)).not.toContain("profiles_list");
 });
 
 /** As a hub with speeds lists them: one row per model, its faster speeds on it. */
