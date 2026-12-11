@@ -1,0 +1,11 @@
+{
+  "paths": [
+    "app/desktop/src/renderer/**",
+    "app/desktop/src/main/**",
+    "app/desktop/src/preload/**",
+    "!**/*.test.ts",
+    "!**/*.test.tsx"
+  ],
+  "build": "scripts/screen-check.sh build",
+  "start": "scripts/screen-check.sh start"
+}

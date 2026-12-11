@@ -778,7 +778,7 @@ test("a model ID behind a proxy's routing prefix: Claude's by the ID after the l
   expect([...defaultEnabled(catalogOf("claude", ["claude-opus-5-5", "cyber/claude-opus-5-5"]))]).toEqual(["claude-opus-5-5"]);
 });
 
-test("Add a model ID: one on the key's own models list is added without a paid call; a test turned down for credit says so", async () => {
+test("Add a model ID: a chat model on the key's own models list is added without a paid call; any other ID is tested, and a test turned down for credit says so", async () => {
   const t = hub([]);
   t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
   const tried: string[] = [];
@@ -787,30 +787,47 @@ test("Add a model ID: one on the key's own models list is added without a paid c
       linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
       can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST,
       async request(_m, frame) {
-        const call = frame.call as { op: string; model?: string };
+        const call = frame.call as { op: string; model?: string; provider?: string };
         if (call.op === "model_test") {
           tried.push(call.model ?? "");
-          const error = "OpenAI refused it (HTTP 429): You exceeded your current quota, please check your plan and billing details.";
+          const error =
+            call.provider === "openai"
+              ? "OpenAI refused it (HTTP 429): You exceeded your current quota, please check your plan and billing details."
+              : "Google refused it (HTTP 400): models/gemini-embedding-001 is not supported for generateContent.";
           return { id: "1", result: { ok: { kind: "model_test", ok: false, error } } };
         }
-        return { id: "1", result: { ok: { kind: "claude_models", models: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.3-nova-2026-12-01" }] } } };
+        // As the node lists them: Google's list says which models answer a chat turn; OpenAI's says nothing.
+        const models =
+          call.provider === "google"
+            ? [{ id: "gemini-4-neon", chat: true }, { id: "gemini-4-sapphire", chat: true }, { id: "gemini-4-ruby-high", chat: true }, { id: "gemini-embedding-001" }]
+            : [{ id: "gpt-6.2-sol" }, { id: "gpt-6.3-nova-2026-12-01" }, { id: "gpt-image-1" }];
+        return { id: "1", result: { ok: { kind: "claude_models", models } } };
       },
     }),
   );
-  new ClaudeAccountStore(t.hub.db).putOpenaiKey({
+  const key = {
     endpoint: "http://proxy.devbox.test:8317",
     sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
     updatedAt: "2026-11-08T10:00:00.000Z",
     updatedBy: { personId: "p-own", name: "Own" },
-  });
-  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "openai", model: "gpt-6.3-nova" });
-  expect(added.next).toBe("Added GPT-6.3 Nova from OpenAI's models list: the pickers, the lead's Models list and Auto may use it.");
+  };
+  new ClaudeAccountStore(t.hub.db).putGeminiKey(key);
+  new ClaudeAccountStore(t.hub.db).putOpenaiKey(key);
+  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "google", model: "gemini-4-sapphire" });
+  expect(added.next).toBe("Added Gemini 4 Sapphire from Google's models list: the pickers, the lead's Models list and Auto may use it.");
   expect(tried).toEqual([]);
-  // Off the list, the test call decides; turned down for the account's quota, not the ID.
-  await expect(t.call("ai_model_add", { company: "openai", model: "gpt-7" })).rejects.toThrow(
-    /^Not added: OpenAI turned down the test call for credit or billing, not for the ID \(OpenAI refused it \(HTTP 429\): You exceeded your current quota/,
-  );
-  expect(tried).toEqual(["gpt-7"]);
+  // Only the exact ID counts: a reasoning-level variant on the list is no sign the ID as typed is served.
+  await expect(t.call("ai_model_add", { company: "google", model: "gemini-4-ruby" })).rejects.toThrow(/^Not added: Google refused it/);
+  // Listed, but not as a chat model: the test call decides, and the provider's words say why not.
+  await expect(t.call("ai_model_add", { company: "google", model: "gemini-embedding-001" })).rejects.toThrow(/^Not added: Google refused it \(HTTP 400\)/);
+  // OpenAI's list doesn't say which are chat models, so even a listed ID is tested; turned down for the account's
+  // quota, not the ID.
+  for (const model of ["gpt-6.3-nova", "gpt-image-1", "gpt-7"]) {
+    await expect(t.call("ai_model_add", { company: "openai", model })).rejects.toThrow(
+      /^Not added: OpenAI turned down the test call for credit or billing, not for the ID \(OpenAI refused it \(HTTP 429\): You exceeded your current quota/,
+    );
+  }
+  expect(tried).toEqual(["gemini-4-ruby", "gemini-embedding-001", "gpt-6.3-nova", "gpt-image-1", "gpt-7"]);
 });
 
 test("a model ID added in Settings › AI runs though the endpoint's live list leaves it out: pinned, named, or a review's", async () => {

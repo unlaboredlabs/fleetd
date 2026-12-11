@@ -58,6 +58,8 @@ export const WAIT_PERSON = "person";
 export const WAIT_BACK = "back";
 export const WAIT_OWN_RED = "own_red";
 export const WAIT_CI = "ci";
+/** Its check on screens at a patch id (reviews/screens.ts). */
+export const WAIT_SCREENS = "screens";
 /** A wait's state before it came to anything. */
 export const WAITING = "waiting";
 

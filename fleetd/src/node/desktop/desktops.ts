@@ -29,6 +29,11 @@ export const IDLE_MINUTES = 30;
 /** What a desktop session call answers: its op and its result. */
 export type Answer = { op: string } & Record<string, unknown>;
 
+/** session_start's `app`, when the session starts one on its desktop (DesktopHost.appStart): whether it started, in
+ * the words the agent reads after the desktop's (cli/agent_mcp/results.ts), which a screen check's prompt names. */
+export const appNote = (why: string | undefined) =>
+  why === undefined ? "Its app is starting and opens on it by itself." : `Its app didn't start: ${why.replace(/\.+$/, "")}.`;
+
 /** What the desktops need of where they run. */
 export type DesktopHost = {
   /** A lead call to the hub in a session's name: its result, or its refusal thrown (a ToolError). */
@@ -40,6 +45,9 @@ export type DesktopHost = {
   secrets(thread: string): [string, string][];
   /** The box an agent session runs in (`starting` while it is made): its desktop runs in it. */
   inBox(thread: string): ScreenBox | "starting" | undefined;
+  /** What an agent session starts on the Linux desktop it opens (SessionLaunch.desktopStart: a screen check's app), in
+   * its worktree; absent or undefined: nothing. In a box it runs in the box, as the agent's other apps do. */
+  appStart?: (thread: string) => string | undefined;
   /** Where recordings go. */
   recordings: RecordingStore;
   /** The idle limit: a session no step touched this long ends, unless a person has it. */
@@ -196,13 +204,30 @@ export class DesktopSessions {
       this.displays.set(thread, display);
       session.open();
       session.logStep("session_start", { purpose, kind: "linux_desktop", backend: display.backend, worktree: cwd }, true);
+      const app = await this.boxApp(thread, cwd, display, session);
       await this.report(session, "live");
       this.host.changed?.(thread);
       // Its apps run in the box, in the agent's own files.
-      return { sessionId: session.id, desktop: display.backend, worktree: cwd, startMs: Math.round(performance.now() - started) };
+      return { sessionId: session.id, desktop: display.backend, worktree: cwd, ...(app ? { app } : {}), startMs: Math.round(performance.now() - started) };
     } finally {
       this.starting.delete(thread);
     }
+  }
+
+  /** What the session starts on its desktop in its box (DesktopHost.appStart), in its worktree there: a screen check's
+   * app. Says how it went, for session_start's answer (`app`), and in the session's steps. */
+  private async boxApp(thread: string, cwd: string, display: BoxDisplay, session: Session): Promise<string | undefined> {
+    const command = this.host.appStart?.(thread);
+    if (command === undefined) return undefined;
+    let why: string | undefined;
+    try {
+      const launched = await display.launch(command, cwd);
+      if (launched.exited !== undefined) why = `it ended at once: ${launched.exited.output || "it printed nothing"}`;
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    session.logStep("app_started", { command }, why === undefined, why);
+    return appNote(why);
   }
 
   /** Refuses a second start while one is under way or a session is open. */

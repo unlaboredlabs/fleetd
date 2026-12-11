@@ -1,12 +1,14 @@
 // The markdown parser (react-markdown, remark-gfm, micromark): about half the design system's code, so Markdown loads
 // it on first use rather than with the app.
-import { memo, useEffect, useMemo, useState, type ElementType, type JSX, type ReactElement, type ReactNode } from "react";
+import { memo, Suspense, useEffect, useMemo, useState, type ElementType, type JSX, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem } from "../primitives/ContextMenu";
 import { toast } from "../primitives/Toast";
 import { markdownBlocks } from "./blocks";
 import { BLOCK_FENCE } from "../../../shared/contracts";
+import { isReportBlockKind, type ReportBlockKind } from "../../../shared/reportBlocks/spec";
+import { preloadable } from "../lib/idle";
 import { splitMentionsInText } from "../../../shared/mentionRuns";
 import { refOf, splitRefs, type Ref } from "../../../shared/refs";
 import { cx } from "../lib/cx";
@@ -161,12 +163,28 @@ function fenceOf(children: ReactNode): { code: string; lang: string | null } | n
   return { code, lang };
 }
 
-/** A fenced block as code; with `blocks` (unless a person wrote the words), a fleetd-block fence as its chip. */
+// The report blocks' renderer (charts, tiles, heatmaps, diagrams, checks): its own chunk, loaded by the first report
+// that holds one.
+const ReportBlock = preloadable(() => import("../report/ReportBlock").then((m) => m.ReportBlock));
+
+function ReportFence({ kind, source }: { kind: ReportBlockKind; source: string }) {
+  return (
+    <Suspense fallback={<div aria-busy="true" />}>
+      <ReportBlock kind={kind} source={source} />
+    </Suspense>
+  );
+}
+
+/**
+ * A fenced block as code; with `blocks` (unless a person wrote the words), a fleetd-block fence as its chip; with
+ * `reports` (an artifact), a ```chart, ```stats, ```heatmap, ```diagram or ```checks fence drawn as its block.
+ */
 const pre =
-  (blocks: boolean) =>
+  (blocks: boolean, reports: boolean) =>
   ({ children }: { children?: ReactNode }) => {
     const fence = fenceOf(children);
     if (blocks && fence?.lang === BLOCK_FENCE) return <Unshown code={fence.code} />;
+    if (reports && fence !== null && isReportBlockKind(fence.lang)) return <ReportFence kind={fence.lang} source={fence.code} />;
     return fence ? <Code code={fence.code} lang={fence.lang} /> : <pre>{children}</pre>;
   };
 
@@ -193,7 +211,7 @@ const COMPONENTS: Components = {
   blockquote: auto("blockquote"),
   td: auto("td"),
   th: auto("th"),
-  pre: pre(false),
+  pre: pre(false, false),
   code: ({ children }) => <InlineCode>{children}</InlineCode>,
   // An app route stays in the app; a ref link is the app's chip for the id.
   a: ({ href, children }) => {
@@ -210,10 +228,12 @@ const COMPONENTS: Components = {
   ),
 };
 
-const WITH_BLOCKS: Components = { ...COMPONENTS, pre: pre(true) };
+const WITH_BLOCKS: Components = { ...COMPONENTS, pre: pre(true, false) };
+const WITH_REPORTS: Components = { ...COMPONENTS, pre: pre(false, true) };
+const WITH_BLOCKS_REPORTS: Components = { ...COMPONENTS, pre: pre(true, true) };
 
-const componentsWithMentions = (blocks: boolean, mentions: readonly MarkdownMention[] | undefined): Components => {
-  const base = blocks ? WITH_BLOCKS : COMPONENTS;
+const componentsWithMentions = (blocks: boolean, mentions: readonly MarkdownMention[] | undefined, reports = false): Components => {
+  const base = reports ? (blocks ? WITH_BLOCKS_REPORTS : WITH_REPORTS) : blocks ? WITH_BLOCKS : COMPONENTS;
   if (mentions === undefined || mentions.length === 0) return base;
   return {
     ...base,
@@ -279,9 +299,9 @@ const plainParagraph = (source: string, breaks: boolean): ReactElement | undefin
   return <p dir="auto">{children}</p>;
 };
 
-export function parsedBlock(source: string, blocks: boolean, breaks = false, mentions?: readonly MarkdownMention[]): ReactElement {
+export function parsedBlock(source: string, blocks: boolean, breaks = false, mentions?: readonly MarkdownMention[], reports = false): ReactElement {
   const hasMentions = mentions !== undefined && mentions.length > 0;
-  const key = `${blocks ? "1" : "0"}${breaks ? "1" : "0"}${mentionCacheKey(mentions)}${source}`;
+  const key = `${blocks ? "1" : "0"}${breaks ? "1" : "0"}${reports ? "1" : "0"}${mentionCacheKey(mentions)}${source}`;
   const hit = parsed.get(key);
   if (hit !== undefined) {
     parsed.delete(key);
@@ -301,7 +321,7 @@ export function parsedBlock(source: string, blocks: boolean, breaks = false, men
     tree = ReactMarkdown({
       children: source,
       remarkPlugins: plugins,
-      components: componentsWithMentions(blocks, mentions),
+      components: componentsWithMentions(blocks, mentions, reports),
       skipHtml: true,
     });
   }
@@ -318,13 +338,15 @@ const Block = memo(function Block({
   blocks,
   breaks,
   mentions,
+  reports,
 }: {
   source: string;
   blocks: boolean;
   breaks: boolean;
   mentions?: readonly MarkdownMention[] | undefined;
+  reports: boolean;
 }) {
-  return parsedBlock(source, blocks, breaks, mentions);
+  return parsedBlock(source, blocks, breaks, mentions, reports);
 });
 
 /**
@@ -340,11 +362,13 @@ export default function MarkdownBody({
   blocks = true,
   breaks = false,
   mentions,
+  reports = false,
 }: {
   source: string;
   blocks?: boolean;
   breaks?: boolean;
   mentions?: readonly MarkdownMention[] | undefined;
+  reports?: boolean;
 }) {
   const parts = useMemo(() => markdownBlocks(source), [source]);
   const hasRaf = typeof requestAnimationFrame === "function";
@@ -369,5 +393,5 @@ export default function MarkdownBody({
   }, [limit, parts.length]);
   // By position: a streaming message only grows at its end, so every block before the last keeps its key and text.
   const slice = limit < parts.length ? parts.slice(0, limit) : parts;
-  return slice.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} mentions={mentions} />);
+  return slice.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} mentions={mentions} reports={reports} />);
 }

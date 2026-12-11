@@ -300,6 +300,14 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
   return { kind: "resume", recovery: recovery(d, prior, streak, count, max, nowMs + spread, mode) };
 }
 
+/**
+ * A routine task's run that failed on the ladder's first step (tasks/ladder.ts): it restarts now, fresh, on the next
+ * step, which uses none of its recoveries.
+ */
+export function climbed(d: Death, prior: TaskRecovery | undefined, nowMs: number, to: string): TaskRecovery {
+  return recovery({ ...d, text: `${d.text}; moved up to ${to}` }, prior, 1, prior?.count ?? 0, prior?.max ?? RECOVERY_MAX, nowMs, "fresh");
+}
+
 function recovery(d: Death, prior: TaskRecovery | undefined, streak: number, count: number, max: number, atMs: number, mode: RecoveryMode): TaskRecovery {
   return {
     count,

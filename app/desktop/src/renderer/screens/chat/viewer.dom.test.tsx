@@ -138,3 +138,80 @@ it("shows the chip for a lead's block whose JSON doesn't parse", async () => {
   await mount(lead('```fleetd-block\n{"v":1,"kind":\n```'));
   expect(dom.host.querySelector("[data-unshown]")?.textContent).toBe("Couldn't show this");
 });
+
+const shot = (n: number) => ({ attachmentId: `S${String(n)}`, name: `shot-${String(n)}.png`, mime: "image/png", bytes: 68 });
+for (let n = 1; n <= 7; n++) FILES[`S${String(n)}`] = { name: `shot-${String(n)}.png`, mime: "image/png" };
+const viewer = () => document.querySelector<HTMLElement>("[data-viewer]");
+/** Waits for `find` to find something: the strip's and the viewer's code load on first use. */
+const loaded = async <T,>(find: () => T | null | undefined) => {
+  for (let n = 0; n < 50 && (find() ?? null) === null; n++) await act(() => new Promise((done) => setTimeout(done, 20)));
+  return find();
+};
+const opened = () => loaded(viewer);
+const tiles = async () => {
+  await loaded(() => dom.host.querySelector("[data-strip] button"));
+  return [...dom.host.querySelectorAll<HTMLButtonElement>("[data-strip] button")];
+};
+
+it("folds seven sent pictures into one strip of four, the last saying +3, whose viewer steps through the seven", async () => {
+  await mount({ ...mine, attachments: [...[1, 2, 3, 4, 5, 6, 7].map(shot), { attachmentId: "F5", name: "tests.log", mime: "text/plain", bytes: 120 }] });
+  const shown = await tiles();
+  expect(shown.map((t) => t.getAttribute("aria-label"))).toEqual(["Open shot-1.png", "Open shot-2.png", "Open shot-3.png", "Open shot-4.png, and 3 more"]);
+  expect(shown[3]?.textContent).toBe("+3");
+  // The log is still its card, beside the strip.
+  expect(dom.host.textContent).toContain("tests.log");
+  act(() => shown[1]?.click());
+  expect((await opened())?.textContent).toContain("2 of 7");
+  act(() => {
+    viewer()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  await settle();
+  expect(viewer()?.textContent).toContain("3 of 7");
+});
+
+it("folds a lead's run of image blocks into one strip, their captions in the viewer", async () => {
+  const blocks = [1, 2, 3].map((n) => ({ v: 1, kind: "image", attachmentId: `S${String(n)}`, caption: `Step ${String(n)}` }));
+  const fences = blocks.map((b) => `\`\`\`fleetd-block\n${JSON.stringify(b)}\n\`\`\``);
+  let at = 0;
+  const parts = fences.map((f, n) => {
+    const part = { start: at, end: at + f.length, block: blocks[n] };
+    at += f.length + 2;
+    return part;
+  });
+  await mount({ ...lead(fences.join("\n\n")), message: { parts } as ChatItem["message"] });
+  const shown = await tiles();
+  expect(dom.host.querySelectorAll("[data-strip]")).toHaveLength(1);
+  expect(shown).toHaveLength(3);
+  act(() => shown[2]?.click());
+  expect((await opened())?.textContent).toContain("Step 3");
+  expect(viewer()?.textContent).toContain("3 of 3");
+});
+
+it("keeps the pictures it opened on: from a picture on its own, ← into a strip and → back out again", async () => {
+  // Before 1 and 2 as a strip, a word, then After alone: opened on After, the viewer steps through all three.
+  const chunks = [1, 2].map((n) => ({ v: 1, kind: "image", attachmentId: `S${String(n)}`, caption: `Before ${String(n)}` }));
+  const after = { v: 1, kind: "image", attachmentId: "S3", caption: "After" };
+  const texts = [...chunks.map((b) => `\`\`\`fleetd-block\n${JSON.stringify(b)}\n\`\`\``), "And after:", `\`\`\`fleetd-block\n${JSON.stringify(after)}\n\`\`\``];
+  const blocks = [chunks[0], chunks[1], undefined, after];
+  let at = 0;
+  const parts = texts.map((t, n) => {
+    const part = { start: at, end: at + t.length, ...(blocks[n] === undefined ? {} : { block: blocks[n] }) };
+    at += t.length + 2;
+    return part;
+  });
+  await mount({ ...lead(texts.join("\n\n")), message: { parts } as ChatItem["message"] });
+  expect(await tiles()).toHaveLength(2);
+  act(() => dom.host.querySelector<HTMLButtonElement>('[data-block="image"] button')?.click());
+  expect((await opened())?.textContent).toContain("3 of 3");
+  const key = (k: string) => {
+    act(() => {
+      viewer()?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    });
+  };
+  key("ArrowLeft");
+  await settle();
+  expect(viewer()?.textContent).toContain("2 of 3");
+  key("ArrowRight");
+  await settle();
+  expect(viewer()?.textContent).toContain("3 of 3");
+});

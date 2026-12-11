@@ -50,9 +50,11 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
   }
   const sha = recorded.prHeadSha ?? "";
   const now = hub.clock.now();
+  // A check on screens's verdict is its own (reviews/screens.ts): the PR's reviews and their counts leave it out.
+  const key = task.pr === undefined || task.screens !== undefined ? null : prKey(task.pr);
   hub.db.conn
     .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(task.taskId, task.pr === undefined ? null : prKey(task.pr), sha, recorded.blocking, now, encode(recorded));
+    .run(task.taskId, key, sha, recorded.blocking, now, encode(recorded));
   const data: Record<string, unknown> = {
     taskId: task.taskId,
     workstreamId: task.workstreamId,
