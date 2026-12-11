@@ -6,7 +6,7 @@ import { switches } from "../src/hub/projects/models.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { LADDER_MODEL } from "../src/hub/tasks/ladder.ts";
-import { spawnProfile } from "../src/hub/tasks/ports.ts";
+import { hubTaskPorts, spawnProfile } from "../src/hub/tasks/ports.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
@@ -36,10 +36,16 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   // The catalog ships Sonnet switched off: the switch won't go on until it is, and says where.
   await expect(set(true)).rejects.toThrow(/switch it on in Settings › AI/);
   sonnet(true);
+  // Still off: a routine job a lead put on Sonnet itself never moves up when its run fails; it ends as it does today.
+  const ports = hubTaskPorts(t.hub);
+  const onSonnet = spawnProfile(t.hub, PROJECT, { kind: "write", routine: true, model: LADDER_MODEL });
+  expect(ports.climbProfile?.(PROJECT, onSonnet)).toBeUndefined();
   await set(true);
   expect(modelOf({ kind: "write", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "review", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "write" })).toBe(pick);
+  // On, a run that fails on Sonnet moves up to the pick.
+  expect(profiles(t.hub).chosen(ports.climbProfile!(PROJECT, onSonnet)!).model).toBe(pick);
   // A lead that names a model gets it.
   expect(modelOf({ kind: "write", routine: true, model: "claude-opus-5-5" })).toBe("claude-opus-5-5");
   // Sonnet switched off later: the job runs on the pick, not refused.

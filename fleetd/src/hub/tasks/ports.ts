@@ -45,6 +45,7 @@ import { switches } from "../projects/models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
+import { cheapHelpersOn } from "../project_lead/store.ts";
 import { LADDER_MODEL, routineProfile } from "./ladder.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
@@ -181,8 +182,8 @@ export interface TaskPorts {
   /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
   spawnProfile(r: ProjectRef, ask: SpawnAsk): string;
   /**
-   * The ladder's next step for a routine task of `r` on `profile` (tasks/ladder.ts): the bot's Agents pick while it
-   * runs on the first step, else undefined.
+   * The ladder's next step for a routine task of `r` on `profile` (tasks/ladder.ts): the bot's Agents pick while its
+   * cheap-helpers switch is on and it runs on the first step, else undefined.
    */
   climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
@@ -442,7 +443,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     },
     spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
     climbProfile: (r, profile) => {
-      if (modelOf(hub, r, profile) !== LADDER_MODEL) return undefined;
+      // Off, a bot's tasks end as they always have, whatever model a lead named.
+      if (!cheapHelpersOn(hub.db.conn, r) || modelOf(hub, r, profile) !== LADDER_MODEL) return undefined;
       try {
         const up = profileFor(hub.db.conn, runsOn(hub, r, "agents"), isoMs(hub.clock.now()));
         return modelOf(hub, r, up) === LADDER_MODEL ? undefined : up;
