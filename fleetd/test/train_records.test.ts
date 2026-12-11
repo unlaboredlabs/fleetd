@@ -9,7 +9,7 @@ import { ChangeRecords, DRAFT } from "../src/hub/train/records.ts";
 import { time } from "../src/hub/time/index.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
-import { PROJECT, testHub } from "./hub-helpers.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import type { Change } from "../src/shared/contracts.ts";
 
 const AT = "2026-10-22T10:00:00.000Z";
@@ -54,6 +54,38 @@ test("close checks queued PRs before refusing: a closed draft no longer blocks i
     expect(await close()).toMatchObject({ state: "done" });
     expect(train.records.get(draft.changeId)).toMatchObject({ state: "abandoned", lastError: "was closed" });
     expect(train.records.unlanded(PROJECT, workstreamId)).toEqual([]);
+  } finally {
+    time(hub).flush();
+    done();
+  }
+});
+
+test("changes_list is a local snapshot: close reconciles a queued PR and the next list reflects it", async () => {
+  const { hub, done } = testHub();
+  try {
+    const tools = new Registry();
+    registerAll(tools);
+    const queued = () => tools.call(hub, caller("read"), "changes_list", { projectRef: PROJECT, state: "queued" });
+    const orders = workstreams(hub);
+    const { workstreamId } = orders.open({ projectRef: PROJECT, text: "Pricing", clientRequestId: "pricing", channel: "app", by: "human" });
+    const { train } = trainArea(hub);
+    const c = train.records.create(change("web", 7, { workstreamId, projectRef: PROJECT }));
+    let reads = 0;
+    train.github.pull = async () => {
+      reads++;
+      return { number: 7, title: "Pricing", draft: false, state: "closed", merged: false, head: { ref: c.branch, sha: SHA }, base: { ref: "main" }, labels: [] };
+    };
+    train.github.closedBy = async () => undefined;
+    expect(await queued()).toMatchObject({ output: { changes: [{ prNumber: 7, state: "queued" }] } });
+    expect(reads).toBe(0);
+    expect(train.records.get(c.changeId)).toEqual(c);
+    expect(await orders.close(PROJECT, workstreamId, "superseded", "lead")).toMatchObject({ state: "done" });
+    expect(reads).toBe(1);
+    const closed = train.records.get(c.changeId);
+    expect(closed).toMatchObject({ state: "abandoned", lastError: "was closed" });
+    expect(await queued()).toMatchObject({ output: { changes: [] } });
+    expect(reads).toBe(1);
+    expect(train.records.get(c.changeId)).toEqual(closed);
   } finally {
     time(hub).flush();
     done();
