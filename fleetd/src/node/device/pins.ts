@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 
 /** The pins, together: a change to any of them installs again, and makes the snapshot again. */
 export const PINS =
-  "platform-tools 37.0.1, emulator 37.2.12, android-34 default x86_64 r04, scrcpy 5.0.1, ffmpeg 6.0.1";
+  "platform-tools 37.0.1, emulator 37.2.12, android-35 google_apis x86_64 r09, scrcpy 5.0.1, ffmpeg 6.0.1";
 /** scrcpy's server: the node speaks its protocol itself, so the version must match the jar exactly. */
 export const SCRCPY_VERSION = "5.0.1";
 /**
@@ -14,7 +14,7 @@ export const SCRCPY_VERSION = "5.0.1";
  */
 export const ADB_SERVER_PORT = 15037;
 /** The virtual device sessions copy. */
-export const AVD = "fleetd-android-34";
+export const AVD = "fleetd-android-35";
 
 export type Package = { url: string; sha1?: string; sha256?: string; dest: string; unpack: "zip" | "tar.xz" | "file" };
 
@@ -34,10 +34,10 @@ export const PACKAGES: Package[] = [
     unpack: "zip",
   },
   {
-    url: "https://dl.google.com/android/repository/sys-img/android/x86_64-34_r04.zip",
-    sha1: "5f6a249f9bc3b1b4c459b13ce2eb646c9680bed1",
-    sha256: "b57f6386af25b0fe5488e77196b43c03778c6760e6f4311611d090391b9cb2b3",
-    dest: "sdk/system-images/android-34/default",
+    url: "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-35_r09.zip",
+    sha1: "0103e6dab21290c4b9d16550a3ce99476f884eef",
+    sha256: "c67b9ba0ff5bc0eb6d046871bfa228af14d4d47b02f0cdae94f048e511b7566e",
+    dest: "sdk/system-images/android-35/google_apis",
     unpack: "zip",
   },
   {
@@ -61,7 +61,7 @@ export const AVD_CONFIG = `avd.ini.encoding=UTF-8
 abi.type=x86_64
 hw.cpu.arch=x86_64
 hw.cpu.ncore=2
-hw.ramSize=1536
+hw.ramSize=2048
 hw.lcd.width=720
 hw.lcd.height=1600
 hw.lcd.density=320
@@ -69,9 +69,9 @@ hw.keyboard=yes
 hw.gpu.enabled=yes
 hw.gpu.mode=swiftshader_indirect
 disk.dataPartition.size=4G
-image.sysdir.1=system-images/android-34/default/x86_64/
-tag.id=default
-target=android-34
+image.sysdir.1=system-images/android-35/google_apis/x86_64/
+tag.id=google_apis
+target=android-35
 PlayStore.enabled=false
 fastboot.forceColdBoot=no
 fastboot.forceFastBoot=yes

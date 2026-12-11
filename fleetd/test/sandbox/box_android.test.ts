@@ -18,12 +18,12 @@ afterEach(() => {
 test("the box fetches each pinned piece of the emulator once, checked by digest, and writes the device", () => {
   const script = prepareScript();
   const packages = EMULATOR_PACKAGES();
-  expect(packages.map((p) => p.url.split("/").at(-1))).toEqual(["platform-tools_r37.0.1-linux.zip", "emulator-linux_x64-16428233.zip", "x86_64-34_r04.zip"]);
+  expect(packages.map((p) => p.url.split("/").at(-1))).toEqual(["platform-tools_r37.0.1-linux.zip", "emulator-linux_x64-16428233.zip", "x86_64-35_r09.zip"]);
   for (const p of packages) {
     expect(script).toContain(p.url);
     expect(script).toContain(`echo "${p.sha1}  $R/dl/${p.url.split("/").at(-1)}" | sha1sum -c -`);
   }
-  expect(script).toContain("/var/tmp/fleetd-android/avd/fleetd-android-34.avd/config.ini");
+  expect(script).toContain("/var/tmp/fleetd-android/avd/fleetd-android-35.avd/config.ini");
   expect(script).toContain("hw.gpu.mode=swiftshader_indirect");
   // Done once: each piece leaves a marker the next run skips it by.
   expect(script.match(/if \[ ! -e "\$R\/\.[^"]+\.done" \]; then/g)).toHaveLength(3);
@@ -87,8 +87,8 @@ test("bootIn runs in a single round trip, checks snapshot.pb, avoids killing adb
 
   mkdirSync(join(root, "sdk/platform-tools"), { recursive: true });
   mkdirSync(join(root, "sdk/emulator"), { recursive: true });
-  mkdirSync(join(root, "avd/fleetd-android-34.avd/snapshots/default_boot"), { recursive: true });
-  writeFileSync(join(root, "avd/fleetd-android-34.avd/snapshots/default_boot/snapshot.pb"), "snap");
+  mkdirSync(join(root, "avd/fleetd-android-35.avd/snapshots/default_boot"), { recursive: true });
+  writeFileSync(join(root, "avd/fleetd-android-35.avd/snapshots/default_boot/snapshot.pb"), "snap");
 
   const logFile = join(root, "calls.log");
   const adbPath = join(root, "sdk/platform-tools/adb");
@@ -141,7 +141,7 @@ esac
   // 5. When MemAvailable cannot hold ram.bin + 512 MiB headroom, bootAndWaitScript skips the snapshot and boots cold directly.
   const lowMemFile = join(root, "meminfo_low");
   writeFileSync(lowMemFile, "MemTotal:        4000000 kB\nMemAvailable:    2000000 kB\n");
-  writeFileSync(join(root, "avd/fleetd-android-34.avd/snapshots/default_boot/ram.bin"), Buffer.alloc(1600 * 1024));
+  writeFileSync(join(root, "avd/fleetd-android-35.avd/snapshots/default_boot/ram.bin"), Buffer.alloc(1600 * 1024));
   // 1600 KiB ram.bin + 512 MiB headroom vs 2000000 KiB is fine; test with a 2000000 KiB MemAvailable vs tiny meminfo (100000 kB)
   writeFileSync(lowMemFile, "MemTotal:        4000000 kB\nMemAvailable:     100000 kB\n");
   writeFileSync(logFile, "");
@@ -183,7 +183,7 @@ test("hosted recipe bakes Android SDK, tools, and best-effort Quick Boot snapsho
   const dockerfile = hosted(base, { claude: TESTED });
   const parsed = parse(dockerfile);
   expect(parsed.steps.length).toBeGreaterThan(0);
-  expect(dockerfile).toContain("/opt/fleetd-android/avd/fleetd-android-34.avd/snapshots/default_boot");
+  expect(dockerfile).toContain("/opt/fleetd-android/avd/fleetd-android-35.avd/snapshots/default_boot");
   expect(dockerfile).toContain("-no-snapshot-load");
   expect(dockerfile).toContain("scrcpy-server-v5.0.1");
   expect(dockerfile).toContain("agent-device");

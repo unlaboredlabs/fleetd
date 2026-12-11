@@ -189,7 +189,7 @@ function androidBakeSteps(): string {
   const agentDir = `${ANDROID_ROOT}/agent-device`;
   const agentEntry = `${agentDir}/node_modules/agent-device/bin/agent-device.mjs`;
   const serial = "emulator-5554";
-  const avdIni = `avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-34\n`;
+  const avdIni = `avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`;
   const configIni = `AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`;
   const manifest = JSON.stringify({
     name: "agent-device",
