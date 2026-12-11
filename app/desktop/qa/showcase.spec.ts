@@ -12,8 +12,8 @@
 // - relay: storefront's chat, its lead texting billing's lead and hearing back (showcase-relay).
 //
 // And the pieces of the loop the section "What is a software factory?" draws: `showcase still factory <theme>` cuts
-// the lead's bubbles, the agents' rows and their pull requests out of the app (showcase-order) at 2x, as PNGs that
-// become site/factory/<piece>-<theme>.webp (site/README.md).
+// the two bubbles, the agents' rows and their pull requests (in review, then approved) out of the app (showcase-factory)
+// at 2x, as PNGs that become site/factory/<piece>-<theme>.webp (site/README.md).
 //
 // Each clip is one run of the app at a person's pace, from which it keeps its takes, a few seconds each, cut together
 // tight; what QA does between them (taking the phone over for the lead's clip, opening the phone for the screens') is
@@ -31,7 +31,7 @@ import { devNull, homedir } from "node:os";
 import path from "node:path";
 import { type ElectronApplication, type Locator, type Page, test } from "@playwright/test";
 import { CODE } from "../fixtures/showcase/pages.ts";
-import { DIGIT_MS, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
+import { DIGIT_MS, FACTORY_LATER, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
@@ -767,20 +767,25 @@ for (const theme of ["light", "dark"] as const) {
 
 // The landing page's "What is a software factory?" (site/home.html): the loop drawn with the app's own pieces, each cut
 // out of the real app at 2x on a transparent ground (site/factory/, made from these PNGs as site/README.md says).
-// On showcase-order with no motion: you ask to save carts; the lead's bubble, its three agents' rows, then on the
-// Shipping tab each agent's pull request in review as it opens, and the lead's bubble once the batch merged.
+// On showcase-factory with no motion: you ask to save carts; your bubble, its three agents' rows, then on the Shipping
+// tab each agent's pull request as it opens, in review with its checks running, and again once three models approved
+// it with its checks passed; then the lead's bubble once the batch merged. The two bubbles are cut at their columns'
+// widths on the page (FACTORY_WIDTHS), so they wrap there as the app wraps them.
 const FACTORY_AGENTS = ["Save carts per shopper", "Bring the saved cart back on the web", "Bring the saved cart back in the iPhone app"];
 const FACTORY_PRS = ["Carts are saved per shopper", "The web cart comes back at sign-in", "The iPhone app picks up the saved cart"];
+const FACTORY_WIDTHS = { ask: 236, done: 404, wide: 900 } as const;
 /** One piece: the element alone, every ancestor's background and shadow cleared so only it shows. */
-async function piece(page: Page, target: Locator, file: string) {
+async function piece(page: Page, target: Locator, file: string, width?: number) {
   await target.waitFor({ state: "visible", timeout: 10_000 });
-  const clip = await target.evaluate((el) => {
+  const clip = await target.evaluate((el, w) => {
     for (let n = el.parentElement; n; n = n.parentElement) n.classList.add("qa-bare");
+    if (w > 0 && el instanceof HTMLElement) el.style.maxWidth = `${String(w)}px`;
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
-  });
+  }, width ?? 0);
   await page.screenshot({ path: file, clip, omitBackground: true, animations: "disabled", caret: "hide", type: "png" });
-  await page.evaluate(() => {
+  await target.evaluate((el) => {
+    if (el instanceof HTMLElement) el.style.maxWidth = "";
     for (const n of document.querySelectorAll(".qa-bare")) n.classList.remove("qa-bare");
   });
   console.log(`factory: ${file} (${String(Math.round(clip.width))}x${String(Math.round(clip.height))} css px)`);
@@ -789,9 +794,9 @@ for (const theme of ["light", "dark"] as const) {
   test(`showcase still factory ${theme}`, async () => {
     test.setTimeout(120_000);
     if (scale !== 2) throw new Error("cut the factory's pieces at QA_SCALE=2: the page shows them at 2x");
-    const { app, page, settled, close } = await launch("showcase-order", appMain, { realClock: true });
+    const { app, page, settled, close } = await launch("showcase-factory", appMain, { realClock: true });
     try {
-      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-order.json"));
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-factory.json"));
       await page.clock.install({ time: new Date(now ?? Date.now()) });
       await page.reload();
       await setView(app, page, "medium", theme);
@@ -811,15 +816,25 @@ for (const theme of ["light", "dark"] as const) {
       const bubble = (text: string | RegExp) =>
         page.getByText(text, { exact: true }).first().locator('xpath=ancestor::div[contains(@class,"bubble")][1]');
       await sleepUntil(sent + 2700);
-      await piece(page, bubble(REQUEST), out("ask"));
+      await piece(page, bubble(REQUEST), out("ask"), FACTORY_WIDTHS.ask);
       for (const [i, text] of FACTORY_AGENTS.entries()) await piece(page, row(text), out(`agent-${String(i + 1)}`));
       await page.getByRole("tab", { name: /^Shipping/u }).or(page.getByRole("radio", { name: /^Shipping/u })).click();
-      for (const [i, at] of [STEPS.pr231, STEPS.pr232, STEPS.pr233].entries()) {
-        await sleepUntil(sent + at + 900);
-        await piece(page, row(FACTORY_PRS[i] ?? ""), out(`pr-${String(i + 1)}`));
-      }
-      await sleepUntil(sent + STEPS.merged + 1200);
-      await piece(page, bubble(/merged as one batch/u), out("done"));
+      // Each in review as it opens, and #231 approved before the other two open.
+      const prAt = async (i: number, at: number, state: "review" | "ready") => {
+        await sleepUntil(sent + at);
+        const word = state === "review" ? "in review" : "ready to merge";
+        await piece(page, row(FACTORY_PRS[i] ?? "").filter({ hasText: word }), out(`pr-${String(i + 1)}-${state}`));
+      };
+      await prAt(0, STEPS.pr231 + 900, "review");
+      await prAt(0, STEPS.approve231 + 900, "ready");
+      await prAt(1, STEPS.pr232 + 900, "review");
+      await prAt(2, STEPS.pr233 + 600, "review");
+      // Approved together, before the batch takes them to its final checks.
+      await prAt(1, STEPS.approved, "ready");
+      await prAt(2, STEPS.approved, "ready");
+      await sleepUntil(sent + STEPS.merged + FACTORY_LATER + 1200);
+      await piece(page, bubble(/merged as one batch/u), out("done"), FACTORY_WIDTHS.done);
+      await piece(page, bubble(/merged as one batch/u), out("done-wide"), FACTORY_WIDTHS.wide);
     } finally {
       await close();
     }

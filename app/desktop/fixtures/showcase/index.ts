@@ -737,9 +737,65 @@ const relay = (base: (name: SharedName) => Fixture): Fixture => {
   return f;
 };
 
+/**
+ * The order as the landing page's "What is a software factory?" draws it (qa/showcase.spec.ts's "showcase still
+ * factory"): only its own three PRs, each reviewed as one verdict by three models as a hub with reviews of three sends
+ * it, "Reviewing" with two checks running while in review, then "Approved by 3" with all six passed; each opened at its
+ * own time (FACTORY_AT), and the lead's last word names the three.
+ */
+const FACTORY_AT: Readonly<Partial<Record<number, number>>> = { 231: -14 * 60_000, 232: -6 * 60_000, 233: 0 };
+/** How much later the batch comes on it, so #232's and #233's rows show approved before they go to the final checks. */
+export const FACTORY_LATER = 3000;
+const factory = (base: (name: SharedName) => Fixture): Fixture => {
+  const f = Fixture.from(build(base("typical"), base("chat-empty")), "showcase-factory", "The showcase's order with its three PRs reviewed by three models, each at its own time: the landing page's What is a software factory? section.");
+  const shift = (at: JsonValue | undefined, by: number) => (typeof at === "string" ? new Date(Date.parse(at) + by).toISOString() : at);
+  const lane = (company: string, model: string, verdict: string) => ({ company, model, verdict });
+  const council = (reviewing: boolean): JsonObject => {
+    const v = reviewing ? "reviewing" : "approved";
+    return {
+      verdict: v,
+      line: reviewing ? "Reviewing round 1 of 3." : "Approved by all three.",
+      short: reviewing ? "Reviewing" : "Approved by 3",
+      round: 1,
+      rounds: 3,
+      lanes: [lane("Claude", "Opus 5.5", v), lane("Google Antigravity", "Gemini 4 Neon", v), lane("OpenAI", "GPT-6.2 Sol", v)],
+      findings: [],
+    };
+  };
+  const later = Object.values(FACTORY_AT).filter((by): by is number => by !== undefined && by !== 0);
+  const walk = (v: JsonValue): JsonValue => {
+    if (Array.isArray(v)) {
+      const out = v.map(walk);
+      // A step's PR rows are told apart by their updatedAt (rowsOf): each PR's, at its own time, too.
+      const more = out.flatMap((x) => {
+        const where = isObject(x) && x["tool"] === "pr_list" && isObject(x["where"]) ? x["where"] : undefined;
+        return where === undefined ? [] : later.map((by) => ({ ...(x as JsonObject), where: { ...where, updatedAt: shift(where["updatedAt"], by) ?? null } }));
+      });
+      return [...out, ...more];
+    }
+    if (typeof v === "string") return v.replace("#230 to #233 merged as one batch.", "#231, #232 and #233 merged as one batch.");
+    if (!isObject(v)) return v;
+    const o: JsonObject = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    if (typeof o["ms"] === "number" && typeof o["kind"] === "string" && o["ms"] >= STEPS.batch) return { ...o, ms: o["ms"] + FACTORY_LATER };
+    const by = typeof o["number"] === "number" ? FACTORY_AT[o["number"]] : undefined;
+    if (o["repo"] !== REPO || by === undefined || !isObject(o["queue"])) return o;
+    const reviewing = o["queue"]["state"] === "reviewing";
+    return {
+      ...o,
+      updatedAt: shift(o["updatedAt"], by) ?? null,
+      ...(reviewing ? { checks: { state: "pending", passed: 4, failed: 0, pending: 2 } } : {}),
+      council: council(reviewing),
+    };
+  };
+  f.hidden = walk(f.hidden as unknown as JsonValue) as unknown as typeof f.hidden;
+  f.timeline = f.timeline.map((t) => ({ ...t, payload: walk(t.payload) as JsonObject }));
+  f.calls = f.calls.map((c) => ({ ...c, ...(c.output === undefined ? {} : { output: walk(c.output) }), ...(c.then === undefined ? {} : { then: walk(c.then as unknown as JsonValue) as unknown as typeof c.then }) }));
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => {
     const order = build(base("typical"), base("chat-empty"));
-    return [order, hero(base), simple(base), relay(base)];
+    return [order, hero(base), simple(base), relay(base), factory(base)];
   },
 });

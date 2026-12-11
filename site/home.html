@@ -220,45 +220,61 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .shot.on:hover .play,.shot.ready .play,.play:focus-visible{opacity:1;visibility:visible}
 
 /* What a software factory is: the question set big, the answer in two sentences set large (the first a step quieter),
-   then the loop itself, shown with the app's own pieces (qa/showcase.spec.ts's "showcase still factory"): your message,
-   the three agents the lead starts on it, each one's pull request in review with its checks passed, and the lead's
-   word that they merged. Each piece is cut out of the app at 2x with nothing behind it, so it sits on the page as it
-   sits in the app. Quiet wires join them: the message fans out to the agents down the left, each agent leads across to
-   its PR, and the PRs come together down the right into the lead's answer. */
+   then the loop itself, read left to right, shown with the app's own pieces (qa/showcase.spec.ts's "showcase still
+   factory", cut out at 2x with nothing behind them): your message; the three agents the lead starts on it; each one's
+   pull request, in review with its checks running, then approved by three models with its checks passed; and the
+   lead's word that they merged, back under your message, closing the loop. The agents and PRs sit on cards as the
+   app's rows sit in its panel, and the wires join the pieces' edges at their middles: the message fans out to the
+   agents, each agent leads straight across to its PR, and the PRs come together down the right and back along the
+   bottom into the lead's answer, all inside the page's column. */
 .fac{padding-top:0;padding-bottom:clamp(64px,7.5vw,120px)}
 .fac p{margin-top:clamp(22px,2.4vw,34px);max-width:700px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
 .fac p .then{color:var(--dim)}
-/* On the app's own chat background (light: white, where the lead's grey reply shows as it does in the app), framed as
-   the page frames a window. */
-.loop{--in:44px;--chat:#121316;--wire:#38383c;position:relative;display:grid;grid-template-columns:var(--in) 396px minmax(56px,1fr) 404px var(--in);grid-template-rows:auto 72px auto 40px auto;margin:clamp(40px,4.4vw,64px) 0 0;padding:clamp(32px,3.4vw,48px) clamp(28px,3vw,44px);border-radius:12px;background:var(--chat);box-shadow:0 0 0 1px var(--ring),var(--drop)}
-[data-theme="light"] .loop{--chat:#fff;--wire:#d2d2ce}
-.loop .pc,.loop img{display:block;width:100%;height:auto}
-.loop .ask{grid-column:1/4;grid-row:1;width:474px}
-.loop .done{grid-column:3/6;justify-self:end;width:494px}
-.loop .agents{grid-column:2;grid-row:3}
-.loop .prs{grid-column:4;grid-row:3}
-.loop .done{grid-row:5}
-/* What each column is, over it, in the page's words: level with the wire's way down, under the message. */
-.loop .lab{grid-row:2;align-self:end;padding:0 0 6px 8px;font-size:14px;line-height:1.3;color:var(--faint);letter-spacing:-.006em}
-.loop .lab.a{grid-column:2}
-.loop .lab.p{grid-column:4}
-/* A row for each agent and its PR, side by side at the same height. */
-.loop .rows{display:grid;grid-auto-rows:64px;align-items:center}
+.loop{--card:#17181b;--card-ring:rgba(255,255,255,.075);--wire:#4a4b50;--row:64px;--rows:12px;position:relative;display:grid;grid-template-columns:236px minmax(32px,1fr) 396px minmax(32px,1fr) 404px 32px;grid-template-rows:auto auto auto;row-gap:12px;margin:clamp(40px,4.4vw,64px) 0 0}
+[data-theme="light"] .loop{--card:#fff;--card-ring:rgba(0,0,0,.085);--wire:#bebeb8}
+.loop img{display:block;width:100%;height:auto}
+.loop .ask{grid-column:1;grid-row:2;align-self:center}
+.loop .agents{grid-column:3;grid-row:2}
+.loop .prs{grid-column:5;grid-row:2}
+.loop .done{grid-column:1/5;grid-row:3;justify-self:start;width:494px;margin-top:4px}
+.loop .done.tall{display:none}
+/* What each column is, over it, in the page's words. */
+.loop .lab{grid-row:1;align-self:end;padding:0 0 0 2px;font-size:14px;line-height:1.3;color:var(--faint);letter-spacing:-.006em}
+.loop .lab.a{grid-column:3}
+.loop .lab.p{grid-column:5}
+.loop .rows{display:grid;grid-auto-rows:var(--row);row-gap:var(--rows)}
+/* A row of the app's on a card of its own, the row's picture in the middle of it; a PR's two states on one card,
+   the approved one over the one in review. */
+.loop .card{display:grid;align-items:center;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--card-ring)}
+.loop .card>picture{grid-area:1/1}
+.loop .card .rv{opacity:0}
+[data-theme="light"] .loop .card{box-shadow:0 0 0 1px var(--card-ring),0 1px 2px rgba(0,0,0,.04)}
+[data-theme="light"] .loop .done img{border-radius:18px;box-shadow:0 0 0 1px var(--card-ring)}
 .loop svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
-.loop path{fill:none;stroke:var(--wire);stroke-width:1;stroke-linecap:round}
+.loop path{fill:none;stroke:var(--wire);stroke-width:1;stroke-linecap:butt;stroke-linejoin:round}
 /* Shown once, 500 ms after the whole of it is in view: the message, then each wire drawn at one speed and each piece as
-   its wire reaches it (home.html's script sets the delays). With reduced motion, or without the script, all at once. */
+   its wire reaches it, each PR in review first and approved a moment later (home.html's script sets the delays). With
+   reduced motion, or without the script, all of it at once, approved. */
 .loop[data-at="wait"] .pc{opacity:0;transform:translateY(6px)}
+.loop[data-at="wait"] .card .rv{opacity:1}
+.loop[data-at="wait"] .card .ok{opacity:0}
 .loop[data-at="wait"] path{stroke-dashoffset:var(--len)}
 .loop .pc{transition:opacity .45s var(--snap),transform .6s var(--snap);transition-delay:var(--d,0ms)}
+/* In review out, then approved in, so the two never show through each other. */
+.loop .card .rv{transition:opacity .15s linear;transition-delay:var(--f,0ms)}
+.loop .card .ok{transition:opacity .25s var(--snap);transition-delay:calc(var(--f,0ms) + 150ms)}
 .loop path{stroke-dasharray:var(--len) var(--len);transition:var(--now,stroke-dashoffset var(--t,0ms) linear var(--d,0ms))}
-/* Narrower than the loop (its least width and the frame's padding): its pieces one under another, at most their own width, without wires. */
-@media (max-width:1139px){
-  .loop{display:flex;flex-direction:column;gap:6px;padding:clamp(16px,4vw,32px)}
-  .loop .ask,.loop .done{width:auto;max-width:474px}
-  .loop .done{align-self:flex-end;max-width:494px;margin-top:22px}
-  .loop .rows{display:flex;flex-direction:column;gap:4px;max-width:404px}
-  .loop .lab{padding:22px 0 4px 8px}
+/* Narrower than the loop's columns: its pieces one under another, at most their own width, without wires, and the
+   lead's answer at the column's width. */
+@media (max-width:1249px){
+  .loop{display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+  .loop>*{align-self:flex-start}
+  .loop .ask,.loop .lab{align-self:flex-start}
+  .loop .ask{width:236px;margin-bottom:12px}
+  .loop .rows{width:100%;max-width:404px}
+  .loop .lab{padding:14px 0 0 2px}
+  .loop .done{width:100%;max-width:404px;margin-top:12px}
+  .loop .done.tall{display:block}.loop .done.wide{display:none}
   .loop .ask{order:1}.loop .lab.a{order:2}.loop .agents{order:3}.loop .lab.p{order:4}.loop .prs{order:5}.loop .done{order:6}
   .loop svg{display:none}
 }
@@ -535,14 +551,15 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <section class="w fac" aria-labelledby="fac">
   <h2 class="say" id="fac">What is a software factory?</h2>
   <p><span class="then">Most AI coding tools give you one agent to prompt, wait on, check and merge yourself.</span> A software factory turns one request into parallel work that’s reviewed, tested and merged for you.</p>
-  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request, shown in review with 6 checks passed: Carts are saved per shopper, The web cart comes back at sign-in, The iPhone app picks up the saved cart. Then the lead says: “#230 to #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
+  <figure class="loop" id="loop" role="img" aria-label="In the fleetd app: you ask, “Let shoppers save their cart and pick it up on the web or the iPhone app.” Three agents start at once: Save carts per shopper, Bring the saved cart back on the web, and Bring the saved cart back in the iPhone app. Each opens a pull request, in review with its checks running, then approved by three models with all 6 checks passed: Carts are saved per shopper at 8:48 AM, The web cart comes back at sign-in at 8:56 AM, and The iPhone app picks up the saved cart at 9:02 AM. Then the lead says: “#231, #232 and #233 merged as one batch. Saved carts now follow shoppers between the web and the iPhone app.”">
     <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("loop").dataset.at="wait"</script>
-    <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="474" height="62" alt="" decoding="async" loading="lazy"></picture>
+    <picture class="pc ask"><source data-light srcset="/factory/ask-light.webp" media="not all"><img src="/factory/ask-dark.webp" width="236" height="84" alt="" decoding="async" loading="lazy"></picture>
     <span class="lab a pc">Three agents, in parallel</span>
-    <span class="lab p pc">Their pull requests, tested and in review</span>
-    <div class="rows agents"><picture class="pc"><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div>
-    <div class="rows prs"><picture class="pc"><source data-light srcset="/factory/pr-1-light.webp" media="not all"><img src="/factory/pr-1-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/pr-2-light.webp" media="not all"><img src="/factory/pr-2-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="pc"><source data-light srcset="/factory/pr-3-light.webp" media="not all"><img src="/factory/pr-3-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div>
-    <picture class="pc done"><source data-light srcset="/factory/done-light.webp" media="not all"><img src="/factory/done-dark.webp" width="494" height="62" alt="" decoding="async" loading="lazy"></picture>
+    <span class="lab p pc">Their pull requests, tested and reviewed by three models</span>
+    <div class="rows agents"><div class="card pc"><picture><source data-light srcset="/factory/agent-1-light.webp" media="not all"><img src="/factory/agent-1-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture><source data-light srcset="/factory/agent-2-light.webp" media="not all"><img src="/factory/agent-2-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture><source data-light srcset="/factory/agent-3-light.webp" media="not all"><img src="/factory/agent-3-dark.webp" width="396" height="45" alt="" decoding="async" loading="lazy"></picture></div></div>
+    <div class="rows prs"><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-1-review-light.webp" media="not all"><img src="/factory/pr-1-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-1-ready-light.webp" media="not all"><img src="/factory/pr-1-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-2-review-light.webp" media="not all"><img src="/factory/pr-2-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-2-ready-light.webp" media="not all"><img src="/factory/pr-2-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div><div class="card pc"><picture class="rv"><source data-light srcset="/factory/pr-3-review-light.webp" media="not all"><img src="/factory/pr-3-review-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture><picture class="ok"><source data-light srcset="/factory/pr-3-ready-light.webp" media="not all"><img src="/factory/pr-3-ready-dark.webp" width="404" height="55" alt="" decoding="async" loading="lazy"></picture></div></div>
+    <picture class="pc done wide"><source data-light srcset="/factory/done-wide-light.webp" media="not all"><img src="/factory/done-wide-dark.webp" width="494" height="62" alt="" decoding="async" loading="lazy"></picture>
+    <picture class="pc done tall"><source data-light srcset="/factory/done-light.webp" media="not all"><img src="/factory/done-dark.webp" width="404" height="84" alt="" decoding="async" loading="lazy"></picture>
   </figure>
 </section>
 
@@ -1330,12 +1347,17 @@ var fleetdMedia={};
       svg.style.setProperty("--now", "none");
       if (getComputedStyle(svg).display === "none") return;
       const o = loop.getBoundingClientRect();
-      const box = (el) => { const r = el.querySelector("img").getBoundingClientRect(); return { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, y: (r.top + r.bottom) / 2 - o.top }; };
-      const ask = box(loop.querySelector(".ask")), done = box(loop.querySelector(".done"));
-      const agents = pcs(".agents .pc").map(box), prs = pcs(".prs .pc").map(box);
+      const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left - o.left, r: r.right - o.left, y: (r.top + r.bottom) / 2 - o.top }; };
+      const ask = box(loop.querySelector(".ask img")), done = box(loop.querySelector(".done.wide img"));
+      const agentEls = pcs(".agents .card"), prEls = pcs(".prs .card");
+      const agents = agentEls.map(box), prs = prEls.map(box);
       // Whole pixels and a half, so a 1 px wire lands on one row of device pixels at 1x and two at 2x.
       const h = (v) => Math.round(v) + 0.5;
-      const x1 = h(agents[0].l - 22), x2 = h(prs[0].r + 22);
+      // A wire's ends on whole pixels, square, so it stops at the edge of what it joins.
+      const e = (v) => Math.round(v);
+      // The trunks halfway across the gaps they cross; the right one as far out from the PRs.
+      const xl = h((ask.r + agents[0].l) / 2), xr = h(prs[0].r + 16);
+      const y0 = h(ask.y);
       const wire = (d, delay) => {
         const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
         p.setAttribute("d", d);
@@ -1347,34 +1369,41 @@ var fleetdMedia={};
         return len / SPEED;
       };
       const at = (el, ms) => el.style.setProperty("--d", `${Math.round(ms)}ms`);
+      // A turn from going along x to going along y and on: R, or less where the two are closer than that.
+      const turn = (x, y, toY) => { const r = Math.min(R, Math.abs(toY - y)); const s = Math.sign(toY - y); return r === 0 ? "" : `Q${x} ${y} ${x} ${y + s * r}`; };
       at(loop.querySelector(".ask"), 0);
-      // Down from the message and into each agent.
-      const fan = 380;
+      // Out of the message, down (and up) the trunk, and into each agent's card.
+      const fan = 420;
       at(loop.querySelector(".lab.a"), fan);
       let last = 0;
       agents.forEach((a, i) => {
-        const y = h(a.y);
-        const took = wire(`M${x1} ${Math.round(ask.b + 8)}V${y - R}Q${x1} ${y} ${x1 + R} ${y}H${Math.round(a.l - 6)}`, fan);
-        at(pcs(".agents .pc")[i], fan + took - 120);
+        const y = h(a.y), s = Math.sign(y - y0), r = Math.min(R, Math.abs(y - y0) / 2);
+        const d = s === 0 ? `M${e(ask.r)} ${y0}H${e(a.l)}` : `M${e(ask.r)} ${y0}H${xl - r}Q${xl} ${y0} ${xl} ${y0 + s * r}V${y - s * r}Q${xl} ${y} ${xl + r} ${y}H${e(a.l)}`;
+        const took = wire(d, fan);
+        at(agentEls[i], fan + took - 140);
         last = Math.max(last, fan + took);
       });
-      // Across from each agent to its PR, one after another.
-      const across = last + 260;
+      // Across from each agent to its PR, one after another; each PR in review, then approved.
+      const across = last + 240;
       at(loop.querySelector(".lab.p"), across - 100);
+      let approved = 0;
       agents.forEach((a, i) => {
-        const y = h(a.y), start = across + i * 160;
-        const took = wire(`M${Math.round(a.r + 8)} ${y}H${Math.round(prs[i].l - 8)}`, start);
-        at(pcs(".prs .pc")[i], start + took - 120);
-        last = start + took;
+        const y = h(a.y), start = across + i * 420;
+        const took = wire(`M${e(a.r)} ${y}H${e(prs[i].l)}`, start);
+        const shown = start + took - 140;
+        at(prEls[i], shown);
+        approved = Math.max(approved + 520, shown + 900);
+        for (const pic of prEls[i].querySelectorAll(".rv,.ok")) pic.style.setProperty("--f", `${Math.round(approved)}ms`);
       });
-      // Out of each PR and down into the lead's answer, together.
-      const join = last + 380;
+      // Out of each PR and down the right into the lead's answer, together, once all three are approved.
+      const join = approved + 420;
       let end = 0;
+      const yd = h(done.y);
       prs.forEach((p) => {
-        const y = h(p.y);
-        end = Math.max(end, join + wire(`M${Math.round(p.r + 8)} ${y}H${x2 - R}Q${x2} ${y} ${x2} ${y + R}V${Math.round(done.t - 8)}`, join));
+        const y = h(p.y), r = Math.min(R, (yd - y) / 2);
+        end = Math.max(end, join + wire(`M${e(p.r)} ${y}H${xr - r}Q${xr} ${y} ${xr} ${y + r}V${yd - r}Q${xr} ${yd} ${xr - r} ${yd}H${e(done.r)}`, join));
       });
-      at(loop.querySelector(".done"), end - 120);
+      at(loop.querySelector(".done.wide"), end - 140);
       getComputedStyle(svg.lastChild).strokeDashoffset;
       svg.style.removeProperty("--now");
     };
@@ -1386,12 +1415,13 @@ var fleetdMedia={};
     if (loop.dataset.at === "wait") {
       const show = () => { delete loop.dataset.at; };
       const watch = new IntersectionObserver((es) => {
-        if (es[es.length - 1].intersectionRatio < 0.99) return;
+        // The whole of it, or as much as the window holds where it is taller (one column on a phone).
+        if (es[es.length - 1].intersectionRatio < Math.min(0.99, innerHeight / loop.offsetHeight - 0.02)) return;
         watch.disconnect();
         const start = performance.now();
         const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((d) => addEventListener("load", d, { once: true }));
         ready.then(() => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(show)), Math.max(0, 500 - (performance.now() - start))));
-      }, { threshold: [0, 0.99, 1] });
+      }, { threshold: Array.from({ length: 51 }, (_, i) => i / 50).concat(0.99) });
       watch.observe(loop);
       calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); show(); } });
     }
