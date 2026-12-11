@@ -3,6 +3,9 @@
 import { expect, test } from "bun:test";
 import type { ChatAnswers, ChatMessage } from "../src/shared/contracts.ts";
 import { answerIds, markAnswers } from "../src/hub/chat/answers.ts";
+import { leadText } from "../src/hub/chat/history.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const lead = (text: string, parts?: ChatMessage["parts"]): ChatMessage =>
   ({ messageId: "m9", projectRef: { machineId: "mc", projectId: "p" }, seq: 9, author: "lead", text, state: "final", createdAt: "2026-12-11T10:00:00Z", ...(parts ? { parts } : {}) }) as ChatMessage;
@@ -41,4 +44,37 @@ test("an id later in the words stays as written", () => {
   const m = lead("[m1] See [m2] for that.");
   markAnswers(m, (id) => quotes[id]);
   expect(m.text).toBe("See [m2] for that.");
+});
+
+test("ids a line apart, or a bubble's indent before them, all go too", () => {
+  const lines = lead("[m1]\n[m2] Both fixed.");
+  markAnswers(lines, (id) => quotes[id]);
+  expect(lines.text).toBe("Both fixed.");
+  expect(lines.answers).toEqual(quotes.m1);
+  const text = "On it.\n\n [m1] [m2] Both fixed.";
+  const indented = lead(text, [
+    { start: 0, end: 6 },
+    { start: 8, end: text.length },
+  ]);
+  markAnswers(indented, (id) => quotes[id]);
+  expect(indented.parts?.map((p) => indented.text.slice(p.start, p.end))).toEqual(["On it.", "Both fixed."]);
+  expect(indented.parts?.[1]?.answers).toEqual(quotes.m1);
+});
+
+test("the hub's chat shows no id in a new reply, nor in one an older hub saved with the second id left in", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    for (const text of ["Stock?", "Reorder?", "Price?"]) c.add(PROJECT, { author: "human", text });
+    for (const text of ["[m1]\n[m2] Both fixed.", "On it.\n\n [m1] [m2] Both fixed."]) c.add(PROJECT, { author: "lead", text: leadText(text) });
+    // What the hub before this fix saved for "[m1] [m3] Both fixed.": the second id left, and m1's quote.
+    const old = c.add(PROJECT, { author: "lead", text: "Both fixed." }).message;
+    const legacy = { ...old, text: "[m3] Both fixed.", answers: { messageId: "m1", quote: "Stock?" } };
+    hub.db.conn.query("UPDATE chat_messages SET data = ?1 WHERE seq = ?2").run(JSON.stringify(legacy), old.seq);
+    const read = c.page(PROJECT, undefined, undefined, 10).messages.slice(3);
+    expect(read.map((m) => m.text)).toEqual(["Both fixed.", "On it.\n\nBoth fixed.", "Both fixed."]);
+    expect(read.map((m) => m.answers?.messageId ?? m.parts?.find((p) => p.answers)?.answers?.messageId)).toEqual(["m1", "m1", "m1"]);
+  } finally {
+    done();
+  }
 });

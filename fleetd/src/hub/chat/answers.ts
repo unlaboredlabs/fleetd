@@ -4,8 +4,11 @@
 // isn't the person's latest before the reply, as a reply to the last thing they said needs no quote.
 import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.ts";
 
-/** A bubble's opening `[m12]`s, one or several in a row (`[m12] [m14]`, `[m12],[m14]`), which all go. */
-const MARKERS = /^(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/;
+/**
+ * A bubble's opening `[m12]`s, one or several in a row (`[m12] [m14]`, `[m12],[m14]`, one a line), with the spaces and
+ * line breaks before, between and after them, which all go: up to the bubble's first other character.
+ */
+const MARKERS = /^\s*(?:\[m[1-9][0-9]*\][ \t]*,?\s*)+/u;
 const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
@@ -74,9 +77,9 @@ export function answerIds(m: ChatMessage): string[] {
 /**
  * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` to the first its
  * ids' `find` gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never
- * reads one.
+ * reads one. `keep`: a bubble `find` gives nothing for keeps the answers it had.
  */
-export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined): void {
+export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined, keep = false): void {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
   const found = bubbles.map((p) => (p.block !== undefined ? undefined : answerMarker(m.text.slice(p.start, p.end))));
   if (found.every((f) => f === undefined)) return;
@@ -86,7 +89,9 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
   const parts = bubbles.map((p, i): ChatPart => {
     const f = found[i];
     const out: ChatPart = { ...p, start: p.start - shift };
+    const had = m.parts ? p.answers : m.answers;
     delete out.answers;
+    if (keep && had) out.answers = had;
     if (f) {
       text += m.text.slice(at, p.start);
       at = p.start + f.cut;
@@ -107,4 +112,13 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
   delete m.answers;
   if (m.parts) m.parts = parts;
   else if (parts[0]?.answers) m.answers = parts[0].answers;
+}
+
+/**
+ * A stored final lead message as it reads: an opening `[m12]` an older hub left in a bubble (it cut only the first of
+ * `[m1] [m2]`) goes, and each bubble keeps the quote it was saved with. In place; `m`, for a map.
+ */
+export function unmarkedStored(m: ChatMessage): ChatMessage {
+  if (m.author === "lead" && m.state === "final" && m.history === undefined && m.text.includes("[m")) markAnswers(m, () => undefined, true);
+  return m;
 }

@@ -24,6 +24,7 @@ import type {
   WorktreesKept,
 } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
+import { unmarkedStored } from "./answers.ts";
 
 export const CHAT_TEXT_MAX = 100_000;
 export const CHAT_PAGE_MAX = 100;
@@ -139,7 +140,8 @@ export function serialize(m: ChatMessage): string {
   return JSON.stringify(o);
 }
 
-export const parse = (data: string) => JSON.parse(data) as ChatMessage;
+/** A stored message, with any `[m12]` an older hub left opening a lead bubble cut (answers.ts). */
+export const parse = (data: string) => unmarkedStored(JSON.parse(data) as ChatMessage);
 
 /**
  * Whether a lead message asks the human something: a line that ends with a question mark (past any closing
