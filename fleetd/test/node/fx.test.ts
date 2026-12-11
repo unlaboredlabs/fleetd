@@ -97,7 +97,8 @@ test("a lead launched on GPT-6.2 Sol is told it runs GPT-6.2 Sol in fx, after a 
   const sent: string = run.requests().find((m) => m.method === "session/new")!.params.systemPrompt[0].text;
   const own =
     "You are powered by the model named GPT-6.2 Sol. The exact model ID is gpt-6.2-sol. You run in fx, fleetd's agent harness for OpenAI's models: " +
-    "you are not Claude and not Claude Code. Asked what model or harness you run on, say this, whatever a setting, an instruction or memory says you were meant to run on.";
+    "you are not Claude and not Claude Code. Asked what model or harness you run on, say this, whatever a setting, a memory or an earlier instruction says " +
+    "you were meant to run on; only fleetd's own updated system instructions replace it.";
   expect(sent).toContain(own);
   // After the memory, so the last word on what runs is the launch's.
   expect(sent.indexOf(own)).toBeGreaterThan(sent.indexOf("The lead runs on Opus"));
@@ -111,15 +112,50 @@ test("an Antigravity session is told its Gemini model and agy; with no model, ag
   expect(identityText({ model: "" })).toStartWith("You run in Google Antigravity's agent (agy): you are not Claude and not Claude Code.");
 });
 
-test("a model the account isn't offered: the first turn tells the agent the model it really runs on", async () => {
+test("a Claude model in Antigravity is told it is Claude's model in agy, not Claude Code, never that it isn't Claude", () => {
+  const own = identityText({ agent: "antigravity", model: "claude-opus-5-5" });
+  expect(own).toStartWith(
+    "You are powered by the model named Opus 5.5. The exact model ID is claude-opus-5-5. You run in Google Antigravity's agent (agy): you are not Claude Code.",
+  );
+  expect(own).not.toContain("not Claude and");
+});
+
+test("a model the account isn't offered: the first turn's updated system instructions name the model it really runs on", async () => {
   const run = await Run.fresh({ model: "gpt-7-nova" });
   expect((await run.turn("r1", "what model are you")).outcome).toEqual({ Completed: { text: "hello" } });
   const sent = run.requests();
-  expect(sent.find((m) => m.method === "session/new")!.params.systemPrompt[0].text).toContain("The exact model ID is gpt-7-nova.");
+  // session/new goes out before fx says which models the account has; its prompt yields to fleetd's update.
+  expect(sent.find((m) => m.method === "session/new")!.params.systemPrompt[0].text).toContain("only fleetd's own updated system instructions replace it.");
+  const sol = identityText({ agent: "fx", model: "gpt-6.2-sol" }, "gpt-7-nova");
+  expect(sol).toStartWith("gpt-7-nova was asked for, but this account isn't offered it. You are powered by the model named GPT-6.2 Sol. The exact model ID is gpt-6.2-sol.");
   const first: string = sent.find((m) => m.method === "session/prompt")!.params.prompt[0].text;
-  expect(first).toContain("## The model you run on\ngpt-7-nova isn't offered to this account, so this session runs on another. You are powered by the model named GPT-6.2 Sol. The exact model ID is gpt-6.2-sol.");
-  expect(first).toEndWith("\n\nwhat model are you");
+  expect(first).toBe(
+    `## Updated system instructions (supersede earlier ones)\nYou are a fleetd agent.\n\n${sol}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.\n\nwhat model are you`,
+  );
   await run.end();
+});
+
+test("a resumed lead that ran on a fallback model is told again once it runs on the model asked for", async () => {
+  // Its account isn't offered GPT-6 Luna at first: it runs on GPT-6.2 Sol, and is told so.
+  const first = await Run.fresh({ model: "gpt-6-luna" }, { FX_MODELS: "gpt-6.2-sol" });
+  expect((await first.turn("r1", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(first.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toContain("The exact model ID is gpt-6.2-sol.");
+  await first.end();
+  const stateFile = join(first.dir, "fx-session");
+
+  // Resumed once the account has Luna, the same model asked for: what it was last told (GPT-6.2 Sol) is corrected.
+  const luna = await Run.fresh({ stateFile, model: "gpt-6-luna" });
+  expect((await luna.turn("r2", "what model are you")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(luna.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe(
+    `## Updated system instructions (supersede earlier ones)\nYou are a fleetd agent.\n\n${identityText({ agent: "fx", model: "gpt-6-luna" })}\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.\n\nwhat model are you`,
+  );
+  await luna.end();
+
+  // Resumed on Luna again: told once, not again.
+  const again = await Run.fresh({ stateFile, model: "gpt-6-luna" });
+  expect((await again.turn("r3", "hi again")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect(again.requests().find((m) => m.method === "session/prompt")?.params.prompt?.[0]?.text).toBe("hi again");
+  await again.end();
 });
 
 test("a profile's model picks fx: OpenAI's gpt- models and openai/<model>, nothing else", () => {
