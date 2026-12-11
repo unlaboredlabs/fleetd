@@ -206,10 +206,12 @@ it("reads the file in pieces when its link gives nothing, or the workspace gives
   expect(unreachable.asked).toEqual(["attachment_link", "attachment_get", "attachment_get"]);
   expect(heard.at(-1)).toBe(1);
 
-  // An older workspace: no such tool.
+  // An older hub or cloud: no such tool, as its socket says it (not_found), which is no reason to say the file is gone.
   const older = linking(bytes);
   const call = (tool: string, input: unknown) =>
-    tool === "attachment_link" ? Promise.resolve({ ok: false as const, error: { code: "invalid_input", message: "Unknown tool attachment_link." } }) : older.call(tool, input);
+    tool === "attachment_link"
+      ? Promise.resolve({ ok: false as const, error: { code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." } })
+      : older.call(tool, input);
   const b = await downloadFile({ call, base: BASE, fetch: refused }, request, join(dir, "downloads-older"));
   if (!b.ok) throw new Error(b.message);
   expect(readFileSync(b.path).equals(bytes)).toBe(true);

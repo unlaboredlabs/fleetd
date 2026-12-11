@@ -18,7 +18,7 @@ import { framedPage } from "../shared/artifactPage";
 import { fromBase64 } from "../shared/base64";
 import type { CloudState, InstallGithubOutcome, InvitesOutcome } from "../shared/cloud";
 import { safeFileName } from "../shared/files";
-import type { CallOutcome, HubError, HubState } from "../shared/hub";
+import { missingTool, type CallOutcome, type HubError, type HubState } from "../shared/hub";
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
 import { readFile } from "../shared/transfer";
@@ -258,7 +258,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
    */
   const linkOf = async (id: HubId, request: FileRequest): Promise<{ ok: true; name: string; url: string } | { ok: false; message: string } | undefined> => {
     const out = await call(id)("attachment_link", { projectRef: request.projectRef, attachmentId: request.attachmentId });
-    if (!out.ok) return out.error.code === "not_found" || out.error.code === "forbidden" ? { ok: false, message: `The file couldn't be read: ${out.error.message}` } : undefined;
+    if (!out.ok) {
+      const gone = !missingTool(out.error) && (out.error.code === "not_found" || out.error.code === "forbidden");
+      return gone ? { ok: false, message: `The file couldn't be read: ${out.error.message}` } : undefined;
+    }
     const { name, mime, url } = out.output as { name?: unknown; mime?: unknown; url?: unknown };
     if (typeof name !== "string" || typeof mime !== "string" || typeof url !== "string" || !/^https:\/\//u.test(url)) return undefined;
     return { ok: true, name: safeFileName(name, mime), url };
