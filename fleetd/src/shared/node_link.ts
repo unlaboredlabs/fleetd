@@ -126,6 +126,8 @@ export const CAP_CLAUDE_MODELS = "claude_models";
 export const CAP_PROVIDER_MODELS = "provider_models";
 /** `model_test`: one tiny call on a model ID (Add a model ID), on the workspace's key for its company or Claude's own login. */
 export const CAP_MODEL_TEST = "model_test";
+/** `model_test` with `personId` for OpenAI: the call goes on that person's ChatGPT sign-in held on the node. */
+export const CAP_MODEL_TEST_SIGNIN = "model_test_signin";
 /** `gemini_key`: the node keeps the team's Gemini API key, which its agents on Google run on without a bot's own. */
 export const CAP_GEMINI_KEY = "gemini_key";
 /** `gemini_key_test`: the node asks Google whether the team's Gemini key it holds works (one model list, no model run). */

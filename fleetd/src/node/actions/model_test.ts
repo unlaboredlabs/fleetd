@@ -1,15 +1,19 @@
 // Add a model ID's test (Settings › AI, `model_test`): one tiny call on the model, so a person's typo or a model the
-// provider doesn't serve them is refused before it is saved. On the workspace's key for its company when this machine
-// holds one (one token out, through the key's endpoint); for Claude without one, `claude -p` on the machine's own login.
-// What fails says the provider's own words, the key never in them.
+// provider doesn't serve them is refused before it is saved. For OpenAI with `personId`, on that person's ChatGPT sign-in
+// held here (the hub sends one when the workspace has no OpenAI key it can use: fx_spec.ts `signinTry`); else on the
+// workspace's key for its company when this machine holds one (one token out, through the key's endpoint); for Claude
+// without one, `claude -p` on the machine's own login. What fails says the provider's own words, never the key or token.
 import type { AiCompany } from "../../shared/contracts.ts";
+import { signinTry } from "../runner/fx_spec.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Env } from "../util.ts";
 import { keyFileOf, tryModelCli } from "./accounts.ts";
+import { signinOf } from "./model_signin.ts";
 
 const TEST_MS = 30_000;
 
 const NAME: Record<string, string> = { claude: "Claude", google: "Google", openai: "OpenAI" };
+const AN: Record<string, string> = { claude: "a Claude", google: "a Google", openai: "an OpenAI" };
 
 /** What a provider said in an error's body: its `error.message` (all three say it so), else the body's start. */
 export function providerWords(body: string): string {
@@ -47,6 +51,7 @@ function request(company: AiCompany, base: string, key: string, model: string): 
 /**
  * One tiny call on `model` of `company`: throws in plain words when the provider refuses it or no way to call it is
  * here. `cli` runs Claude Code on the machine's own login when it holds no Claude key (none on the hub's runner).
+ * `personId`: OpenAI's call goes on that person's ChatGPT sign-in held here, not the key.
  */
 export async function testModel(
   home: string,
@@ -54,11 +59,19 @@ export async function testModel(
   model: string,
   cli?: { binary: string; env: Env },
   fetcher: Fetcher = fetch,
+  personId?: string,
 ): Promise<void> {
+  if (company === "openai" && personId !== undefined) {
+    const signin = signinOf(home, "openai", personId);
+    if (signin === undefined) throw new Error("this machine doesn't hold that ChatGPT sign-in any more: sign in with ChatGPT again in Settings › AI");
+    const refused = await signinTry(signin, model, fetcher);
+    if (refused !== undefined) throw new Error(refused);
+    return;
+  }
   const key = keyFileOf(home, company);
   if (key === undefined) {
     if (company === "claude" && cli !== undefined) return tryModelCli(cli.binary, cli.env, model);
-    throw new Error(`testing a model ID needs the workspace's ${NAME[company] ?? company} key on a machine that's online`);
+    throw new Error(`testing ${AN[company] ?? company} model ID needs the workspace's ${NAME[company] ?? company} key on this machine, and it holds none`);
   }
   const mask = (text: string) => text.split(key.value).join("…");
   const [url, init] = request(company, key.endpoint, key.value, model);
