@@ -44,8 +44,8 @@ export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyA
   return parts.flatMap((p, part) => partBubble(item.text, p).map((bubble) => ({ bubble, part })));
 };
 
-/** Streamed words without the `[m12]` that opens a paragraph, which the final message has as `answers`. */
-export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)\[m[1-9][0-9]*\][ \t]*/gu, "$1$2");
+/** Streamed words without the `[m12]`s that open a paragraph (`[m12] [m14]`), which the final message has as `answers`. */
+export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/gu, "$1$2");
 
 const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]>["parts"]>[number]): Bubble[] => {
   const block = p.block;
