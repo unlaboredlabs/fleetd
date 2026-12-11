@@ -392,19 +392,22 @@ export class CodexDriver {
       return;
     }
     if (!done) this.#message(turn, now);
-    if (item.type === "agentMessage" || item.type === "reasoning" || item.type === "plan") {
+    // Reasoning and its deltas never become public rows. Only its token count belongs in spans.
+    if (item.type === "reasoning") return;
+    if (item.type === "agentMessage" || item.type === "plan") {
       if (!done) {
         if (item.type === "agentMessage") turn.phases.set(item.id, item.delivery === "async" ? "commentary" : item.phase);
         return;
       }
-      const text = item.type === "reasoning" ? item.summary?.join("\n") : item.text;
+      const text = item.text;
       if (turn.cancelled || !text?.trim() || item.moderation?.moderated) return;
       if (item.type === "agentMessage" && !commentary(item.phase ?? turn.phases.get(item.id)) && item.delivery !== "async") {
         turn.reply = text;
         out.events.push({ AssistantText: { message_id: `${turn.runId}:${item.id}`, text } });
       } else {
-        const toolName = item.type === "reasoning" ? "Thinking" : item.type === "plan" ? "Plan" : "Commentary";
-        this.#item(turn, item.id, headUtf16(text, 120), { type: "tool", toolName, input: null, output: headUtf16(text, 16_000), outputOmitted: text.length > 16_000 }, now, out);
+        // The hub and both apps use the Thinking: prefix for a prose step, not a tool name.
+        // Emit the public update once, after all its fragments have arrived.
+        this.#item(turn, item.id, `Thinking: ${headUtf16(text, 180)}`, { type: "tool", toolName: "Thinking", input: null, output: headUtf16(text, 16_000), outputOmitted: text.length > 16_000 }, now, out);
       }
       return;
     }

@@ -8,6 +8,8 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { CodexDriver } from "../../src/node/runner/host/codex.ts";
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
+import { actionsOf, applyThreadEvent, newView } from "../../src/hub/executor/thread_view.ts";
+import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
 import { systemNow } from "../../src/node/runner/host/mapper.ts";
 
 const bin = process.env.CODEX_TEST_BIN;
@@ -31,10 +33,20 @@ function providerReply(n: number) {
   add("created", { response: { id, status: "in_progress" } });
   const item = (item: Wire) => {
     add("output_item.added", { item: item.content ? { ...item, content: [] } : item });
-    if (item.content?.[0].text) add("output_text.delta", { delta: item.content[0].text });
+    for (const delta of item.content?.[0].text ?? "") add("output_text.delta", { delta });
     add("output_item.done", { item });
   };
-  const content = n === 4 ? [{ type: "refusal", refusal: "Cannot answer" }] : [{ type: "output_text", text: n === 1 ? "Checking" : "Done" }];
+  if (n === 1) {
+    const reasoning = { type: "reasoning", id: "rs", summary: [] };
+    add("output_item.added", { item: reasoning });
+    add("reasoning_summary_part.added", { item_id: "rs", summary_index: 0, part: { type: "summary_text", text: "" } });
+    for (const delta of ["synthetic-private", "-marker"]) {
+      add("reasoning_summary_text.delta", { item_id: "rs", summary_index: 0, delta });
+      add("reasoning_text.delta", { item_id: "rs", content_index: 0, delta });
+    }
+    add("output_item.done", { item: { ...reasoning, summary: [{ type: "summary_text", text: "synthetic-private-marker" }] } });
+  }
+  const content = n === 4 ? [{ type: "refusal", refusal: "Cannot answer" }] : [{ type: "output_text", text: n === 1 ? "Checking the report." : "Done" }];
   if (n === 6) item({ type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd: "touch must-not-exist" }), call_id: "call_stop" });
   else item({ type: "message", id: `m${n}`, role: "assistant", phase: n === 1 ? "commentary" : "final_answer", content });
   if (n === 1) item({ type: "function_call", namespace: "mcp__fleetd", name: "report", arguments: '{"text":"hello"}', call_id: "call_1" });
@@ -59,6 +71,7 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
   };
   let thread: string | undefined;
   const events: Wire[] = [];
+  const frames: string[] = [];
   const run = async (prompt: string, steer: boolean) => {
     const driver = new CodexDriver({ cwd, config, history: "Earlier context", model: "gpt-6.3-astra", effort: "high", approval: true, ask: ["mcp__fleetd__report"], allow: ["mcp__fleetd"], deny: [], systemPrompt: prompt, apiKey: true }, thread, (id) => thread = id, "sess");
     const child = Bun.spawn([bin!, "app-server"], {
@@ -81,6 +94,7 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
       take(driver.send(prompt, "check this", "plain", steer ? [png] : []));
       const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
       for await (const line of lines) {
+        frames.push(JSON.parse(line).method);
         take(driver.line(line, systemNow()));
         if (!driver.hasOpenRun()) break;
       }
@@ -103,6 +117,15 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
     expect(JSON.stringify(seen[1]?.input)).toContain("Recorded");
     expect(events.filter((e) => e.AssistantText)).toHaveLength(1);
     expect(events.some((e) => e.Item?.kind.output === "Recorded")).toBe(true);
+    expect(frames.filter((m) => m === "item/agentMessage/delta").length).toBeGreaterThan(2);
+    expect(frames.some((m) => m?.startsWith("item/reasoning/"))).toBe(true);
+    const view = newView();
+    for (const event of events) if (event.Item) applyThreadEvent(view, { type: "item", ...event.Item });
+    const labels = actionsOf(view, 100, false).map(([, action]) => actionLabel(action));
+    expect(labels).toHaveLength(2); // one public update, one tool, not one row per streamed fragment
+    expect(labels.some((s) => s?.raw === "mcp__fleetd__report")).toBe(true);
+    expect(labels.some((s) => s?.prose && s.text === "Checking the report.")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("synthetic-private");
     expect(events.some((e) => e.RateLimit?.utilization === 0.43)).toBe(true);
     expect(thread).toBeTruthy();
     await run("changed instructions", false);

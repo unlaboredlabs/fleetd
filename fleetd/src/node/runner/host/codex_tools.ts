@@ -58,12 +58,13 @@ function describe(item: Wire): { name: string; title: string; kind: ItemKind; in
       return { name: first.toolName, title: changes.map((c) => c.summary).join(", "), input: first.input, kind: { type: "file_change", toolName: first.toolName, path: first.summary } };
     }
     case "mcpToolCall": {
-      const { toolName, input, server, tool, summary } = mcp(item.server, item.tool, item.arguments);
-      return { name: toolName, title: summary, input, kind: { type: "tool", toolName, input, class: { type: "mcp", server, tool } } };
+      // Older hubs label actions from the title, not the structured tool name.
+      const { toolName, input, server, tool } = mcp(item.server, item.tool, item.arguments);
+      return { name: toolName, title: toolName, input, kind: { type: "tool", toolName, input, class: { type: "mcp", server, tool } } };
     }
     case "imageView": {
       const input = { file_path: item.path };
-      return { name: "Read", title: item.path, input, kind: { type: "tool", toolName: "Read", input, class: { type: "read", path: item.path } } };
+      return { name: "Read", title: "Read", input, kind: { type: "tool", toolName: "Read", input, class: { type: "read", path: item.path } } };
     }
   }
 }

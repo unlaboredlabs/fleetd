@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex.ts";
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
+import { actionsOf, applyThreadEvent, newView, toAction } from "../../src/hub/executor/thread_view.ts";
+import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
 import { systemNow } from "../../src/node/runner/host/mapper.ts";
 
 type Wire = Record<string, any>;
@@ -202,4 +204,35 @@ test("only-tools sessions cannot get native shell or image access or grant thems
   expect(out?.close).toBe(true);
   expect(s.ends()[0]?.outcome.Failed.class).toBe("auth");
   expect(JSON.stringify(out)).not.toContain("dummy");
+});
+
+
+test("stream fragments and duplicate tool events make one identifiable activity per call, with only public prose", () => {
+  const s = session();
+  s.start();
+  const reasoning = { id: "r", type: "reasoning", summary: ["hidden summary"], content: ["hidden text"] };
+  s.event("item/started", { item: reasoning });
+  s.event("item/reasoning/textDelta", { itemId: "r", delta: "hidden content" });
+  s.event("item/reasoning/summaryTextDelta", { itemId: "r", delta: "hidden summary" });
+  s.event("item/completed", { item: reasoning });
+  const publicUpdate = { id: "a", type: "agentMessage", phase: "commentary", text: "Checking the report." };
+  const mcp = { id: "b", type: "mcpToolCall", server: "fleetd", tool: "report", arguments: {}, result: { content: [{ text: "recorded" }] } };
+  for (const item of [publicUpdate, mcp, { id: "c", type: "imageView", path: "/w/logo.png" }]) {
+    s.event("item/started", { item });
+    s.event("item/started", { item });
+    for (const delta of publicUpdate.text) s.event("item/agentMessage/delta", { itemId: "a", delta });
+    s.event("item/completed", { item });
+    s.event("item/completed", { item });
+  }
+  s.finish("completed", [final]);
+  const view = newView();
+  const items = s.events.flatMap((e) => e.Item ?? []);
+  for (const item of items) applyThreadEvent(view, { type: "item", ...item });
+  const steps = actionsOf(view, 20, false).map(([, action]) => actionLabel(action));
+  expect(steps).toHaveLength(3);
+  expect(items.filter((i) => i.id === "b").map((i) => actionLabel(toAction(i)!)?.raw)).toEqual(["mcp__fleetd__report", "mcp__fleetd__report"]);
+  expect(steps.some((step) => step?.raw === "/w/logo.png")).toBe(true);
+  expect(steps.some((step) => step?.prose && step.text === publicUpdate.text)).toBe(true);
+  expect(JSON.stringify(s.events)).not.toContain("hidden");
+  expect(s.ends()[0]?.tool_calls).toBe(2);
 });
