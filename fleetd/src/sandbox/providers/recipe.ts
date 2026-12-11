@@ -208,6 +208,7 @@ function androidBakeSteps(): string {
     `ANDROID_USER_HOME=${word(emuHome)}`,
     `ANDROID_TMP=${word(`${emuHome}/tmp`)}`,
     `ANDROID_ADB_SERVER_PORT=${ADB_SERVER_PORT}`,
+    `ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL=120`,
   ].join(" ");
   const agentTgz = `${ANDROID_ROOT}/dl/agent-device.tgz`;
   const skillPath = `${agentDir}/plugin/skills/agent-device/SKILL.md`;
@@ -239,7 +240,7 @@ function androidBakeSteps(): string {
     `     ${word(adb)} -s ${serial} emu kill || true; \\`,
     `     for i in $(seq 1 120); do kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
     `     ! kill -0 "$ep" 2>/dev/null || { kill -9 "$ep" 2>/dev/null || true; false; }; } \\`,
-    `   && { ${word(adb)} kill-server || true; test -d ${word(ANDROID_SNAPSHOT)}; } \\`,
+    `   && { ${word(adb)} kill-server || true; test -f ${word(`${ANDROID_SNAPSHOT}/snapshot.pb`)}; } \\`,
     ` ); then echo "fleetd: Android snapshot bake failed; continuing without snapshot" >&2; rm -rf ${word(ANDROID_SNAPSHOT)}; fi; \\`,
     ` rm -f ${word(`${ANDROID_ROOT}/bake.log`)}; \\`,
     ` chmod -R a+rwX ${word(ANDROID_BAKED)} 2>/dev/null || true; \\`,
