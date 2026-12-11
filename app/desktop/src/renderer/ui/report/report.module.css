@@ -289,13 +289,16 @@
   min-width: 0;
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
+/* A long label wraps to a second line, then ends in an ellipsis: the value under it never moves out of reach. */
 .tileLabel {
+  display: -webkit-box;
   overflow: hidden;
   color: var(--quiet);
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .tileValue {
   margin-top: 2px;
