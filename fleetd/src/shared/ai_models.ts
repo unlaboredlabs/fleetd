@@ -86,6 +86,9 @@ const UNLISTED: readonly Entry[] = [
   entry("gpt-5.6-luna", "GPT-5.6 Luna", "openai"),
 ];
 
+/** Whether `model` (with `fast`) is one fleetd knows but no longer lists: an older generation, or Opus 5.5 Fast. */
+export const unlisted = (model: string, fast = false): boolean => UNLISTED.some((e) => e.id === model && (e.fast ?? false) === fast);
+
 /** Every model fleetd knows without asking a provider: the ones it lists first, then the ones it no longer lists. */
 export const FALLBACK: readonly Entry[] = [...CURRENT, ...UNLISTED];
 

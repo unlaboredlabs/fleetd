@@ -521,6 +521,18 @@ test("a pin on a model no longer listed keeps running on it, shown off, and take
   await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-4-7", reasoning: "high" } })).rejects.toThrow(/not a model fleetd offers/);
 });
 
+test("Opus 5.5 Fast and an older model fleetd no longer lists get one plain answer from both the pick and its switch", async () => {
+  const t = hub([]);
+  const fast = { model: "claude-opus-5-5", fast: true, reasoning: "high" };
+  await expect(t.call("ai_picks_set", { part: "leads", pick: fast })).rejects.toThrow("Opus 5.5 Fast isn't offered any more; pick Opus 5.5.");
+  await expect(t.call("ai_model_set", { model: "claude-opus-5-5", fast: true, enabled: true })).rejects.toThrow("Opus 5.5 Fast isn't offered any more; pick Opus 5.5.");
+  const old = /^Opus 5 isn't listed in Settings › AI any more; add it there with Add a model ID\.$/;
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-opus-5", reasoning: "high" } })).rejects.toThrow(old);
+  await expect(t.call("ai_model_set", { model: "claude-opus-5", enabled: true })).rejects.toThrow(old);
+  // A listed model switched off still says to switch it on.
+  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-haiku-5-5", reasoning: "high" } })).rejects.toThrow(/Haiku 5.5 is switched off in Settings › AI/);
+});
+
 test("a model the Gemini proxy stops serving disappears from pickers and leadModels and is refused up front by spawn_agent", async () => {
   const t = hub(["gemini-4-hydrogen", "gemini-4-argon"]);
   let googleServed = [{ id: "gemini-4-neon-high" }, { id: "gemini-4-hydrogen-high" }, { id: "gemini-pro-orchestrator-argon" }];

@@ -46,7 +46,7 @@ import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { allModels, modelsOn, type ModelsOn } from "./models.ts";
+import { allModels, modelsOn, type ModelsOn, notListed } from "./models.ts";
 import { administrator, profiles } from "./profiles.ts";
 import { cachedServed, refreshServed } from "./served.ts";
 
@@ -271,6 +271,9 @@ export function checkedPick(pick: AiPick, served?: ServedModels, switched?: Mode
   const why = custom ? undefined : unservedReason(pick.model, served);
   if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
   if (switched !== undefined && !switched.enabled.has(key) && !same) {
+    // No switch to turn on: one fleetd no longer lists, unless added by its ID since.
+    const gone = switched.keys.has(key) ? undefined : notListed(pick.model, fast);
+    if (gone !== undefined) throw gone;
     throw new ToolError("invalid", `${shortName(pick.model, fast)} is switched off in ${AI_PAGE}.`, "Switch it on there, or pick one of ai_picks_get's models.");
   }
   const on = pinned(pick);
