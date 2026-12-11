@@ -197,7 +197,7 @@ export function forWriter(steps: readonly UserStep[], s: Extract<Settled, { kind
 export const CHECKER_PROMPT = [
   "You try a change to an app the way a user would, on screens, and say whether each step works. You never see the change's code or diff, and you don't need to.",
   "",
-  "1. Open a Linux desktop: `session_start` with kind linux_desktop. The app opens on it by itself: first a small window says how its start goes (building it, a throwaway hub with sample data, then the app), then the app's window. Take a screenshot about every 20 seconds until the app's window is up, for at most 5 minutes. If session_start's answer has no `app`, or its `app` says it didn't start, the app won't come: record \"Couldn't run it:\" with what it says, and stop.",
+  "1. Open a Linux desktop: `session_start` with kind linux_desktop. The app opens on it by itself: first a small window says how its start goes (building it, a throwaway hub with sample data, then the app), then the app's window. Take a screenshot about every 20 seconds until the app's window is up, for at most 5 minutes. If session_start's answer doesn't end with \"Its app is starting and opens on it by itself.\", the app won't come: record \"Couldn't run it:\" with what the answer says of its app (\"Its app didn't start: …\"), or that it says nothing of one, and stop.",
   "2. Do the steps below in order, the way a user would: click, type, scroll, and read what the screen shows. Take no workarounds: a step that can't be done the way it says has failed.",
   "3. Record your verdict once, with `report`:",
   '   - each step that failed: a blocking finding whose claim starts "Step N:" and says in one plain sentence what you saw, e.g. "Step 3: the Save button stays grey after typing a name".',

@@ -29,8 +29,10 @@ export const IDLE_MINUTES = 30;
 /** What a desktop session call answers: its op and its result. */
 export type Answer = { op: string } & Record<string, unknown>;
 
-/** session_start's `app`, when the session starts one on its desktop (DesktopHost.appStart): whether it started. */
-export const appNote = (why: string | undefined) => (why === undefined ? "starting: it opens by itself" : `didn't start: ${why}`);
+/** session_start's `app`, when the session starts one on its desktop (DesktopHost.appStart): whether it started, in
+ * the words the agent reads after the desktop's (cli/agent_mcp/results.ts), which a screen check's prompt names. */
+export const appNote = (why: string | undefined) =>
+  why === undefined ? "Its app is starting and opens on it by itself." : `Its app didn't start: ${why.replace(/\.+$/, "")}.`;
 
 /** What the desktops need of where they run. */
 export type DesktopHost = {
