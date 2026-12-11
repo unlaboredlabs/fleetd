@@ -35,7 +35,7 @@ import { router, type Screens } from "../device/router.ts";
 import { router as sessionRoute } from "../session_route/index.ts";
 import { homeDir } from "../util.ts";
 import { image as pinnedImage, Runtime } from "./container.ts";
-import { type Backend, clearLeftovers, Pool, type Settings } from "./display.ts";
+import { type Backend, clearLeftovers, type Display, Pool, type Settings } from "./display.ts";
 import { onPath } from "./paths.ts";
 import { install as installAgentDesktop, macDir } from "./mac/agent_desktop.ts";
 import { type App, type Blocked, blocked as macBlocked, IDLE_MINUTES as MAC_IDLE_MINUTES, MacLent, type MacConfig, macEnabled, needs as macNeeds } from "./mac/index.ts";
@@ -224,9 +224,10 @@ type Prep = { kind: "wanted" } | { kind: "preparing"; done: Promise<void> } | { 
 
 const newId = () => `B${[...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
-/** What Desktops reads of the node's sessions: their secrets (to scrub the recording; throws why they can't be read)
- * and their worktrees. The node core sets these from its session service; the defaults know no session. */
-export type Hooks = { secretsFor: (thread: string) => [string, string][]; worktreeFor: WorktreeFor };
+/** What Desktops reads of the node's sessions: their secrets (to scrub the recording; throws why they can't be read),
+ * their worktrees, and what each starts on the desktop it opens (SessionLaunch.desktopStart). The node core sets these
+ * from its session service; the defaults know no session. */
+export type Hooks = { secretsFor: (thread: string) => [string, string][]; worktreeFor: WorktreeFor; startFor?: (thread: string) => string | undefined };
 
 /** The node's desktop sessions: its agents' in their boxes (./desktops.ts), and those on this machine's own displays
  * and on the agents' Mac's screen. */
@@ -240,6 +241,7 @@ export class Desktops extends DesktopSessions implements Screens {
     // A host key's are what its agent's node sealed to this one; this node's own sessions' are its own.
     secretsFor: (thread) => sessionRoute(this.node).secretsOf(thread),
     worktreeFor: (thread) => this.sessionsArea()?.sessionCwd(thread),
+    startFor: (thread) => this.sessionsArea()?.desktopStart?.(thread),
   };
   /** What the hello lists for desktop sessions now (`capabilities`), kept for the `caps` seam, which reads it at once. */
   capsNow: string[] = [];
@@ -447,6 +449,7 @@ export class Desktops extends DesktopSessions implements Screens {
       this.sessions.set(thread, session);
       session.open();
       session.logStep("session_start", { purpose, kind: "linux_desktop", backend: display.backend, worktree: mount ?? null }, true);
+      this.startApp(thread, display, session);
       await this.report(session, "live");
       return {
         sessionId: session.id,
@@ -456,6 +459,21 @@ export class Desktops extends DesktopSessions implements Screens {
       };
     } finally {
       this.starting.delete(thread);
+    }
+  }
+
+  /** What the session's launch starts on its desktop (SessionLaunch.desktopStart), on this machine in its worktree; never
+   * for an agent in a box, whose apps run in its box. A start that fails says so in the session's steps, and the agent
+   * sees no app. */
+  private startApp(thread: string, display: Display, session: Session): void {
+    const command = this.hooks.startFor?.(thread);
+    const cwd = this.hooks.worktreeFor(thread);
+    if (command === undefined || cwd === undefined || agentInBox(thread)) return;
+    try {
+      display.startHere(command, cwd);
+      session.logStep("app_started", { command }, true);
+    } catch (e) {
+      session.logStep("app_started", { command }, false, (e as Error).message);
     }
   }
 
