@@ -261,6 +261,7 @@ export async function applyUserAgentOverride(
   if (!browserTarget) return undefined;
 
   const browserSession = await cdp.attach(browserTarget);
+  const owned = new Set<string>([browserSession]);
   const expected = expectedHintHeaders(override);
   const pending = new Set<Promise<void>>();
   const track = (p: Promise<void>) => {
@@ -269,31 +270,52 @@ export async function applyUserAgentOverride(
   };
 
   const stop = cdp.events((e) => {
-    if (e.sessionId !== browserSession) return;
+    if (!e.sessionId || !owned.has(e.sessionId)) return;
     if (e.method === "Fetch.requestPaused") {
       const requestId = typeof e.params.requestId === "string" ? e.params.requestId : undefined;
       if (!requestId) return;
       const rawHeaders = (e.params.request as { headers?: Record<string, string> } | undefined)?.headers ?? {};
       const rewritten = rewriteHintHeaders(rawHeaders, override, expected);
-      cdp.post(browserSession, "Fetch.continueRequest", rewritten ? { requestId, headers: rewritten } : { requestId });
+      cdp.post(e.sessionId, "Fetch.continueRequest", rewritten ? { requestId, headers: rewritten } : { requestId });
     } else if (e.method === "Target.attachedToTarget") {
       const sid = typeof e.params.sessionId === "string" ? e.params.sessionId : undefined;
       if (!sid) return;
+      owned.add(sid);
       cdp.ownSession(sid);
+      const targetType = (e.params.targetInfo as { type?: string } | undefined)?.type;
       const waiting = e.params.waitingForDebugger === true;
-      // Pipeline setUserAgentOverride and runIfWaitingForDebugger without awaiting the first: CDP processes commands on
-      // a session in order, while a brand-new Target.createTarget(url) won't answer Emulation until resumed.
+      // Pipeline setUserAgentOverride, child auto-attach (for cross-origin OOPIF iframes and their workers), and
+      // runIfWaitingForDebugger without awaiting the first: CDP processes commands on a session in order, while a
+      // brand-new Target.createTarget(url) won't answer Emulation until resumed.
       const set = cdp
         .call(sid, "Emulation.setUserAgentOverride", {
           userAgent: override.userAgent,
           userAgentMetadata: override.userAgentMetadata,
         })
         .catch(() => {});
+      const childAttach =
+        targetType === "page" || targetType === "iframe"
+          ? cdp
+              .call(sid, "Target.setAutoAttach", {
+                autoAttach: true,
+                waitForDebuggerOnStart: true,
+                flatten: true,
+                filter: [
+                  { type: "iframe", exclude: false },
+                  { type: "worker", exclude: false },
+                  { exclude: true },
+                ],
+              })
+              .catch(() => {})
+          : Promise.resolve();
       const resume = waiting ? cdp.call(sid, "Runtime.runIfWaitingForDebugger").catch(() => {}) : Promise.resolve();
-      track(Promise.all([set, resume]).then(() => {}));
+      track(Promise.all([set, childAttach, resume]).then(() => {}));
     } else if (e.method === "Target.detachedFromTarget") {
       const sid = typeof e.params.sessionId === "string" ? e.params.sessionId : undefined;
-      if (sid) cdp.releaseSession(sid);
+      if (sid) {
+        owned.delete(sid);
+        cdp.releaseSession(sid);
+      }
     }
   });
 
@@ -307,6 +329,8 @@ export async function applyUserAgentOverride(
       flatten: true,
       filter: [
         { type: "page", exclude: false },
+        { type: "iframe", exclude: false },
+        { type: "worker", exclude: false },
         { type: "shared_worker", exclude: false },
         { type: "service_worker", exclude: false },
         { exclude: true },
