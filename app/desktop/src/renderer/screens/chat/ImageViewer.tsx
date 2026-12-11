@@ -5,12 +5,16 @@
 // right-click menu, copy or save it, as in the message (picture.tsx).
 import { Dialog as D } from "radix-ui";
 import { ChevronLeft, ChevronRight, Copy, Download, Minus, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import { useToolQuery } from "../../src/data/react";
 import { Button, Text, Tooltip } from "../../ui";
 import { PictureMenu, usePicture } from "./picture";
-import { stepShot, type Shot } from "./shots";
+import type { ChatItem } from "../../src/data/chat";
+import type { Bubble } from "./bubbles";
+import type { Shot } from "./shots";
+import { chatShots, shotsOf, stepShot, viewerShots } from "./stepping";
+import { ChatShotsContext } from "./viewing";
 import type { ProjectRef } from "./slots";
 import v from "./viewer.module.css";
 
@@ -54,10 +58,12 @@ export const held = (v: View, box: { w: number; h: number; sw: number; sh: numbe
 // The image's menu is drawn outside the viewer but is the viewer's child to React: its keys and clicks are its own.
 const inMenu = (e: { readonly target: EventTarget | null }) => e.target instanceof Element && e.target.closest("[role='menu']") !== null;
 
-export function ImageViewer({ project, shots: opening, at, onAt }: { project: ProjectRef; shots: readonly Shot[]; at: string; onAt: (at: string | undefined) => void }) {
+/** The viewer, opened on `at` among `item`'s pictures, `strips` its strips (stepping.ts viewerShots). */
+export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { project: ProjectRef; item: ChatItem; bubbles: readonly Bubble[]; strips: readonly (readonly Shot[] | undefined)[]; at: string; onAt: (at: string | undefined) => void }) {
+  const chat = useContext(ChatShotsContext);
   // The pictures it opened with, kept while it is open: stepping from a picture on its own into a strip's never narrows
   // them to the strip, which would leave no way back.
-  const [shots] = useState(opening);
+  const [shots] = useState(() => viewerShots(chat && chatShots(chat()), shotsOf(item, bubbles), at, strips));
   const n = shots.findIndex((s) => s.attachmentId === at);
   const shot = shots[n];
   // The bubble already read its preview: shown at once, until the picture itself comes.

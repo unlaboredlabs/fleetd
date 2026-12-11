@@ -7,7 +7,7 @@
 // centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
-import { lazy, memo, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
@@ -32,7 +32,7 @@ import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
 import { FromLabel } from "./FromLabel";
-import { ChatShotsContext, ImageViewerContext, useOpenImage } from "./viewing";
+import { ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
@@ -41,7 +41,7 @@ import { authorLabel, ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
-import { foldImages, sentStrip, shotsOf, STRIP_BOX, stripsOf, viewerShots, type Shot } from "./shots";
+import { foldImages, sentStrip, STRIP_BOX, type Shot } from "./shots";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
@@ -351,13 +351,9 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   const tail = useEnter(enter, bubbles.length);
   const box = useRef<HTMLDivElement>(null);
   useLooked(box, i.id);
-  const shots = useMemo(() => shotsOf(i, bubbles), [i, bubbles]);
   // A quote of your message over a bubble starts a stack of its own: a run of pictures folds only within one.
   const lines = useMemo(() => foldImages(bubbles, (key) => lead && answersOf(i, key) !== undefined), [bubbles, lead, i]);
   const sent = useMemo(() => sentStrip(i), [i]);
-  const strips = useMemo(() => stripsOf(lines, sent), [lines, sent]);
-  // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
-  const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
   const me = actions?.me;
   const markdownMentions = useMemo((): readonly MarkdownMention[] | undefined => {
@@ -389,7 +385,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
       .map((b) => b.text)
       .join("\n\n");
     return (
-      <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
+      <ImageViewerContext.Provider value={setViewing}>
         <div
           ref={box}
           className={cx(s.message, afterRelay === true ? s.messageRelay : s.messageRelayHead)}
@@ -422,7 +418,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
           </Suspense>
           {viewing !== undefined ? (
             <Suspense fallback={null}>
-              <ImageViewerView project={projectRef} shots={viewerShots(chatPictures?.(), shots, viewing, strips)} at={viewing} onAt={setViewing} />
+              <ImageViewerView project={projectRef} item={i} bubbles={bubbles} strips={[...lines.map((l) => l.strip), sent]} at={viewing} onAt={setViewing} />
             </Suspense>
           ) : null}
         </div>
@@ -430,7 +426,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
     );
   }
   return (
-    <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
+    <ImageViewerContext.Provider value={setViewing}>
       <div
         ref={box}
         className={cx(s.message, r.run && (outside ? s.messageFrom : s.messageHead), r.history && s.quietMessage, mine && s.mine)}
@@ -508,7 +504,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
         {mine && actions !== undefined ? <MessageReceipt project={actions.project} item={i} latest={mineLatest} /> : null}
         {viewing !== undefined && actions !== undefined ? (
           <Suspense fallback={null}>
-            <ImageViewerView project={actions.project} shots={viewerShots(chatPictures?.(), shots, viewing, strips)} at={viewing} onAt={setViewing} />
+            <ImageViewerView project={actions.project} item={i} bubbles={bubbles} strips={[...lines.map((l) => l.strip), sent]} at={viewing} onAt={setViewing} />
           </Suspense>
         ) : null}
       </div>
