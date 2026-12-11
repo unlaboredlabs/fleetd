@@ -10088,16 +10088,27 @@ export type ShareLinkRevokeInput = {
 
 export type ShareLinkRevokeOutput = { [key: string]: unknown };
 
-/** `share_link_open`: the link's address with a one-time code that signs this person in on it for a while. */
+/**
+ * `share_link_open`: the link's address with a one-time code that signs this person in on it for a while. The port is
+ * checked first: while nothing answers there it says so (`stopped`) instead.
+ */
 export type ShareLinkOpenInput = {
   name: string;
+  /** Start the link's server again (its agent's `command`) when its port doesn't answer, then open it. */
+  restart?: boolean;
   /** A path on the preview to land on; default `/`. */
   to?: string;
 };
 
 export type ShareLinkOpenOutput = {
-  /** Good once, for a minute. */
-  url: string;
+  /** Whether Restart can start its server again: its agent shared the command that starts it. With `stopped` only. */
+  restartable?: boolean;
+  /** Nothing answers on the link's port: the preview stopped, and there is no `url`. */
+  stopped?: boolean;
+  /** Good once, for a minute; absent while `stopped`. */
+  url?: string;
+  /** After a Restart that didn't bring it back, why, in plain words. */
+  why?: string;
 };
 
 /** The workspace's share links: on or off, and (self-hosted) where they live. Owners and admins only. */

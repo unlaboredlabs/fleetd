@@ -117,6 +117,7 @@ export const SESSION_CALLS = [
   "skills_list",
   "put_file",
   "has_file",
+  "preview_serve",
   "read_image",
   "read_download",
   "session_copy",

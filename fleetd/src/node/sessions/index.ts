@@ -58,6 +58,7 @@ import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVar
 import { holdsSignin, signinDirFor } from "../actions/model_signin.ts";
 import { keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
+import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
 import * as mcp from "../actions/mcp.ts";
@@ -1184,6 +1185,28 @@ export class SessionService {
           throw invalid((error as Error).message);
         }
         return { kind: "done" };
+      }
+      case "preview_serve": {
+        // A shared port's server (../share/serve.ts): checked, and started by fleetd when asked. A hosted box's port is
+        // checked in the box; its server is whoever drives the box's to start.
+        if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65535) throw invalid("port: 1 to 65535");
+        // A person's link names no session: its port is only checked.
+        if (c.thread === undefined) return { kind: "preview_serve", answering: await answers(c.port) };
+        if (typeof c.thread !== "string" || !pathSafe(c.thread)) throw invalid("thread: a session id");
+        if (hasBox(c.thread)) {
+          const answering = await boxAnswers(c.thread, c.port);
+          return { kind: "preview_serve", answering, ...(c.start && !answering ? { why: "Its server runs on fleetd's computers, which start it themselves." } : {}) };
+        }
+        const cwd = c.cwd ?? this.store.session(c.thread)?.local.cwd;
+        const out = await servePort(join(this.home, "hosts"), {
+          thread: c.thread,
+          port: c.port,
+          start: c.start === true,
+          ...(c.command !== undefined ? { command: c.command } : {}),
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(c.untilMs !== undefined ? { untilMs: c.untilMs } : {}),
+        });
+        return { kind: "preview_serve", ...out, ...(cwd !== undefined ? { cwd } : {}) };
       }
       case "has_file":
         return { kind: "has_file", has: hasFile(this.#projectRoot(c.projectId), c.relPath, c.sha256) };
