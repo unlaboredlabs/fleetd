@@ -446,6 +446,7 @@ const sameAgent = (a: AgentRow, b: AgentRow): boolean =>
   a.projectTitle === b.projectTitle &&
   a.status === b.status &&
   a.statusReason === b.statusReason &&
+  a.waitingSince === b.waitingSince &&
   a.title === b.title &&
   a.startedAt === b.startedAt &&
   a.pr?.number === b.pr?.number &&

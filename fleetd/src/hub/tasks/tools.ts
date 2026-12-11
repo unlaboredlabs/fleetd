@@ -65,8 +65,8 @@ export function register(tools: Registry): void {
   });
 
   // A person stops one agent from its panel: the lead's stop_agent, for a person's key. At once the plan's items for it
-  // go back to To do, the chat says so, and its lead is woken with it (at its next step when mid-turn). A done one whose
-  // Monitor still runs has that Monitor stopped, and its lead is told.
+  // go back to To do, the chat says so, and its lead is woken with it (at its next step when mid-turn). A done one that
+  // still waits (its Monitor runs, or a wait_ci is open) has that wait stopped, and its lead is told.
   tools.add("task_stop", async (hub, caller, input) => {
     requireHuman(caller, "task_stop");
     const stored = TaskRecords.get(hub.db.conn, input.taskId)?.task;
@@ -75,12 +75,12 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate", r.machineId);
     if (stored.state === "cancelled") return { task: stored };
     const { task, said } = await tasks(hub).stop({ projectRef: r, by: "the human" }, stored.taskId, "Stopped by the human.");
-    // One that had ended, whose Monitor still ran: that is what stopped, and it stays done, its plan items as they are.
+    // One that had ended and still waited: its wait is what stopped, and it stays done, its plan items as they are.
     if (said !== undefined) {
       leadWakes(hub).trigger(r, {
         kind: "line",
         line: "human",
-        text: `- ${task.taskId}'s Monitor stopped by the human: ${oneLine(task.title, 80)}; it had already ended (done), and its Monitor no longer runs. Start it again only if they ask.`,
+        text: `- ${task.taskId}'s wait stopped by the human: ${oneLine(task.title, 80)}: ${said} Start it again only if they ask.`,
       });
       return { task, next: said };
     }

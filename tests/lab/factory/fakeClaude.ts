@@ -2,7 +2,8 @@
 // fleetd's node speaks, in the shapes recorded in fleetd/test/fixtures/runner at version.rs TESTED, and
 // does no model call: each user message is one turn that runs the message's `lab-run: <shell>` lines in its cwd, one
 // Bash tool call each, and replies `lab-ok`; a `lab-slow: <ms>` line waits that long before each call after the first, as
-// a slow runner between tool calls; a `lab-stream: <ms>` line streams the reply a word each <ms> (stream events, as claude
+// a slow runner between tool calls; a `lab-monitor: <description>` line arms a Monitor after them (one that never
+// fires, for 30 minutes: the agent ends its turn waiting on it, as one on its own checks does); a `lab-stream: <ms>` line streams the reply a word each <ms> (stream events, as claude
 // sends with partial messages), a few paragraphs of its own when replies.json has none. Claude overloaded, as the recorded 529s are: a `lab-overloaded: <s>` line retries
 // that many seconds (an `api_retry` 529 every 5 s) before the turn goes on. A lab that wants replies of its own (the phone lab's chats) writes replies.json in
 // its run dir (FLEETD_LAB_DIR, which kit.ts's wrapper sets): `[[needle, reply], …]`, the first whose needle the message
@@ -220,6 +221,14 @@ const turn = async (msg: Msg) => {
     const { code, output } = await bash(command);
     const content = interrupted ? "The user doesn't want to proceed with this tool use." : `${output}${code === 0 ? "" : `\nexit ${code}`}`;
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: interrupted || code !== 0 }] }, parent_tool_use_id: null, session_id: sessionId, uuid: randomUUID() });
+  }
+  // A Monitor armed: claude answers its call at once, and its script runs on until its deadline.
+  for (const description of [...text.matchAll(/^lab-monitor: (.+)$/gmu)].map((m) => m[1]!)) {
+    if (interrupted) break;
+    const id = `toolu_lab_${randomUUID().replace(/-/gu, "")}`;
+    assistant([{ type: "tool_use", id, name: "Monitor", input: { command: "sleep 1800", description, timeout_ms: 1_800_000 } }], userUuid);
+    const content = `Monitor started (task ${id.slice(-8)}, timeout 1800000ms). You will be notified when it prints a line or exits.`;
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: false }] }, parent_tool_use_id: null, session_id: sessionId, uuid: randomUUID() });
   }
   current = undefined;
   if (interrupted) {
