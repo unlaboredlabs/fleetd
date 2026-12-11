@@ -78,25 +78,6 @@ function keyInfo(hub: Hub, provider: AiCompany): KeyInfo | undefined {
   return { key: row.data, ...(api.endpoint !== undefined ? { endpoint: api.endpoint } : {}), ...(machine !== undefined ? { machine } : {}) };
 }
 
-/**
- * Who can call `provider`'s models on the workspace's key: `key` whether the workspace has one, `machine` a linked
- * machine holding it that can do `cap`.
- */
-export function keyHolder(hub: Hub, provider: AiCompany, cap: string): { key: boolean; machine?: string } {
-  const account = accountFor(provider);
-  if (account === undefined) return { key: false };
-  const row = hub.db.conn.query<{ data: string }, [string]>("SELECT data FROM claude_accounts WHERE account = ?").get(account);
-  if (!row) return { key: false };
-  let api: { sealedOn?: { machineId: string }[] };
-  try {
-    api = JSON.parse(row.data) as typeof api;
-  } catch {
-    return { key: false };
-  }
-  const machine = api.sealedOn?.map((s) => s.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, cap));
-  return { key: true, ...(machine !== undefined ? { machine } : {}) };
-}
-
 async function ask(hub: Hub, provider: AiCompany, machine: string, host: string, cache: Cache): Promise<Set<string> | undefined> {
   let listed: ApiModel[] = [];
   let failed: string | undefined;

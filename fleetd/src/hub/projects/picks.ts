@@ -9,26 +9,7 @@
 // 202612091900_ai_picks migration).
 import type { Database } from "bun:sqlite";
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, Profile, ProjectRef } from "../../shared/contracts.ts";
-import {
-  aiModel,
-  autoModel,
-  companyOf,
-  hintOf,
-  known,
-  listModels,
-  modelKey,
-  modelsGuide,
-  modelsText,
-  pickWords,
-  pinned,
-  refOf,
-  resolvePick,
-  type RunsOn,
-  type ServedModels,
-  shortName,
-  tierOf,
-  unservedReason,
-} from "../../shared/ai_models.ts";
+import { autoModel, known, listModels, modelsGuide, modelsText, pickWords, pinned, refOf, resolvePick, type RunsOn, type ServedModels, shortName, unservedReason } from "../../shared/ai_models.ts";
 import { EFFORTS } from "../../shared/efforts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
@@ -46,7 +27,6 @@ import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
-import { allModels, modelsOn, type ModelsOn } from "./models.ts";
 import { administrator, profiles } from "./profiles.ts";
 import { cachedServed, refreshServed } from "./served.ts";
 
@@ -151,9 +131,7 @@ export function refusedModels(db: Database): Map<string, string> {
 /** What `part` runs on for `r` (none: the workspace's) now. */
 export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): RunsOn {
   const pick = picks(hub).resolved(r, part);
-  if ("model" in pick) return pinned(pick);
-  const on = modelsOn(hub, served);
-  return autoModel(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom);
+  return "model" in pick ? pinned(pick) : autoModel(connectedCompanies(hub), refusedModels(hub.db.conn), served);
 }
 
 /** A profile's name for a pick: its model (a runner's prefix made a dash), fast, and level, as spawn_agent once took. */
@@ -191,55 +169,23 @@ const now = (hub: Hub) => isoMs(hub.clock.now());
 export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): string =>
   profileFor(hub.db.conn, runsOn(hub, r, part, served), now(hub));
 
-/** The models the workspace offers now, for the pickers: those switched on in Settings › AI. */
-export function offered(hub: Hub, served: ServedModels = cachedServed(hub)): AiModel[] {
-  const on = modelsOn(hub, served);
-  return listModels(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom);
-}
-
-/**
- * The picks' models that are not offered now (switched off, or gone from the lists), `off`: they keep running, and the
- * pickers show them with a quiet note.
- */
-function offPins(hub: Hub, picked: readonly (AiPick | undefined)[], shown: readonly AiModel[], served: ServedModels): AiModel[] {
-  const out: AiModel[] = [];
-  const has = (id: string, fast: boolean) => [...shown, ...out].some((m) => m.id === id && (m.fast === true) === fast);
-  const all = allModels(hub, served);
-  for (const p of picked) {
-    if (p === undefined || !("model" in p)) continue;
-    const fast = p.fast === true;
-    if (has(p.model, fast)) continue;
-    const listed = all.find((m) => m.id === p.model && (m.fast === true) === fast);
-    const hint = hintOf(p.model, fast);
-    const entry = listed ?? {
-      id: p.model,
-      name: shortName(p.model, fast),
-      company: companyOf(p.model),
-      tier: tierOf(p.model),
-      ...(hint !== undefined ? { hint } : {}),
-      ...(fast ? { fast: true as const } : {}),
-    };
-    out.push({ ...aiModel(entry, refusedModels(hub.db.conn)), off: true });
-  }
-  return out;
-}
+/** The models the workspace offers now, for the pickers. */
+export const offered = (hub: Hub, served: ServedModels = cachedServed(hub)): AiModel[] =>
+  listModels(connectedCompanies(hub), refusedModels(hub.db.conn), served);
 
 /** What `ai_picks_get` answers for the workspace, and for `r` when given. */
 export function view(hub: Hub, r: ProjectRef | undefined, served: ServedModels = cachedServed(hub)): AiPicksGetOutput {
   const s = picks(hub);
   const companies = connectedCompanies(hub);
   const refused = refusedModels(hub.db.conn);
-  const on = modelsOn(hub, served);
   const leads = s.get(undefined, "leads") ?? { auto: true };
-  const agents = s.get(undefined, "agents") ?? { auto: true };
   const bot = r && { ...(s.get(r, "leads") ? { leads: s.get(r, "leads")! } : {}), ...(s.get(r, "agents") ? { agents: s.get(r, "agents")! } : {}) };
-  const models = listModels(companies, refused, served, on.enabled, on.custom);
   return {
     leads,
-    agents,
+    agents: s.get(undefined, "agents") ?? { auto: true },
     ...(bot ? { bot } : {}),
-    autoLead: refOf(autoModel(companies, refused, served, on.enabled, on.custom)),
-    models: [...models, ...offPins(hub, [leads, agents, bot?.leads, bot?.agents], models, served)],
+    autoLead: refOf(autoModel(companies, refused, served)),
+    models: listModels(companies, refused, served),
     ...(r ? restartOf(hub, r) : {}),
   };
 }
@@ -256,23 +202,13 @@ function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart
 const unknownModel = (model: string, fast: boolean) =>
   new ToolError("invalid", `${fast ? `${shortName(model)} has no fast mode` : `${model} is not a model fleetd offers`}.`, "Pick one of ai_picks_get's models.");
 
-/**
- * A pick as given, checked: a model fleetd offers and the endpoint serves, at a level it takes (the nearest below
- * otherwise). With `switched`, it is also one switched on in Settings › AI, or `current`'s own model (a pin on a model
- * switched off since keeps taking a new level).
- */
-export function checkedPick(pick: AiPick, served?: ServedModels, switched?: ModelsOn, current?: AiPick): AiPick {
+/** A pick as given, checked: a model fleetd offers and the endpoint serves, at a level it takes (the nearest below otherwise). */
+export function checkedPick(pick: AiPick, served?: ServedModels): AiPick {
   if (!("model" in pick)) return { auto: true };
   const fast = pick.fast === true;
-  const key = modelKey(pick.model, fast);
-  if (!known(pick.model, fast, switched?.keys)) throw unknownModel(pick.model, fast);
-  const custom = switched?.custom.includes(pick.model) === true && !fast;
-  const why = custom ? undefined : unservedReason(pick.model, served);
+  if (!known(pick.model, fast)) throw unknownModel(pick.model, fast);
+  const why = unservedReason(pick.model, served);
   if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
-  const same = current !== undefined && "model" in current && current.model === pick.model && (current.fast === true) === fast;
-  if (switched !== undefined && !switched.enabled.has(key) && !same) {
-    throw new ToolError("invalid", `${shortName(pick.model, fast)} is switched off in ${AI_PAGE}.`, "Switch it on there, or pick one of ai_picks_get's models.");
-  }
   const on = pinned(pick);
   return { model: on.model, ...(fast ? { fast: true as const } : {}), reasoning: on.effort };
 }
@@ -313,7 +249,7 @@ export function register(tools: Registry): void {
     else requireWorkspaceAdmin(hub, caller);
     const part = input.part;
     const served = await refreshServed(hub);
-    const pick = input.pick === null ? undefined : checkedPick(input.pick, served, modelsOn(hub, served), picks(hub).get(r, part));
+    const pick = input.pick === null ? undefined : checkedPick(input.pick, served);
     picks(hub).set(r, part, pick);
     // A person's new pin on a model Claude refused tries it again.
     if (pick !== undefined && "model" in pick) hub.db.conn.query("UPDATE profiles SET refused = NULL WHERE model = ?").run(pick.model);

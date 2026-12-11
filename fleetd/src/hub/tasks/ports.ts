@@ -40,8 +40,7 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { servedWithCustom, unservedReason } from "../../shared/ai_models.ts";
-import { switches } from "../projects/models.ts";
+import { unservedReason } from "../../shared/ai_models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
@@ -497,10 +496,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
  */
 /** The profile a spawn runs on (`resolveRunsOn`), made when no profile has its model and level yet. */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
-  const listed = cachedServed(hub);
-  const models = offered(hub, listed);
-  // A model ID added in Settings › AI runs though the endpoint's list leaves it out: it worked on a call when added.
-  const served = servedWithCustom(listed, switches(hub).custom());
+  const served = cachedServed(hub);
+  const models = offered(hub, served);
   const offersSuffix = () => {
     const names = models.filter((m) => m.refused === undefined && m.fast !== true).map((m) => `\`${m.id}\``);
     return names.length > 0 ? `; it offers ${names.join(", ")}` : "";
@@ -520,7 +517,7 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
     if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return legacyProfile.name;
   }
-  const on = resolveRunsOn(ask, runsOn(hub, r, "agents", listed), models, agentsGuide(hub, r), served);
+  const on = resolveRunsOn(ask, runsOn(hub, r, "agents", served), models, agentsGuide(hub, r), served);
   return profileFor(hub.db.conn, on, isoMs(hub.clock.now()));
 }
 

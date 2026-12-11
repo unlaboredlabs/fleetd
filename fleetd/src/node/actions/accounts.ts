@@ -302,45 +302,6 @@ export async function openaiModels(home: string, fetcher: Fetcher = fetch): Prom
   return models;
 }
 
-/** The workspace's key for `provider` this node holds, with the endpoint saved with it; undefined for none. */
-export function keyFileOf(home: string, provider: AiCompany): { value: string; endpoint: string } | undefined {
-  if (provider === "google") {
-    const file = readSecret(join(home, GEMINI_FILE), GEMINI_SHOWN);
-    return file && { value: file.value, endpoint: (file.endpoint ?? GEMINI_API).replace(/\/+$/, "") };
-  }
-  if (provider === "openai") {
-    const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
-    return file && { value: file.value, endpoint: (file.endpoint ?? OPENAI_API).replace(/\/+$/, "") };
-  }
-  const file = read(home, { kind: "hub" });
-  return file && { value: file.value, endpoint: (file.endpoint ?? "https://api.anthropic.com").replace(/\/+$/, "") };
-}
-
-/** `claude -p` on one model for Add a model ID, on the machine's own login: an account's Test (`tryAccount`) on `model`. */
-export async function tryModelCli(binary: string, env: Env, model: string): Promise<void> {
-  const clean: Env = {};
-  for (const [k, v] of Object.entries(env)) if (k !== FLEETD_ENV_SOURCE) clean[k] = v;
-  clean[AUTO_MEMORY_OFF_ENV[0]] = AUTO_MEMORY_OFF_ENV[1];
-  const args = TRY_ARGS.map((a, i) => (TRY_ARGS[i - 1] === "--model" ? model : a));
-  let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
-  try {
-    proc = Bun.spawn([binary, ...args, "--settings", AUTO_MEMORY_OFF_SETTINGS], { env: clean, cwd: tmpdir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
-  } catch (error) {
-    throw new Error(`could not run claude: ${(error as Error).message}`);
-  }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      process.kill(-proc.pid, "SIGKILL");
-    } catch {}
-  }, TRY_TIMEOUT_MS);
-  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  clearTimeout(timer);
-  if (timedOut) throw new Error(`claude did not answer within ${TRY_TIMEOUT_MS / 1000}s`);
-  tried(code === 0, stdout, stderr);
-}
-
 /** The models the workspace's key for `provider` lists at its endpoint. */
 export function providerModels(home: string, provider: AiCompany = "claude", fetcher: Fetcher = fetch): Promise<ApiModel[]> {
   if (provider === "google") return geminiModels(home, fetcher);

@@ -16,20 +16,16 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, catalogOf, companyOf, defaultEnabled, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason, validModelId } from "../src/shared/ai_models.ts";
-import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
+import { autoModel, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason } from "../src/shared/ai_models.ts";
+import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { invalidateServed } from "../src/hub/projects/served.ts";
-import { switches } from "../src/hub/projects/models.ts";
 import { tasks } from "../src/hub/tasks/index.ts";
 import { Workstreams } from "../src/hub/leads/workstreams.ts";
 import { ToolError } from "../src/shared/errors.ts";
-import type { AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
+import type { AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
-import { agyModel } from "../src/node/runner/antigravity_spec.ts";
-import { fxModel } from "../src/node/runner/fx_spec.ts";
-import { familyOf } from "../src/hub/reviews/second.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -40,12 +36,10 @@ afterEach(() => {
 const OWNER = caller("admin", true, { personId: "p-own", name: "Own" });
 const MEMBER = caller("operate", true, { personId: "p-mem", name: "Mem" });
 
-/** A hub with an owner and a member; `on`: models switched on in Settings › AI besides the ones that start on. */
-function hub(on: readonly string[] = ["claude-sonnet-5-5", "claude-haiku-5-5"]) {
+function hub() {
   const t = testHub();
   cleanups.push(t.done);
   t.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0), ('p-mem', 'Mem', 'member', 0)");
-  for (const m of on) switches(t.hub).set(m, false, true);
   const tools = new Registry();
   registerAll(tools);
   const call = async <T>(tool: string, input: unknown, who = OWNER): Promise<T> => {
@@ -74,25 +68,17 @@ test("Auto runs the strongest model of the first connected company that Claude h
   expect(autoModel(["claude", "google"])).toMatchObject({ model: "claude-opus-5-5", fast: false });
   expect(autoModel(["openai", "google"])).toMatchObject({ model: "gemini-4-neon" });
   expect(autoModel(["openai"])).toMatchObject({ model: "gpt-6.2-sol" });
-  expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]))).toMatchObject({ model: "claude-opus-5" });
-  // Only models switched on, when they are given; none of a company on: its strongest still.
-  const on = new Set(["claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"]);
-  expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]), undefined, on)).toMatchObject({ model: "claude-fable-5-2" });
-  expect(autoModel(["openai", "google"], new Map(), undefined, on)).toMatchObject({ model: "gemini-4-neon" });
-  expect(autoModel(["openai"], new Map(), undefined, on)).toMatchObject({ model: "gpt-6.2-sol" });
+  expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]))).toMatchObject({ model: "claude-fable-5-1" });
   expect(autoModel([])).toEqual({ model: "claude-opus-5-5", fast: false, effort: "high" });
 });
 
-test("the model list is every model of the connected companies, each with its own levels, short name, hint and refusal", () => {
+test("the model list is the connected companies' newest models, each with its own levels, short name and refusal", () => {
   const models = listModels(["claude"], new Map([["claude-haiku-5-5", "not on this plan"]]));
-  expect(models.map((m) => m.name)).toEqual(["Opus 5.5", "Opus 5.5 Fast", "Opus 5", "Opus 4.8", "Fable 5.2", "Fable 5.1", "Fable 5", "Sonnet 5.5", "Sonnet 5", "Haiku 5.5"]);
-  expect(models.find((m) => m.id === "claude-opus-5-5")?.hint).toBe("best for UI and taste");
-  // Only the ones switched on, when given.
-  expect(listModels(["claude"], new Map(), undefined, new Set(["claude-sonnet-5-5", "claude-opus-5-5+fast"])).map((m) => m.name)).toEqual(["Opus 5.5 Fast", "Sonnet 5.5"]);
+  expect(models.map((m) => m.name)).toEqual(["Opus 5.5", "Opus 5.5 Fast", "Fable 5.1", "Sonnet 5.5", "Haiku 5.5"]);
   for (const m of models) expect(m.efforts).toEqual(effortsOf(m.id));
   expect(models.find((m) => m.id === "claude-haiku-5-5")?.refused).toBe("not on this plan");
   expect(models.find((m) => m.fast)?.id).toBe("claude-opus-5-5");
-  expect([shortName("claude-opus-5-5", true), shortName("openai/gpt-7"), shortName("claude-opus-5")]).toEqual(["Opus 5.5 Fast", "GPT-7", "Opus 5"]);
+  expect([shortName("claude-opus-5-5", true), shortName("openai/gpt-7"), shortName("claude-opus-5")]).toEqual(["Opus 5.5 Fast", "gpt-7", "Opus 5"]);
 });
 
 test("spawn_agent's model and reasoning: the pick when absent or for a review, else what the lead named, if offered", () => {
@@ -444,14 +430,7 @@ test("served model filtering matches proxy level suffixes and dated snapshots, d
 
   const served = { google: proxyGoogle };
   const offered = listModels(["claude", "google"], new Map(), served);
-  // The live list's own models come too; fleetd's own ones it doesn't serve don't.
-  expect(offered.filter((m) => m.company === "google").map((m) => m.id)).toEqual([
-    "gemini-4-neon",
-    "gemini-pro-orchestrator-argon",
-    "gemini-4-hydrogen",
-    "gemini-4-carbon",
-    "gemini-3.8-flash-tiered",
-  ]);
+  expect(offered.filter((m) => m.company === "google").map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
   expect(autoModel(["google"], new Map(), { google: new Set(["gemini-4-hydrogen-high"]) })).toMatchObject({ model: "gemini-4-hydrogen" });
   expect(unservedReason("gemini-4-argon", served)).toBe("Gemini 4 Argon is not served by this workspace's Gemini endpoint");
 
@@ -460,7 +439,7 @@ test("served model filtering matches proxy level suffixes and dated snapshots, d
     /Gemini 4 Argon is not served by this workspace's Gemini endpoint; it offers .*`gemini-4-neon`/,
   );
   expect(() => resolveRunsOn({ kind: "write", model: "antigravity/gemini-4-argon" }, agents, offered, undefined, served)).toThrow(
-    /Gemini 4 Argon is not served by this workspace's Gemini endpoint/,
+    /gemini-4-argon is not served by this workspace's Gemini endpoint/,
   );
   expect(resolveRunsOn({ kind: "write", model: "antigravity/gemini-4-carbon" }, agents, offered, undefined, served)).toMatchObject({
     model: "antigravity/gemini-4-carbon",
@@ -476,7 +455,7 @@ test("served model filtering matches proxy level suffixes and dated snapshots, d
 });
 
 test("a model the Gemini proxy stops serving disappears from pickers and leadModels and is refused up front by spawn_agent", async () => {
-  const t = hub(["gemini-4-hydrogen", "gemini-4-argon"]);
+  const t = hub();
   let googleServed = [{ id: "gemini-4-neon-high" }, { id: "gemini-4-hydrogen-high" }, { id: "gemini-pro-orchestrator-argon" }];
   t.hub.area("node_port", () =>
     fakeNodePort({
@@ -546,226 +525,4 @@ test("a model the Gemini proxy stops serving disappears from pickers and leadMod
   invalidateServed(t.hub, "google");
   const refreshed = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
   expect(refreshed.models.filter((m) => m.company === "google").map((m) => m.id)).toContain("gemini-4-argon");
-});
-
-test("Settings › AI's switches: only models switched on feed the pickers, the lead's Models list and Auto; owners and admins switch them", async () => {
-  const t = hub([]);
-  // The newest Opus and Fable start on; the rest of Claude's list is there, off.
-  const listed = await t.call<AiModelsGetOutput>("ai_models_get", {}, MEMBER);
-  expect(listed.canEdit).toBe(false);
-  const claude = listed.companies.find((c) => c.company === "claude")!;
-  expect(claude).toMatchObject({ connected: true, source: "fallback" });
-  expect(claude.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);
-  expect(claude.models.map((m) => m.id)).toContain("claude-sonnet-5-5");
-  expect(listed.companies.find((c) => c.company === "google")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gemini-4-neon"]);
-  // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer.
-  expect(listed.companies.find((c) => c.company === "openai")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gpt-6.2-sol"]);
-  expect([...defaultEnabled(catalogOf("openai", ["gpt-7-sol", "gpt-6.2-sol", "gpt-7-luna"]))]).toEqual(["gpt-7-sol"]);
-  expect([...defaultEnabled(catalogOf("openai", ["gpt-7", "gpt-6.2-astra", "gpt-7-luna"]))]).toEqual(["gpt-7"]);
-
-  const got = await t.call<AiPicksGetOutput>("ai_picks_get", {});
-  expect(got.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);
-  expect(leadModels(t.hub, PROJECT)).not.toContain("claude-sonnet-5-5");
-  await expect(t.call("ai_picks_set", { part: "agents", pick: { model: "claude-sonnet-5-5", reasoning: "high" } })).rejects.toThrow(
-    /Sonnet 5\.5 is switched off in Settings › AI/,
-  );
-  await expect(t.call("ai_model_set", { model: "claude-sonnet-5-5", enabled: true }, MEMBER)).rejects.toThrow(/Only the workspace's owners and admins/);
-  await expect(t.call("ai_model_set", { model: "claude-opus-9", enabled: true })).rejects.toThrow(/not in this workspace's model lists/);
-
-  await t.call("ai_model_set", { model: "claude-sonnet-5-5", enabled: true });
-  const off = await t.call<AiModelsGetOutput>("ai_model_set", { model: "claude-opus-5-5", enabled: false });
-  expect(off.canEdit).toBe(true);
-  expect(off.next).toMatch(/^Opus 5\.5 is off/);
-  const now = await t.call<AiPicksGetOutput>("ai_picks_get", {});
-  expect(now.models.map((m) => m.id)).toEqual(["claude-fable-5-2", "claude-sonnet-5-5"]);
-  // Auto skips it too.
-  expect(now.autoLead).toEqual({ model: "claude-fable-5-2" });
-  expect(leadModels(t.hub, PROJECT)).toContain("`claude-sonnet-5-5`");
-  expect(leadModels(t.hub, PROJECT)).not.toContain("`claude-opus-5-5`");
-  expect(events(t.hub).page(0).events.filter((e) => e.type === "ai_models.changed").length).toBe(2);
-});
-
-test("a pick on a model switched off keeps running on it, shown off, and takes a new level; the migration keeps every picked model on", async () => {
-  const t = hub([]);
-  await t.call("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "claude-fable-5-2", reasoning: "high" } });
-  await t.call("ai_model_set", { model: "claude-fable-5-2", enabled: false });
-  expect(picks(t.hub).resolved(PROJECT, "agents")).toEqual({ model: "claude-fable-5-2", reasoning: "high" });
-  expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("claude-fable-5-2-high");
-  const got = await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
-  expect(got.models.find((m) => m.id === "claude-fable-5-2")).toMatchObject({ off: true });
-  expect(got.models.filter((m) => m.off !== true).map((m) => m.id)).toEqual(["claude-opus-5-5"]);
-  // The workspace's view, with no pick on it, doesn't list it.
-  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.map((m) => m.id)).toEqual(["claude-opus-5-5"]);
-  const lower = await t.call<AiPicksSetOutput>("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "claude-fable-5-2", reasoning: "low" } });
-  expect(lower.bot?.agents).toEqual({ model: "claude-fable-5-2", reasoning: "low" });
-  // Another scope can't newly pick it.
-  await expect(t.call("ai_picks_set", { part: "leads", pick: { model: "claude-fable-5-2", reasoning: "high" } })).rejects.toThrow(/switched off/);
-
-  // A hub from before the switches: its picks' models stay on, whatever starts on.
-  const conn = new Database(":memory:", { strict: true });
-  const at = MIGRATIONS.findIndex((m) => m.name.endsWith("_ai_models"));
-  expect(at).toBeGreaterThan(AT);
-  migrate(conn, MIGRATIONS.slice(0, at));
-  conn.run(
-    `INSERT INTO ai_picks (machine_id, project_id, part, model, fast, effort) VALUES
-       ('', '', 'agents', 'claude-sonnet-5', 0, 'high'), ('devbox', 'shop', 'leads', 'claude-opus-5-5', 1, 'high'),
-       ('devbox', 'blog', 'agents', 'antigravity/gemini-4-argon', 0, 'high'), ('devbox', 'wiki', 'agents', NULL, 0, 'high')`,
-  );
-  migrate(conn, MIGRATIONS);
-  expect(conn.query("SELECT model, fast, company, enabled, custom FROM ai_models ORDER BY model").all()).toEqual([
-    { model: "antigravity/gemini-4-argon", fast: 0, company: "google", enabled: 1, custom: 0 },
-    { model: "claude-opus-5-5", fast: 1, company: "claude", enabled: 1, custom: 0 },
-    { model: "claude-sonnet-5", fast: 0, company: "claude", enabled: 1, custom: 0 },
-  ]);
-});
-
-test("a model ID: checked as typed, saved only after one tiny call on it worked, with the provider's words when refused", async () => {
-  expect(validModelId("claude", "")).toBe("Type a model ID.");
-  expect(validModelId("claude", "opus 6")).toMatch(/^A model ID is letters, digits/);
-  expect(validModelId("claude", `c${"x".repeat(80)}`)).toMatch(/up to 80/);
-  expect(validModelId("google", "claude-opus-6")).toMatch(/start with gemini- or antigravity\//);
-  expect(validModelId("openai", "gemini-5")).toMatch(/start with gpt- or openai\//);
-  expect(validModelId("claude", "claude-opus-6-20270101")).toBeUndefined();
-  expect(validModelId("google", "antigravity/gemini-5-neon")).toBeUndefined();
-
-  const t = hub([]);
-  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
-  const tried: string[] = [];
-  t.hub.area("node_port", () =>
-    fakeNodePort({
-      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_MODEL_TEST,
-      async request(_m, frame) {
-        const call = frame.call as { op: string; provider: string; model: string };
-        if (call.op !== "model_test") throw new Error(`unexpected ${call.op}`);
-        tried.push(`${call.provider}:${call.model}`);
-        const ok = call.model === "claude-opus-6";
-        return { id: "1", result: { ok: { kind: "model_test", ok, ...(ok ? {} : { error: "Claude refused it (HTTP 404): model: claude-opus-7" }) } } };
-      },
-    }),
-  );
-  await expect(t.call("ai_model_add", { company: "claude", model: "claude-opus-6" }, MEMBER)).rejects.toThrow(/Only the workspace's owners and admins/);
-  await expect(t.call("ai_model_add", { company: "google", model: "claude-opus-6" })).rejects.toThrow(/start with gemini-/);
-  await expect(t.call("ai_model_add", { company: "claude", model: "claude-opus-7" })).rejects.toThrow(
-    "Not added: Claude refused it (HTTP 404): model: claude-opus-7.",
-  );
-  // Google has no workspace key here: nothing to test it with, nothing saved.
-  await expect(t.call("ai_model_add", { company: "google", model: "gemini-5" })).rejects.toThrow(/needs the workspace's Google key/);
-  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "claude", model: "claude-opus-6" });
-  expect(tried).toEqual(["claude:claude-opus-7", "claude:claude-opus-6"]);
-  expect(added.companies[0]!.models.find((m) => m.id === "claude-opus-6")).toMatchObject({ name: "Opus 6", custom: true, enabled: true });
-  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.map((m) => m.id)).toContain("claude-opus-6");
-  const pin = await t.call<AiPicksSetOutput>("ai_picks_set", { part: "leads", pick: { model: "claude-opus-6", reasoning: "high" } });
-  expect(pin.leads).toEqual({ model: "claude-opus-6", reasoning: "high" });
-  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model: "claude-opus-6" })).toBe("claude-opus-6-high");
-  // A model already listed is switched on without a call; fleetd's own can't be removed.
-  await t.call("ai_model_add", { company: "claude", model: "claude-sonnet-5-5" });
-  expect(tried.length).toBe(2);
-  await expect(t.call("ai_model_remove", { model: "claude-sonnet-5-5" })).rejects.toThrow(/not a model ID a person added/);
-  const removed = await t.call<AiModelsGetOutput>("ai_model_remove", { model: "claude-opus-6" });
-  expect(removed.next).toMatch(/keep running on it/);
-  expect(removed.companies[0]!.models.map((m) => m.id)).not.toContain("claude-opus-6");
-  // The pick keeps running on it.
-  expect(picks(t.hub).resolved(undefined, "leads")).toEqual({ model: "claude-opus-6", reasoning: "high" });
-});
-
-test("a model ID behind a proxy's routing prefix: Claude's by the ID after the last /, called and listed whole, the prefix in its name", async () => {
-  expect(companyOf("cyber/claude-mythos-5-2")).toBe("claude");
-  expect(companyOf("cyber/gemini-5-neon")).toBe("google");
-  expect(companyOf("antigravity/gemini-4-neon")).toBe("google");
-  expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
-  expect(validModelId("google", "cyber/claude-mythos-5-2")).toMatch(/start with gemini-/);
-  expect(shortName("cyber/claude-mythos-5-2")).toBe("cyber/Mythos 5.2");
-  expect(shortName("cyber/claude-opus-5-5")).toBe("cyber/Opus 5.5");
-  expect(effortsOf("cyber/claude-opus-4-6")).toEqual(effortsOf("claude-opus-4-6"));
-  // Only its prefix reaches it: the bare ID being served doesn't serve it.
-  expect(isModelServed("claude", "cyber/claude-opus-5-5", new Set(["claude-opus-5-5"]))).toBe(false);
-  expect(isModelServed("claude", "cyber/claude-opus-5-5", new Set(["cyber/claude-opus-5-5"]))).toBe(true);
-
-  const t = hub([]);
-  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
-  const tried: string[] = [];
-  t.hub.area("node_port", () =>
-    fakeNodePort({
-      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_MODEL_TEST,
-      async request(_m, frame) {
-        const call = frame.call as { op: string; provider: string; model: string };
-        tried.push(`${call.provider}:${call.model}`);
-        return { id: "1", result: { ok: { kind: "model_test", ok: true } } };
-      },
-    }),
-  );
-  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "claude", model: "cyber/claude-mythos-5-2" });
-  expect(tried).toEqual(["claude:cyber/claude-mythos-5-2"]);
-  expect(added.companies.find((c) => c.company === "claude")!.models.find((m) => m.id === "cyber/claude-mythos-5-2")).toMatchObject({
-    name: "cyber/Mythos 5.2",
-    custom: true,
-    enabled: true,
-  });
-  const listed = (await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.find((m) => m.id === "cyber/claude-mythos-5-2");
-  expect(listed).toMatchObject({ company: "claude", name: "cyber/Mythos 5.2" });
-  const pin = await t.call<AiPicksSetOutput>("ai_picks_set", { part: "agents", pick: { model: "cyber/claude-mythos-5-2", reasoning: "high" } });
-  expect(pin.agents).toEqual({ model: "cyber/claude-mythos-5-2", reasoning: "high" });
-  const profile = spawnProfile(t.hub, PROJECT, { kind: "write", model: "cyber/claude-mythos-5-2" });
-  expect(profiles(t.hub).byName(profile)?.model).toBe("cyber/claude-mythos-5-2");
-  // A routed model never starts on by itself.
-  expect([...defaultEnabled(catalogOf("claude", ["claude-opus-5-5", "cyber/claude-opus-5-5"]))]).toEqual(["claude-opus-5-5"]);
-});
-
-test("a model ID added in Settings › AI runs though the endpoint's live list leaves it out: pinned, named, or a review's", async () => {
-  const t = hub([]);
-  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
-  t.hub.area("node_port", () =>
-    fakeNodePort({
-      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST,
-      async request(_m, frame) {
-        const call = frame.call as { op: string; provider?: string };
-        if (call.op === "model_test") return { id: "1", result: { ok: { kind: "model_test", ok: true } } };
-        const models = call.provider === "google" ? [{ id: "gemini-4-neon" }] : [{ id: "gpt-6.2-sol" }];
-        return { id: "1", result: { ok: { kind: "claude_models", models } } };
-      },
-    }),
-  );
-  const key = {
-    endpoint: "http://proxy.devbox.test:8317",
-    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
-    updatedAt: "2026-11-08T10:00:00.000Z",
-    updatedBy: { personId: "p-own", name: "Own" },
-  };
-  new ClaudeAccountStore(t.hub.db).putGeminiKey(key);
-  new ClaudeAccountStore(t.hub.db).putOpenaiKey(key);
-  for (const [company, model] of [
-    ["google", "antigravity/gemini-5-neon"],
-    ["google", "gemini-4-argon"],
-    ["openai", "openai/gpt-7-preview"],
-  ] as const) {
-    await t.call("ai_model_add", { company, model });
-  }
-  await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT);
-
-  // Not added: still refused while the live list leaves it out.
-  expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", model: "gemini-4-hydrogen" })).toThrow(/not served by this workspace's Gemini endpoint/);
-  // Added: named by spawn_agent, as the Agents pick, and a review's own.
-  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write", model: "openai/gpt-7-preview" }))?.model).toBe("openai/gpt-7-preview");
-  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write", model: "gemini-4-argon" }))?.model).toBe("gemini-4-argon");
-  await t.call("ai_picks_set", { ...PROJECT, part: "agents", pick: { model: "antigravity/gemini-5-neon", reasoning: "high" } });
-  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write" }))?.model).toBe("antigravity/gemini-5-neon");
-  expect(profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "review" }))?.model).toBe("antigravity/gemini-5-neon");
-  const lane = profiles(t.hub).create({ name: "gpt-7-preview-high", model: "openai/gpt-7-preview", effort: "high", default: false }, "2026-11-08T10:00:00.000Z").name;
-  expect(spawnProfile(t.hub, PROJECT, { kind: "review", reviewProfile: lane })).toBe(lane);
-});
-
-test("a Google or OpenAI model ID behind a routing prefix takes its runner's prefix, so it runs on Antigravity or fx", () => {
-  expect(validModelId("openai", "cyber/gpt-7")).toBe("Behind a routing prefix, type it as openai/cyber/gpt-7.");
-  expect(validModelId("google", "cyber/gemini-5-neon")).toBe("Behind a routing prefix, type it as antigravity/cyber/gemini-5-neon.");
-  expect(validModelId("openai", "openai/cyber/gpt-7")).toBeUndefined();
-  expect(validModelId("google", "antigravity/cyber/gemini-5-neon")).toBeUndefined();
-  expect(fxModel("openai/cyber/gpt-7")).toBe("cyber/gpt-7");
-  expect(agyModel("antigravity/cyber/gemini-5-neon")).toBe("cyber/gemini-5-neon");
-  expect(familyOf("openai/cyber/gpt-7")).toBe("openai");
-  expect(familyOf("antigravity/cyber/gemini-5-neon")).toBe("google");
-  // Claude's stays as typed: Claude Code calls the endpoint with it whole.
-  expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
 });
