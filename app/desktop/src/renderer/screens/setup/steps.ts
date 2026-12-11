@@ -25,13 +25,14 @@ export const requiredLeft = (steps: ReadonlyArray<SetupStep>): number => steps.f
 const MAIN: ReadonlyArray<string> = ["claude", "github"];
 
 /**
- * The guide's split: `main`, the steps it walks (the workspace's own required ones while not done, then a model and
- * GitHub, in the hub's order), and `more`, the rest, folded under More (1Password, people, a Mac, and the workspace's
- * own steps once done: a machine that already takes agents isn't a step to walk). A walk of the first run counted
- * seven steps, three of them for later, and showed commands for a machine already added.
+ * The guide's split: `main`, the steps it walks (a workspace step while it keeps agents from running, as the count
+ * says, then a model and GitHub, in the hub's order), and `more`, the rest, folded under More (1Password, people, a
+ * Mac, and the workspace's own steps once they don't block: a machine that already takes agents, an address that only
+ * this machine reaches, aren't steps to walk). A walk of the first run counted seven steps, three of them for later,
+ * and showed commands for a machine already added.
  */
 export function splitSteps(steps: ReadonlyArray<SetupStep>): { main: SetupStep[]; more: SetupStep[] } {
-  const isMain = (st: SetupStep) => MAIN.includes(st.id) || (st.need.kind === "required" && st.status !== "done");
+  const isMain = (st: SetupStep) => MAIN.includes(st.id) || isRequiredLeft(st);
   return { main: steps.filter(isMain), more: steps.filter((st) => !isMain(st)) };
 }
 
