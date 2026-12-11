@@ -17883,6 +17883,10 @@
           "description": "Turns on or off whether a GitHub issue labelled `fleetd` in its repos opens an order (on by default). A person's\nalone.",
           "type": "boolean"
         },
+        "proofByUse": {
+          "description": "Turns on or off whether its changes are checked on screens before they merge (off by default). A person's alone.",
+          "type": "boolean"
+        },
         "computer": {
           "$ref": "#/$defs/ComputerPick",
           "description": "Its agents' computer from now on: one of `computers`, exactly."

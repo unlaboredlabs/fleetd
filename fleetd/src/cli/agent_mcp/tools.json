@@ -218,7 +218,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Open and start work. Without workstreamId it opens a new order from text (the human's words) and this brief and starts it, even with every order closed. With workstreamId it sets or edits that order's brief (goal, why, pointers, constraints, doneWhen) and starts it. For another bot's ask give asked (its N<n>): the asker hears when it lands.",
+   "description": "Open and start an order. Without workstreamId it opens one from text (the human's words) and this brief, even with every order closed; with workstreamId it sets or edits that order's brief. For another bot's ask give asked (its N<n>): the asker hears when it lands. steps, when your digest asks for them: user steps, e.g. {text: \"open Settings › AI, click Sign in on Claude: the row shows Connected\"}; hidden: true keeps one from agents.",
    "inputSchema": {
     "properties": {
      "asked": {
@@ -260,6 +260,20 @@
          "type": "string"
         },
         "maxItems": 20,
+        "type": "array"
+       },
+       "steps": {
+        "items": {
+         "properties": {
+          "hidden": {
+           "type": "boolean"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
         "type": "array"
        },
        "why": {
@@ -2946,7 +2960,8 @@
      "why",
      "pointers",
      "constraints",
-     "doneWhen"
+     "doneWhen",
+     "steps"
     ]
    },
    "/brief/constraints": {
@@ -2968,6 +2983,22 @@
     "expected": "a sequence"
    },
    "/brief/pointers/*": {
+    "expected": "a string"
+   },
+   "/brief/steps": {
+    "expected": "a sequence"
+   },
+   "/brief/steps/*": {
+    "expected": "struct UserStep",
+    "fields": [
+     "text",
+     "hidden"
+    ]
+   },
+   "/brief/steps/*/hidden": {
+    "expected": "a boolean"
+   },
+   "/brief/steps/*/text": {
     "expected": "a string"
    },
    "/brief/why": {

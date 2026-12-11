@@ -207,6 +207,7 @@ function hydrateProject(
     avatarColor: _avatarColor,
     avatarShape: _avatarShape,
     issueOrders: _issueOrders,
+    proofByUse: _proofByUse,
     merges: _merges,
     mergeMode: _mergeMode,
     review: _review,
@@ -222,6 +223,7 @@ function hydrateProject(
   if (k.avatarShape !== undefined) out.avatarShape = k.avatarShape;
   // Its issues-as-orders switch, shown once it has a repo on GitHub to watch.
   if (held.some((x) => x.repoKey?.startsWith("github.com/"))) out.issueOrders = k.issueOrdersOff !== true;
+  out.proofByUse = k.proofByUse === true;
   // A project with no row of its own is new: people merge its PRs.
   out.merges = k.merges ?? "people";
   if (k.mergeMode !== undefined) out.mergeMode = k.mergeMode;
@@ -259,6 +261,7 @@ function nodeRow(machineId: MachineId, project: ProjectSummary): ProjectSummary 
     avatarColor: _avatarColor,
     avatarShape: _avatarShape,
     issueOrders: _issueOrders,
+    proofByUse: _proofByUse,
     merges: _merges,
     mergeMode: _mergeMode,
     review: _review,
