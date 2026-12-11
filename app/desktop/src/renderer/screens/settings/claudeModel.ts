@@ -64,10 +64,27 @@ export function sealedLine(sealedOn: ReadonlyArray<ClaudeSealedOn>): string {
 }
 
 /** A Test's verdict: "Worked on devbox, today 14:02." or claude's own words, the secret masked by the node. */
+/** An older node's words for an https endpoint whose server speaks no TLS (Bun's "EPROTO: The TLS handshake failed"). */
+const NO_TLS = /^(https:\/\/\S+?) didn't answer: (?:EPROTO\b|.*TLS handshake failed)/iu;
+
+/** What a Test said, in plain words when it was an https endpoint that speaks plain http: newer nodes say it so
+ * themselves (fleetd/src/shared/model_endpoint.ts tlsMismatch), an older one said Bun's error. */
+function plainer(said: string): string {
+  const base = NO_TLS.exec(said)?.[1];
+  if (base === undefined) return said;
+  let port: string;
+  try {
+    port = new URL(base).port || "443";
+  } catch {
+    return said;
+  }
+  return `This server doesn't speak https on port ${port}. If it's on your own network, try ${base.replace(/^https:/iu, "http:")} instead`;
+}
+
 export function testLine(test: ClaudeTest, nowMs: number): { ok: boolean; text: string } {
   const at = when(test.at, nowMs);
   if (test.ok) return { ok: true, text: `Worked on ${placeName(test.machineId)}, ${at}.` };
-  const said = (test.error ?? "Claude failed without saying why").trim().replace(/\.$/u, "");
+  const said = plainer((test.error ?? "Claude failed without saying why").trim().replace(/\.$/u, ""));
   return { ok: false, text: `Failed on ${placeName(test.machineId)}, ${at}: ${said}.` };
 }
 
