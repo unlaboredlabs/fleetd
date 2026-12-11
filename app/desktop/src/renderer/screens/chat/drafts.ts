@@ -464,6 +464,9 @@ export interface ComposerDraftView {
   readonly rev: number;
 }
 
+/** The view's fields, compared one by one: the view built before is handed back while none of them changed. */
+const VIEW_FIELDS = ["liveText", "hasAt", "hasDollar", "attached", "mentions", "pendingMentions", "error", "rev"] as const satisfies readonly (keyof ComposerDraftView)[];
+
 export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: Draft) => Draft) => void, Drafts] {
   const drafts = useDrafts();
   const prev = useRef<{ key: string; view: ComposerDraftView } | null>(null);
@@ -476,23 +479,6 @@ export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: 
     const liveText = hasAt || hasDollar || hasMentions ? text : "";
     const trimmedLen = text.trim().length;
     const sendable = trimmedLen > 0 && trimmedLen <= CHAT_TEXT_MAX;
-    const rev = drafts.externalRev(key);
-    const cached = prev.current;
-    if (
-      cached !== null &&
-      cached.key === key &&
-      cached.view.liveText === liveText &&
-      cached.view.hasAt === hasAt &&
-      cached.view.hasDollar === hasDollar &&
-      cached.view.sendable === sendable &&
-      cached.view.attached === d.attached &&
-      cached.view.mentions === d.mentions &&
-      cached.view.pendingMentions === d.pendingMentions &&
-      cached.view.error === d.error &&
-      cached.view.rev === rev
-    ) {
-      return cached.view;
-    }
     const next: ComposerDraftView = {
       liveText,
       hasAt,
@@ -502,8 +488,10 @@ export function useComposerDraft(key: string): [ComposerDraftView, (next: (now: 
       mentions: d.mentions,
       pendingMentions: d.pendingMentions,
       error: d.error,
-      rev,
+      rev: drafts.externalRev(key),
     };
+    const cached = prev.current;
+    if (cached !== null && cached.key === key && VIEW_FIELDS.every((f) => cached.view[f] === next[f])) return cached.view;
     prev.current = { key, view: next };
     return next;
   });
