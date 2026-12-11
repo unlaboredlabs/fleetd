@@ -203,7 +203,7 @@ it("shows Settings' Hub group to an owner or admin, and to nobody else; the main
 });
 
 it("tells a member who follows a link to a Hub page that it isn't theirs, and reads nothing of it", async () => {
-  for (const hash of ["#/settings/hub/people", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/tools"]) {
+  for (const hash of ["#/settings/hub/people", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/prompts"]) {
     window.location.hash = hash;
     await render({ me: bob, admin: false });
     expect(host.querySelector("[data-screen='settings.hub.denied']"), hash).not.toBeNull();
