@@ -132,7 +132,7 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(9) } });
     return void refuse(id, -32603, "ModelError");
   }
-  if (text.startsWith("HTTP 400: ")) {
+  if (/^HTTP 4\d\d: /.test(text)) {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
     return void reply(id, { stopReason: "refused" });
   }

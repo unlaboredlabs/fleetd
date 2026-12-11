@@ -63,6 +63,8 @@ export type Death = {
   /** In plain words, for the agent's note and the lead. */
   text: string;
   signature: string;
+  /** fx keeps a flagged turn in its conversation only after a tool call. */
+  keptTurn?: boolean;
 };
 
 const KNOWN_ENDS: readonly string[] = [
@@ -193,6 +195,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     kind,
     ...(stalled ? { reported: "stalled" } : reported !== undefined ? { reported } : {}),
     cause,
+    ...(kind === "Flagged" ? { keptTurn: typeof data?.toolCalls === "number" && data.toolCalls > 0 } : {}),
     // The same failure twice, however the box, sign-in or safety filter worded it and whatever tool ran last.
     signature: kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
     text,
@@ -234,7 +237,7 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
   // A full context is compacted first; full again since (no fresh thread in between), it starts over in a new one.
   const compacted = prior !== undefined && prior.lastCause === "context_full" && modeOf(prior) !== "fresh";
   // A removed sign-in restarts fresh, as the thread's agent may not go on on the account it runs on now.
-  const mode: RecoveryMode =
+  let mode: RecoveryMode =
     d.kind === "ContextFull" && !compacted ? "compact" : d.kind === "ContextFull" || d.kind === "Refused" || d.kind === "SignedOut" ? "fresh" : "resume";
   let delay: number;
   switch (d.kind) {
@@ -247,6 +250,9 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       break;
     case "Flagged":
       if (streak !== 1) return { kind: "escalate", why: `${d.text} The retry was flagged too` };
+      // A refusal on the first call rolls the user message back. Launch with the brief and handoff, not just
+      // a note to continue in a conversation that may be empty.
+      if (!d.keptTurn) mode = "fresh";
       delay = 0;
       break;
     case "Refused":

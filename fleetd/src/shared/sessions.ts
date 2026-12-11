@@ -630,7 +630,7 @@ export type FailureClass =
   /** The model declined to answer the turn (the API's stop reason `refusal`): the node drops that turn from the
    * session's conversation before its next turn, which the same request would be refused again in. */
   | "refused"
-  /** OpenAI's content filter flagged the turn: the task can resume once in its thread. */
+  /** OpenAI's content filter flagged the turn: the task can retry once. */
   | "content_safety"
   /** The person's own sign-in the session ran on is no longer on its machine, and the workspace's key isn't theirs to
    * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */

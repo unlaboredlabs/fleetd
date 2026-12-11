@@ -355,13 +355,25 @@ test("an OpenAI safety flag behind fx's ModelError names the flag and resumes th
     expect(error.message).not.toContain("sign-in");
     expect(error.message).not.toContain("{");
   }
-  const died = (error: typeof first, tool?: string) => death("thread.failed", { endCause: failureEnd(error), error }, "devbox", tool);
+  const died = (error: typeof first, tool?: string) => death("thread.failed", { endCause: failureEnd(error), error, toolCalls: tool ? 1 : 0 }, "devbox", tool);
   const action = decide(died(first), undefined, false, 0, 0, RECOVERY_MAX);
-  expect(action).toMatchObject({ kind: "resume", recovery: { mode: "resume", count: 1, lastCauseText: cause } });
+  expect(action).toMatchObject({ kind: "resume", recovery: { mode: "fresh", count: 1, lastCauseText: cause } });
+  expect(decide(died(first, "Read a file"), undefined, false, 0, 0, RECOVERY_MAX)).toMatchObject({ kind: "resume", recovery: { mode: "resume" } });
   if (action.kind !== "resume") throw new Error("not resumed");
   expect(decide(died(again, "Read a file"), action.recovery, false, 1, 0, RECOVERY_MAX)).toMatchObject({ kind: "escalate", why: expect.stringContaining(cause) });
   expect(other.message).toContain("This model does not support images.");
   expect(decide(died(other), undefined, false, 0, 0, RECOVERY_MAX).kind).toBe("escalate");
+});
+
+test("OpenAI's 403 and 404 refusals show the message without JSON and keep the status and code", async () => {
+  const run = await Run.fresh();
+  const forbidden = failure(await run.turn("r1", 'HTTP 403: {"error":{"code":"permission_denied","message":"This project cannot use this model."}}'));
+  const missing = failure(await run.turn("r2", 'HTTP 404: {"error":{"code":"model_not_found","message":"Requested model is not available."}}'));
+  await run.end();
+  const messages = ["HTTP 403: permission_denied: This project cannot use this model.", "HTTP 404: model_not_found: Requested model is not available."];
+  expect(of(run.events, "AssistantText").map((e) => e.AssistantText.text)).toEqual(messages);
+  expect(forbidden.message).toBe(messages[0]!);
+  expect(missing).toMatchObject({ class: "invalid_request", message: expect.stringContaining(messages[1]!) });
 });
 
 test("fx refusing its start before any message came fails the first one in its words, then lets fx go", async () => {

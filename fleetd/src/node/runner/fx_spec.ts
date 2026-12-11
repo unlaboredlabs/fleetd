@@ -350,7 +350,7 @@ export function classify(text: string): RunFailure | undefined {
 /** fx gives a direct refusal as “HTTP 400: <body>” and a streamed one as “code: message”. Keep the code
  * for classification (model_not_found, content_policy_violation, …), not the raw JSON in the conversation. */
 export function refusalWords(text: string): string {
-  return text.trim().replace(/^((?:[\w.-]+:\s*)?(?:HTTP 400:\s*)?)(\{.*\})$/su, (_, prefix, body) => prefix + codexWords(body, true));
+  return text.trim().replace(/^((?:[\w.-]+:\s*)?(?:HTTP [45]\d\d:\s*)?)(\{.*\})$/su, (_, prefix, body) => prefix + codexWords(body, true));
 }
 
 /** How long a turn fx keeps retrying on a ChatGPT plan's limit runs before the host cancels it: tries, or ms since the first. */
