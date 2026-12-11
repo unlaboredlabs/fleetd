@@ -1406,7 +1406,7 @@ export class SessionService {
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
-      await worktree.ensure(root, path, ws.branch, base.sha);
+      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
       const sha = prHead ?? ((ws.head && (await worktree.knownCommit(root, ws.head))) || base.sha);
@@ -2401,8 +2401,10 @@ export class SessionService {
   }
 
   #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = [], toolCalls?: number): void {
-    // A hosted session's turn ended: its box's work comes back to the machine, while the next turn goes on.
-    if (hasBox(id)) void checkpoint(id);
+    // A hosted session's turn ended: its box's work comes back to the machine, then any new commits on its task
+    // branch are pushed; a local writer pushes its task branch right away before stopIdle can remove it from #live.
+    if (hasBox(id)) void checkpoint(id).then(() => this.#pushSession(id));
+    else this.#pushSession(id);
     // The node cut it after the machine woke: a network failure, which the node's retry resumes.
     if (live.slept === runId) {
       live.slept = undefined;
@@ -3589,24 +3591,33 @@ export class SessionService {
     return this.midStep();
   }
 
+  /** Pushes unpushed commits on a single writer session's own task branch (only while connected to the hub). */
+  #pushSession(id: string): void {
+    if (this.#stopping || !this.#subscribed || this.#pushing.has(id)) return;
+    const row = this.store.session(id);
+    if (!row?.local.branch) return;
+    this.#pushing.add(id);
+    void pushTaskBranch(row.local.cwd, row.local.branch)
+      .then((outcome) => {
+        if (outcome === "pushed") {
+          console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${row.local.branch}"}`);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.#pushing.delete(id);
+      });
+  }
+
   /** Pushes unpushed commits on each live writer's own task branch so a machine dropping loses none of them. */
   async #autoPush(): Promise<void> {
-    if (this.#stopping) return;
+    if (this.#stopping || !this.#subscribed) return;
     for (const id of this.#live.keys()) {
       if (this.#pushing.has(id)) continue;
       const row = this.store.session(id);
-      if (!row?.local.branch || row.local.hosted) continue;
-      this.#pushing.add(id);
-      void pushTaskBranch(row.local.cwd, row.local.branch)
-        .then((outcome) => {
-          if (outcome === "pushed") {
-            console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${row.local.branch}"}`);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.#pushing.delete(id);
-        });
+      if (!row?.local.branch) continue;
+      if (hasBox(id)) void checkpoint(id).then(() => this.#pushSession(id));
+      else this.#pushSession(id);
     }
   }
 

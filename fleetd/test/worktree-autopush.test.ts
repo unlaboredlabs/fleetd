@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pushTaskBranch } from "../src/node/worktree/autopush.ts";
-import { git } from "../src/node/worktree/index.ts";
+import { ensureFromRemoteOrBase, freshBase, git } from "../src/node/worktree/index.ts";
 
 const dirs: string[] = [];
 
@@ -100,5 +100,37 @@ describe("worktree autopush", () => {
     expect(outcome === "failed" || outcome === "skipped").toBe(true);
     // Remote still has the other person's commit untouched.
     expect((await git(bare, ["rev-parse", `refs/heads/${branch}`])).trim()).toBe(otherSha);
+  });
+
+  test("a task moving to another machine checks out its auto-pushed branch and can keep auto-pushing", async () => {
+    const { bare, work: machineA } = await initRepoWithBareRemote();
+    const branch = "fleetd/task-moved-art";
+    await git(machineA, ["checkout", "-b", branch]);
+    writeFileSync(join(machineA, "art.txt"), "saved on devbox\n");
+    await git(machineA, ["add", "art.txt"]);
+    await git(machineA, ["commit", "-m", "saved art"]);
+    const pushedShaA = (await git(machineA, ["rev-parse", "HEAD"])).trim();
+    expect(await pushTaskBranch(machineA, branch)).toBe("pushed");
+
+    // Machine B has a fresh clone of the repo and launches a worktree for the moved task's branch.
+    const rootB = tempDir("fleetd-autopush-b-");
+    const machineB = join(rootB, "repo");
+    const wtB = join(rootB, "wt");
+    await git(rootB, ["clone", bare, machineB]);
+    const baseB = await freshBase(machineB, "main");
+    await ensureFromRemoteOrBase(machineB, wtB, branch, baseB.sha);
+
+    // Machine B's worktree starts at the auto-pushed commit from machine A, not origin/main.
+    expect((await git(wtB, ["rev-parse", "HEAD"])).trim()).toBe(pushedShaA);
+
+    // Committing on machine B and auto-pushing fast-forwards cleanly.
+    await git(wtB, ["config", "user.email", "test@fleetd.dev"]);
+    await git(wtB, ["config", "user.name", "Fleetd Test"]);
+    writeFileSync(join(wtB, "more.txt"), "continued on runner\n");
+    await git(wtB, ["add", "more.txt"]);
+    await git(wtB, ["commit", "-m", "continue on runner"]);
+    const shaB = (await git(wtB, ["rev-parse", "HEAD"])).trim();
+    expect(await pushTaskBranch(wtB, branch)).toBe("pushed");
+    expect((await git(bare, ["rev-parse", `refs/heads/${branch}`])).trim()).toBe(shaB);
   });
 });

@@ -518,3 +518,12 @@ export async function restore(root: string, path: string, branch: string, from: 
   const start = from.kind === "local" ? branch : from.kind === "remote" ? `refs/remotes/${from.remote}/${branch}` : from.sha;
   await ensure(root, path, branch, start);
 }
+
+/**
+ * Creates a writer's worktree on `branch`, starting from `<remote>/<branch>` if that branch was already pushed
+ * (e.g. when a task moved from another machine after auto-push), else from `baseSha`.
+ */
+export async function ensureFromRemoteOrBase(root: string, path: string, branch: string, baseSha: string): Promise<void> {
+  const r = (await branchExists(root, branch)) ? undefined : await pushed(root, branch);
+  await ensure(root, path, branch, r ? `refs/remotes/${r}/${branch}` : baseSha);
+}

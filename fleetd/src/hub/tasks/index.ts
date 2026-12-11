@@ -741,7 +741,9 @@ export class Tasks {
     let handoff: string | undefined;
     if (fresh) {
       handoff = this.handoffReady(task);
-      if (handoff === undefined) return { now: task };
+      if (handoff === undefined) {
+        return { now: task.state === "queued" ? task : this.queue(stored, "recovering", `preparing handoff for ${machine}`) };
+      }
     }
     // On a Claude account (never an off-Claude `google:`/`openai:` key or the machine's own login): a hosted box may take it.
     const request: SlotRequest = {
@@ -759,7 +761,7 @@ export class Tasks {
     if (continuing && task.threadRef) slots(this.hub).bind(task.taskId, task.threadRef);
     // A paused agent's thread is still pushing its work: it continues once that turn ended.
     if ((continuing || fresh) && this.asking.has(task.taskId)) return { now: next.task };
-    if ((continuing || fresh) && task.threadRef && store(this.hub).threadGet(task.threadRef)?.thread.status === "running") {
+    if ((continuing || fresh) && !movedMachine && task.threadRef && store(this.hub).threadGet(task.threadRef)?.thread.status === "running") {
       return { now: next.task };
     }
     this.starting.add(task.taskId);
@@ -2737,17 +2739,16 @@ export class Tasks {
    * Stops any earlier threads on `machineId` whose tasks have since moved to a newer thread (e.g. on another machine),
    * so a reconnecting machine never lets an orphan thread act or push alongside the task's current thread.
    */
-  stopStaleThreadsOn(machineId: MachineId): void {
+  async stopStaleThreadsOn(machineId: MachineId): Promise<void> {
     const all = this.tryDb(() => this.list({ limit: SCAN_LIMIT })) ?? [];
-    for (const thread of recovery.staleThreadsOn(all, machineId)) {
-      spawnInBackground(
-        "stopping a moved task's stale thread on reconnect",
+    await Promise.all(
+      recovery.staleThreadsOn(all, machineId).map((thread) =>
         this.ports.stop(thread).catch((error) => {
           const e = portError(error);
           if (!e.gone) console.warn(`stale thread not stopped on reconnect (${thread.machineId}/${thread.threadId}):`, e.message);
         }),
-      );
-    }
+      ),
+    );
   }
 
   /**

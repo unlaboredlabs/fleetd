@@ -91,7 +91,7 @@ const storedOf = (db: Database, row: Row): StoredTask => ({
 
 function write(db: Database, stored: StoredTask): void {
   const t = stored.task;
-  for (const r of t.previousThreads ?? []) {
+  for (const r of [...(t.previousThreads ?? []), ...(t.threadRef ? [t.threadRef] : [])]) {
     db.query("INSERT OR IGNORE INTO task_threads (machine_id, thread_id, n) VALUES (?, ?, ?)").run(r.machineId, r.threadId, numberOf(t.taskId));
   }
   // A task that runs again may have its worktree back: the sweep looks at it afresh once it ends again.
