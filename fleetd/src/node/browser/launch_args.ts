@@ -2,6 +2,7 @@
 // on fds 3 and 4, no debugging port), a kept profile's preferences and what it doesn't keep. The node's launch and
 // pool are ./chrome.ts; a hosted box's Chrome is ../place/box_chrome.ts.
 import type { Cdp } from "./cdp.ts";
+import type { BrowserRtcLink } from "./box_rtc_link.ts";
 import { HEIGHT, WIDTH } from "./session.ts";
 import type { HostPlatform } from "./user_agent.ts";
 
@@ -47,6 +48,8 @@ export type Launched = {
   handle?: ChromeHandle;
   /** The machine running this Chrome, for User-Agent Client Hints (./user_agent.ts). */
   platform?: HostPlatform;
+  /** Direct WebRTC bridge inside a hosted box (./box_rtc_link.ts), when the box supports it. */
+  rtcLink?: BrowserRtcLink;
 };
 
 /** A box's Chrome by its folder, the port on the box's loopback its pipe is reached at, and the bot's kept profile it

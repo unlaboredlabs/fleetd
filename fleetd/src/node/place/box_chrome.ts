@@ -27,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { Cdp, type Transport } from "../browser/cdp.ts";
+import { type BrowserRtcEvents, type BrowserRtcLink, startAndDialBrowserRtc } from "../browser/box_rtc_link.ts";
 import { ADB_SERVER_PORT } from "../device/pins.ts";
 import { args as chromeArgs, type ChromeHandle, KEPT_PREFS, type Launched, merge, NOT_KEPT } from "../browser/launch_args.ts";
 import { buildUserAgent, hasUserAgentFlag, parseBoxProbe } from "../browser/user_agent.ts";
@@ -158,6 +159,8 @@ export type BoxChromeOptions = {
   sandboxed?: boolean;
   graceMs?: number;
   start?: (script: string, pidFile: string) => Promise<void>;
+  /** Direct WebRTC bridge in the box (`box-browser-rtc`): when set, tries to bridge Chrome's pipe through it. */
+  rtc?: { sessionId: string } & BrowserRtcEvents;
 };
 
 /** Chrome on the FIFOs, its stderr to its log. */
@@ -214,12 +217,32 @@ export const pruneKeptInBox = (box: ScreenBox, dir: string) =>
 
 /** The Chrome at `handle` over a new stream, its pipe answering, and its close. `firstId`: the connection's first id;
  * `again`: an earlier connection to it may have left a frame cut short. */
-async function connected(box: ScreenBox, handle: ChromeHandle, kept: string | undefined, firstId: number, ms: number, again = false): Promise<Launched> {
-  const stream = await dialUntil(box, handle.port, ms);
-  // A frame the last connection left cut short ends here, rather than in front of this one's first: as an empty one,
-  // or as the whole command it was but for its NUL, which Chrome then runs, its answer (an old id) dropped.
-  if (again) stream.write("\0");
-  const cdp = new Cdp(streamTransport(stream), firstId);
+async function connected(
+  box: ScreenBox,
+  handle: ChromeHandle,
+  kept: string | undefined,
+  firstId: number,
+  ms: number,
+  again = false,
+  rtc?: { sessionId: string } & BrowserRtcEvents,
+): Promise<Launched> {
+  let rtcLink: BrowserRtcLink | undefined;
+  let stream: Duplex | undefined;
+  if (rtc) {
+    try {
+      rtcLink = await startAndDialBrowserRtc(box, handle.port, rtc.sessionId, rtc, ms);
+      if (again) rtcLink.flush();
+    } catch {
+      rtcLink = undefined;
+    }
+  }
+  if (!rtcLink) {
+    stream = await dialUntil(box, handle.port, ms);
+    // A frame the last connection left cut short ends here, rather than in front of this one's first: as an empty one,
+    // or as the whole command it was but for its NUL, which Chrome then runs, its answer (an old id) dropped.
+    if (again) stream.write("\0");
+  }
+  const cdp = new Cdp(rtcLink ? rtcLink.transport : streamTransport(stream!), firstId);
   const ready = await Promise.race([
     cdp.call(undefined, "Browser.getVersion").then(
       () => true,
@@ -229,17 +252,19 @@ async function connected(box: ScreenBox, handle: ChromeHandle, kept: string | un
   ]);
   const close = async () => {
     await Promise.race([cdp.call(undefined, "Browser.close").catch(() => {}), Bun.sleep(CLOSE_MS)]);
-    stream.destroy();
+    rtcLink?.drop();
+    stream?.destroy();
     cdp.shut();
     await sweep(box, handle.dir);
     if (kept) await pruneKeptInBox(box, kept).catch(() => {});
   };
   if (!ready) {
-    stream.destroy();
+    rtcLink?.drop();
+    stream?.destroy();
     cdp.shut();
     throw new Error("it didn't answer on its pipe");
   }
-  return { cdp, alive: () => !cdp.isClosed(), close, handle: { ...handle, ...(kept ? { profile: kept } : {}) } };
+  return { cdp, alive: () => !cdp.isClosed(), close, handle: { ...handle, ...(kept ? { profile: kept } : {}) }, ...(rtcLink ? { rtcLink } : {}) };
 }
 
 /**
@@ -269,7 +294,7 @@ export async function boxChrome(box: KeptBox, extra: string[] = [], o: BoxChrome
   ]);
   try {
     await (o.start ?? ((script, pidFile) => detach(box, script, pidFile)))(`${dir}/start.sh`, `${dir}/session.pid`);
-    const launched = await connected(box, { dir, port: at }, o.profile, 1, timing.upMs);
+    const launched = await connected(box, { dir, port: at }, o.profile, 1, timing.upMs, false, o.rtc);
     return host ? { ...launched, platform: host } : launched;
   } catch (e) {
     const said = await sh(box, `tail -c 600 ${shq(`${dir}/chrome.log`)} 2>/dev/null || true`).catch(() => "");
@@ -280,6 +305,12 @@ export async function boxChrome(box: KeptBox, extra: string[] = [], o: BoxChrome
 
 /** The box's Chrome at `handle` again, over a new connection, while it still waits for one (GRACE_MS since the last
  * dropped). `firstId`: the new connection's first id, past any the last one used. Throws when it is gone. */
-export function reattachChrome(box: ScreenBox, handle: ChromeHandle, firstId: number, ms = timing.upMs): Promise<Launched> {
-  return connected(box, { dir: handle.dir, port: handle.port }, handle.profile, firstId, ms, true);
+export function reattachChrome(
+  box: ScreenBox,
+  handle: ChromeHandle,
+  firstId: number,
+  ms = timing.upMs,
+  rtc?: { sessionId: string } & BrowserRtcEvents,
+): Promise<Launched> {
+  return connected(box, { dir: handle.dir, port: handle.port }, handle.profile, firstId, ms, true, rtc);
 }
