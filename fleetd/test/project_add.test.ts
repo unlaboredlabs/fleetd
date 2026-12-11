@@ -305,9 +305,7 @@ test("a delete cut off picks up again once its machine's node has taken the hub'
   const r = { machineId: "devbox", projectId: "app" };
   const ex = executors(k.hub);
   store(k.hub).machineUpsert({ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "offline", lastSeenAt: AT });
-  store(k.hub).projectsUpsertMany("devbox", [
-    { machineId: "devbox", projectId: "app", title: "app", workspaceRoot: "/work/app", lastActivityAt: AT, activeCount: 0, waitingCount: 0, failedCount: 0 },
-  ]);
+  store(k.hub).projectsUpsertMany("devbox", [{ machineId: "devbox", projectId: "app", title: "app", workspaceRoot: "/work/app", lastActivityAt: AT } as never]);
   asked(k.hub, r, { removeWorktrees: true, removeFolder: false, by: { name: "Ada" } });
   (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set("devbox", new Set(["repos", "project_erase", "project_settings"]));
   // The node's subscription is held, as while the hub stops its stale threads first.
