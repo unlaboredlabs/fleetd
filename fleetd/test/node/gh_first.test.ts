@@ -15,23 +15,30 @@ import { progressDue } from "../../src/hub/projects/adding.ts";
 
 let dir: string;
 let home: string;
-const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
-const git = Bun.which("git")!;
+// What the tests change or clear: the shell's own git config (its GIT_CONFIG_* entries, a global file, the system's)
+// and its GitHub login never reach the git these tests run.
+const ISOLATED = ["PATH", "HOME", "GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME", "GIT_CONFIG_COUNT"];
+const saved: Record<string, string | undefined> = {};
+// git's own binary, from its exec path: the `git` on PATH may be a wrapper that runs whichever `git` PATH finds next,
+// which in a PATH of this one alone is itself, forever.
+const git = join(new TextDecoder().decode(Bun.spawnSync(["git", "--exec-path"]).stdout).trim(), "git");
 
-// A PATH with git and nothing else (no gh), and a fresh home.
+// A PATH with git and nothing else (no gh), a fresh home, and no git config but the tests' own.
 beforeEach(() => {
+  for (const k of Object.keys(process.env)) if (ISOLATED.includes(k) || k.startsWith("GIT_CONFIG_")) saved[k] = process.env[k];
+  for (const k of Object.keys(process.env)) if (k.startsWith("GIT_CONFIG_") || k === "GH_TOKEN" || k === "GITHUB_TOKEN") delete process.env[k];
   dir = mkdtempSync(join(tmpdir(), "gh-first-"));
   home = join(dir, "home");
   const bin = join(dir, "bin");
   mkdirSync(home);
   mkdirSync(bin);
   symlinkSync(git, join(bin, "git"));
-  process.env.PATH = bin;
-  process.env.HOME = home;
+  Object.assign(process.env, { PATH: bin, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
 });
 afterEach(() => {
-  process.env.PATH = saved.PATH;
-  process.env.HOME = saved.HOME;
+  for (const k of Object.keys(process.env)) if (ISOLATED.includes(k) || k.startsWith("GIT_CONFIG_")) delete process.env[k];
+  for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+  for (const k of Object.keys(saved)) delete saved[k];
   rmSync(dir, { recursive: true, force: true });
 });
 
