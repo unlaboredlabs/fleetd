@@ -5,8 +5,7 @@ import type { Person } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { resetLeftOut, useData, useLeftOut, useToolQuery } from "../../src/data/react";
-import { serves } from "../../../shared/hub";
-import { administers } from "./model";
+import { administers, serves } from "../../../shared/hub";
 
 const noInput = {};
 

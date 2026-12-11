@@ -65,6 +65,16 @@ export const writeKept = (hub: string, change: Partial<Record<keyof Kept, Kept[k
   for (const l of listeners) l();
 };
 
+/**
+ * Whether the app asks first, before a chat, whether Get started opens (firstOpen.tsx): on a self-hosted workspace's
+ * home, with no chat of it opened here before (`openedChat`), once, and never after Skip for now.
+ */
+export const asksFirst = (hub: { readonly id: string; readonly cloud?: boolean | undefined }, home: boolean, openedChat: boolean): boolean => {
+  if (!home || openedChat || hub.cloud === true) return false;
+  const kept = readKept(hub.id);
+  return kept.opened !== true && kept.later !== true;
+};
+
 export const useKept = (hub: string): Kept => {
   const [kept, setKept] = useState(() => readKept(hub));
   useEffect(() => {

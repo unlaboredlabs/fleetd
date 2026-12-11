@@ -6,18 +6,11 @@ import { useEffect } from "react";
 import { useHub, useToolQuery } from "../../src/data/react";
 import { useHubRole } from "../admin/role";
 import { navigate } from "../shell/navigation";
-import { readKept, startScreen, startsHere, writeKept } from "./kept";
+import { startScreen, startsHere, writeKept } from "./kept";
 
 /** Past this with no answer (a hub slow to say), the chat opens as it always does. */
 const ASK_MS = 4_000;
 const ALL = {} as const;
-
-/** Whether the app asks first: on a self-hosted workspace's home, with no chat of it opened here before, once. */
-export const asksFirst = (hub: { readonly id: string; readonly cloud?: boolean | undefined }, home: boolean, openedChat: boolean): boolean => {
-  if (!home || openedChat || hub.cloud === true) return false;
-  const kept = readKept(hub.id);
-  return kept.opened !== true && kept.later !== true;
-};
 
 /** Decides, then `onDone`: Get started opened (`true`), or the chat goes on (`false`). Shows nothing. */
 export function FirstOpen({ onDone }: { onDone: (start: boolean) => void }) {

@@ -26,8 +26,9 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add`, `sections` and `status`: what project_discover, project_add, chat_sections_get and status_get answer, when a test sets them.
-  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; status?: unknown }>();
+  // `discover`, `add`, `sections` and `status`: what project_discover, project_add, chat_sections_get and status_get answer, when a test sets them;
+  // `answers`: any other tool's answer, by its name.
+  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; status?: unknown; answers?: Record<string, unknown> }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
   const chats: Array<[string, unknown]> = [];
@@ -74,6 +75,8 @@ const fake = vi.hoisted(() => {
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
+        const answer = of(id).answers?.[tool];
+        if (answer !== undefined) return Promise.resolve({ ok: true, output: answer });
         return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
       },
       chat: (id: string, project: unknown) => (chats.push([id, project]), done()),
@@ -98,14 +101,15 @@ const hub = (id: string): FakeHub => ({
   calls: fake.of(id).calls,
 });
 
-const project = (machineId: string, projectId: string): HubFrame => {
+/** `machine`: what its machine says of itself, over a plain online one. */
+const project = (machineId: string, projectId: string, machine: Record<string, unknown> = {}): HubFrame => {
   const frame = snapshot(1);
   if (frame.t !== "snapshot") throw new Error("not a snapshot");
   return {
     t: "snapshot",
     snapshot: {
       ...frame.snapshot,
-      machines: [{ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }],
+      machines: [{ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [], ...machine }],
       projects: [{ machineId, projectId, title: projectId, workspaceRoot: `/srv/${projectId}`, lastActivityAt: AT, threads: { running: 0, waiting: 0, idle: 0, failed: 0 } }],
       chats: [{ projectRef: { machineId, projectId }, lastSeq: 1, needsYou: true, leadWorking: false }],
     },
@@ -164,10 +168,12 @@ const until = async (done: () => boolean) => {
   const end = performance.now() + 2000;
   while (!done() && performance.now() < end) await act(() => new Promise((r) => setTimeout(r, 5)));
 };
-// The shell loads the first run as a chunk of its own (Shell.tsx's lazy FirstRun): loaded once here first, so no test
-// depends on how long its cold compile takes (22 ms on an idle devbox, against settle's ticks of about 1 ms).
+// The shell loads the first run and Get started as chunks of their own (Shell.tsx's lazy FirstRun, screens.tsx's
+// StartScreen): loaded once here first, so no test depends on how long their cold compile takes (22 ms on an idle
+// devbox, seconds on a busy one, against settle's ticks of about 1 ms), and none lands late in the test after it.
 beforeAll(async () => {
   await import("../setup/FirstRun");
+  await import("../start/StartScreen");
 });
 const rowNamed = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("nav button, aside button, button")].find((b) => b.textContent.startsWith(name));
 
@@ -293,10 +299,20 @@ describe("a bot the workspace doesn't list (W890)", () => {
   it("opens a workspace `fleetd init` made with no model connected on Get started, once; its chat after that", async () => {
     window.location.hash = "#/";
     fake.of("hub").status = { rows: [{ projectRef: { machineId: "devbox", projectId: "storefront" }, title: "storefront", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }] };
+    // No company connected, as `fleetd init` leaves it: Get started's model step is left.
+    const nobody = { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, people: [] };
+    fake.of("hub").answers = {
+      claude_accounts_get: nobody,
+      model_accounts_get: nobody,
+      antigravity_status: { machines: [], keyIn: [] },
+      openai_status: { keyIn: [] },
+    };
+    // Its machine is online, its claude not logged in, as the hub says it.
+    const loggedOut = { status: "degraded", degradedReason: "claude is not logged in", degradedCause: "claude_login" };
     await mount([{ id: "hub", label: "devbox" }]);
     act(() => {
       hub("hub").send(live());
-      hub("hub").send(project("devbox", "storefront"));
+      hub("hub").send(project("devbox", "storefront", loggedOut));
     });
     await settle();
     await until(() => window.location.hash.startsWith("#/start"));
@@ -310,7 +326,7 @@ describe("a bot the workspace doesn't list (W890)", () => {
     await mount([{ id: "hub", label: "devbox" }]);
     act(() => {
       hub("hub").send(live());
-      hub("hub").send(project("devbox", "storefront"));
+      hub("hub").send(project("devbox", "storefront", loggedOut));
     });
     await until(() => window.location.hash !== "#/");
     expect(window.location.hash).toBe("#/project/devbox/storefront");

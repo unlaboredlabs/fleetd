@@ -48,14 +48,12 @@ export function EmptyChat({
       ? "Connect a model and I’ll start"
       : "Connect a model to start"
     : reading && repo
-      ? title === ""
-        ? "Reading the repo…"
-        : `Reading ${title}…`
+      ? `Reading ${title === "" ? "the repo" : title}…`
       : title === ""
         ? "What should the lead do?"
         : `What should the lead do in ${title}?`;
   return (
-    <div className={s.empty} data-entry="empty" data-empty={connect ? "connect" : reading && repo ? "reading" : "ask"}>
+    <div className={s.empty} data-entry="empty">
       <div className={s.emptyBody}>
         {pictured === undefined ? null : <ProjectAvatar project={pictured} size={64} className={s.emptyBot} />}
         <Text as="h2" className={s.emptyTitle}>
@@ -63,7 +61,7 @@ export function EmptyChat({
         </Text>
         {connect ? (
           <div className={s.emptyAct}>
-            <ConnectModel variant="primary" size="md" />
+            <ConnectModel primary />
           </div>
         ) : reading && repo ? null : (
           <div className={s.starters}>

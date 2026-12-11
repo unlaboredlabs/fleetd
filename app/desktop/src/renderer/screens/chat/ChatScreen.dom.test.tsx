@@ -146,7 +146,6 @@ it("says Connect a model, with Connect, when no model is what blocks it: never O
   act(() => root?.unmount());
   await mount({ state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }, undefined, { machine: "degraded", messages: [], open: true });
   const card = host.querySelector("[data-entry=empty]");
-  expect(card?.getAttribute("data-empty")).toBe("connect");
   expect(card?.querySelector("h2")?.textContent).toMatch(/^Connect a model (and I’ll start|to start)$/u);
   expect(card?.querySelector("button")?.textContent).toBe("Connect");
 });

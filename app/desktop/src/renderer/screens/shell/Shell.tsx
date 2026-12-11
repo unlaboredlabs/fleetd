@@ -26,7 +26,6 @@ import { PANEL_TABS, served } from "../panel/tabs";
 import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
-import { RestartLine, UpdatesHost } from "../updates";
 import { Boundary } from "../../src/Boundary";
 import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
@@ -38,7 +37,7 @@ import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { useAdministers } from "../admin/role";
-import { asksFirst, FirstOpen } from "../start/firstOpen";
+import { asksFirst } from "../start/kept";
 import { display } from "../../../shared/shortcuts";
 import s from "./shell.module.css";
 import { onWeb } from "../../src/web";
@@ -53,6 +52,12 @@ const NewBot = preloadable(() => import("../projects").then((m) => m.NewBot));
 const ProjectsHost = preloadable(() => import("../projects").then((m) => m.ProjectsHost));
 if (onWeb()) preloadWhenIdle(NewBot, ProjectsHost);
 else for (const host of [NewBot, ProjectsHost]) host.preload().catch(() => undefined);
+// The app's and the hub's updates (their host draws nothing; the restart line, only a restart that runs long): a chunk
+// of their own, the desktop's at once, the web's once the chat has shown.
+const UpdatesHost = preloadable(() => import("../updates/UpdatesHost").then((m) => m.UpdatesHost));
+const RestartLine = preloadable(() => import("../updates/RestartLine").then((m) => m.RestartLine));
+if (onWeb()) preloadWhenIdle(UpdatesHost, RestartLine);
+else for (const host of [UpdatesHost, RestartLine]) host.preload().catch(() => undefined);
 /** On the web, the banner mounts once the first chat has shown (or this long), so it never shares the first load. */
 const MOVED_AFTER_CHAT_MAX_MS = 30_000;
 
@@ -60,6 +65,8 @@ const JUMPS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 // The empty home: setup's welcome for an admin while a required step is left, else Get started.
 const FirstRun = lazy(() => import("../setup/FirstRun").then((m) => ({ default: m.FirstRun })));
+// The first open of a self-hosted workspace, which may go to Get started instead (start/firstOpen.tsx), in FirstRun's chunk.
+const FirstOpen = lazy(() => import("../setup/FirstRun").then((m) => ({ default: m.FirstOpen })));
 
 /** The project `#/` opens, kept across launches: the app opens where you left it. */
 const LAST_PROJECT = "fleetd.lastProject";
@@ -471,7 +478,11 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                 Sample data, not connected
               </div>
             ) : null}
-            {chrome ? <RestartLine /> : null}
+            {chrome ? (
+              <Suspense fallback={null}>
+                <RestartLine />
+              </Suspense>
+            ) : null}
             {chrome ? <ConnectionBanner /> : null}
             {chrome && movedBanner ? (
               <Suspense fallback={null}>
@@ -487,7 +498,9 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                 </Suspense>
               </div>
             ) : asking ? (
-              <FirstOpen onDone={firstOpenDone} />
+              <Suspense fallback={null}>
+                <FirstOpen onDone={firstOpenDone} />
+              </Suspense>
             ) : (
               <>
                 <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
@@ -534,11 +547,13 @@ const Hosts = memo(function Hosts({ hubs, on }: { hubs: readonly HubView[]; on: 
         <ProjectsHost />
       </Suspense>
       <ConnectionsHost />
-      {hubs.map((hub) => (
-        <HubScope key={hub.id} hub={hub}>
-          <UpdatesHost commands={hub.id === on} />
-        </HubScope>
-      ))}
+      <Suspense fallback={null}>
+        {hubs.map((hub) => (
+          <HubScope key={hub.id} hub={hub}>
+            <UpdatesHost commands={hub.id === on} />
+          </HubScope>
+        ))}
+      </Suspense>
     </>
   );
 });
