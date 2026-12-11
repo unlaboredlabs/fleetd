@@ -34,8 +34,8 @@ function useShowModels() {
 function sourceWords(c: AiModelsCompany): string {
   const name = companyName(c.company);
   return c.source === "live"
-    ? `What the workspace's ${name} key offers now, from ${name}'s own models list, and the model IDs added here.`
-    : `fleetd's own list of ${name}'s models, and the model IDs added here. With the workspace's ${name} key, it lists what the key offers.`;
+    ? `${name}'s current models the workspace's key can use, and the model IDs added here.`
+    : `${name}'s current models, and the model IDs added here. With the workspace's ${name} key, only those it can use.`;
 }
 
 /** The ID a company's models start with, as a field's example. */

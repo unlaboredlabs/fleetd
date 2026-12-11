@@ -17,6 +17,7 @@ import {
   modelKey,
   type ServedModels,
   shortName,
+  unlisted,
   validModelId,
 } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -193,6 +194,22 @@ async function tryModel(hub: Hub, company: AiCompany, model: string): Promise<vo
   }
 }
 
+/**
+ * Why a model fleetd knows but no longer lists can't be picked or switched on, in the same words from both: Opus 5.5
+ * Fast isn't offered at all; an older model has no switch, but Add a model ID brings it back.
+ */
+export function notListed(model: string, fast: boolean): ToolError | undefined {
+  if (!unlisted(model, fast)) return undefined;
+  if (fast) {
+    return new ToolError("invalid", `${shortName(model, true)} isn't offered any more; pick ${shortName(model)}.`, `Pick ${shortName(model)} at the reasoning level you want.`);
+  }
+  return new ToolError(
+    "invalid",
+    `${shortName(model)} isn't listed in ${AI_PAGE} any more; add it there with Add a model ID.`,
+    `Type ${model} under Add a model ID in ${AI_PAGE} (ai_model_add); it's on once its test call works.`,
+  );
+}
+
 export function register(tools: Registry): void {
   tools.add("ai_models_get", async (hub, caller) => {
     requireRole(caller, "read");
@@ -206,7 +223,10 @@ export function register(tools: Registry): void {
     const fast = input.fast === true;
     const key = modelKey(input.model, fast);
     if (!modelsOn(hub, served).keys.has(key)) {
-      throw new ToolError("invalid", `${shortName(input.model, fast)} is not in this workspace's model lists.`, "Pick one of ai_models_get's models, or add its ID.");
+      throw (
+        notListed(input.model, fast) ??
+        new ToolError("invalid", `${shortName(input.model, fast)} is not in this workspace's model lists.`, "Pick one of ai_models_get's models, or add its ID.")
+      );
     }
     switches(hub).set(input.model, fast, input.enabled);
     const name = shortName(input.model, fast);
