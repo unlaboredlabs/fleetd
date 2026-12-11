@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Models to pick from: a row per connected company that opens its models as their own page, each a switch; Add a model
-// ID says the provider's refusal and saves nothing; a member reads the switches, never flips them.
+// ID says the provider's refusal and saves nothing, and an added one can be removed; a flipped switch stays where it was
+// flipped; a member reads the switches, never flips them.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { AiModelsGetOutput } from "../../../shared/contracts";
@@ -43,8 +44,17 @@ const answer = (tool: string, input: unknown) => {
     case "hub_info":
       return ok({ version: "0.9.0", protocol: 1, busy: [], admin: canEdit });
     case "ai_models_get":
-    case "ai_model_set":
       return ok(view());
+    case "ai_model_set": {
+      // The hub answers with the whole new list; a read of it now would still be the old one.
+      const i = input as { model: string; enabled: boolean };
+      const v = view();
+      return ok({ ...v, companies: v.companies.map((c) => ({ ...c, models: c.models.map((m) => (m.id === i.model ? { ...m, enabled: i.enabled } : m)) })) });
+    }
+    case "ai_model_remove": {
+      const v = view();
+      return ok({ ...v, companies: v.companies.map((c) => ({ ...c, models: c.models.filter((m) => m.id !== (input as { model: string }).model) })) });
+    }
     case "ai_model_add":
       return (input as { model: string }).model === "claude-opus-9"
         ? Promise.resolve({ ok: false as const, error: { code: "invalid", message: "Not added: Claude refused it (HTTP 404): model: claude-opus-9." } })
@@ -85,7 +95,7 @@ const openCompany = async (name: string) => {
 const toggle = (key: string) => document.querySelector<HTMLButtonElement>(`[data-model='${key}'] [role='switch']`);
 const words = (key: string) => {
   const r = document.querySelector<HTMLElement>(`[data-model='${key}']`)?.cloneNode(true) as HTMLElement | undefined;
-  r?.querySelectorAll("[data-hint]").forEach((h) => h.remove());
+  r?.querySelectorAll("[data-hint], button").forEach((h) => h.remove());
   return r?.textContent ?? "";
 };
 
@@ -103,6 +113,27 @@ it("lists the connected companies with how many models are on, and opens one as 
   await click(off);
   for (let i = 0; i < 2; i++) await settle();
   expect(calls.find((c) => c.tool === "ai_model_set")?.input).toEqual({ model: "claude-opus-5", enabled: true });
+  expect(toggle("claude-opus-5")?.getAttribute("aria-checked")).toBe("true");
+  expect(document.body.textContent).not.toContain("Off · a pick still runs on it");
+});
+
+it("removes an added model ID once asked, and only an added one", async () => {
+  const calls: Call[] = [];
+  await render(calls);
+  await openCompany("Claude");
+  const removes = () => [...document.querySelectorAll<HTMLButtonElement>("[data-model] button")].filter((b) => b.textContent === "Remove");
+  expect(removes().map((b) => b.closest("[data-model]")?.getAttribute("data-model"))).toEqual(["cyber/claude-mythos-5-2"]);
+  const remove = removes()[0];
+  if (remove === undefined) throw new Error("no Remove");
+  await click(remove);
+  await settle();
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find((b) => b.textContent === "Remove");
+  if (confirm === undefined) throw new Error("no Remove in the dialog");
+  await click(confirm);
+  for (let i = 0; i < 2; i++) await settle();
+  expect(calls.filter((c) => c.tool === "ai_model_remove").map((c) => c.input)).toEqual([{ model: "cyber/claude-mythos-5-2" }]);
+  expect(document.querySelector("[data-model='cyber/claude-mythos-5-2']")).toBeNull();
+  expect(document.querySelector("[role='dialog']")).toBeNull();
 });
 
 it("adds a model ID only once its test passed, and says the provider's refusal otherwise", async () => {

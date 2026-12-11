@@ -46,8 +46,8 @@ Both start on **Auto**:
   what each is for: the strongest for design and anything subtle, a faster one for a small, clear change. Reviews run
   on the strongest.
 
-Each pick is one menu: **Auto** first, then the models switched on, by company. Type to search by name, company or
-what a model is for. The row under the pointer shows the reasoning levels that model takes: click one to pin the model
+Each pick is one menu: **Auto** first, then the models switched on, by company, each by its name. Type to search by
+name, company or ID. The row under the pointer shows the reasoning levels that model takes: click one to pin the model
 at that level, or click the row to keep the level you had. With the keys, ↑ and ↓ move, ← and → change the level, and
 Enter picks. A model Claude refused for your account says so until you pick it again.
 
@@ -62,15 +62,15 @@ To use a model the list doesn't have, type its ID under **Add a model ID** and p
 tiny call on it and saves it only if that works; otherwise it shows the provider's own words. An ID behind your proxy's
 routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed. For
 Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-neon`, `openai/cyber/gpt-7`). An added
-ID runs even when the provider's models list leaves it out.
+ID runs even when the provider's models list leaves it out. **Remove** beside an added ID takes it off the list.
 
 Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
-keeps running on it, and its row says so.
+keeps running on it, and its row says so; one on a company no longer connected says that instead.
 
 ### One bot's own {#bot-models}
 
 A bot can override either pick: **Settings › Bots** › *your bot* › Bot, under **AI**. Its pickers start on
-**Workspace's**, which says what the workspace's pick is; picked again, the bot follows the workspace's once more.
+**Workspace's**, which follows the workspace's pick; picked again, the bot follows the workspace's once more.
 
 To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its
 [Instructions](/docs/what-agents-are-told#instructions) under a **Models** heading. Your words win over fleetd's guide.

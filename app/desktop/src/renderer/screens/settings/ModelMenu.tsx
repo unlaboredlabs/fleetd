@@ -1,36 +1,34 @@
 // The one model menu every pick of what thinks opens (Leads, Agents, a bot's): a field that says the pick, and under
-// it a searchable list: Workspace's (a bot's), Auto, then the models switched on in Settings › AI by company, each its
-// name over a short plain hint. The row under the pointer or the keys shows the reasoning levels that model takes at
-// its end: a level picks the model at it; the row itself picks it at the level it had (the nearest it takes, else its
-// default). ↑/↓ move, ←/→ change the level, Enter picks, Esc closes. A pick on a model switched off since keeps its
-// row, saying so, so its level still changes.
+// it a searchable list: Workspace's (a bot's), Auto, then the models switched on in Settings › AI by company, each by
+// its name alone. The row under the pointer or the keys shows the reasoning levels that model takes at its end: a level
+// picks the model at it; the row itself picks it at the level it had (the nearest it takes, else its default). ↑/↓
+// move, ←/→ change the level, Enter picks, Esc closes. This menu's own pick on a model switched off since, or of a
+// company no longer connected, keeps its row under its company, saying which, so its level still changes; another
+// pick's such model isn't offered here.
 import { Check, ChevronDown, Search } from "lucide-react";
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { AiModel, AiPick, Effort } from "../../../shared/contracts";
 import { Popover, PopoverContent, PopoverTrigger, cx } from "../../ui";
-import { AUTO, companyName, EFFORT_WORD, effortsFor, guessCompany, modelKey, modelOf, nameOf, pickOf, WORKSPACE } from "./modelsModel";
+import { AUTO, companyName, EFFORT_WORD, effortsFor, guessCompany, modelKey, modelOf, nameOf, offWords, pickOf, WORKSPACE } from "./modelsModel";
 import m from "./modelMenu.module.css";
 
-type ModelEntry = { key: string; kind: "model"; name: string; hint: string | undefined; model: AiModel };
-type Entry = { key: string; kind: "workspace"; name: string; hint: string } | { key: string; kind: "auto"; name: string; hint: string } | ModelEntry;
+type ModelEntry = { key: string; kind: "model"; name: string; note: string | undefined; model: AiModel };
+type Entry = { key: string; kind: "workspace"; name: string } | { key: string; kind: "auto"; name: string } | ModelEntry;
 type Pinned = Extract<AiPick, { model: string }>;
 
-/** A level's word on its button: short enough that five fit beside a model's name. */
-const LEVEL_WORD: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "X-High", max: "Max" };
-
-/** Every word of `query` is in the entry's name, hint, company or id. */
+/** Every word of `query` is in the entry's name, company or id. */
 function matches(e: Entry, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/u).filter((w) => w !== "");
   if (words.length === 0) return true;
-  const hay = (e.kind === "model" ? [e.name, e.hint ?? "", companyName(e.model.company), e.model.id] : [e.name, e.hint]).join(" ").toLowerCase();
+  const hay = (e.kind === "model" ? [e.name, companyName(e.model.company), e.model.id] : [e.name]).join(" ").toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 
-/** The words a menu row says under a model's name. */
-function modelHint(model: AiModel): string | undefined {
-  if (model.off === true) return "Switched off in Settings › AI · still runs here";
+/** The quiet note a menu row says under a model's name: only why the model isn't offered as it is. */
+function modelNote(models: readonly AiModel[], model: AiModel): string | undefined {
+  if (model.off === true) return offWords(models, model);
   if (model.refused !== undefined) return "Refused for this workspace";
-  return model.hint;
+  return undefined;
 }
 
 export function ModelMenu(props: {
@@ -53,18 +51,21 @@ export function ModelMenu(props: {
 
   const entries = useMemo<Entry[]>(() => {
     const out: Entry[] = [];
-    if (props.workspace !== undefined) out.push({ key: WORKSPACE, kind: "workspace", name: "Workspace's", hint: props.workspace });
-    const auto = props.auto === "" ? "The strongest model that's on" : props.auto === "lead picks" ? "The lead picks per task" : `${props.auto} now`;
-    out.push({ key: AUTO, kind: "auto", name: "Auto", hint: auto });
-    const listed = [...models];
+    if (props.workspace !== undefined) out.push({ key: WORKSPACE, kind: "workspace", name: "Workspace's" });
+    out.push({ key: AUTO, kind: "auto", name: "Auto" });
+    // The hub lists every pick's model that is off; a menu offers only its own (the hub refuses a new pick on one).
+    const listed = models.filter((x) => x.off !== true || modelKey(x) === current);
     // A pin on a model the hub doesn't list now (its company signed out) still shows as what it is.
     if (pinned !== undefined && modelOf(models, pinned) === undefined) {
       const efforts = effortsFor(models, pinned);
       listed.push({ id: pinned.model, ...(pinned.fast ? { fast: true as const } : {}), name: nameOf(models, pinned), company: guessCompany(pinned.model), efforts, defaultEffort: pinned.reasoning, off: true });
     }
-    for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, hint: modelHint(model), model });
+    // The hub lists a pick's model that is off last: it goes under its own company's heading, after that company's models.
+    const order = [...new Set(listed.map((x) => x.company))];
+    listed.sort((a, b) => order.indexOf(a.company) - order.indexOf(b.company));
+    for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, note: modelNote(models, model), model });
     return out;
-  }, [models, pinned, props.auto, props.workspace]);
+  }, [models, pinned, current, props.workspace]);
   const shown = useMemo(() => entries.filter((e) => matches(e, query)), [entries, query]);
 
   // The row under the keys: the current pick's when the menu opens or the search empties, the first match as it narrows.
@@ -133,7 +134,12 @@ export function ModelMenu(props: {
     }
   };
 
-  const trigger = value === undefined ? "Workspace's" : pinned === undefined ? quiet("Auto", props.auto) : quiet(nameOf(models, pinned), EFFORT_WORD[pinned.reasoning]);
+  const trigger =
+    value === undefined
+      ? "Workspace's"
+      : pinned === undefined
+        ? quiet("Auto", props.auto)
+        : quiet(nameOf(models, pinned), effortsFor(models, pinned).length > 0 ? EFFORT_WORD[pinned.reasoning] : "");
   return (
     <Popover
       open={open}
@@ -209,7 +215,7 @@ export function ModelMenu(props: {
                 >
                   <span className={m.words}>
                     <span className={m.name}>{e.name}</span>
-                    {e.hint === undefined ? null : <span className={cx(m.hint, e.kind === "model" && e.model.refused !== undefined && m.refused)}>{e.hint}</span>}
+                    {e.kind !== "model" || e.note === undefined ? null : <span className={cx(m.hint, e.model.refused !== undefined && m.refused)}>{e.note}</span>}
                   </span>
                   {e.kind !== "model" || level === undefined ? null : i === lit && levels.length > 1 ? (
                     <span className={m.levels} role="group" aria-label={`${e.name}'s reasoning`}>
@@ -220,18 +226,18 @@ export function ModelMenu(props: {
                           tabIndex={-1}
                           className={m.level}
                           aria-pressed={l === level}
-                          aria-label={`${e.name} at ${EFFORT_WORD[l].toLowerCase()} reasoning`}
+                          aria-label={`${e.name} at ${EFFORT_WORD[l]} reasoning`}
                           title={`${EFFORT_WORD[l]} reasoning`}
                           onClick={(ev) => {
                             ev.stopPropagation();
                             pick(e, l);
                           }}
                         >
-                          {LEVEL_WORD[l]}
+                          {EFFORT_WORD[l]}
                         </button>
                       ))}
                     </span>
-                  ) : selected ? (
+                  ) : selected && levels.length > 0 ? (
                     <span className={m.levelWord}>{EFFORT_WORD[level]}</span>
                   ) : null}
                   <span className={m.tick} aria-hidden>

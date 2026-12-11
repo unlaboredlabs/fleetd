@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // Models: Leads and Agents, each one menu: Auto first, then the models switched on by company, searchable, the lit
-// row's reasoning levels at its end (only those it takes). A bot's start at Workspace's and go back to it; a member
-// reads them in words; a pin on a model switched off since keeps running and says so quietly.
+// row's reasoning levels at its end (only those it takes), each row its name alone. A bot's start at Workspace's and go
+// back to it; a member reads them in words; a pin on a model switched off since keeps running and says so quietly, in
+// its own menu only, and one on a company no longer connected says that.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { AiBotPicks, AiModel, AiPick, AiPicksGetOutput } from "../../../shared/contracts";
@@ -26,7 +27,10 @@ const MODELS: AiModel[] = [
 ];
 /** A model switched off in Settings › AI that a pick still names: ai_picks_get lists it only then. */
 const OFF: AiModel = { company: "claude", id: "claude-opus-5", name: "Opus 5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", off: true };
+/** A model of a company no longer connected that a pick still names. */
+const GONE: AiModel = { company: "google", id: "gemini-3-neon", name: "Gemini 3 Neon", efforts: ["low", "medium", "high"], defaultEffort: "high", off: true };
 
+let models: AiModel[];
 let role: "owner" | "member";
 let workspace: { leads: AiPick; agents: AiPick };
 let bot: AiBotPicks;
@@ -35,6 +39,7 @@ let restarting: boolean;
 const dom = domRoot({
   before: () => {
     role = "owner";
+    models = MODELS;
     workspace = { leads: { auto: true }, agents: { auto: true } };
     bot = {};
     restarting = false;
@@ -45,7 +50,7 @@ const view = (withBot: boolean): AiPicksGetOutput => ({
   ...workspace,
   ...(withBot ? { bot, ...(restarting ? { leadRestarting: true as const } : { leadRestart: true as const }) } : {}),
   autoLead: { model: "claude-opus-5-5" },
-  models: [...MODELS, ...([workspace.leads, workspace.agents].some((p) => "model" in p && p.model === OFF.id) ? [OFF] : [])],
+  models: [...models, ...[OFF, GONE].filter((m) => [workspace.leads, workspace.agents].some((p) => "model" in p && p.model === m.id))],
 });
 
 const answer = (tool: string, input: unknown) => {
@@ -109,7 +114,7 @@ const must = (el: HTMLElement | undefined): HTMLElement => {
 };
 /** A row's name: its first line. */
 const nameOf = (o: HTMLElement): string => o.firstElementChild?.firstElementChild?.textContent ?? "";
-/** A row's hint: its second line. */
+/** A row's note: its second line, only for a model not offered as it is. */
 const hintOf = (o: HTMLElement): string => o.firstElementChild?.children[1]?.textContent ?? "";
 const choose = async (label: string, name: string) => {
   await open(label);
@@ -145,6 +150,7 @@ const row = (part: string): string => {
   r.querySelectorAll("[data-hint]").forEach((h) => h.remove());
   return r.textContent;
 };
+const headings = () => [...document.querySelectorAll("[role='listbox'] > [role='presentation']")].map((g) => g.textContent);
 const sets = (calls: Call[]) => calls.filter((c) => c.tool === "ai_picks_set").map((c) => c.input);
 
 it("lists Auto first, then only the models the hub lists, by company, and pins one at a level the lit row offers", async () => {
@@ -153,20 +159,20 @@ it("lists Auto first, then only the models the hub lists, by company, and pins o
   // At rest Auto says what it runs on now.
   expect(picker("Leads think with")?.textContent).toBe("Auto · Opus 5.5");
   expect(await open("Leads think with")).toEqual(["Auto", "Opus 5.5", "Opus 5.5 Fast", "Gemini 4 Argon", "GPT-6.2 Luna"]);
-  expect(hintOf(must(rows()[0]))).toBe("Opus 5.5 now");
-  expect([...document.querySelectorAll("[role='listbox'] > [role='presentation']")].map((g) => g.textContent)).toEqual(["Claude", "Google Antigravity", "OpenAI"]);
+  expect(rows().map(hintOf)).toEqual(["", "", "", "", "Refused for this workspace"]);
+  expect(headings()).toEqual(["Claude", "Google Antigravity", "OpenAI"]);
   expect(hintOf(must(rows()[4]))).toBe("Refused for this workspace");
   await click(must(rows().find((o) => nameOf(o) === "Gemini 4 Argon")));
   for (let i = 0; i < 3; i++) await settle();
   expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } }]);
-  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · High");
+  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · high");
   // Opened again, the pick is the lit row, its levels only the three it takes.
   await open("Leads think with");
   const levels = [...document.querySelectorAll<HTMLButtonElement>("[role='option'][aria-selected='true'] button")];
   expect(levels.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
-    ["Low", "false"],
-    ["Medium", "false"],
-    ["High", "true"],
+    ["low", "false"],
+    ["medium", "false"],
+    ["high", "true"],
   ]);
   await click(must(levels[0]));
   for (let i = 0; i < 3; i++) await settle();
@@ -183,7 +189,7 @@ it("keeps the reasoning level, the nearest the new model takes, when the model c
   expect(sets(calls).at(-1)).toEqual({ part: "agents", pick: { model: "claude-opus-5-5", fast: true, reasoning: "high" } });
 });
 
-it("searches by name, hint or company, and picks with the keys at a level moved with the arrows", async () => {
+it("searches by name or company, and picks with the keys at a level moved with the arrows", async () => {
   const calls: Call[] = [];
   await render(<WorkspaceModels />, calls);
   await open("Leads think with");
@@ -195,7 +201,7 @@ it("searches by name, hint or company, and picks with the keys at a level moved 
   await type("fast");
   expect(rows().map(nameOf)).toEqual(["Opus 5.5 Fast"]);
   await type("");
-  // Auto is lit (the pick); down to Opus 5.5, its level down one from High, and Enter.
+  // Auto is lit (the pick); down to Opus 5.5, its level down one from high, and Enter.
   await key("ArrowDown");
   await key("ArrowLeft");
   await key("Enter");
@@ -208,7 +214,7 @@ it("shows a member the picks in words, no menus", async () => {
   workspace = { ...workspace, leads: { model: "claude-opus-5-5", reasoning: "xhigh" } };
   await render(<WorkspaceModels />);
   expect(picker("Leads think with")).toBeNull();
-  expect(row("leads")).toBe("LeadsOpus 5.5 · Extra high reasoning");
+  expect(row("leads")).toBe("LeadsOpus 5.5 · xhigh reasoning");
   expect(row("agents")).toBe("AgentsAuto · lead picks");
 });
 
@@ -216,15 +222,27 @@ it("keeps a pin on a model switched off since, saying so quietly, and lets its l
   workspace = { ...workspace, leads: { model: "claude-opus-5", reasoning: "high" } };
   const calls: Call[] = [];
   await render(<WorkspaceModels />, calls);
-  expect(picker("Leads think with")?.textContent).toBe("Opus 5 · High");
-  expect(row("leads")).toContain("Switched off in Settings › AI · still runs here");
+  expect(picker("Leads think with")?.textContent).toBe("Opus 5 · high");
+  expect(row("leads")).toContain("Off in Settings › AI · still runs here");
   expect(dom.host.querySelector("[data-pick='leads'] [role='alert']")).toBeNull();
-  await open("Leads think with");
-  const off = rows().find((o) => nameOf(o) === "Opus 5");
-  expect(off === undefined ? "" : hintOf(off)).toBe("Switched off in Settings › AI · still runs here");
+  // Under Claude's own heading, not a second one after OpenAI.
+  expect(await open("Leads think with")).toEqual(["Auto", "Opus 5.5", "Opus 5.5 Fast", "Opus 5", "Gemini 4 Argon", "GPT-6.2 Luna"]);
+  expect(headings()).toEqual(["Claude", "Google Antigravity", "OpenAI"]);
+  expect(hintOf(must(rows().find((o) => nameOf(o) === "Opus 5")))).toBe("Off in Settings › AI · still runs here");
   await key("ArrowRight");
   await key("Enter");
   expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "claude-opus-5", reasoning: "xhigh" } }]);
+  // Agents' menu doesn't offer it: the hub would refuse a new pick on it.
+  expect(await open("Agents think with")).not.toContain("Opus 5");
+});
+
+it("says a pin's company isn't connected, rather than that its model is off", async () => {
+  models = MODELS.filter((m) => m.company !== "google");
+  workspace = { ...workspace, leads: { model: "gemini-3-neon", reasoning: "high" } };
+  await render(<WorkspaceModels />);
+  expect(row("leads")).toContain("Google Antigravity isn't connected");
+  await open("Leads think with");
+  expect(hintOf(must(rows().find((o) => nameOf(o) === "Gemini 3 Neon")))).toBe("Google Antigravity isn't connected");
 });
 
 it("gives a bot Workspace's first, its own pin, and back to the workspace's", async () => {
@@ -233,7 +251,7 @@ it("gives a bot Workspace's first, its own pin, and back to the workspace's", as
   await render(<BotModels projectRef={BOT} />, calls);
   expect(picker("Agents think with")?.textContent).toBe("Workspace's");
   expect((await open("Agents think with")).slice(0, 2)).toEqual(["Workspace's", "Auto"]);
-  expect(hintOf(must(rows()[0]))).toBe("Opus 5.5 · High reasoning");
+  expect(hintOf(must(rows()[0]))).toBe("");
   await click(must(rows()[1]));
   for (let i = 0; i < 3; i++) await settle();
   expect(sets(calls)).toEqual([{ ...BOT, part: "agents", pick: { auto: true } }]);

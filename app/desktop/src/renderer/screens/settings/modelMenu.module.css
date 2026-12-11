@@ -1,8 +1,8 @@
 /* The model menu (ModelMenu.tsx): a field that says the pick, and under it a search over the models switched on, by
-   company, each its name over a short hint, the reasoning levels at the end of the row under the pointer or the keys.
+   company, each by its name (a quiet note under it only for one not offered as it is), the reasoning levels at the end of the row under the pointer or the keys.
    The menu is the app's one kind (Overlay.module.css): the same surface, rows, group labels and tick. */
 
-/* A Select's trigger (Overlay.module.css .trigger), one field wide enough for "GPT-6.2 Sol · Extra high". */
+/* A Select's trigger (Overlay.module.css .trigger), one field wide enough for "GPT-6.2 Sol · xhigh". */
 .trigger {
   display: inline-flex;
   align-items: center;
@@ -50,7 +50,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* What follows the pick's word in the field and the row ("· High", "· Opus 5.5 now"). */
+/* What follows the pick's word in the field and the row ("· high", "· Opus 5.5"). */
 .more {
   color: var(--quiet);
 }
@@ -122,13 +122,13 @@
   text-align: center;
 }
 
-/* A row: its name over its hint, the levels or the chosen level at its end, then the tick's column. */
+/* A row: its name (over its note), the levels or the chosen level at its end, then the tick's column. */
 .row {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: 44px;
-  padding: 5px var(--space-2);
+  min-height: 34px;
+  padding: 4px var(--space-2);
   border-radius: var(--radius-sm);
   cursor: default;
   user-select: none;

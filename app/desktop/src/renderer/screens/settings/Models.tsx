@@ -14,7 +14,7 @@ import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
 import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
-import { autoWords, modelOf, pickWords } from "./modelsModel";
+import { autoWords, modelOf, offWords, pickWords } from "./modelsModel";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 import s from "./settings.module.css";
 
@@ -179,13 +179,13 @@ function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) 
 }
 
 /**
- * A pick's row's line: why the last change didn't take, in the danger's tone; else, quietly, that its model is switched
- * off in Settings › AI and still runs here.
+ * A pick's row's line: why the last change didn't take, in the danger's tone; else, quietly, why its model isn't offered
+ * now (off in Settings › AI, or its company not connected).
  */
 function rowLine(view: AiPicksGetOutput, pick: AiPick | undefined, problem: string | undefined): { line?: string; lineTone?: "danger" } {
   if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
-  const off = pick !== undefined && "model" in pick && modelOf(view.models, pick)?.off === true;
-  return off ? { line: "Switched off in Settings › AI · still runs here" } : {};
+  const model = pick !== undefined && "model" in pick ? modelOf(view.models, pick) : undefined;
+  return model?.off === true ? { line: offWords(view.models, model) } : {};
 }
 
 /** The menu for one of a view's picks. With `workspace` (a bot's), its first entry is Workspace's; `value` undefined is that one, and picking it gives null. */
