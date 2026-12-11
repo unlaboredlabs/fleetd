@@ -1,11 +1,11 @@
 // The review council's rules, without the database or GitHub (panel.ts and service.ts run them): which PRs get the
 // council (`riskOf`), how findings dedupe and vote (`mergeCouncil`), CI-owned and unchanged-code enforcement, and the
 // round, repeat and size limits. Pure, so the hub and fleetd cloud share one deterministic pass.
-import type { AiCompany, AiModel, ReviewLevel } from "../../shared/contracts.ts";
+import type { AiCompany, ReviewLevel } from "../../shared/contracts.ts";
 import { companyOf, shortName } from "../../shared/ai_models.ts";
 import { matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
 import { oneLine } from "./rules.ts";
-import { checkModelFor, type CouncilMember, lowRiskReviewer } from "./second.ts";
+import { checkModelFor, type CouncilMember } from "./second.ts";
 import type { CheckVerdict, MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** A review task's lane: a company council member, the single low-risk reviewer, or a proof lane (breaker / check). */
@@ -40,6 +40,10 @@ export const LANE_WORDS: Record<Lane, string> = {
 
 /** Hard round limit before stopping and waking the bot's lead. */
 export const MAX_ROUNDS = 3;
+
+/** A blocker's proof answer when no model could check it (its proof couldn't start, or no picked model can run one):
+ * the blocker stands as a must-fix, never refuted unchecked. */
+export const UNCHECKED = "no model could check it, so it stands";
 
 /** Legacy constant kept for imports; person paths now trigger the council at any size. */
 export const RISKY_KIND_LINES = 50;
@@ -1107,6 +1111,10 @@ export function mergeCouncil(
     const need: ProofNeed = { kind: connectedCompanies > 1 ? "check" : "breaker", excludeCompany: finderCompany };
 
     if (proof?.outcome === "upheld") {
+      if (proof.why === UNCHECKED) {
+        const mustFixId = inheritEarlierId();
+        return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "upheld", proof };
+      }
       if (proof.outOfScope === true) {
         return { ...base, bucket: "followup", counts: false, why: "out_of_scope", proof };
       }
@@ -1217,23 +1225,25 @@ export type CheckBatch = {
 /**
  * Plans checker agent(s) for a round's pending single-company findings (`needsProof`):
  * - Assigns short prompt ids (`F1`, `F2`, ...) within each batch.
- * - Prefers ONE checker for the whole round on the same model per-finding checks use:
- *   - 1 company connected (breaker mode): one breaker on `lowRiskReviewer(models)`.
- *   - 2+ companies connected with a company disjoint from all finders: one cross-company checker on
- *     `checkModelFor(models, allFinderCompanies)`.
- *   - Only when every connected company simultaneously raised unproved blockers: groups by each item's
+ * - Prefers ONE checker for the whole round on the same model per-finding checks use, from the picked `members`:
+ *   - 1 company picked (breaker mode): one breaker on the first member.
+ *   - 2+ companies picked with a company disjoint from all finders: one cross-company checker on
+ *     `checkModelFor(members, allFinderCompanies)`.
+ *   - Only when every picked company simultaneously raised unproved blockers: groups by each item's
  *     cross-company `checkModelFor` (at most 2 checkers) so every upheld blocker still passes cross-company proof.
+ * With no member picked, no checker.
  */
 export function planChecks(
   pending: readonly (Merged & { needsProof: ProofNeed })[],
-  models: readonly AiModel[],
+  members: readonly CouncilMember[],
 ): CheckBatch[] {
-  if (pending.length === 0) return [];
+  const first = members[0];
+  if (pending.length === 0 || first === undefined) return [];
   const withIds = (items: readonly (Merged & { needsProof: ProofNeed })[]) =>
     items.map((m, idx) => ({ ...m, checkId: `F${idx + 1}` }));
 
   if (pending.every((m) => m.needsProof.kind === "breaker")) {
-    return [{ kind: "breaker", member: lowRiskReviewer(models), items: withIds(pending) }];
+    return [{ kind: "breaker", member: first, items: withIds(pending) }];
   }
 
   const allExcluded: AiCompany[] = [];
@@ -1241,7 +1251,7 @@ export function planChecks(
     const cos = m.companies.length > 0 ? m.companies : [m.needsProof.excludeCompany];
     for (const c of cos) if (!allExcluded.includes(c)) allExcluded.push(c);
   }
-  const single = checkModelFor(models, allExcluded);
+  const single = checkModelFor(members, allExcluded);
   if (single !== undefined) {
     return [{ kind: "check", member: single, items: withIds(pending) }];
   }
@@ -1249,9 +1259,9 @@ export function planChecks(
   const groups = new Map<string, { kind: "breaker" | "check"; member: CouncilMember; items: (Merged & { needsProof: ProofNeed })[] }>();
   for (const m of pending) {
     const exclude = m.companies.length > 0 ? m.companies : [m.needsProof.excludeCompany];
-    const checker = m.needsProof.kind === "check" ? checkModelFor(models, exclude) : undefined;
+    const checker = m.needsProof.kind === "check" ? checkModelFor(members, exclude) : undefined;
     const kind: "breaker" | "check" = checker === undefined ? "breaker" : "check";
-    const member = checker ?? lowRiskReviewer(models);
+    const member = checker ?? first;
     const key = `${kind}:${member.company}:${member.model}`;
     let g = groups.get(key);
     if (!g) {
