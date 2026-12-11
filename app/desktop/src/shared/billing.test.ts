@@ -25,6 +25,7 @@ describe("the service's billing answer", () => {
     expect(free.free).toEqual(given);
     expect(freeLine(free, SAMPLE_NOW)).toBe("$0.62 of your free $1 left · ends Nov 18");
     expect(freeSpent(free)).toBe(false);
+    expect(freeLine({ ...free, free: { ...given, leftCents: 100 } }, SAMPLE_NOW)).toBe("Free $1 of computer time · ends Nov 18");
     // Get started's run step: untouched, then what is left.
     expect(freeRunWord({ ...given, leftCents: 100 })).toBe("free $1 to start");
     expect(freeRunWord(given)).toBe("$0.62 of your free $1 left");

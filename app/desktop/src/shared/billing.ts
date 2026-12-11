@@ -395,14 +395,16 @@ export const expiringSoon = (state: BillingState, nowMs: number): { cents: numbe
 };
 
 /**
- * Credits' line on a workspace on its free $1 alone: "$0.62 of your free $1 left · ends Jan 10", "Your free $1 is used
- * up" once spent, "Your free $1 has ended" once it lapsed; null without one, where credits read as ever.
+ * Credits' line on a workspace on its free $1 alone: "Free $1 of computer time · ends Jan 10" untouched, "$0.62 of your
+ * free $1 left · ends Jan 10" once some is used, "Your free $1 is used up" once spent, "Your free $1 has ended" once it lapsed; null without one, where credits read as ever.
  */
 export const freeLine = (state: BillingState, nowMs: number): string | null => {
   const f = state.free ?? null;
   if (f === null) return null;
   const grant = money(f.grantCents, state.currency);
-  if (f.leftCents > 0) return `${money(f.leftCents, state.currency)} of your free ${grant} left${f.expires === null ? "" : ` · ends ${dayWord(f.expires, nowMs)}`}`;
+  const ends = f.expires === null ? "" : ` · ends ${dayWord(f.expires, nowMs)}`;
+  if (f.leftCents >= f.grantCents) return `Free ${grant} of computer time${ends}`;
+  if (f.leftCents > 0) return `${money(f.leftCents, state.currency)} of your free ${grant} left${ends}`;
   return f.expires !== null && Date.parse(f.expires) <= nowMs ? `Your free ${grant} has ended` : `Your free ${grant} is used up`;
 };
 
