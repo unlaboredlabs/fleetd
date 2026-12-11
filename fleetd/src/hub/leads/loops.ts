@@ -3,6 +3,8 @@
 // and `close` calls, project_get's lead fields, and the loops: project removals, the leads of orders that wait for
 // their machine, and leads whose node cut their turn off.
 import { resumeIntros } from "../projects/intro.ts";
+import { leadProfileOf, picks } from "../projects/picks.ts";
+import { shortName } from "../../shared/ai_models.ts";
 import type { HubEventType, ProjectRef } from "../../shared/contracts.ts";
 import { leadWakes } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
@@ -32,7 +34,7 @@ import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
-import { DECLINED_LINE, end, failedLine, failedTurn, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
+import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { leadWiring } from "./ports.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "./stored.ts";
@@ -304,7 +306,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       chat(hub).activity(failed.project, {
         kind: "lead",
         tone: "danger",
-        label: failedLine(failed.message, account?.kind === "hub"),
+        label: failedLine(failed.message, account?.kind === "hub", leadModel(hub, failed.project)),
         endsWait: true,
         source: `lead_failed:${failed.runId ?? e.seq}`,
       });
@@ -416,3 +418,17 @@ export const STALL_RESTARTS_MAX = 2;
 /** The chat's line once a lead stalled again past STALL_RESTARTS_MAX: what's wrong, and what the person can do. */
 export const stuckLine = (machine: string): string =>
   `The lead keeps stalling on ${machine}, so fleetd stopped starting it again. Restart the lead from the bot's settings to try once more, or check ${machine}.`;
+
+/** The model a bot's lead runs on and where it was chosen, for a failed turn's line; undefined when not read. */
+function leadModel(hub: Hub, r: ProjectRef): LeadModel | undefined {
+  try {
+    const p = leadProfileOf(hub, r);
+    if (p.model === undefined) return undefined;
+    const pinned = picks(hub);
+    const own = pinned.get(r, "leads");
+    const chosen = own !== undefined ? ("model" in own ? "bot" : "auto") : "model" in pinned.resolved(undefined, "leads") ? "workspace" : "auto";
+    return { name: shortName(p.model, p.fast === true), chosen };
+  } catch {
+    return undefined;
+  }
+}

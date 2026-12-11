@@ -139,6 +139,18 @@ function asInvalid<T>(fn: () => T): T {
   }
 }
 
+/** The workspace's GitHub token a `repo_clone` carries, opened; undefined when it carries none or it doesn't open (the
+ * clone then goes through this machine's own login, as before). */
+function cloneToken(sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+  if (sealed === undefined) return undefined;
+  try {
+    return opened(sealed, "the workspace's GitHub token", boxKey);
+  } catch (error) {
+    console.warn(`${new Date().toISOString()} WARN a clone goes without the workspace's GitHub token: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
 /** The 1Password helper's answer with the token masked out of any error: the helper may echo what it was given. */
 async function withToken<T>(home: string, token: string, ask: (op: OnePassword) => Promise<T>): Promise<{ ok: T } | { error: string }> {
   const helper = new OnePassword(home, token);
@@ -432,7 +444,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         return { kind: "model_test", ok: false, error: (error as Error).message };
       }
     case "repo_clone":
-      await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }));
+      await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }), cloneToken(call.token, ctx.boxKey));
       return { kind: "repo_facts", ...(await inspect(call.dest)) };
     case "gh_repo_list":
       return { kind: "gh_repos", ...(await ghRepoList()) };

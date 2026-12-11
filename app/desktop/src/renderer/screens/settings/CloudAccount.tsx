@@ -62,7 +62,7 @@ export function CloudAccountSettings() {
           step.at === "finishing"
             ? "Connecting your workspaces…"
             : waiting
-              ? "Finish signing in in your browser."
+              ? "Continue in your browser."
               : state.email === null
                 ? "Not signed in."
                 : ended.length > 0
@@ -136,22 +136,6 @@ export function CloudAccountSettings() {
           }}
         />
       )}
-      <Dialog
-        open={step.at === "arrived"}
-        onOpenChange={(open) => {
-          if (!open) signIn.notMe();
-        }}
-        title={step.at === "arrived" ? `Signed in as ${step.arrival.email}` : ""}
-        description="Not you? Sign out."
-        footer={
-          <>
-            <Button onClick={signIn.notMe}>Sign out</Button>
-            <Button variant="primary" onClick={signIn.confirm}>
-              Continue
-            </Button>
-          </>
-        }
-      />
       <Dialog
         open={invitation !== undefined}
         onOpenChange={(open) => {

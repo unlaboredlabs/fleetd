@@ -3,7 +3,7 @@
 // agreed with fleetd-cloud's side (the docs' Web app page has it too, docs/site/src/content/docs/web-app.md):
 //   GET  /web/session              200 { email, teams: [{ id, name, url }], invitations? } or 401 when signed out
 //   GET  /web/sign-in?return=<path> a top-level navigation: WorkOS's sign-in, then back to <path> signed in
-//                                  (&screen_hint=sign-up, Make an account's: WorkOS's sign-up form, once the cloud passes it on)
+//                                  (&screen_hint=sign-up, Make an account's and the site's Sign up: WorkOS's sign-up form)
 //   POST /web/sign-out             204
 //   POST /web/accept { accept }    200 { team }: an invitation joined
 //   POST /t/<team>/web/frames      200 { url }: an HTML report's page, served on the team's own address
@@ -170,6 +170,26 @@ export const signInPath = (back: string, signUp = false, email?: string): string
   if (email !== undefined && email !== "") q.set("email", email);
   const query = q.toString();
   return query === "" ? "/web/sign-in" : `/web/sign-in?${query}`;
+};
+
+/**
+ * The door the site opened the app by (fleetd.sh's Sign up and Sign in: `/?sign-up`, `/?sign-in`), and the address
+ * without it. Signed out, the page goes straight on to WorkOS's sign-up or sign-in form, never a welcome that asks
+ * again; signed in, the app opens as it would anyway.
+ */
+export const doorOf = (address: string): { door: "sign-up" | "sign-in" | null; rest: string } => {
+  const hash = address.indexOf("#");
+  const before = hash === -1 ? address : address.slice(0, hash);
+  const after = hash === -1 ? "" : address.slice(hash);
+  const mark = before.indexOf("?");
+  if (mark === -1) return { door: null, rest: address };
+  const q = new URLSearchParams(before.slice(mark + 1));
+  const door = q.has("sign-up") ? "sign-up" : q.has("sign-in") ? "sign-in" : null;
+  if (door === null) return { door, rest: address };
+  q.delete("sign-up");
+  q.delete("sign-in");
+  const left = q.toString();
+  return { door, rest: `${before.slice(0, mark)}${left === "" ? "" : `?${left}`}${after}` };
 };
 
 /** A team's own paths on this origin: `/t/<team>…`. */

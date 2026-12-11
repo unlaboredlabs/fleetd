@@ -2,7 +2,7 @@
 // store, so any screen can open the palette (`openPalette("1 ")` from a "Reply" button) without a provider.
 
 import { useSyncExternalStore } from "react";
-import { frecency, noteUse, type Frecency, type Use } from "./rank";
+import { frecency, noteUse, type Frecency, type Use } from "./frecency";
 
 export type Overlay = { readonly kind: "none" } | { readonly kind: "palette"; readonly query: string; readonly seq: number } | { readonly kind: "shortcuts" };
 

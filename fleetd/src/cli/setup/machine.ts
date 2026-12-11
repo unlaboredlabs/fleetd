@@ -416,10 +416,13 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     throw Stop.fail(`machine add copies the running fleetd to the machine, and ${exe} is unreadable: ${(error as Error).message}`);
   }
   const gitIdentity = a.gitIdentity ?? state?.gitIdentity;
+  // setup.json marks an author it derived (cli/common.ts once it keeps the field); one given here never is.
+  const derived = a.gitIdentity === undefined && (state as { gitIdentityDerived?: unknown } | undefined)?.gitIdentityDerived === true;
   const input: MachineAddInput = {
     machineId,
     hubUrl,
     ...(gitIdentity === undefined ? {} : { gitIdentity }),
+    ...(derived ? { gitIdentityDerived: true } : {}),
     binaryDigest: new Bun.CryptoHasher("sha256").update(binary).digest("hex"),
     binaryTarget: localTarget(),
     // As the Rust binary names it: its crate version.
@@ -428,6 +431,8 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     service: !a.noService,
     ...(a.claudeConfigDir === undefined ? {} : { claudeConfigDir: a.claudeConfigDir }),
     mac: a.mac,
+    // A machine joining by itself sets up Claude Code only when its workspace runs Claude (fleetd init --join).
+    ...(joining ? { claudeLater: true } : {}),
   };
   const again =
     a.enroll.kind === "token"
@@ -693,11 +698,13 @@ export async function execute(
     }
     progress.say(`${r.machineId} is online.`);
   }
+  // "" when the machine has no Claude Code yet (a join, `claudeLater`): fleetd init --join installs it if the workspace
+  // runs Claude, and asks about its login then.
   const claude = facts.claude ?? "";
   const ok =
-    r.input.mac || loggedIn((await runner.run(r.target, loginStatusCommand(plan.layout, claude, r.claudeConfigDir))).stdout);
+    r.input.mac || (claude !== "" && loggedIn((await runner.run(r.target, loginStatusCommand(plan.layout, claude, r.claudeConfigDir))).stdout));
   const notes = [...plan.notes];
-  if (!ok) {
+  if (!ok && claude !== "" && !r.input.mac) {
     const login = loginCommand(claude, r.claudeConfigDir);
     notes.push(
       `claude on ${machineId} is not logged in, so agents can't start there. Fix: ${r.local ? login : `ssh -t ${r.host} ${q(login)}`}`,

@@ -90,3 +90,21 @@ test("a failed step's own fix shows, not the join's fallback", () => {
   expect(out).not.toContain("join line again");
   expect(splitFix("why. Fix: do it.")).toEqual(["why", "do it"]);
 });
+
+test("Connect GitHub's Enter-to-skip never reads stdin's stream (macOS kqueue), and the trip ends by its own clock", async () => {
+  const home = scratch();
+  const ran = await child(
+    `${kqueueStdin}
+const { seedHubDb } = await import(${JSON.stringify(join(import.meta.dir, "../helpers.ts"))});
+const { githubOneTrip } = await import(${JSON.stringify(join(import.meta.dir, "../../src/cli/github_app.ts"))});
+seedHubDb(${JSON.stringify(home)});
+const said = [];
+const trip = await githubOneTrip(${JSON.stringify(home)}, { interactive: true, say: (l) => said.push(l), open: () => false, waitMs: 1000, name: "fleetd on devbox" });
+console.log(JSON.stringify(trip));
+`,
+    new Blob([""]),
+  );
+  expect(ran.stderr).not.toContain("kqueue");
+  expect(ran.stdout).toContain(`"line":"GitHub didn't finish in time."`);
+  expect(ran.exit).toBe(0);
+}, 20_000);

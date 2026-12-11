@@ -1,52 +1,69 @@
-// Creating the hub's own GitHub App (D190): main listens on a loopback
-// port, asks the hub for the App's manifest with that port's /created as where GitHub sends the admin back
-// (github_app_manifest), and opens its own page there in the browser, which posts the manifest to GitHub. The admin
-// presses Create on GitHub; GitHub comes back with a code, and main hands it to github_app_create, so the hub trades
-// it for the App's keys, which never reach this computer. It works on any hub, plain HTTP included. One at a time: a
-// new one, or Cancel, ends the one waiting.
-import { randomBytes } from "node:crypto";
+// Connect GitHub on a self-hosted workspace, in one trip (shared/githubTrip.ts): main listens on a loopback port and
+// opens it in the browser, which goes on to GitHub to make the workspace's own App (D190), install it on the
+// repositories the admin picks, and sign them in to it (D187). GitHub's codes come back to that port, and main hands
+// each to the hub (github_app_create, github_connect), which trades them with what never reaches this computer: the
+// App's keys and client secret. A trip on a workspace whose App is made starts at its install page, or its sign-in.
+// It works on any hub, plain HTTP included. One at a time: a new one, or Cancel, ends the one waiting.
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { GithubAppManifestOutput, ToolInput } from "../shared/contracts";
+import type { GithubAppCreateOutput, GithubAppGetOutput, GithubAppManifestOutput, GithubConnectOutput, ToolInput } from "../shared/contracts";
 import type { CallOutcome, HubError } from "../shared/hub";
 import type { GithubAppRequest } from "../shared/ipc";
-import { landing } from "./loopback";
+import { githubTrip, type Trip, TRIP_LINES, TRIP_MS, type TripCalls, type TripEnd, type TripReply, tripStart } from "../shared/githubTrip";
 
-/** How long GitHub's form may take: reading it, renaming the App, signing in. */
-export const WAIT_MS = 15 * 60_000;
+export { postPage } from "../shared/githubTrip";
 
-type Call = <T extends "github_app_manifest" | "github_app_create">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>;
+/** How long the trip may take: reading GitHub's pages, picking repositories, signing in. */
+export const WAIT_MS = TRIP_MS;
+
+type Tool = "github_app_get" | "github_app_manifest" | "github_app_create" | "github_connect" | "github_app_test";
+type Call = <T extends Tool>(tool: T, input: ToolInput<T>) => Promise<CallOutcome>;
 
 const failed = (code: string, message: string, fix?: string): { ok: false; error: HubError } => ({
   ok: false,
   error: { code, message, ...(fix === undefined ? {} : { fix }) },
 });
 
-const escape = (text: string): string => text.replace(/[&<>"']/gu, (c) => `&#${String(c.charCodeAt(0))};`);
+let pending: { readonly end: (end: TripEnd) => void } | undefined;
 
-/** The page the browser opens first: it posts the manifest to GitHub at once, with a button in case scripts are off. */
-export const postPage = (postTo: string, state: string, manifest: string): string =>
-  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>fleetd</title>` +
-  `<body style="margin:0;height:90vh;display:grid;place-items:center;font:14px/1.5 system-ui,sans-serif;color:#444;background:#fafafa">` +
-  `<form id="f" method="post" action="${escape(`${postTo}?state=${encodeURIComponent(state)}`)}" style="max-width:28rem;padding:0 1.5rem">` +
-  `<input type="hidden" name="manifest" value="${escape(manifest)}">` +
-  `<p style="margin:0 0 .5rem">Taking you to GitHub to create the workspace&#39;s App…</p><button>Continue to GitHub</button></form>` +
-  `<script>document.getElementById("f").submit()</script></body>`;
+/** Stops waiting for the trip under way, if any. */
+export const cancelGithubApp = (): void => pending?.end({ kind: "cancelled", line: TRIP_LINES.cancelled });
 
-type Answer = { kind: "code"; code: string } | { kind: "cancelled" } | { kind: "timeout" };
-
-let pending: { readonly end: (answer: Answer) => void } | undefined;
-
-/** Stops waiting for the App under way, if any. */
-export const cancelGithubApp = (): void => pending?.end({ kind: "cancelled" });
-
-const send = (res: ServerResponse, status: number, html: string): void => {
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-  res.end(html);
+const send = (res: ServerResponse, reply: TripReply): void => {
+  if ("redirect" in reply) {
+    res.writeHead(302, { location: reply.redirect, "cache-control": "no-store" });
+    res.end();
+    return;
+  }
+  res.writeHead(reply.status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.end(reply.html);
 };
 
+/** The hub's calls the trip makes, through `call`. */
+const tripCalls = (call: Call): TripCalls => ({
+  manifest: async (input) => {
+    const out = await call("github_app_manifest", input);
+    if (!out.ok) return { ok: false, message: out.error.message };
+    const m = out.output as GithubAppManifestOutput;
+    return { ok: true, postTo: m.postTo, manifest: m.manifest };
+  },
+  create: async (code) => {
+    const out = await call("github_app_create", { code });
+    if (!out.ok) return { ok: false, message: out.error.message };
+    const made = out.output as GithubAppCreateOutput;
+    return { ok: true, app: made.app, installUrl: made.installUrl ?? `${made.app.htmlUrl}/installations/new` };
+  },
+  connect: async (code, verifier, redirectUri) => {
+    const out = await call("github_connect", { code, redirectUri, ...(verifier === undefined ? {} : { codeVerifier: verifier }) });
+    if (!out.ok) return { ok: false, message: out.error.message };
+    return { ok: true, me: (out.output as GithubConnectOutput).me };
+  },
+});
+
 /**
- * Runs one creation and answers as github_app_create does. `open` shows a page in the browser; `call` is the hub's.
+ * Runs one trip and answers with github_app_get's output once it is connected, or a failure whose code is how it ended
+ * (`cancelled`, `taken`, `approval`, `timeout`, `failed`) and whose message is one plain line. `open` shows a page in
+ * the browser; `call` is the hub's.
  */
 export const createGithubApp = async (
   request: GithubAppRequest,
@@ -55,86 +72,84 @@ export const createGithubApp = async (
   waitMs: number = WAIT_MS,
 ): Promise<CallOutcome> => {
   cancelGithubApp();
-  let ended: Answer | undefined;
-  let end: (answer: Answer) => void = () => undefined;
-  const answer = new Promise<Answer>((resolve) => {
-    end = (a) => {
-      ended ??= a;
-      resolve(a);
+  let ended: TripEnd | undefined;
+  let finish: (end: TripEnd) => void = () => undefined;
+  const over = new Promise<TripEnd>((resolve) => {
+    finish = (e) => {
+      ended ??= e;
+      resolve(e);
     };
   });
-  const self = { end: (a: Answer) => end(a) };
-  // Read through a call: a Cancel can come while any await below waits.
-  const cancelled = (): boolean => ended?.kind === "cancelled";
+  const self = { end: (e: TripEnd) => finish(e) };
   pending = self;
+  const stopped = (): CallOutcome | undefined => (ended === undefined || ended.kind === "ok" ? undefined : failed(ended.kind, ended.line));
   let server: Server | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const got = await call("github_app_get", {});
+    if (!got.ok) return got;
+    const start = tripStart(got.output as GithubAppGetOutput, {
+      name: request.name,
+      ...(request.organization === undefined ? {} : { organization: request.organization }),
+    });
+    if (start === "done") return got;
     // Here, not at the top: importing node:http costs Electron's main process ~10 ms of every launch.
     const { createServer } = await import("node:http");
-    if (cancelled()) return failed("cancelled", "Creating the App was cancelled.");
-    const state = randomBytes(16).toString("base64url");
-    // The form to GitHub, once the hub has made the manifest.
-    const served: { page?: string } = {};
-    let answered: ServerResponse | undefined;
+    const route: { trip?: Trip } = {};
     const listener = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (req.method === "GET" && url.pathname === "/" && served.page !== undefined && ended === undefined) {
-        send(res, 200, served.page);
+      if (route.trip === undefined) {
+        send(res, { status: 404, html: "" });
         return;
       }
-      if (req.method !== "GET" || url.pathname !== "/created" || answered !== undefined || ended !== undefined) {
-        send(res, 404, landing("Nothing here", "This address is fleetd's, for GitHub's answer only."));
-        return;
-      }
-      if (url.searchParams.get("state") !== state) {
-        send(res, 400, landing("This isn't fleetd's page", "Go back to fleetd and press Create GitHub App again."));
-        return;
-      }
-      const code = url.searchParams.get("code");
-      if (code === null || code === "") {
-        send(res, 400, landing("No App was created", "GitHub sent no code. Go back to fleetd to try again."));
-        return;
-      }
-      answered = res;
-      end({ kind: "code", code });
+      route.trip.handle(req.method ?? "GET", url).then(
+        (reply) => {
+          send(res, reply);
+        },
+        () => {
+          send(res, { status: 500, html: "" });
+        },
+      );
     });
     server = listener;
     const listening = await new Promise<{ ok: true; port: number } | { ok: false }>((resolve) => {
-      listener.once("error", () => resolve({ ok: false }));
-      listener.listen(0, "127.0.0.1", () => resolve({ ok: true, port: (listener.address() as AddressInfo).port }));
+      listener.once("error", () => {
+        resolve({ ok: false });
+      });
+      listener.listen(0, "127.0.0.1", () => {
+        resolve({ ok: true, port: (listener.address() as AddressInfo).port });
+      });
     });
-    if (!listening.ok) return failed("failed", "fleetd couldn't listen on this computer for GitHub's answer.", "Try again; a firewall that blocks 127.0.0.1 stops it.");
-    if (cancelled()) return failed("cancelled", "Creating the App was cancelled.");
-    const base = `http://127.0.0.1:${String(listening.port)}`;
-    const made = await call("github_app_manifest", {
-      name: request.name,
-      redirect: `${base}/created`,
-      ...(request.organization === undefined ? {} : { organization: request.organization }),
-    });
-    if (!made.ok) return made;
-    if (cancelled()) return failed("cancelled", "Creating the App was cancelled.");
-    const manifest = made.output as GithubAppManifestOutput;
-    served.page = postPage(manifest.postTo, state, manifest.manifest);
-    const opened = await open(`${base}/`).then(
+    if (!listening.ok) return failed("failed", "fleetd couldn't listen on this computer for GitHub's answer.");
+    const made = await githubTrip({ base: `http://127.0.0.1:${String(listening.port)}`, start, calls: tripCalls(call), done: finish });
+    if (!("handle" in made)) return failed(made.kind, made.kind === "ok" ? "" : made.line);
+    const early = stopped();
+    if (early !== undefined) return early;
+    const trip = made;
+    route.trip = trip;
+    self.end = (e) => {
+      trip.end(e);
+      finish(e);
+    };
+    const opened = await open(trip.url).then(
       () => null,
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
-    if (opened !== null) return failed("failed", `The browser didn't open: ${opened}`, "Check that a default browser is set, then try again.");
-    timer = setTimeout(() => end({ kind: "timeout" }), waitMs);
-    const a = await answer;
-    if (a.kind === "cancelled") return failed("cancelled", "Creating the App was cancelled.");
-    if (a.kind === "timeout") return failed("timeout", "GitHub didn't send the App back in time.", "Press Create GitHub App again, and finish on GitHub's page within 15 minutes.");
-    const out = await call("github_app_create", { code: a.code });
-    if (answered !== undefined) {
-      if (out.ok) send(answered, 200, landing("The App is created", "The workspace keeps its keys. Go back to fleetd to install it on your repositories."));
-      else send(answered, 200, landing("Not created", `${out.error.message} Go back to fleetd to try again.`));
-    }
-    return out;
+    if (opened !== null) return failed("failed", `The browser didn't open: ${opened}`);
+    timer = setTimeout(() => self.end({ kind: "timeout", line: TRIP_LINES.timeout }), waitMs);
+    const e = await over;
+    if (e.kind !== "ok") return failed(e.kind, e.line);
+    // The install it just made: read now, so the repositories list at once, not at the next read in ten minutes.
+    await call("github_app_test", {}).catch(() => undefined);
+    return await call("github_app_get", {});
   } finally {
     clearTimeout(timer);
     if (pending === self) pending = undefined;
-    server?.close();
-    server?.closeIdleConnections();
+    // The last page is sent before the server goes.
+    const s = server;
+    setTimeout(() => {
+      s?.close();
+      s?.closeIdleConnections();
+    }, 500).unref();
   }
 };

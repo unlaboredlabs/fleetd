@@ -115,19 +115,21 @@ const arriveWith = async (arrival: { email: string; invitations: Array<{ name: s
   });
 };
 
-it("back from the browser, the first thing shown names the account; Not you signs out with nothing connected", async () => {
+it("back from the browser, nothing asks again who signed in: with no invitations, the teams connect at once", async () => {
   await mount(<OnboardingScreen />, unpaired);
-  await arriveWith({ email: "sam@example.com", invitations: [{ name: "acme", invitedBy: "eve@other.example", role: "admin" }] });
-  expect(screen()).toBe("onboarding.signed-in");
-  expect(host.querySelector("h1")?.textContent).toBe("Signed in as sam@example.com");
-  expect(host.textContent).toContain("Not you?");
-  expect(host.textContent).not.toContain("invited you");
-  expect(cloud.finish).not.toHaveBeenCalled();
-  click("Sign out");
+  await arriveWith({ email: "sam@example.com", invitations: [] });
   await settle();
-  expect(cloud.notMe).toHaveBeenCalledTimes(1);
+  expect(host.textContent).not.toContain("Signed in as");
+  expect(cloud.finish).toHaveBeenCalledTimes(1);
+  expect(cloud.finish).toHaveBeenCalledWith([]);
+  expect(cloud.notMe).not.toHaveBeenCalled();
+});
+
+it("in no workspace and invited to none, back from the browser is straight to No workspace yet", async () => {
+  await mount(<OnboardingScreen />, unpaired);
+  await arriveWith({ email: "sam@example.com", invitations: [], canMake: true });
+  expect(screen()).toBe("onboarding.no-team");
   expect(cloud.finish).not.toHaveBeenCalled();
-  expect(screen()).toBe("onboarding.ways");
 });
 
 it("asks about each invitation before anything connects: Join and Not now, then the teams connect with the ones joined", async () => {
@@ -139,7 +141,6 @@ it("asks about each invitation before anything connects: Join and Not now, then 
       { name: "side", invitedBy: "kai@example.com", role: "member" },
     ],
   });
-  click("Continue");
   expect(screen()).toBe("onboarding.invited");
   expect(host.querySelector("h1")?.textContent).toBe("eve@other.example invited you to acme");
   expect(host.textContent).toContain("You'd join as an admin. Join only if you know who sent it.");

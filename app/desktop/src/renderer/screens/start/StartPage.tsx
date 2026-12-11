@@ -1,14 +1,14 @@
 // Get started (model.ts): one page, the bot and a line of what fleetd is about to do for the person, then three steps,
 // one open at a time: a repo, a model (Settings › AI's company rows), Start. A step done is its title and what it ended on, one still to come its
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
-// (a computer of the person's own joining; `claude setup-token` only behind Claude's Paste a token…). Skip for now goes to the app; the
+// (a computer of the person's own joining; `claude setup-token` only behind Claude's failed Sign in). Skip for now goes to the app; the
 // You menu keeps a quiet Finish setting up until no step is left. Opened again with every step done, it says Back to
 // the app.
 import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Bot, Button, copyText, cx, Input, StateGlyph, Switch, Text } from "../../ui";
-import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
+import { NEW_BOT_MERGES_SWITCH, NEW_BOT_MERGES_WHAT } from "../settings/whoMergesModel";
 import {
   botOf,
   connectedProvider,
@@ -17,7 +17,6 @@ import {
   PROVIDER_NAMES,
   matching,
   dollars,
-  repoWords,
   runReady,
   stepDone,
   stepsLeft,
@@ -75,6 +74,8 @@ export interface StartActions {
 }
 
 const TITLES: Record<StepId, string> = { repo: "Pick a repo", model: "Connect a model", start: "Start", github: "Connect GitHub", project: "Open a bot" };
+/** A plan's sign-in left for later, on the model step's done line: until when. */
+const LATER_WORDS = { checkout: "sign in after checkout", computer: "sign in on your computer" } as const;
 
 export function StartPage({ view, actions = {} }: { view: StartView; actions?: StartActions }) {
   const open = currentStep(view);
@@ -89,7 +90,7 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
           </Text>
           {view.who === "owner" ? (
             <Text as="p" tone="quiet" className={s.lead}>
-              Pick a repo, and its lead tells you what it would do first.
+              Pick a repo, and fleetd tells you what it would do first.
             </Text>
           ) : null}
         </div>
@@ -110,12 +111,15 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
 }
 
 function Step({ n, id, view, open, actions }: { n: number; id: StepId; view: StartView; open: boolean; actions: StartActions }) {
+  // A repo skipped is passed, not done: its row says "No repo" without a tick.
+  const skipped = id === "repo" && view.who === "owner" && view.repo.at === "picked" && view.repo.repo === null;
   const done = stepDone(view, id);
+  const ticked = done && !skipped;
   return (
     <li className={cx(s.step, open && s.open)} data-step={id} aria-current={open ? "step" : undefined}>
       <div className={s.stepHead}>
-        <span className={cx(s.mark, done && s.markDone, open && s.markOpen)} aria-hidden>
-          {done ? <Check size={12} strokeWidth={2.5} /> : n}
+        <span className={cx(s.mark, ticked && s.markDone, open && s.markOpen)} aria-hidden>
+          {ticked ? <Check size={12} strokeWidth={2.5} /> : n}
         </span>
         <Text strong={open} tone={done || open ? "default" : "quiet"} className={s.stepTitle}>
           {TITLES[id]}
@@ -133,17 +137,17 @@ function Ended({ id, view, actions }: { id: StepId; view: StartView; actions: St
     if (id === "repo" && view.repo.at === "picked") {
       return (
         <span className={s.ended}>
-          <Text tone="quiet">{view.repo.repo ?? "No repo"}</Text>
+          <Text tone="quiet" className={s.endedWhat}>{view.repo.repo ?? "No repo"}</Text>
           <Button variant="link" onClick={actions.onRepoChange}>
             Change
           </Button>
         </span>
       );
     }
-    if (id === "model" && (stepDone(view, id) || view.model.later === true)) {
+    if (id === "model" && (stepDone(view, id) || view.model.later !== undefined)) {
       return (
         <span className={s.ended}>
-          <Text tone="quiet">{view.model.later === true ? `${PROVIDER_NAMES[view.model.picked]} · sign in after you subscribe` : modelWhat(view.model)}</Text>
+          <Text tone="quiet" className={s.endedWhat}>{view.model.later === undefined ? modelWhat(view.model) : `${PROVIDER_NAMES[view.model.picked]} · ${LATER_WORDS[view.model.later]}`}</Text>
           <Button variant="link" onClick={actions.onModelChange}>
             Change
           </Button>
@@ -335,18 +339,20 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
   const blocked = (buying && !run.canBuy) || (run.at === "own" && !runReady(run));
   return (
     <>
-      <Text as="p">{repo === null ? "Its lead starts in a folder of its own. Tell it what you'd like to build." : `Its lead reads ${repoWords(repo)} and tells you what it would do first.`}</Text>
+      <Text as="p">{repo === null ? "Your bot starts empty. Tell it what you'd like to build." : `Your bot reads ${repo} and tells you what it would do first.`}</Text>
       <Merges merges={view.merges} actions={actions} />
       <Run run={run} actions={actions} />
       <Problem>{start.at === "todo" ? start.error : undefined}</Problem>
       {adding ? (
-        <Waiting glyph="working">{`Starting ${start.what}`}</Waiting>
+        <Waiting glyph="working">
+          <Starting what={start.what} />
+        </Waiting>
       ) : confirming ? (
         <Waiting>Confirming your payment with Stripe</Waiting>
       ) : blocked ? null : (
         <div className={s.actions}>
           <Button variant="primary" size="md" disabled={checkout} onClick={actions.onStart}>
-            {checkout ? "Opening checkout…" : buying ? "Subscribe and start" : "Start"}
+            {checkout ? "Opening checkout…" : buying ? "Subscribe and start" : start.at === "todo" && start.error !== undefined ? "Try again" : "Start"}
           </Button>
           {buying ? (
             <Button variant="quiet" size="md" disabled={checkout} onClick={() => actions.onOwn?.(true)}>
@@ -360,15 +366,15 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
 }
 
 /**
- * Who merges its PRs: the Let fleetd merge switch, off by default (D828), with the line under it saying what its
- * state means; switched here or later in the bot's settings.
+ * Who merges its PRs: the Let fleetd merge switch, off by default (D828), with the line under it saying what it does;
+ * switched here or later in the bot's settings.
  */
 function Merges({ merges, actions }: { merges: "people" | "fleetd"; actions: StartActions }) {
   return (
     <div data-merges={merges}>
       <Switch
         label={NEW_BOT_MERGES_SWITCH}
-        description={`${NEW_BOT_MERGES[merges]} Switch it later in the bot's settings.`}
+        description={NEW_BOT_MERGES_WHAT}
         checked={merges === "fleetd"}
         onCheckedChange={(on) => actions.onMerges?.(on ? "fleetd" : "people")}
       />
@@ -521,7 +527,7 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
       {line !== null ? (
         <>
           <div className={s.line}>
-            {/* Each word whole on its line: the command breaks only between its words, never inside a flag. */}
+            {/* Each word whole: the command breaks only between its words, never inside one (the code ends in … instead). */}
             <code className={s.lineText}>
               {line.split(" ").map((word, i) => (
                 <span key={i}>
@@ -604,7 +610,19 @@ function Joined({ children }: { children: string }) {
 }
 
 /** What the page waits on: the walking ring and its words, quiet. */
-function Waiting({ children, glyph = "thinking" }: { children: string; glyph?: "thinking" | "working" }) {
+/** "Starting storefront", and how long it's been once that's more than a moment, so a slow start reads as working. */
+function Starting({ what }: { what: string }) {
+  const [since] = useState(() => Date.now());
+  const [now, setNow] = useState(since);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - since) / 1000);
+  return <>{seconds < 5 ? `Starting ${what}` : `Starting ${what} · ${seconds} s`}</>;
+}
+
+function Waiting({ children, glyph = "thinking" }: { children: ReactNode; glyph?: "thinking" | "working" }) {
   return (
     <div className={s.waiting} role="status">
       <StateGlyph state={glyph} />

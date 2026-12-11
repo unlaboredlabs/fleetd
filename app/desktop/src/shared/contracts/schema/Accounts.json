@@ -82,6 +82,57 @@
       ],
       "type": "object"
     },
+    "AccountsHandoffInput": {
+      "additionalProperties": false,
+      "description": "POST /v1/app/handoff on the accounts service: the grant a QR code from Open on your phone carried, and this phone's name. No auth header.",
+      "properties": {
+        "deviceName": {
+          "description": "Names the key each team's /pair makes: the phone's name.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "grant": {
+          "description": "`fp_` and 43 base64url characters: 32 random bytes.",
+          "pattern": "^fp_[A-Za-z0-9_-]{43}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "grant",
+        "deviceName"
+      ],
+      "type": "object"
+    },
+    "AccountsHandoffOutput": {
+      "description": "200: the account the grant was minted for and each of its teams whose minting key still works, each with a pairing code for its /pair, as AccountsSignInOutput answers them but with no WorkOS session: the phone's sign-in is its own device keys. Refused `handoff_refused` (410) for a grant unknown, used or run out, and `rate_limited` (429).",
+      "properties": {
+        "email": {
+          "maxLength": 320,
+          "minLength": 3,
+          "type": "string"
+        },
+        "picked": {
+          "description": "The id of the team the QR code was shown in (one of `teams`): the phone opens it first.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "teams": {
+          "items": {
+            "$ref": "#/$defs/AccountsTeam"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "email",
+        "teams"
+      ],
+      "type": "object"
+    },
     "AccountsInvitation": {
       "description": "A pending invitation to a team, which the app asks the person about before joining it: \"<invitedBy> invited you to <name>\".",
       "properties": {
@@ -205,6 +256,24 @@
       },
       "required": [
         "revoked"
+      ],
+      "type": "object"
+    },
+    "AccountsPhoneOutput": {
+      "description": "POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session), no body: a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). Each new one replaces the device's last one still unused. Refused `forbidden` (403) for a key that isn't a cloud account's.",
+      "properties": {
+        "expiresAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "grant": {
+          "description": "`fp_` and 43 base64url characters: 32 random bytes.",
+          "pattern": "^fp_[A-Za-z0-9_-]{43}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "grant",
+        "expiresAt"
       ],
       "type": "object"
     },

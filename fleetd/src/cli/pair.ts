@@ -235,7 +235,7 @@ export function workerCommand(home: string | undefined, machine: string): string
   if (!isMachineId(machine)) throw new Error(`'${machine}' is not a machine id ([a-z0-9-]{1,32})`);
   const dir = resolveHome(home);
   const join = workerJoin(dir, machine, false, false);
-  let text = `On ${machine}, run:\n\n  ${join.line}\n\nThe code works once, until ${untilWords(join.expiresAt)}. ${machine} needs claude installed and must reach the workspace at that address.\n`;
+  let text = `On ${machine}, run:\n\n  ${join.line}\n\nThe code works once, until ${untilWords(join.expiresAt)}. ${machine} must reach the workspace at that address: the join sets up what its agents need.\n`;
   const note = workerReachNote(join.hub);
   if (note !== undefined) text += `\n${note}\n`;
   return text;

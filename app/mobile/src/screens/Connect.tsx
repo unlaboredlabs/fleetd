@@ -9,10 +9,10 @@ import { BlurView } from "expo-blur";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import * as Clipboard from "expo-clipboard";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { PairFailure } from "../desktop";
+import { isPhoneLink, parsePhoneLink, type PairFailure } from "../desktop";
 import type { PairParams } from "../hubContext";
 import { deviceName } from "../hub/deviceName";
 import { pair, type Paired } from "../hub/pair";
@@ -36,9 +36,12 @@ const pasted = async (): Promise<Pasted> => {
   }
 };
 
-export function Welcome({ navigation, note, onSignedIn, own = false }: NativeStackScreenProps<PairParams, "Welcome" | "OwnHub"> & { note: string | undefined; onSignedIn: OnSignedIn; own?: boolean }) {
+export function Welcome({ navigation, route, note, onSignedIn, own = false }: NativeStackScreenProps<PairParams, "Welcome" | "OwnHub"> & { note: string | undefined; onSignedIn: OnSignedIn; own?: boolean }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  // Open on your phone's grant, scanned or from a link: taken once, so going back here never signs in with it again.
+  const grant = route.name === "Welcome" ? route.params?.grant : undefined;
+  const taken = useCallback(() => navigation.setParams({ grant: undefined }), [navigation]);
   // A build with fleetd cloud's values gives both ways in first; Use Your Own Hub is this same screen with the pairing's.
   const ways = firstScreen(cloud, own) === "ways";
   return (
@@ -53,7 +56,14 @@ export function Welcome({ navigation, note, onSignedIn, own = false }: NativeSta
         {note === undefined ? null : <Text style={[type.subhead, styles.center, { color: t.warning }]}>{note}</Text>}
       </View>
       {ways ? (
-        <Ways onOwn={() => navigation.navigate("OwnHub")} onReview={() => navigation.navigate("ReviewSignIn")} onSignedIn={onSignedIn} />
+        <Ways
+          onOwn={() => navigation.navigate("OwnHub")}
+          onReview={() => navigation.navigate("ReviewSignIn")}
+          onScan={() => navigation.navigate("Scan")}
+          onSignedIn={onSignedIn}
+          grant={grant}
+          onGrantTaken={taken}
+        />
       ) : (
         <View style={styles.actions}>
           <Button label="Scan QR Code" icon="scan" size="large" onPress={() => navigation.navigate("Scan")} />
@@ -67,7 +77,10 @@ export function Welcome({ navigation, note, onSignedIn, own = false }: NativeSta
   );
 }
 
-/** The camera on a pairing QR code: a fleetd link goes on to pair, anything else says why it didn't. */
+/**
+ * The camera on a pairing QR code: a fleetd link goes on to pair, Open on your phone's (fleetd cloud) back to the
+ * welcome, which signs in with it; anything else says why it didn't.
+ */
 export function Scan({ navigation }: NativeStackScreenProps<PairParams, "Scan">) {
   const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
@@ -85,6 +98,18 @@ export function Scan({ navigation }: NativeStackScreenProps<PairParams, "Scan">)
     const now = Date.now();
     if (done.current || (seen.current?.data === data && now - seen.current.at < 2500)) return;
     seen.current = { data, at: now };
+    if (cloud !== null && isPhoneLink(data)) {
+      const grant = parsePhoneLink(data);
+      if (grant === null) {
+        haptics.warning();
+        setProblem("This QR code is damaged. Show a new one.");
+        return;
+      }
+      done.current = true;
+      navigation.goBack();
+      navigation.navigate("Welcome", { grant });
+      return;
+    }
     // The person opened the scanner to pair: a good code pairs at once (a link from outside asks first, App.tsx).
     const step = pairLinkStep(data, "scanner", null, null, DEVICE);
     if (step.t !== "pair") {
