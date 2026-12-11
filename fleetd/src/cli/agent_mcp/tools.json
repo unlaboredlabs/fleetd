@@ -1508,7 +1508,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Search all your own chat for messages holding every one of words (any order and case), optionally from and to a day (2026-10-20) or time, in UTC. Newest first, 20 a page, each with its id, time, author (human or lead: you) and its text around the words; before (a page's last id) reads the next.",
+   "description": "Search all your own chat for messages holding all the `words` (any order and case), optionally from and to a day (2026-10-20) or time, in UTC. Newest first, 20 a page, each with its id, time, author (human or lead: you) and its text around the words; before (a page's last id) reads the next.",
    "inputSchema": {
     "properties": {
      "before": {
@@ -2676,7 +2676,7 @@
    "lead": true,
    "worker": false,
    "browser": true,
-   "description": "Fill a purchase's card into the checkout's card fields (the shop's page and its payment frames) without seeing it: requestId from purchase_request, on that checkout with its card form showing, within 15 minutes. It fills once and the chat says what was paid; then check the total and click Pay yourself. A bank's confirmation (3-D Secure, a code) goes to the person with request_takeover. From then on the session refuses reading values back.",
+   "description": "Fill a purchase's card into the checkout's card fields (the shop's page and its payment provider's frames) without seeing it: requestId from purchase_request, on that checkout with its card form showing, within 15 minutes. It fills once and the chat says what was paid; then check the total and click Pay yourself. A bank's confirmation (3-D Secure, a code) goes to the person with request_takeover. From then on the session refuses reading values back.",
    "inputSchema": {
     "properties": {
      "requestId": {
