@@ -236,6 +236,25 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
   f.drop("order_get");
   for (const o of ORDERS) f.answer("order_get", { workstreamId: o.id }, { order: card(o, "split") ?? {}, doneLanes: [], requests: [] });
 
+  // ---- each agent's own work (agent_work): its brief, then the steps it's on, so its panel reads its work ----
+  for (const [i, a] of AGENTS.entries()) {
+    const started = (a.from === BEFORE ? -1_500_000 : -40_000) + i * 50;
+    const step = (n: number, kind: string, summary: string, target?: string): JsonObject => ({
+      kind: "action",
+      id: `${a.id}-${String(n)}`,
+      at: iso(started + (n + 1) * 4000),
+      action: { at: iso(started + (n + 1) * 4000), kind, summary, status: "completed", failed: false, ...(target === undefined ? {} : { target }) },
+    });
+    const steps = a.doing.flatMap((d, n): JsonObject[] => {
+      if (d["kind"] === "command") return [step(n, "command", asText(d["text"]))];
+      if (d["kind"] === "edit") return [step(n, "file_change", asText(d["path"]))];
+      if (d["kind"] === "read") return [step(n, "tool_call", "Read", asText(d["path"]))];
+      return [];
+    });
+    const brief = { kind: "message", id: `${a.id}-0`, at: iso(started), role: "user", text: a.title };
+    f.answer("agent_work", { machineId: ref.machineId, threadId: `s-${a.id}`, limit: 40 }, { steps: [brief, ...steps], running: true });
+  }
+
   // ---- the PRs and the merge line ----
   const PASSING = { state: "passing", passed: 6, failed: 0, pending: 0 };
   const IN_CI = { state: "pending", passed: 4, failed: 0, pending: 2 };
@@ -688,9 +707,39 @@ const simple = (base: (name: SharedName) => Fixture): Fixture => {
   return f;
 };
 
+/**
+ * The hero's storefront as the landing page's "Agents message each other" section shows it (qa/showcase.spec.ts's
+ * "showcase still relay"): you ask for Apple Pay, and storefront's lead texts billing's for the merchant ID and hears
+ * back. Each text between the two leads is only the quiet centred "Message to / from [avatar] billing" line in the chat
+ * (BotRelay.tsx), with the lead's words to you between them, so the two don't fold into one line.
+ */
+const relay = (base: (name: SharedName) => Fixture): Fixture => {
+  const f = Fixture.from(simple(base), "showcase-relay", "The hero's storefront where its lead texts billing's lead and hears back: the landing page's Agents message each other section.");
+  const ref = firstProject(f);
+  writeChat(f, ref, [
+    { author: "human", text: "Add Apple Pay to the checkout.", minutesAgo: 26 },
+    { author: "lead", text: "On it. billing holds the payment keys, so I’ve asked it for the merchant ID first.", minutesAgo: 25 },
+    {
+      author: "agent",
+      text: "storefront is adding Apple Pay to its checkout. Which merchant ID should production use, and is the shop’s domain verified with Apple yet?",
+      minutesAgo: 25,
+      extra: { by: "lead", lead: { handle: "N41", to: "billing" } },
+    },
+    { author: "lead", text: "A writer has started on the button while billing answers.", minutesAgo: 24 },
+    {
+      author: "agent",
+      text: "Use merchant.com.acme.store. The domain is verified, and the keys are in the vault as APPLE_PAY_MERCHANT.",
+      minutesAgo: 19,
+      extra: { by: "billing", lead: { handle: "N42", reply: "N41" } },
+    },
+    { author: "lead", text: "billing sent the merchant ID, and the domain is verified. #236 adds Apple Pay; a reviewer is on it.", minutesAgo: 18 },
+  ]);
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => {
     const order = build(base("typical"), base("chat-empty"));
-    return [order, hero(base), simple(base)];
+    return [order, hero(base), simple(base), relay(base)];
   },
 });

@@ -5,7 +5,8 @@ fetch user agents and `home.html` to everyone else. `install.sh` is also at `/in
 answer carries a Content-Security-Policy (`vercel.json`'s `/(.*)` headers): scripts and styles from the site itself
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
-with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
+with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what a software factory is (a paragraph for a reader who
+doesn't know the term, then its five steps in a row, one column on a phone), why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
 agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
 go to the cloud's web app, app.fleetd.dev. The models section's marks are each company's own (Anthropic's press kit, Google's own
@@ -129,8 +130,7 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 
 | still | section | shows |
 |---|---|---|
-| `dms` | Agents message each other, in the open | an agent's work, its DMs to and from other agents among its steps (`dms-relays`) |
-| `dmlog` | Agents message each other, in the open | the bot's log of DMs, who read each and when (`dms-relays`) |
+| `relay` | Agents message each other, in the open | storefront's chat: you ask for Apple Pay, its lead texts billing's lead and billing answers, each text one small centred "Message to/from" line (`showcase-relay`, "showcase still relay") |
 
 "Others chase complexity. We chase simplicity.", under the hero, shows the app in a small window of its own
 (1024x640 points, a Mac's frame and traffic lights) as it closes its sidebar (⌘B), then its panel (⌥⌘B), with the app's

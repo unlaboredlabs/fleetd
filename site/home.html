@@ -189,8 +189,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .models td{width:36%}
 .models .m{display:inline-flex;align-items:center;gap:10px}
 .models .mk{width:20px;height:20px;flex:none}
-.models .soon{display:block;font-weight:400;font-size:13px;color:var(--grey);margin-top:1px}
-.models .later td{color:var(--grey)}
 .sec .after{margin-top:16px;font-size:14px;max-width:44em}
 
 /* a clip: 1400x900 windows at 2x. The poster is the picture; the recording plays over it once it can, never with
@@ -215,12 +213,23 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .win picture,.win img,.win video{position:absolute;inset:0;display:block;width:100%;height:100%}
 .win .folded,.win video{opacity:0}
 .win:not([data-at]) .folded,.win video.on{opacity:1}
-.duo{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.6vw,20px)}
-.duo .shot img{aspect-ratio:400/556}
+/* Agents message each other: a part of the chat, the conversation around two texts between bots, at 2x. */
+.shot.relay img{aspect-ratio:710/392}
 .shot.wide img{aspect-ratio:730/348}
 .play{position:absolute;right:10px;bottom:10px;font:500 12px/1 var(--sans);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:5px;padding:6px 9px;cursor:pointer;opacity:0;visibility:hidden}
 .shot.on:hover .play,.shot.ready .play,.play:focus-visible{opacity:1;visibility:visible}
 
+/* What a software factory is: the question set big, the answer in two sentences set large (the first a step quieter),
+   then its five steps in a row, each numbered, its name and a line under it; a column of them where a row doesn't fit. */
+.fac{padding-top:0;padding-bottom:clamp(56px,6.5vw,96px)}
+.fac p{margin-top:clamp(22px,2.4vw,34px);max-width:760px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.2;letter-spacing:-.022em;text-wrap:pretty}
+.fac p .then{color:var(--dim)}
+.steps{list-style:none;margin:clamp(40px,4.6vw,64px) 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:28px clamp(20px,2.4vw,36px);counter-reset:step}
+/* Each step's number, name and line on rows shared across the five (subgrid), so every line under a name starts level. */
+.steps li{counter-increment:step;display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:0}
+.steps li::before{content:counter(step);display:block;margin-bottom:12px;font:500 13px/1 var(--mono);color:var(--faint)}
+.steps b{display:block;font-weight:600;font-size:18px;line-height:1.25;letter-spacing:-.02em;text-wrap:balance}
+.steps span{display:block;margin-top:8px;font-size:15px;line-height:1.45;color:var(--grey);text-wrap:pretty}
 /* the philosophy: three lines set big, then the paragraph at a reading measure */
 .phil{padding-top:clamp(64px,7.5vw,120px);padding-bottom:clamp(64px,7.5vw,120px)}
 .say{font-weight:600;font-size:clamp(30px,4.03vw,58px);line-height:1;letter-spacing:-.044em;text-wrap:balance}
@@ -379,6 +388,10 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 }
 
 @media (max-width:1000px){
+  .steps{grid-template-columns:minmax(0,1fr);gap:22px;max-width:34em}
+  .steps li{grid-row:auto;grid-template-rows:none;grid-template-columns:28px minmax(0,1fr)}
+  .steps li::before{grid-row:span 2;margin:4px 0 0}
+  .steps b,.steps span{grid-column:2}
   .sec{grid-template-columns:minmax(0,1fr)}
   .sec p{max-width:34em}
 }
@@ -388,7 +401,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   .models thead tr,.models tbody tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:16px}
   .models thead th{padding-right:0}
   .models tbody th{grid-column:1/-1;width:auto;padding:14px 0 4px}
-  .models .soon{display:inline;margin:0 0 0 8px}
   .models td{width:auto;padding:4px 0 14px}
   .ways{grid-template-columns:minmax(0,1fr)}
   .ways{gap:28px}
@@ -489,6 +501,20 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </div>
 </section>
 
+<!-- What a software factory is, for a reader who hasn't met the term: what other tools leave to you, what fleetd does
+     instead and why, then the loop it runs, a step at a time. Words only: the sections under it show each step. -->
+<section class="w fac" aria-labelledby="fac">
+  <h2 class="say" id="fac">What is a software factory?</h2>
+  <p><span class="then">With most AI coding tools, you work with one agent at a time: you prompt it, wait, read what it wrote, fix what it missed and merge it yourself.</span> A software factory runs that whole loop for you, so your time goes into deciding what to build rather than supervising each change.</p>
+  <ol class="steps">
+    <li><b>You say what you want.</b> <span>Each project is a bot with one chat, and its lead agent answers you there.</span></li>
+    <li><b>The lead splits it into work.</b> <span>It plans the pieces and starts an agent on each one.</span></li>
+    <li><b>Agents write the code in parallel.</b> <span>Each works on its own branch, on your machines or fleetd’s computers, and opens a pull request.</span></li>
+    <li><b>Every change is reviewed and tested.</b> <span>Another agent reviews each pull request, and your tests run before it can merge.</span></li>
+    <li><b>It merges and ships by itself.</b> <span>Approved changes land on their own. You step in only when a decision is yours.</span></li>
+  </ol>
+</section>
+
 <!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
      sidebar, then its panel, leaving the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
 <section class="w sec simple" aria-labelledby="simple">
@@ -513,7 +539,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <!-- What fleetd is, against what else there is: one lead for the whole team. -->
 <section class="w phil" aria-labelledby="phil">
   <h2 class="say" id="phil"><span class="then">Other tools give developers more threads.</span> <span>fleetd gives the whole team one lead agent.</span></h2>
-  <p><span class="then">fleetd puts one lead on each bot.</span> It runs thousands of agents, can merge changes on its own and learns from every request, keeping all the context of your work.</p>
+  <p><span class="then">fleetd puts one lead on each bot.</span> It runs as many agents as the work needs, can merge changes on its own and learns from every request, keeping all the context of your work.</p>
 </section>
 
 <!-- Each section's clip or still: `pnpm site:showcase` in app/desktop records them (site/README.md). Keep each alt text
@@ -555,30 +581,22 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   <div>
     <div class="who"><span class="pair"><span class="pb" data-bot="look-right"></span><span class="pb" data-bot="look-left"></span></span></div>
     <h2 id="dms">Agents message each other, in the open</h2>
-    <p>When one agent learns something another needs, it tells it directly. Every message shows on the agent’s work and in the bot’s log, with who read it and when.</p>
-    <a class="more" href="/docs/desktop-app#dms">Agents’ messages</a>
+    <p>When one bot’s lead needs something from another bot, it texts that bot’s lead directly. Your chat shows each text as one quiet line, and a tap opens it.</p>
+    <a class="more" href="/docs/bots#bots-talk">Bots talk to each other</a>
   </div>
-  <div class="duo">
-    <figure class="shot">
-      <picture>
-        <source data-light srcset="/showcase-dms-light-small.jpg 400w, /showcase-dms-light.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" media="not all">
-        <img src="/showcase-dms-dark.jpg" srcset="/showcase-dms-dark-small.jpg 400w, /showcase-dms-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="One agent’s work in the fleetd app: it asks another agent whether #214 keeps an old export, waits, picks up again when the answer comes, edits and tests, then tells three other agents what changed: two read it at their next step, and one that has finished will read it if it runs again.">
-      </picture>
-    </figure>
-    <figure class="shot">
-      <picture>
-        <source data-light srcset="/showcase-dmlog-light-small.jpg 400w, /showcase-dmlog-light.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" media="not all">
-        <img src="/showcase-dmlog-dark.jpg" srcset="/showcase-dmlog-dark-small.jpg 400w, /showcase-dmlog-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="The bot’s log of agents’ messages, newest first: who sent each to whom, when each agent read it, and one its agent never read because it had already finished.">
-      </picture>
-    </figure>
-  </div>
+  <figure class="shot relay">
+    <picture>
+      <source data-light srcset="/showcase-relay-light-small.jpg 710w, /showcase-relay-light.jpg 1420w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+      <img src="/showcase-relay-dark.jpg" srcset="/showcase-relay-dark-small.jpg 710w, /showcase-relay-dark.jpg 1420w" sizes="(min-width: 1001px) 60vw, 100vw" width="1420" height="784" loading="lazy" decoding="async" alt="storefront’s chat in the fleetd app. You asked to add Apple Pay to the checkout, and the lead says billing holds the payment keys, so it asked billing for the merchant ID. Its text to billing is one small centred line, “Message to billing” with billing’s avatar; the lead says a writer has started on the button; billing’s answer is another, “Message from billing”; then the lead says billing sent the merchant ID, the domain is verified, and #236 adds Apple Pay with a reviewer on it.">
+    </picture>
+  </figure>
 </section>
 
 <section class="w sec" aria-labelledby="screens">
   <div>
     <div class="who"><span class="pb" data-bot="needs"></span></div>
     <h2 id="screens">Watch an agent’s screen, and take over</h2>
-    <p>Agents test in a real browser or iPhone simulator while you watch. When one needs a code or a login, take over, then hand back.</p>
+    <p>Agents test in a real browser, Android emulator or iPhone simulator while you watch. When one needs a code or a login, take over, then hand back.</p>
     <a class="more" href="/docs/browser-sessions">Screens</a>
   </div>
   <figure class="shot" data-clip="screens">
@@ -604,7 +622,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
       <tbody>
         <tr><th scope="row">Anthropic</th><td><span class="m"><img class="mk" src="/brand/models/claude.svg" alt="" width="20" height="20">Claude</span></td><td><span class="m"><svg class="mk" viewBox="0 0 92 64" aria-hidden="true"><path d="M66.4915 0H52.5029L78.0115 64H92.0001L66.4915 0Z" fill="currentColor"/><path d="M26.08 0L0.571472 64H14.8343L20.0512 50.56H46.7374L51.9543 64H66.2172L40.7086 0H26.08ZM24.6647 38.6743L33.3943 16.1829L42.1239 38.6743H24.6647Z" fill="currentColor"/></svg>Anthropic API</span></td></tr>
         <tr><th scope="row">Google</th><td><span class="m"><img class="mk" src="/brand/models/antigravity.svg" alt="" width="20" height="20">Antigravity</span></td><td><span class="m"><img class="mk" src="/brand/models/gemini.svg" alt="" width="20" height="20">Gemini API</span></td></tr>
-        <tr class="later"><th scope="row">OpenAI <span class="soon">Coming soon</span></th><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>ChatGPT</span></td><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>OpenAI API</span></td></tr>
+        <tr><th scope="row">OpenAI</th><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>ChatGPT</span></td><td><span class="m"><svg class="mk" viewBox="176 176 364 364" aria-hidden="true"><path d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" fill="currentColor"/></svg>OpenAI API</span></td></tr>
       </tbody>
     </table>
     <p class="after">Your agents run on what you connect. A subscription keeps its own usage limits; a key is billed by its provider. fleetd adds nothing on top.</p>
