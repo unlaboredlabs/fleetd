@@ -8,12 +8,14 @@
 // this computer (W582).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, hubKey, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { preloadContextMenu } from "../../ui/primitives/ContextMenu";
+import { preloadToasts } from "../../ui/primitives/Toast";
 import { useSidebarProjects } from "./data";
 import { Sidebar } from "./Sidebar";
 import { changePins } from "./pins";
@@ -57,6 +59,9 @@ let unread: { code: string; message: string } | undefined;
 let seq: number;
 /** The hub's API the layer talks to. */
 let api: HubApi;
+
+// The right-click menu and the toasts load on use: here, before a test opens one at once.
+beforeAll(() => Promise.all([preloadContextMenu(), preloadToasts()]));
 
 beforeEach(() => {
   window.localStorage.clear();

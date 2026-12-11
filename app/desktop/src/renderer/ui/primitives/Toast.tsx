@@ -1,8 +1,5 @@
-import { Toast as T } from "radix-ui";
-import { X } from "lucide-react";
-import { useSyncExternalStore, type ReactNode } from "react";
-import { Button } from "./Button";
-import s from "./Misc.module.css";
+import { Suspense, useState, useSyncExternalStore, type ReactNode } from "react";
+import { preloadable, preloadWhenIdle } from "../lib/idle";
 
 export type ToastTone = "neutral" | "success" | "warning" | "danger";
 
@@ -44,13 +41,13 @@ export function toast(input: ToastInput): () => void {
   return () => dismiss(id);
 }
 
-function dismiss(id: string) {
+export function dismiss(id: string) {
   emit(items.map((t) => (t.id === id ? { ...t, open: false } : t)));
   // Drop it after the exit animation (which is 0 ms under reduced motion; the delay is harmless then).
   window.setTimeout(() => emit(items.filter((t) => t.id !== id || t.open)), 200);
 }
 
-function useToasts() {
+export function useToasts() {
   return useSyncExternalStore(
     (l) => {
       listeners.add(l);
@@ -60,47 +57,31 @@ function useToasts() {
   );
 }
 
-/** Mounted once by <UiProvider>. */
+/** The toasts and their viewport (Radix's), loaded with the first toast or once the chat has shown: the first chat draws none. */
+const ToastList = preloadable(() => import("./ToastList").then((m) => m.ToastList));
+preloadWhenIdle(ToastList);
+/** Loads the toasts' part now (a test that shows one at once). */
+export const preloadToasts = (): Promise<void> => ToastList.preload().then(() => undefined);
+
+/**
+ * Mounted once by <UiProvider>: the toasts beside the app, from the first one on. Their place is there from the start,
+ * marked to stay over modals (ui/lib/under.ts): a modal opened before the first toast holds the app around it, not the
+ * whole page, so a toast shown while it is open isn't trapped under its scrim.
+ */
 export function Toaster({ children }: { children: ReactNode }) {
-  const list = useToasts();
+  const any = useToasts().length > 0;
+  const [on, setOn] = useState(any);
+  if (any && !on) setOn(true);
   return (
-    <T.Provider swipeDirection="right" label="Notification">
+    <>
       {children}
-      {list.map((t) => (
-        <T.Root
-          key={t.id}
-          className={s.toast}
-          open={t.open}
-          duration={t.duration === 0 ? Infinity : (t.duration ?? (t.action ? 8000 : 5000))}
-          {...(t.onPause === undefined ? {} : { onPause: t.onPause })}
-          {...(t.onResume === undefined ? {} : { onResume: t.onResume })}
-          onOpenChange={(open) => {
-            if (!open) dismiss(t.id);
-          }}
-        >
-          <span className={s.toastDot} data-tone={t.tone ?? "neutral"} aria-hidden />
-          <div className={s.toastText} data-text="wrap">
-            <T.Title className={s.toastTitle}>{t.title}</T.Title>
-            {t.description ? <T.Description className={s.toastDescription}>{t.description}</T.Description> : null}
-          </div>
-          <div className={s.toastActions}>
-            {t.action ? (
-              <T.Action asChild altText={t.action.label}>
-                <Button variant="ghost" onClick={t.action.onClick}>
-                  {t.action.label}
-                </Button>
-              </T.Action>
-            ) : null}
-            <T.Close asChild>
-              <Button variant="quiet" iconOnly aria-label="Dismiss">
-                <X />
-              </Button>
-            </T.Close>
-          </div>
-        </T.Root>
-      ))}
-      {/* Over any modal, sharp and in reach: never held under one (lib/under.ts). */}
-      <T.Viewport className={s.toastViewport} data-over-modal="" />
-    </T.Provider>
+      <div data-over-modal="" style={{ display: "contents" }}>
+        {on ? (
+          <Suspense fallback={null}>
+            <ToastList />
+          </Suspense>
+        ) : null}
+      </div>
+    </>
   );
 }
