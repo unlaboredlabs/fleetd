@@ -208,7 +208,8 @@ function UprightMarks({ chart, g, labels, at }: { chart: ReportChart; g: Vertica
           })}
       {tipLabels
         ? chart.series[0]?.values.map((v, i) => (
-            <text key={i} className={r.barValue} x={g.xs[i]} y={v >= 0 ? g.y(v) - 6 : g.y(v) + 14} textAnchor="middle">
+            // Under a negative bar's end, unless that's in the x labels: then above its base, at 0.
+            <text key={i} className={r.barValue} x={g.xs[i]} y={v >= 0 ? g.y(v) - 6 : g.y(v) + 14 <= g.bottom - 3 ? g.y(v) + 14 : zero - 6} textAnchor="middle">
               {formatValue(v, chart.unit)}
             </text>
           ))

@@ -283,4 +283,60 @@ describe("diagram layout", () => {
       }
     }
   });
+
+  it("keeps every line, arrowhead and label inside the picture, a loop back to the first column's included", () => {
+    const loops: ReportDiagram[] = [
+      {
+        kind: "diagram",
+        groups: [],
+        nodes: ["a", "d", "b", "c"].map((id) => node(id)),
+        edges: [
+          { from: "a", to: "b" },
+          { from: "d", to: "b" },
+          { from: "b", to: "c" },
+          { from: "c", to: "a", label: "retry" },
+        ],
+      },
+      {
+        kind: "diagram",
+        groups: [
+          { id: "i", label: "Ingest" },
+          { id: "s", label: "Serve" },
+        ],
+        nodes: [node("a", "i"), node("b", "i"), node("c", "s"), node("d", "s")],
+        edges: [
+          { from: "a", to: "c", label: "direct" },
+          { from: "b", to: "d" },
+        ],
+      },
+    ];
+    for (const loop of loops) {
+      for (const direction of ["right", "down"] as const) {
+        const got = layoutDiagram(loop, { direction, ...sizes });
+        for (const e of got.edges) {
+          for (const [p] of runs(`${e.path} ${e.arrow}`)) {
+            expect(p.x >= -0.5 && p.x <= got.width + 0.5 && p.y >= -0.5 && p.y <= got.height + 0.5, `${direction}: ${e.edge.from}→${e.edge.to} at ${String(p.x)},${String(p.y)}`).toBe(true);
+          }
+          const l = e.label;
+          if (l !== undefined) expect(l.x - l.w / 2 >= -0.5 && l.x + l.w / 2 <= got.width + 0.5 && l.y - l.h / 2 >= -0.5 && l.y + l.h / 2 <= got.height + 0.5).toBe(true);
+        }
+        for (const b of got.nodes) expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= got.width + 0.5 && b.y + b.h <= got.height + 0.5).toBe(true);
+        // Two detours never run along the same line, where one would hide the other.
+        const legs = got.edges.filter((e) => e.path.includes("Q")).map((e) => runs(e.path));
+        legs.forEach((mine, i) =>
+          legs.slice(i + 1).forEach((theirs) => {
+            for (const [p, q] of mine) {
+              for (const [r, s] of theirs) {
+                const upright = Math.abs(p.x - q.x) < 0.5 && Math.abs(r.x - s.x) < 0.5 && Math.abs(p.x - r.x) < 0.5;
+                const level = Math.abs(p.y - q.y) < 0.5 && Math.abs(r.y - s.y) < 0.5 && Math.abs(p.y - r.y) < 0.5;
+                const [a0, a1, b0, b1] = upright ? [p.y, q.y, r.y, s.y] : [p.x, q.x, r.x, s.x];
+                const shared = Math.min(Math.max(a0, a1), Math.max(b0, b1)) - Math.max(Math.min(a0, a1), Math.min(b0, b1));
+                expect((upright || level) && shared > 1, `${direction}: two detours share a line`).toBe(false);
+              }
+            }
+          }),
+        );
+      }
+    }
+  });
 });
