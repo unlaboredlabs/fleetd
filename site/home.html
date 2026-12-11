@@ -1185,7 +1185,9 @@ var fleetdMedia={};
     // drawn under it, its last the phone open: shown over the phone as it starts, the phone opened under it as it ends,
     // then gone. It is asked to play as soon as it is due, not first waited on to load: iOS Safari loads a video only
     // once asked to play it, so a page that waits for it never plays it there. Shown once it plays; not playing in 4 s,
-    // failing, or stalling for a second on the way: the phone is shown open.
+    // failing, stalling for a second on the way, paused short of its end (an app's in-app browser pauses its web view's
+    // media as it likes: X's does), or not at its end a second after it should be: the phone is shown open, never left
+    // on a frame of it half turned.
     const video = document.querySelector(".unfold");
     const pick = () => {
       const narrow = duo.closest(".stage").clientWidth <= 620;
@@ -1231,18 +1233,23 @@ var fleetdMedia={};
       loaded.then(shown).then(() => {
         setTimeout(() => {
           load();
-          let playing = false, stall;
+          let playing = false, stall, due;
           const late = setTimeout(opened, 4000);
           video.addEventListener("playing", () => {
             playing = true;
             clearTimeout(late);
             clearTimeout(stall);
+            clearTimeout(due);
+            const left = Number.isFinite(video.duration) ? video.duration - video.currentTime : 2;
+            due = setTimeout(opened, left * 1000 + 1000);
             video.classList.add("on");
           });
           video.addEventListener("waiting", () => { if (playing) stall = setTimeout(opened, 1000); });
+          video.addEventListener("pause", () => { if (!video.ended) opened(); });
           video.addEventListener("error", opened, { once: true });
           video.addEventListener("ended", () => {
             clearTimeout(stall);
+            clearTimeout(due);
             // The phone open under the video's last frame (the same picture), then the video gone the frame after.
             delete duo.dataset.fold;
             requestAnimationFrame(() => requestAnimationFrame(opened));
@@ -1260,7 +1267,8 @@ var fleetdMedia={};
   // ---- Others chase complexity. We chase simplicity: the window closes its sidebar, then its panel, once, 500 ms after
   // the whole of it is in view (on load too, when it already is), as a video over its poster: the one for the theme,
   // VP9 where the browser is sure of it, else H.264. It stops on its last frame, the folded still, which takes over once
-  // it ends, fails or stalls, or the theme changes. With reduced motion it is folded from the start.
+  // it ends, fails, stalls, is paused short of its end or runs a second past it, or the theme changes. With reduced
+  // motion it is folded from the start.
   {
     const win = document.getElementById("less");
     if (win.dataset.at === "open") {
@@ -1271,11 +1279,20 @@ var fleetdMedia={};
         video.src = video.dataset[fleetdTheme.get() + kind];
         // 4 s to start; once it plays, a stall of a second. With nothing loaded yet, play() fires `waiting` at once,
         // so only a stall after the first frame counts.
-        let playing = false, stall;
+        let playing = false, stall, due;
         const late = setTimeout(folded, 4000);
-        video.addEventListener("playing", () => { playing = true; clearTimeout(late); clearTimeout(stall); video.classList.add("on"); });
+        video.addEventListener("playing", () => {
+          playing = true;
+          clearTimeout(late);
+          clearTimeout(stall);
+          clearTimeout(due);
+          const left = Number.isFinite(video.duration) ? video.duration - video.currentTime : 4;
+          due = setTimeout(folded, left * 1000 + 1000);
+          video.classList.add("on");
+        });
         video.addEventListener("waiting", () => { if (playing) { clearTimeout(stall); stall = setTimeout(folded, 1000); } });
-        video.addEventListener("ended", () => { clearTimeout(late); clearTimeout(stall); delete win.dataset.at; }, { once: true });
+        video.addEventListener("pause", () => { if (!video.ended) folded(); });
+        video.addEventListener("ended", () => { clearTimeout(late); clearTimeout(stall); clearTimeout(due); delete win.dataset.at; }, { once: true });
         video.addEventListener("error", folded, { once: true });
         video.muted = true;
         video.play().catch(folded);
