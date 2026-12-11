@@ -25,7 +25,7 @@ test("a writer's helper runs on Haiku in its order and answers the writer, not t
   const ask = (taskId: string, question = "Where is the theme read? Start at src/theme.") => startHelper(k.hub, k.t, asTask(taskId), question);
   // Off, the default: refused, and the writer looks itself.
   await expect(ask("T1")).rejects.toThrow("Cheap helpers are off for this bot.");
-  for (const model of [LADDER_MODEL, HELPER_MODEL]) switches(k.hub).set(model, false, true);
+  for (const model of [LADDER_MODEL, HELPER_MODEL]) switches(k.hub).set(model, true);
   setCheapHelpers(k.hub.db.conn, P, true);
   const started = await ask("T1");
   const helper = k.t.get(started.taskId) as Task;
@@ -47,6 +47,44 @@ test("a writer's helper runs on Haiku in its order and answers the writer, not t
   const launches = k.ports.launches.length;
   await expect(ask("T1")).rejects.toThrow("a helper needs a worktree of its own");
   expect(k.ports.launches.length).toBe(launches);
+  k.hub.shutdown.abort();
+});
+
+test("a writer that ends its turn for its helper's answer is waiting, not finished; a stopped helper and a long answer still reach it whole", async () => {
+  const k = tasksKit();
+  k.ports.background = false;
+  void k.t.run();
+  await k.spawn("Dark mode");
+  for (const model of [LADDER_MODEL, HELPER_MODEL]) switches(k.hub).set(model, true);
+  setCheapHelpers(k.hub.db.conn, P, true);
+  const ask = (question: string) => startHelper(k.hub, k.t, asTask("T1"), question);
+  const first = await ask("Where is the theme read?");
+  // The writer ends its turn as start_helper says: no unarmed-wait nudge, and its lead hears of no result.
+  k.threadRow("s1", "completed", `Started ${first.taskId}; waiting for its answer.`);
+  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
+  await until(() => k.t.get("T1")?.state === "done");
+  expect(k.t.waitingOn("T1")).toBe(`a helper (${first.taskId})`);
+  expect(k.ports.sends.filter((x) => x.message.includes("nothing is armed"))).toEqual([]);
+  expect(k.ports.wakes.filter((w) => w.kind === "task_result" && w.fold === "task:T1")).toEqual([]);
+  // A helper stopped from the Agents panel or by the lead tells its writer no answer comes.
+  await k.t.cancel(k.lead, first.taskId, "no longer needed");
+  await until(() => k.ports.tells.length === 1);
+  expect(k.ports.tells[0]?.text).toContain("Helper stopped, no answer");
+  expect(k.t.waitingOn("T1")).toBeUndefined();
+  // A long answer goes once its reply is read whole, with the pointers its node's tail cut off.
+  const second = await ask("Find the theme reader.");
+  const thread = (k.t.get(second.taskId) as Task).threadRef!.threadId;
+  const whole = Promise.withResolvers<string | undefined>();
+  k.ports.latestRead = () => whole.promise;
+  const tail = "s".repeat(2000);
+  k.threadRow(thread, "completed", tail);
+  k.thread("thread.completed", thread, { runId: "r3", endCause: "completed" });
+  await until(() => k.t.get(second.taskId)?.state === "done");
+  await Bun.sleep(1_200);
+  expect(k.ports.tells.length).toBe(1);
+  whole.resolve(`src/theme/read.ts:12\n\n${tail}`);
+  await until(() => k.ports.tells.length === 2);
+  expect(k.ports.tells[1]?.text).toContain("src/theme/read.ts:12");
   k.hub.shutdown.abort();
 });
 

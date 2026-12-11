@@ -3,7 +3,6 @@
 // A helper is a fleetd read task like any other, in the writer's order, on Haiku, in a detached worktree of its own,
 // with Read, Grep, Glob and Bash alone: it can't touch the writer's files, start agents or call fleetd. Its result goes
 // back to the writer as a message from it, which wakes the writer if it has ended its turn; its lead isn't woken.
-import type { Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
@@ -11,8 +10,6 @@ import { cheapHelpersOn } from "../project_lead/store.ts";
 import { offered } from "../projects/picks.ts";
 import type { Tasks } from "./index.ts";
 import { HELPER_MODEL, HELPERS_OPEN_MAX, helperNext, helperPrompt, helperTitle, modelOff } from "./cheap_rules.ts";
-
-const LIVE = new Set<Task["state"]>(["queued", "running", "idle"]);
 
 /** Starts a helper for the writer that calls, and says how its answer comes back. */
 export async function startHelper(hub: Hub, t: Tasks, caller: LeadCaller, question: string) {
@@ -29,7 +26,7 @@ export async function startHelper(hub: Hub, t: Tasks, caller: LeadCaller, questi
   }
   const off = modelOff(offered(hub), HELPER_MODEL, "helpers run on it");
   if (off !== undefined) throw new ToolError("invalid", `${off}.`, "Do the looking yourself, and tell your lead.");
-  const open = t.list({ projectRef: r, workstreamId: writer.workstreamId, limit: 500 }).filter((x) => x.helperOf === writer.taskId && LIVE.has(x.state));
+  const open = t.openHelpers(writer);
   if (open.length >= HELPERS_OPEN_MAX) {
     throw new ToolError(
       "forbidden",
