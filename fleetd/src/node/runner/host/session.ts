@@ -29,7 +29,7 @@ import { AcpDriver, type AcpSpec } from "./acp.ts";
 import { coldStart } from "./cold.ts";
 import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
-import { ACP_ENV } from "../antigravity_spec.ts";
+import { ACP_ENV, FLEETD } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
 import { fxKeyRelay } from "./fx_relay.ts";
 import { claudeRelay } from "./claude_relay.ts";
@@ -150,7 +150,14 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-function acpDriver(sessionId: string, spec: AcpSpec): Driver {
+function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Driver {
+  // fx doesn't pass its whole environment to stdio MCP servers. Give fleetd's own agent-mcp the socket
+  // explicitly on session/new and session/resume. It doesn't exist yet when the node writes the ACP spec.
+  for (const entry of spec.mcpServers) {
+    const server = entry as { name: string; args?: string[]; env?: { name: string; value: string }[] };
+    if (server.name !== FLEETD || !server.args?.includes("agent-mcp")) continue;
+    server.env = [...(server.env ?? []).filter((v) => v.name !== MONITOR_SOCK_ENV), { name: MONITOR_SOCK_ENV, value: monitorSock }];
+  }
   let resume: string | undefined;
   try {
     resume = readFileSync(spec.stateFile, "utf8").trim() || undefined;
@@ -197,9 +204,6 @@ export async function startSession(program: string, given: string[], sessionId: 
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
-  const driver = spec
-    ? acpDriver(sessionId, spec)
-    : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   // agy on a Gemini key talks to its endpoint through a relay that renames models when needed and masks secrets.
   const relay = spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, masker, args);
   // fx on the workspace's OpenAI key gets it through a relay that holds it and masks secrets in outbound requests.
@@ -213,6 +217,9 @@ export async function startSession(program: string, given: string[], sessionId: 
     onWake: (text) => live?.wakeFromMonitor(text),
     onAllEnded: () => live?.monitorsEnded(),
   });
+  const driver = spec
+    ? acpDriver(sessionId, spec, monitors.sockPath)
+    : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },
     stdio: ["pipe", "pipe", "pipe"],
@@ -433,12 +440,12 @@ class Live {
         }
       } else {
         this.#flushDelta();
-        this.#observeEvent(event);
         if (typeof event === "object" && "RunEnded" in event) {
           this.#handleRunEnded(event);
           continue;
         }
         this.#queue.push(event);
+        this.#observeEvent(event);
       }
     }
   }
@@ -459,6 +466,10 @@ class Live {
       if (item.kind.type === "tool") {
         if (item.kind.toolName === "mcp__fleetd__ask_lead" || item.kind.toolName === "ask_lead") {
           this.#askedLeadInRun = true;
+        } else if (item.kind.toolName === "mcp__fleetd__monitor" && !this.monitors.hasActive()) {
+          // A fast command can exit (WatchEnded "*") before the agent reports the call completed. The node
+          // records the watch on this item, so close it after the item too or a restart reports a lost Monitor.
+          this.#queue.push({ WatchEnded: { tool_use_id: item.id } });
         } else if (item.kind.toolName === "Monitor") {
           const input = (item.kind.input ?? {}) as { timeout_ms?: unknown };
           const ms =

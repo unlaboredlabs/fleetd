@@ -1,19 +1,24 @@
 // Which of the person's messages a lead bubble answers (`ChatAnswers`), for a burst of separate asks: the lead opens
-// the bubble with that message's id in brackets, `[m12]`. The hub always strips
-// the marker, and keeps the answer only when the message answered isn't the person's latest before the reply: a reply
-// to the last thing they said needs no quote.
+// the bubble with that message's id in brackets, `[m12]`, or several ids when one bubble answers several (`[m12] [m14]`).
+// The hub always strips every opening marker, and keeps the answer of the first id it may quote: one the message answered
+// isn't the person's latest before the reply, as a reply to the last thing they said needs no quote.
 import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.ts";
 
-/** A bubble's opening `[m12]`, which goes. */
-const MARKER = /^\[(m[1-9][0-9]*)\][ \t]*/;
+/**
+ * A bubble's opening `[m12]`s, one or several in a row (`[m12] [m14]`, `[m12],[m14]`, one a line), with the spaces and
+ * line breaks before, between and after them, which all go: up to the bubble's first other character. A comma before
+ * them goes too: what an older hub left of `[m1], [m2]` when it cut only the first.
+ */
+const MARKERS = /^\s*(?:,\s*)?(?:\[m[1-9][0-9]*\][ \t]*,?\s*)+/u;
+const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
 export const ANSWER_QUOTE_MAX = 90;
 
-/** A bubble's `[m12]` marker: its length with the spaces after it, and the id. */
-export function answerMarker(bubble: string): { cut: number; messageId: string } | undefined {
-  const hit = MARKER.exec(bubble);
-  return hit ? { cut: hit[0].length, messageId: hit[1] as string } : undefined;
+/** A bubble's opening `[m12]` markers: their length with the spaces between and after them, and the ids, in order. */
+export function answerMarker(bubble: string): { cut: number; messageIds: string[] } | undefined {
+  const hit = MARKERS.exec(bubble);
+  return hit ? { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string) } : undefined;
 }
 
 /**
@@ -66,15 +71,16 @@ export function answerIds(m: ChatMessage): string[] {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
   return bubbles.flatMap((p) => {
     const f = p.block !== undefined ? undefined : answerMarker(m.text.slice(p.start, p.end));
-    return f ? [f.messageId] : [];
+    return f ? f.messageIds : [];
   });
 }
 
 /**
- * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` that `find`
- * gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never reads one.
+ * Strips the `[m12]` markers that open `m`'s bubbles, in place, and sets each marked bubble's `answers` to the first its
+ * ids' `find` gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never
+ * reads one. `keep`: a bubble that has answers keeps them, and `find` sets them only for one without.
  */
-export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined): void {
+export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined, keep = false): void {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
   const found = bubbles.map((p) => (p.block !== undefined ? undefined : answerMarker(m.text.slice(p.start, p.end))));
   if (found.every((f) => f === undefined)) return;
@@ -84,13 +90,20 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
   const parts = bubbles.map((p, i): ChatPart => {
     const f = found[i];
     const out: ChatPart = { ...p, start: p.start - shift };
+    const had = m.parts ? p.answers : m.answers;
     delete out.answers;
+    if (keep && had) out.answers = had;
     if (f) {
       text += m.text.slice(at, p.start);
       at = p.start + f.cut;
       shift += f.cut;
-      const answers = find(f.messageId);
-      if (answers) out.answers = answers;
+      for (const id of out.answers ? [] : f.messageIds) {
+        const answers = find(id);
+        if (answers) {
+          out.answers = answers;
+          break;
+        }
+      }
     }
     out.end = p.end - shift;
     return out;
@@ -100,4 +113,14 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
   delete m.answers;
   if (m.parts) m.parts = parts;
   else if (parts[0]?.answers) m.answers = parts[0].answers;
+}
+
+/**
+ * A stored final lead message as it reads: an opening `[m12]` an older hub left in a bubble (it cut only the first of
+ * `[m1] [m2]`) goes; a bubble keeps the quote it was saved with, and one saved without takes what `find` gives for the
+ * ids left. In place; `m`, for a map.
+ */
+export function unmarkedStored(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined = () => undefined): ChatMessage {
+  if (m.author === "lead" && m.state === "final" && m.history === undefined && m.text.includes("[m")) markAnswers(m, find, true);
+  return m;
 }

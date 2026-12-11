@@ -10,7 +10,7 @@ import type { Registry } from "../api/registry.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { firstLine } from "./find_rules.ts";
-import { parse } from "./rules.ts";
+import { readStored } from "./stored_answers.ts";
 
 /** The most pins a chat holds. */
 export const CHAT_PINS_MAX = 50;
@@ -27,7 +27,7 @@ export function pinsOf(hub: Hub, r: ProjectRef): ChatMessagePin[] {
        WHERE p.machine_id = ?1 AND p.project_id = ?2 ORDER BY p.pinned_ms DESC, p.message_n DESC`,
     )
     .all(r.machineId, r.projectId)
-    .map((row) => pinOf(parse(row.data), row.pinned_ms, { personId: row.person_id, name: row.name }));
+    .map((row) => pinOf(readStored(hub.db.conn, row.data), row.pinned_ms, { personId: row.person_id, name: row.name }));
 }
 
 function pinOf(m: ChatMessage, pinnedMs: number, by: PersonRef): ChatMessagePin {
