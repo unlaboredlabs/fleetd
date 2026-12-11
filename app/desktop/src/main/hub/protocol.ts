@@ -17,7 +17,7 @@ export type ClientMessage =
   | { t: "auth"; key: string; features?: string[] }
   | { t: "snapshot" }
   | { t: "events"; cursor: number }
-  | { t: "call"; id: string; tool: string; input: unknown }
+  | { t: "call"; id: string; tool: string; input: unknown; rid?: string }
   | { t: "live"; board: boolean; focus?: string }
   | { t: "chat"; project?: { machineId: string; projectId: string } }
   | { t: "presence"; id: string; focused: boolean; input: boolean; project?: { machineId: string; projectId: string } }

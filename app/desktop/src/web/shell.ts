@@ -416,7 +416,12 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         listener({ t: "state", state: { phase: "unpaired" } });
         return () => undefined;
       },
-      call: (hub, tool, input, options) => hubs.get(hub)?.call({ tool, input: input as CallRequest["input"], ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) }) ?? Promise.resolve(gone),
+      call: (hub, tool, input, options) => hubs.get(hub)?.call({
+          tool,
+          input: input as CallRequest["input"],
+          ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+          ...(options?.rid === undefined ? {} : { rid: options.rid }),
+        }) ?? Promise.resolve(gone),
       chat: (hub, project) => Promise.resolve(hubs.get(hub)?.chat(project)),
       focus: (hub, workstreamId) => Promise.resolve(hubs.get(hub)?.focus(workstreamId)),
       watch: (hub, s, video) => Promise.resolve(hubs.get(hub)?.watch(s, video)),

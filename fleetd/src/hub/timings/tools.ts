@@ -1,9 +1,11 @@
 // `timings_report`: the sections an app timed, from open until their data showed, with the calls each waited for;
 // `timings_get`: the slowest sections and calls with what each waited on, for the workspace's admins and its agents.
 import { SLOW_MS } from "../../shared/timing.ts";
-import { isHuman, requireRole } from "../api/grants.ts";
+import { isHuman } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
 import { TOOLS } from "../api/tool_roles.ts";
+import { administrator } from "../people/tools.ts";
+import { ToolError } from "../../shared/errors.ts";
 import { isoMs } from "../store/time.ts";
 import { timings } from "./index.ts";
 
@@ -38,8 +40,14 @@ export function register(tools: Registry): void {
   });
 
   tools.add("timings_get", (hub, caller, input) => {
-    // A person reads them as an admin; an agent with its key, to debug from them.
-    if (isHuman(caller)) requireRole(caller, "admin");
+    // A person reads them as Usage is read, an owner or admin of the workspace; an agent with its key, to debug from them.
+    if (isHuman(caller) && administrator(hub, caller) === undefined) {
+      throw new ToolError(
+        "forbidden",
+        "The slowest sections and calls are for the workspace's owners and admins.",
+        "Ask an owner or admin of the workspace: they are on Settings › Usage.",
+      );
+    }
     const ledger = timings(hub);
     const slowest = ledger.slowest(input.what).slice(0, input.limit ?? 20);
     return {

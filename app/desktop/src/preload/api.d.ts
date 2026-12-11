@@ -150,7 +150,7 @@ export interface FleetdApi {
      */
     subscribe(hub: HubId, listener: (frame: HubFrame) => void): () => void;
     /** Any MCP tool, with the hub's saved key. Never rejects: failures come back as `{ ok: false, error }`. */
-    call(hub: HubId, tool: string, input: unknown, options?: { timeoutMs?: number }): Promise<CallOutcome>;
+    call(hub: HubId, tool: string, input: unknown, options?: { timeoutMs?: number; rid?: string }): Promise<CallOutcome>;
     /** The chat whose streamed text arrives as `chat_delta` frames, or null to stop. Kept across reconnects. */
     chat(hub: HubId, project: ChatScope | null): Promise<void>;
     /** The order whose lanes stream their text in live frames, or null for none. Kept across reconnects. */

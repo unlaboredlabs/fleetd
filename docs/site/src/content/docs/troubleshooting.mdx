@@ -173,6 +173,18 @@ Running agents carry on through either restart.
 - Desktop app: `~/Library/Logs/fleetd/app.log` on macOS, `~/.local/state/fleetd/app.log` on Linux. **Help › Copy
   Diagnostics** copies what a bug report needs.
 
+## A screen is slow {#slow}
+
+The app times each part of a screen, from when it opens until its data shows, and the workspace times each call the
+app makes to it. Whatever takes 300 ms or more is kept with what it waited on: a machine, the database, GitHub or git.
+
+- Workspace admins read the slowest in **Settings › Workspace › Usage & billing**, under *Slowest sections and calls*.
+- The lead and agents read the same with the `timings_get` tool, so you can ask the lead to look into one.
+- The workspace's log has a line for each: `slow call` with the call's request id, its time and what it waited on, and
+  `slow section` with the calls the part waited for. A call's request id is the same in both, so one leads to the other.
+
+Only names and times are kept, never what a call asked or answered. The list starts again when the workspace restarts.
+
 ## Work is stuck {#stuck}
 
 First, ask the lead in the chat what it's waiting on. Then:
