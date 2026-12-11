@@ -199,8 +199,19 @@ function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, stri
     case "move":
       return path ? [{ type: "file_change", toolName: name, path }, title] : [{ type: "tool", toolName: name, input, outputOmitted: false }, title];
   }
+  // What a search looked for (fx's `pattern`, agy's `Query` and `Pattern`) and the page a fetch read (agy's `Url`, fx's `url`).
+  const pattern = str(input.pattern) ?? str(input.Pattern) ?? str(input.Query) ?? str(input.query);
+  const url = str(input.Url) ?? str(input.url);
   const cls: ToolClass | undefined =
-    call.kind === "read" ? { type: "read", ...(path ? { path } : {}) } : call.kind === "search" ? { type: "search" } : call.kind === "fetch" ? { type: "web", ...(str(input.Url) ? { url: str(input.Url)! } : {}) } : undefined;
+    call.kind === "read" && !path && pattern
+      ? { type: "search", pattern }
+      : call.kind === "read"
+        ? { type: "read", ...(path ? { path } : {}) }
+        : call.kind === "search"
+          ? { type: "search", ...(pattern ? { pattern } : {}) }
+          : call.kind === "fetch"
+            ? { type: "web", ...(url ? { url } : {}) }
+            : undefined;
   return [{ type: "tool", toolName: name, input, outputOmitted: false, ...(cls ? { class: cls } : {}) }, title];
 }
 

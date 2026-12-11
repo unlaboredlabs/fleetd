@@ -111,7 +111,7 @@ export function toAction(item: ThreadItem): Action | undefined {
       return base("file_change", k.path, undefined, undefined);
     case "tool": {
       const target = toolTarget(k.class);
-      return { ...base("tool_call", title(k.toolName), k.output, undefined), ...(target === undefined ? {} : { target: jsPrefix(target, 200) }) };
+      return { ...base("tool_call", toolSummary(k, title), k.output, undefined), ...(target === undefined ? {} : { target: jsPrefix(target, 200) }) };
     }
     case "api_retry": {
       const s = k.errorStatus !== undefined ? ` ${k.errorStatus}` : "";
@@ -128,6 +128,16 @@ export function toAction(item: ThreadItem): Action | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * A tool call's summary: the tool's own name, which the apps say a step by (`mcp__fleetd__agents`, `read_file`), never
+ * the agent's title for the call. Claude titles a call by its tool's name; fx and agy by their own words ("Reading",
+ * "fleetd agents"), which name no tool. A thought keeps its title ("Thinking: …"), its words.
+ */
+function toolSummary(k: Extract<ThreadItem["kind"], { type: "tool" }>, title: (fallback: string) => string): string {
+  if (k.class?.type === "mcp" && k.class.server !== "" && k.class.tool !== "") return `mcp__${k.class.server}__${k.class.tool}`;
+  return k.toolName === "Thinking" || k.toolName.trim() === "" ? title(k.toolName) : k.toolName;
 }
 
 /** What a tool call acted on, by its class: a file's path, a search's pattern, a page's URL or a web search's words. */
