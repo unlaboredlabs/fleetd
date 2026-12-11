@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HubDb } from "../src/hub/store/db.ts";
+import { openHubDb } from "./helpers.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -12,7 +12,7 @@ describe("task machine moves", () => {
   test("TaskRecords.byThread finds a moved task by both its old and new machine threads", () => {
     const dir = mkdtempSync(join(tmpdir(), "fleetd-move-db-"));
     try {
-      const hdb = HubDb.open(dir);
+      const hdb = openHubDb(dir);
       const db = hdb.conn;
       const created = TaskRecords.create(db, {
         taskId: "T0",

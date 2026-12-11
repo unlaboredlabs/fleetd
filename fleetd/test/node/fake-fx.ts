@@ -95,6 +95,8 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     child = { timer: setInterval(() => log && appendFileSync(log, `${JSON.stringify({ child: "model call" })}\n`), 5), report: "Subagent report (scout): looked. " };
     await new Promise<void>((resolve) => (cancelled = resolve));
     cancelled = undefined;
+    // fx ends a cancelled turn a moment later: what was sent meanwhile waits behind it.
+    await Bun.sleep(300);
     return void reply(id, { stopReason: "cancelled" });
   }
   if (text === "brief") {

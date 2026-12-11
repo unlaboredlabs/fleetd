@@ -1094,6 +1094,8 @@ export class Reviews implements ReviewGate {
         title: reviewTitle(pull?.title, change.prNumber),
         prompt,
         pr: change.prUrl,
+        // A re-review of a rebase whose only news is its conflicts is a routine job (tasks/ladder.ts).
+        ...(conflicts ? { routine: true } : {}),
       });
     } catch (error) {
       const why = `could not spawn the reviewer: ${(error as Error).message}`;

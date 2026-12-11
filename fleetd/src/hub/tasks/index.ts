@@ -108,6 +108,8 @@ export type SpawnInput = {
   profile?: string;
   /** The review gate's pick of a review's profile (a panel's second opinion); never from a lead's call. */
   reviewProfile?: string;
+  /** A routine job (tasks/ladder.ts): it starts on Sonnet while its bot's cheap-helpers switch is on. */
+  routine?: boolean;
   qa?: boolean;
   /** The review gate's check on screens (reviews/screens.ts); never from a lead's call. */
   screens?: TaskScreens;
@@ -1257,11 +1259,23 @@ export class Tasks {
     const opened = ran ? this.countDeath(task, death.kind) : undefined;
     // A node going away says nothing of the work: a merge it ran on past ends nothing.
     const mergedAfter = death.kind === "NodeLost" ? event.seq : this.runStartedAt(thread, event);
-    const action = recovery.decide(death, task.recovery, !ran || this.stopped(task, mergedAfter), this.now(), Math.random(), recovery.RECOVERY_MAX);
+    const stopped = !ran || this.stopped(task, mergedAfter);
+    const action = recovery.decide(death, task.recovery, stopped, this.now(), Math.random(), recovery.RECOVERY_MAX);
     // The watchdog's stall, which the thread row does not hold yet.
     const message = (data?.error as { message?: unknown } | undefined)?.message;
     const stalled = death.kind === "Stalled" && typeof message === "string" ? `[stalled] ${message}` : undefined;
     if (action.kind !== "resume") this.stopEnded(task, thread);
+    // A routine job whose run failed on the ladder's first step goes on once, fresh, on the next (tasks/ladder.ts).
+    const up = action.kind !== "resume" && !stopped && death.kind !== "NotDead" && death.kind !== "Cut" && task.routine === true
+      ? this.ports.climbProfile?.(task.projectRef, task.profile)
+      : undefined;
+    if (up !== undefined) {
+      console.info(`tasks: routine ${task.taskId} failed on the ladder's first step: restarts on ${up}`);
+      this.recover({ ...stored, task: { ...task, profile: up } }, recovery.climbed(death, task.recovery, this.now(), up), runId);
+      this.holdIfPaused(task.taskId, thread.machineId);
+      if (opened) this.recoveryPaused(thread.machineId, opened);
+      return;
+    }
     switch (action.kind) {
       case "finish":
         // A run stopped for a steer is never a failure: one whose work is over ends done.
@@ -1970,6 +1984,7 @@ export class Tasks {
           ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
           ...(input.profile !== undefined ? { profile: input.profile } : {}),
           ...(input.reviewProfile !== undefined ? { reviewProfile: input.reviewProfile } : {}),
+          ...(input.routine === true ? { routine: true } : {}),
         });
       } catch (error) {
         if (error instanceof ToolError) throw error;
@@ -2004,6 +2019,7 @@ export class Tasks {
         kind: input.kind,
         prompt: input.prompt,
         profile,
+        ...(input.routine === true ? { routine: true } : {}),
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),

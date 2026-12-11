@@ -2,6 +2,7 @@
 // $TMPDIR, so nothing reads ~/.fleetd or a live hub; startHub runs a hub on that home.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { seedHubDb } from "../helpers.ts";
 import { listenPort } from "../ports.ts";
 import { standInTools } from "../tools.ts";
 
@@ -45,6 +46,9 @@ export class Fleet {
    * couldn't take the port (another test run's took it first) is started again on another. */
   async startHub(): Promise<void> {
     const log = join(this.home, "hub.log");
+    // From the run's migrated copy: a hub that migrates a fresh file fsyncs each migration, and its stop checkpoints
+    // that whole log, which took past a hook's 5 s on a loaded machine.
+    if (!existsSync(join(this.hubHome, "hub.sqlite"))) seedHubDb(this.hubHome);
     for (let tries = 1; ; tries++) {
       const listen = `127.0.0.1:${listenPort()}`;
       this.hubUrl = `http://${listen}`;

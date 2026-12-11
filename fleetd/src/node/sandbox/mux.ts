@@ -23,7 +23,13 @@
 import { Duplex } from "node:stream";
 import type { Refusal } from "../runner/host_link.ts";
 
-/** Bumped when the link's frames or control messages change incompatibly. */
+/**
+ * What a node needs of a box's guest: bumped when a guest of the number before can no longer serve a node of this
+ * one: the link's frames or control messages, or the paths and flags the node gives it. A box keeps the fleetd its
+ * image or its last start gave it across releases, and a node takes any guest of this number whose session host
+ * speaks its own (../runner/host_link.ts PROTOCOL, which the guest's hello says beside this one): one of another is
+ * started again on the node's own build (node/sandbox/remote/bootstrap.ts).
+ */
 export const GUEST_PROTOCOL = 1;
 /** The most bytes one `read` answers: a control message's frame takes 1 MiB, base64 included. */
 export const READ_CHUNK = 512 * 1024;

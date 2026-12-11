@@ -3,11 +3,11 @@
 // renders this for a message with an `item`. The item comes from E1's layer, which re-reads it when the hub
 // re-emits its chat.message; the only state here is what the person just did, until the hub's next read of it.
 // Once answered, an item folds to one line that opens back up to the whole card.
-import { ChevronDown, ChevronRight, Eye, EyeOff, KeyRound } from "lucide-react";
-import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInField, SignInForm, ToolPreview } from "../../../shared/contracts";
+import { ChevronDown, ChevronRight, KeyRound } from "lucide-react";
+import { createContext, Fragment, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInForm, ToolPreview } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
-import { Button, Checkbox, Code, cx, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
+import { Button, Code, cx, InlineCode, Input, preloadable, preloadWhenIdle, Text } from "../../ui";
 import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { Exact, HiddenWarning, marks } from "./Exact";
 import { patchLocal, useLocal, type Failed } from "./local";
@@ -30,10 +30,7 @@ import {
   secretTitle,
   shellLine,
   shellWord,
-  authenticatorProblem,
   signInAsks,
-  signInReady,
-  signInSend,
   type SignInDraft,
   withRequest,
   type Action,
@@ -41,6 +38,10 @@ import {
 } from "./request";
 import s from "./InlineChatItem.module.css";
 import v from "../chat/view.module.css";
+
+/** The form a sign-in card opens, a dialog: loaded once the chat has shown, or when it first opens. */
+const SignInForm = preloadable(() => import("./SignInForm").then((m) => m.SignInForm));
+preloadWhenIdle(SignInForm);
 
 /** Machines with the live feed's status, which is newer than the snapshot's. */
 const useMachines = (): Readonly<Record<string, Machine>> => {
@@ -344,8 +345,6 @@ function SecretItem({ item, read, asker }: { item: SecretRequestItem; read: numb
   );
 }
 
-const FIELD_WORDS: Record<SignInField, string> = { username: "Email or username", password: "Password", otp: "Code" };
-
 /**
  * A sign-in form (request_sign_in): a card naming the site, and a form it opens. What is typed goes from the form to
  * main, which seals it to the workspace's key, and is dropped once it is sent; it never enters the chat or this item.
@@ -433,135 +432,24 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
         <FailureLine failed={failed} disabled={busy} focus={refocus && !open} onFocused={focused} onRetry={() => (failed?.action === "dismiss" ? dismiss() : setOpen(true))} />
       )}
       {open ? (
-        <SignInForm
-          title={input.label}
-          domain={input.site.domain}
-          why={input.why}
-          asks={signInAsks(signIn.fields)}
-          code={code}
-          busy={busy}
-          failed={failed?.failure.text}
-          onClose={() => setOpen(false)}
-          onSubmit={submit}
-        />
+        <Suspense fallback={null}>
+          <SignInForm
+            title={input.label}
+            domain={input.site.domain}
+            why={input.why}
+            asks={signInAsks(signIn.fields)}
+            code={code}
+            busy={busy}
+            failed={failed?.failure.text}
+            onClose={() => setOpen(false)}
+            onSubmit={submit}
+          />
+        </Suspense>
       ) : null}
     </Shell>
   );
 }
 
-/** The form a sign-in card opens: the fields, a show toggle on the password, the authenticator secret, the vault box,
- * Submit. */
-function SignInForm(props: {
-  title: string;
-  domain: string;
-  why: string;
-  asks: SignInField[];
-  code: boolean;
-  busy: boolean;
-  failed: string | undefined;
-  onClose: () => void;
-  onSubmit: (values: SignInDraft, save: boolean) => void;
-}) {
-  const [values, setValues] = useState<SignInDraft>({});
-  const [shown, setShown] = useState(false);
-  const [save, setSave] = useState(true);
-  const ready = signInReady(props.asks, values);
-  const secretProblem = authenticatorProblem(values.totp ?? "");
-  const send = (): void => {
-    if (!ready || props.busy) return;
-    const out = signInSend(props.asks, values, save, props.code);
-    props.onSubmit(out.values, out.save);
-  };
-  const set = (f: SignInField | "totp") => (e: { target: { value: string } }) => setValues((v) => ({ ...v, [f]: e.target.value }));
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => {
-        if (!o) props.onClose();
-      }}
-      title={marks(props.title)}
-      description={
-        <>
-          <InlineCode>
-            <Exact text={props.domain} ltr />
-          </InlineCode>
-          {" · "}
-          {marks(props.why)}
-        </>
-      }
-      footer={
-        <>
-          <Text size="xs" tone="quiet" className={cx(s.signInNote)}>
-            The agent never sees what you type.
-          </Text>
-          <Button variant="primary" disabled={!ready || props.busy} onClick={send}>
-            {props.busy ? "Filling in…" : "Submit"}
-          </Button>
-        </>
-      }
-    >
-      <form
-        className={s.signInForm}
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send();
-        }}
-      >
-        {props.asks.map((f, i) => (
-          <Field key={f} label={FIELD_WORDS[f]}>
-            {f === "password" ? (
-              <span className={s.reveal}>
-                <Input
-                  type={shown ? "text" : "password"}
-                  autoComplete="off"
-                  autoFocus={i === 0}
-                  disabled={props.busy}
-                  value={values[f] ?? ""}
-                  onChange={set(f)}
-                />
-                <Button variant="quiet" iconOnly aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} className={s.revealButton} onClick={() => setShown((v) => !v)}>
-                  {shown ? <EyeOff /> : <Eye />}
-                </Button>
-              </span>
-            ) : (
-              <Input
-                type="text"
-                autoComplete={f === "otp" ? "one-time-code" : "off"}
-                inputMode={f === "otp" ? "numeric" : undefined}
-                autoFocus={i === 0}
-                disabled={props.busy}
-                value={values[f] ?? ""}
-                onChange={set(f)}
-              />
-            )}
-          </Field>
-        ))}
-        <Field
-          label="Authenticator secret (optional)"
-          description={
-            props.code
-              ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
-              : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself."
-          }
-          error={secretProblem}
-        >
-          <SecretInput aria-label="authenticator secret" disabled={props.busy} value={values.totp ?? ""} onChange={set("totp")} />
-        </Field>
-        {props.code ? null : <Checkbox label="Securely save to Vault" checked={save} disabled={props.busy} onCheckedChange={(c) => setSave(c === true)} />}
-        {props.failed === undefined ? null : (
-          <p role="alert" className={s.outcome}>
-            <Text size="sm" tone="danger">
-              {props.failed}
-            </Text>
-          </p>
-        )}
-        {/* Enter in a field submits. */}
-        <button type="submit" hidden aria-hidden tabIndex={-1} />
-      </form>
-    </Dialog>
-  );
-}
 
 /** A reason as one sentence: its own final stop, or one added. */
 const sentence = (text: string): string => (/[.!?]$/u.test(text.trim()) ? text.trim() : `${text.trim()}.`);
