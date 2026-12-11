@@ -236,6 +236,11 @@ export type SetupState = {
   /** Where devices and nodes reach the hub. */
   url: string;
   gitIdentity?: GitIdentity;
+  /**
+   * `gitIdentity` was derived (from the linked GitHub account, git's config or a neutral default), not set by the person
+   * with `--git-identity`: the workspace may replace it with its linked GitHub account's. Absent on a file from before.
+   */
+  gitIdentityDerived?: true;
   machines: Record<string, MachineRecord>;
 };
 
@@ -286,6 +291,7 @@ export function writeSetup(home: string, state: SetupState) {
     listen: state.listen,
     url: state.url,
     ...(state.gitIdentity === undefined ? {} : { gitIdentity: state.gitIdentity }),
+    ...(state.gitIdentity !== undefined && state.gitIdentityDerived === true ? { gitIdentityDerived: true } : {}),
     machines,
   };
   writePrivate(setupFile(home), `${JSON.stringify(ordered, null, 2)}\n`);

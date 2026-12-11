@@ -18,9 +18,9 @@ import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../../shared/
 import type { Hub } from "../api/hub.ts";
 import { isoMs, parseMs } from "../train/seams.ts";
 import { Mutex } from "../train/mutex.ts";
-import { DEFAULT_ENDPOINTS, type Endpoints, jwt, readTest, signer, testSaid } from "./app_rules.ts";
+import { DEFAULT_ENDPOINTS, type Endpoints, jwt, nameTries, readTest, signer, slugOf, testSaid } from "./app_rules.ts";
 
-export { DEFAULT_ENDPOINTS, type Endpoints, GITHUB_APP_PERMISSIONS, GITHUB_CONNECT_REFUSAL, GITHUB_TOKEN_ENV, jwt, manifest, newAppPage, USER_CALLBACK } from "./app_rules.ts";
+export { DEFAULT_ENDPOINTS, type Endpoints, GITHUB_APP_PERMISSIONS, GITHUB_CONNECT_REFUSAL, GITHUB_TOKEN_ENV, jwt, manifest, nameTries, newAppPage, slugOf, USER_CALLBACK } from "./app_rules.ts";
 
 /** Each call to GitHub. */
 const TIMEOUT_MS = 30_000;
@@ -101,6 +101,9 @@ type Install = {
 
 type Cache = { appId?: number; readMs: number; failedMs?: number; installs: Install[] };
 const emptyCache = (): Cache => ({ readMs: 0, installs: [] });
+
+/** A repository the App is installed on, as `repoList` lists it. */
+export type AppRepo = { repo: string; url: string; private: boolean; description?: string; pushedAt?: string };
 
 /** One installation's reach: its account (lowercase), whether it takes all its repositories, and which. */
 type Reach = { account: string; all: boolean; repos: Set<string> };
@@ -213,6 +216,31 @@ export class GithubApps {
     const body: unknown = await answer.json().catch(() => null);
     if (answer.ok) return body;
     return fail(`GitHub refused (${answer.status}): ${said(answer.status, body)}`);
+  }
+
+  /**
+   * `name`, or the first of `name 2`, `name 3`… no App on GitHub has taken yet, so GitHub's form never stops on "name
+   * already taken". One GitHub can't say about is taken as it is: its form still lets the person rename it.
+   */
+  async freeName(name: string): Promise<string> {
+    for (const tryName of nameTries(name)) {
+      const slug = slugOf(tryName);
+      if (slug === "") return name;
+      let status: number;
+      try {
+        const answer = await fetch(`${this.ep.api}/apps/${slug}`, {
+          headers: { accept: "application/vnd.github+json", "user-agent": "fleetd" },
+          signal: AbortSignal.timeout(10_000),
+        });
+        status = answer.status;
+        await answer.body?.cancel().catch(() => {});
+      } catch {
+        return tryName;
+      }
+      if (status === 404) return tryName;
+      if (status !== 200) return tryName;
+    }
+    return name;
   }
 
   /** Trades the manifest flow's code for the App, keeps it with its secrets sealed, and says what it keeps. */
@@ -374,6 +402,50 @@ export class GithubApps {
       installs.push({ id, account: account.toLowerCase(), all, repos: new Set(repos.map((r) => r.toLowerCase())), token: minted });
     }
     return { installs, read: { ...app, installations: seen }, skipped };
+  }
+
+  /**
+   * The repositories the App is installed on, most recently pushed first, at most `limit`: what a person picks a
+   * project from with no `gh` logged in anywhere. Undefined without an App; an installation GitHub refuses is left out.
+   */
+  async repoList(limit = 300): Promise<{ owners: string[]; repos: AppRepo[] } | undefined> {
+    const opened = this.opened();
+    if (!opened) return undefined;
+    const removals = this.removals;
+    const token = this.jwtFor(opened.app, opened.pem);
+    const listed = await this.call("GET", "/app/installations?per_page=100", token);
+    const owners: string[] = [];
+    const repos: AppRepo[] = [];
+    for (const i of Array.isArray(listed) ? (listed as Record<string, unknown>[]) : []) {
+      if (typeof i.id !== "number" || !Number.isInteger(i.id)) continue;
+      const login = (i.account as { login?: unknown } | undefined)?.login;
+      if (typeof login === "string" && !owners.includes(login)) owners.push(login);
+      try {
+        const minted = await this.mint(token, i.id, removals);
+        for (let page = 1; page <= REPO_PAGES; page++) {
+          const body = ((await this.call("GET", `/installation/repositories?per_page=100&page=${page}`, minted.value)) ??
+            {}) as { repositories?: unknown };
+          const got = Array.isArray(body.repositories) ? (body.repositories as Record<string, unknown>[]) : [];
+          for (const r of got) {
+            if (typeof r.full_name !== "string" || typeof r.html_url !== "string") continue;
+            repos.push({
+              repo: r.full_name,
+              url: r.html_url,
+              private: r.private === true,
+              ...(typeof r.description === "string" && r.description !== "" ? { description: r.description } : {}),
+              ...(typeof r.pushed_at === "string" ? { pushedAt: r.pushed_at } : {}),
+            });
+          }
+          if (got.length < 100) break;
+        }
+      } catch (error) {
+        const e = (error as Error).message;
+        if (unanswered(e) || e === REMOVED) throw error;
+        console.warn(`github app: repositories on ${String(login)} not read: ${e}`);
+      }
+    }
+    repos.sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""));
+    return { owners, repos: repos.slice(0, limit) };
   }
 
   /** Keeps what `readInstalls` read: in the cache, and on the App. */

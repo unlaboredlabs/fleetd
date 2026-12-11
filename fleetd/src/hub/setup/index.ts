@@ -207,17 +207,17 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       ],
     }),
     // The hub's own GitHub App (D190) first; gh logged in on the hub still works without one.
-    step("github", "accounts", "GitHub", "The workspace opens PRs, reads their CI and merges them.", { kind: "before", what: "the first PR" }, {
+    step("github", "accounts", "GitHub", "Agents open PRs on your repositories, and fleetd merges them once their checks pass.", { kind: "before", what: "the first PR" }, {
       parts: [
         part(
-          "Create the workspace's GitHub App",
-          `On ${settingsPath("Connections")}: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.`,
+          "Connect GitHub",
+          `In ${settingsPath("Connections")}: one trip to GitHub makes the workspace's own App, installs it on the repositories you pick and signs you in.`,
           [],
-          [command("Or on the workspace's machine, from a terminal", "fleetd github-app create")],
+          [],
         ),
         part(
-          "Install it on the repositories fleetd works on",
-          "Then each person connects their own GitHub in Settings › Account › GitHub, so the PRs of their orders open as them.",
+          "Everyone else connects their own GitHub",
+          "In Settings › Account › GitHub, so the PRs of their orders open as them.",
           [],
           [],
         ),

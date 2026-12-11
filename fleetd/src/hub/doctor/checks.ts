@@ -70,7 +70,7 @@ export const ghTooOld = (version: readonly number[]) => version[0]! < GH_FLOOR[0
 
 /** What a gh older than GH_FLOOR can't do, said the same everywhere. */
 export const ghOldText = (version: readonly number[]) =>
-  `gh ${version.join(".")} is too old for the merge train, which needs gh ${GH_FLOOR.join(".")} or newer (gh pr update-branch): PRs wait and never merge`;
+  `gh ${version.join(".")} is too old to merge PRs, which needs gh ${GH_FLOOR.join(".")} or newer (gh pr update-branch): PRs wait and never merge`;
 
 /**
  * gh on the hub's machine: installed, new enough for the merge train (`version`, from `gh --version`), and logged in.
@@ -82,7 +82,7 @@ export function ghAuth(outcome: CmdOutcome, version?: CmdOutcome, installGh = "s
       return hubEntry(
         "gh_auth",
         "fail",
-        "The GitHub CLI (gh) is not installed on the workspace's machine; the merge train and PR checks need it.",
+        "The GitHub CLI (gh) is not installed on the workspace's machine; merging PRs and reading their checks need it.",
         manual(`Install gh ${GH_FLOOR.join(".")} or newer, then log in: ${installGh}`, "gh auth login"),
       );
     }
@@ -101,9 +101,9 @@ export function ghAuth(outcome: CmdOutcome, version?: CmdOutcome, installGh = "s
     return hubEntry(
       "gh_auth",
       "fail",
-      "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+      "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
       manual(
-        `Log gh in on the workspace's machine, or create the workspace's GitHub App in ${settingsPath("Connections")}`,
+        `Connect GitHub in ${settingsPath("Connections")}, or log gh in on the workspace's machine`,
         "gh auth login",
       ),
     );
