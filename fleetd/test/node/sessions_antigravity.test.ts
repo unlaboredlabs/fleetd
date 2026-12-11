@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { SIGNED_OUT_NOTE } from "../../src/shared/key_fallback.ts";
+import { KEY_GONE_MARK, signedOutRefusal } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 
@@ -245,6 +246,26 @@ test("a Gemini key or endpoint in the machine's own environment never runs work 
     rmSync(join(home.dir, "claude.env"), { force: true });
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
     rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("work on the workspace's Gemini key, on a devbox that holds no key, is refused as signed out, so the hub waits for the key", async () => {
+  rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  const launch = (id: string) =>
+    call("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: { provider: "google", account: { kind: "hub" } } });
+  const before = existsSync(started) ? readFileSync(started, "utf8") : "";
+  const refused = (await launch("gk1")).result as { err?: { message: string } };
+  // The words the hub reads as signed out (tasks/index.ts `recordStart`), never agy started on the machine's own sign-in.
+  expect(signedOutRefusal(refused.err?.message ?? "")).toBe(true);
+  expect(refused.err?.message).toContain(KEY_GONE_MARK);
+  expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe(before);
+  // The key is back: the same start goes through.
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    expect((await launch("gk2")).result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the run to complete", () => summary("gk2")?.latestRun?.status === "completed");
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
   }
 });
 

@@ -13,7 +13,7 @@ export const ANNOUNCE_DONE_NOTE = "ended twice without doing anything after cont
 export type AnnounceCheckInput = {
   /** Task kind: only `"write"` tasks are covered (read and review tasks are unaffected). */
   kind: string;
-  /** Number of tool calls reported for the completed turn (undefined for runners that don't report it, e.g. Claude). */
+  /** Number of tool calls reported for the completed turn (undefined for a node too old to report it). */
   toolCalls: number | undefined;
   /** Whether the task's workstream/order is already closed. */
   closedOrder: boolean;
