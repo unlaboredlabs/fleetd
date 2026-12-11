@@ -49,6 +49,7 @@ import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
 import { taskSetup } from "../projects/settings.ts";
+import { CHECKER_TOOLS } from "../reviews/screens_rules.ts";
 import { store } from "../store/hub_store.ts";
 import { changeRecords } from "../train/index.ts";
 import { parsePrUrl } from "../train/records.ts";
@@ -258,8 +259,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 
     launch: (m, request) =>
       call(async () => {
-        // A new worktree is set up first, by a node that can, with its repo's commands.
-        const setup = request.worktree && link(hub).can(m, CAP_WORKTREE_SETUP) ? taskSetup(hub, request.projectRef, request.repoId) : undefined;
+        // A new worktree is set up first, by a node that can, with its repo's commands; a check on screens's build after.
+        const canSetup = request.worktree !== undefined && link(hub).can(m, CAP_WORKTREE_SETUP);
+        const repoSetup = canSetup ? taskSetup(hub, request.projectRef, request.repoId) : undefined;
+        const build = canSetup ? request.screens?.build : undefined;
+        const setup = build !== undefined ? { ...repoSetup, commands: [...(repoSetup?.commands ?? []), build] } : repoSetup;
         // The checkout it runs in, where its order's GitHub token goes.
         const on: ProjectRef = { machineId: m, projectId: request.projectId };
         let prompt = request.prompt;
@@ -279,8 +283,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ? undefined
             : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
-        // Its order's GitHub token (D187); a writer that can't have its starter's isn't run on the machine's login.
-        if (request.orderId !== undefined) {
+        // Its order's GitHub token (D187); a writer that can't have its starter's isn't run on the machine's login. A check
+        // on screens has no use for it.
+        if (request.orderId !== undefined && request.screens === undefined) {
           try {
             const pending = await deliverAtLaunch(hub, request.projectRef, request.orderId, request.repoId, request.kind === "write", on);
             if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
@@ -313,6 +318,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ...(onepassword !== undefined ? { onepassword } : {}),
             ...(request.place !== undefined ? { place: request.place } : {}),
             ...(request.size !== undefined ? { size: request.size } : {}),
+            // A check on screens works through its desktop alone: no shell, no files, no code.
+            ...(request.screens !== undefined ? { onlyTools: CHECKER_TOOLS, desktopStart: request.screens.start } : {}),
           },
         );
       }),

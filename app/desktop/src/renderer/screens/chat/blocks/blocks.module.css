@@ -30,67 +30,6 @@
   margin-top: var(--space-1);
 }
 
-/* Charts. */
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-}
-.key {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.swatch {
-  flex: none;
-  width: 10px;
-  height: 3px;
-  border-radius: 2px;
-}
-.plot {
-  position: relative;
-  width: 100%;
-  min-width: 0;
-  height: 180px;
-}
-.plot > svg {
-  display: block;
-  overflow: visible;
-}
-.grid {
-  stroke: var(--hairline);
-  stroke-width: 1;
-  shape-rendering: crispEdges;
-}
-.cross {
-  stroke: var(--border);
-  stroke-width: 1;
-  shape-rendering: crispEdges;
-}
-.tick {
-  fill: var(--quiet);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-.ring {
-  stroke: var(--raised);
-  stroke-width: 2;
-}
-.tip {
-  position: absolute;
-  top: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 120px;
-  padding: var(--space-2) var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--raised);
-  box-shadow: var(--float-shadow);
-  pointer-events: none;
-  transform: translateX(8px);
-}
-
 /* Tables. */
 .tableScroll {
   max-width: 100%;

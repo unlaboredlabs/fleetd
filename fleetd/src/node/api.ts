@@ -258,6 +258,8 @@ export type SessionsArea = {
   secretsFor: (thread: string) => [string, string][];
   /** The folder this node started the session in; undefined for a session it doesn't have. */
   sessionCwd: (thread: string) => string | undefined;
+  /** What the session runs on the Linux desktop its agent opens (SessionLaunch.desktopStart). */
+  desktopStart?: (thread: string) => string | undefined;
   /** Whether this machine has the project. */
   hasProject?: (projectId: string) => boolean;
 };

@@ -15,6 +15,7 @@ import { short } from "../train/rules.ts";
 import { reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, RESTARTED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
+import { Screens } from "./screens.ts";
 import { postVerdict } from "./post.ts";
 import { limitStop } from "./endings.ts";
 import { compare, type Rebase } from "./rebase.ts";
@@ -136,6 +137,8 @@ export class Reviews implements ReviewGate {
   private readonly toldBroken = new Set<string>();
   private readonly stopped = new AbortController();
   readonly people: People;
+  /** The check on screens beside the reviews: its order's user steps, tried on the PR's app (screens.ts). */
+  private readonly screens: Screens;
   readonly panel: CouncilPanel;
   /** The patches whose settled verdict was posted, as this hub saw it. */
   private readonly panelPosted = new Set<string>();
@@ -151,6 +154,7 @@ export class Reviews implements ReviewGate {
     private readonly train: Train,
   ) {
     this.people = new People(train);
+    this.screens = new Screens(train, host, train.records.db.conn);
     this.panel = new Panel({
       db: train.records.db.conn,
       host,
@@ -261,12 +265,29 @@ export class Reviews implements ReviewGate {
   private async unlessHeld(change: Change, v: Verdict): Promise<Verdict> {
     await this.people.read(change.repo, FRESH_MS);
     const open = this.people.open(change.prUrl);
-    if (open.length === 0) return v;
+    if (open.length === 0) return this.unlessScreens(change, v);
     await this.sendPeople(change, open);
     const why = `${PEOPLE_HOLD}${holdWhy(open)}`;
     if (!this.train.records.get(change.changeId)?.lastError?.startsWith(why)) this.holdNote(change, why);
     const state = this.train.records.get(change.changeId)?.state ?? change.state;
     return state === "reviewing" ? { kind: "pending" } : { kind: "blocked" };
+  }
+
+  /**
+   * A Change its review passed, as its check on screens has it: on, with a check still at work (a while, only before it
+   * joins the line), and back to its writer once a step failed twice.
+   */
+  private async unlessScreens(change: Change, v: Verdict): Promise<Verdict> {
+    let hold: "go" | "wait" | "blocked";
+    try {
+      hold = await this.screens.hold(change);
+    } catch (error) {
+      console.warn(`reviews: check on screens of ${change.changeId} not read: ${(error as Error).message}`);
+      return v;
+    }
+    if (hold === "blocked") return { kind: "blocked" };
+    if (hold === "wait" && (this.train.records.get(change.changeId)?.state ?? change.state) === "reviewing") return { kind: "pending" };
+    return v;
   }
 
   /** Whether the review gate spawned this task. */
@@ -973,7 +994,7 @@ export class Reviews implements ReviewGate {
    */
   gateReady(change: Change): boolean {
     if (change.patchId === undefined) return false;
-    return this.gateFor(change, change.patchId)[0].ready;
+    return this.gateFor(change, change.patchId)[0].ready && !this.screens.failed(change);
   }
 
   /** Whether blocking findings (not a round-limit hold) currently hold `change`'s patch waiting for a new head. */
@@ -1229,6 +1250,11 @@ export class Reviews implements ReviewGate {
       return { kind: "blocked" };
     }
 
+    try {
+      await this.screens.start(change, patchId);
+    } catch (error) {
+      console.warn(`reviews: check on screens of ${change.changeId} not started: ${(error as Error).message}`);
+    }
     await this.supersede(change, patchId);
     await this.changedSinceRound1Of(change, patchId);
     const [before, reviews] = this.gateFor(change, patchId);
@@ -1912,6 +1938,16 @@ export class Reviews implements ReviewGate {
 
   async handle(event: EventView): Promise<void> {
     await this.lock.run(async () => {
+      const taskId = (event.data as { taskId?: unknown } | undefined)?.taskId;
+      if (typeof taskId === "string" && this.screens.owns(taskId)) {
+        try {
+          const changeId = await this.screens.ran(taskId, event.eventType !== "review.verdict");
+          if (changeId !== undefined) await this.evaluate(changeId);
+        } catch (error) {
+          console.warn(`reviews: check on screens ${taskId} not read: ${(error as Error).message}`);
+        }
+        return;
+      }
       if (event.eventType === "review.verdict") {
         try {
           await this.onVerdict((event.data ?? {}) as Record<string, unknown>);

@@ -212,6 +212,10 @@ export type SessionLaunch = {
   /** Its bot's pick of the computer at `place`, exactly: a hosted box's size, or a Local VM's ("local"). Absent: the
    * default there. A node too old for it starts the default; a size its place doesn't come in is refused. */
   size?: { cpu: number; memGb: number };
+  /** A command this machine runs in the session's worktree, on the Linux desktop the session's agent opens, as the
+   * desktop opens: the app a screen check tries (hub/reviews/screens.ts), shown to an agent that has no shell. A node
+   * before it ignores it, and its agent finds no app there. */
+  desktopStart?: string;
 };
 
 /** A launch's account on a provider beside Claude (`google`: Antigravity): `hub` the workspace's key for it (Google: the

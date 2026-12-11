@@ -165,7 +165,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "What your agents wrote to each other (agent_message), newest first, each with where it stands for every recipient (delivered, held, woke, not_woken, refused). With taskId, only those that agent sent or got; before (the id of the oldest shown) reads the next page. You also get a quiet line for each in your wakes.",
+   "description": "What your agents wrote to each other (agent_message), newest first, each with its state for every recipient (delivered, held, woke, not_woken, refused). With taskId, only those that agent sent or got; before (the id of the oldest shown) reads the next page. You also get a quiet line for each in your wakes.",
    "inputSchema": {
     "properties": {
      "before": {
@@ -569,12 +569,12 @@
       "oneOf": [
        {
         "const": "user",
-        "description": "The person's own memory, across every bot.",
+        "description": "The person's own memory, across bots.",
         "type": "string"
        },
        {
         "const": "project",
-        "description": "This bot's MEMORY.md or one of its topics.",
+        "description": "This bot's MEMORY.md or a topic.",
         "type": "string"
        }
       ]
@@ -631,12 +631,12 @@
       "oneOf": [
        {
         "const": "user",
-        "description": "The person's own memory, across every bot.",
+        "description": "The person's own memory, across bots.",
         "type": "string"
        },
        {
         "const": "project",
-        "description": "This bot's MEMORY.md or one of its topics.",
+        "description": "This bot's MEMORY.md or a topic.",
         "type": "string"
        }
       ]
@@ -667,12 +667,12 @@
       "oneOf": [
        {
         "const": "user",
-        "description": "The person's own memory, across every bot.",
+        "description": "The person's own memory, across bots.",
         "type": "string"
        },
        {
         "const": "project",
-        "description": "This bot's MEMORY.md or one of its topics.",
+        "description": "This bot's MEMORY.md or a topic.",
         "type": "string"
        }
       ]
@@ -1027,7 +1027,7 @@
      "items": {
       "default": [],
       "items": {
-       "description": "Without id it adds an item (text required); with id it changes that item, or remove takes it off.",
+       "description": "No id: a new item (text required); an id: that item, changed, or taken off with remove.",
        "properties": {
         "id": {
          "maximum": 9007199254740991,
@@ -1508,7 +1508,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Search all of your own chat for the messages holding every one of words (any order and case), optionally from and to a day (2026-10-20) or time, in UTC. Newest first, 20 a page, each with its id, time, author (human or lead: you) and its text around the words; before (a page's last id) reads the next.",
+   "description": "Search all your own chat for messages holding every one of words (any order and case), optionally from and to a day (2026-10-20) or time, in UTC. Newest first, 20 a page, each with its id, time, author (human or lead: you) and its text around the words; before (a page's last id) reads the next.",
    "inputSchema": {
     "properties": {
      "before": {
@@ -1628,7 +1628,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Lift the usage pause on a machine of your workspace (your bot's own when you name none) and send every agent parked there \"continue\": only once its login has capacity again (the human says so, or a turn on it just went through). At most once per 10 minutes per machine; a still-limited agent parks again.",
+   "description": "Lift the usage pause on a machine of your workspace and send every agent parked there \"continue\": only once its login has capacity again (the human says so, or a turn on it just went through). At most once per 10 minutes per machine; a still-limited agent parks again.",
    "inputSchema": {
     "properties": {
      "machineId": {
@@ -2049,11 +2049,11 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Publish a report too long or rich for chat: Markdown (format md) or a whole HTML page (html). name: lowercase-hyphen words; title: what the human reads. Give content, or path (.html/.htm is html unless format says). It posts nothing in the chat: a link in a message, `[Title](artifact:name)` or `artifact:name@2`, shows it there as its card. The same name keeps a new version; an agent's is refused while the name has a newer version than the one it last read or published: read that with artifact_read, merge its sections, publish again. HTML is sandboxed offline: inline every script, style, font, image (data: URLs).",
+   "description": "Publish a report too long or rich for chat: Markdown, or an HTML page (format html or a .html path; offline: inline everything). It posts nothing: link `[Title](artifact:name)` or `artifact:name@2` to show its card. A name's new version is refused while one is newer than you last read or published: read, merge, publish again. Markdown draws JSON fences: ```chart {\"x\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"PRs\",\"values\":[3,5]}]} (line, area, bar; stacked, horizontal, unit), ```stats [{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\"}], ```heatmap {\"rows\":[\"Mon\"],\"columns\":[\"9\",\"17\"],\"values\":[[3,9]]}, ```diagram {\"nodes\":[\"api\",\"db\"],\"edges\":[{\"from\":\"api\",\"to\":\"db\"}]}, ```checks [{\"label\":\"CI\",\"status\":\"pass\"}]. A bad one shows as a table and warns.",
    "inputSchema": {
     "properties": {
      "content": {
-      "description": "The whole document. Give this or path.",
+      "description": "The whole document, or give path.",
       "maxLength": 2000000,
       "minLength": 1,
       "type": "string"
@@ -2076,7 +2076,6 @@
       "type": "string"
      },
      "path": {
-      "description": "Relative to your working directory, or absolute.",
       "maxLength": 1000,
       "minLength": 1,
       "pattern": "^[^\\r\\n]*$",
@@ -2137,7 +2136,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read a report published in this bot (publish_artifact), anyone's: its source as published, title, who published it and every version kept. name as in a link `artifact:sweep-report`; another bot's as `artifact:<bot>/<name>`. version as in `artifact:sweep-report@2`, else the newest. Past 64 KB it is cut, saying so.",
+   "description": "Read a report published in this bot (publish_artifact), anyone's: its source as published, title, publisher and every version kept. name as in a link `artifact:sweep-report`; another bot's as `artifact:<bot>/<name>`. version as in `artifact:sweep-report@2`, else the newest. Past 64 KB it is cut, saying so.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -2162,7 +2161,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Save a file a person attached (a screenshot, a PDF, a document) in your own session, by its id (F12) as your brief or the chat names it, then open the path it returns with Read. It works wherever you run (a worktree, a hosted box), where a path into the lead's or another agent's folder does not. Another bot's too, by id.",
+   "description": "Save a file a person attached (a screenshot, PDF, document) in your own session, by its id (F12) as your brief or the chat names it, then open the path it returns with Read. It works wherever you run (a worktree, a hosted box), where a path into the lead's or another agent's folder does not. Another bot's too, by id.",
    "inputSchema": {
     "properties": {
      "attachmentId": {
@@ -2217,7 +2216,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Act on your Linux desktop session (session_start kind linux_desktop) or the agents' Mac's screen (kind mac). screenshot; left_click, right_click, middle_click, double_click, triple_click, mouse_move at coordinate [x, y] (screenshot pixels); left_click_drag from start_coordinate to coordinate; type text; key: xdotool names in text (Return, ctrl+s; cmd, option on the Mac); scroll by scroll_direction, scroll_amount; wait duration s; cursor_position; launch: text is a shell command run on the desktop in your working directory (the Mac: a session's folder). Mac only: agent_desktop runs one agent-desktop command, text its arguments (`snapshot --app Finder -i`; `skills get platform` first), via apps' accessibility refs, not the pointer; headless commands claim their app (one agent per app). Pointer, keys, launch and --headed take the Mac's lease (one agent at once). Screenshot after acting.",
+   "description": "Act on your Linux desktop session (session_start kind linux_desktop) or the agents' Mac's screen (kind mac). screenshot; the clicks and mouse_move at coordinate [x, y] (screenshot pixels); left_click_drag from start_coordinate to coordinate; type text; key: xdotool names in text (Return, ctrl+s; cmd, option on the Mac); scroll by scroll_direction, scroll_amount; wait duration s; cursor_position; launch: text is a shell command run on the desktop in your working directory (the Mac: a session's folder). Mac only: agent_desktop runs one agent-desktop command, text its arguments (`snapshot --app Finder -i`; `skills get platform` first), via apps' accessibility refs, not the pointer; headless commands claim their app (one agent per app). Pointer, keys, launch and --headed take the Mac's lease (one agent at once). Screenshot after acting.",
    "inputSchema": {
     "properties": {
      "action": {
@@ -2412,7 +2411,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "The vault items your session may use: the workspace vault's logins (label, sites, fields present), addresses and cards (label only), and the variables already in your environment (their names). site narrows to a host's logins (its subdomains' too), kind to one kind. Never a value: fill with fill_credential, fill_address or purchase_fill.",
+   "description": "The vault items your session may use: the workspace vault's logins (label, sites, fields present), addresses and cards (label only), and the variables already in your environment (names). site narrows to a host's logins (its subdomains' too), kind to one kind. Never a value: fill with fill_credential, fill_address or purchase_fill.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -2427,7 +2426,7 @@
        },
        {
         "const": "env",
-        "description": "An environment variable for agents' sessions.",
+        "description": "An env variable for agents' sessions.",
         "type": "string"
        }
       ],
@@ -2531,7 +2530,7 @@
         },
         {
          "const": "env",
-         "description": "An environment variable for agents' sessions.",
+         "description": "An env variable for agents' sessions.",
          "type": "string"
         }
        ],
@@ -2677,7 +2676,7 @@
    "lead": true,
    "worker": false,
    "browser": true,
-   "description": "Fill a purchase's card into the checkout's card fields (the shop's page and its payment provider's frames) without seeing it: requestId from purchase_request, on that checkout with its card form showing, within 15 minutes. It fills once and the chat says what was paid; then check the total and click Pay yourself. A bank's confirmation (3-D Secure, a code) goes to the person with request_takeover. From then on the session refuses reading values back.",
+   "description": "Fill a purchase's card into the checkout's card fields (the shop's page and its payment frames) without seeing it: requestId from purchase_request, on that checkout with its card form showing, within 15 minutes. It fills once and the chat says what was paid; then check the total and click Pay yourself. A bank's confirmation (3-D Secure, a code) goes to the person with request_takeover. From then on the session refuses reading values back.",
    "inputSchema": {
     "properties": {
      "requestId": {
