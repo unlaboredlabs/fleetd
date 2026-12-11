@@ -383,7 +383,7 @@ export class BrowserBroker {
           "try again; if it keeps failing, check the node's log",
         );
       }
-      const session = new Session(newId(), thread, browser.cdp, own);
+      const session = new Session(newId(), thread, browser.cdp, own, undefined, browser.platform);
       session.routed = egress !== undefined;
       if (this.host.encoder) session.encodeWith(this.host.encoder);
       const here = inside ? undefined : this.boxOf(browser);
