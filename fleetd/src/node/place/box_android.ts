@@ -15,7 +15,7 @@ import type { Duplex } from "node:stream";
 import { entry, installDir as agentDeviceDir, binDir, controlPath, sessionDir, wrapperScript } from "../device/agent_device.ts";
 import type { Lent } from "../device/emulator.ts";
 import { ADB_SERVER_PORT, type Sdk } from "../device/sdk.ts";
-import { type AndroidBox, BOX_ROOT, boxSdk, kvmIn, prepareScript, SERIAL, sh, startScript, stopEmulator } from "./box_emulator.ts";
+import { type AndroidBox, bootEmulator, BOX_ROOT, boxSdk, kvmIn, prepareScript, SERIAL, sh, stopEmulator } from "./box_emulator.ts";
 import { mirror } from "../sandbox/remote/files.ts";
 import type { Box } from "../sandbox/box.ts";
 
@@ -86,18 +86,7 @@ export async function startInBox(box: AndroidBox, o: { home: string; thread: str
     box.write(join(sessionDir(o.home, o.thread), "config.json"), enc(`${JSON.stringify({ platform: "android", serial: SERIAL })}\n`), 0o600),
   ]);
   const pidFile = `${BOX_ROOT}/emulator.pid`;
-  await sh(box, startScript(pidFile));
-  const deadline = Date.now() + timing.upMs;
-  for (;;) {
-    const said = await sh(box, `${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null || true`, 30).catch(() => "");
-    if (said.trim() === "1") break;
-    if (Date.now() > deadline) {
-      const log = await sh(box, `tail -c 800 ${shq(`${BOX_ROOT}/emulator.log`)} 2>/dev/null || true`).catch(() => "");
-      await stopIn(box, pidFile);
-      throw new Error(`the emulator in the sandbox didn't boot within ${timing.upMs / 1000} s${log.trim() ? `: ${log.trim()}` : ""}`);
-    }
-    await Bun.sleep(400);
-  }
+  await bootEmulator(box, pidFile, timing.upMs);
   // Settled for automation, as the node's own device is (../device/sdk.ts snapshot).
   await sh(box, ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"].map((k) => `${shq(boxSdk().adb)} -s ${SERIAL} shell settings put global ${k} 0`).join("; "), 60).catch(() => "");
   const adbHere = await pull(box, ADB_SERVER_PORT);
