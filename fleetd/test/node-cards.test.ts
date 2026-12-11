@@ -2,11 +2,15 @@
 // tests), with a fake 1Password and a fake hub: an approved purchase's card fills into the payment provider's frame
 // once, a person's typed value into the site's own frame once, an approved passport from 1Password once, and the project
 // never sees any of them. Never a real vault or a real card.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { Card } from "../src/node/browser/onepassword.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { chrome, driver, eventually, fakeVault, forms, rig, testTls, THREAD } from "./browser_rig.ts";
+
+// Each test drives a real Chrome (its launch, a page and a payment provider's frame on another site, so another
+// process): seconds on a loaded machine, as the other browser files allow.
+setDefaultTimeout(30_000);
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -112,8 +116,7 @@ test.skipIf(!chrome)("an approved purchase fills the card into the provider's fr
   r.answers.set("purchase_claim", (args) => ({ requestId: args.requestId, domain: "127.0.0.1", card: CARD_REF }));
   r.answers.set("purchase_filled", (args) => (reported.push(args), { requestId: args.requestId, state: "done" }));
 
-  // Only a project's lead pays at a checkout.
-  await r.call("session_start", { purpose: "Book" }, "t-worker");
+  // Only a project's lead pays at a checkout: refused before any browser session is looked for.
   expect((await r.call("purchase_request", purchase("127.0.0.1"), "t-worker")).error).toMatchObject({ code: "forbidden", message: "Only a bot's lead pays at a checkout." });
 
   r.broker.lead(THREAD, "assistant", "proj-1");
