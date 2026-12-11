@@ -4,7 +4,8 @@
 // plain words. A provider added later runs the same tests (the loop below).
 import { afterEach, describe, expect, test } from "bun:test";
 import { boatStandIn, KEY, type StandIn } from "./stand_ins.ts";
-import { provider, ProviderError, type Provider, type ProviderId } from "../../src/sandbox/providers/index.ts";
+import { ANDROID_BOX_SIZE, DEFAULT_SIZE, notOffered, provider, ProviderError, type Provider, type ProviderId } from "../../src/sandbox/providers/index.ts";
+import { typeFor } from "../../src/sandbox/providers/boat.ts";
 import { envFile } from "../../src/sandbox/providers/shell.ts";
 
 const running: StandIn[] = [];
@@ -114,5 +115,13 @@ describe("refusals in plain words", () => {
     const e = await p.list().catch((e) => e);
     expect(e.reason).toBe("invalid_key");
     expect(e.message).not.toContain(KEY);
+  });
+
+  test("ANDROID_BOX_SIZE uses 4 vCPU / 8 GB while DEFAULT_SIZE stays 2 vCPU / 4 GB", () => {
+    expect(DEFAULT_SIZE).toEqual({ cpu: 2, memGb: 4 });
+    expect(typeFor(DEFAULT_SIZE)).toBe("small");
+    expect(ANDROID_BOX_SIZE).toEqual({ cpu: 4, memGb: 8 });
+    expect(notOffered("boat", ANDROID_BOX_SIZE)).toBeUndefined();
+    expect(typeFor(ANDROID_BOX_SIZE)).toBe("default");
   });
 });

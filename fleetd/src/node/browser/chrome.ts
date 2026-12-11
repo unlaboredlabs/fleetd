@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { Cdp, type Transport } from "./cdp.ts";
 import { args, type KeptLease, KEPT_PREFS, type Launched, merge, NOT_KEPT } from "./launch_args.ts";
+import { buildUserAgent, hasUserAgentFlag, type HostPlatform, hostPlatformFrom, parseChromeVersion } from "./user_agent.ts";
 import { agentScoreLine } from "../oom.ts";
 import { keptDir } from "../actions/signins.ts";
 
@@ -20,6 +21,35 @@ export { args, type ChromeHandle, type KeptLease, KEPT_PREFS, type Launched, NOT
 
 const LAUNCH_TIMEOUT = 20_000;
 const CLOSE_WAIT = 5_000;
+
+/** Cached `--version` lookup per Chrome binary path and macOS version on this machine, so warm pool refills pay nothing. */
+const versionCache = new Map<string, string | undefined>();
+let localHostCache: HostPlatform | undefined;
+
+function localHostPlatform(): HostPlatform {
+  if (localHostCache) return localHostCache;
+  let macVersion = "";
+  if (process.platform === "darwin") {
+    try {
+      const out = Bun.spawnSync(["sw_vers", "-productVersion"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      if (out.exitCode === 0) macVersion = out.stdout.toString().trim();
+    } catch {}
+  }
+  localHostCache = hostPlatformFrom(process.platform, process.arch, macVersion);
+  return localHostCache;
+}
+
+function localChromeVersion(chrome: string): string | undefined {
+  const cached = versionCache.get(chrome);
+  if (cached !== undefined) return cached;
+  let version: string | undefined;
+  try {
+    const out = Bun.spawnSync([chrome, "--version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    if (out.exitCode === 0) version = parseChromeVersion(out.stdout.toString());
+  } catch {}
+  if (version !== undefined) versionCache.set(chrome, version);
+  return version;
+}
 /** The Playwright release whose browser and ffmpeg builds the node installs. */
 export const PLAYWRIGHT_VERSION = "1.64.1";
 
@@ -139,6 +169,7 @@ export class Browser {
     readonly cdp: Cdp,
     /** A fresh profile, deleted with the browser; a kept one stays, pruned. */
     readonly throwaway = true,
+    readonly platform?: HostPlatform,
   ) {
     this.exited = child.exited;
   }
@@ -184,10 +215,16 @@ export async function launch(chrome: string, profiles: string, sandboxed: boolea
     mkdirSync(profiles, { recursive: true, mode: 0o700 });
     profile = mkdtempSync(join(profiles, "profile-"));
   }
+  const host = localHostPlatform();
+  const version = localChromeVersion(chrome);
+  const flags =
+    version && !hasUserAgentFlag(extra)
+      ? [`--user-agent=${buildUserAgent(version, host).userAgent}`, ...extra]
+      : extra;
   let child: Subprocess<"pipe", "pipe", "pipe">;
   try {
     // At the agent OOM score, so memory pressure takes the browser before the node (oom.ts).
-    child = Bun.spawn(["/bin/sh", "-c", `${agentScoreLine()}exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null`, chrome, ...args(chrome, profile, sandboxed, extra)], {
+    child = Bun.spawn(["/bin/sh", "-c", `${agentScoreLine()}exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null`, chrome, ...args(chrome, profile, sandboxed, flags)], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -205,7 +242,7 @@ export async function launch(chrome: string, profiles: string, sandboxed: boolea
       for (const line of decoder.decode(chunk).split("\n")) if (line && said.length < 5) said.push(line);
     }
   })();
-  const browser = new Browser(child, profile, new Cdp(childTransport(child)), !kept);
+  const browser = new Browser(child, profile, new Cdp(childTransport(child)), !kept, host);
   const ready = await Promise.race([
     browser.cdp.call(undefined, "Browser.getVersion").then(
       () => true,

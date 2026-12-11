@@ -265,6 +265,7 @@ export function seal(broker: Broker, session: Session, name: string, value: stri
   session.addSecret(name, value);
   broker.credentials.filled(session.threadId, name, value);
   session.credentialsFilled += 1;
+  broker.sealRtc?.(session);
   void broker.policy(session.threadId, true).catch((e: Error) => console.warn(`browser ${session.id}: agent-browser's sealed policy not written: ${e.message}`));
 }
 

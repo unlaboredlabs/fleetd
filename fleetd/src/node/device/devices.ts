@@ -594,16 +594,18 @@ export class AndroidSessions {
     if (initial) entry.pump.offer(initial);
   }
 
-  /** An app's screen peer (`browser_rtc`): answered in the box by `box-android-rtc` when available. */
-  rtc(frame: BrowserRtcFrame): void {
+  /** Closes every open in-box WebRTC peer (called when the hub link drops, so revoked access cannot outlive it). */
+  closeRtcPeers(): void {
+    for (const entry of this.sessions.values()) entry.rtcLink?.closePeers();
+  }
+
+  /** An app's screen peer (`browser_rtc`): answered in the box by `box-android-rtc` when available.
+   * Returns `false` when the session isn't boxed (or isn't here), so the node's own `Peers` can answer it. */
+  rtc(frame: BrowserRtcFrame): boolean {
     const entry = this.byId(frame.sessionId);
-    if (entry?.rtcLink) {
-      entry.rtcLink.rtc({ peer: frame.peer, offer: frame.offer, input: frame.input });
-      return;
-    }
-    if (frame.offer !== undefined) {
-      this.host.send({ t: "browser_rtc", sessionId: frame.sessionId, peer: frame.peer, error: "this screen takes no peer here", closed: true });
-    }
+    if (!entry?.rtcLink) return false;
+    entry.rtcLink.rtc({ peer: frame.peer, offer: frame.offer, input: frame.input });
+    return true;
   }
 
   /** A person's input, while they have control: one finger, a scroll, a key or text, to the part. */

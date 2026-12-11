@@ -349,10 +349,7 @@ export class DesktopSessions {
   rtc(frame: BrowserRtcFrame): boolean {
     const session = this.byId(frame.sessionId);
     if (!session) return false;
-    if (!session.rtc(frame) && frame.offer !== undefined) {
-      this.host.send({ t: "browser_rtc", sessionId: frame.sessionId, peer: frame.peer, error: "this screen takes no peer here", closed: true });
-    }
-    return true;
+    return session.rtc(frame);
   }
 
   /** Where a session's peers' answers and ends go: to the hub, in its id. */

@@ -11,6 +11,7 @@ import { Scrub } from "../mask.ts";
 import { attachBytes, carryBytes, rawBytesOf, type Encoded, type Input, type LiveEncoding, type MakeEncoder } from "../screen/live.ts";
 import * as perf from "../screen/perf.ts";
 import type { Recording, Steps } from "./recording.ts";
+import { applyUserAgentOverride, type HostPlatform, type UserAgentHandle } from "./user_agent.ts";
 
 export const WIDTH = 1280;
 export const HEIGHT = 800;
@@ -63,6 +64,10 @@ export type SessionState = {
   steps: number;
   heldUntil: number;
   heldForAnswer: boolean;
+  /** The machine running Chrome, carried across reconnects/adopts for User-Agent Client Hints. */
+  platform?: HostPlatform;
+  /** The broker's browser-target session that auto-attaches UA overrides, detached by the next holder before replacing. */
+  uaSession?: string;
 };
 
 export class Session implements GuardSession {
@@ -79,6 +84,9 @@ export class Session implements GuardSession {
   private flushTimer: Timer | undefined;
   private readonly pacer = new Pacer();
   private stopEvents: (() => void) | undefined;
+  private ua: UserAgentHandle | undefined;
+  private uaSession: string | undefined;
+  private readonly platform: HostPlatform | undefined;
   credentialsFilled = 0;
   /** The latest step, for the heartbeat. */
   step: BrowserAction | undefined;
@@ -120,11 +128,13 @@ export class Session implements GuardSession {
     public cdp: Cdp,
     secrets: [string, string][] = [],
     startedAt?: string,
+    platform?: HostPlatform,
   ) {
     this.secrets = [...secrets];
     this.scrubNow = new Scrub(this.secrets);
     this.startedAt = startedAt ?? new Date().toISOString();
     this.start0 = startedAt === undefined ? performance.now() : performance.now() - Math.max(Date.now() - Date.parse(startedAt), 0);
+    this.platform = platform;
   }
 
   /** The live view's H.264 encoder, once the broker gave it one (encodeWith). */
@@ -159,12 +169,14 @@ export class Session implements GuardSession {
       steps: this.steps_,
       heldUntil: this.heldUntil,
       heldForAnswer: this.heldForAnswer,
+      ...(this.platform ? { platform: this.platform } : {}),
+      ...(this.uaSession ? { uaSession: this.uaSession } : {}),
     };
   }
 
   /** The session `state` says, on `cdp`, a new connection to its Chrome: `resume` follows its page again. */
   static restore(state: SessionState, cdp: Cdp): Session {
-    const s = new Session(state.id, state.threadId, cdp, state.secrets, state.startedAt);
+    const s = new Session(state.id, state.threadId, cdp, state.secrets, state.startedAt, state.platform);
     s.controlNow = state.control;
     s.credentialsFilled = state.credentialsFilled;
     for (const [target, site, nodes] of state.filledFields) s.filledFields.set(target, { site, nodes: new Set(nodes) });
@@ -174,6 +186,7 @@ export class Session implements GuardSession {
     s.steps_ = state.steps;
     s.heldUntil = state.heldUntil;
     s.heldForAnswer = state.heldForAnswer;
+    s.uaSession = state.uaSession;
     return s;
   }
 
@@ -181,6 +194,8 @@ export class Session implements GuardSession {
    * hidden from the driver), the driver's listener moved, and the page followed again. */
   async reconnect(cdp: Cdp): Promise<void> {
     this.stopEvents?.();
+    this.ua?.stop();
+    this.ua = undefined;
     cdp.adoptOwned(this.cdp.owned());
     this.cdp = cdp;
     this.cdp.proxyEvents(this.driver);
@@ -193,6 +208,7 @@ export class Session implements GuardSession {
    * meanwhile went unacknowledged.
    */
   async resume(): Promise<void> {
+    await this.applyUserAgent();
     this.stopEvents = this.cdp.events((e) => void this.event(e));
     const { targetInfos } = (await this.cdp.call(undefined, "Target.getTargets")) as { targetInfos: { targetId: string; type: string; url: string }[] };
     const open = new Set(targetInfos.filter((t) => t.type === "page").map((t) => t.targetId));
@@ -386,8 +402,22 @@ export class Session implements GuardSession {
     this.ticker ??= setInterval(() => this.recording?.to.video?.tick(this.offsetMs()), 1000);
   }
 
+  /** Applies normal Chrome UA and client hints to every target on this Chrome, replacing any earlier holder's session. */
+  private async applyUserAgent(): Promise<void> {
+    this.ua?.stop();
+    this.ua = undefined;
+    const prev = this.uaSession;
+    this.uaSession = undefined;
+    const handle = await applyUserAgentOverride(this.cdp, this.platform, prev);
+    if (handle) {
+      this.ua = handle;
+      this.uaSession = handle.session;
+    }
+  }
+
   /** Follows the browser's pages and their screencast, from the page it has now. */
   async start(): Promise<void> {
+    await this.applyUserAgent();
     this.stopEvents = this.cdp.events((e) => void this.event(e));
     await this.cdp.call(undefined, "Target.setDiscoverTargets", { discover: true });
     const { targetInfos } = (await this.cdp.call(undefined, "Target.getTargets")) as { targetInfos: { targetId: string; type: string; url: string }[] };
@@ -687,6 +717,8 @@ export class Session implements GuardSession {
   end(): void {
     perf.forget(this.id);
     this.stopEvents?.();
+    this.ua?.stop();
+    this.ua = undefined;
     clearTimeout(this.flushTimer);
     clearInterval(this.ticker);
     this.watcher = undefined;

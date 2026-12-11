@@ -1,0 +1,264 @@
+import { describe, expect, test } from "bun:test";
+import { connect, createServer, type Socket } from "node:net";
+import { RTCPeerConnection } from "werift";
+import { serveBrowserRtc } from "../../src/node/browser/box_rtc.ts";
+
+/** Minimal valid 1x1 JPEG (base64). */
+const JPEG_1X1 = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
+
+function pack(type: number, body: Buffer | Uint8Array): Buffer {
+  const out = Buffer.allocUnsafe(5 + body.length);
+  out.writeUInt32BE(1 + body.length, 0);
+  out[4] = type;
+  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
+  return out;
+}
+
+describe("box-browser-rtc", () => {
+  test("proxies CDP, streams screencast frames directly over WebRTC, suppresses relay when relay=false, and forwards input", async () => {
+    const chromeReceived: string[] = [];
+    let chromeSocket: Socket | undefined;
+    const chromeServer = createServer((s) => {
+      chromeSocket = s;
+      let buf: Buffer = Buffer.alloc(0);
+      s.on("data", (chunk: Buffer) => {
+        buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+        for (;;) {
+          const nul = buf.indexOf(0);
+          if (nul === -1) break;
+          const msg = buf.subarray(0, nul).toString("utf8");
+          buf = buf.subarray(nul + 1);
+          if (msg) {
+            chromeReceived.push(msg);
+            const parsed = JSON.parse(msg) as { id?: number; method?: string };
+            if (parsed.method === "Browser.getVersion") {
+              s.write(`${JSON.stringify({ id: parsed.id, result: { product: "FakeChrome" } })}\0`);
+            }
+          }
+        }
+      });
+    });
+    await new Promise<void>((r) => chromeServer.listen(0, "127.0.0.1", r));
+    const chromePort = (chromeServer.address() as { port: number }).port;
+
+    const cookie = "test-cookie-1234";
+    const srv = await serveBrowserRtc({
+      chromePort,
+      port: 0,
+      cookie,
+      sessionId: "Btest1",
+      peer: () => new RTCPeerConnection({ iceServers: [] }),
+    });
+
+    const holder = connect({ host: "127.0.0.1", port: srv.port });
+    const holderCdp: string[] = [];
+    const holderEnvelopes: Record<string, unknown>[] = [];
+    const ready = Promise.withResolvers<void>();
+    const answerP = Promise.withResolvers<string>();
+    const inputP = Promise.withResolvers<Record<string, unknown>>();
+
+    let hBuf: Buffer = Buffer.alloc(0);
+    holder.on("data", (chunk: Buffer) => {
+      hBuf = hBuf.length ? Buffer.concat([hBuf, chunk]) : chunk;
+      while (hBuf.length >= 4) {
+        const len = hBuf.readUInt32BE(0);
+        if (hBuf.length < 4 + len) break;
+        const body = hBuf.subarray(4, 4 + len);
+        hBuf = hBuf.subarray(4 + len);
+        const type = body[0]!;
+        const payload = body.subarray(1);
+        if (type === 1) holderCdp.push(payload.toString("utf8"));
+        else if (type === 2) {
+          const msg = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+          holderEnvelopes.push(msg);
+          if (msg.ready) ready.resolve();
+          const rtc = msg.rtc as { answer?: string } | undefined;
+          if (rtc?.answer) answerP.resolve(rtc.answer);
+          if (msg.input) inputP.resolve(msg.input as Record<string, unknown>);
+        }
+      }
+    });
+
+    holder.write(`${cookie}\n`);
+    await ready.promise;
+
+    // 1. CDP proxy works
+    holder.write(pack(1, Buffer.from(JSON.stringify({ id: 1, method: "Browser.getVersion" }), "utf8")));
+    await Bun.sleep(50);
+    expect(holderCdp.some((m) => m.includes("FakeChrome"))).toBe(true);
+
+    // 2. WebRTC handshake
+    const clientPc = new RTCPeerConnection({ iceServers: [] });
+    const framesCh = clientPc.createDataChannel("frames", { ordered: true });
+    const inputCh = clientPc.createDataChannel("input", { ordered: true });
+    const channelsOpen = Promise.all([
+      new Promise<void>((r) => {
+        framesCh.onopen = () => r();
+      }),
+      new Promise<void>((r) => {
+        inputCh.onopen = () => r();
+      }),
+    ]);
+
+    const rtcFrames: string[] = [];
+    const firstFrame = Promise.withResolvers<void>();
+    framesCh.onmessage = (e) => {
+      if (typeof e.data === "string") {
+        rtcFrames.push(e.data);
+        if (e.data.includes('"t":"frame"')) firstFrame.resolve();
+      }
+    };
+
+    const offer = await clientPc.createOffer();
+    await clientPc.setLocalDescription(offer);
+    await new Promise<void>((r) => {
+      if (clientPc.iceGatheringState === "complete") return r();
+      clientPc.onicegatheringstatechange = () => {
+        if (clientPc.iceGatheringState === "complete") r();
+      };
+      setTimeout(r, 500);
+    });
+
+    holder.write(
+      pack(
+        2,
+        Buffer.from(
+          JSON.stringify({
+            watch: { sessionId: "Btest1", on: true, relay: false },
+            control: "human",
+            rtc: { peer: "p1", offer: clientPc.localDescription!.sdp, input: true },
+          }),
+          "utf8",
+        ),
+      ),
+    );
+
+    const answerSdp = await answerP.promise;
+    await clientPc.setRemoteDescription({ type: "answer", sdp: answerSdp });
+    await channelsOpen;
+
+    // 3. Chrome emits Target.targetInfoChanged + Page.screencastFrame -> delivered directly over WebRTC with url, acked to Chrome, NOT relayed to holder
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Target.targetInfoChanged",
+        params: { targetInfo: { targetId: "t1", type: "page", url: "https://example.com/page" } },
+      })}\0`,
+    );
+    await Bun.sleep(20);
+    const beforeHolderCdp = holderCdp.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 42, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+
+    await firstFrame.promise;
+    expect(rtcFrames.some((f) => f.includes('"t":"frame"') && f.includes('"url":"https://example.com/page"'))).toBe(true);
+    await Bun.sleep(50);
+    expect(holderCdp.length).toBe(beforeHolderCdp);
+    expect(chromeReceived.some((m) => m.includes("Page.screencastFrameAck") && m.includes("42"))).toBe(true);
+
+    // 3b. When sealed: true (after a credential fill), query & fragment are stripped from WebRTC frame url
+    holder.write(pack(2, Buffer.from(JSON.stringify({ sealed: true }), "utf8")));
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Target.targetInfoChanged",
+        params: { targetInfo: { targetId: "t1", type: "page", url: "https://bank.example/login?secret=123#tok" } },
+      })}\0`,
+    );
+    await Bun.sleep(20);
+    const beforeSealedCount = rtcFrames.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 420, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await Bun.sleep(50);
+    expect(rtcFrames.slice(beforeSealedCount).some((f) => f.includes('"url":"https://bank.example/login"') && !f.includes("secret=123"))).toBe(true);
+
+    // 4. Input on WebRTC data channel -> forwarded to holder
+    inputCh.send(JSON.stringify({ t: "input", input: { kind: "key", action: "down", key: "a" } }));
+    const gotInput = await inputP.promise;
+    expect(gotInput).toEqual({ kind: "key", action: "down", key: "a" });
+
+    // 5. Local in-box recording via recordPort: writes Matroska directly to local port with 0 bytes relayed to holder
+    let localVideoBytes = 0;
+    const videoGot = Promise.withResolvers<void>();
+    const videoServer = createServer((vs) => {
+      vs.on("data", (chunk: Buffer) => {
+        localVideoBytes += chunk.length;
+        if (localVideoBytes > 0) videoGot.resolve();
+      });
+    });
+    await new Promise<void>((r) => videoServer.listen(0, "127.0.0.1", r));
+    const videoPort = (videoServer.address() as { port: number }).port;
+
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: videoPort, recordOffsetMs: 5000 }), "utf8")));
+    await Bun.sleep(50);
+    const beforeLocalRecHolderCdp = holderCdp.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 43, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await videoGot.promise;
+    expect(localVideoBytes).toBeGreaterThan(0);
+    await Bun.sleep(50);
+    expect(holderCdp.length).toBe(beforeLocalRecHolderCdp);
+
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: null }), "utf8")));
+    videoServer.close();
+
+    // 6. When recordPort is active and nobody is watching (watch: null), screencast frames are NOT relayed to holder
+    let unwatchedVideoBytes = 0;
+    const unwatchedGot = Promise.withResolvers<void>();
+    const unwatchedServer = createServer((vs) => {
+      vs.on("data", (chunk: Buffer) => {
+        unwatchedVideoBytes += chunk.length;
+        if (unwatchedVideoBytes > 0) unwatchedGot.resolve();
+      });
+    });
+    await new Promise<void>((r) => unwatchedServer.listen(0, "127.0.0.1", r));
+    const unwatchedPort = (unwatchedServer.address() as { port: number }).port;
+    holder.write(pack(2, Buffer.from(JSON.stringify({ watch: null, recordPort: unwatchedPort, recordOffsetMs: 0 }), "utf8")));
+    await Bun.sleep(50);
+    const beforeUnwatchedCdp = holderCdp.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 44, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await unwatchedGot.promise;
+    await Bun.sleep(50);
+    expect(holderCdp.length).toBe(beforeUnwatchedCdp);
+    // When a fallback watcher connects (watch on with relay: true), the cached frame is flushed to the holder
+    holder.write(pack(2, Buffer.from(JSON.stringify({ watch: { sessionId: "Btest1", on: true, relay: true } }), "utf8")));
+    await Bun.sleep(50);
+    expect(holderCdp.slice(beforeUnwatchedCdp).some((m) => m.includes("Page.screencastFrame"))).toBe(true);
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: null }), "utf8")));
+    unwatchedServer.close();
+
+    // 7. rtcCloseAll closes open in-box peers (e.g. when the hub link drops)
+    const peerClosed = Promise.withResolvers<void>();
+    framesCh.onclose = () => peerClosed.resolve();
+    holder.write(pack(2, Buffer.from(JSON.stringify({ rtcCloseAll: true }), "utf8")));
+    await peerClosed.promise;
+
+    await clientPc.close();
+    holder.destroy();
+    srv.stop();
+    await srv.closed;
+    chromeServer.close();
+  });
+});

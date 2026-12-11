@@ -2781,13 +2781,21 @@ export class SessionService {
     return false;
   }
 
-  /** Closes the processes idle for idleReapMs; one with a Monitor that may still fire waits for its deadline. */
+  /** Closes the processes idle for idleReapMs (60 min for local leads, matching LEAD_FRESH_AFTER_MS); one with a
+   * Monitor that may still fire waits for its deadline. */
   #reap(): void {
     const now = Date.now();
     for (const [id, live] of this.#live) {
-      if (live.closing || now - live.lastActive < this.#idleReapMs) continue;
+      const row = this.store.session(id);
+      const limitMs = state.idleReapLimitMs(
+        this.config.idleReapMs,
+        this.#idleReapMs,
+        hostedOf(row?.local.hosted) !== undefined,
+        row?.local.role,
+      );
+      if (live.closing || now - live.lastActive < limitMs) continue;
       if ([...live.watching.values()].some((until) => until > this.#now())) continue;
-      if (this.store.session(id)?.summary.activeRunId) continue;
+      if (row?.summary.activeRunId) continue;
       // A screen it holds waits for its next turn, until the screen's own idle limit ends it.
       if (this.screens?.holdsScreen(id)) continue;
       console.log(`${nowIso()} INFO reaping an idle claude process {"sessionId":"${id}"}`);

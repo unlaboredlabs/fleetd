@@ -163,6 +163,7 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "github-token") return await (await import("./github_token.ts")).run(rest);
     if (command === "box-frames") return await (await import("../node/desktop/box_frames.ts")).main(rest);
     if (command === "box-android-rtc") return await (await import("../node/device/box_rtc.ts")).main(rest);
+    if (command === "box-browser-rtc") return await (await import("../node/browser/box_rtc.ts")).main(rest);
     initFromArgv(argv);
     const help = helpFor(argv);
     if (help !== undefined) {
