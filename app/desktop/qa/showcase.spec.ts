@@ -492,8 +492,11 @@ const clips = (frames: ReadonlyArray<{ at: number }>): Record<"lead" | "team" | 
     await typeCode(page, sent + STEPS.phoneAsks + 1200);
     await sleepUntil(sent + STEPS.phoneAsks + 3400);
     await press(page, page.getByRole("button", { name: /^Hand back/u }));
-    await sleepUntil(sent + STEPS.batch - 800);
+    // Well before the take: the panel still shows the phone's ended screen until the Shipping tab has drawn, which on a
+    // busy machine can take a second.
+    await sleepUntil(sent + STEPS.batch - 2400);
     await press(page, tab(page, /^Shipping/u));
+    await page.locator('[data-screen^="prs"], [data-screen^="train"]').first().waitFor({ state: "visible", timeout: 10_000 });
     await look(page, sent + STEPS.batch + 200, sent + STEPS.merged + 600, page.locator('[data-screen^="prs"], [data-screen^="train"]'));
     await sleepUntil(sent + STEPS.merged + 2200);
     return { takes: [[typing, sent + 4900], [sent + STEPS.batch - 500, sent + STEPS.merged + 2200]], poster: sent + 4700 };
@@ -561,8 +564,10 @@ async function record(app: ElectronApplication, page: Page, settled: () => Promi
   const steps: Step[] = [];
   timelines.set(page, steps);
   const cdp = await page.context().newCDPSession(page);
-  cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
-    frames.push({ at: Date.now(), jpeg: Buffer.from(data, "base64") });
+  // Each frame at when it was drawn (its swap time, seconds since the epoch), not when it arrived: on a busy machine a
+  // big frame comes seconds late, and the cursor and camera, timed by the clicks themselves, would run ahead of it.
+  cdp.on("Page.screencastFrame", ({ data, sessionId, metadata }) => {
+    frames.push({ at: metadata.timestamp === undefined ? Date.now() : metadata.timestamp * 1000, jpeg: Buffer.from(data, "base64") });
     void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
   });
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, everyNthFrame: 1 });
@@ -648,13 +653,14 @@ function pacing(clip: string, frames: ReadonlyArray<{ at: number }>, takes: Read
     const now = speed(b, c);
     if (now > 2 && now > 2 * Math.max(speed(a, b), speed(c, d))) jumps++;
   }
-  console.log(`${clip}: screencast ${String(gaps.length + takes.length)} frames, every ${String(q(0.5))} ms (p95 ${String(q(0.95))}, longest ${String(q(1))}); ${String(moves.length)} frames at ${String(FPS)} fps, ${String(jumps)} cursor jumps`);
+  console.log(`${clip}: screencast ${String(gaps.length + takes.length)} frames, every ${String(Math.round(q(0.5)))} ms (p95 ${String(Math.round(q(0.95)))}, longest ${String(Math.round(q(1)))}); ${String(moves.length)} frames at ${String(FPS)} fps, ${String(jumps)} cursor jumps`);
 }
 
 for (const clip of ["lead", "team", "screens"] as const) {
   for (const theme of ["light", "dark"] as const) {
     test(`showcase ${clip} ${theme}`, async () => {
-      test.setTimeout(600_000);
+      // Encoding four files at QA_SCALE=3 takes most of it on a busy machine.
+      test.setTimeout(1_200_000);
       const { app, page, settled, close } = await launch("showcase-order", appMain, { realClock: true });
       try {
         await record(app, page, settled, clip, theme);
