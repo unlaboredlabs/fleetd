@@ -21,8 +21,10 @@ type Json = { data?: Resource | Resource[] | null; included?: Resource[]; links?
 /** Countries the app isn't offered in (App Store Connect's territory ids): France, mainland China (D745). */
 export const LEFT_OUT = new Set(["FRA", "CHN"]);
 
-/** Version states in which App Store Connect lets the version's build and text change. */
-const EDITABLE = new Set(["PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY"]);
+/** Version states in which App Store Connect lets the version's build and text change. READY_FOR_REVIEW: added to a
+ * review submission not yet sent (an earlier run that failed at the last step), so a retry reuses it and its submission
+ * rather than making the version again, which App Store Connect refuses (409). */
+const EDITABLE = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY"]);
 /** States of a version already with Apple or past it. */
 const SUBMITTED = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE", "PROCESSING_FOR_APP_STORE", "READY_FOR_SALE"]);
 
@@ -302,7 +304,23 @@ async function main(argv: string[]): Promise<number> {
       },
     });
   }
-  await call("PATCH", `/v1/reviewSubmissions/${sub.id}`, { data: { type: "reviewSubmissions", id: sub.id, attributes: { submitted: true } } });
+  // Adding the version moves it to READY_FOR_REVIEW a moment later, and a submission sent before that is refused (409):
+  // wait for it, then send, trying again a few times on a refusal while it settles.
+  for (let i = 0; i < 24; i++) {
+    const state = (await versions(a.id)).find((x) => x.id === v.id)?.state;
+    if (state === "READY_FOR_REVIEW") break;
+    await Bun.sleep(5_000);
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await call("PATCH", `/v1/reviewSubmissions/${sub.id}`, { data: { type: "reviewSubmissions", id: sub.id, attributes: { submitted: true } } });
+      break;
+    } catch (e) {
+      if (attempt >= 4 || !String((e as Error).message).includes(" 409 ")) throw e;
+      say(`Submitting was refused (try ${attempt}), trying again in 15 s: ${(e as Error).message}`);
+      await Bun.sleep(15_000);
+    }
+  }
 
   const after = (await versions(a.id)).find((x) => x.id === v.id);
   say(`Submitted: version ${b.version}, build ${number}, now ${after?.state ?? "unknown"}.`);

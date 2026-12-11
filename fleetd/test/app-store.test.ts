@@ -38,3 +38,9 @@ test("every country is on but France and mainland China", () => {
     { id: "4", territory: "DEU", available: true },
   ]);
 });
+
+test("a version added to a review submission not yet sent is reused, not made again", () => {
+  const list = [v("0.9.300", "READY_FOR_REVIEW"), v("0.1.0", "READY_FOR_SALE")];
+  expect(editable(list)?.versionString).toBe("0.9.300");
+  expect(pending(list)).toBeUndefined();
+});
