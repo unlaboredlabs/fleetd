@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { connect, createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { serveAndroidRtc } from "../../src/node/device/box_rtc.ts";
 
 function pack(type: number, body: Buffer | Uint8Array): Buffer {
@@ -186,5 +186,133 @@ describe("box-android-rtc", () => {
     holder.destroy();
     run.stop();
     partServer.close();
+  });
+
+  test("android_part does not send RESET_VIDEO before the first frame, then sends it on later key requests", async () => {
+    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { spawn } = await import("node:child_process");
+
+    const dir = mkdtempSync(join(tmpdir(), "android-part-test-"));
+    const scrcpySockets: Socket[] = [];
+    const ctrlReceived = waiter<Buffer>();
+    const scrcpyServer = createServer((s) => {
+      scrcpySockets.push(s);
+      if (scrcpySockets.length === 1) {
+        // Video socket: send dummy byte so connect() opens control socket next.
+        s.write(Buffer.from([0]));
+      } else if (scrcpySockets.length === 2) {
+        s.on("data", (d) => ctrlReceived.push(Buffer.from(d)));
+      }
+    });
+    await new Promise<void>((r) => scrcpyServer.listen(0, "127.0.0.1", r));
+    const scrcpyPort = (scrcpyServer.address() as { port: number }).port;
+
+    const fakeAdb = join(dir, "adb");
+    writeFileSync(
+      fakeAdb,
+      `#!/bin/sh\nif [ "$3" = "forward" ] && [ "$4" = "tcp:0" ]; then echo ${scrcpyPort}; exit 0; fi\nif [ "$3" = "shell" ]; then sleep 30; exit 0; fi\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const portFile = join(dir, "port");
+    const cfgFile = join(dir, "config.json");
+    writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        portFile,
+        token: "tok",
+        graceMs: 10_000,
+        adb: fakeAdb,
+        serial: "emulator-5554",
+        env: {},
+        jar: "/dev/null",
+        serverPath: "/dev/null",
+        scid: "00000001",
+        packets: true,
+        serverArgs: ["fake"],
+        ffmpeg: "/bin/false",
+        decoderArgs: [],
+        jpegArgs: [],
+      }),
+    );
+
+    const partProc = spawn(process.execPath, [join(import.meta.dir, "../../src/node/device/android_part.mjs"), cfgFile], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    try {
+      let partPort = 0;
+      for (let i = 0; i < 100; i++) {
+        try {
+          partPort = Number(readFileSync(portFile, "utf8").trim());
+          if (partPort > 0) break;
+        } catch {}
+        await Bun.sleep(20);
+      }
+      expect(partPort).toBeGreaterThan(0);
+
+      const client = connect({ host: "127.0.0.1", port: partPort });
+      const got = waiter<{ type: number; body: Buffer }>();
+      let cbuf: Buffer = Buffer.alloc(0);
+      client.on("data", (chunk: Buffer) => {
+        cbuf = cbuf.length ? Buffer.concat([cbuf, chunk]) : chunk;
+        while (cbuf.length >= 4) {
+          const len = cbuf.readUInt32BE(0);
+          if (cbuf.length < 4 + len) break;
+          const body = cbuf.subarray(4, 4 + len);
+          cbuf = cbuf.subarray(4 + len);
+          if (body.length >= 1) got.push({ type: body[0]!, body: Buffer.from(body.subarray(1)) });
+        }
+      });
+      await new Promise<void>((r) => client.once("connect", r));
+      // Send token + early wantKey=1 before scrcpy emits any frame.
+      client.write("tok\n");
+      client.write(pack(5, Buffer.from([1, 1])));
+
+      // Wait until both scrcpy sockets are connected.
+      for (let i = 0; i < 100 && scrcpySockets.length < 2; i++) await Bun.sleep(20);
+      expect(scrcpySockets.length).toBe(2);
+      await Bun.sleep(50);
+      // Must NOT have sent RESET_VIDEO (17) before the first frame.
+      expect(ctrlReceived.items.length).toBe(0);
+
+      // Emit codec + size + config + first keyframe on scrcpy video socket.
+      const v = scrcpySockets[0]!;
+      const hdr = Buffer.alloc(4 + 12 + 12 + 4 + 12 + 5);
+      let off = 0;
+      hdr.writeUInt32BE(0x68_32_36_34, off);
+      off += 4;
+      hdr.writeUInt32BE(0x8000_0000, off);
+      hdr.writeUInt32BE(576, off + 4);
+      hdr.writeUInt32BE(1280, off + 8);
+      off += 12;
+      hdr.writeUInt32BE(0x4000_0000, off);
+      hdr.writeUInt32BE(0, off + 4);
+      hdr.writeUInt32BE(4, off + 8);
+      off += 12;
+      Buffer.from([0, 0, 0, 1]).copy(hdr, off);
+      off += 4;
+      hdr.writeUInt32BE(0x2000_0000, off);
+      hdr.writeUInt32BE(0, off + 4);
+      hdr.writeUInt32BE(5, off + 8);
+      off += 12;
+      Buffer.from([0, 0, 0, 1, 0x65]).copy(hdr, off);
+      v.write(hdr);
+
+      const firstFrame = await got.next((r) => r.type === 5);
+      expect(firstFrame.body[4]).toBe(1);
+
+      // After the first frame, wantKey=1 must send RESET_VIDEO (17).
+      client.write(pack(5, Buffer.from([1, 1])));
+      const reset = await ctrlReceived.next((b) => b.includes(17));
+      expect(reset[0]).toBe(17);
+
+      client.destroy();
+    } finally {
+      partProc.kill("SIGKILL");
+      for (const s of scrcpySockets) s.destroy();
+      scrcpyServer.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

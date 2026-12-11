@@ -371,7 +371,7 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
             yours={yours}
             pageRef={page}
             input={input}
-            caption={away ? "It shows in its own window." : (waiting ?? (slow ? waitingFor(x) : undefined))}
+            caption={away ? "It shows in its own window." : (waiting ?? (x.note || slow ? waitingFor(x) : undefined))}
             {...(away || waiting === undefined ? {} : { waiting })}
             {...(nav === undefined ? {} : { nav })}
             rail={rail}

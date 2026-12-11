@@ -186,8 +186,9 @@ export const waitLine = (w: ScreenWaiting, machine: string): { readonly title: s
   }
 };
 
-/** What a live screen says until its first frame comes: a browser's page, or the device it shows. */
-export const waitingFor = (s: Pick<BrowserSession, "kind">): string => {
+/** What a live screen says until its first frame comes: its failure note if the stream failed, else the page or device it shows. */
+export const waitingFor = (s: Pick<BrowserSession, "kind" | "note">): string => {
+  if (s.note) return s.note;
   switch (s.kind) {
     case "ios":
       return "Waiting for the simulator…";
