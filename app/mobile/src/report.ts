@@ -1,0 +1,154 @@
+// A report block's geometry on the phone, kept pure so it is unit-tested: the spec, its validator, numbers, colours and
+// the diagram's layout are the desktop's own (app/desktop/src/shared/reportBlocks); this is only how a phone's narrow
+// width fits them. A chart fits the width (no sideways scroll: that is the table view's), its x labels thinned to what
+// fits, its end labels kept only where they don't collide, and a finger's x (or y, on sideways bars) read as the point
+// nearest it.
+import { SERIES, STATUS, type ReportChart, type ReportTheme } from "../../desktop/src/shared/reportBlocks";
+
+export * from "../../desktop/src/shared/reportBlocks";
+
+/**
+ * The desktop's report look (tokens.css), per theme: a block's card, its hairline and the sparkline's faint grey; the
+ * plot's grid, and `rule`, a step stronger, for its baseline and the readout's edge and total line, which sit on the
+ * raised readout and would vanish in the hairline there.
+ */
+export const LOOK: Readonly<Record<ReportTheme, { card: string; hairline: string; faint: string; grid: string; rule: string; tip: string }>> = {
+  light: { card: "#ffffff", hairline: "#eaecef", faint: "#9298a1", grid: "#eef0f2", rule: "#dcdfe3", tip: "#ffffff" },
+  dark: { card: "#1a1b1f", hairline: "#24262b", faint: "#5f646c", grid: "#26282d", rule: "#3a3c42", tip: "#26282d" },
+};
+
+export const themeOf = (dark: boolean): ReportTheme => (dark ? "dark" : "light");
+export const seriesColor = (i: number, theme: ReportTheme): string => SERIES[theme][i] ?? SERIES[theme][0] ?? "#2a78d6";
+export const statusColor = (s: "good" | "bad" | "warn", theme: ReportTheme): string => STATUS[theme][s];
+
+/**
+ * About how wide `text` draws in the system font at `size`: digits and most letters near 0.55 em, narrow ones less,
+ * wide ones more. For room only (a gutter, whether labels fit): what draws is measured by the text itself.
+ */
+export const textWidth = (text: string, size: number, bold = false): number => {
+  let em = 0;
+  for (const c of text) {
+    if ("iljI.,:;'|!·".includes(c)) em += 0.28;
+    else if ("ft r()[]-".includes(c)) em += 0.36;
+    else if ("mwMW%@".includes(c)) em += 0.86;
+    else if (c >= "A" && c <= "Z") em += 0.66;
+    else if (c >= "0" && c <= "9") em += 0.6;
+    else em += 0.56;
+  }
+  // A little over, never under: a gutter a hair wide beats words cut short.
+  return Math.ceil(em * size * (bold ? 1.05 : 1)) + 2;
+};
+
+/** The chart with only its last `count` points: a range chip's slice. */
+export const lastPoints = (c: ReportChart, count: number): ReportChart =>
+  count >= c.x.length ? c : { ...c, x: c.x.slice(-count), series: c.series.map((s) => ({ ...s, values: s.values.slice(-count) })) };
+
+/** Each x's stacked total, or each series' own extent: the value axis's [min, max]. */
+export const valueExtent = (c: ReportChart): { min: number; max: number } => {
+  let min = 0;
+  let max = 0;
+  if (c.stacked) {
+    for (let i = 0; i < c.x.length; i++) {
+      let sum = 0;
+      for (const s of c.series) sum += s.values[i] ?? 0;
+      if (sum > max) max = sum;
+    }
+    return { min, max };
+  }
+  for (const s of c.series)
+    for (const v of s.values) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+  return { min, max };
+};
+
+/** Where point `i` of `n` sits along `length`: lines span edge to edge; bars sit in the middle of equal bands. */
+export const along = (i: number, n: number, length: number, banded: boolean): number =>
+  banded ? ((i + 0.5) * length) / Math.max(1, n) : n <= 1 ? length / 2 : (i * length) / (n - 1);
+
+/** The point nearest `pos` (a finger's offset into the plot), as `along` places them; undefined past either end. */
+export const nearestIndex = (pos: number, n: number, length: number, banded: boolean, slop = 24): number | undefined => {
+  if (n === 0 || pos < -slop || pos > length + slop) return undefined;
+  if (banded) return Math.min(n - 1, Math.max(0, Math.floor((pos / Math.max(1, length)) * n)));
+  if (n === 1) return 0;
+  return Math.min(n - 1, Math.max(0, Math.round((pos / Math.max(1, length)) * (n - 1))));
+};
+
+/**
+ * Which x labels draw: every one when they fit side by side, else every k-th, k the smallest that keeps them apart as
+ * drawn (each centred on its point, the first and last held inside the plot, so the first sits further right than its
+ * point), always keeping the last (the newest point is the one a reader looks for) and dropping one beside it that
+ * would collide.
+ */
+export const shownLabels = (labels: readonly string[], length: number, size: number, banded: boolean): number[] => {
+  const n = labels.length;
+  if (n === 0) return [];
+  const step = n <= 1 ? length : banded ? length / n : length / (n - 1);
+  const span = (i: number): readonly [number, number] => {
+    const w = textWidth(labels[i] ?? "", size) + LABEL_PAD;
+    const l = Math.max(LABEL_SLOP, Math.min((banded ? i + 0.5 : i) * step - w / 2, length - LABEL_SLOP - w));
+    return [l, l + w];
+  };
+  const apart = (a: number, b: number) => span(b)[0] - span(a)[1] >= LABEL_GAP;
+  let out: number[] = [];
+  for (let every = 1; every <= n; every++) {
+    out = [];
+    for (let i = 0; i < n; i += every) out.push(i);
+    if (out.every((i, k) => k === 0 || apart(out[k - 1] ?? 0, i))) break;
+  }
+  const last = n - 1;
+  if (out[out.length - 1] !== last) {
+    while (out.length > 1 && !apart(out[out.length - 1] ?? 0, last)) out.pop();
+    if (out.length === 1 && !apart(out[0] ?? 0, last)) return [last];
+    out.push(last);
+  }
+  return out;
+};
+
+/** A drawn x label's room past its words, the gap between two, and how far past the plot's ends one may sit. */
+export const LABEL_PAD = 8;
+const LABEL_GAP = 4;
+const LABEL_SLOP = -4;
+
+/** End labels' y, or undefined when any two would sit closer than `gap` (then the legend alone names the lines). */
+export const endLabels = (ys: readonly number[], gap: number): readonly number[] | undefined => {
+  const sorted = ys.slice().sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) if ((sorted[i] ?? 0) - (sorted[i - 1] ?? 0) < gap) return undefined;
+  return ys;
+};
+
+/** A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up. */
+export const barPath = (x: number, y: number, w: number, h: number, r: number, horizontal: boolean): string => {
+  if (w <= 0 || h <= 0) return "";
+  const f = (v: number) => (Math.round(v * 10) / 10).toString();
+  if (horizontal) {
+    const k = Math.min(r, w, h / 2);
+    return `M${f(x)},${f(y)}H${f(x + w - k)}Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + k)}V${f(y + h - k)}Q${f(x + w)},${f(y + h)} ${f(x + w - k)},${f(y + h)}H${f(x)}Z`;
+  }
+  const k = Math.min(r, h, w / 2);
+  return `M${f(x)},${f(y + h)}V${f(y + k)}Q${f(x)},${f(y)} ${f(x + k)},${f(y)}H${f(x + w - k)}Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + k)}V${f(y + h)}Z`;
+};
+
+/** A heatmap's values' range, past nulls. */
+export const heatExtent = (values: readonly (readonly (number | null)[])[]): { min: number; max: number } => {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const r of values)
+    for (const v of r) {
+      if (v === null) continue;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+  return Number.isFinite(min) ? { min, max } : { min: 0, max: 0 };
+};
+
+/** A heatmap's column labels shown: every one when they fit over their cells, else every k-th from the first. */
+export const shownColumns = (labels: readonly string[], cell: number, size: number): number[] => {
+  let widest = 0;
+  for (const l of labels) widest = Math.max(widest, textWidth(l, size));
+  const every = Math.max(1, Math.ceil((widest + 6) / Math.max(1, cell)));
+  const out: number[] = [];
+  for (let i = 0; i < labels.length; i += every) out.push(i);
+  return out;
+};
