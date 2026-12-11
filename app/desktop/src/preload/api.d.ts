@@ -5,7 +5,7 @@ import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, 
 import type { HubColor, HubEntry, HubId, PairTarget } from "../shared/hubs";
 import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { ConnectorRequest } from "../shared/connector";
 import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
@@ -246,6 +246,8 @@ export interface FleetdApi {
     deleteAccount(email: string): Promise<DeleteAccountOutcome>;
     /** Opens GitHub's install page for fleetd's App on a cloud team, as the team answers it. Never rejects. */
     installGithub(hub: HubId): Promise<InstallGithubOutcome>;
+    /** Open on your phone's QR code link: a one-time grant the cloud team mints for this person, good for two minutes. Never rejects. */
+    phoneLink(hub: HubId): Promise<PhoneLinkOutcome>;
     /** A cloud team's plan, credits and use; refused for a hub that didn't come with the account. Never rejects. */
     billing(hub: HubId): Promise<BillingOutcome>;
     /** Opens Stripe's checkout (a plan, credits) or portal for a cloud team in the browser, as the team answers it. Never rejects. */

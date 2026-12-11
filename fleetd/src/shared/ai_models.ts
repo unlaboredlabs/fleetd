@@ -14,8 +14,8 @@ import { effortsOf, nearestBelow } from "./efforts.ts";
 /** How strong a model is for the lead's guide: strongest, strong, fast or fastest. */
 export type Tier = "strongest" | "strong" | "fast" | "fastest";
 
-/** `replaces`: the older model this one took the row of in fleetd's list (`CURRENT`); it starts on, and a person's switch
- * on the older one carries over to it (`enabledOf`). */
+/** `replaces`: the older model this one took the row of in fleetd's list (`CURRENT`); it starts on whatever the older
+ * one's switch says (`defaultEnabled`): switching an older model off was no choice about its newer version. */
 type Entry = { id: string; name: string; company: AiCompany; tier: Tier; hint?: string; fast?: boolean; replaces?: string };
 
 /** A model of a company's list (`catalogOf`): fleetd's own, one its live list serves, or a custom ID a person added. */
@@ -50,8 +50,8 @@ const entry = (id: string, name: string, company: AiCompany, fast = false): Entr
   return { id, name, company, tier: family?.tier ?? "strong", ...(fast ? { fast: true, hint: FAST_HINT } : family ? { hint: family.hint } : {}) };
 };
 
-/** A newer version of a model fleetd listed (`replaced`), in its row: on as soon as fleetd lists it, unless a person
- * switched the older one off. */
+/** A newer version of a model fleetd listed (`replaced`), in its row: on as soon as fleetd lists it, until a person
+ * switches it off itself. */
 const newVersion = (id: string, name: string, company: AiCompany, replaced: string): Entry => ({ ...entry(id, name, company), replaces: replaced });
 
 /**
@@ -329,22 +329,10 @@ export function defaultEnabled(models: readonly { id: string; fast?: boolean | u
 export const isEnabled = (key: string, overrides: ReadonlyMap<string, boolean>, defaults: ReadonlySet<string>): boolean =>
   overrides.get(key) ?? defaults.has(key);
 
-/**
- * The keys of `models` that are on, by a person's switches over the defaults. A newer version with no switch of its own
- * (`newVersion`) takes the switch of the model it replaced: a person who had GPT-6.2 Astra on or off has GPT-6.3 Astra
- * the same, one who never touched it has it on.
- */
+/** The keys of `models` that are on, by a person's switches over the defaults. */
 export function enabledOf(models: readonly AiCatalogModel[], overrides: ReadonlyMap<string, boolean>): Set<string> {
   const defaults = defaultEnabled(models);
-  return new Set(
-    models
-      .filter((m) => {
-        const key = modelKey(m.id, m.fast);
-        const older = m.fast === true || m.custom === true ? undefined : replacedBy(m.id);
-        return overrides.get(key) ?? (older === undefined ? undefined : overrides.get(modelKey(older))) ?? defaults.has(key);
-      })
-      .map((m) => modelKey(m.id, m.fast)),
-  );
+  return new Set(models.map((m) => modelKey(m.id, m.fast)).filter((k) => isEnabled(k, overrides, defaults)));
 }
 
 /**

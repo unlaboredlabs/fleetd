@@ -15,10 +15,9 @@ Sign in with Google, GitHub or a code sent by email. A new workspace opens on **
 
 1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
 2. **Connect a model**: the same three rows as Settings › AI: **Claude**, **Google Antigravity** and **OpenAI**. Each
-   row's **Connect** offers **Sign in with Claude** (or Google, or ChatGPT) to use your own plan, and, for an owner,
-   **Add a workspace key…**. Claude's menu also has **Paste a token…** for the token `claude setup-token` prints. Before
-   you subscribe, a plan's sign-in reads **… after you subscribe**: it runs on fleetd's computers, so you sign in once
-   the checkout is done. A key is tested before the step ticks. A new workspace's **Leads** and **Agents** picks are
+   row's **Sign in** uses your own plan, and, for an owner, a quiet **Use an API key** adds the workspace's key. Before
+   you subscribe, **Sign in** takes you to the checkout first: the sign-in runs on fleetd's computers, so you sign in
+   once it's done. A key is tested before the step ticks. A new workspace's **Leads** and **Agents** picks are
    on **Auto**, so the lead, its agents and reviews run on what you connect (Claude first, if you connect more than
    one). If the workspace's picks run on another company's model, only this bot's lead is pinned to the one you
    connect. Change either later in Settings › AI ([Models](/docs/models#picks)).

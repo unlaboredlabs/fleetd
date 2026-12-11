@@ -6,7 +6,7 @@ import { useNow } from "../live/clock";
 import { useCommands } from "../palette";
 import { restartOf, wakeQuiet } from "../shell/model";
 import { useOfflineAsOf } from "../shell/offline";
-import { sentence, type Reaching } from "./form";
+import { sentence, type Reaching } from "./reach";
 import { useHubProbe, useHubState, useReaching, useSecondsUntil } from "./hooks";
 import { Prose } from "./Prose";
 import s from "./onboarding.module.css";

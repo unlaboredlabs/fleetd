@@ -56,7 +56,7 @@ const nodeCan = (hub: Hub, m: MachineId, cap: string) => !link(hub).lacks(m, cap
 
 /** Why the machine's runner can't take sessions, or undefined when it can (logged in). */
 export function runnerProblem(info: RunnerInfo): string | undefined {
-  if (info.login === "logged_in") return undefined;
+  if (info.login === "logged_in" || info.installsOnUse === true) return undefined;
   return info.problem ?? "Claude Code is not logged in on this machine";
 }
 

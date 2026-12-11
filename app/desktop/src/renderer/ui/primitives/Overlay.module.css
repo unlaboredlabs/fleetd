@@ -48,6 +48,12 @@
   height: 15px;
   color: var(--quiet);
 }
+/* The box is the highlight, for the pointer and the keys alike: never the app's blue focus ring as well. Radix moves
+   focus to the row under the pointer, and base.css's `:focus-visible` ring, as specific as `.item` and later, drew
+   round it on every move. */
+.item:focus-visible {
+  outline: none;
+}
 .item[data-highlighted],
 .item[data-state="open"] {
   background: var(--selected);

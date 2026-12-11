@@ -7,7 +7,7 @@ import { hubZone } from "../attention/index.ts";
 import { chatState } from "../chat/flow.ts";
 import { leadAccountKey } from "../claude_accounts/index.ts";
 import { leads } from "../leads/index.ts";
-import { eligibleLeadMachines } from "../leads/placement.ts";
+import { eligibleLeadMachines, leadBlocker } from "../leads/placement.ts";
 import { threadMachineOf } from "../leads/stored.ts";
 import { link } from "../link/index.ts";
 import { lookups } from "../orders/index.ts";
@@ -15,7 +15,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { type Fresh, github, train } from "./fresh.ts";
 import { line, read as readGroups } from "./groups.ts";
-import { clock, type Facts, machineBlock, pkey, projectRef, stateOf } from "./row_rules.ts";
+import { clock, type Facts, machineBlock, type MachineFacts, machineFix, pkey, projectRef, stateOf } from "./row_rules.ts";
 
 export { CHANGES_A_ROW, clock, type Facts, pkey, projectRef, stateOf } from "./row_rules.ts";
 
@@ -133,6 +133,8 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
   const leadMachines = leads(hub).machines();
   const eligible = eligibleLeadMachines(leadMachines);
   const noEligibleMachine = machines.length > 0 && eligible.length === 0;
+  // No machine runs a lead only because no model is connected: said as that, with Connect.
+  const noModel = noEligibleMachine && leadBlocker(leadMachines) === "model";
   const projects = store(hub)
     .projectsShown()
     .map((p) => [`${p.machineId}/${p.projectId}`, p.title] as const)
@@ -181,7 +183,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     // If another eligible machine is online while this lead's previous machine went offline/was removed,
     // the lead is carrying on elsewhere rather than blocked on a single home machine.
     const anotherOnline = eligible.some((e) => e.machineId !== runMachineId);
-    const blocked = machineBlock({
+    const said: MachineFacts = {
       name: mname,
       status: anotherOnline && (machine === undefined || machine.status === "offline") ? "online" : machine?.status,
       degradedReason: machine?.degradedReason,
@@ -190,7 +192,10 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
       paused: link(hub).paused(runMachineId),
       leadMoved: moved,
       noMachine: noEligibleMachine && !moved,
-    });
+      needsModel: noModel || (machine?.status === "degraded" && machine.degradedCause === "claude_login"),
+    };
+    const blocked = machineBlock(said);
+    const fix = machineFix(said);
     // The lead chat's own rule, so the row and the chat's needs-you dot never disagree; a read that announces nothing.
     let state: { needsYou: boolean; leadWorking: boolean } | undefined;
     try {
@@ -224,7 +229,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
     out.push({
       agentsRunning: Math.max(0, facts.agents),
       asOf: isoMs(now),
-      ...(facts.blocked === undefined ? {} : { blockedReason: line(facts.blocked, 160) }),
+      ...(facts.blocked === undefined ? {} : { blockedReason: line(facts.blocked, 160), ...(fix === undefined ? {} : { blockedFix: fix }) }),
       counts,
       items,
       ...(merged

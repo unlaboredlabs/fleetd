@@ -29,7 +29,7 @@ import {
   type HubFrame,
   type NodeFrame,
 } from "../wire.ts";
-import { LINK_BULK_BYTES } from "../../shared/node_link.ts";
+import { type JoinUses, joinUsesOf, LINK_BULK_BYTES } from "../../shared/node_link.ts";
 import { Deflater, Inflater, MIN_DEFLATE_BYTES } from "./deflate.ts";
 import { BadFrames, knownBy, readHubFrame, refusal } from "./frames.ts";
 
@@ -182,8 +182,9 @@ export type RunNodeOptions = {
   enrollToken?: string;
   /** With `enrollToken`: how long to keep trying a workspace that never answered before giving up (JoinUnreachable). */
   joinWithinMs?: number;
-  /** Runs after the first welcome of a link that carried the enroll token, with the id the hub enrolled it as. */
-  onEnrolled?: (machineId: string) => void;
+  /** Runs after the first welcome of a link that carried the enroll token, with the id the hub enrolled it as and
+   * what the welcome said the machine sets up (none from a hub before it). */
+  onEnrolled?: (machineId: string, uses?: JoinUses) => void;
   /** What the hello lists, at each link. */
   capabilities: () => string[];
   /** The heartbeat's fields beyond `at`, every 15 s. */
@@ -220,7 +221,7 @@ export async function runNode(options: RunNodeOptions): Promise<LinkFatal | unde
   let linkedOnce = false;
   const started = Date.now();
   while (!options.signal?.aborted) {
-    const end = await runLinkOnce(options, enrollToken, (hubId, machineId) => {
+    const end = await runLinkOnce(options, enrollToken, (hubId, machineId, uses) => {
       redial.linked();
       const since = downSince;
       downSince = undefined;
@@ -233,7 +234,7 @@ export async function runNode(options: RunNodeOptions): Promise<LinkFatal | unde
         enrollToken = undefined;
         const enrolled = onEnrolled;
         onEnrolled = undefined;
-        enrolled?.(machineId);
+        enrolled?.(machineId, uses);
       }
     });
     if (end.kind === "fatal") return end.fatal;
@@ -266,7 +267,7 @@ export async function runNode(options: RunNodeOptions): Promise<LinkFatal | unde
 function runLinkOnce(
   options: RunNodeOptions,
   enrollToken: string | undefined,
-  onWelcome: (hubId: string, machineId: string) => void,
+  onWelcome: (hubId: string, machineId: string, uses?: JoinUses) => void,
 ): Promise<LinkEnd> {
   const quiet = { probeMs: QUIET_PROBE_MS, deadMs: QUIET_DEAD_MS, bulkMs: BULK_DEAD_MS, ...options.quiet };
   return new Promise<LinkEnd>((resolve) => {
@@ -486,7 +487,7 @@ function runLinkOnce(
           stage = "live";
           live = ctx(hubId, caps);
           // A code minted for no machine: the hub says which id it settled on.
-          onWelcome(hubId, typeof frame.machineId === "string" ? frame.machineId : options.settings.machineId);
+          onWelcome(hubId, typeof frame.machineId === "string" ? frame.machineId : options.settings.machineId, joinUsesOf(frame.uses));
           detach = options.attach(live);
           heartbeat();
           watchQuiet();

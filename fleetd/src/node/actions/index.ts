@@ -1,5 +1,6 @@
 // `node_action` frames from the hub: the doctor's probe of the commit identity and the service manager,
 // the hold ahead of an update, Claude Code's install and its login from the app. Each always answers, in plain words.
+import { applyGitIdentity } from "./git_identity.ts";
 import { readManager, runsAsRoot } from "../../update/service.ts";
 import { exec, headUtf16, type Env } from "../util.ts";
 import { PROTOCOL as HOST_PROTOCOL } from "../runner/host.ts";
@@ -29,6 +30,8 @@ export async function probeHost(): Promise<NonNullable<NodeActionResult["probe"]
 }
 
 export type ActionHooks = {
+  /** The environment new sessions start from, taken from the node's at its start: a new commit author goes there too. */
+  sessionEnv?: Record<string, string>;
   /** Holds every agent's tool call that hasn't started yet; how many sessions are still mid-step. */
   hold?: () => number;
   /** How many sessions that aren't hosted are mid-step, holding none (`hold` with `unhosted`). */
@@ -55,6 +58,10 @@ export async function runNodeAction(frame: NodeAction, hooks: ActionHooks): Prom
   switch (frame.action) {
     case "probe":
       return answer(frame.id, true, "probed", { probe: await probeHost() });
+    case "git_identity": {
+      const done = applyGitIdentity(process.env, frame.identity, hooks.sessionEnv);
+      return answer(frame.id, done.ok, done.message);
+    }
     case "hold": {
       // Hosts outlive the node only in scopes of their own: without one a host shares the node's cgroup.
       const scoped = frame.unhosted === true && (await hooks.scoped?.()) === true;

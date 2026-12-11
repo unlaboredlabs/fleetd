@@ -133,4 +133,16 @@ describe("the person's sends", () => {
       ["c2", "human", "failed"],
     ]);
   });
+
+  it("draw a resend of your unanswered message after a failed turn as the one bubble, and anything else as its own", () => {
+    // The hub keeps the one message and asks the lead again (its chat/resend.ts).
+    const chat = mergeMessages(emptyChat, [msg(1), msg(2, { author: "human", text: "ship it" })]);
+    const ids = (sends: ChatSend[], retrying: boolean) => chatItems(chat, sends, retrying).map((i) => i.id);
+    expect(ids([row("c1"), row("c2", { text: "and the docs" })], true)).toEqual(["m1", "m2", "c2"]);
+    // No failure: a send is its own bubble until the hub says otherwise.
+    expect(ids([row("c1")], false)).toEqual(["m1", "m2", "c1"]);
+    // Answered since: a new ask.
+    const answered = mergeMessages(chat, [msg(3)]);
+    expect(chatItems(answered, [row("c1")], true).map((i) => i.id)).toEqual(["m1", "m2", "m3", "c1"]);
+  });
 });

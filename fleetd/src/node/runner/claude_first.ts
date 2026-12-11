@@ -1,0 +1,66 @@
+// Claude Code put on a machine the first time one of its sessions needs it. A machine joins with only what its
+// workspace's models need (cli/setup/wizard.ts): one whose workspace connected only OpenAI or Google has no Claude
+// Code. When Claude is connected later, its first Claude session installs it here with Anthropic's own installer, at
+// the version fleetd is tested with, while the chat shows "Installing Claude Code" (sessions/index.ts) — never a
+// command for the person to copy. Antigravity and fx install themselves the same way (antigravity.ts, fx.ts).
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { homeDir } from "../util.ts";
+import { TESTED } from "./claude_pins.ts";
+
+/** Where Anthropic's installer puts the `claude` launcher. */
+export const installedClaude = (home = homeDir()) => join(home, ".local", "bin", "claude");
+
+/** The claude that runs here: `bin` (the node's: a path, or a bare `claude` looked up on PATH), else the one the
+ * installer put in place since; undefined when there is none. */
+export function claudeAt(bin: string, home = homeDir()): string | undefined {
+  if (bin.includes("/")) {
+    if (existsSync(bin)) return bin;
+  } else {
+    const onPath = Bun.which(bin);
+    if (onPath !== null) return onPath;
+  }
+  const local = installedClaude(home);
+  return existsSync(local) ? local : undefined;
+}
+
+/** Whether this node can install Claude Code itself: Anthropic's installer runs on Linux and macOS, through curl and
+ * bash. A stand-in claude a test or a person named (FLEETD_CLAUDE_BIN) is never replaced. */
+export const installsItself = () =>
+  (process.platform === "linux" || process.platform === "darwin") &&
+  process.env.FLEETD_CLAUDE_BIN === undefined &&
+  Bun.which("curl") !== null &&
+  Bun.which("bash") !== null;
+
+export type Installer = (version: string) => Promise<{ ok: boolean; said: string }>;
+
+/** Anthropic's installer at `version`; its last lines when it fails. */
+export const realInstaller: Installer = async (version) => {
+  const run = Bun.spawn(["bash", "-c", `curl -fsSL https://claude.ai/install.sh | bash -s ${version}`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  return { ok: code === 0, said: `${out}\n${err}`.trim().split("\n").slice(-2).join(" ") };
+};
+
+let running: Promise<string> | undefined;
+
+/**
+ * The claude a session starts: `bin` when it is there, else Claude Code installed now (one install at a time, however
+ * many sessions wait on it). Throws, in a person's words, when it can't be.
+ */
+export function ensureClaude(bin: string, install: Installer = realInstaller, home = homeDir()): Promise<string> {
+  const found = claudeAt(bin, home);
+  if (found !== undefined) return Promise.resolve(found);
+  running ??= (async () => {
+    try {
+      const done = await install(TESTED);
+      const target = installedClaude(home);
+      if (!done.ok || !existsSync(target)) {
+        throw new Error(`Claude Code isn't installed on this machine and fleetd couldn't install it${done.said === "" ? "" : `: ${done.said}`}`);
+      }
+      return target;
+    } finally {
+      running = undefined;
+    }
+  })();
+  return running;
+}

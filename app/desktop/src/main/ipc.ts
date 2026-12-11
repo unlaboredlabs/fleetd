@@ -287,6 +287,7 @@ export const registerIpc = (
   handle(IPC.cloudDeleteAccount, (_event, email) => cloud.deleteAccount(email));
   handle(IPC.cloudAccountPreview, () => cloud.accountPreview());
   handle(IPC.cloudInstallGithub, (_event, id) => cloud.installGithub(id));
+  handle(IPC.cloudPhoneLink, (_event, id) => cloud.phoneLink(id));
   handle(IPC.cloudGithubRepos, (_event, id) => cloud.githubRepos(id));
   handle(IPC.cloudStartLater, (_event, id) => cloud.startLater(id));
   handle(IPC.cloudBilling, (_event, id) => cloud.billing(id));

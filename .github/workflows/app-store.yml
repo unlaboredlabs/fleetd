@@ -1,0 +1,59 @@
+name: App Store
+
+# Sends a TestFlight build of the phone app (mobile-release.yml uploads them) to App Store review as the app's next
+# version, by hand (Actions › App Store › Run workflow), with the App Store Connect key the release workflow uses:
+# .github/release/app-store.ts. `check` only reads and says what `submit` would change; `submit` makes or reuses the
+# version being prepared, named after the build's version, attaches the build, sets What's new, releases it by itself
+# once Apple approves, fills the listing and review details from the live version where missing, keeps every country
+# but France and mainland China (D745), and submits it. Pick a build made from a main commit.
+run-name: App Store ${{ inputs.action }} of build ${{ inputs.build }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: The TestFlight build number (the Mobile release run number that uploaded it)
+        type: string
+        required: true
+      action:
+        description: check reads only; submit sends the build to review
+        type: choice
+        options: [check, submit]
+        default: check
+      whats_new:
+        description: What's new in this version (submit), lines separated by \n
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store
+  cancel-in-progress: false
+
+jobs:
+  app-store:
+    name: app store
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          FLEETD_APP_ID: ${{ vars.FLEETD_APP_ID }}
+          ACTION: ${{ inputs.action }}
+          BUILD: ${{ inputs.build }}
+          WHATS_NEW_INPUT: ${{ inputs.whats_new }}
+        run: |
+          # A dispatch's text input is one line: \n in it starts a new line.
+          WHATS_NEW="$(printf '%b' "$WHATS_NEW_INPUT")"
+          export WHATS_NEW
+          bun .github/release/app-store.ts "$ACTION" "$BUILD"

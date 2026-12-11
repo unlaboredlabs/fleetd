@@ -6,6 +6,7 @@ import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { runnerFix, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
+import { usesClaude } from "../link/join_uses.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 
@@ -469,7 +470,8 @@ export function executorWriter(hub: Hub): ThreadWriter {
         : new Promise<void>((resolve) => (signal?.aborted ? resolve() : signal?.addEventListener("abort", () => resolve(), { once: true }))),
     refusal: (m, threadId) => {
       // Only while linked: a machine that is away waits in the queue whatever its runner said last.
-      if (!ex().isConnected(m) || agy(m, threadId)) return undefined;
+      // A workspace that runs no Claude never starts claude: its Claude Code's state refuses nothing (link/join_uses.ts).
+      if (!ex().isConnected(m) || agy(m, threadId) || !usesClaude(hub.db)) return undefined;
       const info = ex().cachedRunner(m);
       return info ? runnerRefusal(m, info as never) : undefined;
     },

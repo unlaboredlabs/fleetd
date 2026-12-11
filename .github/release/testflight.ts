@@ -65,7 +65,7 @@ export function parseBuilds(json: Json): Build[] {
 }
 
 /** App Store Connect's token: ES256, 20 minutes at most. */
-function token(): string {
+export function token(): string {
   const keyId = process.env.ASC_KEY_ID ?? "";
   const issuer = process.env.ASC_ISSUER_ID ?? "";
   const p8 = Buffer.from(process.env.ASC_KEY_P8_BASE64 ?? "", "base64").toString("utf8");

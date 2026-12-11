@@ -76,6 +76,24 @@ export const readSignIn = (json: unknown): SignedIn | null => {
   };
 };
 
+/**
+ * Open on your phone's answer (AccountsHandoffOutput), read as a sign-in's with no WorkOS session (`sessionId` empty:
+ * the phone's sign-in is its device keys) and no invitation; null when it isn't one.
+ */
+export const readHandoff = (json: unknown): SignedIn | null => {
+  const o = record(json);
+  if (o === null) return null;
+  const { email, teams, picked } = o;
+  if (!text(email, 3, 320) || !Array.isArray(teams) || teams.length === 0 || teams.length > 50) return null;
+  const outTeams: AccountsTeam[] = [];
+  for (const t of teams as unknown[]) {
+    const read = team(t);
+    if (read === null) return null;
+    outTeams.push(read);
+  }
+  return { email, sessionId: "", teams: outTeams, invitations: [], ...(typeof picked === "string" && outTeams.some((t) => t.id === picked) ? { picked } : {}) };
+};
+
 /** The accept's answer (and the team call's): the team joined or made, with its pairing code; null when it isn't one. */
 export const readAccepted = (json: unknown): AccountsTeam | null => team(record(json)?.team);
 

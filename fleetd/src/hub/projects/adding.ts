@@ -35,13 +35,15 @@ export function slugOr(name: string, fallback: string): string {
   return out === "" ? fallback : out;
 }
 
-export type Last = { atMs: number; phase: CloneProgressData["phase"]; percent: number };
+export type Last = { atMs: number; phase: CloneProgressData["phase"]; percent: number; detail?: string };
 
-/** Progress events: on each phase change and its 100 %, else every 5 percent at most once a second. */
-export function progressDue(last: Last | undefined, phase: CloneProgressData["phase"], percent: number, nowMs: number): boolean {
+/** Progress events: on each phase change and its 100 %, else every 5 percent at most once a second. Before git says
+ * anything, the node's own word on what it does first (installing gh, node/runner/gh_first.ts) shows, and goes. */
+export function progressDue(last: Last | undefined, phase: CloneProgressData["phase"], percent: number, nowMs: number, detail?: string): boolean {
   if (!last) return true;
   return (
     last.phase !== phase ||
+    (phase === "starting" && detail !== last.detail) ||
     (percent === 100 && last.percent !== 100) ||
     (percent >= Math.min(last.percent + 5, 255) && nowMs - last.atMs >= 1000)
   );
