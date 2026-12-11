@@ -179,15 +179,26 @@ export function resume(hub: Hub): number {
   for (const { r, ask } of stillAsked(hub)) {
     if (inFlight.has(key(r))) continue;
     const where = plan(hub, r);
-    // No machine of it is left: the erase's own loop (project_lead/erase.ts `run`) finishes it.
-    if (where === undefined || !executors(hub).isConnected(where.primary) || !link(hub).can(where.primary, CAP_PROJECT_ERASE)) continue;
+    // No machine of it is left (removed from the workspace while its delete waited): no node holds its files any more,
+    // so the hub finishes it alone, as a delete of a bot on a removed machine does.
+    if (where === undefined) {
+      const tell = teller(hub, r, ask.by);
+      forgetGone(hub, r);
+      tell();
+      n++;
+      continue;
+    }
+    if (!executors(hub).isConnected(where.primary) || !link(hub).can(where.primary, CAP_PROJECT_ERASE)) continue;
     start(hub, r, ask);
     n++;
   }
   return n;
 }
 
-/** Runs `resume` at the hub's start and each time a machine links (`machine.online`, `machine.degraded`), until the hub stops. */
+/**
+ * Runs `resume` at the hub's start, each time a machine links (`machine.online`, `machine.degraded`) and each time one
+ * leaves the workspace (`machine.removed`), until the hub stops.
+ */
 export function follow(hub: Hub): void {
   const again = () => {
     try {
@@ -198,6 +209,7 @@ export function follow(hub: Hub): void {
     }
   };
   const unsubscribe = events(hub).subscribe((event) => {
+    if (event.type === "machine.removed") queueMicrotask(again);
     // Degraded is linked too: its runner's trouble doesn't keep its node from taking a bot out. The machine is announced
     // before its node has taken the hub's subscription (`isConnected`), and no second announcement follows once it has:
     // the pickup waits for that.

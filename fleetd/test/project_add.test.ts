@@ -330,3 +330,21 @@ test("a delete cut off picks up again once its machine's node has taken the hub'
   await deletesSettled();
   expect(calls).toContain("project_remove");
 });
+
+test("a delete its machine never finished is finished in the hub once that machine leaves the workspace", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  store(k.hub).machineUpsert({ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "offline", lastSeenAt: AT });
+  store(k.hub).projectsUpsertMany("devbox", [{ machineId: "devbox", projectId: "app", title: "app", workspaceRoot: "/work/app", lastActivityAt: AT } as never]);
+  asked(k.hub, r, { removeWorktrees: true, removeFolder: false, by: { name: "Ada" } });
+  follow(k.hub);
+  // Offline, it waits for its machine.
+  expect(resume(k.hub)).toBe(0);
+  store(k.hub).machineRemove("devbox");
+  events(k.hub).append({ at: AT, type: "machine.removed", machineId: "devbox", summary: "devbox was removed from the workspace" });
+  await settle();
+  expect(store(k.hub).projectGet(r)).toBeUndefined();
+  expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM project_erases").get()).toEqual({ n: 0 });
+  expect(events(k.hub).page(0, ["project.erased"]).events.map((e) => e.summary)).toEqual(["Ada deleted the bot app"]);
+  expect(resume(k.hub)).toBe(0);
+});
