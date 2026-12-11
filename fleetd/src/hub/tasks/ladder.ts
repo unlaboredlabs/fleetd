@@ -4,24 +4,10 @@
 // Agents pick. It is one rule in the spawn's model pick (`spawnProfile`) and one in a dead run's end (`died`).
 import type { Database } from "bun:sqlite";
 import type { AiModel, ProjectRef } from "../../shared/contracts.ts";
-import { defaultEffortOf, pinned, shortName } from "../../shared/ai_models.ts";
+import { defaultEffortOf, pinned } from "../../shared/ai_models.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
 import { profileFor } from "../projects/picks.ts";
-
-/** The ladder's first step. */
-export const LADDER_MODEL = "claude-sonnet-5-5";
-
-/**
- * Why the ladder can't start a job on Sonnet in a workspace offering `models` (`offered`): switched off in Settings ›
- * AI (the catalog's default), gone from the endpoint's list, or refused by Claude; else undefined. Turning a bot's
- * switch on is refused with it, so nobody turns on a ladder that would never run.
- */
-export function ladderOff(models: readonly AiModel[]): string | undefined {
-  const sonnet = models.find((m) => m.id === LADDER_MODEL && m.fast !== true);
-  if (sonnet === undefined) return `${shortName(LADDER_MODEL)} is switched off in this workspace: switch it on in Settings › AI first, as cheap helpers start routine jobs on it`;
-  if (sonnet.refused !== undefined) return `Claude refused ${sonnet.name}: ${sonnet.refused}`;
-  return undefined;
-}
+import { LADDER_MODEL, ladderOff } from "./cheap_rules.ts";
 
 /** Whether a lead's spawn is routine: a job other than a review it names Sonnet for while the bot's switch is on. */
 export const ledRoutine = (db: Database, r: ProjectRef, ask: { kind?: string; model?: string }): boolean =>

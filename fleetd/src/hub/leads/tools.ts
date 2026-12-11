@@ -8,7 +8,7 @@ import type { Registry } from "../api/registry.ts";
 import { leadProfileOf, offered, picks } from "../projects/picks.ts";
 import { cheapHelpersOn, setCheapHelpers } from "../project_lead/store.ts";
 import { runsOnLabel } from "../projects/profiles.ts";
-import { ladderOff } from "../tasks/ladder.ts";
+import { cheapOff } from "../tasks/cheap_rules.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { store } from "../store/hub_store.ts";
 import { leads } from "./index.ts";
@@ -33,8 +33,8 @@ export function register(tools: Registry): void {
     if (!project) throw unknownProject(r);
     if (input.merges !== undefined || input.mergeMode !== undefined) requireBotAdmin(hub, caller, r, "merges");
     if (input.cheapHelpers !== undefined) requireBotAdmin(hub, caller, r, "models");
-    // On only where the models it runs on are: the catalog ships Sonnet switched off.
-    const off = input.cheapHelpers === true ? ladderOff(offered(hub)) : undefined;
+    // On only where the models it runs on are: the catalog ships Sonnet and Haiku switched off.
+    const off = input.cheapHelpers === true ? cheapOff(offered(hub)) : undefined;
     if (off !== undefined) throw new ToolError("invalid", `${off}.`, "Switch it on in Settings › AI, then turn cheap helpers on again.");
     const area = leads(hub);
     const said: string[] = [];

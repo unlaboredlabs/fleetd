@@ -278,6 +278,7 @@
     "./hub/store/time": "./fleetd/src/hub/store/time.ts",
     "./hub/tasks/base": "./fleetd/src/hub/tasks/base.ts",
     "./hub/tasks/breaker": "./fleetd/src/hub/tasks/breaker.ts",
+    "./hub/tasks/cheap_rules": "./fleetd/src/hub/tasks/cheap_rules.ts",
     "./hub/tasks/ci_rules": "./fleetd/src/hub/tasks/ci_rules.ts",
     "./hub/tasks/duplicates": "./fleetd/src/hub/tasks/duplicates.ts",
     "./hub/tasks/kept_rules": "./fleetd/src/hub/tasks/kept_rules.ts",
