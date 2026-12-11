@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionLine, nodeLine, waitingFor, type SessionAction } from "./model";
+import { actionLine, frameSize, nodeLine, waitingFor, type SessionAction } from "./model";
 
 const act = (at: number, kind: SessionAction["kind"], more: Partial<SessionAction> = {}): SessionAction => ({ at, by: "agent", kind, ...more });
 
@@ -29,5 +29,14 @@ describe("waitingFor", () => {
     expect(waitingFor({ kind: "android", note: "no video or live view: the screen's stream ended" })).toBe(
       "no video or live view: the screen's stream ended",
     );
+  });
+});
+
+describe("frameSize", () => {
+  it("falls back to picture or decoded video dimensions when no JPEG image has arrived", () => {
+    expect(frameSize(undefined, undefined, undefined)).toBeUndefined();
+    expect(frameSize(undefined, { width: 576, height: 1280 }, undefined)).toEqual({ width: 576, height: 1280 });
+    expect(frameSize(undefined, undefined, { on: true, width: 576, height: 1280 })).toEqual({ width: 576, height: 1280 });
+    expect(frameSize(undefined, undefined, { on: false, width: 576, height: 1280 })).toBeUndefined();
   });
 });

@@ -322,6 +322,7 @@ export class AndroidSessions {
   private addNote(entry: Open, note: string): void {
     entry.note = entry.note === undefined ? note : `${entry.note}; ${note}`;
     this.host.changed?.(entry.thread);
+    if (!entry.over) void this.report(entry, "live");
   }
 
   /** Whether the box part can skip decoding JPEGs (neither the recording nor the live watcher needs JPEG). */

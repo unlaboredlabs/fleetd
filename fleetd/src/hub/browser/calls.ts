@@ -172,6 +172,7 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
       !now ||
       now.state !== next.state ||
       now.control !== next.control ||
+      now.note !== next.note ||
       (now.credentialsFilled ?? 0) !== (next.credentialsFilled ?? 0) ||
       (now.downloads?.length ?? 0) !== (next.downloads?.length ?? 0) ||
       JSON.stringify(deviceOf(deviceIn(now))) !== JSON.stringify(deviceOf(call.device));
