@@ -278,8 +278,11 @@ test("agy's run_workflow is refused when it asks, even where the hub allows ever
   expect((await run.turn("r1", "workflow")).outcome).toEqual({ Completed: { text: "deny" } });
   const ended = (await run.turn("r2", "swarm")).outcome as { Failed?: { message: string } };
   expect(ended.Failed?.message).toContain(SUBAGENT_TEXT);
-  expect((await run.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow" } });
-  await run.end();
+  // agy's process ends with the swarm in it; the next message starts another on the session.
+  await until(() => run.events.some((e) => typeof e === "object" && "Exited" in e), "agy exits");
+  const next = await Run.fresh({ approval: false, stateFile: join(run.dir, "agy-session") });
+  expect((await next.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow" } });
+  await next.end();
 });
 
 test("an install takes Google's manifest, checks the payload's sha512 and refuses one that doesn't match", async () => {

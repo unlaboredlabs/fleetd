@@ -166,6 +166,9 @@ const ASKED_AFTER_START = new Set(["run_workflow"]);
 export const SUBAGENT_TEXT =
   "The agent started a subagent of its own, which fleetd doesn't allow: fleetd ended the turn. Agents start helpers only with fleetd's own tools.";
 
+/** Why a send still waiting when the agent's process ended for its subagent fails: the node keeps it for the next. */
+const CLOSED_TEXT = "fleetd ended the agent's process to stop the subagent it ran; the next message starts it again.";
+
 /** True when one of `rules` names the call, as Claude reads them: `Edit`, `Bash(git *)`, and `mcp__fleetd` for every
  * tool of the server. */
 export function fenced(rules: string[], call: Record<string, any>, servers: string[] = []): boolean {
@@ -337,6 +340,10 @@ export class AcpDriver {
   #ranSubagent = false;
   /** The subagent calls fleetd refused: their end is the refusal, not a run. */
   readonly #refusedCalls = new Set<string>();
+  /** The turn that ran a subagent ended, and the agent's input closed: the subagent lives in the agent's process (fx's
+   * goes on calling the model after the turn, and hands its report to the next one), so the process ends with it.
+   * No prompt goes to it any more; the next message starts another, which resumes the session. */
+  #closed = false;
   readonly #fx: boolean;
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
@@ -504,7 +511,7 @@ export class AcpDriver {
       const outcome: RunOutcome =
         this.#stopping || this.#cancelled
           ? "Interrupted"
-          : { Failed: this.#failure(evidence({ isError: true, text: this.#startError ?? "", exit, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
+          : { Failed: this.#failure(evidence({ isError: true, text: this.#startError ?? (this.#closed ? CLOSED_TEXT : ""), exit, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
       this.#end(runId, outcome, undefined, now, out);
     }
     out.events.push({ Exited: exit });
@@ -653,7 +660,7 @@ export class AcpDriver {
 
   /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
   #next(now: Now, out: AcpOut): void {
-    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined) return;
+    if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#compacting !== undefined || this.#startError !== undefined || this.#closed) return;
     const w = this.#waiting.shift();
     if (!w) return;
     this.#begin(w.runId, now, out);
@@ -831,6 +838,11 @@ export class AcpDriver {
       }
     }
     this.#end(runId, outcome, usage, now, out);
+    if (this.#ranSubagent && this.#active === undefined) {
+      this.#closed = true;
+      out.close = true;
+      return;
+    }
     if (steer !== undefined) {
       this.#steering = undefined;
       this.#begin(steer, now, out);

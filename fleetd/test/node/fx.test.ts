@@ -241,9 +241,16 @@ test("fx's own subagent is refused with no rule naming it, and one it runs unask
   const run = await Run.fresh({});
   expect((await run.turn("r1", "subagent")).outcome).toEqual({ Completed: { text: "reject_once" } });
   expect(failure(await run.turn("r2", "sneak")).message).toContain(SUBAGENT_TEXT);
-  // The session goes on.
-  expect((await run.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow_once" } });
-  await run.end();
+  // fx's subagent outlives the turn in fx's process: the process ends with it, unasked, so it calls the model no more.
+  await until(() => run.events.some((e) => typeof e === "object" && "Exited" in e), "fx exits");
+  const calls = run.requests().filter((r) => r.child).length;
+  await Bun.sleep(50);
+  expect(run.requests().filter((r) => r.child).length).toBe(calls);
+  // The next message starts fx again on the session, and no subagent's report reaches its turn.
+  const next = await Run.fresh({ stateFile: join(run.dir, "fx-session") });
+  expect((await next.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow_once" } });
+  expect(next.requests().some((r) => r.method === "session/resume")).toBe(true);
+  await next.end();
   // agy's names too; an MCP tool of that name is never one.
   for (const name of ["invoke_subagent", "manage_subagents", "browser_subagent", "define_subagent", "swarm", "run_workflow"]) expect(harnessSubagent({ name, kind: "other" })).toBe(true);
   expect(harnessSubagent({ name: "mcp_fleetd_helper", kind: "other", _meta: { fx: { toolCall: { mcp: { server: "fleetd", tool: "subagent" } } } } }, ["fleetd"])).toBe(false);

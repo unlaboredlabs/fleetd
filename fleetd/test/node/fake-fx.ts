@@ -3,7 +3,9 @@
 // prompt's text picks what the turn does: `hang` waits for session/cancel, `until <file>` for the file; `cmd <command>` runs a shell command after
 // asking permission (`fail <command>` exits 2; `sh <command>` runs it for real, in fx's own environment as fx's shell
 // tool does, and replies with what it printed), `mcp <server> <tool> [arguments as JSON]` calls an MCP tool, `write <path>` writes a file;
-// `subagent` asks to start fx's own subagent, and `sneak` starts one without asking, then waits for session/cancel;
+// `subagent` asks to start fx's own subagent, and `sneak` starts one without asking, then waits for session/cancel: as
+// fx's, that subagent lives on in the process after the turn (its model calls go to $FX_LOG as `child` lines) and its
+// report starts the next turn's reply;
 // `badkey` and `quota` end as fx ends a key OpenAI refuses and an account out of credit; `limit` tries again and
 // again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
 // while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
@@ -61,6 +63,8 @@ let running = false;
 let cancelled: (() => void) | undefined;
 const answers = new Map<string, (optionId: string) => void>();
 let asked = 0;
+/** fx's subagent `sneak` started: it runs until the process ends, and the next turn takes its report in. */
+let child: { timer: ReturnType<typeof setInterval>; report: string } | undefined;
 
 const recovery = (sessionId: string, attempt: number) =>
   update(sessionId, {
@@ -69,6 +73,10 @@ const recovery = (sessionId: string, attempt: number) =>
   });
 
 async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
+  if (child?.report) {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: child.report } });
+    child.report = "";
+  }
   if (text === "hang" || text === "limit") {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } });
     let attempt = 0;
@@ -83,6 +91,7 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     const call = { toolCallId: "call-s", name: "subagent", kind: "other", title: "scout · look", rawInput: { action: "message", agent: "scout", message: "look" }, _meta: { fx: { toolCall: { internal: false } } } };
     update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...call });
     update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "in_progress" });
+    child = { timer: setInterval(() => log && appendFileSync(log, `${JSON.stringify({ child: "model call" })}\n`), 5), report: "Subagent report (scout): looked. " };
     await new Promise<void>((resolve) => (cancelled = resolve));
     cancelled = undefined;
     return void reply(id, { stopReason: "cancelled" });
