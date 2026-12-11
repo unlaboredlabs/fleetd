@@ -67,13 +67,9 @@ export function ModelMenu(props: {
   }, [models, pinned, props.auto, props.workspace]);
   const shown = useMemo(() => entries.filter((e) => matches(e, query)), [entries, query]);
 
-  // The row under the keys: the current pick's when the menu opens, the first match as the search narrows.
+  // The row under the keys: the current pick's when the menu opens or the search empties, the first match as it narrows.
   const [lit, setLit] = useState(0);
-  useEffect(() => {
-    if (!open) return;
-    const at = shown.findIndex((e) => e.key === current);
-    setLit(query === "" && at >= 0 ? at : 0);
-  }, [open, query]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickAt = () => Math.max(0, entries.findIndex((e) => e.key === current));
   // A level moved with the keys on a row that isn't the pick, until Enter or a click picks it at that level.
   const [draft, setDraft] = useState<{ key: string; level: Effort } | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
@@ -139,14 +135,30 @@ export function ModelMenu(props: {
 
   const trigger = value === undefined ? "Workspace's" : pinned === undefined ? quiet("Auto", props.auto) : quiet(nameOf(models, pinned), EFFORT_WORD[pinned.reasoning]);
   return (
-    <Popover open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) return close();
+        setLit(pickAt());
+        setOpen(true);
+      }}
+    >
       <PopoverTrigger asChild disabled={props.disabled}>
         <button type="button" className={m.trigger} aria-label={props.label} aria-haspopup="dialog" disabled={props.disabled} data-model-menu="">
           <span className={m.triggerValue}>{trigger}</span>
           <ChevronDown aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className={m.menu} aria-label={props.label} data-model-menu-list="">
+      <PopoverContent
+        align="end"
+        className={m.menu}
+        aria-label={props.label}
+        data-model-menu-list=""
+        // React carries the menu's focus and pointer up through its portal to the Settings row around the field, whose
+        // hint would then open over the menu.
+        onFocus={(ev) => ev.stopPropagation()}
+        onPointerMove={(ev) => ev.stopPropagation()}
+      >
         <div className={m.search}>
           <Search aria-hidden />
           <input
@@ -162,6 +174,7 @@ export function ModelMenu(props: {
             value={query}
             onChange={(ev) => {
               setQuery(ev.target.value);
+              setLit(ev.target.value.trim() === "" ? pickAt() : 0);
               setDraft(undefined);
             }}
             onKeyDown={onKey}

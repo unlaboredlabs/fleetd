@@ -295,7 +295,7 @@ function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "
       (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
       (e: unknown) => errorText(e),
     );
-    if (failed === null) refetch([read, "model_accounts_get", "setup_list"]);
+    if (failed === null) refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]);
     return failed;
   };
 }
@@ -621,7 +621,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's Gemini key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list"])),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"])),
               }),
           },
         ]
@@ -718,7 +718,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's OpenAI key?",
                 description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT plan from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list"])),
+                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"])),
               }),
           },
         ]

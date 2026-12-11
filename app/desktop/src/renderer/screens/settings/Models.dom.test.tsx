@@ -103,6 +103,10 @@ const open = async (label: string): Promise<string[]> => {
   return rows().map(nameOf);
 };
 const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>("[role='option']")];
+const must = (el: HTMLElement | undefined): HTMLElement => {
+  if (el === undefined) throw new Error("no such row");
+  return el;
+};
 /** A row's name: its first line. */
 const nameOf = (o: HTMLElement): string => o.firstElementChild?.firstElementChild?.textContent ?? "";
 /** A row's hint: its second line. */
@@ -149,10 +153,10 @@ it("lists Auto first, then only the models the hub lists, by company, and pins o
   // At rest Auto says what it runs on now.
   expect(picker("Leads think with")?.textContent).toBe("Auto · Opus 5.5");
   expect(await open("Leads think with")).toEqual(["Auto", "Opus 5.5", "Opus 5.5 Fast", "Gemini 4 Argon", "GPT-6.2 Luna"]);
-  expect(hintOf(rows()[0]!)).toBe("Opus 5.5 now");
+  expect(hintOf(must(rows()[0]))).toBe("Opus 5.5 now");
   expect([...document.querySelectorAll("[role='listbox'] > [role='presentation']")].map((g) => g.textContent)).toEqual(["Claude", "Google Antigravity", "OpenAI"]);
-  expect(hintOf(rows()[4]!)).toBe("Refused for this workspace");
-  await click(rows().find((o) => nameOf(o) === "Gemini 4 Argon")!);
+  expect(hintOf(must(rows()[4]))).toBe("Refused for this workspace");
+  await click(must(rows().find((o) => nameOf(o) === "Gemini 4 Argon")));
   for (let i = 0; i < 3; i++) await settle();
   expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } }]);
   expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · High");
@@ -164,7 +168,7 @@ it("lists Auto first, then only the models the hub lists, by company, and pins o
     ["Medium", "false"],
     ["High", "true"],
   ]);
-  await click(levels[0]!);
+  await click(must(levels[0]));
   for (let i = 0; i < 3; i++) await settle();
   expect(sets(calls).at(-1)).toEqual({ part: "leads", pick: { model: "gemini-4-argon", reasoning: "low" } });
 });
@@ -229,8 +233,8 @@ it("gives a bot Workspace's first, its own pin, and back to the workspace's", as
   await render(<BotModels projectRef={BOT} />, calls);
   expect(picker("Agents think with")?.textContent).toBe("Workspace's");
   expect((await open("Agents think with")).slice(0, 2)).toEqual(["Workspace's", "Auto"]);
-  expect(hintOf(rows()[0]!)).toBe("Opus 5.5 · High reasoning");
-  await click(rows()[1]!);
+  expect(hintOf(must(rows()[0]))).toBe("Opus 5.5 · High reasoning");
+  await click(must(rows()[1]));
   for (let i = 0; i < 3; i++) await settle();
   expect(sets(calls)).toEqual([{ ...BOT, part: "agents", pick: { auto: true } }]);
   expect(picker("Agents think with")?.textContent).toBe("Auto · lead picks");

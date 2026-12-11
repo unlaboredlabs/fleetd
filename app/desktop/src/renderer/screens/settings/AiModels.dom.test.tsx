@@ -98,7 +98,9 @@ it("lists the connected companies with how many models are on, and opens one as 
   expect(document.querySelector("[data-screen='settings.ai.models']")).not.toBeNull();
   expect(words("claude-opus-5")).toBe("Opus 5Off · a pick still runs on it");
   expect(words("cyber/claude-mythos-5-2")).toBe("cyber/Mythos 5.2");
-  await click(toggle("claude-opus-5")!);
+  const off = toggle("claude-opus-5");
+  if (off === null) throw new Error("no Opus 5 switch");
+  await click(off);
   for (let i = 0; i < 2; i++) await settle();
   expect(calls.find((c) => c.tool === "ai_model_set")?.input).toEqual({ model: "claude-opus-5", enabled: true });
 });

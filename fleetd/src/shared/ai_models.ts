@@ -136,8 +136,10 @@ const cap = (w: string) => (w === "" ? w : `${w[0]!.toUpperCase()}${w.slice(1)}`
  * "cyber/claude-mythos-5-2" → "cyber/Mythos 5.2".
  */
 export function nameOf(model: string): string {
-  const route = routeOf(model);
-  return route === undefined ? bareName(model) : `${route}/${bareName(model)}`;
+  // A runner's prefix never shows; a routing prefix after it does: `openai/cyber/gpt-7` is "cyber/GPT-7".
+  const id = model.replace(RUNNER, "");
+  const route = routeOf(id);
+  return route === undefined ? bareName(id) : `${route}/${bareName(id)}`;
 }
 
 function bareName(model: string): string {

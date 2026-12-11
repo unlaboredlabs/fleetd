@@ -3,7 +3,7 @@
 // list and Auto may use it), and Add a model ID, which the hub saves only once one tiny call on it worked. The list
 // is what the company's live models list offers through the workspace key, else fleetd's own. Owners and admins
 // switch and add; everyone else reads. Reads `ai_models_get`, writes `ai_model_set` and `ai_model_add`.
-import { useState, type FormEvent } from "react";
+import { useState, type SyntheticEvent } from "react";
 import type { AiCompany, AiModelsCompany, AiModelsEntry, AiModelsGetOutput } from "../../../shared/contracts";
 import { useToolQuery } from "../../src/data/react";
 import { Button, Input } from "../../ui";
@@ -125,7 +125,7 @@ function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: Ai
   );
 }
 
-const capital = (s: string) => (s === "" ? s : s[0]!.toUpperCase() + s.slice(1));
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** Add a model ID: the provider's own ID, saved only once one tiny call on it worked; the provider's refusal otherwise. */
 function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean }) {
@@ -135,7 +135,7 @@ function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "danger" | "quiet" } | undefined>(undefined);
   const name = companyName(company);
-  const submit = (e: FormEvent) => {
+  const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     const model = id.trim();
     if (model === "" || busy) return;

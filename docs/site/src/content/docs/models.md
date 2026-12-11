@@ -60,7 +60,9 @@ Neon start on, as does each company's newest flagship (for OpenAI, the newest GP
 
 To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. fleetd makes one
 tiny call on it and saves it only if that works; otherwise it shows the provider's own words. An ID behind your proxy's
-routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed.
+routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed. For
+Google or OpenAI, put the runner's prefix in front (`antigravity/cyber/gemini-5-neon`, `openai/cyber/gpt-7`). An added
+ID runs even when the provider's models list leaves it out.
 
 Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
 keeps running on it, and its row says so.
