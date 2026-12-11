@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Svg, { Circle, Line, Path } from "react-native-svg";
-import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, textWidth, valueExtent, type ReportChart } from "../../report";
+import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "../../report";
 import { space, type } from "../../theme";
 import type { Inline } from "../../markdown";
 import { haptics } from "../haptics";
@@ -164,8 +164,10 @@ function Plot({ c, labels, colors, width }: PlotProps) {
         const base = c.stacked ? top - v : 0;
         const isTop = !c.stacked || c.series.slice(j + 1).every((r) => (r.values[i] ?? 0) === 0);
         const yTop = y(Math.max(top, base));
-        // A stacked segment leaves a 2 pt gap of the card under the one above it.
-        const yBottom = y(Math.min(top, base)) - (c.stacked && j > 0 && v > 0 ? GAP : 0);
+        const yBase = y(Math.min(top, base));
+        if (yBase - yTop <= 0) return;
+        // A stacked segment leaves a 2 pt gap of the card under the one above it (less under a thin one).
+        const yBottom = yBase - (c.stacked && j > 0 && v > 0 ? stackGap(yBase - yTop, GAP) : 0);
         const bx = c.stacked ? x0 : x0 + j * (w + GAP);
         const d = isTop ? barPath(bx, yTop, w, yBottom - yTop, RADIUS, false) : `M${String(bx)},${String(yTop)}h${String(w)}V${String(yBottom)}h${String(-w)}Z`;
         if (d !== "") marks.push(<Path key={`${String(i)}:${String(j)}`} d={d} fill={colors[j] ?? ""} opacity={dim ? 0.4 : 1} />);
@@ -288,7 +290,8 @@ function Bars({ c, labels, colors, width }: PlotProps) {
     c.series.forEach((s, j) => {
       const v = s.values[i] ?? 0;
       const isEnd = !c.stacked || c.series.slice(j + 1).every((r) => (r.values[i] ?? 0) === 0);
-      const x0 = left + sx(acc) + (c.stacked && j > 0 && acc > 0 ? GAP : 0);
+      const from = left + sx(acc);
+      const x0 = from + (c.stacked && j > 0 && acc > 0 ? stackGap(sx(acc + v) - sx(acc), GAP) : 0);
       const w = left + sx(acc + v) - x0;
       const y0 = c.stacked ? top : top + j * (thick + GAP);
       if (c.stacked) acc += v;

@@ -161,6 +161,12 @@ export const endLabels = (ys: readonly number[], pitch: number, lo: number, hi: 
   return back;
 };
 
+/**
+ * The gap of card a stacked segment `length` long leaves under the one above it: `gap`, but never more than half the
+ * segment, so a thin segment still draws (thinner) instead of vanishing or turning inside out. Nothing for nothing.
+ */
+export const stackGap = (length: number, gap: number): number => (length <= 0 ? 0 : Math.min(gap, length / 2));
+
 /** A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up. */
 export const barPath = (x: number, y: number, w: number, h: number, r: number, horizontal: boolean): string => {
   if (w <= 0 || h <= 0) return "";
