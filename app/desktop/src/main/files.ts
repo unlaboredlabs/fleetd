@@ -16,7 +16,7 @@ import { app, BrowserWindow, clipboard, ClipboardItem, dialog, nativeImage, shel
 
 import { numberedName, openedFileName, safeFileName } from "../shared/files";
 import { readFile, type Wait } from "../shared/transfer";
-import type { CallOutcome, DownloadOutcome, OpenOutcome } from "../shared/hub";
+import { missingTool, type CallOutcome, type DownloadOutcome, type OpenOutcome } from "../shared/hub";
 import type { FileRequest } from "../shared/ipc";
 import { trustSystemCAs } from "./trust";
 
@@ -80,7 +80,10 @@ export const linkUrl = (url: string, base: string | null | undefined): string | 
  */
 const linkOf = async (io: FileIO, request: FileRequest): Promise<Link | Failed | undefined> => {
   const out = await io.call("attachment_link", { projectRef: request.projectRef, attachmentId: request.attachmentId });
-  if (!out.ok) return out.error.code === "not_found" || out.error.code === "forbidden" ? { ok: false, message: `The file couldn't be read: ${out.error.message}` } : undefined;
+  if (!out.ok) {
+    const gone = !missingTool(out.error) && (out.error.code === "not_found" || out.error.code === "forbidden");
+    return gone ? { ok: false, message: `The file couldn't be read: ${out.error.message}` } : undefined;
+  }
   const o = out.output as { name?: unknown; mime?: unknown; bytes?: unknown; url?: unknown };
   if (typeof o.name !== "string" || typeof o.mime !== "string" || typeof o.bytes !== "number" || typeof o.url !== "string") return undefined;
   const url = linkUrl(o.url, io.base);

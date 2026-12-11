@@ -256,7 +256,7 @@ describe("the web shell", () => {
     t.api.files.progress("x1", (done, total) => void heard.push(done / total));
     const opened = t.api.files.open(ACME, { ...request, transfer: "x1" });
     await vi.advanceTimersByTimeAsync(0);
-    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "unknown_tool", message: "No tool attachment_link." }));
+    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
     await vi.advanceTimersByTimeAsync(0);
     t.socket.events.onText(JSON.stringify({ t: "result", id: t.asked("attachment_get"), output: { name: "report.pdf", mime: "application/pdf", bytes: 7, offset: 0, dataB64: "PHA+PC9wPg==" } }));
     expect(await opened).toEqual({ ok: true });
@@ -268,7 +268,7 @@ describe("the web shell", () => {
     const t = connected();
     const saved = t.api.files.download(ACME, { ...request, transfer: "x2" });
     await vi.advanceTimersByTimeAsync(0);
-    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "unknown_tool", message: "No tool attachment_link." }));
+    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
     await vi.advanceTimersByTimeAsync(0);
     await t.api.files.cancel("x2");
     expect(await saved).toEqual({ ok: false, message: "Cancelled.", cancelled: true });

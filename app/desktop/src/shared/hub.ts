@@ -91,6 +91,12 @@ export interface HubError {
   readonly reason?: string | undefined;
 }
 
+/**
+ * A workspace that doesn't know the tool asked (an older hub or cloud): it answers not_found, "No tool <name>.", which
+ * the app takes as "do it the old way", never as the thing asked for being gone.
+ */
+export const missingTool = (error: HubError): boolean => error.code === "not_found" && error.message.startsWith("No tool");
+
 export type CallOutcome = { readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: HubError };
 /** `cancelled`: the person stopped it (a file's transfer): nothing to say. */
 export type OpenOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string; readonly cancelled?: true };
