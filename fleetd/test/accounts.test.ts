@@ -423,6 +423,12 @@ test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace th
   expect(sealedOn()).toEqual(["lab=s2"]);
   expect(copies.has("mac")).toBe(false);
   link.can = (_m, cap) => link.caps.has(cap);
+  // A former holder returning with a longer-lived sign-in must not replace the new account.
+  copies.set("mac", { fp: "previous", exp: now + 30 * 86_400_000 });
+  await renewSignins(hub);
+  expect(copies.get("lab")?.fp).toBe("s2");
+  expect(sealedOn()).toEqual(["lab=s2"]);
+  copies.delete("mac");
   await spread(hub);
   expect(sealedOn()).toEqual(["lab=s2", "mac=s2"]);
   // Removing the account invalidates an outstanding callback, even when it was started anew.
@@ -440,6 +446,7 @@ test("each provider runs a person's work on their own plan first, then the works
   const answer = link.answer;
   link.answer = (m, c) => {
     if (c.op === "model_signin") return c.code === undefined ? { kind: "model_signin", loginUrl: "https://example.test/sign-in" } : { kind: "model_signin", signedIn: "Pro", fingerprint: "ab34" };
+    if (c.op === "model_signin_secret") return { kind: "model_signin_saved" };
     if (c.op === "openai_key") return { kind: "openai_key_saved", fingerprint: "cd56" };
     return answer(m, c);
   };

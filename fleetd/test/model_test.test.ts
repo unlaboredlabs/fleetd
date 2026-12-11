@@ -90,3 +90,12 @@ test("an OpenAI model ID tested on a person's ChatGPT sign-in: Codex Responses, 
   expect(await signinTry(signin(Date.now() - 1), "gpt-6.3-astra", fetcher)).toMatch(/^the ChatGPT sign-in's access has ended/);
   expect(asked.length).toBe(2);
 });
+
+test("a provider echo of a long access token is masked before clipping the refusal", async () => {
+  const access = `header.${"credential".repeat(60)}.signature`;
+  const text = JSON.stringify({ ...JSON.parse(signin()), access_token: access });
+  const message = await signinTry(text, "gpt-6.3-astra", async (_url, init) =>
+    Response.json({ detail: `Rejected ${init.headers.authorization}` }, { status: 401 }),
+  );
+  expect(message).toBe("OpenAI refused it (HTTP 401): Rejected Bearer …");
+});
