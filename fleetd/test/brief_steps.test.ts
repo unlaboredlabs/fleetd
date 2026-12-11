@@ -4,7 +4,10 @@
 import { expect, test } from "bun:test";
 import { renderLeadDigest } from "../src/hub/leads/digest.ts";
 import { proofSteps } from "../src/hub/leads/steps.ts";
+import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { leadCalls as answerer } from "../src/hub/lead_calls/index.ts";
+import { workstreamsList } from "../src/hub/orders/workstreams.ts";
 import { setProofByUse } from "../src/hub/project_lead/store.ts";
 import { memberPrompt } from "../src/hub/reviews/panel.ts";
 import { reviewPrompt } from "../src/hub/reviews/rules.ts";
@@ -85,5 +88,18 @@ test("off, the default, a lead isn't asked for steps and those it sends are drop
   expect(proofSteps(k.hub, k.w.workstreamId)).toHaveLength(4);
   setProofByUse(k.hub.db.conn, P, false);
   expect(proofSteps(k.hub, k.w.workstreamId)).toBeNull();
+  k.hub.shutdown.abort();
+});
+
+test("steps the hub refuses open no order: a lead's retry leaves no orphan draft", async () => {
+  const k = tasksKit();
+  registerLeadCalls(k.hub);
+  setProofByUse(k.hub.db.conn, P, true);
+  const open = () => workstreamsList(k.hub.db.conn, { projectRef: P, limit: 50 }).length;
+  const before = open();
+  const hidden = brief.steps!.map((s) => ({ ...s, hidden: true }));
+  const res = await answerer(k.hub).answer(P.machineId, { id: "c1", cwd: "/home/me/shop", call: { op: "brief_create", text: "Add Claude sign-in", brief: { ...brief, steps: hidden } } });
+  expect(res.error?.message).toContain("hide 2 at most");
+  expect(open()).toBe(before);
   k.hub.shutdown.abort();
 });
