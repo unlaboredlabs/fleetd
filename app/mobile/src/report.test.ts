@@ -1,7 +1,7 @@
 // The phone's report geometry: which x labels draw (never two on top of each other, the newest always), where a
 // finger lands, how end labels nudge apart or give way to the legend, a bar's rounded data end, and a range chip's slice.
 import { describe, expect, it } from "vitest";
-import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, textWidth, valueExtent, type ReportChart } from "./report";
+import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "./report";
 
 const TICK = 11;
 
@@ -92,6 +92,22 @@ describe("barPath", () => {
 
   it("draws nothing for a zero or negative size", () => {
     expect(barPath(0, 0, 20, 0, 4, false)).toBe("");
+  });
+});
+
+describe("stackGap", () => {
+  it("leaves the full gap under a segment with room for it", () => {
+    expect(stackGap(30, 2)).toBe(2);
+  });
+
+  it("keeps the gap under a thin segment's length, so it draws thinner instead of inside out", () => {
+    expect(stackGap(1.5, 2)).toBe(0.75);
+    expect(1.5 - stackGap(1.5, 2)).toBeGreaterThan(0);
+  });
+
+  it("is nothing for an empty segment", () => {
+    expect(stackGap(0, 2)).toBe(0);
+    expect(stackGap(-3, 2)).toBe(0);
   });
 });
 
