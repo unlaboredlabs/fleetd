@@ -52,22 +52,54 @@ const ALL: string[] = ["low", "medium", "high", "xhigh", "max"];
 const TO_XHIGH: string[] = ["low", "medium", "high", "xhigh"];
 const TO_HIGH: string[] = ["low", "medium", "high"];
 
-/** fleetd's own list as ai_picks_get answers it (shared/ai_models.ts), every company connected. */
-export const AI_MODELS: JsonObject[] = [
-  { company: "claude", id: "claude-opus-5-5", name: "Opus 5.5", efforts: ALL, defaultEffort: "high" },
-  { company: "claude", id: "claude-opus-5-5", fast: true, name: "Opus 5.5 Fast", efforts: ALL, defaultEffort: "high" },
-  { company: "claude", id: "claude-fable-5-1", name: "Fable 5.1", efforts: ALL, defaultEffort: "high" },
-  { company: "claude", id: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ALL, defaultEffort: "high" },
-  { company: "claude", id: "claude-haiku-5-5", name: "Haiku 5.5", efforts: ALL, defaultEffort: "high" },
-  { company: "google", id: "gemini-4-neon", name: "Gemini 4 Neon", efforts: TO_XHIGH, defaultEffort: "high" },
-  { company: "google", id: "gemini-4-argon", name: "Gemini 4 Argon", efforts: TO_HIGH, defaultEffort: "high" },
-  { company: "google", id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", efforts: TO_XHIGH, defaultEffort: "high" },
-  { company: "google", id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", efforts: TO_HIGH, defaultEffort: "high" },
-  { company: "openai", id: "gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ALL, defaultEffort: "high" },
-  { company: "openai", id: "gpt-6.2-astra", name: "GPT-6.2 Astra", efforts: ALL, defaultEffort: "high" },
-  { company: "openai", id: "gpt-6.1-terra", name: "GPT-6.1 Terra", efforts: ALL, defaultEffort: "high" },
-  { company: "openai", id: "gpt-6-luna", name: "GPT-6 Luna", efforts: ALL, defaultEffort: "high" },
+/** One model of a company's list, as ai_models_get answers it. */
+const row = (company: string, id: string, name: string, efforts: string[], hint: string, enabled: boolean, more: JsonObject = {}): JsonObject => ({
+  company,
+  id,
+  name,
+  efforts,
+  defaultEffort: "high",
+  ...(hint === "" ? {} : { hint }),
+  enabled,
+  ...more,
+});
+/**
+ * Each company's whole list (shared/ai_models.ts): the newest Opus, Fable, Neon and GPT Sol on, Sonnet switched on,
+ * and a model ID added behind a proxy's routing prefix.
+ */
+const CATALOG: JsonObject[] = [
+  row("claude", "claude-opus-5-5", "Opus 5.5", ALL, "best for UI and taste", true),
+  row("claude", "claude-opus-5-5", "Opus 5.5 Fast", ALL, "quicker replies, costly", false, { fast: true }),
+  row("claude", "claude-opus-5", "Opus 5", ALL, "best for UI and taste", false),
+  row("claude", "claude-fable-5-2", "Fable 5.2", ALL, "for critical work, costly", true),
+  row("claude", "claude-sonnet-5-5", "Sonnet 5.5", ALL, "quick, everyday work", true),
+  row("claude", "claude-haiku-5-5", "Haiku 5.5", ALL, "fastest, cheapest", false),
+  row("claude", "cyber/claude-mythos-5-2", "cyber/Mythos 5.2", ALL, "", true, { custom: true }),
+  row("google", "gemini-4-neon", "Gemini 4 Neon", TO_XHIGH, "best for hard engineering", true),
+  row("google", "gemini-4-argon", "Gemini 4 Argon", TO_HIGH, "strong and quicker", false),
+  row("google", "gemini-4-hydrogen", "Gemini 4 Hydrogen", TO_XHIGH, "fast", false),
+  row("google", "gemini-3.8-flash", "Gemini 3.8 Flash", TO_HIGH, "fastest, cheapest", false),
+  row("openai", "gpt-6.2-sol", "GPT-6.2 Sol", ALL, "deep reasoning", true),
+  row("openai", "gpt-6.2-astra", "GPT-6.2 Astra", ALL, "strong and quicker", false),
+  row("openai", "gpt-6.1-terra", "GPT-6.1 Terra", ALL, "fast", false),
+  row("openai", "gpt-6-luna", "GPT-6 Luna", ALL, "fastest, cheapest", false),
 ];
+
+/** The models switched on, as ai_picks_get answers them. */
+export const AI_MODELS: JsonObject[] = CATALOG.filter((m) => m["enabled"] === true).map(({ enabled: _on, custom: _added, ...m }) => m);
+
+/** Settings › AI's Models to pick from (ai_models_get): every company connected, Claude's list live. */
+export function answerAiModels(f: Fixture, canEdit = true): void {
+  f.answer("ai_models_get", {}, {
+    canEdit,
+    companies: ["claude", "google", "openai"].map((company) => ({
+      company,
+      connected: true,
+      source: company === "claude" ? "live" : "fallback",
+      models: CATALOG.filter((m) => m["company"] === company).map(({ company: _c, ...m }) => (m["id"] === "claude-opus-5-5" && m["fast"] === undefined ? { ...m, pinned: true } : m)),
+    })),
+  });
+}
 
 /**
  * Settings › AI's Models and each bot's (ai_picks_get): Leads pinned to Opus 5.5 at high, Agents on Auto, the bots
@@ -81,6 +113,7 @@ export function answerAiPicks(f: Fixture): void {
     models: AI_MODELS,
   };
   f.answer("ai_picks_get", {}, view);
+  answerAiModels(f);
   const projects = isObject(f.snapshot) && Array.isArray(f.snapshot["projects"]) ? f.snapshot["projects"].filter(isObject) : [];
   for (const p of projects) f.answer("ai_picks_get", { machineId: asText(p["machineId"]), projectId: asText(p["projectId"]) }, { ...view, bot: {} });
 }

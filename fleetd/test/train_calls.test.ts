@@ -59,7 +59,7 @@ test("review_verdict takes a findings list, derives its counts, and review_read 
     { severity: "nonBlocking", path: "a.md", line: 3, claim: "A typo." },
     { severity: "blocking", path: "a.md", line: 1, claim: "Prints GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789", repro: { command: "cat a.md", output: "GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789" } },
   ];
-  const recorded = (await leadCalls(hub).handler("review_verdict")!(reviewer, { op: "review_verdict", prHeadSha: "e".repeat(40), summary: "Ran nothing.", findings })) as {
+  const recorded = (await leadCalls(hub).handler("review_verdict")!(reviewer, { op: "review_verdict", prHeadSha: "e".repeat(40), summary: "Ran nothing: the change is docs only, with no findings.", findings })) as {
     verdict: { blocking: number; nonBlocking: number };
   };
   expect(recorded.verdict).toMatchObject({ blocking: 1, nonBlocking: 1 });
@@ -73,6 +73,43 @@ test("review_verdict takes a findings list, derives its counts, and review_read 
   expect(review.items?.[0]?.repro?.output).toBe("GH_TOKEN=[secret]");
 });
 
+test("review_verdict refuses a placeholder first report, saying what to send, and records the real verdict that follows", async () => {
+  const { k, hub, task } = lab();
+  registerLeadCalls(hub);
+  const url = k.pr(12, "fleetd/T12-a", { "a.md": "a\n" });
+  task("T73", "review", url);
+  const reviewer: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T73" } };
+  const verdict = leadCalls(hub).handler("review_verdict")!;
+  const send = (call: Record<string, unknown>) => Promise.resolve(verdict(reviewer, { op: "review_verdict", prHeadSha: "f".repeat(40), ...call } as never)).catch((e) => e as ToolError);
+  const recorded = () => k.db.conn.query("SELECT COUNT(*) AS n FROM review_verdicts WHERE task_id = 'T73'").get() as { n: number };
+  // What Gemini reviewers sent first: each would have recorded as a clean pass.
+  for (const [call, said] of [
+    [{ summary: "PLACEHOLDER", findings: [] }, 'summary: "PLACEHOLDER" reads as a stand-in for the verdict: "PLACEHOLDER" in a single word'],
+    [{ summary: "Placeholder verdict, the real one follows.", findings: [] }, 'reads as a stand-in for the verdict: "Placeholder" in only 6 words'],
+    [{ summary: "   ", findings: [] }, 'summary: empty'],
+    [{ summary: "Looks good.", findings: [] }, 'summary: 11 characters ("Looks good."), under the 40 a verdict needs'],
+    [{ summary: "Checked the whole diff of a.md and ran its tests.", findings: [{ severity: "blocking", claim: "PLACEHOLDER" }] }, 'findings[0].claim: "PLACEHOLDER" is only a stand-in'],
+  ] as const) {
+    const refused = await send(call);
+    expect(refused).toBeInstanceOf(ToolError);
+    expect((refused as ToolError).code).toBe("invalid");
+    expect((refused as ToolError).message).toContain(said);
+    expect((refused as ToolError).fix).toBe(
+      "Call report once, when the review is done: summary in 40 to 4000 characters saying what you checked and what you found, and findings listing every finding with its severity and claim ([] when there are none). Nothing is recorded until then.",
+    );
+  }
+  const long = await send({ summary: "x".repeat(4001), findings: [] });
+  expect((long as ToolError).message).toBe("summary: 4001 characters, over the 4000 a verdict takes");
+  expect(recorded().n).toBe(0);
+  // The real verdict then records, and a summary that names a placeholder in the code under review is a real one.
+  const real = (await send({
+    summary: "Read a.md whole: its install step still says PLACEHOLDER where the command goes, which blocks.",
+    findings: [{ severity: "blocking", path: "a.md", line: 1, claim: "The install step reads PLACEHOLDER instead of the command a person runs." }],
+  })) as { verdict: { blocking: number } };
+  expect(real.verdict.blocking).toBe(1);
+  expect(recorded().n).toBe(1);
+});
+
 test("review_read: an author reads any PR of its bot it names, one it is stacked on, and no other bot's", async () => {
   const { k, hub, task } = lab();
   registerLeadCalls(hub);
@@ -83,7 +120,7 @@ test("review_read: an author reads any PR of its bot it names, one it is stacked
   task("T71", "write", sibling);
   task("T72", "review", sibling);
   const reviewer: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T72" } };
-  await leadCalls(hub).handler("review_verdict")!(reviewer, { op: "review_verdict", prHeadSha: "d".repeat(40), blocking: 1, nonBlocking: 0, summary: "b.md:1 blocks the stack" });
+  await leadCalls(hub).handler("review_verdict")!(reviewer, { op: "review_verdict", prHeadSha: "d".repeat(40), blocking: 1, nonBlocking: 0, summary: "b.md:1 blocks the stack: its link points at nothing" });
   k.db.conn
     .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES ('T90', ?, ?, 1, 0, ?)")
     .run(prKey(theirs), "e".repeat(40), JSON.stringify({ taskId: "T90", blocking: 1, nonBlocking: 0, summary: "p2's own: secret/plan.rs:1" }));
@@ -92,7 +129,7 @@ test("review_read: an author reads any PR of its bot it names, one it is stacked
   for (const pr of [sibling, "#11"]) {
     const out = (await read(author, { op: "review_read", pr })) as { prs: { pr: string; reviews: { taskId: string; findings: string }[] }[] };
     expect(out.prs.map((p) => p.pr)).toEqual([sibling]);
-    expect(out.prs[0]!.reviews.map((r) => [r.taskId, r.findings])).toEqual([["T72", "b.md:1 blocks the stack"]]);
+    expect(out.prs[0]!.reviews.map((r) => [r.taskId, r.findings])).toEqual([["T72", "b.md:1 blocks the stack: its link points at nothing"]]);
   }
   // Leaving out pr still lists only its own.
   const own = (await read(author, { op: "review_read" })) as { prs: { pr: string }[] };
@@ -116,7 +153,7 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   const reviewer1: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T50" } };
   const v1 = (await leadCalls(hub).handler("review_verdict")!(reviewer1, {
     op: "review_verdict",
-    summary: "a.md:1 leaks the key",
+    summary: "a.md:1 leaks the key into the published docs page",
     findings: [{ severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 leaks the key", repro: { command: "bun test", output: "fail" } }],
   })) as { verdict: { prHeadSha?: string } };
   expect(v1.verdict.prHeadSha).toBe(head1);
@@ -146,7 +183,7 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   // Reviewer on head2 raises a single-company finding without repro, spawning a proof task (breaker/check) on head2.
   const v2 = (await leadCalls(hub).handler("review_verdict")!(reviewer2, {
     op: "review_verdict",
-    summary: "potential leak",
+    summary: "potential leak of the key at a.md:1, not yet confirmed",
     findings: [{ severity: "blocking", path: "a.md", line: 1, claim: "potential leak" }],
     resolved: [{ id: "M1", status: "fixed", why: "fixed on main" }],
   })) as { verdict: { prHeadSha?: string } };
@@ -163,7 +200,7 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   expect(readByChecker.prs[0]!.reviews.map((r) => [r.taskId, r.prHeadSha])).toEqual([["T50", head1]]);
   const vCheck = (await leadCalls(hub).handler("review_verdict")!(checker, {
     op: "review_verdict",
-    summary: "refuted on head2",
+    summary: "refuted on head2: the key is redacted before it is written",
     checks: [{ id: "F1", verdict: "refuted", blocking: false, evidence: "fixed on main" }],
   })) as { verdict: { prHeadSha?: string } };
   expect(vCheck.verdict.prHeadSha).toBe(head2);
@@ -175,7 +212,7 @@ test("review_verdict without prHeadSha records the head each reviewer or checker
   // Conversely, if a reviewer started on head1 reports AFTER head2 was seen with the same patch id, it still records head1!
   const v1Late = (await leadCalls(hub).handler("review_verdict")!(reviewer1, {
     op: "review_verdict",
-    summary: "late update on head1",
+    summary: "late update on head1, sent after head2 was reviewed",
     findings: [],
   })) as { verdict: { prHeadSha?: string } };
   expect(v1Late.verdict.prHeadSha).toBe(head1);

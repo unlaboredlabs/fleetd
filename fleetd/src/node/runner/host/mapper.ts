@@ -98,6 +98,8 @@ export class StreamMapper {
   #declined: string | undefined;
   #rateLimit: RateLimit | undefined;
   #compacting = false;
+  /** Tool calls the model made in each open run, told with its RunEnded (as the ACP runners tell theirs). */
+  #toolCalls = new Map<string, number>();
   /** The id of an interrupt in flight; tool errors until the run ends are cancellations, not failures. */
   #interrupt: string | undefined;
   #interruptsSent = 0;
@@ -668,6 +670,7 @@ export class StreamMapper {
       } else if (block.type === "tool_use") {
         this.#spans.toolUse(block.id, block.name, block.input, now.ms);
         const [kind, title] = toolKind(block.name, block.input);
+        if (this.#activeRun !== undefined && !this.#tools.has(block.id)) this.#toolCalls.set(this.#activeRun, (this.#toolCalls.get(this.#activeRun) ?? 0) + 1);
         this.#tools.set(block.id, { ...(this.#activeRun !== undefined ? { runId: this.#activeRun } : {}), title, startedAt: now.at, kind });
         events.push({ Item: this.#item(block.id, "running", title, now.at, undefined, kind) });
       } else if (block.type === "thinking" && block.thinking.trim()) {
@@ -847,7 +850,9 @@ export class StreamMapper {
     this.#unauthorized = 0;
     // A Monitor that ended while claude wrote the turn's last answer: claude gives its notice in a turn of its own,
     // which starts only after this one's `result`.
-    events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, ...(this.#untold.length ? { untold_watches: [...this.#untold] } : {}) } });
+    const toolCalls = this.#toolCalls.get(runId) ?? 0;
+    this.#toolCalls.delete(runId);
+    events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, ...(this.#untold.length ? { untold_watches: [...this.#untold] } : {}), tool_calls: toolCalls } });
   }
 
   /** The run's refused sign-in (`#refused`), as claude's own failure for it would read: class `auth`. */

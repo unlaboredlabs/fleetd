@@ -1,0 +1,251 @@
+// Settings › AI's Models to pick from: one row per connected company, its name and how many of its models are on; the
+// row opens the company's models as their own page, each a switch (on: the Leads and Agents menus, the lead's Models
+// list and Auto may use it), and Add a model ID, which the hub saves only once one tiny call on it worked. The list
+// is what the company's live models list offers through the workspace key, else fleetd's own. Owners and admins
+// switch, add, and remove what was added; everyone else reads. Reads `ai_models_get`, writes `ai_model_set`,
+// `ai_model_add` and `ai_model_remove`, each of which answers with the whole new list, shown at once.
+import { useCallback, useState, type SyntheticEvent } from "react";
+import type { AiCompany, AiModelsCompany, AiModelsEntry, AiModelsGetOutput } from "../../../shared/contracts";
+import { useDataLayer, useToolQuery } from "../../src/data/react";
+import { Button, Dialog, Input } from "../../ui";
+import { Problem } from "./claudeParts";
+import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { ListDetail } from "./ListDetail";
+import { companyName, modelKey } from "./modelsModel";
+import { GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "./parts";
+import a from "./ai.module.css";
+
+const noInput = {};
+
+/** Shows a write's answer, the whole new list, at once, and refetches the picks that read it. */
+function useShowModels() {
+  const layer = useDataLayer();
+  const refetch = useRefetch();
+  return useCallback(
+    (out: AiModelsGetOutput) => {
+      layer.queryClient.setQueryData(layer.toolQuery("ai_models_get", noInput).queryKey, out);
+      refetch(["ai_picks_get"]);
+    },
+    [layer, refetch],
+  );
+}
+
+/** What a company's list is, in its row's hover and its page's. */
+function sourceWords(c: AiModelsCompany): string {
+  const name = companyName(c.company);
+  return c.source === "live"
+    ? `What the workspace's ${name} key offers now, from ${name}'s own models list, and the model IDs added here.`
+    : `fleetd's own list of ${name}'s models, and the model IDs added here. With the workspace's ${name} key, it lists what the key offers.`;
+}
+
+/** The ID a company's models start with, as a field's example. */
+const EXAMPLE: Record<string, string> = { claude: "claude-…", google: "gemini-…", openai: "gpt-…" };
+
+export function AiModels() {
+  const live = useLive();
+  const read = useToolQuery("ai_models_get", noInput, { enabled: live });
+  const [open, setOpen] = useState<AiCompany | null>(null);
+  const view = read.data;
+  const connected = view?.companies.filter((c) => c.connected) ?? [];
+  const opened = view?.companies.find((c) => c.company === open);
+  return (
+    <SettingsSection
+      title="Models to pick from"
+      reveal="ai.models"
+      hint="The models switched on here are the ones the Leads and Agents menus offer, the lead's Models list names and Auto picks from. A pick on a model switched off later keeps running on it."
+    >
+      {read.error ? <GroupNote tone="danger">{`Couldn't read the models: ${errorText(read.error)}`}</GroupNote> : null}
+      {view === undefined ? null : connected.length === 0 ? (
+        <GroupNote>Connect a company above to pick its models.</GroupNote>
+      ) : (
+        <SettingsList label="Companies' models">
+          {connected.map((c) => (
+            <SettingsListRow
+              key={c.company}
+              name={companyName(c.company)}
+              label={`${companyName(c.company)} models`}
+              meta={`${c.models.filter((x) => x.enabled).length} of ${c.models.length} on`}
+              hint={sourceWords(c)}
+              open={{ onClick: () => setOpen(c.company) }}
+              data={{ "data-models": c.company }}
+            />
+          ))}
+        </SettingsList>
+      )}
+      <ListDetail
+        back="AI"
+        onBack={() => setOpen(null)}
+        detail={
+          view === undefined || opened === undefined
+            ? null
+            : { title: `${companyName(opened.company)} models`, screen: "settings.ai.models", children: <CompanyModels view={view} company={opened} /> }
+        }
+      />
+    </SettingsSection>
+  );
+}
+
+/** A company's models, each a switch, and Add a model ID above them for owners and admins. */
+function CompanyModels({ view, company }: { view: AiModelsGetOutput; company: AiModelsCompany }) {
+  const live = useLive();
+  const call = useHubCall();
+  const show = useShowModels();
+  const edit = view.canEdit && live;
+  // A switch flipped here shows at once, until the hub's answer does; a refusal says why on its row.
+  const [shown, setShown] = useState<Record<string, boolean>>({});
+  const [problem, setProblem] = useState<Record<string, string>>({});
+  const [removing, setRemoving] = useState<AiModelsEntry | null>(null);
+  const flip = (x: AiModelsEntry, on: boolean) => {
+    const key = modelKey(x);
+    setShown((s) => ({ ...s, [key]: on }));
+    setProblem(({ [key]: _gone, ...rest }) => rest);
+    call("ai_model_set", { model: x.id, ...(x.fast === true ? { fast: true as const } : {}), enabled: on })
+      .then(
+        (out) => show(out),
+        (e: unknown) => setProblem((p) => ({ ...p, [key]: errorText(e) })),
+      )
+      .finally(() => setShown(({ [key]: _done, ...rest }) => rest));
+  };
+  return (
+    <>
+      {view.canEdit ? <AddModel company={company.company} disabled={!live} /> : null}
+      <SettingsSection title="Models" hint={sourceWords(company)}>
+        {view.canEdit ? null : <GroupNote>Only the workspace's owners and admins switch models on or off.</GroupNote>}
+        {company.models.map((x) => {
+          const key = modelKey(x);
+          const on = shown[key] ?? x.enabled;
+          const said = problem[key];
+          const line =
+            said !== undefined
+              ? { line: `Not changed: ${said}`, lineTone: "danger" as const }
+              : x.refused !== undefined
+                ? { line: `Refused: ${x.refused}`, lineTone: "danger" as const }
+                : !on && x.pinned === true
+                  ? { line: "Off · a pick still runs on it" }
+                  : {};
+          return (
+            <SwitchRow
+              key={key}
+              title={x.name}
+              hint={`${x.hint === undefined ? "" : `${capital(x.hint)}. `}Its ID is ${x.id}${x.fast === true ? ", in fast mode" : ""}.${x.custom === true ? " Added in this workspace." : ""}`}
+              {...line}
+              checked={on}
+              disabled={!edit}
+              onCheckedChange={(next) => flip(x, next)}
+              before={
+                x.custom === true && view.canEdit ? (
+                  <Button variant="ghost" disabled={!live} onClick={() => setRemoving(x)}>
+                    Remove
+                  </Button>
+                ) : undefined
+              }
+              data={{ "data-model": key }}
+            />
+          );
+        })}
+      </SettingsSection>
+      {removing === null ? null : <RemoveModel model={removing} onClose={() => setRemoving(null)} />}
+    </>
+  );
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Add a model ID: the provider's own ID, saved only once one tiny call on it worked; the provider's refusal otherwise. */
+function AddModel({ company, disabled }: { company: AiCompany; disabled: boolean }) {
+  const call = useHubCall();
+  const show = useShowModels();
+  const [id, setId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ text: string; tone: "danger" | "quiet" } | undefined>(undefined);
+  const name = companyName(company);
+  const submit = (e: SyntheticEvent) => {
+    e.preventDefault();
+    const model = id.trim();
+    if (model === "" || busy) return;
+    setBusy(true);
+    setSaid(undefined);
+    // The test call goes to the provider, or through a machine's `claude` for Claude, which the node gives 90 s.
+    call("ai_model_add", { company, model }, { timeoutMs: 120_000 })
+      .then(
+        (out) => {
+          setId("");
+          setSaid({ text: out.next ?? `${model} is on.`, tone: "quiet" });
+          show(out);
+        },
+        (err: unknown) => setSaid({ text: errorText(err), tone: "danger" }),
+      )
+      .finally(() => setBusy(false));
+  };
+  return (
+    <SettingsSection>
+      <SettingsRow
+        title="Add a model ID"
+        hint={`Type ${name}'s own ID for a model this list doesn't have. fleetd makes one tiny call on it first and saves it only if that works.`}
+        {...(said === undefined ? {} : said.tone === "danger" ? { line: said.text, lineTone: "danger" as const } : { line: said.text })}
+        data={{ "data-add-model": company }}
+        control={
+          <form className={a.addForm} onSubmit={submit}>
+            <Input
+              aria-label={`${name} model ID`}
+              className={a.addInput}
+              mono
+              placeholder={EXAMPLE[company] ?? "model-id"}
+              value={id}
+              disabled={disabled || busy}
+              onChange={(e) => {
+                setId(e.target.value);
+                if (said?.tone === "danger") setSaid(undefined);
+              }}
+            />
+            <Button type="submit" variant="secondary" disabled={disabled || busy || id.trim() === ""}>
+              {busy ? "Testing…" : "Test and add"}
+            </Button>
+          </form>
+        }
+      />
+    </SettingsSection>
+  );
+}
+
+/** Remove an added model ID, once asked: it leaves the list, and a pick on it keeps running on it. */
+function RemoveModel({ model, onClose }: { model: AiModelsEntry; onClose: () => void }) {
+  const call = useHubCall();
+  const show = useShowModels();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = () => {
+    setBusy(true);
+    setError(null);
+    call("ai_model_remove", { model: model.id }).then(
+      (out) => {
+        show(out);
+        onClose();
+      },
+      (e: unknown) => {
+        setBusy(false);
+        setError(errorText(e));
+      },
+    );
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title={`Remove ${model.name}?`}
+      description={`${model.id} leaves this list; add it again to bring it back.${model.pinned === true ? " The picks on it keep running on it." : ""}`}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={remove}>
+            {busy ? "Removing…" : "Remove"}
+          </Button>
+        </>
+      }
+    >
+      <Problem text={error} />
+    </Dialog>
+  );
+}

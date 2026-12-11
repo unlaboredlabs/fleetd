@@ -86,6 +86,7 @@ import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
   isActive,
+  KEY_GONE_MARK,
   SIGNED_OUT_MARK,
   type MachineEventFrame,
   type PendingPermission,
@@ -1858,7 +1859,13 @@ export class SessionService {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
       if (chosen?.account.kind === "hub" && team.length === 0) {
-        throw new Refusal("runner_unavailable", "this machine holds no team Gemini key: save it again while it is online");
+        // Signed out, as a removed sign-in is: the hub waits for the key on this machine, then starts the work afresh.
+        throw new Refusal(
+          "runner_unavailable",
+          `this machine ${KEY_GONE_MARK}: an admin saves the workspace's Gemini key again in Settings › AI while it is online, and the agent then goes on by itself.`,
+          undefined,
+          "signed_out",
+        );
       }
       for (const [k, v] of team) authEnv[k] = v;
     }
@@ -1876,10 +1883,12 @@ export class SessionService {
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
       stateFile: join(dir, "agy-session"),
+      role: row.local.role ?? "plain",
     });
     // It holds the MCP servers' secrets, as mcp.json does.
     writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
     const env = antigravity.spawnEnv(spec.env, auth);
+    Object.assign(env, antigravity.compactEnv(row.local.role ?? "plain", env));
     const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
     if (envFile) {
       env.BASH_ENV = envFile;

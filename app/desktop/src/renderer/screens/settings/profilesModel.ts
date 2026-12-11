@@ -4,11 +4,10 @@
 import type { Effort, Profile, ProfileCreateInput, ProfileModel, ProfileUpdateInput } from "../../../shared/contracts";
 import { byProvider, modelShort, providerOf, type AgentProviderId } from "../../../shared/agentProviders";
 import { effortsOf, nearestBelow } from "../../../shared/efforts";
+import { EFFORT_WORD } from "./modelsModel";
 
 /** The name `spawn_agent` takes: as the hub checks it. */
 const NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
-
-export const EFFORT_WORD: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 
 export interface ProfileDraft {
   readonly name: string;
@@ -56,7 +55,7 @@ export const modelWord = (models: ReadonlyArray<ProfileModel>, model: string): s
 
 /** One line under a profile's name: its model, effort and fast mode. */
 export const runsLine = (models: ReadonlyArray<ProfileModel>, p: Pick<Profile, "model" | "effort" | "fast">): string =>
-  `${modelWord(models, p.model)}${effortChoices(models, p.model).length > 0 ? ` · ${EFFORT_WORD[effortOnModel(models, p.model, p.effort)].toLowerCase()} effort` : ""}${p.fast ? " · fast" : ""}`;
+  `${modelWord(models, p.model)}${effortChoices(models, p.model).length > 0 ? ` · ${EFFORT_WORD[effortOnModel(models, p.model, p.effort)]} effort` : ""}${p.fast ? " · fast" : ""}`;
 
 /** What is wrong with the draft before the hub says it, and in which field, or nothing. `taken` are the other
  * profiles' names. */

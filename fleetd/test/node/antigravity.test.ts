@@ -231,6 +231,14 @@ test("agy's give-up notices: its known words as a reply's last line, else a repl
   expect(gaveUp("hello", "hello")).toBeUndefined();
 });
 
+test("agy compacts at the role's size, as Claude does: 200k for an agent, 300k for a lead, its own for a person's thread or a size already set", () => {
+  expect(agy.compactEnv("worker", {})).toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "200000" });
+  expect(agy.compactEnv("lead", {})).toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "300000" });
+  expect(agy.compactEnv("assistant", {})).toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "300000" });
+  expect(agy.compactEnv("plain", {})).toEqual({});
+  expect(agy.compactEnv("worker", { AGY_CLI_AUTO_COMPACT_OVERRIDE: "80%" })).toEqual({});
+});
+
 test("a served model for agy's at a level: the level, else the nearest below it, else above; none when agy's own is served", () => {
   const served = new Set(["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]);
   expect(servedModel("gemini-4-neon", "high", served)).toBe("gemini-4-neon-high");

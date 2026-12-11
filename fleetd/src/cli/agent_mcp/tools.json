@@ -1684,14 +1684,9 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Record your review verdict: findings, resolved, checks, summary.",
+   "description": "Record your verdict once, when the review is done, never a placeholder first. summary: 40 to 4000 characters on what you checked and found. findings: a list ([] when none, never false or null), each with severity (blocking or nonBlocking) and claim (at most 1000 characters); line and endLine from 1 or left out; evidence at most 4000. A checker sends checks; a later round, resolved for each earlier id.",
    "inputSchema": {
     "properties": {
-     "blocking": {
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "type": "integer"
-     },
      "checks": {
       "items": {
        "properties": {
@@ -1700,7 +1695,6 @@
         },
         "duplicateOf": {
          "maxLength": 40,
-         "minLength": 1,
          "type": "string"
         },
         "evidence": {
@@ -1709,7 +1703,6 @@
         },
         "id": {
          "maxLength": 40,
-         "minLength": 1,
          "type": "string"
         },
         "outOfScope": {
@@ -1753,11 +1746,6 @@
       "maxItems": 50,
       "type": "array"
      },
-     "nonBlocking": {
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "type": "integer"
-     },
      "summary": {
       "maxLength": 4000,
       "minLength": 1,
@@ -1768,7 +1756,6 @@
        "properties": {
         "id": {
          "maxLength": 40,
-         "minLength": 1,
          "type": "string"
         },
         "status": {
@@ -1780,7 +1767,6 @@
         },
         "why": {
          "maxLength": 1000,
-         "minLength": 1,
          "type": "string"
         }
        },
@@ -1805,27 +1791,22 @@
         },
         "path": {
          "maxLength": 500,
-         "minLength": 1,
          "type": "string"
         },
         "line": {
-         "maximum": 9007199254740991,
          "minimum": 1,
          "type": "integer"
         },
         "endLine": {
-         "maximum": 9007199254740991,
          "minimum": 1,
          "type": "integer"
         },
         "claim": {
          "maxLength": 1000,
-         "minLength": 1,
          "type": "string"
         },
         "evidence": {
          "maxLength": 4000,
-         "minLength": 1,
          "type": "string"
         },
         "outOfScope": {
@@ -1835,17 +1816,14 @@
          "properties": {
           "command": {
            "maxLength": 2000,
-           "minLength": 1,
            "type": "string"
           },
           "output": {
            "maxLength": 4000,
-           "minLength": 1,
            "type": "string"
           },
           "test": {
            "maxLength": 8000,
-           "minLength": 1,
            "type": "string"
           }
          },
