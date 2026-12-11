@@ -107,6 +107,7 @@
     "./shared/settings_path": "./fleetd/src/shared/settings_path.ts",
     "./shared/signins": "./fleetd/src/shared/signins.ts",
     "./shared/text": "./fleetd/src/shared/text.ts",
+    "./shared/timing": "./fleetd/src/shared/timing.ts",
     "./shared/upgrade_proof": "./fleetd/src/shared/upgrade_proof.ts",
     "./shared/wire_tags": "./fleetd/src/shared/wire_tags.ts",
     "./hub/share_links/cookie": "./fleetd/src/hub/share_links/cookie.ts",
