@@ -4,6 +4,8 @@
 // machine (the installed agy, its install, whether it is signed in) is ./antigravity.ts.
 import type { Effort } from "../../shared/contracts.ts";
 import { effortOn } from "../../shared/efforts.ts";
+import type { SessionRole } from "../sessions/types.ts";
+import { compactAt } from "./claude/compact.ts";
 export { signInUrl } from "./sign_in_url.ts";
 
 type Env = Record<string, string>;
@@ -94,6 +96,18 @@ export function spawnEnv(env: Env, auth: Auth): Env {
   }
   out[AUTOUPDATE_OFF[0]] = AUTOUPDATE_OFF[1];
   return out;
+}
+
+/** When agy compacts a conversation, in tokens (agy 1.5.15 and later; an older one ignores it). Unset, agy compacts a
+ * Gemini conversation only near its 512k checkpoint limit: on the devbox, long writers' model calls averaged 340–370k
+ * and peaked at 518k, against Claude's ~200k, so each one re-read about twice what Claude's do. */
+export const AUTO_COMPACT_OVERRIDE = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+
+/** The role's compaction size, as Claude's sessions of the role compact (./claude/compact.ts `compactAt`), for agy;
+ * none for a person's own thread, or when `env` already sets it. */
+export function compactEnv(role: SessionRole, env: Env): Env {
+  const at = compactAt(role);
+  return at === undefined || env[AUTO_COMPACT_OVERRIDE] ? {} : { [AUTO_COMPACT_OVERRIDE]: String(at) };
 }
 
 /** The MCP server an Antigravity session reaches the bot's own servers through (`fleetd mcp-gateway`,

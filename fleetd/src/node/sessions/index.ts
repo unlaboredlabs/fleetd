@@ -1880,6 +1880,7 @@ export class SessionService {
     // It holds the MCP servers' secrets, as mcp.json does.
     writeAtomic(join(dir, "acp.json"), JSON.stringify(acp));
     const env = antigravity.spawnEnv(spec.env, auth);
+    Object.assign(env, antigravity.compactEnv(row.local.role ?? "plain", env));
     const envFile = spec.env[claude.ORDER_ENV_FILE_ENV];
     if (envFile) {
       env.BASH_ENV = envFile;

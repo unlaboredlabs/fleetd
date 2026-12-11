@@ -72,6 +72,8 @@ test("the team's Gemini key runs agents even when a bot sets its own GEMINI_API_
     expect(r4.auth).toEqual(["gemini-api-key", "team-key", "https://gw.devbox.example"]);
     // Workspace Gemini key and endpoint do not leak into shell commands when the bot hasn't set them.
     expect(shellOf(r4.env, ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"])).toEqual([undefined, undefined]);
+    // A writer's agy compacts at 200k, as Claude's writers do, not near its own 512k limit.
+    expect(r4.env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("200000");
 
     // A bot's own GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL never hijack agy, and reach bash commands via BASH_ENV.
     await ok("project_env", {
