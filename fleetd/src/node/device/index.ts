@@ -652,10 +652,12 @@ export function devices(node: Node, options?: DevicesOptions): Devices | undefin
 }
 
 /** Chains a hub frame's handler: an android session's frame comes here, any other goes on to the one before. */
-function before(node: Node, tag: "browser_watch" | "browser_input" | "browser_control" | "browser_rtc", mine: (f: Record<string, unknown>) => boolean): void {
+function before(node: Node, tag: "browser_watch" | "browser_input" | "browser_control", mine: (f: Record<string, unknown>) => boolean): void {
   const link = node.area("link");
   const earlier = link.handler(tag);
-  link.on(tag, (frame, ctx) => (mine(frame as Record<string, unknown>) ? true : earlier?.(frame, ctx)));
+  link.on(tag, (frame, ctx) => {
+    if (!mine(frame as Record<string, unknown>)) earlier?.(frame, ctx);
+  });
 }
 
 /** Wires the android sessions into the node (Rust `Devices::start`): the kind router, the hub's frames, the heartbeat. */
