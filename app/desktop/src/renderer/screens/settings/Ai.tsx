@@ -3,7 +3,8 @@
 // how it is connected beside it (your plan, the workspace key), who runs on what in its hover, and one control: the way
 // to connect, or its menu once connected. Your own plan is a sign-in; the workspace key is an admin's, and whether
 // members' work may run on it is a check in the menu. A form opens in place under its row. Get started and the setup
-// guide show the same rows (CompanyList). Under them Models: what leads and agents think with (Models.tsx).
+// guide show the same rows (CompanyList). Under them Models: what leads and agents think with (Models.tsx), and the models
+// each company offers, switched on or off (AiModels.tsx).
 import { MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
@@ -22,6 +23,7 @@ import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
+import { AiModels } from "./AiModels";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -72,6 +74,7 @@ export function AiPage() {
           <CompanyList />
         </SettingsSection>
         {live ? <WorkspaceModels /> : null}
+        {live ? <AiModels /> : null}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 // Leads' and Agents' picks (Settings › AI's Models, a bot's Models) in words and options: Auto, or a model of a
-// connected company pinned at a reasoning level. The hub lists the models (`ai_picks_get`'s `models`: the newest of
-// each family, a fast mode its own entry, each with the levels it takes); the pickers offer only those.
+// connected company pinned at a reasoning level. The hub lists the models (`ai_picks_get`'s `models`: those switched on
+// in Settings › AI, a fast mode its own entry, each with the levels it takes, and any a pick still names once switched
+// off); the menus offer only those (ModelMenu.tsx).
 import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort } from "../../../shared/contracts";
 import { effortsOf, nearestBelow } from "../../../shared/efforts";
 
@@ -56,21 +57,14 @@ export function pickOf(key: string, models: readonly AiModel[], was: AiPick | un
 }
 
 /**
- * The models a picker lists, by company in the hub's order. One Claude refused for the account says Refused, and why
- * in its hover; picking it again tries it again (Auto skips it meanwhile).
+ * The company a model ID is of, for a pin on one the hub no longer lists, as the hub tells (shared/ai_models.ts
+ * `companyOf`): a runner's prefix, else the ID after the last `/` (`cyber/claude-mythos-5-2` is Claude's).
  */
-export function modelOptions(models: readonly AiModel[], current: AiPick | undefined): { value: string; label: string; textValue: string; group: string; title?: string }[] {
-  const listed = models.map((m) => ({
-    value: modelKey(m),
-    label: m.refused === undefined ? m.name : `${m.name} · Refused`,
-    textValue: m.name,
-    group: companyName(m.company),
-    ...(m.refused === undefined ? {} : { title: m.refused }),
-  }));
-  // A pin on a model the hub no longer lists (its company signed out) still shows as what it is.
-  if (current !== undefined && "model" in current && modelOf(models, current) === undefined) {
-    const name = nameOf(models, current);
-    listed.push({ value: modelKey(current), label: name, textValue: name, group: "Not connected" });
-  }
-  return listed;
+export function guessCompany(id: string): AiCompany {
+  if (id.startsWith("antigravity/")) return "google";
+  if (id.startsWith("openai/")) return "openai";
+  const bare = id.slice(id.lastIndexOf("/") + 1);
+  if (bare.startsWith("gemini-")) return "google";
+  if (bare.startsWith("gpt-")) return "openai";
+  return "claude";
 }

@@ -40,15 +40,30 @@ Two picks decide which, both in **Settings › AI**:
 
 Both start on **Auto**:
 
-- **Leads** on Auto run on the strongest model of a company you've connected: Claude first, then Google Antigravity,
-  then OpenAI.
-- **Agents** on Auto: the lead picks a model for each piece of work. fleetd tells it which models you've connected and
+- **Leads** on Auto run on the strongest model switched on, of a company you've connected: Claude first, then Google
+  Antigravity, then OpenAI.
+- **Agents** on Auto: the lead picks a model for each piece of work. fleetd tells it which models are switched on and
   what each is for: the strongest for design and anything subtle, a faster one for a small, clear change. Reviews run
   on the strongest.
 
-Pick a model instead of Auto to pin it. A reasoning picker appears beside it, offering only the levels that model
-takes. Only the newest model of each family is listed, and only from companies you've connected (owners and admins
-connect them on the same page). A model Claude refused for your account is marked **Refused** until you pick it again.
+Each pick is one menu: **Auto** first, then the models switched on, by company. Type to search by name, company or
+what a model is for. The row under the pointer shows the reasoning levels that model takes: click one to pin the model
+at that level, or click the row to keep the level you had. With the keys, ↑ and ↓ move, ← and → change the level, and
+Enter picks. A model Claude refused for your account says so until you pick it again.
+
+### Which models are on {#models-on}
+
+**Settings › AI › Models to pick from** has a row for each company you've connected. Open one to see every model it
+offers: what the workspace's key lists live where there is one, else fleetd's own list. Each model has a switch. Only
+models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
+Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
+
+To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. fleetd makes one
+tiny call on it and saves it only if that works; otherwise it shows the provider's own words. An ID behind your proxy's
+routing prefix works too: `cyber/claude-mythos-5-2` is listed under Claude, prefix and all, and called as typed.
+
+Only owners and admins switch models and add IDs; everyone else sees the lists. A pick on a model switched off later
+keeps running on it, and its row says so.
 
 ### One bot's own {#bot-models}
 

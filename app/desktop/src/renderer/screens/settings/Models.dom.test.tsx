@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-// Models: Leads and Agents, Auto until an admin pins a model, then a reasoning picker beside it that offers only the
-// levels that model takes. A bot's start at Workspace's and go back to it; a member reads them in words.
+// Models: Leads and Agents, each one menu: Auto first, then the models switched on by company, searchable, the lit
+// row's reasoning levels at its end (only those it takes). A bot's start at Workspace's and go back to it; a member
+// reads them in words; a pin on a model switched off since keeps running and says so quietly.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { AiBotPicks, AiModel, AiPick, AiPicksGetOutput } from "../../../shared/contracts";
@@ -23,6 +24,8 @@ const MODELS: AiModel[] = [
   { company: "google", id: "gemini-4-argon", name: "Gemini 4 Argon", efforts: ["low", "medium", "high"], defaultEffort: "high" },
   { company: "openai", id: "gpt-6.2-luna", name: "GPT-6.2 Luna", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", refused: "Your plan doesn't include this model." },
 ];
+/** A model switched off in Settings › AI that a pick still names: ai_picks_get lists it only then. */
+const OFF: AiModel = { company: "claude", id: "claude-opus-5", name: "Opus 5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", off: true };
 
 let role: "owner" | "member";
 let workspace: { leads: AiPick; agents: AiPick };
@@ -42,7 +45,7 @@ const view = (withBot: boolean): AiPicksGetOutput => ({
   ...workspace,
   ...(withBot ? { bot, ...(restarting ? { leadRestarting: true as const } : { leadRestart: true as const }) } : {}),
   autoLead: { model: "claude-opus-5-5" },
-  models: MODELS,
+  models: [...MODELS, ...([workspace.leads, workspace.agents].some((p) => "model" in p && p.model === OFF.id) ? [OFF] : [])],
 });
 
 const answer = (tool: string, input: unknown) => {
@@ -90,29 +93,47 @@ const render = async (node: React.ReactNode, calls: Call[] = []) => {
   for (let i = 0; i < 4; i++) await settle();
 };
 
-const picker = (label: string): HTMLElement | null => dom.host.querySelector<HTMLElement>(`[role='combobox'][aria-label="${label}"]`);
-const options = async (label: string): Promise<HTMLElement[]> => {
+const picker = (label: string): HTMLElement | null => dom.host.querySelector<HTMLElement>(`[data-model-menu][aria-label="${label}"]`);
+/** Opens a menu: its rows by name. */
+const open = async (label: string): Promise<string[]> => {
   const trigger = picker(label);
-  if (trigger === null) throw new Error(`no picker ${label}`);
-  await act(async () => {
-    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    trigger.click();
-    await Promise.resolve();
-  });
+  if (trigger === null) throw new Error(`no menu ${label}`);
+  await click(trigger);
   await settle();
-  return [...document.querySelectorAll<HTMLElement>("[role='option']")];
+  return rows().map(nameOf);
 };
-const choose = async (label: string, option: string) => {
-  const found = (await options(label)).find((o) => o.textContent === option);
-  if (found === undefined) throw new Error(`no option ${option}`);
+const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>("[role='option']")];
+/** A row's name: its first line. */
+const nameOf = (o: HTMLElement): string => o.firstElementChild?.firstElementChild?.textContent ?? "";
+/** A row's hint: its second line. */
+const hintOf = (o: HTMLElement): string => o.firstElementChild?.children[1]?.textContent ?? "";
+const choose = async (label: string, name: string) => {
+  await open(label);
+  const found = rows().find((o) => nameOf(o) === name);
+  if (found === undefined) throw new Error(`no row ${name}`);
   await click(found);
   for (let i = 0; i < 3; i++) await settle();
 };
-/** The open picker's `i`th option. */
-const nth = (i: number): HTMLElement => {
-  const o = document.querySelectorAll<HTMLElement>("[role='option']")[i];
-  if (o === undefined) throw new Error(`no option ${i}`);
-  return o;
+const search = (): HTMLInputElement => {
+  const input = document.querySelector<HTMLInputElement>("input[role='combobox']");
+  if (input === null) throw new Error("no search");
+  return input;
+};
+const type = async (text: string) => {
+  const input = search();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await settle();
+};
+const key = async (k: string) => {
+  await act(async () => {
+    search().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    await Promise.resolve();
+  });
+  for (let i = 0; i < 3; i++) await settle();
 };
 const row = (part: string): string => {
   const r = dom.host.querySelector<HTMLElement>(`[data-pick='${part}']`)?.cloneNode(true) as HTMLElement | undefined;
@@ -120,29 +141,32 @@ const row = (part: string): string => {
   r.querySelectorAll("[data-hint]").forEach((h) => h.remove());
   return r.textContent;
 };
+const sets = (calls: Call[]) => calls.filter((c) => c.tool === "ai_picks_set").map((c) => c.input);
 
-it("starts on Auto with no reasoning picker, then pins a model with the levels it takes", async () => {
+it("lists Auto first, then only the models the hub lists, by company, and pins one at a level the lit row offers", async () => {
   const calls: Call[] = [];
   await render(<WorkspaceModels />, calls);
   // At rest Auto says what it runs on now.
   expect(picker("Leads think with")?.textContent).toBe("Auto · Opus 5.5");
-  expect(picker("Leads' reasoning")).toBeNull();
-  const listed = (await options("Leads think with")).map((o) => [o.textContent, o.getAttribute("aria-disabled") === "true"]);
-  expect(listed).toEqual([
-    ["Auto · Opus 5.5", false],
-    ["Opus 5.5", false],
-    ["Opus 5.5 Fast", false],
-    ["Gemini 4 Argon", false],
-    ["GPT-6.2 Luna · Refused", false],
+  expect(await open("Leads think with")).toEqual(["Auto", "Opus 5.5", "Opus 5.5 Fast", "Gemini 4 Argon", "GPT-6.2 Luna"]);
+  expect(hintOf(rows()[0]!)).toBe("Opus 5.5 now");
+  expect([...document.querySelectorAll("[role='listbox'] > [role='presentation']")].map((g) => g.textContent)).toEqual(["Claude", "Google Antigravity", "OpenAI"]);
+  expect(hintOf(rows()[4]!)).toBe("Refused for this workspace");
+  await click(rows().find((o) => nameOf(o) === "Gemini 4 Argon")!);
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } }]);
+  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · High");
+  // Opened again, the pick is the lit row, its levels only the three it takes.
+  await open("Leads think with");
+  const levels = [...document.querySelectorAll<HTMLButtonElement>("[role='option'][aria-selected='true'] button")];
+  expect(levels.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
+    ["Low", "false"],
+    ["Medium", "false"],
+    ["High", "true"],
   ]);
-  await click(nth(3));
+  await click(levels[0]!);
   for (let i = 0; i < 3; i++) await settle();
-  expect(calls.find((c) => c.tool === "ai_picks_set")?.input).toEqual({ part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } });
-  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon");
-  expect((await options("Leads' reasoning")).map((o) => o.textContent)).toEqual(["Low reasoning", "Medium reasoning", "High reasoning"]);
-  await click(nth(0));
-  for (let i = 0; i < 3; i++) await settle();
-  expect(calls.filter((c) => c.tool === "ai_picks_set").at(-1)?.input).toEqual({ part: "leads", pick: { model: "gemini-4-argon", reasoning: "low" } });
+  expect(sets(calls).at(-1)).toEqual({ part: "leads", pick: { model: "gemini-4-argon", reasoning: "low" } });
 });
 
 it("keeps the reasoning level, the nearest the new model takes, when the model changes", async () => {
@@ -150,12 +174,32 @@ it("keeps the reasoning level, the nearest the new model takes, when the model c
   const calls: Call[] = [];
   await render(<WorkspaceModels />, calls);
   await choose("Agents think with", "Gemini 4 Argon");
-  expect(calls.find((c) => c.tool === "ai_picks_set")?.input).toEqual({ part: "agents", pick: { model: "gemini-4-argon", reasoning: "high" } });
+  expect(sets(calls)).toEqual([{ part: "agents", pick: { model: "gemini-4-argon", reasoning: "high" } }]);
   await choose("Agents think with", "Opus 5.5 Fast");
-  expect(calls.filter((c) => c.tool === "ai_picks_set").at(-1)?.input).toEqual({ part: "agents", pick: { model: "claude-opus-5-5", fast: true, reasoning: "high" } });
+  expect(sets(calls).at(-1)).toEqual({ part: "agents", pick: { model: "claude-opus-5-5", fast: true, reasoning: "high" } });
 });
 
-it("shows a member the picks in words, no pickers", async () => {
+it("searches by name, hint or company, and picks with the keys at a level moved with the arrows", async () => {
+  const calls: Call[] = [];
+  await render(<WorkspaceModels />, calls);
+  await open("Leads think with");
+  await type("google");
+  expect(rows().map(nameOf)).toEqual(["Gemini 4 Argon"]);
+  await type("nothing like it");
+  expect(rows()).toEqual([]);
+  expect(document.querySelector("[role='listbox']")?.textContent).toBe("No model matches “nothing like it”");
+  await type("fast");
+  expect(rows().map(nameOf)).toEqual(["Opus 5.5 Fast"]);
+  await type("");
+  // Auto is lit (the pick); down to Opus 5.5, its level down one from High, and Enter.
+  await key("ArrowDown");
+  await key("ArrowLeft");
+  await key("Enter");
+  expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "claude-opus-5-5", reasoning: "medium" } }]);
+  expect(document.querySelector("[role='listbox']")).toBeNull();
+});
+
+it("shows a member the picks in words, no menus", async () => {
   role = "member";
   workspace = { ...workspace, leads: { model: "claude-opus-5-5", reasoning: "xhigh" } };
   await render(<WorkspaceModels />);
@@ -164,21 +208,36 @@ it("shows a member the picks in words, no pickers", async () => {
   expect(row("agents")).toBe("AgentsAuto · lead picks");
 });
 
+it("keeps a pin on a model switched off since, saying so quietly, and lets its level change", async () => {
+  workspace = { ...workspace, leads: { model: "claude-opus-5", reasoning: "high" } };
+  const calls: Call[] = [];
+  await render(<WorkspaceModels />, calls);
+  expect(picker("Leads think with")?.textContent).toBe("Opus 5 · High");
+  expect(row("leads")).toContain("Switched off in Settings › AI · still runs here");
+  expect(dom.host.querySelector("[data-pick='leads'] [role='alert']")).toBeNull();
+  await open("Leads think with");
+  const off = rows().find((o) => nameOf(o) === "Opus 5");
+  expect(off === undefined ? "" : hintOf(off)).toBe("Switched off in Settings › AI · still runs here");
+  await key("ArrowRight");
+  await key("Enter");
+  expect(sets(calls)).toEqual([{ part: "leads", pick: { model: "claude-opus-5", reasoning: "xhigh" } }]);
+});
+
 it("gives a bot Workspace's first, its own pin, and back to the workspace's", async () => {
   workspace = { ...workspace, agents: { model: "claude-opus-5-5", reasoning: "high" } };
   const calls: Call[] = [];
   await render(<BotModels projectRef={BOT} />, calls);
   expect(picker("Agents think with")?.textContent).toBe("Workspace's");
-  expect((await options("Agents think with"))[0]?.textContent).toBe("Workspace's · Opus 5.5 · High reasoning");
-  await click(nth(1));
+  expect((await open("Agents think with")).slice(0, 2)).toEqual(["Workspace's", "Auto"]);
+  expect(hintOf(rows()[0]!)).toBe("Opus 5.5 · High reasoning");
+  await click(rows()[1]!);
   for (let i = 0; i < 3; i++) await settle();
-  expect(calls.find((c) => c.tool === "ai_picks_set")?.input).toEqual({ ...BOT, part: "agents", pick: { auto: true } });
+  expect(sets(calls)).toEqual([{ ...BOT, part: "agents", pick: { auto: true } }]);
   expect(picker("Agents think with")?.textContent).toBe("Auto · lead picks");
-  await choose("Agents think with", "Workspace's · Opus 5.5 · High reasoning");
-  expect(calls.filter((c) => c.tool === "ai_picks_set").at(-1)?.input).toEqual({ ...BOT, part: "agents", pick: null });
+  await choose("Agents think with", "Workspace's");
+  expect(sets(calls).at(-1)).toEqual({ ...BOT, part: "agents", pick: null });
   expect(picker("Agents think with")?.textContent).toBe("Workspace's");
 });
-
 it("restarts a bot's lead now from its Lead row, then says it waits on its turn", async () => {
   const calls: Call[] = [];
   await render(<BotModels projectRef={BOT} />, calls);
