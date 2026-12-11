@@ -276,6 +276,23 @@ test("Google: an order runs on its starter's own sign-in or the Gemini key by th
   expect(runs("W3")).toMatchObject({ message: "Connect your Google Antigravity to start this order.", fix: expect.stringContaining("Members may not use the workspace's API") });
 });
 
+test("an OpenAI or Claude endpoint is plain http only on the person's own network, https anywhere", async () => {
+  const { link, call, ann } = setup();
+  link.caps.add("openai_key");
+  const answer = link.answer;
+  link.answer = (m, c) => (c.op === "openai_key" ? { kind: "openai_key_saved", fingerprint: "cd56" } : answer(m, c));
+  const sealed = [{ machineId: "lab", sealed: SEALED }];
+  // A proxy on the tailnet that speaks plain http (2026-12-11: refused for anything but localhost since #2508).
+  for (const endpoint of ["http://devbox.tail1234.ts.net:8317/v1", "http://100.101.102.103:8317/v1", "http://10.0.0.5/v1", "http://gpu.lan/v1", "https://llm.example/v1"]) {
+    await call(ann, "openai_key_set", { sealed, endpoint });
+    await call(ann, "claude_hub_api_set", { sealed, endpoint });
+  }
+  // A key never crosses the internet in the clear.
+  for (const tool of ["openai_key_set", "claude_hub_api_set"]) {
+    await expect(call(ann, tool, { sealed, endpoint: "http://example.com" })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("must start with https://") });
+  }
+});
+
 test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from Google's and Claude's", async () => {
   const { hub, link, call, ann, bob } = setup();
   link.caps.add("model_accounts").add("gemini_key").add("openai_key");

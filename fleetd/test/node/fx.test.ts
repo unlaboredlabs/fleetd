@@ -104,6 +104,8 @@ test("fx starts on the person's sign-in or a key, with no OpenAI variable of the
   // The key never goes in the clear over a network.
   expect(["https://gw.example/v1", "http://localhost:8080/v1", "http://127.0.0.1/v1"].map(fx.endpointProblem)).toEqual([undefined, undefined, undefined]);
   expect(fx.endpointProblem("http://gw.example/v1")).toBeDefined();
+  // Plain http on the person's own network: a proxy on the tailnet, a LAN box.
+  expect(["http://devbox.tail1234.ts.net:8317/v1", "http://100.101.102.103:8317/v1", "http://192.168.1.20/v1", "http://devbox.local/v1"].map(fx.endpointProblem)).toEqual([undefined, undefined, undefined, undefined]);
 });
 
 test("a turn streams and ends with its reply; the system prompt goes in session/new and the effort by fx's own option", async () => {

@@ -15,6 +15,7 @@ import type { ApiModel, ClaudeSecretSet } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
+import { tlsMismatch } from "../../shared/model_endpoint.ts";
 import { ENDPOINT_ENV as GEMINI_ENDPOINT_ENV, KEY_ENV as GEMINI_KEY_ENV } from "../runner/antigravity_spec.ts";
 import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KEY_ENV as OPENAI_KEY_ENV } from "../runner/fx_spec.ts";
 import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from "../runner/claude.ts";
@@ -220,7 +221,7 @@ export async function hubModels(home: string, fetcher: Fetcher = fetch): Promise
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
-    throw new Error(masker.text(`the Models API at ${base} didn't answer: ${(error as Error).message}`));
+    throw new Error(masker.text(unanswered(`the Models API at ${base}`, base, error)));
   }
   if (!response.ok) throw new Error(`the Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
   let page: { data?: { id?: unknown; display_name?: unknown }[] };
@@ -262,7 +263,7 @@ export async function geminiModels(home: string, fetcher: Fetcher = fetch): Prom
     try {
       response = await fetcher(url, { headers: { "x-goog-api-key": file.value }, signal });
     } catch (error) {
-      throw new Error(masker.text(`the Gemini Models API at ${base} didn't answer: ${(error as Error).message}`));
+      throw new Error(masker.text(unanswered(`the Gemini Models API at ${base}`, base, error)));
     }
     if (!response.ok) throw new Error(`the Gemini Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
     let body: { models?: { name?: unknown; displayName?: unknown; supportedGenerationMethods?: unknown }[]; nextPageToken?: unknown };
@@ -297,7 +298,7 @@ export async function openaiModels(home: string, fetcher: Fetcher = fetch): Prom
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
-    throw new Error(masker.text(`the OpenAI Models API at ${base} didn't answer: ${(error as Error).message}`));
+    throw new Error(masker.text(unanswered(`the OpenAI Models API at ${base}`, base, error)));
   }
   if (!response.ok) throw new Error(`the OpenAI Models API at ${base} answered ${response.status} ${response.statusText}`.trimEnd());
   let page: { data?: { id?: unknown }[] };
@@ -421,6 +422,12 @@ export async function tryAccount(binary: string, env: Env, accountVars: Vars): P
   tried(code === 0, stdout, stderr);
 }
 
+/** Why a call to `base` got no answer, as `who` "didn't answer", or in plain words when an https `base` speaks no TLS. */
+export const unanswered = (who: string, base: string, error: unknown): string => {
+  const said = error instanceof Error ? error.message : String(error);
+  return tlsMismatch(base, said) ?? `${who} didn't answer: ${said}`;
+};
+
 /** An account's Test where no Claude Code runs (the hub's runner, whose agents' Claude Code is in their boxes): the
  * account's endpoint lists its models for the key or token, then a key (not a subscription's token) sends one message
  * of one token on Haiku (`tryMessage`), which a key with no credit left is refused. `env` holds the account's
@@ -438,7 +445,7 @@ export async function tryAccountApi(env: Env, fetcher: Fetcher = fetch): Promise
   try {
     response = await fetcher(`${base}/v1/models?limit=1`, { headers, signal: AbortSignal.timeout(TRY_TIMEOUT_MS) });
   } catch (error) {
-    throw new Error(`${base} didn't answer: ${(error as Error).message}`);
+    throw new Error(unanswered(base, base, error));
   }
   const body = (await response.text()).slice(0, 300);
   if (!response.ok) throw new EndpointRefused(`${base} refused it (HTTP ${response.status}): ${body}`, response.status);
@@ -537,7 +544,7 @@ export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Prom
   try {
     response = await fetcher(`${base}/v1beta/models?pageSize=1`, { headers: { "x-goog-api-key": file.value }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
   } catch (error) {
-    throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
+    throw new Error(mask(unanswered(base, base, error)));
   }
   if (response.ok) return;
   const body = await response.text();
@@ -582,7 +589,7 @@ export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Prom
   try {
     response = await fetcher(`${base}/models`, { headers: { authorization: `Bearer ${file.value}` }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
   } catch (error) {
-    throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
+    throw new Error(mask(unanswered(base, base, error)));
   }
   if (response.ok) return tryQuota(base, file.value, fetcher);
   const body = await response.text();
