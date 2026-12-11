@@ -52,6 +52,13 @@ function useWorktreeCheck(project: RemoveTarget | null): Check {
   const [read, setRead] = useState<{ key: string; check: Check } | null>(null);
   const key = project === null ? null : `${project.machineId}/${project.projectId}`;
   const given = project?.deleting;
+  // Closed, the read goes with it: opening again, on this bot too, waits for a fresh one before Delete is on, since
+  // its worktrees may hold new work by then.
+  const [openOn, setOpenOn] = useState(key);
+  if (openOn !== key) {
+    setOpenOn(key);
+    if (key === null) setRead(null);
+  }
   useEffect(() => {
     if (project === null || key === null || given !== undefined) return;
     let gone = false;

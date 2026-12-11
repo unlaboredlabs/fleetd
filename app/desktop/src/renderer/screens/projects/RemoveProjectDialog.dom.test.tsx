@@ -111,3 +111,53 @@ it("opened with its working copies already read (its settings), it reads nothing
   expect(button("Delete")?.disabled).toBe(false);
   expect(asked()).toEqual([]);
 });
+
+it("opened again on the same bot, waits for a fresh read of its worktrees before Delete is on", async () => {
+  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  // The second read is held until `answer`, as while its machine lists them.
+  let reads = 0;
+  let answer: ((out: unknown) => void) | undefined;
+  const hub: HubApi = {
+    call: (tool) => {
+      if (tool !== "project_settings_get") return Promise.resolve({ ok: true, output: { ok: true } });
+      reads += 1;
+      if (reads === 1) return Promise.resolve({ ok: true, output: settingsWith([]) });
+      return new Promise((done) => (answer = (output) => done({ ok: true, output })));
+    },
+    subscribe: (l) => ((send = l), () => undefined),
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+  };
+  const layer = createDataLayer(hub);
+  const show = (target: RemoveTarget | null) =>
+    act(() => {
+      root.render(
+        <DataProvider layer={layer}>
+          <RemoveProjectDialog project={target} onClose={() => undefined} />
+        </DataProvider>,
+      );
+    });
+  show(STOREFRONT);
+  await act(async () => {
+    send(live());
+    send(snapshot(1));
+    await Promise.resolve();
+  });
+  await act(() => Promise.resolve());
+  expect(button("Delete")?.disabled).toBe(false);
+  // Cancelled, then opened again on it.
+  show(null);
+  show({ ...STOREFRONT });
+  await act(() => Promise.resolve());
+  expect(reads).toBe(2);
+  expect(dialog()?.textContent).toContain("Checking its working copies for unsaved work");
+  expect(button("Delete")?.disabled).toBe(true);
+  // A worktree took on uncommitted work since: it is named before Delete is on.
+  await act(async () => {
+    answer?.(settingsWith([{ path: "/w/s0", branch: "fix-cart", uncommitted: true }]));
+    await Promise.resolve();
+  });
+  expect(dialog()?.querySelector("[role='alert']")?.textContent).toContain("fix-cart");
+  expect(button("Delete")?.disabled).toBe(false);
+});
