@@ -440,3 +440,19 @@ test("multi-turn and resumed Claude sessions emit per-run costUsd deltas so Usag
   expect(legSpans[0]?.extra?.costUsd).toBeUndefined();
   expect(legSpans[1]?.extra?.costUsd).toBe(0.35);
 });
+
+test("a Claude run tells how many tool calls its model made, as the ACP runners' runs do", () => {
+  for (const name of ["allowlisted-tool", "permission-allow", "init-partial-two-turns"]) {
+    const r = replay(name);
+    // The tools the recording's own turns called (a subagent's calls are its own), each once however often it is sent.
+    const called = new Set<string>();
+    for (const rec of records(name)) {
+      if (rec.dir !== "out" || rec.msg.type !== "assistant" || rec.msg.parent_tool_use_id) continue;
+      for (const b of rec.msg.message.content) if (b.type === "tool_use") called.add(b.id);
+    }
+    const told = r.events.flatMap((e) => (typeof e === "object" && "RunEnded" in e ? [e.RunEnded.tool_calls ?? -1] : []));
+    expect(told.every((n) => n >= 0), name).toBe(true);
+    expect(told.reduce((a, b) => a + b, 0), name).toBe(called.size);
+  }
+  expect(replay("allowlisted-tool").events.some((e) => typeof e === "object" && "RunEnded" in e && e.RunEnded.tool_calls! > 0)).toBe(true);
+});

@@ -30,6 +30,8 @@ export type FailureEvidence = {
   stderr: string;
   /** Epoch ms, for relative resets ("reset after 1h2m"). */
   nowMs: number;
+  /** Who ran it, as the failure's own words name it: "claude" when unset; the ACP runners pass theirs. */
+  runner?: string;
 };
 
 export const evidence = (e: Partial<FailureEvidence>): FailureEvidence => ({ isError: false, text: "", stderr: "", nowMs: 0, ...e });
@@ -75,7 +77,7 @@ export function classify(e: FailureEvidence): RunFailure | undefined {
   if (!failed) return undefined;
   const stderr = e.exit && !e.stderr ? e.exit.stderr_tail : e.stderr;
   const [cls, reset, gwModel] = decide(e, stderr);
-  const message = loudMessage(e.text, stderr, e.exit);
+  const message = loudMessage(e.text, stderr, e.exit, e.runner);
   const model = cls === "invalid_request" ? refusedModel(e, stderr) : gwModel;
   return some({
     class: cls,
@@ -168,19 +170,20 @@ export function signalName(sig: number): string {
   return `signal ${sig}`;
 }
 
-/** claude's own words first, then how the process ended, then the tail of its stderr; at most 4000 UTF-16 units. */
-export function loudMessage(text: string, stderr: string, exit: ExitInfo | undefined): string {
+/** The runner's own words first, then how its process ended, then the tail of its stderr; at most 4000 UTF-16 units.
+ * `runner` names it: claude, or an ACP runner (Antigravity, fx) that shares this. */
+export function loudMessage(text: string, stderr: string, exit: ExitInfo | undefined, runner = "claude"): string {
   let head = text.trim();
   if (exit) {
     const how =
       exit.signal !== null
-        ? `claude was killed by ${signalName(exit.signal)} before the run finished`
+        ? `${runner} was killed by ${signalName(exit.signal)} before the run finished`
         : exit.code !== null
-          ? `claude exited with code ${exit.code} before the run finished`
-          : "claude exited before the run finished";
+          ? `${runner} exited with code ${exit.code} before the run finished`
+          : `${runner} exited before the run finished`;
     head = head ? `${head}\n${how}` : how;
   }
-  if (!head) head = "claude reported an error without any text";
+  if (!head) head = `${runner} reported an error without any text`;
   const tail = stderr.trim();
   let message: string;
   if (!tail) message = headUnits(head, MESSAGE_MAX);

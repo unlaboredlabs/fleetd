@@ -222,6 +222,10 @@ export const BACKGROUND_OUTPUT = "Running in the background: the agent is woken 
  * its words come within moments of that usage, before or after it, all at once or streamed. */
 export const WOKE_QUIET_MS = 5_000;
 
+/** agy compacts its context by itself and says nothing of it over ACP but the context its `usage_update` tells
+ * (`used`): a fall from at least this many tokens to under half is a compaction, recorded as claude's are. */
+export const COMPACTED_FROM = 50_000;
+
 /** Built-in turn-discipline line appended to every ACP (Gemini / OpenAI) session's system prompt. */
 export const ACP_TURN_PROMPT = "Do the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.";
 
@@ -253,6 +257,8 @@ export class AcpDriver {
    * comes, wakes the agent by itself. */
   #background = new Map<string, Tool>();
   #toolCalls = new Map<string, number>();
+  /** The context the agent last told it holds (`usage_update`'s `used`), to see it compact (COMPACTED_FROM). */
+  #contextUsed: number | undefined;
   #asks = new Map<string, Ask>();
   /** Session options still to set, in order: agy applies a set as it comes, so one sent before the last is answered
    * lands on the model as it was (a thinking level set before the model's switch picked another model). */
@@ -767,7 +773,7 @@ export class AcpDriver {
     const fx = this.#fx ? fxClassify(`${e.text}\n${e.stderr}`) : undefined;
     if (fx) return { ...fx, message: headUtf16(fx.message, MESSAGE_MAX) };
     return (
-      this.classify(e) ?? {
+      this.classify({ ...e, runner: e.runner ?? this.#name }) ?? {
         class: e.exit ? "process_exited" : "other",
         message: headUtf16(e.text.trim(), MESSAGE_MAX) || `${this.#name} ended the run with an error`,
         retries: 0,
@@ -921,12 +927,24 @@ export class AcpDriver {
       case "usage_update": {
         const amount = usdAmount(u.cost);
         if (amount !== undefined) this.#sessionCostUsd = amount;
+        this.#contextTold(u.used, now, out);
         // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
         // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
         if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
         return;
       }
     }
+  }
+
+  /** The context the agent holds now, from a `usage_update`: a fall to under half of a large one is the agent having
+   * compacted it, kept as a compaction item (claude's `compact_boundary` makes the same) so the node counts them. */
+  #contextTold(used: unknown, now: Now, out: AcpOut): void {
+    if (typeof used !== "number" || !Number.isFinite(used) || used < 0) return;
+    const before = this.#contextUsed;
+    this.#contextUsed = used;
+    if (before === undefined || before < COMPACTED_FROM || used >= before / 2) return;
+    const kind: ItemKind = { type: "compaction", trigger: "auto", preTokens: before, postTokens: used };
+    out.events.push({ Item: this.#item(`compact-${now.ms}-${++this.#minted}`, "completed", "Compacted the context (auto)", now.at, now, kind) });
   }
 
   /** fx trying a request again (`_meta.fx.modelResponseRecovery`, null once one went through): on a ChatGPT plan's

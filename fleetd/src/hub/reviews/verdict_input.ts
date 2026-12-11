@@ -67,6 +67,45 @@ export const CLAIM_MAX = 1000;
 export const EVIDENCE_MAX = 4000;
 export const TEST_MAX = 8000;
 
+/** The shortest summary a verdict records: a placeholder ("placeholder", "", "tbd") is shorter, a real one isn't. */
+export const SUMMARY_MIN = 40;
+export const SUMMARY_MAX = 4000;
+
+// A summary or claim that says it stands in for the real one. Only its opening words, or a phrase no real summary
+// uses, so a review of placeholder text in the code still records.
+const PLACEHOLDER =
+  /^\W*(?:placeholders?|tbd|todo|wip|dummy|lorem ipsum)\b|\bplaceholder (?:verdict|summary|review|report|finding)s?\b|\b(?:real|actual|full|final) (?:verdict|summary|review|report) (?:follows|to follow|comes? later|coming)\b/i;
+
+/** What to send instead, in the refusal of a placeholder verdict. */
+const REAL_VERDICT =
+  `Call report once, when the review is done: summary in ${SUMMARY_MIN} to ${SUMMARY_MAX} characters saying what you checked and what you ` +
+  "found, and findings listing every finding with its severity and claim ([] when there are none). Nothing is recorded until then.";
+
+/**
+ * Refuses a verdict that stands in for the real one: a summary under SUMMARY_MIN characters or worded as a placeholder,
+ * or a finding whose claim is. Recorded, it would read as a clean pass whenever it blocks nothing, and stand when the
+ * real verdict never came.
+ */
+export function refusePlaceholder(v: ReviewVerdict): void {
+  const summary = v.summary.trim();
+  if (summary === "" || PLACEHOLDER.test(summary)) {
+    throw new ToolError("invalid", `summary: ${JSON.stringify(headChars(summary, 60))} reads as a placeholder, so this verdict was not recorded.`, REAL_VERDICT);
+  }
+  if ([...summary].length < SUMMARY_MIN) {
+    throw new ToolError(
+      "invalid",
+      `summary: ${[...summary].length} characters (${JSON.stringify(summary)}), under the ${SUMMARY_MIN} a verdict needs, so it was not recorded.`,
+      REAL_VERDICT,
+    );
+  }
+  const stub = v.findings?.findIndex((f) => PLACEHOLDER.test(f.claim.trim()) && [...f.claim.trim()].length < SUMMARY_MIN) ?? -1;
+  if (stub >= 0) {
+    throw new ToolError("invalid", `findings[${stub}].claim: ${JSON.stringify(v.findings![stub]!.claim.trim())} reads as a placeholder, so this verdict was not recorded.`, REAL_VERDICT);
+  }
+}
+
+const headChars = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n).join("")}…` : s);
+
 /** Who is recording: the lead's project and its `by`, and the task when the call comes from a task's session. */
 export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string };
 
@@ -93,8 +132,13 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     return v;
   };
   const summary = raw.summary;
-  if (typeof summary !== "string" || [...summary].length < 1 || [...summary].length > 4000) {
-    throw new ToolError("invalid", "summary: expected text of 1 to 4000 characters");
+  if (typeof summary !== "string" || [...summary].length < 1) throw new ToolError("invalid", `summary: expected text of 1 to ${SUMMARY_MAX} characters`);
+  if ([...summary].length > SUMMARY_MAX) {
+    throw new ToolError(
+      "invalid",
+      `summary: ${[...summary].length} characters, over the ${SUMMARY_MAX} a verdict takes`,
+      "Shorten summary to what you checked and what you found; each finding's detail goes in its own claim and evidence.",
+    );
   }
   const findings = raw.findings == null ? undefined : readFindings(raw.findings);
   const checks = raw.checks == null ? undefined : readChecks(raw.checks);

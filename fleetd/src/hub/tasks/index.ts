@@ -25,7 +25,7 @@ import type {
   WorkScope,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { RESUME_REFUSED, SIGNED_OUT_MARK, type WorktreeBase } from "../../shared/sessions.ts";
+import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
@@ -895,8 +895,9 @@ export class Tasks {
       }
       // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over.
       if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message, fromQueue);
-      // Its person's sign-in was removed and the workspace's key isn't its to go on on: it waits for one, never fails.
-      if (started.message.includes(SIGNED_OUT_MARK)) return this.signedOut(stored, started.message, fromQueue);
+      // Its person's sign-in was removed and the workspace's key isn't its to go on on, or the workspace's key isn't on
+      // its machine: it waits for one, never fails.
+      if (signedOutRefusal(started.message)) return this.signedOut(stored, started.message, fromQueue);
       return this.failToStart(stored, started.message, fromQueue);
     }
     const { thread: threadRef, branch, base } = started;
