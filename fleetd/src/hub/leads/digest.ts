@@ -44,7 +44,13 @@ export type DigestInput = {
   elsewhere?: string[];
   checklist?: string[];
   facts: Map<string, WorkstreamFacts>;
+  /** The bot checks changes on screens before merge: its lead writes user steps into briefs (leads/steps.ts). */
+  proofByUse?: boolean;
 };
+
+/** The head's line while the bot checks changes on screens; without it a lead writes no steps. */
+export const PROOF_LINE =
+  "Checks on screens: on. Give each order that changes what users see 3-6 user `steps` in `brief`, in the person's words; hide 2 at most.";
 
 /** The pause, when it ends, and who can lift it. */
 export function usageLine(_machine: string, paused: string): string {
@@ -138,6 +144,7 @@ export function renderLeadDigest(input: DigestInput): string {
   if (stalled.length > STALLED_SHOWN) head += `\n(+${stalled.length - STALLED_SHOWN} more orders with nothing running)`;
   if (input.idle !== undefined) head += `\n${input.idle}`;
   if (input.usage !== undefined) head += `\n${usageLine(input.projectRef.machineId, input.usage)}`;
+  if (input.proofByUse === true) head += `\n${PROOF_LINE}`;
   const sections: Section[] = [
     section("Work", input.workstreams.map((w) => workstreamLines(w, input.facts.get(w.workstreamId))), 20, "older ones not shown", "\n"),
     section("Agents", input.tasks ?? [], 20, "`agents`", "\n"),

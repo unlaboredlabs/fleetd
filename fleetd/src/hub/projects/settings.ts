@@ -50,12 +50,14 @@ import {
   issueOrdersOn,
   mergeModeOf,
   mergesOf,
+  proofByUseOn,
   riskRulesOf,
   setAvatarColor,
   setAvatarShape,
   setIssueOrders,
   setMergeMode,
   setMerges,
+  setProofByUse,
   setRiskRules,
 } from "../project_lead/store.ts";
 import { leadWakes } from "../leads/seams.ts";
@@ -541,6 +543,9 @@ async function upToDateOff(hub: Hub, caller: Caller, r: ProjectRef, repo: string
   announce(hub, r, `${repo} no longer requires branches to be up to date`, { upToDateOff: name });
 }
 
+/** The switch's title on the bot's Bot tab. */
+export const PROOF_BY_USE = "Check changes on screens before merge";
+
 /** What a change of who merges means, as a call's `next`. */
 export const whoMergesNext = (merges: Merger) =>
   merges === "people"
@@ -583,6 +588,12 @@ export function register(tools: Registry): void {
       // Labels its repos got while it was off stay as they are: only a labelling from now on opens an order.
       if (input.issueOrders) issueOrders(hub).rewatch(r);
       announce(hub, r, `${project.title}'s GitHub issues labelled fleetd ${input.issueOrders ? "open orders" : "no longer open orders"}`, { issueOrders: input.issueOrders });
+    }
+    if (input.proofByUse !== undefined && input.proofByUse !== proofByUseOn(hub.db.conn, r)) {
+      // A person's alone, like issues as orders: each run costs, and an order's text never reaches a bot's settings.
+      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns checks on screens on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, PROOF_BY_USE)}.`);
+      setProofByUse(hub.db.conn, r, input.proofByUse);
+      announce(hub, r, `${project.title}'s changes ${input.proofByUse ? "are" : "are no longer"} checked on screens before merge`, { proofByUse: input.proofByUse });
     }
     if (input.merges !== undefined) setWhoMerges(hub, caller, project, input.merges);
     if (input.mergeRules !== undefined) setRules(hub, caller, project, input.mergeRules);

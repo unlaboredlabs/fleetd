@@ -638,6 +638,15 @@
           "maxItems": 20,
           "type": "array"
         },
+        "steps": {
+          "description": "What a user will try on screens before its PR merges, in the person's words: 3 to 6, at most 2 hidden. Only for an\norder that changes what users see, in a bot that checks changes on screens (`proofByUse`).",
+          "items": {
+            "$ref": "#/$defs/UserStep"
+          },
+          "maxItems": 6,
+          "minItems": 3,
+          "type": "array"
+        },
         "why": {
           "maxLength": 2000,
           "minLength": 1,
@@ -4045,6 +4054,10 @@
           "description": "Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the\nhub. Absent for a bot with no repo on GitHub, and from an older hub.",
           "type": "boolean"
         },
+        "proofByUse": {
+          "description": "Whether its changes are checked on screens before they merge (off unless a person turned it on), from the hub: its\nleads write user steps into briefs only while it is on. Absent from an older hub.",
+          "type": "boolean"
+        },
         "createdBy": {
           "$ref": "#/$defs/ProjectCreator",
           "description": "The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it\nwas recorded."
@@ -6345,6 +6358,24 @@
       "required": [
         "class",
         "since"
+      ],
+      "type": "object"
+    },
+    "UserStep": {
+      "description": "One step a user takes on screens, with what they should see (\"open Settings › AI, click Sign in on Claude, the row\nshows Connected\"). A hidden one stays in the hub: its order's agents, reviewers, PRs and repo never get it.",
+      "properties": {
+        "hidden": {
+          "description": "Kept from its order's agents and reviewers; at most 2 a brief.",
+          "type": "boolean"
+        },
+        "text": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
       ],
       "type": "object"
     },

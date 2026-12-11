@@ -1678,7 +1678,22 @@ export type Brief = {
   doneWhen: string[];
   goal: string;
   pointers: string[];
+  /**
+   * What a user will try on screens before its PR merges, in the person's words: 3 to 6, at most 2 hidden. Only for an
+   * order that changes what users see, in a bot that checks changes on screens (`proofByUse`).
+   */
+  steps?: UserStep[];
   why: string;
+};
+
+/**
+ * One step a user takes on screens, with what they should see ("open Settings › AI, click Sign in on Claude, the row
+ * shows Connected"). A hidden one stays in the hub: its order's agents, reviewers, PRs and repo never get it.
+ */
+export type UserStep = {
+  /** Kept from its order's agents and reviewers; at most 2 a brief. */
+  hidden?: boolean;
+  text: string;
 };
 
 /**
@@ -8593,6 +8608,8 @@ export type ProjectSettingsSetInput = {
    * alone.
    */
   issueOrders?: boolean;
+  /** Turns on or off whether its changes are checked on screens before they merge (off by default). A person's alone. */
+  proofByUse?: boolean;
   /** Its agents' computer from now on: one of `computers`, exactly. */
   computer?: ComputerPick;
   /** Drop its pick: its agents are placed and sized by default again. */
@@ -8776,6 +8793,11 @@ export type ProjectSummary = {
    * hub. Absent for a bot with no repo on GitHub, and from an older hub.
    */
   issueOrders?: boolean;
+  /**
+   * Whether its changes are checked on screens before they merge (off unless a person turned it on), from the hub: its
+   * leads write user steps into briefs only while it is on. Absent from an older hub.
+   */
+  proofByUse?: boolean;
   /**
    * The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it
    * was recorded.
