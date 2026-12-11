@@ -2,7 +2,7 @@
 // setup guide it relaunches (Settings › Workspace › Setup guide) render the same ones, and the app keeps no catalog of
 // its own. These are the words around them, and where in Settings each step's result lives.
 
-import type { HubSetupStep, SetupGroup, SetupNeed, SetupStatus } from "../../../shared/contracts";
+import type { HubSetupStep, SetupNeed, SetupStatus } from "../../../shared/contracts";
 import type { Screen } from "../shell/routes";
 import { adminGroup } from "../../../shared/settingsPages";
 
@@ -10,10 +10,6 @@ export type SetupStep = HubSetupStep;
 
 export const needWords = (need: SetupNeed): string =>
   need.kind === "required" ? "Required" : need.kind === "before" ? `Before ${need.what}` : "Optional";
-
-const GROUP_WORDS: Readonly<Record<string, string>> = { hub: "This workspace", accounts: "Accounts", people: "People" };
-
-export const groupWords = (group: SetupGroup): string => GROUP_WORDS[group] ?? group;
 
 /** A step's status in words: none while it is simply to do (its need says it). */
 export const statusWords = (status: SetupStatus): string | undefined =>
@@ -24,6 +20,27 @@ export const isRequiredLeft = (step: SetupStep): boolean =>
   step.need.kind === "required" && (step.status === "todo" || (step.status === "look" && step.failing === true));
 
 export const requiredLeft = (steps: ReadonlyArray<SetupStep>): number => steps.filter(isRequiredLeft).length;
+
+/** The steps the guide always shows, with its own Pick a repo after them: a model, then GitHub. */
+const MAIN: ReadonlyArray<string> = ["claude", "github"];
+
+/**
+ * The guide's split: `main`, the steps it walks (the workspace's own required ones while not done, then a model and
+ * GitHub, in the hub's order), and `more`, the rest, folded under More (1Password, people, a Mac, and the workspace's
+ * own steps once done: a machine that already takes agents isn't a step to walk). A walk of the first run counted
+ * seven steps, three of them for later, and showed commands for a machine already added.
+ */
+export function splitSteps(steps: ReadonlyArray<SetupStep>): { main: SetupStep[]; more: SetupStep[] } {
+  const isMain = (st: SetupStep) => MAIN.includes(st.id) || (st.need.kind === "required" && st.status !== "done");
+  return { main: steps.filter(isMain), more: steps.filter((st) => !isMain(st)) };
+}
+
+/**
+ * The guide's one count, the same as Settings' Setup guide badge and the status bar's (the hub's `requiredLeft`):
+ * what is left before agents can run. The guide said "1 of 7 done. 1 required…" while Settings said "1 left".
+ */
+export const leftLine = (left: number): string =>
+  left === 0 ? "Agents can run." : `${String(left)} ${left === 1 ? "step" : "steps"} left before agents can run.`;
 
 /**
  * How long a step's Test may take: 1Password's first on a machine installs the SDK (the hub waits 230 s for the node),

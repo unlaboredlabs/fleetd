@@ -1,13 +1,15 @@
-// The hub admin's setup guide: the steps the hub serves (setup_list), the same ones `fleetd init`
-// walks. #/setup is the first run, and Settings › Workspace › Setup guide opens it again any time: the welcome, the
-// steps with one open beside them, and the end. Settings has no second form of any step: the Claude and GitHub steps
-// hold the very controls of their own pages (./accounts.tsx: the companies on Settings › AI, GitHub's App), and every step
-// links to where its result lives (Workspace › Machines, › People, …). Each step's status is the hub's, read from its
-// checks; Test runs that step's checks now (setup_test). Only owners and admins see any of it.
+// The hub admin's setup guide: the steps the hub serves (setup_list), the same ones `fleetd init` walks, as three:
+// Connect a model, Connect GitHub, Pick a repo (the workspace's own steps go first while not done). The rest (1Password,
+// people, a Mac) waits folded under More. #/setup is the first run, and Settings › Workspace › Setup guide opens it
+// again any time: the welcome, the steps with one open beside them, and the end. Settings has no second form of any
+// step: the model and GitHub steps hold the very controls of their own pages (./accounts.tsx: the companies on
+// Settings › AI, GitHub's App) and nothing else, no guide or commands; the others link to where their result lives
+// (Workspace › Machines, › People, …). Each step's status is the hub's, read from its checks; Test runs that step's
+// checks now (setup_test). Only owners and admins see any of it.
 
-import { Check } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { SetupListOutput, SetupStepId } from "../../../shared/contracts";
+import type { SetupListOutput, SetupNeed, SetupStatus } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError, callKey } from "../../src/data/queries";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -18,7 +20,8 @@ import { errorText, useRefetch } from "../settings/hub";
 import { revealNext } from "../settings/search";
 import { navigate } from "../shell/navigation";
 import { GuideParts, Part } from "./Guide";
-import { groupWords, isRequiredLeft, needWords, placesOf, requiredLeft, statusWords, testMs, type SetupStep } from "./steps";
+import { isRequiredLeft, leftLine, needWords, placesOf, requiredLeft, splitSteps, statusWords, testMs, type SetupStep } from "./steps";
+import { useProjects } from "../settings/parts";
 import { stepControls } from "./accounts";
 import s from "./setup.module.css";
 
@@ -66,26 +69,41 @@ function useKeep(): (step: SetupStep) => void {
 export function SetupScreen({ view }: { view: string | null }) {
   const role = useHubRole();
   const steps = useSetupSteps();
-  if (!role.administers) {
-    const text = role.pending ? "Loading…" : "Setting up the workspace is for its owners and admins.";
-    return <Note screen="setup.denied" text={text} />;
-  }
-  if (steps === null) return <Note screen="setup.loading" text="Loading…" />;
+  if (!role.administers && !role.pending) return <Note screen="setup.denied" text="Setting up the workspace is for its owners and admins." />;
+  // The page's own frame while it loads, never a blank pane.
+  if (role.pending || steps === null) return <Frame line="Loading…" screen="setup.loading" />;
   if ("problem" in steps) return <Note screen="setup.error" text={steps.old ? "This workspace is too old for guided setup. Update fleetd on the workspace first." : steps.problem} />;
   if (view === "welcome") return <Welcome steps={steps.steps} />;
   if (view === "done") return <Done steps={steps.steps} />;
   return (
-    <div className={s.screen} data-screen="setup">
+    <Frame line={leftLine(requiredLeft(steps.steps))}>
+      <SetupSteps steps={steps.steps} open={view} onOpen={go} onEnd={() => go("done")} />
+    </Frame>
+  );
+}
+
+/** The guide's page: its title and one line, then the steps; loading, a faint rail where they go. */
+function Frame({ line, screen = "setup", children }: { line: string; screen?: string; children?: ReactNode }) {
+  return (
+    <div className={s.screen} data-screen={screen}>
       <div className={s.wide}>
         <header className={s.head}>
           <Text as="h1" size="lg" strong>
-            Set up your workspace
+            Set up fleetd
           </Text>
           <Text as="p" size="sm" tone="quiet">
-            {progressLine(steps.steps)}
+            {line}
           </Text>
         </header>
-        <SetupSteps steps={steps.steps} open={view} onOpen={go} onEnd={() => go("done")} />
+        {children ?? (
+          <div className={s.split} aria-hidden>
+            <div className={s.rail}>
+              {[0, 1, 2].map((n) => (
+                <span key={n} className={s.ghost} />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -101,17 +119,28 @@ function Note({ screen, text }: { screen: string; text: string }) {
   );
 }
 
-export const progressLine = (steps: ReadonlyArray<SetupStep>): string => {
-  const left = requiredLeft(steps);
-  const done = steps.filter((st) => st.status === "done").length;
-  const head = `${done} of ${steps.length} done`;
-  return left === 0 ? `${head}. fleetd is ready to use; the rest can wait until you need it.` : `${head}. ${left} required before agents can run.`;
-};
+/** A row of the rail or of a summary: a hub's step, or the guide's own Pick a repo. */
+type Item = { readonly id: string; readonly title: string; readonly status: SetupStatus; readonly failing?: boolean | undefined; readonly need?: SetupNeed | undefined };
 
-function StatusWord({ step }: { step: SetupStep }) {
-  const words = statusWords(step.status);
+const REPO = "repo";
+
+/** Pick a repo: done once the workspace has a bot; undefined until its bots are known. */
+function useRepoItem(): Item {
+  const projects = useProjects();
+  return { id: REPO, title: "Pick a repo", status: (projects?.length ?? 0) > 0 ? "done" : "todo" };
+}
+
+/** The steps the guide walks, Pick a repo last, and the rest under More. */
+function useItems(steps: ReadonlyArray<SetupStep>): { main: Item[]; more: SetupStep[] } {
+  const repo = useRepoItem();
+  const { main, more } = splitSteps(steps);
+  return { main: [...main, repo], more };
+}
+
+function StatusWord({ item }: { item: Item }) {
+  const words = statusWords(item.status);
   if (words === undefined) return null;
-  const tone = step.status === "done" ? "success" : step.status === "look" ? (step.failing === true ? "danger" : "warning") : "faint";
+  const tone = item.status === "done" ? "success" : item.status === "look" ? (item.failing === true ? "danger" : "warning") : "faint";
   return (
     <Text size="xs" tone={tone} className={s.status}>
       {words}
@@ -120,71 +149,85 @@ function StatusWord({ step }: { step: SetupStep }) {
 }
 
 /**
- * The steps down the left, grouped, and the open one beside them: `open` names it, else the first not done. `onEnd`
- * is Continue past the last step.
+ * The steps down the left, More's folded under them, and the open one beside them: `open` names it, else the first
+ * not done. `onEnd` is Continue past the last step.
  */
-function SetupSteps({
-  steps,
-  open,
-  onOpen,
-  onEnd,
-}: {
-  steps: ReadonlyArray<SetupStep>;
-  open: string | null;
-  onOpen: (id: SetupStepId) => void;
-  onEnd: () => void;
-}) {
+function SetupSteps({ steps, open, onOpen, onEnd }: { steps: ReadonlyArray<SetupStep>; open: string | null; onOpen: (id: string) => void; onEnd: () => void }) {
+  const { main, more } = useItems(steps);
   // With none named, the first not done when the steps came: it stays open when its Test passes.
-  const [first] = useState(() => steps.find((st) => st.status !== "done")?.id);
-  const shown = steps.find((st) => st.id === open) ?? steps.find((st) => st.id === first) ?? steps[0];
+  const [first] = useState(() => main.find((it) => it.status !== "done")?.id);
+  const named = open === null ? undefined : [...main, ...more].find((it) => it.id === open);
+  const shown = named ?? main.find((it) => it.id === first) ?? main[0];
   if (shown === undefined) return null;
+  const step = steps.find((st) => st.id === shown.id);
+  const n = main.indexOf(shown);
+  const later = main.slice(n + 1).find((it) => it.status !== "done");
+  const onward = () => (later !== undefined ? onOpen(later.id) : onEnd());
   return (
     <div className={s.split}>
-      <StepRail steps={steps} open={shown.id} onOpen={onOpen} />
-      <StepPane key={shown.id} step={shown} steps={steps} onOpen={onOpen} onEnd={onEnd} />
+      <StepRail main={main} more={more} open={shown.id} onOpen={onOpen} />
+      {step === undefined ? (
+        <RepoPane key={REPO} item={shown} n={n} of={main.length} onEnd={onEnd} />
+      ) : (
+        <StepPane key={step.id} step={step} n={n} of={main.length} last={later === undefined} onward={onward} />
+      )}
     </div>
   );
 }
 
-function StepRail({ steps, open, onOpen }: { steps: ReadonlyArray<SetupStep>; open: SetupStepId; onOpen: (id: SetupStepId) => void }) {
-  const groups = [...new Set(steps.map((st) => st.group))];
+function RailRow({ item, open, onOpen, need = false }: { item: Item; open: string; onOpen: (id: string) => void; need?: boolean }) {
   return (
-    <nav className={s.rail} aria-label="Setup steps">
-      {groups.map((group) => (
-        <section key={group} className={s.railGroup}>
-          <Text as="h2" size="xs" tone="faint" className={s.railHead}>
-            {groupWords(group)}
-          </Text>
-          <ol className={s.railList}>
-            {steps
-              .filter((st) => st.group === group)
-              .map((st) => (
-                <li key={st.id}>
-                  <button
-                    type="button"
-                    className={cx(s.railRow, st.id === open && s.railOpen, st.status === "done" && s.railDone)}
-                    aria-current={st.id === open ? "step" : undefined}
-                    data-step={st.id}
-                    onClick={() => onOpen(st.id)}
-                  >
-                    <span className={s.railTitle}>{st.title}</span>
-                    {st.status === "todo" ? (
-                      <Text size="xs" tone="faint" className={s.status}>
-                        {needWords(st.need)}
-                      </Text>
-                    ) : (
-                      <StatusWord step={st} />
-                    )}
-                  </button>
-                </li>
-              ))}
-          </ol>
-        </section>
-      ))}
-    </nav>
+    <li>
+      <button
+        type="button"
+        className={cx(s.railRow, item.id === open && s.railOpen, item.status === "done" && s.railDone)}
+        aria-current={item.id === open ? "step" : undefined}
+        data-step={item.id}
+        onClick={() => onOpen(item.id)}
+      >
+        <span className={s.railTitle}>{item.title}</span>
+        {item.status === "todo" ? (
+          need && item.need !== undefined ? (
+            <Text size="xs" tone="faint" className={s.status}>
+              {needWords(item.need)}
+            </Text>
+          ) : null
+        ) : (
+          <StatusWord item={item} />
+        )}
+      </button>
+    </li>
   );
 }
 
+function StepRail({ main, more, open, onOpen }: { main: ReadonlyArray<Item>; more: ReadonlyArray<SetupStep>; open: string; onOpen: (id: string) => void }) {
+  // Folded unless the open step is one of them.
+  const [unfolded, setUnfolded] = useState(() => more.some((st) => st.id === open));
+  return (
+    <nav className={s.rail} aria-label="Setup steps">
+      <ol className={s.railList}>
+        {main.map((it) => (
+          <RailRow key={it.id} item={it} open={open} onOpen={onOpen} />
+        ))}
+      </ol>
+      {more.length === 0 ? null : (
+        <section className={s.railGroup}>
+          <button type="button" className={s.moreToggle} aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
+            <ChevronRight size={14} className={s.chevron} data-open={unfolded ? "" : undefined} aria-hidden />
+            More
+          </button>
+          {unfolded ? (
+            <ul className={s.railList}>
+              {more.map((st) => (
+                <RailRow key={st.id} item={st} open={open} onOpen={onOpen} need />
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      )}
+    </nav>
+  );
+}
 /** A step's Test: runs its checks now (setup_test) and keeps the hub's answer in the list. */
 function useTest(step: SetupStep) {
   const data = useDataLayer();
@@ -208,60 +251,58 @@ function useTest(step: SetupStep) {
   return { busy, tested, run };
 }
 
+/** The steps their own page in the app does: Workspace › Machines adds a computer, › People invites someone. */
+const IN_APP: ReadonlySet<string> = new Set(["machines", "people"]);
+
 /**
- * What a step asks for: what its checks say, its numbered parts, where its result is saved, and its Test. `account`:
- * the hub's account the step sets up, the same controls as on its own page in Settings, which come first; once the
- * step is done its guide and its Test fold into one line under them, so the account's own Test is the one in sight.
+ * What a step asks for: what its checks say, then either the hub's account it sets up (`account`: the same controls
+ * as on its own page in Settings, each with its own Test, and nothing else), or the page that does it (`IN_APP`), or its
+ * numbered parts and where its result is saved; then its Test.
  */
 function StepBody({ step, test, account }: { step: SetupStep; test: ReturnType<typeof useTest>; account?: ReactNode }) {
   const hub = useHub();
-  const here = account !== undefined;
   const places = placesOf(step, hub.cloud === true);
-  // Open while the step is being done, and it stays so when its Test finds it done.
-  const [shown, setShown] = useState(step.status !== "done");
-  const folded = here && step.status === "done" && !shown;
+  const opens = places.map((place) => (
+    <Button
+      key={place.label}
+      onClick={() => {
+        revealNext(place.reveal ?? null);
+        navigate({ ...place.screen, at: hub.id });
+      }}
+    >
+      {place.label}
+    </Button>
+  ));
+  // A step its page in the app does (a machine, an invite) opens that page, not the commands that do it in a terminal.
+  const inApp = IN_APP.has(step.id) && places.length > 0;
+  if (account !== undefined) {
+    return (
+      <>
+        <Said step={step} />
+        {account}
+      </>
+    );
+  }
   return (
     <>
       <Said step={step} />
 
-      {account}
+      {inApp ? null : <GuideParts parts={step.parts} />}
 
-      {here && step.status === "done" ? (
-        <span>
-          <Button variant="link" size="sm" aria-expanded={shown} onClick={() => setShown(!shown)}>
-            {shown ? "Hide the guide" : "Show the guide"}
-          </Button>
-        </span>
-      ) : null}
-
-      {folded ? null : <GuideParts parts={step.parts} />}
-
-      {folded || (places.length === 0 && step.fieldsNote === undefined) ? null : (
+      {inApp ? (
+        <div className={s.links}>{opens}</div>
+      ) : places.length === 0 && step.fieldsNote === undefined ? null : (
         <Part n={step.parts.length + 1} title="Save it in fleetd">
           {step.fieldsNote === undefined ? null : (
             <Text as="p" size="sm" tone="quiet">
               {step.fieldsNote}
             </Text>
           )}
-          {places.length === 0 ? null : (
-            <div className={s.links}>
-              {places.map((place) => (
-                <Button
-                  key={place.label}
-                  onClick={() => {
-                    revealNext(place.reveal ?? null);
-                    navigate({ ...place.screen, at: hub.id });
-                  }}
-                >
-                  {place.label}
-                </Button>
-              ))}
-            </div>
-          )}
+          {places.length === 0 ? null : <div className={s.links}>{opens}</div>}
         </Part>
       )}
 
-      {folded || step.test === undefined ? null : (
+      {step.test === undefined ? null : (
         <div className={s.test}>
           <Button onClick={() => void test.run()} disabled={test.busy}>
             {test.busy ? "Testing…" : "Test"}
@@ -280,30 +321,21 @@ function StepBody({ step, test, account }: { step: SetupStep; test: ReturnType<t
   );
 }
 
-function StepPane({
-  step,
-  steps,
-  onOpen,
-  onEnd,
-}: {
-  step: SetupStep;
-  steps: ReadonlyArray<SetupStep>;
-  onOpen: (id: SetupStepId) => void;
-  onEnd: () => void;
-}) {
+/** Where a step sits: "Step 2 of 3" among the guide's, else when it is needed (a step under More). */
+const placeWords = (n: number, of: number, need?: SetupNeed): string =>
+  n >= 0 ? `Step ${String(n + 1)} of ${String(of)}` : need === undefined ? "" : needWords(need);
+
+/** `n`: its place among the guide's steps, -1 for one under More; `last`: no step of the guide is left after it. */
+function StepPane({ step, n, of, last, onward }: { step: SetupStep; n: number; of: number; last: boolean; onward: () => void }) {
   const test = useTest(step);
-  const index = steps.indexOf(step);
-  const next = steps.slice(index + 1).find((st) => st.status !== "done");
-  const onward = () => (next !== undefined ? onOpen(next.id) : onEnd());
-  const left = isRequiredLeft(step);
-  // Claude and GitHub are done right here, with the same controls as their pages in Settings.
+  // The model and GitHub are done right here, with the same controls as their pages in Settings.
   const account = stepControls(step.id);
-  // An optional step not done yet is skipped, one obvious control.
-  const skip = step.need.kind === "optional" && step.status !== "done";
+  const label =
+    step.status === "done" ? (last ? "Finish" : "Continue") : isRequiredLeft(step) ? "Continue anyway" : step.need.kind === "required" ? "Continue" : "Skip for now";
   return (
     <article className={s.pane} aria-labelledby="setup-step-title" data-step={step.id}>
       <Text as="p" size="xs" tone="quiet">
-        Step {index + 1} of {steps.length} · {needWords(step.need)}
+        {placeWords(n, of, step.need)}
       </Text>
       <Text as="h2" size="lg" strong id="setup-step-title">
         {step.title}
@@ -315,8 +347,43 @@ function StepPane({
 
       <footer className={s.foot}>
         <span />
-        <Button variant={skip ? "secondary" : "primary"} onClick={onward} disabled={test.busy}>
-          {skip ? "Skip" : next === undefined ? "Finish" : left ? "Continue anyway" : "Continue"}
+        <Button variant={step.status === "done" ? "primary" : "secondary"} onClick={onward} disabled={test.busy}>
+          {label}
+        </Button>
+      </footer>
+    </article>
+  );
+}
+
+/** Pick a repo: a bot for one of the person's repos, made on the Add a bot page; done once there is one. */
+function RepoPane({ item, n, of, onEnd }: { item: Item; n: number; of: number; onEnd: () => void }) {
+  const projects = useProjects() ?? [];
+  const done = item.status === "done";
+  return (
+    <article className={s.pane} aria-labelledby="setup-step-title" data-step={REPO}>
+      <Text as="p" size="xs" tone="quiet">
+        {placeWords(n, of)}
+      </Text>
+      <Text as="h2" size="lg" strong id="setup-step-title">
+        {item.title}
+      </Text>
+      <Text as="p" tone="quiet">
+        A bot works on one of your repos. Its lead reads the repo first, then says hello.
+      </Text>
+      {done ? (
+        <Text as="p" size="sm" tone="success">
+          {projects.length === 1 ? `Done: ${projects[0]?.title ?? "your bot"} is set up.` : `Done: ${String(projects.length)} bots are set up.`}
+        </Text>
+      ) : null}
+      <span>
+        <Button variant={done ? "secondary" : "primary"} onClick={() => (window.location.hash = "#/projects/add")}>
+          {done ? "Add another bot" : "Pick a repo"}
+        </Button>
+      </span>
+      <footer className={s.foot}>
+        <span />
+        <Button variant={done ? "primary" : "secondary"} onClick={onEnd}>
+          {done ? "Finish" : "Skip for now"}
         </Button>
       </footer>
     </article>
@@ -340,10 +407,9 @@ function Said({ step }: { step: SetupStep }) {
   );
 }
 
-/** The first run on a new hub: what setup is, what it asks for, and that only the required steps must be done now. */
+/** The first run on a new hub: what setup is and its three steps; the rest waits under More. */
 export function Welcome({ steps }: { steps: ReadonlyArray<SetupStep> }) {
-  const required = steps.filter((st) => st.need.kind === "required");
-  const later = steps.filter((st) => st.need.kind !== "required");
+  const { main } = useItems(steps);
   return (
     <div className={s.screen} data-screen="setup.welcome">
       <div className={s.narrow}>
@@ -351,48 +417,35 @@ export function Welcome({ steps }: { steps: ReadonlyArray<SetupStep> }) {
           Your workspace is running
         </Text>
         <Text as="p" tone="quiet">
-          A few accounts and keys, each checked as you go. Your progress is saved.
+          {main.length === 3 ? "Three steps, each checked as you go." : `${String(main.length)} steps, each checked as you go.`}
         </Text>
-        <StepSummary title="Needed before agents can run" steps={required} />
-        <StepSummary title="When you need them" steps={later} brief />
+        <StepSummary items={main} />
         <div className={s.welcomeFoot}>
           <Button variant="primary" size="md" onClick={() => go(null)}>
             Start setup
           </Button>
-          <Text size="sm" tone="quiet">
-            A few minutes for what is required.
-          </Text>
         </div>
       </div>
     </div>
   );
 }
 
-/** `brief`: a line a step, with when it is needed in place of why. */
-function StepSummary({ title, steps, brief = false }: { title: string; steps: ReadonlyArray<SetupStep>; brief?: boolean }) {
+/** A line a step, its state at the right. */
+function StepSummary({ title, items }: { title?: string; items: ReadonlyArray<Item> }) {
   return (
     <section className={s.summary}>
-      <Text as="h2" size="xs" tone="faint" className={s.railHead}>
-        {title}
-      </Text>
+      {title === undefined ? null : (
+        <Text as="h2" size="xs" tone="faint" className={s.railHead}>
+          {title}
+        </Text>
+      )}
       <ul className={s.summaryList}>
-        {steps.map((st) => (
-          <li key={st.id} className={s.summaryRow}>
-            <Text size="sm" strong={st.status !== "done"} tone={st.status === "done" ? "quiet" : "default"}>
-              {st.title}
+        {items.map((it) => (
+          <li key={it.id} className={s.summaryRow}>
+            <Text size="sm" strong={it.status !== "done"} tone={it.status === "done" ? "quiet" : "default"}>
+              {it.title}
             </Text>
-            {brief ? null : (
-              <Text size="xs" tone="quiet" className={s.summaryWhy}>
-                {st.why}
-              </Text>
-            )}
-            {st.status === "todo" ? (
-              <Text size="xs" tone="faint" className={s.status}>
-                {needWords(st.need)}
-              </Text>
-            ) : (
-              <StatusWord step={st} />
-            )}
+            <StatusWord item={it} />
           </li>
         ))}
       </ul>
@@ -400,12 +453,12 @@ function StepSummary({ title, steps, brief = false }: { title: string; steps: Re
   );
 }
 
-/** The end: what is ready, and what waits in Settings › Workspace › Setup guide for when it is needed. */
+/** The end: the guide's steps and where they stand; what waits for later stays under the guide's More. */
 function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
   const cloud = useCloudTeam();
-  const ready = steps.filter((st) => st.status === "done");
-  const waiting = steps.filter((st) => st.status !== "done");
+  const { main } = useItems(steps);
   const left = requiredLeft(steps);
+  const bot = main.find((it) => it.id === REPO)?.status === "done";
   return (
     <div className={s.screen} data-screen="setup.done">
       <div className={s.narrow}>
@@ -414,21 +467,22 @@ function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
         </Text>
         <Text as="p" tone="quiet">
           {left === 0
-            ? <>
-                Add a bot and say hi to its lead. What you left for later waits in {settingsPath(cloud, "Setup guide")}, and fleetd asks for it the first time it is needed.
-              </>
-            : `${left} required ${left === 1 ? "step is" : "steps are"} left before agents can run.`}
+            ? `${bot ? "Say hi to your bot's lead." : "Add a bot and say hi to its lead."} The rest waits under More in ${settingsPath(cloud, "Setup guide")}.`
+            : leftLine(left)}
         </Text>
-        <StepSummary title="Ready" steps={ready} brief />
-        {waiting.length === 0 ? null : <StepSummary title={left === 0 ? "Later" : "Left"} steps={waiting} brief />}
+        <StepSummary items={main} />
         <div className={s.welcomeFoot}>
-          {left === 0 ? (
-            <Button variant="primary" size="md" onClick={() => (window.location.hash = "#/projects/add")}>
-              Add a bot
-            </Button>
-          ) : (
+          {left > 0 ? (
             <Button variant="primary" size="md" onClick={() => go(steps.find(isRequiredLeft)?.id ?? null)}>
               Back to setup
+            </Button>
+          ) : bot ? (
+            <Button variant="primary" size="md" onClick={() => (window.location.hash = "#/")}>
+              Open fleetd
+            </Button>
+          ) : (
+            <Button variant="primary" size="md" onClick={() => (window.location.hash = "#/projects/add")}>
+              Add a bot
             </Button>
           )}
         </div>
