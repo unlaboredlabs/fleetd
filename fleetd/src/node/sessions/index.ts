@@ -2433,9 +2433,15 @@ export class SessionService {
       const unread = failure.apiStatus === undefined && this.store.runs(id).some((r) => r.id === runId && r.status === "starting");
       if (unread && claude.sessionInUse(failure.message) && this.#resendRefused(id, live, runId)) return;
       // The agent's process ended for the subagent the turn before it ran (host/acp.ts): its message goes again at once,
-      // in a new one, as the same run.
+      // in a new one, as the same run. As often as that happens: each time a turn ran a subagent, not a retry's count.
       const waiting = this.store.runs(id).some((r) => r.id === runId && (r.status === "queued" || r.status === "starting"));
-      if (waiting && failure.message.includes(CLOSED_TEXT) && this.#resendRefused(id, live, runId)) return;
+      if (waiting && failure.message.includes(CLOSED_TEXT)) {
+        // Held as a retry only until it is sent (so the old process's exit doesn't close it out), never counted.
+        this.#retries.set(runId, 0);
+        live.closing = true;
+        this.#resend(id, runId, 0, true, undefined, true);
+        return;
+      }
       // A claude older than the flag: the start goes again, the rules in the message.
       if (unread && claude.promptFileUnknown(failure.message)) {
         this.#noPromptFile = true;
@@ -3168,8 +3174,8 @@ export class SessionService {
   }
 
   /** After `delayMs`, unless the run ended meanwhile, the session gets the run's message again (`unread`) or
-   * RETRY_MESSAGE, under a fresh uuid that maps back to the run. */
-  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string): void {
+   * RETRY_MESSAGE, under a fresh uuid that maps back to the run. `uncounted`: its retry entry goes once it is sent. */
+  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) {
@@ -3181,6 +3187,8 @@ export class SessionService {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         const uuid = crypto.randomUUID();
         await this.#dispatch(id, { Send: { run_id: uuid, text, mode: "plain" } }, [uuid, runId]);
+        // Sent: it runs as any message from here, and goes again the next time its process ends for a subagent.
+        if (uncounted) this.#retries.delete(runId);
       } catch (error) {
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
@@ -3208,7 +3216,9 @@ export class SessionService {
     const live = this.#live.get(id);
     if (!live || !queued) return { kind: "withdrawn", cancelled: false };
     const answered = new Promise<boolean>((resolve) => this.#withdrawWaiters.set(runId, resolve));
-    const cancelled = live.link.send({ Withdraw: { run_id: runId } })
+    // A run sent again (`#resend`) waits in the agent under its newest uuid.
+    const sentAs = [...live.aliases].findLast(([, run]) => run === runId)?.[0] ?? runId;
+    const cancelled = live.link.send({ Withdraw: { run_id: sentAs } })
       ? await Promise.race([answered, Bun.sleep(WITHDRAW_WAIT_MS).then(() => false)])
       : false;
     this.#withdrawWaiters.delete(runId);
