@@ -1,9 +1,5 @@
-import { Dialog as D } from "radix-ui";
-import { X } from "lucide-react";
-import type { ReactNode } from "react";
-import { cx } from "../lib/cx";
-import { Button } from "./Button";
-import s from "./Overlay.module.css";
+import { Suspense, useState, type ReactNode } from "react";
+import { preloadable, preloadWhenIdle } from "../lib/idle";
 
 export interface DialogProps {
   open?: boolean;
@@ -21,41 +17,23 @@ export interface DialogProps {
   wide?: boolean | "medium";
 }
 
-/** A modal dialog or side sheet: title, optional description, a scrolling body, a footer. Esc and the X close it. */
+const DialogPanel = preloadable(() => import("./DialogPanel").then((m) => m.DialogPanel));
+preloadWhenIdle(DialogPanel);
+/** Loads Radix's dialog now (a test that opens one at once). */
+export const preloadDialog = (): Promise<void> => DialogPanel.preload().then(() => undefined);
+
+/**
+ * A modal dialog or side sheet: title, optional description, a scrolling body, a footer. Esc and the X close it. Radix's
+ * dialog comes from its first opening on (it draws nothing while closed), so a closing one still plays its exit.
+ */
 export function Dialog(props: DialogProps) {
-  const { kind = "dialog" } = props;
-  return (
-    <D.Root {...(props.open !== undefined ? { open: props.open } : {})} {...(props.onOpenChange ? { onOpenChange: props.onOpenChange } : {})}>
-      {props.trigger ? <D.Trigger asChild>{props.trigger}</D.Trigger> : null}
-      <D.Portal>
-        <D.Overlay className={s.backdrop} />
-        <D.Content
-          className={cx(kind === "sheet" ? s.sheet : s.dialog, kind === "dialog" && props.wide === true && s.wide, kind === "dialog" && props.wide === "medium" && s.medium)}
-          {...(props.description ? {} : { "aria-describedby": undefined })}
-        >
-          <div className={s.dialogHead}>
-            <div className={s.dialogTitles}>
-              <D.Title className={s.dialogTitle} data-text="wrap">
-                {props.title}
-              </D.Title>
-              {props.description ? (
-                <D.Description className={s.dialogDescription} data-text="wrap">
-                  {props.description}
-                </D.Description>
-              ) : null}
-            </div>
-            <D.Close asChild>
-              <Button variant="quiet" iconOnly aria-label="Close" className={s.dialogClose}>
-                <X />
-              </Button>
-            </D.Close>
-          </div>
-          {props.children ? <div className={s.dialogBody}>{props.children}</div> : null}
-          {props.footer ? <div className={s.dialogFooter}>{props.footer}</div> : null}
-        </D.Content>
-      </D.Portal>
-    </D.Root>
-  );
+  const [opened, setOpened] = useState(props.open === true || props.trigger !== undefined);
+  if (props.open === true && !opened) setOpened(true);
+  return opened ? (
+    <Suspense fallback={null}>
+      <DialogPanel {...props} />
+    </Suspense>
+  ) : null;
 }
 
 /** A dialog that slides in from the right edge. */

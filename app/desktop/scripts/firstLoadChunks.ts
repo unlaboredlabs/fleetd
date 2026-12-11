@@ -9,6 +9,9 @@
 // - `icons`: the icons the first chat's modules import, in one file (each would be ~200 bytes of its own).
 // - `icons-later`: every other icon, in one file too, with the first later screen that draws one: left to Rolldown, an
 //   icon two later screens share was a file of its own, 17 requests of ~200 bytes once the chat had shown.
+// - `overlays`: Radix's tooltip, dropdown menu and popover, whose closed triggers the first chat draws, with the
+//   libraries they import, in one file. The overlays loaded on use (a dialog, a toast, a right-click menu) share them
+//   with it: left to Rolldown, each set of chunks sharing some of them was a file of its own, six in the first load.
 import type { Plugin } from "vite";
 
 /** Every icon of lucide-react's index, by each name it exports: `ChevronRight` → its module's path's end. */
@@ -35,6 +38,10 @@ const iconNames = (code: string): string[] | null => {
   return names;
 };
 
+/** Radix's overlays the first chat draws closed, whose triggers it renders, and the libraries Radix's overlays use. */
+const DRAWN_CLOSED = /[\\/]node_modules[\\/]@radix-ui[\\/]react-(tooltip|dropdown-menu|popover)[\\/]dist[\\/]index\.mjs$/u;
+const OVERLAYS = /[\\/]node_modules[\\/](@radix-ui|@floating-ui|react-remove-scroll|react-remove-scroll-bar|aria-hidden|use-sidecar|use-callback-ref|react-style-singleton|get-nonce|tslib)[\\/]/u;
+
 export interface FirstLoadChunks {
   /** The page's entry, from app/desktop. */
   readonly entry: string;
@@ -44,6 +51,7 @@ export interface FirstLoadChunks {
 
 export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
   const inApp = new Set<string>();
+  const overlays = new Set<string>();
   const firstIcons = new Set<string>();
   let allIcons = false;
   const plugin: Plugin = {
@@ -79,6 +87,9 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
       // The app's own module stays the chunk the page imports: captured in a group, Rolldown names its exports in the
       // group's chunk and leaves the import() a chunk that exports them undefined (1.2.14).
       for (const id of statics([appId])) if (id !== appId && !page.has(id) && !before.has(id)) inApp.add(id);
+      // From the packages themselves: through radix-ui's index every Radix package is reachable, used or not.
+      overlays.clear();
+      for (const id of statics(ids.filter((i) => DRAWN_CLOSED.test(i)))) if (OVERLAYS.test(id)) overlays.add(id);
 
       firstIcons.clear();
       allIcons = false;
@@ -110,6 +121,7 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
     { name: "icons-later", test: (id: string) => icon(id) !== null },
     // Only the modules found above: Rolldown's default would add their imports too, the page's own among them.
     { name: "main", test: (id: string) => inApp.has(id), includeDependenciesRecursively: false },
+    { name: "overlays", test: (id: string) => overlays.has(id), includeDependenciesRecursively: false },
   ];
   return { plugin, groups };
 };

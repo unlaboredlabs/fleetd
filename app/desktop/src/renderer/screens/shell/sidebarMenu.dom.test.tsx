@@ -3,10 +3,11 @@
 // in it: it is only in the bot's settings.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
-import { Toaster } from "../../ui/primitives/Toast";
+import { preloadContextMenu } from "../../ui/primitives/ContextMenu";
+import { preloadToasts, Toaster } from "../../ui/primitives/Toast";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import type { SidebarProject } from "./model";
 import type { Screen } from "./routes";
@@ -52,6 +53,9 @@ let host: HTMLDivElement;
 let root: Root;
 let went: Screen[];
 let calls: Array<{ tool: string; input: unknown }>;
+
+// The right-click menu and the toasts load on use: here, before a test opens one at once.
+beforeAll(() => Promise.all([preloadContextMenu(), preloadToasts()]));
 
 beforeEach(() => {
   copy.mockClear();

@@ -23,9 +23,10 @@ const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
  * session were read without zod and Medium and SemiBold came after the chat (W793), 383 KB / 22 once the app's shared
  * modules came as one chunk and the icons chunk held only the first chat's (scripts/firstLoadChunks.ts), 359 KB / 20
  * once New bot's flow, Get started's model and the chart card came after the chat, 366 KB / 23 with the page's first
- * script (src/web/first.ts) and the error reports (shared/errorReport.ts). A change that needs more moves what
- * the first chat doesn't draw out of it (a chunk loaded on use, or once the chat has shown: ui/lib/idle.ts), rather
- * than raising these.
+ * script (src/web/first.ts) and the error reports (shared/errorReport.ts), 390 KB / 21 by December, 380 KB / 23 once
+ * toasts, dialogs, right-click menus and checkboxes came on use (the first chat draws none open) and the overlays it
+ * does draw came as one file (scripts/firstLoadChunks.ts). A change that needs more moves what the first chat doesn't
+ * draw out of it (a chunk loaded on use, or once the chat has shown: ui/lib/idle.ts), rather than raising these.
  */
 const FIRST_LOAD_KB = 390;
 const FIRST_LOAD_FILES = 32;
@@ -45,6 +46,7 @@ const NOT_FIRST: ReadonlyArray<readonly [RegExp, string]> = [
   [/-(more|latin)-[\w-]+\.woff2$/u, "a font's symbols or extended Latin, loaded when the text uses them"],
   [/^MarkdownBody-[\w-]+\.js$/u, "the markdown parser, loaded once the chat has shown its plain words"],
   [/^GeistMono-/u, "the mono font, loaded when code or an id shows"],
+  [/^(ToastList|DialogPanel|ContextMenuPanel|SignInForm|Choice)-[\w-]+\.js$/u, "a toast, dialog, right-click menu or checkbox, loaded on use or once the chat has shown"],
 ];
 /** Each case: its <template>, what it draws first (named, or it comes a wave later), and what it never loads first. */
 const CASES = [
