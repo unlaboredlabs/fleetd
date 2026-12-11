@@ -41,7 +41,7 @@ import { authorLabel, ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
-import { shotsOf, viewerShots } from "./shots";
+import { foldImages, sentStrip, shotsOf, STRIP_BOX, stripsOf, viewerShots, type Shot } from "./shots";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
@@ -55,9 +55,18 @@ const TurnStamp = lazy(() => import("./TurnList"));
 const ImageViewerView = preloadable(() => import("./ImageViewer").then((m) => m.ImageViewer));
 const BotRelayView = preloadable(() => import("./BotRelay").then((m) => m.BotRelay));
 const MentionLineView = preloadable(() => import("./MentionLine").then((m) => m.MentionLine));
+// Several pictures' strip too: until it has come, its box, the same size, so nothing below it moves.
+const ImageStripView = preloadable(() => import("./ImageStrip").then((m) => m.ImageStrip));
 preloadWhenIdle(ImageViewerView);
+preloadWhenIdle(ImageStripView);
 preloadWhenIdle(BotRelayView);
 preloadWhenIdle(MentionLineView);
+
+const ImageStrip = ({ project, shots }: { project: ProjectRef; shots: readonly Shot[] }) => (
+  <Suspense fallback={<div style={STRIP_BOX} />}>
+    <ImageStripView project={project} shots={shots} />
+  </Suspense>
+);
 
 /**
  * An attachment as a chip. A file name is a machine token (pasted-1.txt, receipt-dates.png): the code voice, cut to
@@ -130,6 +139,16 @@ function Attachment({ project, file }: { project: ProjectRef; file: AttachmentRe
   return file.mime.startsWith("image/") ? <ImageAttachment project={project} file={file} /> : <FileCard project={project} file={file} />;
 }
 
+/** What was sent with a message: two or more pictures fold into one strip ahead of the other files; one shows as itself. */
+function Attachments({ project, files, strip }: { project: ProjectRef; files: readonly AttachmentRef[]; strip: readonly Shot[] | undefined }) {
+  return (
+    <>
+      {strip !== undefined ? <ImageStrip project={project} shots={strip} /> : null}
+      {files.map((a) => (strip !== undefined && a.mime.startsWith("image/") ? null : <Attachment key={a.attachmentId} project={project} file={a} />))}
+    </>
+  );
+}
+
 /** A reply's bubbles enter a step apart, up to this many steps: a long one doesn't keep you waiting for its last. */
 const MAX_STEP = 5;
 
@@ -173,6 +192,8 @@ const BubbleLine = memo(function BubbleLine(props: {
   worked?: string | undefined;
   /** And the order its run closed, which the stamp opens with the run. */
   closed?: ChatClosed | undefined;
+  /** A run of image blocks this one stands for, folded into one strip. */
+  strip?: readonly Shot[] | undefined;
 }) {
   const { item, bubble, first, last, replies, mine } = props;
   const time = <span className={s.time}>{shortClock(item.at)}</span>;
@@ -238,11 +259,15 @@ const BubbleLine = memo(function BubbleLine(props: {
             jumbo && s.jumbo,
             shown && s.waited,
           )}
-          data-bubble={block ? bubble.block.kind : "text"}
+          data-bubble={props.strip !== undefined ? "images" : block ? bubble.block.kind : "text"}
           data-part={bubble.key}
           data-mentioned={!block && !bare && !mine && props.mentioned === true ? "" : undefined}
         >
-          {block ? <Block block={bubble.block} answer={props.answer} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} mentions={props.mentions} />}
+          {props.strip !== undefined && actions !== undefined ? (
+            <ImageStrip project={actions.project} shots={props.strip} />
+          ) : block ? (
+            <Block block={bubble.block} answer={props.answer} />
+          ) : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} mentions={props.mentions} />}
           {/* The reports its words link, each as its card: publishing one posts nothing in the chat by itself. */}
           {!block && !jumbo && !mine && actions !== undefined ? <LinkedReports project={actions.project} text={bubble.text} /> : null}
         </div>
@@ -327,6 +352,10 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   const box = useRef<HTMLDivElement>(null);
   useLooked(box, i.id);
   const shots = useMemo(() => shotsOf(i, bubbles), [i, bubbles]);
+  // A quote of your message over a bubble starts a stack of its own: a run of pictures folds only within one.
+  const lines = useMemo(() => foldImages(bubbles, (key) => lead && answersOf(i, key) !== undefined), [bubbles, lead, i]);
+  const sent = useMemo(() => sentStrip(i), [i]);
+  const strips = useMemo(() => stripsOf(lines, sent), [lines, sent]);
   // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
@@ -370,9 +399,11 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
         >
           <Suspense fallback={null}>
             <BotRelayView row={r} project={projectRef} enter={quote} copyText={fullText}>
-              {bubbles.map((b) => (
+              {lines.map(({ bubble: b, strip }) => (
                 <div key={b.key} className={s.relayPart}>
-                  {b.kind === "block" ? (
+                  {strip !== undefined ? (
+                    <ImageStrip project={projectRef} shots={strip} />
+                  ) : b.kind === "block" ? (
                     <Block block={b.block} answer={r.answered?.[b.key]} />
                   ) : (
                     <>
@@ -384,16 +415,14 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
               ))}
               {files ? (
                 <div className={s.attachments}>
-                  {i.attachments.map((a) => (
-                    <Attachment key={a.attachmentId} project={projectRef} file={a} />
-                  ))}
+                  <Attachments project={projectRef} files={i.attachments} strip={sent} />
                 </div>
               ) : null}
             </BotRelayView>
           </Suspense>
           {viewing !== undefined ? (
             <Suspense fallback={null}>
-              <ImageViewerView project={projectRef} shots={viewerShots(chatPictures?.(), shots, viewing)} at={viewing} onAt={setViewing} />
+              <ImageViewerView project={projectRef} shots={viewerShots(chatPictures?.(), shots, viewing, strips)} at={viewing} onAt={setViewing} />
             </Suspense>
           ) : null}
         </div>
@@ -427,11 +456,11 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
         ) : null}
         {/* Streaming, nothing yet: the bot stands in the reply's place saying it writes (WakeRow.tsx), never dots. */}
         {typing ? null : (
-          bubbles.map((b, n) => {
+          lines.map(({ bubble: b, strip }, n) => {
             const answers = lead ? answersOf(i, b.key) : undefined;
             // A quote between two bubbles ends the stack above it and starts the one below.
             const quoted = answers !== undefined;
-            const nextKey = bubbles[n + 1]?.key;
+            const nextKey = lines[n + 1]?.bubble.key;
             const breaksAfter = lead && nextKey !== undefined && answersOf(i, nextKey) !== undefined;
             return [
               answers !== undefined ? <AnswersQuote key={`answers:${b.key}`} answers={answers} after={n > 0} enter={quote} /> : null,
@@ -440,7 +469,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
                 item={i}
                 bubble={b}
                 first={(r.run && n === 0) || quoted}
-                last={(r.end && n === bubbles.length - 1 && !files) || breaksAfter}
+                last={(r.end && n === lines.length - 1 && !files) || breaksAfter}
                 replies={replies}
                 answer={r.answered?.[b.key]}
                 enter={enter}
@@ -449,18 +478,17 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
                 mine={mine}
                 mentioned={r.mentionedMe}
                 mentions={markdownMentions}
-                receipt={mine && n === bubbles.length - 1 ? mineLatest : undefined}
-                worked={n === bubbles.length - 1 ? r.worked : undefined}
-                closed={n === bubbles.length - 1 ? i.message?.closed : undefined}
+                receipt={mine && n === lines.length - 1 ? mineLatest : undefined}
+                worked={n === lines.length - 1 ? r.worked : undefined}
+                closed={n === lines.length - 1 ? i.message?.closed : undefined}
+                strip={strip}
               />,
             ];
           })
         )}
         {files && actions !== undefined ? (
           <div className={cx(s.attachments, tail.className)} style={tail.style}>
-            {i.attachments.map((a) => (
-              <Attachment key={a.attachmentId} project={actions.project} file={a} />
-            ))}
+            <Attachments project={actions.project} files={i.attachments} strip={sent} />
           </div>
         ) : null}
         {botMentions.length > 0 || humanOrigin !== undefined ? (
@@ -480,7 +508,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
         {mine && actions !== undefined ? <MessageReceipt project={actions.project} item={i} latest={mineLatest} /> : null}
         {viewing !== undefined && actions !== undefined ? (
           <Suspense fallback={null}>
-            <ImageViewerView project={actions.project} shots={viewerShots(chatPictures?.(), shots, viewing)} at={viewing} onAt={setViewing} />
+            <ImageViewerView project={actions.project} shots={viewerShots(chatPictures?.(), shots, viewing, strips)} at={viewing} onAt={setViewing} />
           </Suspense>
         ) : null}
       </div>
