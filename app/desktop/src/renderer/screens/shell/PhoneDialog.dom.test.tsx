@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentKeyInfo, PairCodeCreateOutput, PeopleListOutput } from "../../../shared/contracts";
 import type { PhoneLinkOutcome } from "../../../shared/cloud";
 import { UiProvider } from "../../ui";
-import { PhoneDialog, RENEWALS } from "./PhoneDialog";
+import { lifeLeft, PhoneDialog, RENEWALS } from "./PhoneDialog";
 
 type Hub = { id: string; label: string; cloud?: true; codePaired?: true };
 const world: { hub: Hub; people: PeopleListOutput | undefined; paired: unknown[] } = vi.hoisted(() => ({ hub: { id: "acme", label: "acme" }, people: undefined, paired: [] }));
@@ -150,4 +150,14 @@ it("on a self-hosted hub, shows its pairing code with how long it lasts, and ask
   expect(minted).toEqual([]);
   expect(text()).toContain("Scan with the fleetd app on your phone, or its camera.");
   expect(text()).toContain("Works once, for 15 more minutes");
+});
+
+it("reads a code's end by this computer's clock, and a clock that's off as a fresh two minutes", () => {
+  expect(lifeLeft("2026-12-11T10:31:30.000Z", NOW)).toBe(90_000);
+  expect(lifeLeft("2026-12-11T10:45:00.000Z", NOW)).toBe(15 * 60_000);
+  // Ahead of the cloud's clock: the code would read as run out on arrival.
+  expect(lifeLeft("2026-12-11T10:20:00.000Z", NOW)).toBe(2 * 60_000);
+  // Behind it by an hour: not good for an hour.
+  expect(lifeLeft("2026-12-11T11:32:00.000Z", NOW)).toBe(2 * 60_000);
+  expect(lifeLeft("not a time", NOW)).toBe(2 * 60_000);
 });

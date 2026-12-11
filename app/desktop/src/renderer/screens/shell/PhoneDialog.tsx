@@ -19,6 +19,19 @@ import p from "./phone.module.css";
 export const RENEWALS = 4;
 /** A fresh code comes this long before the shown one runs out, so the one on screen always works. */
 const EARLY_MS = 5_000;
+/** A cloud code's life, as fleetd cloud mints it (GRANT_TTL_MS there). */
+const CLOUD_LIFE_MS = 2 * 60_000;
+/** Longer than any code lives (a hub's are 15 minutes): an end further off is a clock that's wrong. */
+const LONGEST_MS = 16 * 60_000;
+
+/**
+ * How long the code shown has left, by this computer's clock. A clock a few minutes off would read a cloud code as
+ * run out on arrival, or as good for hours: an end that isn't within a code's life is read as a fresh two minutes.
+ */
+export const lifeLeft = (expiresAt: string, now: number): number => {
+  const left = Date.parse(expiresAt) - now;
+  return left > 0 && left <= LONGEST_MS ? left : CLOUD_LIFE_MS;
+};
 
 type Code = { readonly link: string; readonly expiresAt: string; readonly renews: boolean };
 type State =
@@ -86,7 +99,7 @@ function PhoneBody({ onClose }: { onClose: () => void }) {
   const shown = state.phase === "shown" ? state : null;
   useEffect(() => {
     if (shown === null || paired !== undefined) return;
-    const left = Date.parse(shown.code.expiresAt) - Date.now();
+    const left = lifeLeft(shown.code.expiresAt, Date.now());
     const again = shown.code.renews && shown.renewed < RENEWALS;
     const timer = setTimeout(() => (again ? show(shown.renewed + 1) : setState({ phase: "ranOut" })), Math.max(0, again ? left - EARLY_MS : left));
     return () => clearTimeout(timer);
