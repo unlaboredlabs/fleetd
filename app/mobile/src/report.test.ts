@@ -1,7 +1,7 @@
 // The phone's report geometry: which x labels draw (never two on top of each other, the newest always), where a
 // finger lands, when end labels give way to the legend, a bar's rounded data end, and a range chip's slice.
 import { describe, expect, it } from "vitest";
-import { barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, textWidth, valueExtent, type ReportChart } from "./report";
+import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, textWidth, valueExtent, type ReportChart } from "./report";
 
 const TICK = 11;
 
@@ -98,5 +98,33 @@ describe("a chart's data", () => {
     const last = lastPoints(chart, 2);
     expect(last.x).toEqual(["c", "d"]);
     expect(last.series.map((s) => s.values)).toEqual([[3, 4], [30, 40]]);
+  });
+});
+
+describe("the value axis", () => {
+  const line = (values: number[]): ReportChart => {
+    const parsed = parseReportBlock("chart", JSON.stringify({ chart: "line", x: values.map((_, i) => String(i)), series: [{ name: "p95", values }] }));
+    if (!parsed.ok || parsed.block.kind !== "chart") throw new Error("the shared validator refused a good chart");
+    return parsed.block;
+  };
+
+  it("lets a line whose values all sit high start above 0, as the desktop's", () => {
+    const high = line([410, 420, 405, 430]);
+    expect(valueExtent(high)).toEqual({ min: 405, max: 430 });
+    expect(axisFromZero(high, valueExtent(high))).toBe(false);
+  });
+
+  it("starts a line near 0, and every bar or area, at 0", () => {
+    const low = line([10, 40, 25]);
+    expect(axisFromZero(low, valueExtent(low))).toBe(true);
+    const bars: ReportChart = { ...line([410, 420]), chart: "bar" };
+    expect(axisFromZero(bars, valueExtent(bars))).toBe(true);
+  });
+
+  it("prints a unit over the axis only when its ticks don't carry it", () => {
+    expect(axisUnit("ms")).toBe("ms");
+    expect(axisUnit("$")).toBeUndefined();
+    expect(axisUnit("%")).toBeUndefined();
+    expect(axisUnit(undefined)).toBeUndefined();
   });
 });

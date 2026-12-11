@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Svg, { Circle, Line, Path } from "react-native-svg";
-import { along, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, textWidth, valueExtent, type ReportChart } from "../../report";
+import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, textWidth, valueExtent, type ReportChart } from "../../report";
 import { space, type } from "../../theme";
 import type { Inline } from "../../markdown";
 import { haptics } from "../haptics";
@@ -26,6 +26,8 @@ const BAR_MAX = 24;
 const GAP = 2;
 const RADIUS = 4;
 const END_GAP = 16;
+/** Room over the plot for the unit, when its ticks don't carry it. */
+const UNIT_ROOM = 16;
 
 const cellText = (text: string): Inline[] => [{ t: "text", text }];
 
@@ -115,10 +117,13 @@ function Plot({ c, labels, colors, width }: PlotProps) {
   const n = c.x.length;
   const bar = c.chart === "bar";
   const ext = valueExtent(c);
-  const ticks = niceTicks(ext.min, ext.max);
+  const ticks = niceTicks(ext.min, ext.max, 4, axisFromZero(c, ext));
   const lo = ticks[0] ?? 0;
   const hi = ticks[ticks.length - 1] ?? 1;
-  const tickText = ticks.map((v) => formatTick(v, c.unit));
+  // Every tick in one suffix (0, 5K, 10K; never 5,000 beside 10K), as the desktop's.
+  const scale = Math.max(...ticks.map(Math.abs));
+  const tickText = ticks.map((v) => formatTick(v, c.unit, scale));
+  const unit = axisUnit(c.unit);
   const left = Math.max(...tickText.map((s) => textWidth(s, TICK))) + 12;
 
   // End labels on lines and areas, ≤ 4 series, where they don't collide: the right gutter is theirs.
@@ -195,7 +200,7 @@ function Plot({ c, labels, colors, width }: PlotProps) {
     <Scrub
       onPoint={(px) => pick(px, false)}
       onTap={(px) => pick(px, true)}
-      style={{ height: PLOT_H + X_ROOM, marginTop: space.md }}
+      style={{ height: PLOT_H + X_ROOM, marginTop: unit === undefined ? space.md : space.md + UNIT_ROOM }}
     >
       <View
         accessible
@@ -216,6 +221,11 @@ function Plot({ c, labels, colors, width }: PlotProps) {
             ? c.series.map((_, j) => <Circle key={`h${String(j)}`} cx={x(at)} cy={y(tops[j]?.[at] ?? 0)} r={4} fill={colors[j] ?? ""} stroke={look.card} strokeWidth={2} />)
             : null}
         </Svg>
+        {unit === undefined ? null : (
+          <Text maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.unit, { color: t.quiet }]}>
+            {unit}
+          </Text>
+        )}
         {ticks.map((v, i) => (
           <Text key={v} numberOfLines={1} maxFontSizeMultiplier={1} style={[styles.tick, styles.yTick, { color: t.quiet, top: y(v) - 7, width: left - 6 }]}>
             {tickText[i]}
@@ -324,7 +334,7 @@ function Bars({ c, labels, colors, width }: PlotProps) {
             ))
           : null}
         {ticks.map((v) => {
-          const s = formatTick(v, c.unit);
+          const s = formatTick(v, c.unit, hi);
           const w = textWidth(s, TICK) + 8;
           return (
             <Text key={v} maxFontSizeMultiplier={1} style={[styles.tick, styles.xTick, { color: t.quiet, left: Math.min(left + sx(v) - w / 2, width - w), width: w, top: n * rowH + 6 }]}>
@@ -381,6 +391,7 @@ function Readout({ title, rows, unit, total, shape, anchor, width, top = 0 }: { 
 const styles = StyleSheet.create({
   controls: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.sm, flexWrap: "wrap" },
   tick: { position: "absolute", fontSize: TICK, lineHeight: 14, fontVariant: ["tabular-nums"] },
+  unit: { position: "absolute", left: 0, top: -UNIT_ROOM - 4, fontSize: 12, lineHeight: 14 },
   yTick: { left: 0, textAlign: "right" },
   xTick: { textAlign: "center" },
   end: { width: 200 },
