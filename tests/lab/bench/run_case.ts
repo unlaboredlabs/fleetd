@@ -403,6 +403,16 @@ export const parseScore = (text: string): { score: number; why: string } | undef
   }
 };
 
+/**
+ * What the train does with the branch's head after a round sent it back: "review" a head it hasn't reviewed (the first
+ * push, or the writer's fix), "recheck" the same head when only its check was missing, or "stop" (no new push: the PR
+ * stays blocked). A head's check can pass after it was pushed only where it is the pre-push gate's record (`gate`):
+ * a node's backup push (fleetd/src/node/worktree/autopush.ts) goes out without the gate, and the writer's own push after
+ * `scripts/check.sh` then finds nothing to push, while the train runs CI on the same head again.
+ */
+export const afterSendBack = (sha: string, reviewed: string | undefined, checkOnly: boolean, gate: boolean): "review" | "recheck" | "stop" =>
+  sha !== reviewed ? "review" : checkOnly && gate ? "recheck" : "stop";
+
 const judgePrompt = (c: Case, merged: string, replay: string) =>
   `Judge how close a change is to the one that really merged for the same brief. Read both diffs, whole: what merged is ${merged}; the change to judge is ${replay}. Don't change, commit or push anything, and don't run the tests: judge by reading.\n` +
   `Score 0 to 10 how much of what the merged change achieves for the brief the judged change achieves too, by behavior, not by its lines: 10 does all of it (another way of doing the same counts in full), 5 about half, 0 none or something else. A part the brief asks for that the merged change left out doesn't count against it; harm the merged change doesn't do (a regression, a broken flow) costs points.\n` +
@@ -485,7 +495,7 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
     });
     const ref = { machineId: "bench", projectId: added.projectId as string };
     if (variant.projectSet !== undefined) await must("project_set", { ...ref, ...variant.projectSet });
-    for (const [pid, text] of Object.entries(variant.prompts ?? {})) await must("prompt_set", { id: pid, text, scope: "workspace" });
+    for (const [pid, text] of Object.entries(variant.prompts ?? {})) await must("prompt_set", { id: pid, text, scope: "global" });
     const lead = leadOf(m, { HOME: m.homeInside, PATH: m.env.PATH!, TMPDIR: m.env.TMPDIR!, FLEETD_NODE_SOCK: path.join(nodeHome, "node.sock") });
     const leadMust = (name: string, args: Record<string, unknown>) => {
       const out = lead(name, args);
@@ -579,17 +589,22 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
     const reviewer = await promptText(callTool, "review.reviewer");
     const fix = await promptText(callTool, "pr.fix");
     const earlier: Array<string> = [];
+    const checkOf = async (sha: string, round: number) =>
+      CHECK[c.repo] === undefined ? gateRecorded(m.root, sha, path.join(dir, "logs", "gate.log")) : await runCheck(m, sha, CHECK[c.repo]!, path.join(dir, "logs", `check-${round}.log`));
+    let checkOnly = false;
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       const head = latest();
       if (head === undefined) break;
       const [branch, sha] = head;
-      if (sha === pushedHead) {
-        // The writer didn't push a fix: the train would review nothing new, and the PR stays blocked.
-        break;
+      const next = afterSendBack(sha, pushedHead, checkOnly, CHECK[c.repo] === undefined);
+      if (next === "recheck") {
+        checkPassed = await checkOf(sha, round);
+        say(id, `round ${round}: the same head ${sha.slice(0, 10)}, check ${checkPassed ? "passed" : "not passed"}`);
       }
+      if (next !== "review") break;
       pushedHead = sha;
       git(m.root, "fetch", "-q", "origin", `+refs/heads/*:refs/remotes/origin/*`);
-      checkPassed = CHECK[c.repo] === undefined ? gateRecorded(m.root, sha, path.join(dir, "logs", "gate.log")) : await runCheck(m, sha, CHECK[c.repo]!, path.join(dir, "logs", `check-${round}.log`));
+      checkPassed = await checkOf(sha, round);
       say(id, `round ${round}: ${branch} at ${sha.slice(0, 10)}, check ${checkPassed ? "passed" : "not passed"}`);
       const review = await readAgent(`Review round ${round}: ${c.title}`, reviewPrompt(reviewer, c, branch, sha, round, earlier), REVIEWER);
       const verdict = parseVerdict(review.text);
@@ -598,7 +613,8 @@ export async function runCase(c: Case, variant: Variant, rep: number, dir: strin
       say(id, `round ${round}: ${verdict === undefined ? "no verdict" : `${blocking.length} blocking`}`);
       if (verdict !== undefined && blocking.length === 0 && checkPassed) break;
       if (round === MAX_ROUNDS) break;
-      const findings = verdict !== undefined && blocking.length === 0 ? ["The repo's check hasn't passed on the pushed tree."] : blocking;
+      checkOnly = verdict !== undefined && blocking.length === 0;
+      const findings = checkOnly ? ["The repo's check hasn't passed on the pushed tree."] : blocking;
       earlier.push(...findings);
       leadMust("message_agent", { taskId: writerId, message: fixPrompt(fix, branch, findings) });
       t = await settle(writerId, FIX_TURN_MS, String(t.result?.at ?? ""));

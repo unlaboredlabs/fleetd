@@ -2,6 +2,8 @@
 //
 //   npm run bench:freeze --prefix tests/lab [-- --size 50 --cloud 10]
 //
+// With `-- --keep` it reads the history again but keeps the frozen cases and their order.
+//
 // Run it in a fleetd agent of the bot (it reads past orders through the agent's own node, `agents`) with a gh login
 // that reads both repos. It takes the writers whose one PR merged, reads what happened to each (the reviews it took,
 // whether one blocked it, a revert, a later "Fixes a bug from: #<pr>"), keeps the briefs a throwaway hub with local
@@ -12,8 +14,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { areaOf, BENCH_HOME, type Case, CASES_REPORT, casesReport, GITHUB, type History, isTest, notReplayable, type Repo, saveCases, scrub, sizeOf } from "./cases.ts";
+import { areaOf, BENCH_HOME, type Case, CASES_REPORT, casesIntro, GITHUB, type History, isTest, loadCases, notReplayable, type Repo, saveCases, scrub, sizeOf } from "./cases.ts";
+import { roundsOf } from "./history.ts";
 import { inAgent, nodeTool } from "./node.ts";
+import { publishData } from "./reports.ts";
 import { ensureMirror, git, hasCommit, mirrorDir } from "./repos.ts";
 
 const { values: opts } = parseArgs({
@@ -22,6 +26,8 @@ const { values: opts } = parseArgs({
     cloud: { type: "string", default: "10" },
     /** Read GitHub's PR lists again even when today's are kept. */
     refresh: { type: "boolean", default: false },
+    /** Read the history again, but keep the frozen cases and their order: a run going on samples them. */
+    keep: { type: "boolean", default: false },
     /** Write the cases here only, not to the report. */
     "no-publish": { type: "boolean", default: false },
   },
@@ -140,19 +146,7 @@ const PROFILES: Record<string, { model: string; reasoning: string }> = {
   fable: { model: "claude-fable-5-2", reasoning: "high" },
 };
 
-const PASSED = /\b(?:no blocking|nothing blocking|0 blocking|zero blocking|no findings|refuted|not blocking|approve[sd]?\b(?! with changes)|lgtm)/iu;
-const BLOCKED =
-  /^\W*blocking\b|\b(?:upheld,? blocking|changes? (?:requested|needed|required)|request(?:ing)? changes|(?:[1-9]\d*|one|two|three|four|five) blocking|blocking findings?:|do not merge|not ready to merge)/iu;
-
-/** A finished review's verdict, read from the words it ended with (the hub keeps no other): pass, block, or undefined
- * when they say neither (a review cut off by an error). */
-export const verdictOf = (tail: string): "pass" | "block" | undefined => {
-  const words = tail.trim().replace(/^checking:[^\n]*\n+/iu, "").slice(0, 600);
-  const blocked = BLOCKED.exec(words);
-  const passed = PASSED.exec(words);
-  if (blocked && (!passed || blocked.index < passed.index)) return "block";
-  return passed ? "pass" : undefined;
-};
+const outcomeOf = (h: History) => (h.reverted || h.brokeLater.length > 0 ? "broke" : h.mergedClean ? "clean" : "fixed");
 
 const main = async () => {
   if (!inAgent()) throw new Error("run the freeze in a fleetd agent of the bot: it reads past orders through the agent's node");
@@ -243,12 +237,12 @@ const main = async () => {
       }
       const ws = task.workstreamId ? await workstreamOf(task.workstreamId) : [];
       const url = `https://github.com/${GITHUB[repo]}/pull/${pr.number}`;
-      const verdicts = ws
-        .filter((t) => t.kind === "review" && (t.pr === url || t.result?.prUrl === url) && t.state === "done")
-        .map((t) => verdictOf(t.result?.tail ?? ""))
-        .filter((v) => v !== undefined);
-      const reviews = verdicts;
-      const blocked = verdicts.filter((v) => v === "block");
+      const rounds = roundsOf(
+        ws
+          .filter((t) => t.kind === "review" && (t.pr === url || t.result?.prUrl === url) && t.state === "done")
+          .map((t) => ({ taskId: t.taskId, title: t.title, prompt: t.prompt, tail: t.result?.tail ?? "" })),
+      );
+      const blocked = rounds.filter((v) => v === "block");
       const diff = git(mirror, "show", "--format=", "--no-renames", landedAs.sha);
       const files = numstat.map((f) => f.file);
       const history: History = {
@@ -263,14 +257,14 @@ const main = async () => {
           paths: files,
           sha256: createHash("sha256").update(diff).digest("hex"),
         },
-        reviewRounds: reviews.length,
+        reviewRounds: rounds.length,
         blockedRounds: blocked.length,
-        mergedClean: reviews.length <= 1 && blocked.length === 0,
+        mergedClean: rounds.length <= 1 && blocked.length === 0,
         reverted: reverted.has(landedAs.sha),
         brokeLater: brokeLater.get(pr.number) ?? [],
         writerMinutes: task.startedAt && task.endedAt ? Math.round((Date.parse(task.endedAt) - Date.parse(task.startedAt)) / 60_000) : 0,
       };
-      const outcome = history.reverted || history.brokeLater.length > 0 ? "broke" : history.mergedClean ? "clean" : "fixed";
+      const outcome = outcomeOf(history);
       found.push({
         id: `${repo}#${pr.number}`,
         repo,
@@ -287,7 +281,10 @@ const main = async () => {
     }
   }
   log(`replayable: ${found.length}; left out: ${[...skipped].map(([w, n]) => `${w} ${n}`).join(", ")}`);
-  const cases = pick(found, SIZE, CLOUD);
+  const cases = opts.keep
+    ? // The frozen cases in their order, each with what was read of it now (a case not found again stays as it was).
+      loadCases().cases.map((c) => found.find((f) => f.id === c.id) ?? { ...c, outcome: outcomeOf(c.history) })
+    : pick(found, SIZE, CLOUD);
   const set = { frozenAt: new Date().toISOString(), cases: cases.map(({ outcome: _, ...c }) => c) };
   saveCases(set);
   log(`froze ${set.cases.length} cases in ${path.join(BENCH_HOME, "cases.json")}`);
@@ -295,7 +292,7 @@ const main = async () => {
     [...cases.reduce((m, c) => m.set(key(c), (m.get(key(c)) ?? 0) + 1), new Map<string, number>())].map(([k, n]) => `${k} ${n}`).join(", ");
   log(`  repos: ${tally((c) => c.repo)}\n  sizes: ${tally((c) => c.size)}\n  outcomes: ${tally((c) => c.outcome)}\n  areas: ${tally((c) => c.area)}`);
   if (!opts["no-publish"]) {
-    await nodeTool("artifact_publish", { name: CASES_REPORT, title: "The bench's cases (private)", format: "md", content: casesReport(set) });
+    await publishData(CASES_REPORT, "The bench's cases (private)", casesIntro(set), set);
     log(`published the ${CASES_REPORT} report`);
   }
 };

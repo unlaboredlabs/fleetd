@@ -14,8 +14,9 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { card, estimate } from "./card.ts";
-import { BASELINE_CARD, BASELINE_DATA, BENCH_HOME, type Case, CASES_FILE, CASES_REPORT, casesFromReport, loadCases, sampleOf } from "./cases.ts";
-import { inAgent, nodeTool } from "./node.ts";
+import { BASELINE_CARD, BASELINE_DATA, BENCH_HOME, type Case, CASES_FILE, CASES_REPORT, type CaseSet, loadCases, sampleOf } from "./cases.ts";
+import { inAgent } from "./node.ts";
+import { publishData, publishReport, readData } from "./reports.ts";
 import { ensureMirror } from "./repos.ts";
 import { type RunResult, runCase, stopAll, type Variant } from "./run_case.ts";
 
@@ -34,15 +35,8 @@ const { values: args } = parseArgs({
 
 const say = (line: string) => process.stdout.write(`${line}\n`);
 
-const readReport = async (name: string): Promise<string | undefined> => {
-  if (!inAgent()) return undefined;
-  try {
-    const out = await nodeTool("artifact_read", { name });
-    return String(out.content ?? out.artifact?.content ?? "");
-  } catch {
-    return undefined;
-  }
-};
+/** The bot's report of the bench's data `name` (reports.ts), outside a fleetd agent none. */
+const readReport = async <T>(name: string): Promise<T | undefined> => (inAgent() ? await readData<T>(name) : undefined);
 
 const variant: Variant = args.variant === undefined ? { name: "baseline" } : (JSON.parse(fs.readFileSync(args.variant, "utf8")) as Variant);
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(variant.name)) throw new Error(`the variant's name must be lowercase words joined by hyphens, got ${JSON.stringify(variant.name)}`);
@@ -56,9 +50,9 @@ if (![runs, sampleSize, parallel].every((n) => Number.isInteger(n) && n > 0)) th
 let all: ReadonlyArray<Case>;
 if (fs.existsSync(CASES_FILE)) all = loadCases().cases;
 else {
-  const text = await readReport(CASES_REPORT);
-  if (text === undefined) throw new Error(`no cases: neither ${CASES_FILE} nor the ${CASES_REPORT} report (run npm run bench:freeze first)`);
-  all = casesFromReport(text).cases;
+  const set = await readReport<CaseSet>(CASES_REPORT);
+  if (set === undefined) throw new Error(`no cases: neither ${CASES_FILE} nor the ${CASES_REPORT} report (run npm run bench:freeze first)`);
+  all = set.cases;
 }
 const picked = args.cases === undefined ? sampleOf(all, sampleSize) : args.cases.split(",").map((id) => all.find((c) => c.id === id.trim()) ?? (() => { throw new Error(`no case ${id}`); })());
 
@@ -163,8 +157,7 @@ const results = [...latest.values()].filter((r) => picked.some((c) => c.id === r
 let against: Array<RunResult> | undefined;
 if (!baseline) {
   const local = path.join(BENCH_HOME, "baseline.jsonl");
-  const report = fs.existsSync(local) ? undefined : await readReport(BASELINE_DATA);
-  against = fs.existsSync(local) ? readResults(local) : report === undefined ? undefined : (JSON.parse(/```json\n([\s\S]*?)\n```/u.exec(report)?.[1] ?? "[]") as Array<RunResult>);
+  against = fs.existsSync(local) ? readResults(local) : await readReport<Array<RunResult>>(BASELINE_DATA);
   if (against === undefined) say(`No baseline runs (${local} or the ${BASELINE_DATA} report): the card has no headline.`);
 }
 const command = `npm run bench --prefix tests/lab --${args.variant === undefined ? "" : ` --variant ${path.basename(args.variant)}`} ${args.cases === undefined ? `--sample ${picked.length}` : `--cases '${args.cases}'`} --runs ${runs} --yes`;
@@ -176,15 +169,15 @@ if (baseline) fs.writeFileSync(path.join(BENCH_HOME, "baseline.jsonl"), results.
 
 if (!args["no-publish"] && inAgent()) {
   const name = baseline ? BASELINE_CARD : `bench-${variant.name}`;
-  await nodeTool("artifact_publish", { name, title: baseline ? "Bench: today's setup (the baseline)" : `Bench: ${variant.name} against the baseline`, format: "md", content: text });
+  await publishReport(name, baseline ? "Bench: today's setup (the baseline)" : `Bench: ${variant.name} against the baseline`, text);
   say(`Published the card as artifact:${name}`);
   if (baseline) {
-    await nodeTool("artifact_publish", {
-      name: BASELINE_DATA,
-      title: "Bench: the baseline's runs (data)",
-      format: "md",
-      content: `# The baseline's runs\n\nEvery replay of the baseline card's run, which a variant's card is compared against (tests/lab/bench/bench.ts).\n\n\`\`\`json\n${JSON.stringify(results)}\n\`\`\`\n`,
-    });
+    await publishData(
+      BASELINE_DATA,
+      "Bench: the baseline's runs (data)",
+      `# The baseline's runs\n\n${results.length} replays: the baseline card's (artifact:${BASELINE_CARD}), which a variant's card is compared against (tests/lab/bench/bench.ts).`,
+      results,
+    );
     say(`Published its runs as artifact:${BASELINE_DATA}`);
   }
 } else say(`Card written to ${path.join(runDir, "card.md")}${inAgent() ? "" : " (not inside a fleetd agent: nothing published)"}.`);

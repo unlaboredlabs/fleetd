@@ -11,7 +11,9 @@ import { test } from "node:test";
 import { card, compare, estimate, FIRST_GUESS, headline, summarize } from "./card.ts";
 import { type Case, notReplayable, sampleOf, scrub } from "./cases.ts";
 import { groupOf, passedIn } from "./hidden_tests.ts";
-import { fixPrompt, parseScore, parseVerdict, reviewPrompt, type RunResult, nodeDirName, sandboxFor, transcriptUsage } from "./run_case.ts";
+import { roundsOf, verdictOf } from "./history.ts";
+import { dataReports, publishData, publishReport, readData, type Tool } from "./reports.ts";
+import { afterSendBack, fixPrompt, parseScore, parseVerdict, reviewPrompt, type RunResult, nodeDirName, sandboxFor, transcriptUsage } from "./run_case.ts";
 
 const usage = (tokens: number, costUsd: number) => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: tokens, cacheWriteTokens: 0, costUsd });
 const run = (caseId: string, rep: number, over: Partial<RunResult> = {}): RunResult => ({
@@ -230,6 +232,120 @@ test("notReplayable: hard prerequisites only, not a passing mention", () => {
   assert.equal(notReplayable("Start with wait_ci on #12."), "waits on a PR");
   assert.equal(notReplayable("Then use request_sign_in on the dashboard."), "needs a sign-in");
   assert.equal(notReplayable("Make the hub's deploy step retry; the iPhone app shows it."), undefined);
+});
+
+/**
+ * The bot's reports as the hub keeps them for a task (fleetd/src/hub/artifacts/index.ts): a read returns 64 KB of one
+ * at most, cut with a note; a publish over a version the task hasn't read is refused.
+ */
+const reportStore = () => {
+  const versions = new Map<string, Array<string>>();
+  const seen = new Map<string, number>();
+  const refuse = (code: string, message: string) => Promise.reject(Object.assign(new Error(message), { code }));
+  const tool: Tool = async (op, args) => {
+    const name = String(args.name);
+    const all = versions.get(name) ?? [];
+    if (op === "artifact_read") {
+      if (all.length === 0) return refuse("not_found", `No artifact ${name} in this bot.`);
+      seen.set(name, all.length);
+      const content = all.at(-1)!;
+      const cap = 64 * 1024;
+      return content.length > cap ? { content: `${content.slice(0, cap)}\n\n[cut at 64 KB of ${Math.round(content.length / 1024)} KB]`, truncated: true } : { content };
+    }
+    if (all.length > 0 && (seen.get(name) ?? 0) < all.length) return refuse("invalid", `Not published: ${name} has version ${all.length}, which you haven't read.`);
+    versions.set(name, [...all, String(args.content)]);
+    seen.set(name, all.length + 1);
+    return { version: all.length + 1 };
+  };
+  /** Another task: it has read nothing yet. */
+  const newTask = () => seen.clear();
+  return { tool, versions, newTask };
+};
+
+test("reports: data past artifact_read's 64 KB goes in parts and reads back whole; each name read before it's published", async () => {
+  // About 140 KB of JSON that gzip can't shrink much, like 50 cases' briefs: more than one part.
+  const value = { frozenAt: "2026-12-11T00:00:00Z", cases: Array.from({ length: 50 }, (_, i) => ({ id: `fleetd#${i}`, brief: randomText(2_800, i) })) };
+  assert.ok(JSON.stringify(value).length > 128 * 1024);
+  const parts = dataReports("bench-cases", "# The bench's cases", value);
+  assert.ok(parts.length > 1);
+  assert.deepEqual(parts.map((p) => p.name).slice(0, 3), ["bench-cases", "bench-cases-2", "bench-cases-3"]);
+  for (const p of parts) assert.ok(p.content.length < 64 * 1024, `${p.name} is ${p.content.length} long`);
+
+  const store = reportStore();
+  assert.equal(await readData("bench-cases", store.tool), undefined);
+  // A report the old way, as one block: a publish over it reads it first.
+  store.versions.set("bench-cases", ["```json\n{}\n```"]);
+  await publishData("bench-cases", "The bench's cases", "# The bench's cases", value, store.tool);
+  assert.deepEqual(await readData("bench-cases", store.tool), value);
+  // Again, from a task that read none of them: still published.
+  store.newTask();
+  await publishData("bench-cases", "The bench's cases", "# The bench's cases", { ...value, frozenAt: "2026-12-12T00:00:00Z" }, store.tool);
+  assert.equal((await readData<typeof value>("bench-cases", store.tool))?.frozenAt, "2026-12-12T00:00:00Z");
+  await publishReport("bench-baseline", "Bench", "card 1", store.tool);
+  store.newTask();
+  await assert.rejects(store.tool("artifact_publish", { name: "bench-baseline", content: "unread" }), /haven't read/u);
+  await publishReport("bench-baseline", "Bench", "card 2", store.tool);
+  assert.deepEqual(store.versions.get("bench-baseline"), ["card 1", "card 2"]);
+
+  // A part from another publish, or one cut, is an error, never a part of the data.
+  store.versions.get("bench-cases-2")!.push(dataReports("bench-cases", "", { other: randomText(80_000, 7) })[1]!.content);
+  await assert.rejects(readData("bench-cases", store.tool), /aren't of one publish/u);
+  store.versions.get("bench-cases-2")!.push("x".repeat(70_000));
+  await assert.rejects(readData("bench-cases", store.tool), /came back cut/u);
+});
+
+/** `n` characters of text that doesn't repeat (gzip shrinks it by half at most), the same for the same seed. */
+function randomText(n: number, seed: number): string {
+  let x = seed + 1;
+  let out = "";
+  while (out.length < n) {
+    x = (x * 1_103_515_245 + 12_345) % 2_147_483_648;
+    out += x.toString(36);
+  }
+  return out.slice(0, n);
+}
+
+test("roundsOf: one round per head reviewed, a council's members and checkers together, a conflict review none", () => {
+  const head = (n: number) => String(n).repeat(40);
+  const review = (taskId: string, title: string, at: string | undefined, tail: string) => ({
+    taskId,
+    title,
+    prompt: at === undefined ? "Review pull request https://github.com/o/r/pull/1." : `Review pull request https://github.com/o/r/pull/1 at head ${at}. You are an independent reviewer.`,
+    tail,
+  });
+  // A council whose members raised findings its checker refuted: one round, passed.
+  assert.deepEqual(
+    roundsOf([
+      review("T1", "Checking: Faster lists", head(1), "Blocking: the cache never empties."),
+      review("T2", "Reviewing (Google Antigravity): Faster lists", head(1), "1 blocking finding: a race."),
+      review("T3", "Checking 2 findings on #1", head(1), "Both refuted: neither reproduces."),
+    ]),
+    ["pass"],
+  );
+  // Sent back once (its checker upheld one), passed on the writer's fix; a failed review and a conflict review don't count.
+  assert.deepEqual(
+    roundsOf([
+      review("T1", "Checking: Faster lists", head(1), "Blocking: the cache never empties."),
+      review("T2", "Checking a finding (Claude) at src/a.ts", head(1), "Upheld, blocking: the test fails."),
+      review("T3", "Checking: Faster lists", head(2), "No blocking findings."),
+      review("T4", "Checking: Faster lists", head(3), "error: the session ended"),
+      { ...review("T5", "Checking: Faster lists", head(4), "Blocking: the merge dropped a line."), prompt: `Review the conflict resolution in pull request https://github.com/o/r/pull/1 at head ${head(4)}.` },
+    ]),
+    ["block", "pass"],
+  );
+  // Reviews from before the prompt named its head: a round each.
+  assert.deepEqual(roundsOf([review("T1", "Checking PR #1", undefined, "LGTM"), review("T2", "Checking PR #1", undefined, "No findings.")]), ["pass", "pass"]);
+  assert.equal(verdictOf("Checking: Faster lists\n\nUpheld, blocking: it fails."), "block");
+});
+
+test("afterSendBack: a new head is reviewed; the same head checked again only when the check alone held it, at the gate", () => {
+  assert.equal(afterSendBack("a1", undefined, false, true), "review");
+  assert.equal(afterSendBack("b2", "a1", false, true), "review");
+  // Sent back for its check alone after a node's backup push: the writer ran the check, and its push found nothing new.
+  assert.equal(afterSendBack("a1", "a1", true, true), "recheck");
+  // Sent back with findings and no fix pushed, or a check the bench runs itself (the same tree, the same answer).
+  assert.equal(afterSendBack("a1", "a1", false, true), "stop");
+  assert.equal(afterSendBack("a1", "a1", true, false), "stop");
 });
 
 // A replay dir under the devbox user's home (an agent's TMPDIR is), which the sandbox hides with the rest of it.

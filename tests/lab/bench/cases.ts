@@ -45,10 +45,11 @@ export interface History {
   readonly mergedAt: string;
   /** The merged diff: its files, lines, test files and sha256 (of `git show --format= <merged>`). */
   readonly diff: { readonly files: number; readonly additions: number; readonly deletions: number; readonly tests: ReadonlyArray<string>; readonly paths: ReadonlyArray<string>; readonly sha256: string };
-  /** Reviews the PR took before it merged, and how many of them blocked it (sent it back to its writer). */
+  /** Review rounds the PR took before it merged (a round: every review of one head, a panel's or a council's members
+   * and their checkers together), and how many of them blocked it (sent it back to its writer). */
   readonly reviewRounds: number;
   readonly blockedRounds: number;
-  /** One review, which passed: merged with no fix. */
+  /** One review round, which passed: merged with no fix. */
   readonly mergedClean: boolean;
   /** A later commit on main reverted it. */
   readonly reverted: boolean;
@@ -71,15 +72,17 @@ export const saveCases = (set: CaseSet, file = CASES_FILE) => {
   fs.writeFileSync(file, `${JSON.stringify(set, null, 1)}\n`, { mode: 0o600 });
 };
 
-/** The report that holds the cases: their JSON in one fenced block, which `casesFromReport` reads back. */
-export const casesReport = (set: CaseSet) =>
-  `# The bench's cases\n\n${set.cases.length} past orders of this workspace, frozen ${set.frozenAt} by tests/lab/bench/freeze.ts, in sample order. Private: never copy them into a repo.\n\n\`\`\`json\n${JSON.stringify(set)}\n\`\`\`\n`;
-
-export const casesFromReport = (text: string): CaseSet => {
-  const body = /```json\n([\s\S]*?)\n```/u.exec(text)?.[1];
-  if (body === undefined) throw new Error(`${CASES_REPORT} holds no cases block`);
-  return JSON.parse(body) as CaseSet;
-};
+/** The words above the cases in their report (reports.ts holds the data): a person sees which orders they are. */
+export const casesIntro = (set: CaseSet) =>
+  [
+    "# The bench's cases",
+    "",
+    `${set.cases.length} past orders of this workspace, frozen ${set.frozenAt} by tests/lab/bench/freeze.ts, in sample order. Private: never copy them into a repo.`,
+    "",
+    "| Case | Size, area | Review rounds (blocked) | Merged clean |",
+    "|---|---|---|---|",
+    ...set.cases.map((c) => `| ${c.id} | ${c.size}, ${c.area} | ${c.history.reviewRounds} (${c.history.blockedRounds}) | ${c.history.mergedClean ? "yes" : "no"} |`),
+  ].join("\n");
 
 const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu,
