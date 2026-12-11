@@ -287,8 +287,9 @@ export type SessionCall =
   | { op: "vault_import_search"; personId: PersonId; query: string; kinds?: VaultKind[] }
   /** The models the workspace's key for `provider` (default `"claude"`) lists at its endpoint. */
   | { op: "claude_models"; provider?: AiCompany }
-  /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login. */
-  | { op: "model_test"; provider: AiCompany; model: string }
+  /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login; OpenAI's
+   * with `personId` on that person's ChatGPT sign-in held there (CAP_MODEL_TEST_SIGNIN). */
+  | { op: "model_test"; provider: AiCompany; model: string; personId?: PersonId }
   | { op: "project_worktrees"; projectId: ProjectId }
   /** The checkout's computer image for `setup` (its repo's): one due starts building, `rebuild` builds it again. */
   | { op: "project_image"; projectId: ProjectId; setup: WorktreeSetup; rebuild?: boolean; base?: string }

@@ -1466,7 +1466,7 @@ export class SessionService {
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
-      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha);
+      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
       const sha = prHead ?? ((ws.head && (await worktree.knownCommit(root, ws.head))) || base.sha);
@@ -2992,12 +2992,12 @@ export class SessionService {
     return row && (row.local.setupPending || lost || freshBox) ? row.local.setup : undefined;
   }
 
-  /** Where a writer's worktree that is gone comes back from; undefined while it is there, or for a session in the
-   * root. */
+  /** Where a writer's worktree that is gone comes back from, fetched with its order's GitHub token; undefined while it
+   * is there, or for a session in the root. */
   async #lostWorktree(row: SessionRow): Promise<worktree.Source | undefined> {
-    const { baseRef, branch, cwd, workspaceRoot } = row.local;
+    const { baseRef, branch, cwd, workspaceRoot, orderId } = row.local;
     if (!baseRef || !branch || existsSync(cwd)) return undefined;
-    return worktree.source(workspaceRoot, branch, baseRef);
+    return worktree.source(workspaceRoot, branch, baseRef, orderId ? orderGithubToken(this.home, row.summary.projectId, orderId) : undefined);
   }
 
   /** Brings back a session's worktree that is gone, at the same path, so the session still resumes from what is left

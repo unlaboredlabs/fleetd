@@ -1,9 +1,14 @@
-// Settings › Bots (#/settings/projects): the hub's bots you can see, each a row that opens its pages
+// Settings › Bots › All bots (#/settings/projects): the hub's bots you can see, each a row that opens its pages
 // (#/settings/projects?for=<machine>/<project>). The archived ones are in their own group under
-// them, each with Bring back: an archived bot is out of the app's sidebar, and this is where it is found again.
-import { useState } from "react";
-import { Avatar, Button, Text } from "../../ui";
+// them, each with Bring back: an archived bot is out of the app's sidebar, and this is where it is found again. Below
+// the list, for the workspace's owners and admins only, what every bot gets: the instructions, skills and built-in
+// prompts every bot's agents get before a bot's own (Workspace › Every bot, a page of its own once, whose addresses
+// land here). A member never sees it, and the page reads none of it for one.
+import { Suspense, useState } from "react";
+import { Avatar, Button, preloadable, Text } from "../../ui";
 import { useDataLayer } from "../../src/data/react";
+import { EVERY_BOT_HEADING } from "../../../shared/settingsPages";
+import { useSettledAdministers } from "../admin/role";
 import { archiveProject } from "../projects/actions";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { isArchived } from "../projects/model";
@@ -19,8 +24,16 @@ import {
   SettingsSection,
   useProjects,
 } from "./parts";
+import { Part } from "./Frames";
 import { formatRoute } from "./route";
 import s from "./settings.module.css";
+
+const HubInstructions = preloadable(() => import("./Instructions").then((m) => m.HubInstructions));
+const BuiltInPrompts = preloadable(() => import("./Instructions").then((m) => m.BuiltInPrompts));
+const HubSkills = preloadable(() => import("./Skills").then((m) => m.HubSkills));
+
+/** What every bot gets' chunks, so a sidebar hover has them before the page asks. */
+export const preloadEveryBot = (): Promise<unknown> => Promise.all([HubInstructions.preload(), BuiltInPrompts.preload(), HubSkills.preload()]);
 
 /** A bot's repos, separated by middots (no home machine). */
 const whereLine = (p: ProjectSummary): string =>
@@ -90,8 +103,35 @@ export function ProjectList() {
             </SettingsList>
           </SettingsSection>
         )}
+        <EveryBot />
       </div>
     </div>
+  );
+}
+
+/**
+ * What every bot gets, under the list, for an owner or admin: the instructions every agent of every bot is told, then
+ * the workspace-wide skills, then the way to the workspace-wide built-in prompts. A link to Every bot or one of its
+ * parts (route.ts) lands here.
+ */
+function EveryBot() {
+  if (!useSettledAdministers()) return null;
+  // Its chunks load on their own: the list above stays as it is meanwhile.
+  return (
+    <Suspense fallback={null}>
+      <Part reveal="hub.agents" screen="settings.hub.agents">
+        <h2 className={s.partTitle}>{EVERY_BOT_HEADING}</h2>
+        <Part reveal="hub.instructions" screen="settings.hub.instructions">
+          <SettingsSection title="Instructions" hint="What every agent of every bot is told, the lead too, before a bot's own." bare>
+            <HubInstructions />
+          </SettingsSection>
+        </Part>
+        <Part reveal="hub.tools" screen="settings.hub.tools">
+          <HubSkills />
+        </Part>
+        <BuiltInPrompts project={null} />
+      </Part>
+    </Suspense>
   );
 }
 
