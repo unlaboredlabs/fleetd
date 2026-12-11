@@ -1257,7 +1257,12 @@ export class SessionService {
   async #projectRemove(projectId: string, removeWorktrees: boolean, erase: boolean, removeFolder: boolean): Promise<SessionOutput> {
     const project = this.store.project(projectId);
     const ids = this.store.sessions().filter((r) => r.summary.projectId === projectId);
-    for (const row of ids) if (this.#live.has(row.summary.sessionId)) await this.#stop(row.summary.sessionId, false, "the bot was removed");
+    // All at once: a busy agent's claude takes its few seconds' grace to stop, and one after another a bot with many
+    // took that many times as long.
+    const stopping = ids.filter((row) => this.#live.has(row.summary.sessionId)).map((row) => this.#stop(row.summary.sessionId, false, "the bot was removed"));
+    const stopped = await Promise.allSettled(stopping);
+    const failed = stopped.find((s): s is PromiseRejectedResult => s.status === "rejected");
+    if (failed) throw failed.reason;
     // Its agents' tasks end with it, and what their sessions left running too: after the answer, one at a time, so a
     // bot with hundreds of agents' sessions answers its delete at once rather than past the hub's wait.
     // Its worktrees and folder go after them, as before.

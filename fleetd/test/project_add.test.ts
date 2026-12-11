@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { executors } from "../src/hub/executor/index.ts";
 import { link } from "../src/hub/link/index.ts";
 import { clones } from "../src/hub/projects/add.ts";
+import { deletesSettled, removeTiming, resume } from "../src/hub/projects/remove.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -178,6 +179,9 @@ test("removing a bot checks its gates, then removes it and the checkouts only it
     ok: true,
     next: "Erased: its chat, memory, skills, approvals and purchases, asks and decisions, orders and tasks, automations, kept browser sign-ins, transcripts, attachments and screen recordings. Its folder, files and branches stay on the machine.",
   });
+  // It leaves the list as Delete answers, before its node has taken it out.
+  expect(store(k.hub).projectsShown("devbox").map((p) => p.projectId)).not.toContain("app");
+  await deletesSettled();
   expect(n.calls.filter((c) => c.op === "project_remove")).toEqual([
     { op: "project_remove", projectId: "app", removeWorktrees: true, erase: true },
     { op: "project_remove", projectId: api as string, removeWorktrees: true },
@@ -188,16 +192,60 @@ test("removing a bot checks its gates, then removes it and the checkouts only it
   // Its people are told by its name, read before its node let it go.
   expect(events(k.hub).page(0, ["project.erased"]).events.map((e) => e.summary)).toEqual(["agent deleted the bot app"]);
   expect(store(k.hub).projectsList("devbox").map((p) => p.projectId).sort()).toEqual([api2 as string, "shop"].sort());
-  // The log keeps that it went, which bot and by whom, and nothing else of it.
+  // The log keeps that it went, which bot and by whom, and nothing else of it: told as Delete answered, and again once
+  // its node had taken it out.
   expect(events(k.hub).page(0).events.filter((e) => e.type === "project.removed" && e.projectId === "app").map((e) => e.summary)).toEqual([
+    `${operate.name} removed the bot "app"`,
     `${operate.name} removed the bot "app"`,
   ]);
   // Its folder goes only when asked, never a checkout's; shop holds api2 alone now, so it goes too.
   n.calls.length = 0;
   const folder = await k.ok(admin, "project_remove", { machineId: "devbox", projectId: "shop", removeFolder: true });
   expect(folder.next).toEndWith(", and its folder with everything in it.");
+  await deletesSettled();
   expect(n.calls.filter((c) => c.op === "project_remove")).toEqual([
     { op: "project_remove", projectId: "shop", erase: true, removeFolder: true },
     { op: "project_remove", projectId: api2 as string },
   ]);
+});
+
+test("a delete answers before its node takes the bot out, and one its node never finished picks up again with the same ask", async () => {
+  const k = kit();
+  const app = { machineId: "devbox", projectId: "app" };
+  let refusing = true;
+  const n = await node(k, ["repos", "project_erase", "project_settings"], (call) =>
+    call.op === "project_remove" && refusing ? { err: { code: "internal", message: "its agents are still stopping" } } : undefined,
+  );
+  n.event({ type: "project_upserted", projectId: "app", title: "app", workspaceRoot: "/work/app", updatedAt: AT });
+  await settle();
+  const retryMs = removeTiming.retryMs;
+  removeTiming.retryMs = 1;
+  try {
+    const out = await k.ok(admin, "project_remove", { ...app, removeWorktrees: true, removeFolder: true });
+    expect(out.next).toEndWith(", and its folder with everything in it.");
+    // Gone from every list, and every app told, before its node answered.
+    expect(store(k.hub).projectsShown().map((p) => p.projectId)).not.toContain("app");
+    expect(events(k.hub).page(0, ["project.removed"]).events.map((e) => e.projectId)).toEqual(["app"]);
+    // A second Delete while the first goes on asks its node nothing more.
+    await k.ok(admin, "project_remove", { ...app, removeWorktrees: true, removeFolder: true });
+    await deletesSettled();
+    expect(n.calls.filter((c) => c.op === "project_remove")).toHaveLength(3);
+    // Its node never took it out: the hub still has it, marked, and shows it nowhere.
+    expect(store(k.hub).projectGet(app)).toBeDefined();
+    expect(store(k.hub).projectsShown().map((p) => p.projectId)).not.toContain("app");
+    // As at the hub's next start: the same ask again, and this time it goes.
+    refusing = false;
+    n.calls.length = 0;
+    expect(resume(k.hub)).toBe(1);
+    await deletesSettled();
+    await settle();
+    expect(n.calls.filter((c) => c.op === "project_remove")).toEqual([{ op: "project_remove", projectId: "app", removeWorktrees: true, erase: true, removeFolder: true }]);
+    expect(store(k.hub).projectGet(app)).toBeUndefined();
+    expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM project_erases").get()).toEqual({ n: 0 });
+    expect(events(k.hub).page(0, ["project.erased"]).events.map((e) => e.summary)).toEqual([`${admin.name} deleted the bot app`]);
+    // Nothing is left to pick up.
+    expect(resume(k.hub)).toBe(0);
+  } finally {
+    removeTiming.retryMs = retryMs;
+  }
 });
