@@ -2049,11 +2049,11 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Publish a report too long or rich for chat: Markdown (format md) or a whole HTML page (html). name: lowercase-hyphen words; title: what the human reads. Give content, or path (.html/.htm is html unless format says). It posts nothing in the chat: a link in a message, `[Title](artifact:name)` or `artifact:name@2`, shows it there as its card. The same name keeps a new version; an agent's is refused while the name has a newer version than the one it last read or published: read that with artifact_read, merge its sections, publish again. HTML is sandboxed offline: inline every script, style, font, image (data: URLs). In md, a fence of JSON draws natively in the app, interactive, in its theme (title and subtitle optional on each; numbers as numbers): ```chart {\"title\":\"p95 by region\",\"chart\":\"line\",\"unit\":\"ms\",\"x\":[\"2026-11-30\",\"2026-12-07\"],\"series\":[{\"name\":\"us-east\",\"values\":[171,160]},{\"name\":\"eu-west\",\"values\":[197,182]}]} (chart line, area or bar; stacked, horizontal; dated x gets 4W/8W/12W chips; a Table toggle); ```stats {\"tiles\":[{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\",\"note\":\"since the cache\",\"spark\":[262,214,182]}]}; ```heatmap {\"rows\":[\"Mon\",\"Tue\"],\"columns\":[\"00\",\"12\"],\"values\":[[3,9],[4,12]]}; ```diagram {\"nodes\":[{\"id\":\"api\",\"label\":\"API\",\"sub\":\"Go\",\"group\":\"Serving\",\"highlight\":true},{\"id\":\"db\",\"label\":\"Postgres\",\"group\":\"Serving\"}],\"edges\":[{\"from\":\"api\",\"to\":\"db\",\"label\":\"reads\"}]} (no coordinates: it lays itself out; group makes a band); ```checks {\"items\":[{\"label\":\"Tests\",\"status\":\"pass\"},{\"label\":\"Load test\",\"status\":\"warn\",\"note\":\"p99 610 ms\"}]} (pass, fail, warn). Put the JSON on the lines between ```chart and ```. A bad block shows as a plain table, and the reply warns which.",
+   "description": "Publish a report too long or rich for chat: Markdown, or a whole HTML page (html, or a .html path). Publishing posts nothing: link it, `[Title](artifact:name)` or `artifact:name@2`, to show its card. The same name keeps a new version, refused if one is newer than what you last read or published: read, merge, publish again. HTML is offline: inline everything. In md a JSON fence draws natively: ```chart {\"x\":[\"Mon\",\"Tue\"],\"series\":[{\"name\":\"PRs\",\"values\":[3,5]}]} (line, area or bar; stacked, horizontal, unit), ```stats [{\"label\":\"p95\",\"value\":\"182 ms\",\"delta\":\"-21%\",\"good\":\"down\"}], ```heatmap {\"rows\":[\"Mon\"],\"columns\":[\"9\",\"17\"],\"values\":[[3,9]]}, ```diagram {\"nodes\":[\"api\",\"db\"],\"edges\":[{\"from\":\"api\",\"to\":\"db\"}]}, ```checks [{\"label\":\"CI\",\"status\":\"pass\"}]. A bad one shows as a table and warns.",
    "inputSchema": {
     "properties": {
      "content": {
-      "description": "The whole document. Give this or path.",
+      "description": "The whole document, or give path.",
       "maxLength": 2000000,
       "minLength": 1,
       "type": "string"
@@ -2076,7 +2076,7 @@
       "type": "string"
      },
      "path": {
-      "description": "Relative to your working directory, or absolute.",
+      "description": "Relative or absolute.",
       "maxLength": 1000,
       "minLength": 1,
       "pattern": "^[^\\r\\n]*$",
