@@ -20764,11 +20764,15 @@
       "type": "object"
     },
     "ShareLinkOpenInput": {
-      "description": "`share_link_open`: the link's address with a one-time code that signs this person in on it for a while.",
+      "description": "`share_link_open`: the link's address with a one-time code that signs this person in on it for a while. The port is\nchecked first: while nothing answers there it says so (`stopped`) instead.",
       "properties": {
         "name": {
           "pattern": "^[a-z0-9]{12}$",
           "type": "string"
+        },
+        "restart": {
+          "description": "Start the link's server again (its agent's `command`) when its port doesn't answer, then open it.",
+          "type": "boolean"
         },
         "to": {
           "description": "A path on the preview to land on; default `/`.",
@@ -20784,14 +20788,23 @@
     },
     "ShareLinkOpenOutput": {
       "properties": {
+        "restartable": {
+          "description": "Whether Restart can start its server again: its agent shared the command that starts it. With `stopped` only.",
+          "type": "boolean"
+        },
+        "stopped": {
+          "description": "Nothing answers on the link's port: the preview stopped, and there is no `url`.",
+          "type": "boolean"
+        },
         "url": {
-          "description": "Good once, for a minute.",
+          "description": "Good once, for a minute; absent while `stopped`.",
+          "type": "string"
+        },
+        "why": {
+          "description": "After a Restart that didn't bring it back, why, in plain words.",
           "type": "string"
         }
       },
-      "required": [
-        "url"
-      ],
       "type": "object"
     },
     "ShareLinkRenewInput": {

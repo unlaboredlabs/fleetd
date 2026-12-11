@@ -49,7 +49,7 @@ export class Keeper {
       const had = this.#read(s);
       const now = (want.get(s.session) ?? []).map((l): KeptPort => {
         const old = had.find((p) => p.port === l.port);
-        return { port: l.port, untilMs: l.untilMs, ...(old?.group ? { group: old.group } : {}) };
+        return { port: l.port, untilMs: l.untilMs, ...(old?.group ? { group: old.group, ...(old.owned ? { owned: true } : {}) } : {}) };
       });
       for (const p of had) if (!now.some((n) => n.port === p.port)) await this.#letGo(s, p);
       this.#write(s, now);
@@ -75,6 +75,7 @@ export class Keeper {
         // The server that listened went (it restarted, or the agent stopped it): the port's new one is looked for.
         if (p.group) {
           delete p.group;
+          delete p.owned;
           changed = true;
         }
         const key = `${s.session} ${p.port}`;
@@ -91,16 +92,18 @@ export class Keeper {
     }
   }
 
-  /** `p` is no longer kept: its server stops once its session has ended; while the session runs, its end takes it. */
+  /** `p` is no longer kept: its server stops once its session has ended; while the session runs, its end takes it. One
+   * fleetd started itself (`owned`: no session's child) stops at once, by its recorded group only. */
   async #letGo(s: KeptSource, p: KeptPort): Promise<void> {
     this.#tried.delete(`${s.session} ${p.port}`);
+    const owned = p.owned && p.group && groupAlive(p.group) ? p.group : undefined;
     const r = readRegistration(s.dir);
-    if (r && hostAlive(r)) return;
-    const g = p.group && groupAlive(p.group) ? p.group : this.deps.boxed(s.session) ? undefined : findGroup(s, p.port);
+    if (!owned && r && hostAlive(r)) return;
+    const g = owned ?? (p.group && groupAlive(p.group) ? p.group : this.deps.boxed(s.session) ? undefined : findGroup(s, p.port));
     if (!g) return;
     const under = this.#stopping.get(g.pgid);
     if (under) return under;
-    const run = stopGroup(s.session, g).finally(() => this.#stopping.delete(g.pgid));
+    const run = stopGroup(s.session, g, STOP_GRACE_MS, owned !== undefined).finally(() => this.#stopping.delete(g.pgid));
     this.#stopping.set(g.pgid, run);
     await run;
   }
@@ -145,9 +148,11 @@ export function findGroup(s: KeptSource, port: number): KeptGroup | undefined {
 }
 
 /** Stops the kept group `g` of `session`: SIGTERM to the group, SIGKILL after the grace to what is left of it. Only
- * while it is still that group: its listener alive as found, or (Linux) a member carrying the session's marker. */
-export async function stopGroup(session: string, g: KeptGroup, graceMs = STOP_GRACE_MS): Promise<void> {
-  const ours = () => groupAlive(g) || (linux && table().some((p) => p.pgid === g.pgid && !p.zombie && sessionOf(p.pid) === session));
+ * while it is still that group: its listener alive as found, or (Linux) a member carrying the session's marker; for
+ * one fleetd started (`owned`, no marker), any member left of the group it was a moment ago. */
+export async function stopGroup(session: string, g: KeptGroup, graceMs = STOP_GRACE_MS, owned = false): Promise<void> {
+  const ours = () =>
+    groupAlive(g) || (linux && table().some((p) => p.pgid === g.pgid && !p.zombie && (owned || sessionOf(p.pid) === session)));
   const kill = (sig: NodeJS.Signals) => {
     try {
       process.kill(-g.pgid, sig);
