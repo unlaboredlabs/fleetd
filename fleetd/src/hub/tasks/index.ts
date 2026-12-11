@@ -813,6 +813,19 @@ export class Tasks {
       this.starting.delete(taskId);
       this.started.notifyWaiters();
       await this.replay();
+      release();
+      release = undefined;
+      // If a fresh restart / machine move replaced an earlier thread and its old machine reconnected mid-handoff/launch
+      // (after sendStart tried to stop it, before recordStart recorded previousThreads), stop it now.
+      const prevThread = start.fresh ? start.stored.task.threadRef : undefined;
+      if (
+        prevThread &&
+        task.threadRef &&
+        (task.threadRef.machineId !== prevThread.machineId || task.threadRef.threadId !== prevThread.threadId) &&
+        this.ports.isConnected(prevThread.machineId)
+      ) {
+        await this.stopSupersededThread(prevThread);
+      }
       return task;
     } finally {
       // However its start ends, it is no longer starting, and whoever waits on it is told.
@@ -836,6 +849,11 @@ export class Tasks {
     const pending = (text: string | undefined) => withPending(text, stored.pendingMessage);
     let started: Launched | StartError;
     try {
+      // Before launching a fresh/moved replacement thread, stop the previous thread immediately if its machine is connected
+      // so two live threads never run or push on the same branch.
+      if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
+        await this.stopSupersededThread(task.threadRef);
+      }
       if (start.handoff !== undefined) started = await this.launch(task, pending(start.handoff));
       else if (start.continuing) {
         const thread = task.threadRef as ThreadRef;
@@ -2735,20 +2753,21 @@ export class Tasks {
     ];
   }
 
+  /** Stops a previous thread that was superseded by a move or fresh restart, marking it superseded on its node. */
+  private async stopSupersededThread(thread: ThreadRef): Promise<void> {
+    await this.ports.stop(thread, { superseded: true }).catch((error) => {
+      const e = portError(error);
+      if (!e.gone && !e.offline) console.warn(`stale thread not stopped (${thread.machineId}/${thread.threadId}):`, e.message);
+    });
+  }
+
   /**
    * Stops any earlier threads on `machineId` whose tasks have since moved to a newer thread (e.g. on another machine),
    * so a reconnecting machine never lets an orphan thread act or push alongside the task's current thread.
    */
   async stopStaleThreadsOn(machineId: MachineId): Promise<void> {
     const all = this.tryDb(() => this.list({ limit: SCAN_LIMIT })) ?? [];
-    await Promise.all(
-      recovery.staleThreadsOn(all, machineId).map((thread) =>
-        this.ports.stop(thread).catch((error) => {
-          const e = portError(error);
-          if (!e.gone) console.warn(`stale thread not stopped on reconnect (${thread.machineId}/${thread.threadId}):`, e.message);
-        }),
-      ),
-    );
+    await Promise.all(recovery.staleThreadsOn(all, machineId).map((thread) => this.stopSupersededThread(thread)));
   }
 
   /**

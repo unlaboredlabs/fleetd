@@ -309,6 +309,28 @@ export async function syncIn(box: BoxFs, o: SyncIn): Promise<string> {
   }
 }
 
+/** True when the box's worktree is symbolically on `branch` with no rebase, merge, or cherry-pick in progress. */
+export async function canPushFromBox(
+  box: BoxFs,
+  o: { cwd: string; branch: string; env: Record<string, string | undefined>; root?: string },
+): Promise<boolean> {
+  if (!o.branch) return false;
+  const script = [
+    "set -e",
+    `cd ${q((o.root ?? "") + o.cwd)}`,
+    `branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)`,
+    `[ "$branch" = ${q(o.branch)} ]`,
+    `g=$(git rev-parse --absolute-git-dir)`,
+    `[ ! -e "$g/rebase-merge" ] && [ ! -e "$g/rebase-apply" ] && [ ! -e "$g/MERGE_HEAD" ] && [ ! -e "$g/CHERRY_PICK_HEAD" ]`,
+  ].join("\n");
+  try {
+    await sh(box, "checking the box's branch", script, o.env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The box's work back in the machine's worktree: its commits, and its uncommitted work as uncommitted changes (a
  * plain folder's, over the machine's). */
 export async function syncOut(box: BoxFs, o: { cwd: string; session: string; base: string; env: Record<string, string | undefined>; root?: string }): Promise<void> {

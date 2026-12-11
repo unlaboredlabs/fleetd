@@ -302,7 +302,7 @@ export type SessionCall =
   | { op: "interrupt"; sessionId: ThreadId; runId?: string; reason?: string }
   /** The session's start, waiting between tries, tries again now; not_found when none waits. */
   | { op: "start_now"; sessionId: ThreadId }
-  | { op: "stop"; sessionId: ThreadId; removeWorktree?: boolean; idle?: boolean }
+  | { op: "stop"; sessionId: ThreadId; removeWorktree?: boolean; idle?: boolean; superseded?: boolean }
   | { op: "answer"; sessionId: ThreadId; requestId: string; decision: PermissionDecision; by?: DecidedBy }
   /**
    * `receiptsAfter`, with no `after`: the hub's cursor, when it asks for a snapshot (its first stream since it started).
