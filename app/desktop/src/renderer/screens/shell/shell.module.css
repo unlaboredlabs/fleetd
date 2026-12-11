@@ -71,6 +71,10 @@
   pointer-events: none;
   z-index: -1;
 }
+/* A workspace's first open in this app, while it's asked whether Get started opens instead: its chat loads unseen. */
+.screen[data-asking] {
+  visibility: hidden;
+}
 /* Held through a hub restart: dimmed only once it has lasted a moment, so the usual sub-second restart never
    flickers; back at full strength the moment the hub answers. */
 .screen[data-held] {
