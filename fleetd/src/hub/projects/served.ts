@@ -37,7 +37,9 @@ const CAPABILITY: Record<AiCompany, string> = {
   openai: CAP_PROVIDER_MODELS,
 };
 
-type Cache = { key: string; at?: number; models?: Set<string>; asking?: Promise<Set<string> | undefined>; logged?: string };
+// `chat`: the IDs the list itself says answer a chat turn (`ApiModel.chat`), which Add a model ID adds with no test call.
+type Cache = { key: string; at?: number; models?: Set<string>; chat?: Set<string>; asking?: Promise<Listed | undefined>; logged?: string };
+type Listed = { models: Set<string>; chat: Set<string> };
 const caches = new WeakMap<Hub, Map<AiCompany, Cache>>();
 
 function hubCache(hub: Hub): Map<AiCompany, Cache> {
@@ -97,7 +99,7 @@ export function keyHolder(hub: Hub, provider: AiCompany, cap: string): { key: bo
   return { key: true, ...(machine !== undefined ? { machine } : {}) };
 }
 
-async function ask(hub: Hub, provider: AiCompany, machine: string, host: string, cache: Cache): Promise<Set<string> | undefined> {
+async function ask(hub: Hub, provider: AiCompany, machine: string, host: string, cache: Cache): Promise<Listed | undefined> {
   let listed: ApiModel[] = [];
   let failed: string | undefined;
   try {
@@ -114,7 +116,8 @@ async function ask(hub: Hub, provider: AiCompany, machine: string, host: string,
   }
   cache.logged = failed;
   const ids = listed.map((m) => m.id).filter((id) => id !== "");
-  return ids.length > 0 ? new Set(ids) : undefined;
+  if (ids.length === 0) return undefined;
+  return { models: new Set(ids), chat: new Set(listed.filter((m) => m.chat === true && m.id !== "").map((m) => m.id)) };
 }
 
 /** Synchronous snapshot of whatever served model sets are cached and still match the workspace's current keys. */
@@ -135,6 +138,18 @@ export function cachedServed(hub: Hub): ServedModels {
     if (cache.key === row.data && cache.models !== undefined) out[provider] = cache.models;
   }
   return out;
+}
+
+/**
+ * The IDs `provider`'s cached models list itself says answer a chat turn, while it still matches the workspace's key;
+ * undefined when there is no such list.
+ */
+export function chatListed(hub: Hub, provider: AiCompany): Set<string> | undefined {
+  const cache = caches.get(hub)?.get(provider);
+  const account = accountFor(provider);
+  if (!cache || account === undefined) return undefined;
+  const row = hub.db.conn.query<{ data: string }, [string]>("SELECT data FROM claude_accounts WHERE account = ?").get(account);
+  return row && cache.key === row.data ? cache.chat : undefined;
 }
 
 /** Drops the cached served-model list for `provider` (or all providers) so the next refresh queries the endpoint again. */
@@ -164,17 +179,18 @@ async function refreshOne(hub: Hub, provider: AiCompany, waitMs: number): Promis
       console.warn(`models: ${provider} key's models were not asked:`, error);
       return undefined;
     })
-    .then((models) => {
+    .then((got) => {
       cache.at = hub.clock.now();
-      cache.models = models;
+      cache.models = got?.models;
+      cache.chat = got?.chat;
       cache.asking = undefined;
-      return models;
+      return got;
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
   const answered = await Promise.race([cache.asking, late]);
   clearTimeout(timer);
-  return answered === "late" ? cache.models : answered;
+  return answered === "late" ? cache.models : answered?.models;
 }
 
 /** Refreshes the served model lists for `providers` (default: all companies with a workspace key) and returns all known served sets. */

@@ -14,7 +14,6 @@ import {
   COMPANIES,
   companyOf,
   enabledOf,
-  isModelServed,
   modelKey,
   type ServedModels,
   shortName,
@@ -32,7 +31,7 @@ import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { AI_PAGE, connectedCompanies, refusedModels } from "./picks.ts";
 import { administrator } from "./profiles.ts";
-import { cachedServed, invalidateServed, keyHolder, refreshServed } from "./served.ts";
+import { cachedServed, chatListed, invalidateServed, keyHolder, refreshServed } from "./served.ts";
 
 type Row = { model: string; fast: number; company: string; enabled: number; custom: number };
 
@@ -266,9 +265,12 @@ export function register(tools: Registry): void {
       switches(hub).set(model, false, true);
       return { ...modelsView(hub, caller, served), next: `${listed.name} was already listed; it is on now.` };
     }
-    // On the key's own models list, it's real and this key reaches it: no call needed, so none paid for. Off it (an ID
-    // behind a routing prefix the list leaves out) or with no list (a Claude login), one tiny call decides.
-    const onList = served[company] !== undefined && isModelServed(company, model, served[company]);
+    // On the key's own models list as a chat model, it's real, this key reaches it and it answers a turn: no call
+    // needed, so none paid for. Anything else (an image or embedding model, a list that doesn't say which are chat
+    // models such as OpenAI's or a proxy's, an ID behind a routing prefix the list leaves out, no list at all) gets one
+    // tiny call to decide. Only the exact ID counts: a dated snapshot or a reasoning-level variant on the list says
+    // nothing of whether the ID as typed is served.
+    const onList = chatListed(hub, company)?.has(model) === true;
     if (!onList) await tryModel(hub, company, model);
     switches(hub).add(model);
     // A key's live list may name it from now on.
