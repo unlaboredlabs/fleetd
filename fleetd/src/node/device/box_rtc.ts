@@ -181,6 +181,7 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
             peers?.fromHubControl({ sessionId: o.sessionId, control: c === "human" ? "human" : "agent", by: "holder" });
           }
         }
+        if (msg.rtcCloseAll === true) peers?.closeAll();
         if (typeof msg.rtc === "object" && msg.rtc !== null) {
           const r = msg.rtc as Omit<BrowserRtcFrame, "sessionId">;
           if (typeof r.peer === "string") void peers?.rtc({ ...r, sessionId: o.sessionId });

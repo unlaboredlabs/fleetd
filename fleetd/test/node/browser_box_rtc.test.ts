@@ -140,7 +140,14 @@ describe("box-browser-rtc", () => {
     await clientPc.setRemoteDescription({ type: "answer", sdp: answerSdp });
     await channelsOpen;
 
-    // 3. Chrome emits Page.screencastFrame -> delivered directly over WebRTC, acked to Chrome, NOT relayed to holder
+    // 3. Chrome emits Target.targetInfoChanged + Page.screencastFrame -> delivered directly over WebRTC with url, acked to Chrome, NOT relayed to holder
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Target.targetInfoChanged",
+        params: { targetInfo: { targetId: "t1", type: "page", url: "https://example.com/page" } },
+      })}\0`,
+    );
+    await Bun.sleep(20);
     const beforeHolderCdp = holderCdp.length;
     chromeSocket!.write(
       `${JSON.stringify({
@@ -151,17 +158,98 @@ describe("box-browser-rtc", () => {
     );
 
     await firstFrame.promise;
-    expect(rtcFrames.some((f) => f.includes('"t":"frame"'))).toBe(true);
+    expect(rtcFrames.some((f) => f.includes('"t":"frame"') && f.includes('"url":"https://example.com/page"'))).toBe(true);
     await Bun.sleep(50);
     expect(holderCdp.length).toBe(beforeHolderCdp);
     expect(chromeReceived.some((m) => m.includes("Page.screencastFrameAck") && m.includes("42"))).toBe(true);
+
+    // 3b. When sealed: true (after a credential fill), query & fragment are stripped from WebRTC frame url
+    holder.write(pack(2, Buffer.from(JSON.stringify({ sealed: true }), "utf8")));
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Target.targetInfoChanged",
+        params: { targetInfo: { targetId: "t1", type: "page", url: "https://bank.example/login?secret=123#tok" } },
+      })}\0`,
+    );
+    await Bun.sleep(20);
+    const beforeSealedCount = rtcFrames.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 420, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await Bun.sleep(50);
+    expect(rtcFrames.slice(beforeSealedCount).some((f) => f.includes('"url":"https://bank.example/login"') && !f.includes("secret=123"))).toBe(true);
 
     // 4. Input on WebRTC data channel -> forwarded to holder
     inputCh.send(JSON.stringify({ t: "input", input: { kind: "key", action: "down", key: "a" } }));
     const gotInput = await inputP.promise;
     expect(gotInput).toEqual({ kind: "key", action: "down", key: "a" });
 
-    // 5. rtcCloseAll closes open in-box peers (e.g. when the hub link drops)
+    // 5. Local in-box recording via recordPort: writes Matroska directly to local port with 0 bytes relayed to holder
+    let localVideoBytes = 0;
+    const videoGot = Promise.withResolvers<void>();
+    const videoServer = createServer((vs) => {
+      vs.on("data", (chunk: Buffer) => {
+        localVideoBytes += chunk.length;
+        if (localVideoBytes > 0) videoGot.resolve();
+      });
+    });
+    await new Promise<void>((r) => videoServer.listen(0, "127.0.0.1", r));
+    const videoPort = (videoServer.address() as { port: number }).port;
+
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: videoPort, recordOffsetMs: 5000 }), "utf8")));
+    await Bun.sleep(50);
+    const beforeLocalRecHolderCdp = holderCdp.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 43, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await videoGot.promise;
+    expect(localVideoBytes).toBeGreaterThan(0);
+    await Bun.sleep(50);
+    expect(holderCdp.length).toBe(beforeLocalRecHolderCdp);
+
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: null }), "utf8")));
+    videoServer.close();
+
+    // 6. When recordPort is active and nobody is watching (watch: null), screencast frames are NOT relayed to holder
+    let unwatchedVideoBytes = 0;
+    const unwatchedGot = Promise.withResolvers<void>();
+    const unwatchedServer = createServer((vs) => {
+      vs.on("data", (chunk: Buffer) => {
+        unwatchedVideoBytes += chunk.length;
+        if (unwatchedVideoBytes > 0) unwatchedGot.resolve();
+      });
+    });
+    await new Promise<void>((r) => unwatchedServer.listen(0, "127.0.0.1", r));
+    const unwatchedPort = (unwatchedServer.address() as { port: number }).port;
+    holder.write(pack(2, Buffer.from(JSON.stringify({ watch: null, recordPort: unwatchedPort, recordOffsetMs: 0 }), "utf8")));
+    await Bun.sleep(50);
+    const beforeUnwatchedCdp = holderCdp.length;
+    chromeSocket!.write(
+      `${JSON.stringify({
+        method: "Page.screencastFrame",
+        sessionId: "page-1",
+        params: { data: JPEG_1X1.toString("base64"), sessionId: 44, metadata: { deviceWidth: 1, deviceHeight: 1 } },
+      })}\0`,
+    );
+    await unwatchedGot.promise;
+    await Bun.sleep(50);
+    expect(holderCdp.length).toBe(beforeUnwatchedCdp);
+    // When a fallback watcher connects (watch on with relay: true), the cached frame is flushed to the holder
+    holder.write(pack(2, Buffer.from(JSON.stringify({ watch: { sessionId: "Btest1", on: true, relay: true } }), "utf8")));
+    await Bun.sleep(50);
+    expect(holderCdp.slice(beforeUnwatchedCdp).some((m) => m.includes("Page.screencastFrame"))).toBe(true);
+    holder.write(pack(2, Buffer.from(JSON.stringify({ recordPort: null }), "utf8")));
+    unwatchedServer.close();
+
+    // 7. rtcCloseAll closes open in-box peers (e.g. when the hub link drops)
     const peerClosed = Promise.withResolvers<void>();
     framesCh.onclose = () => peerClosed.resolve();
     holder.write(pack(2, Buffer.from(JSON.stringify({ rtcCloseAll: true }), "utf8")));
