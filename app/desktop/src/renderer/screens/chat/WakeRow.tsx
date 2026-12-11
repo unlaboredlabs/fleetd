@@ -15,7 +15,7 @@ import type { StepLabel } from "../../../shared/steps";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, atWork, lineKey, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
+import { askedAt, atWork, lineKey, needsModel, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
 import { Avatar, Popover, PopoverContent, PopoverTrigger } from "../../ui";
@@ -25,6 +25,7 @@ import { leadTurnSince } from "./activity";
 import type { ProjectRef } from "./slots";
 import { useChatWake, useHubNow, useTransientStatus } from "./wake";
 import s from "./wake.module.css";
+import { ConnectModel } from "./ConnectModel";
 
 /** The size of the bot in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
 const BOT_SIZE = 36;
@@ -122,6 +123,7 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
           {words === undefined ? null : plain ? words : <Swap id={said?.count === undefined ? (said?.words ?? "") : "slow"}>{words}</Swap>}
           {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} project={project} wake={wake} now={now} /> : null}
           {wake.phase === "unstarted" ? <RestartLead project={project} /> : null}
+          {wake.phase === "held" && needsModel(wake.reason) ? <ConnectModel className={s.act} /> : null}
         </span>
       )}
     </div>

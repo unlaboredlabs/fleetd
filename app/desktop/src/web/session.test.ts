@@ -1,6 +1,6 @@
 // The web app's calls to fleetd cloud's /web/* (session.ts), with fetch faked.
 import { describe, expect, it } from "vitest";
-import { readSession, signInPath, teamFromAddress, teamHubIds, webCall, type Fetch } from "./session";
+import { doorOf, readSession, signInPath, teamFromAddress, teamHubIds, webCall, type Fetch } from "./session";
 
 const answering =
   (response: () => Response, seen: Array<RequestInit | undefined> = []): Fetch =>
@@ -41,6 +41,17 @@ describe("signInPath and teamHubId", () => {
     // The account whose session ended here, filled in on the sign-in page (the cloud passes it on as login_hint).
     expect(signInPath("/", false, "sam@example.com")).toBe("/web/sign-in?email=sam%40example.com");
     expect(signInPath("https://evil.example/")).toBe("/web/sign-in");
+  });
+
+  it("takes the site's Sign up or Sign in door out of the address, the rest as it was", () => {
+    expect(doorOf("/?sign-up")).toEqual({ door: "sign-up", rest: "/" });
+    expect(doorOf("/?sign-in")).toEqual({ door: "sign-in", rest: "/" });
+    expect(doorOf("/?sign-up=&team=t1#/chats")).toEqual({ door: "sign-up", rest: "/?team=t1#/chats" });
+    expect(doorOf("/?team=t1#/chats")).toEqual({ door: null, rest: "/?team=t1#/chats" });
+    expect(doorOf("/#/x?sign-up")).toEqual({ door: null, rest: "/#/x?sign-up" });
+    expect(doorOf("/")).toEqual({ door: null, rest: "/" });
+    // Signed out, the page goes on to WorkOS's sign-up form, and comes back to the address without the door.
+    expect(signInPath(doorOf("/?sign-up").rest, true)).toBe("/web/sign-in?screen_hint=sign-up");
   });
 
   it("keeps two teams whose ids begin alike apart, in any order, and leaves the rest as they were", () => {

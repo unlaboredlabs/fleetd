@@ -36,7 +36,9 @@ are bought, and limits set, in the desktop or web app.
 - A plan change applies from the next month. Cancelling stops renewal at the end of the paid month.
 - Prices are in US dollars, plus VAT where it applies, shown at checkout.
 
-There's no free tier: with no plan and no credits, fleetd's computers don't start.
+A new workspace starts with $1 of fleetd's computers free for 30 days, no card, once per person (3 agents at once
+until you pay; model use isn't included). Billing shows what's left of it. With no plan and no credits left,
+fleetd's computers don't start.
 
 ## Credits {#credits}
 

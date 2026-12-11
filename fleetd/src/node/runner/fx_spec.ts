@@ -277,7 +277,8 @@ export function planOf(text: string): string {
 const SIGNIN_GONE = /needs a Codex subscription login|fx login codex|Saved credential storage is unavailable/i;
 const RENEW_LATER = /Credential refresh is temporarily unavailable/i;
 const KEY_REFUSED = /provider authentication failed|HTTP 401|invalid_api_key|Incorrect API key/i;
-const OUT_OF_CREDIT = /insufficient_quota|exceeded your current quota/i;
+const SPEND_LIMIT = /api_key_spend_limit_exceeded|spend_limit|spending limit/i;
+const OUT_OF_CREDIT = /insufficient_quota|exceeded your current quota|billing_hard_limit/i;
 const PLAN_LIMIT = /usage_limit_reached|usage limit has been reached/i;
 const RATE_LIMITED = /HTTP 429|rate.?limit/i;
 const SERVER = /HTTP 5\d\d|overloaded|server_error/i;
@@ -298,7 +299,15 @@ export const RENEW_TEXT = "The ChatGPT sign-in this runs on couldn't be renewed.
 export const SIGNIN_MISSING_TEXT = "This machine doesn't hold the ChatGPT sign-in this runs on. Sign in to ChatGPT again in Settings › AI while it is online.";
 /** The node holds no workspace key, though the workspace chose it. */
 export const KEY_MISSING_TEXT = `This machine doesn't hold the workspace's OpenAI key. Save it again in Settings › AI while the machine is online.`;
-export const CREDIT_TEXT = "The OpenAI API key this runs on is out of credit.";
+export const CREDIT_TEXT = "The OpenAI API key this runs on is out of credit: add credit in OpenAI's platform (Settings › Billing).";
+export const SPEND_TEXT = "The OpenAI API key this runs on has reached its spending limit: raise it in OpenAI's platform (the key's project › Limits).";
+
+/** A failed fx run whose words name nothing (fx's bare "ModelError"): which model failed, and fx's own word for it. */
+export const bareText = (model: string | undefined, said: string): string =>
+  `OpenAI's ${model ?? "model"} failed without saying why (fx said only “${said}”). Test the OpenAI key or sign-in in Settings › AI.`;
+
+/** fx's words that name nothing: one bare word, an error's type ("ModelError"). */
+export const saidNothing = (text: string): boolean => /^[\w.:-]{1,40}$/.test(text.trim());
 
 /**
  * A failed fx run, from fx's own words, in a person's words: undefined when fx said nothing fleetd knows (the
@@ -312,6 +321,7 @@ export function classify(text: string): RunFailure | undefined {
   if (RENEW_LATER.test(said)) return fail("auth", RENEW_TEXT);
   if (said.startsWith(KEY_RATE_TEXT)) return fail("rate_limit", KEY_RATE_TEXT);
   if (said.startsWith(PLAN_LIMIT_TEXT) || PLAN_LIMIT.test(said)) return fail("usage_limit", PLAN_LIMIT_TEXT);
+  if (SPEND_LIMIT.test(said)) return fail("usage_limit", SPEND_TEXT);
   if (OUT_OF_CREDIT.test(said)) return fail("usage_limit", CREDIT_TEXT);
   if (KEY_REFUSED.test(said)) return fail("auth", KEY_TEXT);
   if (MODEL_UNKNOWN.test(said)) return fail("invalid_request", "OpenAI doesn't offer this profile's model to the account it runs on.");

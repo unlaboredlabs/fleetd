@@ -162,6 +162,30 @@ export async function ask(question: string, hint?: string): Promise<string | und
   return readLine();
 }
 
+/**
+ * One line typed after `question`, read by a child process so that `ended` (polled until it answers true) can end the
+ * wait first: a login that finished in the browser it opened. `typed` is undefined when the input ends (Ctrl-D).
+ * Without a terminal it reads as `ask` does, and only the line ends it.
+ */
+export async function askUntil(question: string, hint: string, ended: () => Promise<boolean>): Promise<{ ended: true } | { ended: false; typed: string | undefined }> {
+  const fd = terminal();
+  if (!isatty(fd) || pending.length > 0) return { ended: false, typed: await ask(question, hint) };
+  out(`${bar}\n${color(36, "◆")}  ${question}${hint ? color(90, ` (${hint})`) : ""}: `);
+  const reader = Bun.spawn(["/bin/sh", "-c", 'IFS= read -r line || exit 1; printf "%s" "$line"'], { stdin: fd, stdout: "pipe", stderr: "ignore" });
+  const typed = Promise.all([new Response(reader.stdout).text(), reader.exited]).then(([text, code]) => (code === 0 ? text : undefined));
+  let read = false;
+  void typed.then(() => (read = true));
+  for (;;) {
+    if (read) return { ended: false, typed: await typed };
+    if (await ended()) {
+      reader.kill("SIGKILL");
+      out("\n");
+      return { ended: true };
+    }
+    await Bun.sleep(100);
+  }
+}
+
 /** A spinner: its start line now, its stop line once done. */
 export function spinner() {
   return {

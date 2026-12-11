@@ -98,35 +98,32 @@
       },
       "parts": [
         {
+          "links": [],
+          "note": "In Settings › AI, press Sign in beside Claude, Google Antigravity or OpenAI. Leads and work nobody started run on the owner's sign-in; each person's work runs on their own.",
+          "title": "Sign in with your subscription",
+          "values": []
+        },
+        {
           "links": [
             {
               "label": "Claude Console › API keys",
               "url": "https://console.anthropic.com/settings/keys"
+            },
+            {
+              "label": "Google AI Studio › API keys",
+              "url": "https://aistudio.google.com/apikey"
+            },
+            {
+              "label": "OpenAI › API keys",
+              "url": "https://platform.openai.com/api-keys"
             }
           ],
-          "note": "Bots' leads and work nobody started run on it, and so does a person's work once their plan hits its limit, if members may use it. Machines then need no Claude login of their own.",
-          "title": "Give the workspace an API key",
+          "note": "Press Use an API key beside the company in Settings › AI: the app encrypts it on your device. Leads and work nobody started run on it, and machines need no sign-in of their own.",
+          "title": "Or use an API key",
           "values": [
             {
               "label": "Key name",
               "value": "fleetd on devbox"
-            },
-            {
-              "label": "Where",
-              "plain": true,
-              "value": "Paste it in Settings › AI, where the app encrypts it on your device, or give it to fleetd init --step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's."
-            }
-          ]
-        },
-        {
-          "links": [],
-          "note": "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in Settings › AI; the app encrypts it on your device.",
-          "title": "Or connect your own subscription",
-          "values": [
-            {
-              "command": true,
-              "label": "On any computer with claude",
-              "value": "claude setup-token"
             }
           ]
         },
@@ -145,8 +142,8 @@
       ],
       "place": "claude",
       "status": "todo",
-      "test": "Read the account's last Test and each machine's login",
-      "title": "Claude",
+      "test": "Read each model's last Test and each machine's Claude login",
+      "title": "Connect a model",
       "ways": [
         {
           "checks": [
@@ -165,9 +162,33 @@
             "*/claude_login"
           ],
           "label": "each machine's own login"
+        },
+        {
+          "checks": [
+            "hub/openai_key"
+          ],
+          "label": "the workspace's OpenAI key"
+        },
+        {
+          "checks": [
+            "hub/openai_owner"
+          ],
+          "label": "the owner's ChatGPT sign-in"
+        },
+        {
+          "checks": [
+            "hub/google_key"
+          ],
+          "label": "the workspace's Gemini key"
+        },
+        {
+          "checks": [
+            "hub/google_owner"
+          ],
+          "label": "the owner's Google sign-in"
         }
       ],
-      "why": "Agents think with Claude: the workspace's API key, your subscription, or each machine's own login."
+      "why": "Agents think with the model you connect: Claude, Google or OpenAI. One is enough."
     },
     {
       "fields": [],
@@ -180,20 +201,14 @@
       "parts": [
         {
           "links": [],
-          "note": "On Settings › Workspace › Connections: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.",
-          "title": "Create the workspace's GitHub App",
-          "values": [
-            {
-              "command": true,
-              "label": "Or on the workspace's machine, from a terminal",
-              "value": "fleetd github-app create"
-            }
-          ]
+          "note": "In Settings › Workspace › Connections: one trip to GitHub makes the workspace's own App, installs it on the repositories you pick and signs you in.",
+          "title": "Connect GitHub",
+          "values": []
         },
         {
           "links": [],
-          "note": "Then each person connects their own GitHub in Settings › Account › GitHub, so the PRs of their orders open as them.",
-          "title": "Install it on the repositories fleetd works on",
+          "note": "In Settings › Account › GitHub, so the PRs of their orders open as them.",
+          "title": "Everyone else connects their own GitHub",
           "values": []
         }
       ],
@@ -215,7 +230,7 @@
           "label": "gh on the workspace's machine"
         }
       ],
-      "why": "The workspace opens PRs, reads their CI and merges them."
+      "why": "Agents open PRs on your repositories, and fleetd merges them once their checks pass."
     },
     {
       "fields": [],
@@ -514,10 +529,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -549,10 +564,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -647,10 +662,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -683,10 +698,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {
@@ -719,10 +734,10 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Connections",
+            "label": "Connect GitHub in Settings › Workspace › Connections, or log gh in on the workspace's machine",
             "on": "hub"
           },
-          "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
+          "said": "gh is not logged in on the workspace's machine; merging PRs and reading their checks need it until GitHub is connected.",
           "status": "todo"
         },
         "mac": {

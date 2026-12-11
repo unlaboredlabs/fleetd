@@ -8,6 +8,17 @@ This page is for using fleetd from your phone, and building the app.
 The phone app shows your bots with what needs you on top, their chats as the lead writes, and approvals you answer
 from their card. Secrets, people and most workspace settings stay in the desktop app.
 
+## Sign in with a QR code {#qr}
+
+On fleetd cloud, sign the phone in from the web or desktop app, with no email and no code:
+
+1. In the web or desktop app, click your picture at the sidebar's foot and choose **Open on your phone**. It shows a QR code.
+2. In the phone app, tap **Scan QR Code** and point the camera at it. Or point the phone's own Camera at it and tap
+   **Open in fleetd**.
+
+The code works once, for two minutes; a new one takes its place while the dialog stays open. The phone becomes a device of
+its own: sign it out in **Settings › Account › Your devices** like any other.
+
 ## Pair it {#pair}
 
 1. In the desktop app, open **Settings › Account** and click **Pair a phone**. Or run `fleetd pair` on the workspace.

@@ -24,7 +24,10 @@
 // the only owner of a team with others in it is refused (`sole_owner`), as is a wrong email. GET ACCOUNTS_ACCOUNT_PATH
 // answers what that delete would take, deleting nothing. A person in `removedFrom` (removed from their team, as
 // fleetd-cloud keeps it) gets no team made at their next sign-in: its answer has no team and a `make` value, which POST
-// ACCOUNTS_APP_ACCOUNT_PATH and ACCOUNTS_APP_ACCOUNT_DELETE_PATH also take, for the preview and the delete.
+// ACCOUNTS_APP_ACCOUNT_PATH and ACCOUNTS_APP_ACCOUNT_DELETE_PATH also take, for the preview and the delete. Open on
+// your phone as fleetd-cloud's handoff: POST ACCOUNTS_PHONE_PATH on a team with a person's key mints a grant (or
+// `phoneGrant` does), good once for two minutes of `now`, which POST ACCOUNTS_HANDOFF_PATH trades for the team's
+// entry, as a sign-in answers it but with no session; refused `handoff_refused` (410) otherwise.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -35,7 +38,9 @@ import {
   ACCOUNTS_APP_ACCOUNT_PATH,
   ACCOUNTS_ACCOUNT_PATH,
   ACCOUNTS_DEMO_SIGN_IN_PATH,
+  ACCOUNTS_HANDOFF_PATH,
   ACCOUNTS_INVITES_PATH,
+  ACCOUNTS_PHONE_PATH,
   ACCOUNTS_SIGN_IN_PATH,
   ACCOUNTS_TEAM_DELETE_PATH,
   ACCOUNTS_TEAM_PATH,
@@ -43,6 +48,7 @@ import {
   ACCOUNTS_WORKSPACES_PATH,
   GITHUB_INSTALL_PATH,
   type AccountsFailure,
+  type AccountsHandoffOutput,
   type AccountsInvitation,
   type AccountsInvite,
   type AccountsSignInInput,
@@ -178,6 +184,10 @@ export class FakeAccounts {
   readonly deletedAccounts: string[] = [];
   /** Each team made on asking (POST ACCOUNTS_TEAM_PATH), as `<team> <email>`. */
   readonly madeOnAsking: string[] = [];
+  /** Each grant Open on your phone minted, by its value: whose, in which team, until when, and whether it was used. */
+  readonly #handoffs = new Map<string, { email: string; team: string; expires: number; used: boolean }>();
+  /** Each handoff body the service got. */
+  readonly handoffs: unknown[] = [];
   /** The most workspaces one person may have made (POST ACCOUNTS_WORKSPACES_PATH), counting those still there. */
   workspaceCap = 10;
 
@@ -314,6 +324,41 @@ export class FakeAccounts {
     return (this.#teams.get(name)?.invites ?? []).filter((i) => Date.parse(i.expiresAt) > now);
   }
 
+  /** A grant Open on your phone shows for `email` in team `name`, as POST ACCOUNTS_PHONE_PATH mints one. */
+  phoneGrant(name: string, email: string): string {
+    const grant = `fp_${randomBytes(32).toString("base64url")}`;
+    this.#handoffs.set(grant, { email, team: name, expires: this.now() + 2 * 60_000, used: false });
+    return grant;
+  }
+
+  /** POST ACCOUNTS_HANDOFF_PATH: the grant taken once, the team it was minted in answered with a pairing code. */
+  #handoff(body: unknown, res: ServerResponse): void {
+    this.handoffs.push(body);
+    const grant = str(body, "grant");
+    if (grant === undefined || str(body, "deviceName") === undefined) return fail(res, 400, { code: "invalid", message: "A handoff needs grant and deviceName." });
+    if (this.refuseNext !== null) {
+      const { status, failure } = this.refuseNext;
+      this.refuseNext = null;
+      return fail(res, status, failure);
+    }
+    const held = this.#handoffs.get(grant);
+    const team = held === undefined ? undefined : this.#teams.get(held.team);
+    if (held === undefined || held.used || held.expires <= this.now() || team === undefined || this.deleted.includes(team.name)) {
+      return fail(res, 410, { code: "handoff_refused", message: "This QR code was used already, or it ran out.", fix: "Show a new one: Open on your phone, in the web or desktop app." });
+    }
+    held.used = true;
+    send(res, 200, { email: held.email, teams: [this.#entry(team, held.email)], picked: team.id } satisfies AccountsHandoffOutput);
+  }
+
+  /** POST ACCOUNTS_PHONE_PATH on a team, with a person's key: a grant for the QR code. */
+  #phone(name: string, req: IncomingMessage, res: ServerResponse): void {
+    const bearer = /^Bearer (.+)$/u.exec(req.headers.authorization ?? "")?.[1];
+    const caller = this.keys.find((k) => k.team === name && k.key === bearer);
+    if (caller === undefined || this.deleted.includes(name)) return fail(res, 401, { code: "unauthorized", message: "This key isn't one of the hub's." });
+    const grant = this.phoneGrant(name, caller.email);
+    send(res, 200, { grant, expiresAt: new Date(this.#handoffs.get(grant)!.expires).toISOString() });
+  }
+
   /** A key for `email` on team `name`, as its /pair would make one at sign-in, for tests that start signed in. */
   keyFor(name: string, email: string, deviceName = "test"): string {
     const key = `fld_fake_${randomBytes(12).toString("hex")}`;
@@ -339,6 +384,7 @@ export class FakeAccounts {
       return this.#deleteOf(email, str(body, "email"), res);
     }
     if (path === ACCOUNTS_DEMO_SIGN_IN_PATH) return this.#demo(body, res);
+    if (path === ACCOUNTS_HANDOFF_PATH) return this.#handoff(body, res);
     if (path !== ACCOUNTS_SIGN_IN_PATH) return fail(res, 404, { code: "not_found", message: "Nothing here." });
     const input = {
       code: str(body, "code"),
@@ -456,6 +502,7 @@ export class FakeAccounts {
     if (req.method === "POST" && path === GITHUB_INSTALL_PATH) return this.#githubInstall(name, req, res);
     if (req.method === "POST" && path === ACCOUNTS_TEAM_DELETE_PATH) return this.#deleteTeam(name, req, res);
     if (req.method === "POST" && path === ACCOUNTS_WORKSPACES_PATH) return this.#newWorkspace(name, req, res);
+    if (req.method === "POST" && path === ACCOUNTS_PHONE_PATH) return this.#phone(name, req, res);
     if (req.method === "POST" && path === ACCOUNTS_ACCOUNT_DELETE_PATH) return this.#deleteAccount(name, req, res);
     if (req.method === "GET" && path === ACCOUNTS_ACCOUNT_PATH) return this.#accountPreview(name, req, res);
     if (path === "/accounts/v1/team") return this.#title(name, req, res);

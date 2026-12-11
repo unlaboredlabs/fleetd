@@ -22,6 +22,7 @@ import {
   dayWord,
   expiringSoon,
   failureWords,
+  freeSpent,
   FIX_TITLE,
   hours,
   limitLine,
@@ -135,13 +136,15 @@ export function Billing() {
   const why = selling ? noBuyWhy(state) : null;
   const label = (l: string) => (busy === l ? "Opening…" : l);
   const tap = (go: () => void) => (busy === null ? { onPress: go } : {});
+  // Subscribe once the free $1 is spent; Choose a Plan otherwise.
+  const planLabel = freeSpent(state) ? "Subscribe" : "Choose a Plan";
   const choosePlan = () =>
     pick(
-      "Choose a Plan",
+      planLabel,
       state.plans.map((p) => `${p.name} · ${planChoice(p, state.currency)}`),
       (i) => {
         const p = state.plans[i];
-        if (p !== undefined) open({ plan: p.key }, "Choose a Plan");
+        if (p !== undefined) open({ plan: p.key }, planLabel);
       },
     );
   const addCredits = () =>
@@ -211,13 +214,13 @@ export function Billing() {
         {plan === null || ends === null ? null : <ListRow title={plan.renews ? "Renews" : "Ends"} value={dayWord(ends, nowMs)} />}
         {kept === null ? null : <ListRow title="Recordings" value={kept} />}
         {!can ? null : state.plan === null ? (
-          <ListRow title={label("Choose a Plan")} {...tap(choosePlan)} chevron={false} />
+          <ListRow title={label(planLabel)} {...tap(choosePlan)} chevron={false} />
         ) : (
           <ListRow title={label("Change Plan")} {...tap(() => open("portal", "Change Plan"))} chevron={false} />
         )}
       </ListSection>
       <ListSection header="Credits">
-        <ListRow title="Left" value={money(state.credits.leftCents, state.currency)} {...(state.credits.leftCents <= 0 ? { valueColor: t.danger } : {})} />
+        <ListRow title={state.free == null ? "Left" : `Left of Your Free ${money(state.free.grantCents, state.currency)}`} value={money(state.credits.leftCents, state.currency)} {...(state.credits.leftCents <= 0 ? { valueColor: t.danger } : {})} />
         {soon === null ? null : <ListRow title={`Expire ${dayWord(soon.at, nowMs)}`} value={money(soon.cents, state.currency)} />}
         {!can ? null : <ListRow title={label("Add Credits")} {...tap(addCredits)} chevron={false} />}
         {!can || !paidBefore ? null : <ListRow title={label("Manage Payment")} {...tap(() => open("portal", "Manage Payment"))} chevron={false} />}

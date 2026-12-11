@@ -36,13 +36,13 @@ In **Settings › Workspace › Usage & billing › Billing › Manage billing**
 
 ### Where do I get an API key? {#api-key}
 
-In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › AI**: **Connect** on the
-Claude row, then **Add a workspace key**. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
+In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › AI**: **Use an API key** on
+the Claude row. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
 [Claude accounts](/docs/people#claude).
 
 ### Can I use my Claude subscription instead? {#subscription}
 
-Yes, for your own work. In **Settings › AI**, use **Sign in with Claude** on the Claude row and paste back the code
+Yes, for your own work. In **Settings › AI**, press **Sign in** on the Claude row and paste back the code
 Claude's page shows. Your subscription runs only the work you start, never a teammate's. See
 [Connect your subscription](/docs/people#subscription).
 

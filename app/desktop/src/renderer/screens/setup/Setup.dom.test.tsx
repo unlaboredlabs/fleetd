@@ -163,7 +163,52 @@ const render = async (node: ReactNode) => {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
+const text = () => document.body.textContent;
+const rail = () => [...document.querySelectorAll<HTMLButtonElement>("nav[aria-label='Setup steps'] [data-step]")].map((b) => b.dataset.step);
+const press = async (label: string, within = "body") => {
+  const button = [...document.querySelectorAll<HTMLButtonElement>(`${within} button`)].find((b) => b.textContent.trim() === label);
+  if (button === undefined) throw new Error(`no button ${label}`);
+  act(() => button.click());
+  await settle();
+};
+
 describe("setup", () => {
+  it("walks three steps, a model, GitHub and a repo, with the rest folded under More and one count", async () => {
+    // A walk of the first run found seven steps, "1 of 7 done. 1 required" beside Settings' "1 left", and commands for
+    // a machine already added.
+    scenario = scenarios["setup-fresh"] as Scenario;
+    await render(<SetupScreen view={null} />);
+    expect(rail()).toEqual(["claude", "github", "repo"]);
+    expect(text()).toContain("1 step left before agents can run.");
+    expect(text()).not.toContain("of 7");
+    // The model step: Settings › AI's rows and nothing else, no guide, commands or second Test.
+    const pane = () => document.querySelector("article[data-step]")?.textContent ?? "";
+    expect(document.querySelector("article")?.getAttribute("data-step")).toBe("claude");
+    expect(pane()).toContain("Step 1 of 3");
+    expect(pane()).not.toContain("claude auth login");
+    expect(pane()).not.toContain("Save it in fleetd");
+    await press("More");
+    expect(rail()).toEqual(["claude", "github", "repo", "address", "machines", "onepassword", "people", "mac"]);
+  });
+
+  it("opens a step under More unfolded, and one its page in the app does as that page, without commands", async () => {
+    scenario = scenarios["setup-github"] as Scenario;
+    await render(<SetupScreen view="people" />);
+    expect(text()).toContain("Agents can run.");
+    expect(rail()).toContain("people");
+    expect(document.querySelector("article")?.textContent).not.toContain("fleetd invite");
+    expect(text()).toContain("Open Workspace › People");
+  });
+
+  it("picks a repo last, done once the workspace has a bot", async () => {
+    scenario = scenarios["setup-done"] as Scenario;
+    await render(<SetupScreen view="repo" />);
+    expect(document.querySelector("article")?.getAttribute("data-step")).toBe("repo");
+    expect(text()).toContain("Step 3 of 3");
+    await press("Pick a repo", "article");
+    expect(window.location.hash).toBe("#/projects/add");
+  });
+
   it("is for admins only", async () => {
     admin = false;
     await render(<SetupScreen view={null} />);

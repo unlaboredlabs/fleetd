@@ -13,7 +13,7 @@ import { useHubState } from "./hubFeed";
 import { useServes, useSettledAdministers } from "../admin/role";
 import { revealNext } from "../settings/reveal";
 import { tabHref } from "../settings/route";
-import { useQuiet, useUpdateAct, useUpdateStatus } from "../updates";
+import { useQuiet, useUpdateAct, useUpdateStatus } from "../updates/hooks";
 import { useAppUpdate } from "../updates/state";
 import { navigate } from "./navigation";
 import { startScreen } from "../start/kept";

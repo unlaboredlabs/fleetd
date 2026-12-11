@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeFirstUse, guides, read, requiredLeft } from "../src/hub/setup/index.ts";
-import { claudeKey, claudeOwner, ghAuth, hubReachable, macOneNode, setupChecks } from "../src/hub/doctor/checks.ts";
+import { ghAuth, hubReachable, macOneNode, modelChecks, setupChecks } from "../src/hub/doctor/checks.ts";
 import type { ClaudeSetupView, SetupFacts } from "../src/hub/doctor/checks.ts";
 import type { DoctorCheck, DoctorStatus, GithubApp, HubSetupStep } from "../src/shared/contracts.ts";
 
@@ -31,7 +31,7 @@ const machine = (name: string, status: DoctorStatus, message: string): DoctorChe
 const gh = (loggedIn: boolean) =>
   ghAuth({ ran: true, exitCode: loggedIn ? 0 : 1, stdout: "", stderr: loggedIn ? "Logged in to github.com account dev" : "" });
 
-/** The hub's Claude accounts: a tested API key, or none (and the owner, Dev, with no subscription). */
+/** The hub's models: Claude's tested API key, or none (and the owner, Dev, with no subscription); no Google or OpenAI. */
 function claude(key: boolean): DoctorCheck[] {
   const view: ClaudeSetupView = {
     configured: key,
@@ -40,8 +40,12 @@ function claude(key: boolean): DoctorCheck[] {
       : undefined,
     owner: ["Dev"],
     machines: ["devbox"],
+    models: [
+      { id: "openai", title: "OpenAI", keysAt: "OpenAI's platform" },
+      { id: "google", title: "Google", keysAt: "Google AI Studio" },
+    ],
   };
-  return [claudeKey(view), claudeOwner(view)];
+  return modelChecks(view);
 }
 
 /** Where the hub is after each point of a first run. `rest`: what can wait is done too (Ada joined, 1Password, a Mac). */
