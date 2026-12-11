@@ -106,20 +106,41 @@ const choose = async (label: string) => {
   await act(() => Promise.resolve());
 };
 
+// Resolves with what `find` finds once it is in the page, stepping on each change to the page, not on a clock. Archive
+// loads its action on use (projects/actions), so its call and toast land a module load after the click, however many
+// ticks that takes. Each wait is its own act(): React draws what one change queued (the toast's viewport, then its
+// rows) when that act() ends, so one act() held open across the whole wait would never see the rows.
+const nextChange = (): Promise<void> =>
+  new Promise((resolve) => {
+    const watch = new MutationObserver(() => {
+      watch.disconnect();
+      resolve();
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+const appears = async <T,>(find: () => T | undefined): Promise<T> => {
+  for (;;) {
+    const found = find();
+    if (found !== undefined) return found;
+    await act(nextChange);
+  }
+};
+const toastButton = (label: string) => () =>
+  [...document.querySelectorAll<HTMLElement>("ol > li button")].find((b) => b.textContent === label);
+const toastSaying = (title: string) => () =>
+  [...document.querySelectorAll<HTMLElement>("ol > li")].find((li) => li.textContent.includes(title));
+
 it("Archive archives it at once, and the toast's Undo brings it back", async () => {
   row().focus();
   act(() => {
     row().dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
   });
   await choose("Archive");
+  const undo = await appears(toastButton("Undo"));
   const ref = { machineId: "devbox", projectId: "storefront" };
   expect(calls).toEqual([{ tool: "project_archive", input: { ...ref, archived: true } }]);
-  const undo = [...document.querySelectorAll<HTMLElement>("ol > li button")].find((b) => b.textContent === "Undo");
-  expect(undo).toBeDefined();
-  await act(async () => {
-    undo?.click();
-    await Promise.resolve();
-  });
+  act(() => undo.click());
+  await appears(toastSaying("storefront is back"));
   expect(calls.at(-1)).toEqual({ tool: "project_archive", input: { ...ref, archived: false } });
   expect(calls.map((c) => c.tool)).not.toContain("project_remove");
   expect(went).toEqual([]);
