@@ -39,6 +39,9 @@ export type AcpSpec = {
   /** fx runs on an OpenAI API key, whose rate limit lasts seconds, rather than a ChatGPT sign-in, whose plan's limit
    * lasts hours (./host/acp.ts waits for the one and cancels on the other). */
   apiKey?: boolean;
+  /** The context, in tokens, past which the host has agy compact its conversation (./host/acp.ts `#over`): the role's
+   * size, as Claude's sessions of the role compact (./claude/compact.ts `compactAt`). None: agy's own, near 540k. */
+  compactAt?: number;
 };
 
 
@@ -98,9 +101,10 @@ export function spawnEnv(env: Env, auth: Auth): Env {
   return out;
 }
 
-/** When agy compacts a conversation, in tokens (agy 1.5.15 and later; an older one ignores it). Unset, agy compacts a
- * Gemini conversation only near its 512k checkpoint limit: on the devbox, long writers' model calls averaged 340–370k
- * and peaked at 518k, against Claude's ~200k, so each one re-read about twice what Claude's do. */
+/** When agy compacts a conversation, in tokens (agy 1.5.15 and later): read by its own terminal and `agy -p`, never by
+ * `agy acp` (1.5.29), which compacts a Gemini conversation only past about 540k whatever it says. So the session's host
+ * compacts at the role's size itself (AcpSpec `compactAt`); this is set too, for an agy whose ACP server reads it. On
+ * the devbox, long writers' model calls averaged 340–370k and peaked at 518k, against Claude's ~200k. */
 export const AUTO_COMPACT_OVERRIDE = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 
 /** The role's compaction size, as Claude's sessions of the role compact (./claude/compact.ts `compactAt`), for agy;
@@ -157,7 +161,10 @@ export function spec(o: {
   allow: string[];
   ask: string[];
   stateFile: string;
+  /** The session's role, whose size the host compacts the conversation at (`compactAt`). */
+  role?: SessionRole;
 }): AcpSpec {
+  const at = o.role === undefined ? undefined : compactAt(o.role);
   return {
     cwd: o.cwd,
     addDirs: o.addDirs,
@@ -171,6 +178,7 @@ export function spec(o: {
     allow: o.allow,
     ask: o.ask,
     stateFile: o.stateFile,
+    ...(at !== undefined ? { compactAt: at } : {}),
   };
 }
 
