@@ -12,7 +12,7 @@ import { isoMs, nowMs } from "../store/time.ts";
 import { refOf, warnings } from "./render.ts";
 import { retired } from "./retired.ts";
 import { entryOr, PromptError, prompts } from "./store.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
+import { allBotsPath } from "../../shared/settings_path.ts";
 
 function toolError(e: unknown): unknown {
   if (!(e instanceof PromptError)) return e;
@@ -67,7 +67,7 @@ function mayEdit(caller: Caller, scope: PromptScope, r: ProjectRef | undefined):
   throw new ToolError(
     "forbidden",
     "Workspace-wide prompts and instructions reach every teammate's agents: only the workspace's owners and admins change them.",
-    `Ask an owner or admin (${settingsPath("Every bot")}), or edit this bot's own text instead.`,
+    `Ask an owner or admin (${allBotsPath()}), or edit this bot's own text instead.`,
   );
 }
 

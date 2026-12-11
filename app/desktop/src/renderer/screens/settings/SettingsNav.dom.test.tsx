@@ -157,7 +157,7 @@ it("puts a fleetd cloud team's Delete workspace at the foot of Usage & billing, 
   (window.fleetd as unknown as { cloud: unknown }).cloud = { deleteTeam, billing: () => new Promise(() => undefined) };
   await render("#/settings/hub/usage", true, true, [], true);
   // The sidebar ends with the Workspace group's pages: no row that deletes.
-  expect(rows().slice(-2)).toEqual(["Audit log", "Every bot"]);
+  expect(rows().slice(-2)).toEqual(["Usage", "Audit log"]);
   expect(rows()).not.toContain("Delete workspace");
   await click(button("Delete…", dom.host.querySelector("[data-delete-workspace]") as HTMLElement));
   // The confirm opens over the sheet, itself a dialog.
@@ -225,11 +225,12 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings/hub/share", "settings.hub.machines", "settings.hub.share", "Machines"],
   ["#/settings/hub/updates", "settings.hub.machines", "settings.hub.updates", "Machines"],
   ["#/settings/hub/profiles", "settings.ai", null, "AI"],
-  ["#/settings/hub/agents", "settings.hub.agents", null, "Every bot"],
-  ["#/settings/hub/tools", "settings.hub.agents", "settings.hub.tools", "Every bot"],
-  ["#/settings/hub/instructions", "settings.hub.agents", "settings.hub.instructions", "Every bot"],
+  // Every bot, a Workspace page once, is All bots' foot.
+  ["#/settings/hub/agents", "settings.projects.list", "settings.hub.agents", "All bots"],
+  ["#/settings/hub/tools", "settings.projects.list", "settings.hub.tools", "All bots"],
+  ["#/settings/hub/instructions", "settings.projects.list", "settings.hub.instructions", "All bots"],
   ["#/settings/hub/vault", "settings.vault", null, "Vault"],
-  ["#/settings/hub/prompts", "settings.hub.prompts", null, "Every bot"],
+  ["#/settings/hub/prompts", "settings.hub.prompts", null, "All bots"],
   ["#/settings/hub/github", "settings.hub.github", null, "Connections"],
   ["#/settings/hub/accounts", "settings.hub.github", null, "Connections"],
 ];
@@ -261,10 +262,30 @@ it("covers every tab the routes know with a link that still opens", () => {
   expect(SETTINGS_TABS.map(path).filter((h) => !covered.has(h))).toEqual([]);
 });
 
+it("moves Every bot's old addresses to All bots', whose foot shows what every bot gets to an owner or admin alone", async () => {
+  for (const admin of [true, false]) {
+    calls = [];
+    for (const hash of ["#/settings/hub/agents", "#/settings/hub/tools", "#/settings/hub/instructions", "#/settings/projects"]) {
+      await render(hash, admin);
+      expect(window.location.hash, hash).toBe("#/settings/projects");
+      expect(screen(), hash).toBe("settings.projects.list");
+      expect(current(), hash).toEqual(["All bots"]);
+      expect(rows(), hash).not.toContain("Every bot");
+      expect(dom.host.textContent.includes("What every bot gets"), `${hash}, admin ${admin}`).toBe(admin);
+      expect(dom.host.querySelector("[data-screen='settings.hub.instructions']") !== null, `${hash}, admin ${admin}`).toBe(admin);
+      expect(dom.host.querySelector("[data-screen='settings.hub.tools']") !== null, `${hash}, admin ${admin}`).toBe(admin);
+      dom.remount();
+    }
+    // The workspace-wide texts and skills (no bot named): an admin's page reads them, a member's never.
+    const wide = calls.filter((c) => (c.tool === "prompt_get" || c.tool === "skills_list") && c.input.projectRef === undefined);
+    expect(wide.length > 0, `admin ${admin}`).toBe(admin);
+  }
+});
+
 it("keeps a member out of every Hub link, whichever page holds it now", async () => {
   // Providers and its profiles were the Workspace group's: AI, which holds them now, is everyone's. So is Vault, which
   // holds the vault key (an admin's alone, at its foot).
-  for (const [hash] of OLD_LINKS.filter(([h, page]) => h.startsWith("#/settings/hub/") && page !== "settings.ai" && page !== "settings.vault")) {
+  for (const [hash] of OLD_LINKS.filter(([h, page]) => h.startsWith("#/settings/hub/") && !["settings.ai", "settings.vault", "settings.projects.list"].includes(page))) {
     await render(hash, false);
     expect(screen(), hash).toBe("settings.hub.denied");
     expect(current(), hash).toEqual([]);

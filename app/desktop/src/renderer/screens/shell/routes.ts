@@ -90,11 +90,12 @@ export const backView = (view: PanelView): PanelView | null => (hasItem(view) ? 
 /**
  * Settings' pages, in one window (D211): You (General, Your accounts, Vault, Your memory, Hubs & devices); a project's (Project, Agents,
  * Instructions & memory, Automations and Vault), all of the one project picked under Projects (`for`); and the Workspace group,
- * for the workspace's owners and admins only: People, Connections, Machines, Usage & billing, Audit log, Every bot. A
+ * for the workspace's owners and admins only: People, Connections, Machines, Usage & billing, Audit log. A
  * Workspace page's tab is `hub.<page>`, its path `#/settings/hub/<page>`. Some tabs are parts of another's page now, and still open there
  * (settings/route.ts's PART_OF): `devices` and `hubs` on Account, `hub.updates`, `hub.share` and `hub.browser` on Machines,
- * `hub.signin` on People, `hub.providers` (Providers once) and `hub.profiles` (the task profiles) on AI, `hub.tools` and
- * `hub.instructions` on Every bot (`hub.agents`), `hub.vault` on Vault, `hub.accounts` (Hub accounts once) on Connections
+ * `hub.signin` on People, `hub.providers` (Providers once) and `hub.profiles` (the task profiles) on AI, `hub.agents`
+ * (Every bot, a Workspace page once), `hub.tools` and `hub.instructions` on All bots (`projects`), below the list and
+ * for owners and admins only, `hub.vault` on Vault, `hub.accounts` (Hub accounts once) on Connections
  * (`hub.github`). `hub.billing` is Usage & billing's second tab. `hub.setup` is no page: a link to it opens the setup
  * guide (#/setup), or Connections when GitHub's trip came back to it.
  * The built-in prompts (`prompts`, `hub.prompts`) are no tab: each opens from the foot of its Instructions page.

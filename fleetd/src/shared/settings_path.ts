@@ -20,3 +20,9 @@ export const settingsPath = (...parts: string[]): string => ["Settings", adminGr
  * it alike. `bot` is its name; without one, "this bot", as its lead reads it.
  */
 export const botSettingsPath = (bot: string | undefined, ...parts: string[]): string => ["Settings", "Bots", bot ?? "this bot", ...parts].join(" › ");
+
+/**
+ * Bots › All bots: the list of bots, and at its foot, for owners and admins, what every bot gets (the instructions,
+ * skills and built-in prompts every bot's agents get before a bot's own).
+ */
+export const allBotsPath = (): string => ["Settings", "Bots", "All bots"].join(" › ");

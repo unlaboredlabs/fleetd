@@ -38,7 +38,7 @@ export const PROJECT_TABS: ReadonlyArray<Tab> = ["projects", "instructions", "au
  * A bot's page: one of its tabs (or a part of one), its built-in prompts, which open from the foot of Instructions, or
  * its vault, which opens from its Environment variables (a tab of its own once).
  */
-export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || tab === "project-vault" || PROJECT_TABS.includes(pageOf(tab));
+export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || tab === "project-vault" || (!isHubTab(tab) && PROJECT_TABS.includes(pageOf(tab)));
 
 /** Usage & billing's two tabs: Billing only on a fleetd cloud workspace that has it (admin/billingQuery.ts). */
 export const USAGE_TABS: ReadonlyArray<HubTab> = ["hub.usage", "hub.billing"];
@@ -46,8 +46,8 @@ export const USAGE_TABS: ReadonlyArray<HubTab> = ["hub.usage", "hub.billing"];
 /**
  * The tabs that were pages of their own and are now a part of another: Your devices and Workspaces & devices on Account; Updates,
  * Share links and Route browser traffic on Machines; Sign-in on People; Providers (the Workspace group's once) and the task
- * profiles (now Models) on AI; Tools & skills and Instructions on Every bot (Bot defaults' tabs once); the vault key on
- * Vault; Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on Connections, GitHub's page
+ * profiles (now Models) on AI; Every bot (a Workspace page once), with its Tools & skills and Instructions (Bot defaults'
+ * tabs before that), on All bots, below the list; the vault key on Vault; Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on Connections, GitHub's page
  * once; a bot's Agents tab on its Bot page, at its AI. Every link to one still works: it opens the page at that part, which is marked for reveal by the tab's own name.
  */
 const PART_OF: Partial<Record<Tab, Tab>> = {
@@ -60,16 +60,20 @@ const PART_OF: Partial<Record<Tab, Tab>> = {
   "hub.signin": "hub.people",
   "hub.providers": "ai",
   "hub.profiles": "ai",
-  "hub.tools": "hub.agents",
-  "hub.instructions": "hub.agents",
+  "hub.agents": "projects",
+  "hub.tools": "projects",
+  "hub.instructions": "projects",
   "hub.vault": "vault",
   "hub.accounts": "hub.github",
 };
 /** The page a tab is on: itself, unless it is a part of another. */
 export const pageOf = (tab: Tab): Tab => PART_OF[tab] ?? tab;
 
-/** Every bot, or the workspace-wide built-in prompts, which open from the foot of its Instructions. */
-export const isEveryProject = (tab: Tab): tab is HubTab => tab === "hub.prompts" || pageOf(tab) === "hub.agents";
+/**
+ * What every bot gets, at All bots' foot (Every bot's page once, `hub.agents`, and its parts): its old addresses open
+ * the list of bots, never a bot's page, and move to All bots' own (SettingsScreen.tsx).
+ */
+export const isEveryBot = (tab: Tab): boolean => isHubTab(tab) && pageOf(tab) === "projects";
 
 const last = new Map<Tab, string>();
 /** The project the project pages last showed: each of them opens on it. */
