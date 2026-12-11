@@ -81,7 +81,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Json>
   });
   if (res.status === 204) return {};
   const text = await res.text();
-  if (!res.ok) throw new Error(`App Store Connect answered ${res.status} to ${method} ${path.split("?")[0].replace(BASE, "")}: ${text.slice(0, 1500)}`);
+  if (!res.ok) throw new Error(`App Store Connect answered ${res.status} to ${method} ${(path.split("?")[0] ?? "").replace(BASE, "")}: ${text.slice(0, 1500)}`);
   return text === "" ? {} : (JSON.parse(text) as Json);
 }
 const get = (path: string) => call("GET", path);
