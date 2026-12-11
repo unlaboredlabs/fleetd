@@ -96,15 +96,35 @@ export const tierOf = (model: string): Tier => FALLBACK.find((e) => e.id === mod
 export const hintOf = (model: string, fast = false): string | undefined =>
   fast ? FAST_HINT : (FALLBACK.find((e) => e.id === model)?.hint ?? familyOf(bareId(model))?.hint);
 
-/** Which company runs `model`: Antigravity's Gemini models (or one it names), OpenAI's through fx, else Claude. */
-export function companyOf(model: string): AiCompany {
-  if (/^(gemini-|antigravity\/)/u.test(model)) return "google";
-  if (/^(gpt-|openai\/)/u.test(model)) return "openai";
-  return "claude";
+/** A runner's own prefix: Antigravity's or fx's. */
+const RUNNER = /^(antigravity|openai)\//u;
+
+/**
+ * The routing prefix a workspace's proxy reads in front of a model ID (`cyber` of `cyber/claude-mythos-5-2`): what
+ * sends it to another account behind the same endpoint. None for a bare ID or a runner's own prefix. Such an ID is
+ * kept whole wherever it is called.
+ */
+export function routeOf(model: string): string | undefined {
+  if (RUNNER.test(model)) return undefined;
+  const at = model.lastIndexOf("/");
+  return at <= 0 ? undefined : model.slice(0, at);
 }
 
-/** A model's id without its runner's prefix (`antigravity/`, `openai/`). */
-const bareId = (model: string): string => model.replace(/^(antigravity|openai)\//u, "");
+/** A model's id without its runner's prefix (`antigravity/`, `openai/`) or its routing prefix (`cyber/`). */
+const bareId = (model: string): string => (RUNNER.test(model) ? model.replace(RUNNER, "") : model.slice(model.lastIndexOf("/") + 1));
+
+/**
+ * Which company runs `model`: Antigravity's Gemini models (or one it names), OpenAI's through fx, else Claude. Behind
+ * a routing prefix, by the ID after its last `/`: `cyber/claude-mythos-5-2` is Claude's.
+ */
+export function companyOf(model: string): AiCompany {
+  if (model.startsWith("antigravity/")) return "google";
+  if (model.startsWith("openai/")) return "openai";
+  const id = bareId(model);
+  if (id.startsWith("gemini-")) return "google";
+  if (id.startsWith("gpt-")) return "openai";
+  return "claude";
+}
 
 const DATED = /-(\d{8}|\d{4}-\d{2}-\d{2})$/u;
 
@@ -112,9 +132,15 @@ const cap = (w: string) => (w === "" ? w : `${w[0]!.toUpperCase()}${w.slice(1)}`
 
 /**
  * A model's name from its id, for one fleetd doesn't list: "claude-opus-4-1-20250805" → "Opus 4.1", "gemini-2.5-pro" →
- * "Gemini 2.5 Pro", "gpt-5-mini" → "GPT-5 Mini"; any other id as it is.
+ * "Gemini 2.5 Pro", "gpt-5-mini" → "GPT-5 Mini"; any other id as it is. A routing prefix stays in sight:
+ * "cyber/claude-mythos-5-2" → "cyber/Mythos 5.2".
  */
 export function nameOf(model: string): string {
+  const route = routeOf(model);
+  return route === undefined ? bareName(model) : `${route}/${bareName(model)}`;
+}
+
+function bareName(model: string): string {
   const id = bareId(model).replace(DATED, "");
   const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/u.exec(id);
   if (claude) return `${cap(claude[1]!)} ${claude[2]}${claude[3] === undefined ? "" : `.${claude[3]}`}`;
@@ -157,6 +183,9 @@ export const endpointNameOf = (model: string): string => ENDPOINT_NAME[companyOf
  * Runner-prefixed ids (`antigravity/…`, `openai/…`) are matched by their bare model id.
  */
 export function isModelServed(company: AiCompany, model: string, served: ReadonlySet<string>): boolean {
+  if (served.has(model)) return true;
+  // Behind a routing prefix only that prefix reaches it.
+  if (routeOf(model) !== undefined) return false;
   const bare = bareId(model);
   if (served.has(bare)) return true;
   if (company === "google") return GEMINI_LEVELS.some((level) => served.has(`${bare}-${level}`));
@@ -180,7 +209,7 @@ export function unservedReason(model: string, served?: ServedModels): string | u
 export function chatModel(company: AiCompany, id: string): boolean {
   if (company === "google") return /^gemini-/u.test(id) && !/(embedding|tts|image|imagen|live|audio|aqa|robotics|computer-use|native|veo)/u.test(id);
   if (company === "openai") return /^gpt-/u.test(id) && !/(audio|realtime|tts|transcribe|search|image|instruct|embedding|moderation)/u.test(id);
-  return /^claude-/u.test(id);
+  return /^claude-/u.test(bareId(id));
 }
 
 /** A model's version, for newest first: "claude-opus-4-8" → [4, 8], "gemini-3.8-flash" → [3, 8], "gpt-6" → [6]. */
@@ -271,7 +300,7 @@ const ON_BY_DEFAULT: readonly RegExp[] = [/^claude-opus-/u, /^claude-fable-/u, /
  */
 export function defaultEnabled(models: readonly { id: string; fast?: boolean | undefined; custom?: boolean | undefined }[]): Set<string> {
   const out = new Set<string>();
-  const own = models.filter((m) => m.fast !== true && m.custom !== true);
+  const own = models.filter((m) => m.fast !== true && m.custom !== true && routeOf(m.id) === undefined);
   const newest = (ids: string[]) => ids.sort(newer)[0];
   for (const family of ON_BY_DEFAULT) {
     const id = newest(own.filter((m) => family.test(m.id)).map((m) => m.id));

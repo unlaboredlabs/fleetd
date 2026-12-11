@@ -25,9 +25,12 @@ const GEMINI_XHIGH = ["gemini-4-neon", "gemini-4-hydrogen"];
 /** Claude Code's levels on Opus 4.6 and Sonnet 4.6: no xhigh (it runs as high there). */
 const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
 
-/** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`) takes, lowest
- * first; none for a model without effort. */
+/** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`, any of them
+ * behind a routing prefix) takes, lowest first; none for a model without effort. */
 export function effortsOf(model: string): Effort[] {
+  // Behind a proxy's routing prefix (`cyber/claude-…`), the model after it.
+  const routed = model.lastIndexOf("/");
+  if (routed > 0 && !/^(antigravity|openai)\//u.test(model)) return effortsOf(model.slice(routed + 1));
   const agy = model.startsWith("antigravity/") ? model.slice("antigravity/".length) : model.startsWith("gemini-") ? model : undefined;
   if (agy !== undefined) return GEMINI_XHIGH.includes(agy) ? UP_TO_XHIGH : UP_TO_HIGH;
   if (model.startsWith("claude-")) return claudeEfforts(model);

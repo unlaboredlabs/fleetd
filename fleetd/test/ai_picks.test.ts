@@ -16,7 +16,7 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, catalogOf, defaultEnabled, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason, validModelId } from "../src/shared/ai_models.ts";
+import { autoModel, catalogOf, companyOf, defaultEnabled, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason, validModelId } from "../src/shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
@@ -664,4 +664,48 @@ test("a model ID: checked as typed, saved only after one tiny call on it worked,
   expect(removed.companies[0]!.models.map((m) => m.id)).not.toContain("claude-opus-6");
   // The pick keeps running on it.
   expect(picks(t.hub).resolved(undefined, "leads")).toEqual({ model: "claude-opus-6", reasoning: "high" });
+});
+
+test("a model ID behind a proxy's routing prefix: Claude's by the ID after the last /, called and listed whole, the prefix in its name", async () => {
+  expect(companyOf("cyber/claude-mythos-5-2")).toBe("claude");
+  expect(companyOf("cyber/gemini-5-neon")).toBe("google");
+  expect(companyOf("antigravity/gemini-4-neon")).toBe("google");
+  expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
+  expect(validModelId("google", "cyber/claude-mythos-5-2")).toMatch(/start with gemini-/);
+  expect(shortName("cyber/claude-mythos-5-2")).toBe("cyber/Mythos 5.2");
+  expect(shortName("cyber/claude-opus-5-5")).toBe("cyber/Opus 5.5");
+  expect(effortsOf("cyber/claude-opus-4-6")).toEqual(effortsOf("claude-opus-4-6"));
+  // Only its prefix reaches it: the bare ID being served doesn't serve it.
+  expect(isModelServed("claude", "cyber/claude-opus-5-5", new Set(["claude-opus-5-5"]))).toBe(false);
+  expect(isModelServed("claude", "cyber/claude-opus-5-5", new Set(["cyber/claude-opus-5-5"]))).toBe(true);
+
+  const t = hub([]);
+  t.hub.db.conn.run("INSERT OR IGNORE INTO machines (machine_id, data) VALUES (?, '{}')", [PROJECT.machineId]);
+  const tried: string[] = [];
+  t.hub.area("node_port", () =>
+    fakeNodePort({
+      linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
+      can: (_m, cap) => cap === CAP_MODEL_TEST,
+      async request(_m, frame) {
+        const call = frame.call as { op: string; provider: string; model: string };
+        tried.push(`${call.provider}:${call.model}`);
+        return { id: "1", result: { ok: { kind: "model_test", ok: true } } };
+      },
+    }),
+  );
+  const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "claude", model: "cyber/claude-mythos-5-2" });
+  expect(tried).toEqual(["claude:cyber/claude-mythos-5-2"]);
+  expect(added.companies.find((c) => c.company === "claude")!.models.find((m) => m.id === "cyber/claude-mythos-5-2")).toMatchObject({
+    name: "cyber/Mythos 5.2",
+    custom: true,
+    enabled: true,
+  });
+  const listed = (await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.find((m) => m.id === "cyber/claude-mythos-5-2");
+  expect(listed).toMatchObject({ company: "claude", name: "cyber/Mythos 5.2" });
+  const pin = await t.call<AiPicksSetOutput>("ai_picks_set", { part: "agents", pick: { model: "cyber/claude-mythos-5-2", reasoning: "high" } });
+  expect(pin.agents).toEqual({ model: "cyber/claude-mythos-5-2", reasoning: "high" });
+  const profile = spawnProfile(t.hub, PROJECT, { kind: "write", model: "cyber/claude-mythos-5-2" });
+  expect(profiles(t.hub).byName(profile)?.model).toBe("cyber/claude-mythos-5-2");
+  // A routed model never starts on by itself.
+  expect([...defaultEnabled(catalogOf("claude", ["claude-opus-5-5", "cyber/claude-opus-5-5"]))]).toEqual(["claude-opus-5-5"]);
 });
