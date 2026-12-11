@@ -804,7 +804,7 @@ test("Add a model ID: one on the key's own models list is added without a paid c
     updatedBy: { personId: "p-own", name: "Own" },
   });
   const added = await t.call<AiModelsGetOutput>("ai_model_add", { company: "openai", model: "gpt-6.3-nova" });
-  expect(added.next).toBe("GPT-6.3 Nova is on OpenAI's models list and is on: the pickers, the lead's Models list and Auto may use it.");
+  expect(added.next).toBe("Added GPT-6.3 Nova from OpenAI's models list: the pickers, the lead's Models list and Auto may use it.");
   expect(tried).toEqual([]);
   // Off the list, the test call decides; turned down for the account's quota, not the ID.
   await expect(t.call("ai_model_add", { company: "openai", model: "gpt-7" })).rejects.toThrow(

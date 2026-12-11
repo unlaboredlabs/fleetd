@@ -273,8 +273,8 @@ export function register(tools: Registry): void {
     switches(hub).add(model);
     // A key's live list may name it from now on.
     invalidateServed(hub, company);
-    const how = onList ? `is on ${COMPANY_NAME[company] ?? company}'s models list` : "worked";
-    return { ...modelsView(hub, caller, served), next: `${shortName(model)} ${how} and is on: the pickers, the lead's Models list and Auto may use it.` };
+    const said = onList ? `Added ${shortName(model)} from ${COMPANY_NAME[company] ?? company}'s models list` : `${shortName(model)} worked and is on`;
+    return { ...modelsView(hub, caller, served), next: `${said}: the pickers, the lead's Models list and Auto may use it.` };
   });
 
   tools.add("ai_model_remove", async (hub, caller, input) => {
