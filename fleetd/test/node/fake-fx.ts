@@ -55,7 +55,7 @@ const refuse = (id: unknown, code: number, message: string) => write({ jsonrpc: 
 // In fx 0.0.18's order: its `provider` and `fast` are of the category `model` too, `provider` first.
 const CONFIG = [
   { id: "provider", category: "model", type: "select", currentValue: "codex", options: [{ value: "gateway" }, { value: "codex" }, { value: "grok" }] },
-  { id: "model", category: "model", type: "select", currentValue: "gpt-6.2-sol", options: [{ value: "gpt-6.2-sol" }, { value: "gpt-6-luna" }] },
+  { id: "model", category: "model", type: "select", currentValue: "gpt-6.2-sol", options: (process.env.FX_MODELS ?? "gpt-6.2-sol,gpt-6-luna").split(",").map((value) => ({ value })) },
   { id: "mode", category: "mode", type: "select", currentValue: "ask", options: [{ value: "auto" }, { value: "ask" }, { value: "full-access" }] },
   { id: "effort", category: "thought_level", type: "select", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }] },
   { id: "fast", category: "model", type: "select", currentValue: "false", options: [{ value: "false" }, { value: "true" }] },
