@@ -31,6 +31,8 @@ const OFF: AiModel = { company: "claude", id: "claude-opus-5", name: "Opus 5", e
 const GONE: AiModel = { company: "google", id: "gemini-3-neon", name: "Gemini 3 Neon", efforts: ["low", "medium", "high"], defaultEffort: "high", off: true };
 
 let models: AiModel[];
+/** The companies ai_models_get says aren't connected. */
+let unconnected: string[];
 let role: "owner" | "member";
 let workspace: { leads: AiPick; agents: AiPick };
 let bot: AiBotPicks;
@@ -40,6 +42,7 @@ const dom = domRoot({
   before: () => {
     role = "owner";
     models = MODELS;
+    unconnected = [];
     workspace = { leads: { auto: true }, agents: { auto: true } };
     bot = {};
     restarting = false;
@@ -58,6 +61,8 @@ const answer = (tool: string, input: unknown) => {
   switch (tool) {
     case "hub_info":
       return ok({ version: "0.9.0", protocol: 1, busy: [], admin: role === "owner", me: { personId: "p_aaaaaaaa", name: "Sam", role, createdAt: AT } });
+    case "ai_models_get":
+      return ok({ canEdit: role === "owner", companies: ["claude", "google", "openai"].map((company) => ({ company, connected: !unconnected.includes(company), source: "fallback", models: [] })) });
     case "ai_picks_get":
       return ok(view((input as { projectId?: string }).projectId !== undefined));
     case "ai_picks_set": {
@@ -236,13 +241,23 @@ it("keeps a pin on a model switched off since, saying so quietly, and lets its l
   expect(await open("Agents think with")).not.toContain("Opus 5");
 });
 
-it("says a pin's company isn't connected, rather than that its model is off", async () => {
+it("says a pin's company isn't connected, rather than that its model is off, as Settings › AI says", async () => {
   models = MODELS.filter((m) => m.company !== "google");
+  unconnected = ["google"];
   workspace = { ...workspace, leads: { model: "gemini-3-neon", reasoning: "high" } };
   await render(<WorkspaceModels />);
   expect(row("leads")).toContain("Google Antigravity isn't connected");
   await open("Leads think with");
   expect(hintOf(must(rows().find((o) => nameOf(o) === "Gemini 3 Neon")))).toBe("Google Antigravity isn't connected");
+});
+
+it("says a pin is off when its company is connected with every model switched off", async () => {
+  models = MODELS.filter((m) => m.company !== "google");
+  workspace = { ...workspace, leads: { model: "gemini-3-neon", reasoning: "high" } };
+  await render(<WorkspaceModels />);
+  expect(row("leads")).toContain("Off in Settings › AI · still runs here");
+  await open("Leads think with");
+  expect(hintOf(must(rows().find((o) => nameOf(o) === "Gemini 3 Neon")))).toBe("Off in Settings › AI · still runs here");
 });
 
 it("gives a bot Workspace's first, its own pin, and back to the workspace's", async () => {

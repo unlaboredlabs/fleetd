@@ -30,13 +30,12 @@ export const nameOf = (models: readonly AiModel[], p: { model: string; fast?: tr
   modelOf(models, p)?.name ?? `${p.model}${p.fast === true ? " (fast)" : ""}`;
 
 /**
- * Why a pick's model is listed though it isn't offered (`ai_picks_get`'s `off`): its company isn't connected now (none of
- * its models is offered, as a connected company always keeps one on), else it is off in Settings › AI (switched off,
- * or an added ID removed) and keeps running.
+ * Why a pick's model is listed though it isn't offered (`ai_picks_get`'s `off`): its company isn't connected now
+ * (`unconnected`, from `ai_models_get`'s `connected`; a connected company may have every model switched off), else it
+ * is off in Settings › AI (switched off, or an added ID removed) and keeps running.
  */
-export function offWords(models: readonly AiModel[], model: Pick<AiModel, "company">): string {
-  const connected = models.some((m) => m.off !== true && m.company === model.company);
-  return connected ? "Off in Settings › AI · still runs here" : `${companyName(model.company)} isn't connected`;
+export function offWords(model: Pick<AiModel, "company">, unconnected: ReadonlySet<AiCompany>): string {
+  return unconnected.has(model.company) ? `${companyName(model.company)} isn't connected` : "Off in Settings › AI · still runs here";
 }
 
 /** The levels a pinned model takes, lowest first. */

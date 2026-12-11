@@ -6,8 +6,8 @@
 // at Workspace's, which follows the workspace's, and its Lead has Restart lead. Owners and admins change them; anyone
 // else reads them in words.
 // Reads `ai_picks_get`, writes `ai_picks_set`.
-import { useState, type ReactNode } from "react";
-import type { AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
+import { useMemo, useState, type ReactNode } from "react";
+import type { AiCompany, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { useAdministers } from "../admin/role";
@@ -62,6 +62,7 @@ export function WorkspaceModels() {
   const live = useLive();
   const admin = useAdministers();
   const read = useToolQuery("ai_picks_get", noInput, { enabled: live });
+  const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(undefined);
   const view = read.data;
   const row = (v: AiPicksGetOutput, part: AiPickPart) => {
@@ -69,10 +70,10 @@ export function WorkspaceModels() {
     return {
       title: part === "leads" ? "Leads" : "Agents",
       hint: HINT[part].workspace,
-      ...rowLine(v, value, problem[part]),
+      ...rowLine(v, value, problem[part], unconnected),
       data: { "data-pick": part },
       control: admin ? (
-        <PickMenu view={v} part={part} value={value} disabled={!live} onChange={(p) => set(part, p ?? { auto: true })} />
+        <PickMenu view={v} part={part} value={value} unconnected={unconnected} disabled={!live} onChange={(p) => set(part, p ?? { auto: true })} />
       ) : (
         <Text tone="quiet">{pickWords(v, part, value)}</Text>
       ),
@@ -101,6 +102,7 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   const live = useLive();
   const locked = useBotLocked();
   const read = useToolQuery("ai_picks_get", projectRef, { enabled: live });
+  const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(projectRef);
   const view = read.data;
   const restart = useRestart(projectRef, view);
@@ -110,12 +112,12 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     const pick = locked ? (
       <Text tone="quiet">{own === undefined ? `Workspace's · ${pickWords(v, part, v[part])}` : pickWords(v, part, own)}</Text>
     ) : (
-      <PickMenu view={v} part={part} value={own} workspace={v[part]} disabled={!live} onChange={(p) => set(part, p)} />
+      <PickMenu view={v} part={part} value={own} workspace={v[part]} unconnected={unconnected} disabled={!live} onChange={(p) => set(part, p)} />
     );
     return {
       title: part === "leads" ? "Lead" : "Agents",
       hint: `${HINT[part].bot}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`,
-      ...rowLine(v, own, said),
+      ...rowLine(v, own, said, unconnected),
       data: { "data-pick": part },
       control:
         part === "agents" ? (
@@ -182,10 +184,24 @@ function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) 
  * A pick's row's line: why the last change didn't take, in the danger's tone; else, quietly, why its model isn't offered
  * now (off in Settings › AI, or its company not connected).
  */
-function rowLine(view: AiPicksGetOutput, pick: AiPick | undefined, problem: string | undefined): { line?: string; lineTone?: "danger" } {
+function rowLine(
+  view: AiPicksGetOutput,
+  pick: AiPick | undefined,
+  problem: string | undefined,
+  unconnected: ReadonlySet<AiCompany>,
+): { line?: string; lineTone?: "danger" } {
   if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
   const model = pick !== undefined && "model" in pick ? modelOf(view.models, pick) : undefined;
-  return model?.off === true ? { line: offWords(view.models, model) } : {};
+  return model?.off === true ? { line: offWords(model, unconnected) } : {};
+}
+
+const NONE: ReadonlySet<AiCompany> = new Set();
+
+/** The companies Settings › AI says aren't connected (`ai_models_get`); none while it is read. */
+function useUnconnected(): ReadonlySet<AiCompany> {
+  const live = useLive();
+  const companies = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies;
+  return useMemo(() => (companies === undefined ? NONE : new Set(companies.filter((c) => !c.connected).map((c) => c.company))), [companies]);
 }
 
 /** The menu for one of a view's picks. With `workspace` (a bot's), its first entry is Workspace's; `value` undefined is that one, and picking it gives null. */
@@ -194,6 +210,7 @@ function PickMenu(props: {
   part: AiPickPart;
   value: AiPick | undefined;
   workspace?: AiPick | undefined;
+  unconnected: ReadonlySet<AiCompany>;
   disabled: boolean;
   onChange: (p: AiPick | null) => void;
 }) {
@@ -202,6 +219,7 @@ function PickMenu(props: {
     <ModelMenu
       label={`${part === "leads" ? "Leads" : "Agents"} think with`}
       models={view.models}
+      unconnected={props.unconnected}
       auto={autoWords(view, part)}
       value={props.value}
       {...(props.workspace === undefined ? {} : { workspace: pickWords(view, part, props.workspace) })}

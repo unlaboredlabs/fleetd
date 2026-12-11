@@ -7,7 +7,7 @@
 // pick's such model isn't offered here.
 import { Check, ChevronDown, Search } from "lucide-react";
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { AiModel, AiPick, Effort } from "../../../shared/contracts";
+import type { AiCompany, AiModel, AiPick, Effort } from "../../../shared/contracts";
 import { Popover, PopoverContent, PopoverTrigger, cx } from "../../ui";
 import { AUTO, companyName, EFFORT_WORD, effortsFor, guessCompany, modelKey, modelOf, nameOf, offWords, pickOf, WORKSPACE } from "./modelsModel";
 import m from "./modelMenu.module.css";
@@ -15,6 +15,8 @@ import m from "./modelMenu.module.css";
 type ModelEntry = { key: string; kind: "model"; name: string; note: string | undefined; model: AiModel };
 type Entry = { key: string; kind: "workspace"; name: string } | { key: string; kind: "auto"; name: string } | ModelEntry;
 type Pinned = Extract<AiPick, { model: string }>;
+
+const NONE: ReadonlySet<AiCompany> = new Set();
 
 /** Every word of `query` is in the entry's name, company or id. */
 function matches(e: Entry, query: string): boolean {
@@ -25,8 +27,8 @@ function matches(e: Entry, query: string): boolean {
 }
 
 /** The quiet note a menu row says under a model's name: only why the model isn't offered as it is. */
-function modelNote(models: readonly AiModel[], model: AiModel): string | undefined {
-  if (model.off === true) return offWords(models, model);
+function modelNote(model: AiModel, unconnected: ReadonlySet<AiCompany>): string | undefined {
+  if (model.off === true) return offWords(model, unconnected);
   if (model.refused !== undefined) return "Refused for this workspace";
   return undefined;
 }
@@ -37,12 +39,15 @@ export function ModelMenu(props: {
   /** What Auto runs on now, in a word or two ("Opus 5.5", "lead picks"); empty when nothing yet. */
   auto: string;
   value: AiPick | undefined;
+  /** The companies `ai_models_get` says aren't connected: a pin on one of theirs says so. */
+  unconnected?: ReadonlySet<AiCompany> | undefined;
   /** A bot's: the workspace's pick in words; Workspace's comes first and `value` undefined is it. */
   workspace?: string | undefined;
   disabled: boolean;
   onChange: (p: AiPick | null) => void;
 }) {
   const { models, value } = props;
+  const unconnected = props.unconnected ?? NONE;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const listId = useId();
@@ -63,9 +68,9 @@ export function ModelMenu(props: {
     // The hub lists a pick's model that is off last: it goes under its own company's heading, after that company's models.
     const order = [...new Set(listed.map((x) => x.company))];
     listed.sort((a, b) => order.indexOf(a.company) - order.indexOf(b.company));
-    for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, note: modelNote(models, model), model });
+    for (const model of listed) out.push({ key: modelKey(model), kind: "model", name: model.name, note: modelNote(model, unconnected), model });
     return out;
-  }, [models, pinned, current, props.workspace]);
+  }, [models, pinned, current, unconnected, props.workspace]);
   const shown = useMemo(() => entries.filter((e) => matches(e, query)), [entries, query]);
 
   // The row under the keys: the current pick's when the menu opens or the search empties, the first match as it narrows.
