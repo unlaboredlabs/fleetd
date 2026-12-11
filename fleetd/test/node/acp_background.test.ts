@@ -228,3 +228,81 @@ test("a second command exiting while the agent's own turn for the first is endin
   expect(names(s.events).filter((n) => n === "WatchEnded").length).toBe(2);
   expect([ended(s.events), started(s.events), s.driver.hasOpenRun()]).toEqual([[{ Completed: { text: "Suite 2 passed." } }], 1, false]);
 });
+
+test("late cancelled tool_call_update after a watchdog stop never wakes a zombie turn on agy or fx", () => {
+  for (const agent of ["agy", "fx"] as const) {
+    const driver = new AcpDriver(
+      { ...(agent === "fx" ? { agent } : {}), cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
+      undefined,
+      () => undefined,
+    );
+    const ev: RunnerEvent[] = [];
+    let promptRpcId: number | undefined;
+    const take = (out: AcpOut | undefined) => {
+      for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
+        if (r.method === "session/prompt") promptRpcId = r.id;
+        else if (r.method && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0)));
+      }
+      ev.push(...(out?.events ?? []));
+    };
+    take(driver.start());
+    take(driver.send("run-1", "Run the benchmark.", "plain", at(0)));
+    take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: call("new") } }), at(1)));
+    take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: call("in_progress") } }), at(1)));
+    take(driver.stop(at(601)));
+    take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: promptRpcId, result: { stopReason: "cancelled" } }), at(601)));
+    ev.length = 0;
+    // 3 ms later, the cancelled command reports failed: must NOT mint a zombie woke-* turn.
+    take(
+      driver.line(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "s1", update: call("failed", { rawOutput: { output: "Command was terminated by signal or canceled.", exit_code: -1 } }) },
+        }),
+        at(601.003),
+      ),
+    );
+    expect([agent, names(ev), driver.hasOpenRun()]).toEqual([agent, [], false]);
+  }
+
+  // Tracked background command terminated by a watchdog stop on a subsequent turn: closes its watch/item without waking a zombie turn.
+  const driver = new AcpDriver(
+    { cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
+    undefined,
+    () => undefined,
+  );
+  const ev: RunnerEvent[] = [];
+  const prompts: number[] = [];
+  const take = (out: AcpOut | undefined) => {
+    for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
+      if (r.method === "session/prompt") prompts.push(r.id!);
+      else if (r.method && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0)));
+    }
+    ev.push(...(out?.events ?? []));
+  };
+  take(driver.start());
+  take(driver.send("run-1", "Start bg.", "plain", at(0)));
+  take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: call("new") } }), at(1)));
+  take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: call("in_progress") } }), at(1)));
+  take(driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: said("Running in background.") } }), at(2)));
+  take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: prompts[0], result: { stopReason: "end_turn" } }), at(2)));
+  // Turn 2 runs, stalls, and is stopped by the watchdog.
+  take(driver.send("run-2", "Steer.", "plain", at(5)));
+  take(driver.stop(at(605)));
+  take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: prompts[1], result: { stopReason: "cancelled" } }), at(605)));
+  ev.length = 0;
+  take(
+    driver.line(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "s1", update: call("failed", { rawOutput: { output: "Command was terminated by signal or canceled.", exit_code: -1 } }) },
+      }),
+      at(605.003),
+    ),
+  );
+  expect(names(ev)).toEqual(["WatchEnded", "Item"]);
+  expect(items(ev)).toEqual([[CALL, "run-1", "failed", false, -1]]);
+  expect(driver.hasOpenRun()).toBe(false);
+});

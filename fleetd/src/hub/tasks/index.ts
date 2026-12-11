@@ -254,6 +254,8 @@ export class Tasks {
   private readonly wholeReads = new Map<string, { read: Promise<string | undefined>; text?: string }>();
   /** Tasks fleetd resumed whose new run hasn't started yet: what the dead run was doing, and its last rebuild. */
   private readonly resumed = new Map<TaskId, [string, Rebuilt | undefined]>();
+  /** The dead run id each queued recovery is recovering from, so a stale `thread.started` for that same run never cancels recovery. */
+  private readonly recoveringRun = new Map<TaskId, string>();
   /** Fresh restarts' handoffs by task, for the attempt they were gathered for: undefined while it runs. */
   private readonly handoffs = new Map<TaskId, [number, string | undefined]>();
   /** Per machine: whether its agents keep dying, so their resumes wait. */
@@ -362,6 +364,7 @@ export class Tasks {
     this.handoffs.delete(task.taskId);
     this.continuing.delete(task.taskId);
     this.resumed.delete(task.taskId);
+    this.recoveringRun.delete(task.taskId);
     slots(this.hub).release(task.taskId);
     this.breakers.release(task.taskId);
   }
@@ -924,6 +927,7 @@ export class Tasks {
     this.emit(next, "task.started", summary, base ? { base } : {});
     if (fetchFailed) this.fetchFailed(next, fetchFailed, now);
     // A compaction's lead line goes with the note that follows it.
+    this.recoveringRun.delete(task.taskId);
     if (recovering && !compact) this.resumed.set(task.taskId, [sent.doing, sent.rebuiltBefore]);
     return next;
   }
@@ -1232,7 +1236,7 @@ export class Tasks {
         break;
       case "resume": {
         const withSteers = this.withUnrunSteers(stored, event, death.kind);
-        this.recover(withSteers, action.recovery);
+        this.recover(withSteers, action.recovery, runId);
         this.holdIfPaused(task.taskId, thread.machineId);
         break;
       }
@@ -1266,10 +1270,12 @@ export class Tasks {
   }
 
   /** Queues a dead task to go on at `recovery.nextAt`, as `recovery.mode` says. The lead isn't woken. */
-  private recover(stored: StoredTask, rec: TaskRecovery): Task {
+  private recover(stored: StoredTask, rec: TaskRecovery, deadRun?: string): Task {
     const task = stored.task;
     const reason = recovery.queuedReason(rec);
     console.info(`dead task recovers (${task.taskId}): ${reason}`);
+    if (deadRun !== undefined) this.recoveringRun.set(task.taskId, deadRun);
+    else this.recoveringRun.delete(task.taskId);
     // A question it asked before it died no longer holds it back: it goes on, and the answer reaches it then.
     this.asking.delete(task.taskId);
     this.resumeAt(rec);
@@ -1604,11 +1610,19 @@ export class Tasks {
       case "thread.started": {
         // Continued outside `task message`: the usage layer's continue, or a human writing to the thread.
         const recovering = task.state === "queued" && task.recovery?.nextAt !== undefined;
+        const startedId = typeof (event.data as Record<string, unknown> | undefined)?.runId === "string"
+          ? ((event.data as Record<string, unknown>).runId as string)
+          : undefined;
+        if (recovering && startedId !== undefined && this.recoveringRun.get(task.taskId) === startedId) {
+          console.info(`stale thread.started for dead run ignored while recovering (${task.taskId}, run ${startedId})`);
+          return;
+        }
         // A parked task that words queued behind the usage pause (`message`), whose thread the usage gate's continue
         // ran: it runs now, and the words held for it go to this run. Not while a start of it is with its node: that
         // start records its outcome.
         const parkedQueued = task.state === "queued" && task.parked !== undefined && !recovering && !this.starting.has(task.taskId);
         if (!recovering && !parkedQueued && !(task.state === "done" || task.state === "failed" || task.state === "idle")) return;
+        this.recoveringRun.delete(task.taskId);
         // Its order closed: a Monitor of its own (one the close's stop missed, its node offline then) or a person writing
         // to its thread would run it on the token its claude started with, which GitHub has ended. Stopped, it stays ended.
         if (!recovering && this.closedOrder(task)) {
