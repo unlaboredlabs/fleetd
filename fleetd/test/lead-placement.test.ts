@@ -17,7 +17,7 @@ import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
 import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, leadBlocker, placeLead, type LeadMachine } from "../src/hub/leads/placement.ts";
 import { noLeadMachine } from "../src/hub/leads/index.ts";
 import { machineBlock, machineFix } from "../src/hub/status/row_rules.ts";
-import { sendHeld } from "../src/hub/chat/flow.ts";
+import { machineAway, sendHeld } from "../src/hub/chat/flow.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { threadMachineOf } from "../src/hub/leads/records.ts";
 import { signedOut } from "../src/hub/leads/signed_in.ts";
@@ -526,6 +526,10 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       k.alpha.disconnect();
       const status = await k.ok(admin, "status_get", { projectRef: bot });
       expect(status.row).toMatchObject({ state: "blocked", blockedReason: "No machine is online" });
+      // A message held for it says which machine, in its first sentence (what the chat shows).
+      store(k.hub).machineUpsert({ ...store(k.hub).machineGet("alpha")!, name: "devbox" });
+      expect(machineAway(k.hub, "alpha")).toStartWith("devbox isn't connected, so your message waits and goes in once it is.");
+      expect(machineAway(k.hub, "gone")).toStartWith("No machine is online");
     } finally {
       found.toolRules = prevToolRules;
       k.hub.shutdown.abort();

@@ -122,9 +122,7 @@ const ms = (at: string | undefined): number | undefined => {
 
 /** A held start's reason as the bot says it: "The lead can’t start now: this team reached its spend cap." */
 const heldStart = (reason: string): string => {
-  const r = reason.trim();
-  // Lowered only where it is a sentence's first word ("This team…"), never a name or an acronym ("GitHub", "API").
-  return heldWords({ blocked: /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(r) ? `${r.charAt(0).toLowerCase()}${r.slice(1)}` : r }) ?? "The lead can’t start now.";
+  return heldWords({ blocked: reason }) ?? "The lead can’t start now.";
 };
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
@@ -451,5 +449,11 @@ export const heldWords = (why: { readonly leadWaiting?: string | undefined; read
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);
   }
   const reason = why.blocked?.trim().replace(/[.\s]+$/u, "");
-  return reason === undefined ? undefined : reason === "" ? "The lead can’t start now." : `The lead can’t start now: ${reason}.`;
+  if (reason === undefined) return undefined;
+  if (reason === "") return "The lead can’t start now.";
+  // No model: said as itself, so Connect goes beside it (a reload keeps it, when the hub's word on the send is gone).
+  if (needsModel(reason)) return `${reason}.`;
+  // Lowered only where it is a sentence's first word ("No machine…", "This team…"), never a name or an acronym ("GitHub", "API").
+  const lowered = /^[A-Z][a-z]*(?=[\s,.:;]|$)/u.test(reason) ? `${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : reason;
+  return `The lead can’t start now: ${lowered}.`;
 };

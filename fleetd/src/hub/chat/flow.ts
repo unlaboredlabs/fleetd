@@ -585,13 +585,15 @@ function noMachineWaiting(hub: Hub): string {
 }
 
 /** Why nothing reaches the lead now, what's safe and what brings it back; undefined while it is linked. The
- * chat shows its first sentence, so that one says it plainly: no "node", which people needn't know. */
+ * chat shows its first sentence, so that one says it plainly, naming the machine: no "node", which people needn't know. */
 export function machineAway(hub: Hub, m: MachineId): string | undefined {
-  if (!store(hub).machineGet(m)) {
+  const machine = store(hub).machineGet(m);
+  if (!machine) {
     return "No machine is online, so your message waits and goes in once a machine is online.";
   }
   if (!writeQueue(hub).isConnected(m)) {
-    return `Your message waits and goes in once a machine takes it. If ${m} is on, Repair it in ${settingsPath()} › Machines.`;
+    const name = machine.name.trim() === "" ? m : machine.name;
+    return `${name} isn't connected, so your message waits and goes in once it is. If ${name} is on, Repair it in ${settingsPath()} › Machines.`;
   }
   return undefined;
 }
