@@ -59,9 +59,8 @@ export const fixtures = [
   "onboarding-code-refused",
   "onboarding-app-too-old",
   "onboarding-hub-too-old",
-  // fleetd cloud's Sign in, on a build that has it (fixtures/cloud): the first screen and signed in.
+  // fleetd cloud's Sign in, on a build that has it (fixtures/cloud): the first screen, and back with an invitation.
   "cloud-first-screen",
-  "cloud-signed-in",
   // ...in two workspaces, one new and empty: fleetd's own workspace picker after the sign-in.
   "cloud-invited",
   // ...and People on a team, as a member.
@@ -529,7 +528,7 @@ export const screens: readonly Screen[] = [
   {
     id: "onboarding",
     route: "#/onboarding",
-    fixtures: ["cloud-signed-in", "cloud-invited"],
+    fixtures: ["cloud-invited"],
     variant: "invited",
     open: async (page) => {
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
