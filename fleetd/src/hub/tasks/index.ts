@@ -483,7 +483,7 @@ export class Tasks {
     });
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
-    const from = handoff !== undefined ? task.threadRef?.threadId : undefined;
+    const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
       projectId: checkout.projectId,
       projectRef: r,
@@ -714,10 +714,12 @@ export class Tasks {
     const usagePaused = this.ports.usageGate(machine, account);
     if (usagePaused !== undefined) return { now: this.queue(stored, "usage", usagePaused) };
     // A recovery due now goes on as its mode says: in its thread, `/compact` first, or in a fresh thread.
+    // If the task moved to a different machine, it must restart fresh there with a handoff naming what it lost.
     const recovering = task.threadRef !== undefined && task.recovery?.nextAt !== undefined;
+    const movedMachine = task.threadRef !== undefined && task.threadRef.machineId !== machine;
     const mode = recovering ? (task.recovery?.mode ?? "resume") : undefined;
-    const fresh = mode === "fresh";
-    const compact = mode === "compact";
+    const fresh = mode === "fresh" || movedMachine;
+    const compact = mode === "compact" && !movedMachine;
     const continuing = task.threadRef !== undefined && !fresh && (stored.pendingMessage !== undefined || recovering);
     // The claude its last run's end ended is still being stopped: it goes on in its thread once that is done.
     if (continuing && this.stopping.has(task.taskId)) {
@@ -1320,7 +1322,7 @@ export class Tasks {
     const known = this.handoffs.get(task.taskId);
     if (known && known[0] === attempt) return known[1];
     this.handoffs.set(task.taskId, [attempt, undefined]);
-    if (!task.threadRef || !task.recovery) return undefined;
+    if (!task.threadRef) return undefined;
     const [thread, rec] = [task.threadRef, task.recovery];
     spawnInBackground(
       "a fresh restart's handoff",
@@ -1342,14 +1344,17 @@ export class Tasks {
   }
 
   /** `task.handoff` from the earlier thread: its last words, its branch's commits, what is uncommitted and its PR. */
-  private async handoff(task: Task, thread: ThreadRef, rec: TaskRecovery): Promise<string> {
+  private async handoff(task: Task, thread: ThreadRef, rec: TaskRecovery | undefined): Promise<string> {
+    const targetMachine = this.runsOn(task);
+    const movedMachine = thread.machineId !== targetMachine;
+    const oldOnline = !movedMachine || this.ports.isConnected(thread.machineId);
     const latest = this.tryDb(() => store(this.hub).threadGet(thread))?.thread.latestMessageTail.trim();
     const tail = latest ? tailOf(latest, HANDOFF_TAIL) : "(none)";
-    const changes = task.kind === "write" ? await this.bounded(this.ports.changes(thread)) : undefined;
+    const changes = task.kind === "write" && oldOnline ? await this.bounded(this.ports.changes(thread)) : undefined;
     const path = changes?.worktreePath ?? task.worktreePath;
     const branch = changes?.branch ?? task.branch;
     const git = async (argv: string[]) => {
-      if (path === undefined) return undefined;
+      if (path === undefined || !oldOnline) return undefined;
       const out = await this.bounded(this.ports.runCommand(thread.machineId, path, argv, 30));
       if (!out || out.exitCode !== 0) return undefined;
       const text = out.outputTail.trim();
@@ -1359,16 +1364,34 @@ export class Tasks {
     let commits = "none";
     let uncommitted = "none";
     let workspace = "It changed no files.";
+    let moveCommitState: recovery.MoveCommitState = "unknown";
     if (path !== undefined && branch !== undefined) {
       // The branch's own commits: not on any remote's copy of another branch, so pushed ones count too.
       commits = (await git(["git", "log", "--oneline", "-n", "20", "HEAD", "--not", `--exclude=*/${branch}`, "--remotes"])) ?? unknown;
       uncommitted = (await git(["git", "status", "--short"])) ?? unknown;
-      workspace = `You work in its worktree ${path}, on its branch ${branch}.`;
+      workspace = movedMachine
+        ? `You are continuing on a new machine (${targetMachine}) on branch ${branch}.`
+        : `You work in its worktree ${path}, on its branch ${branch}.`;
+      if (movedMachine && oldOnline) {
+        const unpushed = await git(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"]);
+        if (unpushed === "0") moveCommitState = "pushed";
+        else if (unpushed !== undefined) moveCommitState = "unpushed_lost";
+      }
+    } else if (movedMachine && branch !== undefined) {
+      workspace = `You are continuing on a new machine (${targetMachine}) on branch ${branch}.`;
     }
     // The branch's PR as a finished task's result links it (D67), never the last URL in the thread's words.
     const pr = (task.kind === "write" ? (await this.bounded(this.lookUpPr(task)))?.pr : undefined) ?? "none";
-    const why = rec.lastCause === "context_full" ? "its context filled up again after `/compact`" : rec.lastCauseText;
-    return prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("task.handoff", { why, workspace, tail, commits, uncommitted, pr });
+    const why =
+      rec === undefined
+        ? `its machine changed from ${thread.machineId} to ${targetMachine}`
+        : rec.lastCause === "context_full"
+          ? "its context filled up again after `/compact`"
+          : rec.lastCauseText;
+    const rendered = prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("task.handoff", { why, workspace, tail, commits, uncommitted, pr });
+    return movedMachine
+      ? `${rendered}\n\n${recovery.machineMoveNotice(thread.machineId, targetMachine, branch, moveCommitState)}`
+      : rendered;
   }
 
   /** The `task.recover` note a resume starts with: why the run ended and what it was doing. */

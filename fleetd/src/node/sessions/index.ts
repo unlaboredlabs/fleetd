@@ -74,6 +74,7 @@ import { images, takesImage } from "../place/image.ts";
 import * as hooks from "../worktree/hooks.ts";
 import type { LaunchArea, ScreenHooks } from "../api.ts";
 import * as warm from "../worktree/warm.ts";
+import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
@@ -522,6 +523,8 @@ export class SessionService {
   #onRunning: ((n: number) => void)[] = [];
   #reaper: ReturnType<typeof setInterval> | undefined;
   #warmPruner: ReturnType<typeof setInterval> | undefined;
+  #autoPusher: ReturnType<typeof setInterval> | undefined;
+  #pushing = new Set<string>();
   /** Called for each step stored as completed or failed (node.area("items")). */
   onItemEnded: ((sessionId: string, item: ThreadItem) => void) | undefined;
   /** What the node's areas add to a lead's or a worker's launch (node.area("launch")). */
@@ -625,6 +628,8 @@ export class SessionService {
     service.#reaper = setInterval(() => service.#reap(), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
     // Once a day every checkout's warm builds are pruned to node.json's `warmBuilds`.
     service.#warmPruner = setInterval(() => void warm.prune(config.home, warm.keep(config.home)), warm.PRUNE_EVERY_MS);
+    // Periodically push active writers' own task branches so a machine dropping loses no committed work.
+    service.#autoPusher = setInterval(() => void service.#autoPush(), AUTOPUSH_EVERY_MS);
     // Once a day the steps older than 30 days go, the first a while after the node starts.
     const pruneItems = (after: number) => {
       service.#itemsPruner = setTimeout(() => {
@@ -3584,12 +3589,34 @@ export class SessionService {
     return this.midStep();
   }
 
+  /** Pushes unpushed commits on each live writer's own task branch so a machine dropping loses none of them. */
+  async #autoPush(): Promise<void> {
+    if (this.#stopping) return;
+    for (const id of this.#live.keys()) {
+      if (this.#pushing.has(id)) continue;
+      const row = this.store.session(id);
+      if (!row?.local.branch || row.local.hosted) continue;
+      this.#pushing.add(id);
+      void pushTaskBranch(row.local.cwd, row.local.branch)
+        .then((outcome) => {
+          if (outcome === "pushed") {
+            console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${row.local.branch}"}`);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.#pushing.delete(id);
+        });
+    }
+  }
+
   /** The node stops: every host is let go of (its session runs on, and the next node re-adopts it). */
   async shutdown(): Promise<void> {
     this.#stopping = true;
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
     clearInterval(this.#warmPruner);
+    clearInterval(this.#autoPusher);
     clearTimeout(this.#itemsPruner);
     clearTimeout(this.#prober);
     clearTimeout(this.#loginCheck);
@@ -3614,6 +3641,7 @@ export class SessionService {
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
     clearInterval(this.#warmPruner);
+    clearInterval(this.#autoPusher);
     clearTimeout(this.#itemsPruner);
     clearTimeout(this.#prober);
     clearTimeout(this.#loginCheck);

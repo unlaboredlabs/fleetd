@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { Breakers, QUIET_MS } from "../src/hub/tasks/breaker.ts";
 import { headRead, SETTLE_MS } from "../src/hub/tasks/ci_wait.ts";
 import { forWriter, judge } from "../src/hub/tasks/duplicates.ts";
-import { death, decide, queuedReason, refused, type Action } from "../src/hub/tasks/recovery.ts";
+import { death, decide, machineMoveNotice, queuedReason, refused, type Action } from "../src/hub/tasks/recovery.ts";
 import { parseMs } from "../src/hub/store/time.ts";
 import type { TaskRecovery, WorkMatch } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -71,6 +71,25 @@ describe("recovery", () => {
     const second = resume(decide(d, first, false, NOW, 0.5, 3));
     expect([second.count, second.streak]).toEqual([0, 2]);
     expect(decide(d, second, false, NOW, 0.5, 3)).toEqual({ kind: "escalate", why: "The Google sign-in this agent ran on was removed, again in a fresh thread" });
+  });
+
+  test("machineMoveNotice names lost machine-local tools/files and whether unpushed commits came along", () => {
+    const unknown = machineMoveNotice("devbox", "hosted-runner", "fleetd/task-art", "unknown");
+    expect(unknown).toContain("devbox");
+    expect(unknown).toContain("hosted-runner");
+    expect(unknown).toContain("devbox-only");
+    expect(unknown).toContain("unpushed commits");
+    expect(unknown).toContain("fleetd/task-art");
+
+    const pushed = machineMoveNotice("devbox", "hosted-runner", "fleetd/task-art", "pushed");
+    expect(pushed).toContain("were pushed to the remote and came along");
+    expect(pushed).toContain("uncommitted files");
+
+    const lost = machineMoveNotice("devbox", "hosted-runner", "fleetd/task-art", "unpushed_lost");
+    expect(lost).toContain("Unpushed commits and uncommitted changes on devbox did not come along");
+
+    const reader = machineMoveNotice("devbox", "hosted-runner", undefined, "unknown");
+    expect(reader).toContain("Local scratch files");
   });
 });
 

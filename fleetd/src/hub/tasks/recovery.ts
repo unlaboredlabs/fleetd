@@ -351,3 +351,32 @@ export function waiting(r: TaskRecovery | undefined, nowMs: number): boolean {
   const at = r?.nextAt !== undefined ? parseMs(r.nextAt) : undefined;
   return at !== undefined && at > nowMs;
 }
+
+export type MoveCommitState = "pushed" | "unpushed_lost" | "unknown";
+
+/**
+ * Plain notice included in a task's first message when it resumes on a different machine:
+ * names what machine-local tools, files, and services it lost, and whether its last unpushed commits came along.
+ */
+export function machineMoveNotice(
+  oldMachine: string,
+  newMachine: string,
+  branch: string | undefined,
+  commits: MoveCommitState,
+): string {
+  const lostEnv =
+    `Machine change: this task moved from ${oldMachine} to ${newMachine}. ` +
+    `Tools, files, secrets, scripts, and local services that only existed on ${oldMachine} ` +
+    `(such as a devbox-only local AI proxy, devbox-only files, or machine-local caches) are not available here.`;
+  let commitLine: string;
+  if (!branch) {
+    commitLine = `Local scratch files and uncommitted edits from ${oldMachine} did not come along.`;
+  } else if (commits === "pushed") {
+    commitLine = `Your last commits on ${branch} were pushed to the remote and came along; uncommitted files from ${oldMachine} did not.`;
+  } else if (commits === "unpushed_lost") {
+    commitLine = `Unpushed commits and uncommitted changes on ${oldMachine} did not come along — only commits already pushed to ${branch} on the remote are here. Check \`git log\` and \`git status\` before continuing.`;
+  } else {
+    commitLine = `${oldMachine} could not be reached to check its local git state: any unpushed commits or uncommitted changes left on ${oldMachine} did not come along — only commits already pushed to ${branch} on the remote are here. Check \`git log\` and \`git status\` before continuing.`;
+  }
+  return `${lostEnv}\n${commitLine}`;
+}
