@@ -162,7 +162,7 @@ function LoadProblem({ t }: { t: TextState }) {
   );
 }
 
-/** Settings › Workspace › Every bot: the instructions every bot's agents get, the lead's too, before a bot's own. */
+/** Settings › Bots › All bots, below the list: the instructions every bot's agents get, the lead's too, before a bot's own. */
 export function HubInstructions() {
   const t = useText(null, "global");
   if (!t.live) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
@@ -226,7 +226,7 @@ export function Instructions({ route }: { route: SettingsRoute }) {
 
 /**
  * The way to fleetd's built-in prompts, at the foot of a project's instructions (or, with no project, of the hub-wide
- * ones, which only owners and admins see): one quiet row. It counts the edits made there, and says nothing with none.
+ * ones on All bots, which only owners and admins see): one quiet row. It counts the edits made there, and says nothing with none.
  */
 export function BuiltInPrompts({ project }: { project: Scope | null }) {
   const live = useLive();

@@ -5,7 +5,8 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import { LADDER_MODEL, ledRoutine } from "../src/hub/tasks/ladder.ts";
+import { HELPER_MODEL, LADDER_MODEL } from "../src/hub/tasks/cheap_rules.ts";
+import { ledRoutine } from "../src/hub/tasks/ladder.ts";
 import { hubTaskPorts, spawnProfile } from "../src/hub/tasks/ports.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -28,6 +29,8 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   const set = (on: boolean) => call("project_set", { ...PROJECT, cheapHelpers: on });
   // As an owner switches it in Settings › AI (ai_model_set).
   const sonnet = (enabled: boolean) => switches(t.hub).set(LADDER_MODEL, enabled);
+  // The helpers' model, which the switch also needs (test/helpers.test.ts).
+  switches(t.hub).set(HELPER_MODEL, true);
   const modelOf = (ask: Parameters<typeof spawnProfile>[2]) => profiles(t.hub).chosen(spawnProfile(t.hub, PROJECT, ask)).model;
   const pick = modelOf({ kind: "write" });
   expect(pick).not.toBe(LADDER_MODEL);

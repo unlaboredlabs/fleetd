@@ -33,7 +33,7 @@ import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, othe
 import { botNamed, chatItems, emptyChat, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
-import { openPreview } from "../preview";
+import { openPreview, type Stopped } from "../preview";
 import { onHome, type Strip } from "../split";
 import { useBeside, useStrip } from "../ui/pane";
 import { SheetRoom } from "../ui/StripRoom";
@@ -2066,18 +2066,30 @@ function PreviewCard({ name, label, port }: { name: string; label: string | unde
   const t = useTheme();
   const session = useSession();
   const [busy, setBusy] = useState(false);
+  // Nothing answered on its port at the last tap: the card says so, with Restart when its agent shared the command.
+  const [stopped, setStopped] = useState<Stopped | undefined>();
   const list = useRead(() => session.call("share_links_list", {}), [session]).value;
   const link = list?.ok === true ? list.output.links.find((l) => l.name === name) : undefined;
-  const kept = link === undefined ? undefined : keptRunning(link.machineId);
+  const kept = link === undefined || stopped !== undefined ? undefined : keptRunning(link.machineId);
+  const restart = stopped?.restartable === true;
+  const note = stopped === undefined ? undefined : (stopped.why ?? (stopped.restartable ? undefined : "Ask the agent to share it again"));
   const open = () => {
     if (busy) return;
     haptics.tap();
     setBusy(true);
-    void openPreview(session, name).finally(() => setBusy(false));
+    void openPreview(session, name, "/", restart)
+      .then(setStopped)
+      .finally(() => setBusy(false));
   };
   const title = label ?? (port === undefined ? "Preview" : `Preview of port ${String(port)}`);
+  const line = busy ? (restart ? "Restarting…" : "Opening…") : stopped !== undefined ? "Preview stopped" : port === undefined ? "Open Preview" : `Port ${String(port)} · Open Preview`;
   return (
-    <Pressable accessibilityRole="link" accessibilityLabel={`Open preview: ${title}`} onPress={open} style={styles.blockCard}>
+    <Pressable
+      accessibilityRole={restart ? "button" : "link"}
+      accessibilityLabel={restart ? `Restart preview: ${title}` : stopped !== undefined ? `Preview stopped: ${title}` : `Open preview: ${title}`}
+      onPress={open}
+      style={styles.blockCard}
+    >
       {({ pressed }) => (
         <Card style={[styles.previewCard, pressed && styles.pressed]}>
           <View style={styles.previewRow}>
@@ -2088,14 +2100,20 @@ function PreviewCard({ name, label, port }: { name: string; label: string | unde
               <Text style={[type.subhead, styles.strong, { color: t.label }]} numberOfLines={2}>
                 {title}
               </Text>
-              <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={1}>
-                {busy ? "Opening…" : port === undefined ? "Open Preview" : `Port ${String(port)} · Open Preview`}
+              <Text style={[type.footnote, { color: stopped !== undefined && !busy ? t.warning : t.secondary }]} numberOfLines={1}>
+                {line}
               </Text>
             </View>
             {busy ? <ActivityIndicator color={t.tertiary} /> : <Icon name="external" size={14} color={t.tertiary} weight="semibold" />}
           </View>
           {/* Under the whole row, the card's full width, so it keeps to two lines. */}
           {kept === undefined ? null : <Text style={[type.footnote, { color: t.secondary }]}>{kept}</Text>}
+          {note === undefined ? null : <Text style={[type.footnote, { color: t.secondary }]}>{note}</Text>}
+          {restart ? (
+            <View style={styles.previewRow}>
+              <Button label="Restart" kind="tinted" size="small" icon="reload" busy={busy} onPress={open} />
+            </View>
+          ) : null}
         </Card>
       )}
     </Pressable>

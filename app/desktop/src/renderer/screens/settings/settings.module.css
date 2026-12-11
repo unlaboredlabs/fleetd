@@ -751,3 +751,14 @@
   gap: var(--space-3);
   padding-top: var(--space-2);
 }
+/* A heading over a group of sections that belong together (All bots' What every bot gets): between the page's title
+   and a section's in size, 72 px under what is above it (more than the 56 between its sections) and 16 px over its
+   first section, so it reads as the start of what follows. */
+.partTitle {
+  margin: var(--space-8) 0 calc(var(--space-4) - var(--space-10));
+  color: var(--text);
+  font-size: var(--text-lg);
+  line-height: var(--leading-lg);
+  font-weight: var(--weight-strong);
+  letter-spacing: -0.015em;
+}
