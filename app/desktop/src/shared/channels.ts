@@ -212,6 +212,10 @@ export const IPC = {
   fileShow: "file:show",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's picture from the hub and puts it on the clipboard. */
   fileCopyImage: "file:copy-image",
+  /** main → renderer: (transfer, done, total), a few times a second while a file named by FileRequest.transfer comes. */
+  fileProgress: "file:progress",
+  /** invoke(transfer) → void. Stops that file's transfer; its open, save or download answers `cancelled`. */
+  fileCancel: "file:cancel",
   /** invoke(url) → OpenOutcome. Opens an http(s) link in the user's browser; refuses other schemes. */
   openExternal: "app:openExternal",
   /** main → renderer: (HubId, HubFrame) */
@@ -264,6 +268,7 @@ type PushChannel =
   | typeof IPC.appOpen
   | typeof IPC.windowFullScreen
   | typeof IPC.appNote
+  | typeof IPC.fileProgress
   | typeof IPC.updatesChanged
   | typeof IPC.machinesJoinHereChanged
   | typeof IPC.macSetupJoinChanged;

@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shel
 import { IPC, type InvokeChannel } from "../shared/channels";
 import type { AppLog } from "./applog";
 import { artifactFrames } from "./artifactFrames";
-import { parseRequest, type CallRequest, type RequestArgs } from "../shared/ipc";
+import { parseRequest, type CallRequest, type FileRequest, type RequestArgs } from "../shared/ipc";
 import type { BrowserInput } from "../shared/contracts";
 import type { OpenOutcome } from "../shared/hub";
 import { externalUrl } from "./external";
@@ -19,7 +19,8 @@ import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault
 import type { Notifier } from "./notify";
 import type { Opener } from "./opener";
 import { hostName, pickFolder, readDrop } from "./projects";
-import { copyImage, downloadFile, openFile, saveFile, showDownloaded } from "./files";
+import { copyImage, downloadFile, type FileIO, openFile, saveFile, showDownloaded } from "./files";
+import { appUrl } from "./hub/protocol";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest } from "./hub/fixture";
 import { fleetdDir, joinHere, machineFingerprint, realPorts, thisComputer } from "./joinHere";
@@ -39,6 +40,9 @@ const trustedSender = (event: IpcMainInvokeEvent): boolean => {
   const frame = event.senderFrame;
   return frame !== null && frame === event.sender.mainFrame && isOwnPage(frame.url);
 };
+
+/** The least time between two of a file's progress frames to its window: smooth, and no flood of IPC. */
+const PROGRESS_EVERY_MS = 100;
 
 const handle = <C extends InvokeChannel>(
   channel: C,
@@ -305,11 +309,39 @@ export const registerIpc = (
       return { ok: false, message: `The browser didn't open: ${String(error)}` };
     }
   });
-  handle(IPC.fileOpen, (_event, id, request) => openFile(call(id), request));
-  handle(IPC.fileSave, (event, id, request) => saveFile(call(id), request, event.sender));
-  handle(IPC.fileDownload, (_event, id, request) => downloadFile(call(id), request));
+  // A file's transfer: its hub's calls and /app address, its progress to the window that asked (a few times a second,
+  // and its last), and its cancel, under the page's name for it.
+  const transfers = new Map<string, AbortController>();
+  const transfer = async <T>(event: IpcMainInvokeEvent, id: string, request: FileRequest, run: (io: FileIO) => Promise<T>): Promise<T> => {
+    const name = request.transfer;
+    const controller = new AbortController();
+    if (name !== undefined) {
+      transfers.get(name)?.abort();
+      transfers.set(name, controller);
+    }
+    const url = hubs.get(id)?.url();
+    const dialled = url === null || url === undefined ? undefined : appUrl(url);
+    let sent = 0;
+    const progress = (done: number, total: number) => {
+      const now = Date.now();
+      if (name === undefined || event.sender.isDestroyed() || (done < total && now - sent < PROGRESS_EVERY_MS)) return;
+      sent = now;
+      event.sender.send(IPC.fileProgress, name, done, total);
+    };
+    try {
+      return await run({ call: call(id), base: dialled?.ok === true ? dialled.url : null, progress, signal: controller.signal });
+    } finally {
+      if (name !== undefined && transfers.get(name) === controller) transfers.delete(name);
+    }
+  };
+  handle(IPC.fileOpen, (event, id, request) => transfer(event, id, request, (io) => openFile(io, request)));
+  handle(IPC.fileSave, (event, id, request) => transfer(event, id, request, (io) => saveFile(io, request, event.sender)));
+  handle(IPC.fileDownload, (event, id, request) => transfer(event, id, request, (io) => downloadFile(io, request)));
+  handle(IPC.fileCancel, (_event, name) => {
+    transfers.get(name)?.abort();
+  });
   handle(IPC.fileShow, (_event, path) => showDownloaded(path));
-  handle(IPC.fileCopyImage, (_event, id, request) => copyImage(call(id), request));
+  handle(IPC.fileCopyImage, (_event, id, request) => copyImage({ call: call(id) }, request));
   handle(IPC.appReady, () => frame.opener.ready());
   handle(IPC.appNotify, (_event, request) => frame.notifier.show(request));
   // macOS shows it on the Dock icon; Linux only where the launcher supports badges (Unity), and ignores it elsewhere.

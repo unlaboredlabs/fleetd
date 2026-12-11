@@ -410,10 +410,14 @@ export const BrowserInput = z.discriminatedUnion("kind", [
 /** A session to open in a window of its own; main builds the route from these, never from a URL the page sends. */
 const Segment = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/u);
 /** `hub`: the session's hub, when it isn't the app's first (the route's `?hub=`). */
+/** A file transfer's name, which the page makes up. */
+export const TRANSFER_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 /** A chat's file, to open or save: the project whose chat shows it, and its id. */
 export const FileRequest = z.strictObject({
   projectRef: z.strictObject({ machineId: z.string().min(1).max(64), projectId: z.string().min(1).max(200) }),
   attachmentId: z.string().regex(/^F[1-9][0-9]{0,18}$/u),
+  /** The page's name for this transfer: main sends its progress under it (fileProgress), and fileCancel stops it. */
+  transfer: z.string().regex(TRANSFER_ID).optional(),
 });
 export type FileRequest = z.infer<typeof FileRequest>;
 export const SessionWindowRequest = z.strictObject({ machineId: Segment, projectId: Segment, session: Segment, hub: z.string().regex(HUB_ID).optional() });
@@ -551,6 +555,7 @@ export const REQUESTS = {
   // Which paths it shows is main's to say (main/files.ts: only what it saved); this only bounds the size.
   [IPC.fileShow]: z.tuple([z.string().min(1).max(4096)]),
   [IPC.fileCopyImage]: z.tuple([HubId, FileRequest]),
+  [IPC.fileCancel]: z.tuple([z.string().regex(TRANSFER_ID)]),
 } as const satisfies Record<InvokeChannel, z.ZodType>;
 
 export type RequestArgs<C extends InvokeChannel> = z.infer<(typeof REQUESTS)[C]>;

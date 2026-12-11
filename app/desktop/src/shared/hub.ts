@@ -91,10 +91,17 @@ export interface HubError {
   readonly reason?: string | undefined;
 }
 
+/**
+ * A workspace that doesn't know the tool asked (an older hub or cloud): it answers not_found, "No tool <name>.", which
+ * the app takes as "do it the old way", never as the thing asked for being gone.
+ */
+export const missingTool = (error: HubError): boolean => error.code === "not_found" && error.message.startsWith("No tool");
+
 export type CallOutcome = { readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: HubError };
-export type OpenOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string };
+/** `cancelled`: the person stopped it (a file's transfer): nothing to say. */
+export type OpenOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string; readonly cancelled?: true };
 /** A file saved to the Downloads folder: where it is, and the name it got (a number added when its own was taken). */
-export type DownloadOutcome = { readonly ok: true; readonly path: string; readonly name: string } | { readonly ok: false; readonly message: string };
+export type DownloadOutcome = { readonly ok: true; readonly path: string; readonly name: string } | { readonly ok: false; readonly message: string; readonly cancelled?: true };
 export type ConnectOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
 /** main → renderer, on IPC.hubFrame. After a `state` with phase `live`, a `snapshot` always precedes events. */

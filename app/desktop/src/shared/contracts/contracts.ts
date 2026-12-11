@@ -1197,6 +1197,34 @@ export type AttachmentGetOutput = {
 
 export type AttachmentId = string;
 
+export type AttachmentLinkInput = {
+  attachmentId: AttachmentId;
+  projectRef: ProjectRef;
+};
+
+/**
+ * `attachment_link`: where to fetch a file of the chat over plain HTTP, its bytes streamed with their length, rather than
+ * as base64 pieces over the socket. Read as `attachment_get` is; an older hub or cloud doesn't know it, and the app
+ * then reads the file with attachment_get.
+ */
+export type AttachmentLinkOutput = {
+  attachmentId: AttachmentId;
+  /** The file's size: the GET's Content-Length. */
+  bytes: number;
+  /** When `url` stops working, epoch ms: a few minutes from now. */
+  expiresAtMs: number;
+  mime: AttachmentMime;
+  name: string;
+  next?: string;
+  truncated?: boolean;
+  /**
+   * A GET that needs no header, the way in carried in the URL: it answers 200 with the file and its Content-Length, or
+   * 206 for a `Range: bytes=<from>-`, so a cut download goes on from where it stopped. An absolute URL (the cloud's
+   * storage), or one relative to the workspace's /app address (a hub's `files/<token>`).
+   */
+  url: string;
+};
+
 /**
  * A file's type, as the hub keeps attachments: images, PDF, text and CSV, Office documents and zip archives. The hub
  * checks a file's bytes against its type ([`AttachmentMime::fits`]) before it keeps it.
@@ -12811,6 +12839,7 @@ export interface ToolMap {
   artifact_get: { input: ArtifactGetInput; output: ArtifactGetOutput };
   artifacts_list: { input: ArtifactsListInput; output: ArtifactsListOutput };
   attachment_get: { input: AttachmentGetInput; output: AttachmentGetOutput };
+  attachment_link: { input: AttachmentLinkInput; output: AttachmentLinkOutput };
   attachment_part: { input: AttachmentPartInput; output: AttachmentPartOutput };
   attachment_put: { input: AttachmentPutInput; output: AttachmentPutOutput };
   audit_list: { input: AuditListInput; output: AuditListOutput };

@@ -60,6 +60,7 @@ const setup = (
     },
     copy: () => Promise.resolve(),
     save: (name, blob) => void saved.push({ name, blob }),
+    saveUrl: (url) => void saved.push({ name: url, blob: new Blob() }),
     copyImage: () => Promise.resolve(),
     notify: () => Promise.resolve(true),
     setTitle: () => undefined,
@@ -225,7 +226,7 @@ describe("the web shell", () => {
     expect(calls[0]?.init?.credentials).toBe("same-origin");
   });
 
-  it("saves a chat's file as a download, never opened in a tab of this origin", async () => {
+  const connected = () => {
     const t = setup();
     t.api.hub.subscribe(ACME, () => undefined);
     const socket = t.sockets[0];
@@ -233,11 +234,53 @@ describe("the web shell", () => {
     socket.events.onOpen();
     socket.events.onText(JSON.stringify({ t: "ready", protocol: 1 }));
     socket.events.onText(JSON.stringify({ t: "snapshot", cursor: 1, machines: [] }));
-    const opened = t.api.files.open(ACME, { projectRef: { machineId: "devbox", projectId: "p1" }, attachmentId: "F1" });
+    const asked = (tool: string) => socket.sent.find((f) => f["t"] === "call" && f["tool"] === tool)?.["id"];
+    return { ...t, socket, asked };
+  };
+  const request = { projectRef: { machineId: "devbox", projectId: "p1" }, attachmentId: "F1" };
+
+  it("hands a chat's file link to the browser's own download", async () => {
+    const t = connected();
+    const saved = t.api.files.save(ACME, request);
     await vi.advanceTimersByTimeAsync(0);
-    const asked = socket.sent.find((f) => f["t"] === "call" && f["tool"] === "attachment_get");
-    socket.events.onText(JSON.stringify({ t: "result", id: asked?.["id"], output: { name: "report.pdf", mime: "application/pdf", bytes: 7, dataB64: "PHA+PC9wPg==" } }));
+    const url = "https://files.example/F1?sig=abc";
+    t.socket.events.onText(JSON.stringify({ t: "result", id: t.asked("attachment_link"), output: { attachmentId: "F1", name: "launch.zip", mime: "application/zip", bytes: 9, url, expiresAtMs: 1 } }));
+    expect(await saved).toEqual({ ok: true });
+    expect(t.saved.map((s) => s.name)).toEqual([url]);
+    expect(t.asked("attachment_get")).toBeUndefined();
+  });
+
+  it("saves a chat's file as a download from its pieces when the workspace gives no link, never opened in a tab of this origin", async () => {
+    const t = connected();
+    const heard: number[] = [];
+    t.api.files.progress("x1", (done, total) => void heard.push(done / total));
+    const opened = t.api.files.open(ACME, { ...request, transfer: "x1" });
+    await vi.advanceTimersByTimeAsync(0);
+    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
+    await vi.advanceTimersByTimeAsync(0);
+    t.socket.events.onText(JSON.stringify({ t: "result", id: t.asked("attachment_get"), output: { name: "report.pdf", mime: "application/pdf", bytes: 7, offset: 0, dataB64: "PHA+PC9wPg==" } }));
     expect(await opened).toEqual({ ok: true });
     expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["report.pdf", "application/octet-stream"]]);
+    expect(heard.at(-1)).toBe(1);
+  });
+
+  it("stops a file read in pieces when the card cancels it", async () => {
+    const t = connected();
+    const saved = t.api.files.download(ACME, { ...request, transfer: "x2" });
+    await vi.advanceTimersByTimeAsync(0);
+    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
+    await vi.advanceTimersByTimeAsync(0);
+    await t.api.files.cancel("x2");
+    expect(await saved).toEqual({ ok: false, message: "Cancelled.", cancelled: true });
+    expect(t.saved).toEqual([]);
+  });
+
+  it("says a file that isn't there for this person isn't, without reading it", async () => {
+    const t = connected();
+    const saved = t.api.files.save(ACME, request);
+    await vi.advanceTimersByTimeAsync(0);
+    t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No file F1." }));
+    expect(await saved).toEqual({ ok: false, message: "The file couldn't be read: No file F1." });
+    expect(t.asked("attachment_get")).toBeUndefined();
   });
 });

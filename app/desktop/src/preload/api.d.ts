@@ -118,7 +118,9 @@ export interface FleetdApi {
    * A chat's file on this computer: main reads it from the hub, keeps it under a name of its type, and opens it in the
    * app for that type, or saves it where the person picks (a cancelled save is ok too). `download` saves it straight to
    * the Downloads folder under its name, a number added when that is taken, and `show` shows a file so saved in its
-   * folder. `copyImage` puts a picture on the clipboard. Never rejects.
+   * folder. `copyImage` puts a picture on the clipboard. Never rejects. A request named with `transfer` reports its
+   * progress to `progress`'s listeners under that name (the bytes come of the total, or a share of 1 when the workspace
+   * sends the file in pieces), and `cancel` stops it: it then answers `{ ok: false, cancelled: true }`.
    */
   readonly files: {
     open(hub: HubId, request: FileRequest): Promise<OpenOutcome>;
@@ -126,6 +128,9 @@ export interface FleetdApi {
     download(hub: HubId, request: FileRequest): Promise<DownloadOutcome>;
     show(path: string): Promise<OpenOutcome>;
     copyImage(hub: HubId, request: FileRequest): Promise<OpenOutcome>;
+    /** Listens to a transfer's progress; returns the way to stop. */
+    progress(transfer: string, listener: (done: number, total: number) => void): () => void;
+    cancel(transfer: string): Promise<void>;
   };
   /** The hubs this app is paired with, in sidebar order; never empty. */
   readonly hubs: {

@@ -1,13 +1,14 @@
 // A file in a message as a card: its kind's glyph, name, kind and size, with Open and Save. Open shows a table, a
 // sheet, a note, JSON, a PDF, text or code in the wide panel (screens/files), reading only what it shows; Word,
 // PowerPoint and zips open in this computer's app for their type, where main reads the file from the workspace
-// (main/files.ts), or save on the web. A lead's `file` block, and any file a message carries that isn't an image.
+// (main/files.ts), or save on the web. A lead's `file` block, and any file a message carries that isn't an image. While
+// one comes, the card says how much ("4.1 of 20.3 MB") over a thin bar along its foot, and Cancel stops it.
 import { Download, File, FileArchive, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react";
-import { useState } from "react";
 import { glyphOf, type FileGlyph } from "../../../../shared/files";
 import { useDataLayer } from "../../../src/data/react";
 import { kindWord } from "../../files/cardKind";
 import { openChatFile } from "../../files/open";
+import { cancelTransfer, runTransfer, transferShare, transferWords, useTransfer } from "../../files/transfers";
 import { Button, Text, toast, Truncate } from "../../../ui";
 import { fmtBytes } from "../attachments";
 import type { ProjectRef } from "../slots";
@@ -34,24 +35,26 @@ export const ownCaption = (caption: string | undefined, name: string): string | 
 
 export function FileCard({ project, file, caption }: { project: ProjectRef | undefined; file: CardFile; caption?: string | undefined }) {
   const { hub } = useDataLayer();
-  const [busy, setBusy] = useState<"open" | "save" | undefined>(undefined);
+  const transfer = useTransfer(hub, file.attachmentId);
   const glyph = glyphOf(file.mime);
   const Glyph = GLYPHS[glyph];
   const kind = kindWord(file.name, file.mime);
   const said = ownCaption(caption, file.name);
   const meta = file.bytes === undefined ? kind : `${kind} · ${fmtBytes(file.bytes)}`;
+  // Before the first byte: Open says so, and Save keeps the card as it is while its dialog asks where.
+  const words = transfer === undefined ? meta : (transferWords(transfer, file.bytes) ?? (transfer.what === "open" ? "Opening…" : meta));
   const act = async (what: "open" | "save") => {
-    if (project === undefined || busy !== undefined) return;
+    if (project === undefined || transfer !== undefined) return;
     if (what === "open" && openChatFile(project, file)) return;
-    setBusy(what);
-    const request = { projectRef: project, attachmentId: file.attachmentId };
-    const out = await (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
-    setBusy(undefined);
-    if (!out.ok) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${file.name}` : `Couldn’t save ${file.name}`, description: out.message });
+    const out = await runTransfer(hub, file.attachmentId, what, (id) => {
+      const request = { projectRef: project, attachmentId: file.attachmentId, transfer: id };
+      return (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
+    });
+    if (out !== undefined && !out.ok && !("cancelled" in out)) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${file.name}` : `Couldn’t save ${file.name}`, description: out.message });
   };
   return (
     <div className={b.fileCard} data-block="file">
-      <div className={b.fileRow} onDoubleClick={() => void act("open")}>
+      <div className={b.fileRow} data-busy={transfer === undefined ? undefined : ""} onDoubleClick={() => void act("open")}>
         <span className={b.fileGlyph} data-glyph={glyph} aria-hidden>
           <Glyph />
         </span>
@@ -62,18 +65,36 @@ export function FileCard({ project, file, caption }: { project: ProjectRef | und
               {file.name}
             </Truncate>
           </span>
-          <Text size="xs" tone="quiet" tabular>
-            {meta}
+          <Text size="xs" tone="quiet" tabular aria-live="polite">
+            {words}
           </Text>
         </span>
-        {project !== undefined ? (
+        {project === undefined ? null : transfer === undefined ? (
           <span className={b.fileActions}>
-            <Button variant="secondary" disabled={busy !== undefined} onClick={() => void act("open")}>
-              {busy === "open" ? "Opening…" : "Open"}
+            <Button variant="secondary" onClick={() => void act("open")}>
+              Open
             </Button>
-            <Button variant="ghost" iconOnly icon={<Download />} aria-label={`Save ${file.name}`} title="Save…" disabled={busy !== undefined} onClick={() => void act("save")} />
+            <Button variant="ghost" iconOnly icon={<Download />} aria-label={`Save ${file.name}`} title="Save…" onClick={() => void act("save")} />
           </span>
-        ) : null}
+        ) : (
+          <span className={b.fileActions}>
+            <Button variant="ghost" onClick={() => void cancelTransfer(transfer)}>
+              Cancel
+            </Button>
+          </span>
+        )}
+        {transfer?.done === undefined ? null : (
+          <span
+            className={b.fileTrack}
+            role="progressbar"
+            aria-label={transfer.what === "open" ? `Opening ${file.name}` : `Saving ${file.name}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(transferShare(transfer) * 100)}
+          >
+            <span className={b.fileBar} style={{ transform: `scaleX(${String(transferShare(transfer))})` }} />
+          </span>
+        )}
       </div>
       {said !== undefined ? (
         <Text size="xs" tone="quiet">

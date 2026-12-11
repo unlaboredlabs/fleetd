@@ -18,7 +18,7 @@ import { framedPage } from "../shared/artifactPage";
 import { fromBase64 } from "../shared/base64";
 import type { CloudState, InstallGithubOutcome, InvitesOutcome } from "../shared/cloud";
 import { safeFileName } from "../shared/files";
-import type { CallOutcome, HubError, HubState } from "../shared/hub";
+import { missingTool, type CallOutcome, type HubError, type HubState } from "../shared/hub";
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
 import { readFile } from "../shared/transfer";
@@ -69,6 +69,8 @@ export interface WebDeps {
   readonly copy: (text: string) => Promise<void>;
   /** Saves bytes as a download under `name`. */
   readonly save: (name: string, blob: Blob) => void;
+  /** Hands a file's link to the browser's own downloader, which shows its progress and names it as the link's answer does. */
+  readonly saveUrl: (url: string) => void;
   readonly copyImage: (blob: Blob) => Promise<void>;
   readonly notify: (title: string, options: { body: string; tag: string }, onClick: () => void) => Promise<boolean>;
   readonly setTitle: (count: number) => void;
@@ -222,8 +224,26 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   };
   const notTeam = { ok: false as const, failure: { code: "", message: "That workspace isn't in this account." } };
 
-  const readBytes = async (id: HubId, request: FileRequest): Promise<{ ok: true; name: string; blob: Blob } | { ok: false; message: string }> => {
-    const got = await readFile((tool, input) => call(id)(tool, input), { projectRef: request.projectRef, attachmentId: request.attachmentId });
+  // A file read in pieces counts its progress to the card that named the transfer, and stops when it cancels.
+  const progressListeners = new Map<string, Set<(done: number, total: number) => void>>();
+  const transfers = new Map<string, AbortController>();
+  const cancelled = { ok: false as const, message: "Cancelled.", cancelled: true as const };
+
+  const readBytes = async (
+    id: HubId,
+    request: FileRequest,
+  ): Promise<{ ok: true; name: string; blob: Blob } | { ok: false; message: string; cancelled?: true }> => {
+    const transfer = request.transfer;
+    const abort = new AbortController();
+    if (transfer !== undefined) transfers.set(transfer, abort);
+    const progress = (share: number) => {
+      for (const listener of transfer === undefined ? [] : (progressListeners.get(transfer) ?? [])) listener(share, 1);
+    };
+    const stopped = new Promise<typeof cancelled>((resolve) => abort.signal.addEventListener("abort", () => resolve(cancelled), { once: true }));
+    const got = await Promise.race([readFile((tool, input) => call(id)(tool, input), { projectRef: request.projectRef, attachmentId: request.attachmentId }, progress), stopped]).finally(() => {
+      if (transfer !== undefined && transfers.get(transfer) === abort) transfers.delete(transfer);
+    });
+    if ("cancelled" in got) return got;
     if (!got.ok) return { ok: false, message: `The file couldn't be read: ${got.message}` };
     const { name, mime, dataB64 } = got.file as { name?: unknown; mime?: unknown; dataB64?: unknown };
     const bytes = typeof dataB64 === "string" ? fromBase64(dataB64) : null;
@@ -231,7 +251,27 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     // Saved, never shown in a tab here: a page or picture an agent made would run on this origin.
     return { ok: true, name: safeFileName(name, mime), blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }) };
   };
+  /**
+   * The file's link (attachment_link), which the browser downloads itself, as fast as its connection goes and with its
+   * own progress: undefined when the workspace gives none (an older one) or none the browser can fetch from here, and the
+   * file is read in pieces; a failure when the file isn't there for this person.
+   */
+  const linkOf = async (id: HubId, request: FileRequest): Promise<{ ok: true; name: string; url: string } | { ok: false; message: string } | undefined> => {
+    const out = await call(id)("attachment_link", { projectRef: request.projectRef, attachmentId: request.attachmentId });
+    if (!out.ok) {
+      const gone = !missingTool(out.error) && (out.error.code === "not_found" || out.error.code === "forbidden");
+      return gone ? { ok: false, message: `The file couldn't be read: ${out.error.message}` } : undefined;
+    }
+    const { name, mime, url } = out.output as { name?: unknown; mime?: unknown; url?: unknown };
+    if (typeof name !== "string" || typeof mime !== "string" || typeof url !== "string" || !/^https:\/\//u.test(url)) return undefined;
+    return { ok: true, name: safeFileName(name, mime), url };
+  };
   const download = async (id: HubId, request: FileRequest) => {
+    const link = await linkOf(id, request);
+    if (link !== undefined) {
+      if (link.ok) deps.saveUrl(link.url);
+      return link;
+    }
     const got = await readBytes(id, request);
     if (!got.ok) return got;
     deps.save(got.name, got.blob);
@@ -320,6 +360,19 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         } catch {
           return { ok: false, message: "This browser didn't copy the picture. Save it instead." };
         }
+      },
+      progress: (transfer, listener) => {
+        const set = progressListeners.get(transfer) ?? new Set();
+        set.add(listener);
+        progressListeners.set(transfer, set);
+        return () => {
+          set.delete(listener);
+          if (set.size === 0 && progressListeners.get(transfer) === set) progressListeners.delete(transfer);
+        };
+      },
+      cancel: (transfer) => {
+        transfers.get(transfer)?.abort();
+        return Promise.resolve();
       },
     },
     hubs: {

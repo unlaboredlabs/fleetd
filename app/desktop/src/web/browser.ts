@@ -70,6 +70,15 @@ export const browserDeps = (version: string): WebDeps => ({
   },
   copy: (text) => navigator.clipboard.writeText(text),
   save: download,
+  // The link's answer names the file and says to save it (Content-Disposition), so this tab stays where it is.
+  saveUrl: (url) => {
+    const a = document.createElement("a");
+    a.href = url;
+    a.rel = "noopener noreferrer";
+    document.body.append(a);
+    a.click();
+    a.remove();
+  },
   copyImage: async (blob) => navigator.clipboard.write([new ClipboardItem({ "image/png": png(blob) })]),
   notify: browserNotify(
     typeof Notification === "undefined" ? undefined : Notification,
