@@ -141,7 +141,8 @@ const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], mu
   }
   if (BUSY_MS > 0) return;
   await must("cap_set", { machine: { machineId: MACHINE, maxAgents: 1 } });
-  await f.waitTask(id(f.spawnWriter(w, "Export resumes where it stopped", "lab-run: sleep 86400\n")), ["running"]);
+  // A script of its own, so its row reads as work ("running export.sh"), where a bare sleep reads "waiting".
+  await f.waitTask(id(f.spawnWriter(w, "Export resumes where it stopped", "lab-run: printf 'sleep 86400\\n' > export.sh\nlab-run: sh export.sh\n")), ["running"]);
   await f.waitTask(id(f.spawnWriter(w, "Locale tests cover every currency", "lab-run: sleep 60\n")), ["queued"]);
   ok("inventory's agents wait: two on a Monitor of their own, one queued for a free slot");
 };

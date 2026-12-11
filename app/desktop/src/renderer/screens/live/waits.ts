@@ -137,10 +137,13 @@ export function queuedWords(reason: string | undefined): QueuedWait {
   return calm(`waiting to start: ${plainly(reason)}`);
 }
 
-/** How long it has waited: "6 min", "1 h 12 min", "3 d 4 h"; undefined under a minute, where the words say enough. */
-export function waitedWords(ms: number): string | undefined {
+/**
+ * How long it has waited: "under a minute", "6 min", "1 h 12 min", "3 d 4 h". A wait that began after `now` (the hub's
+ * clock a little ahead of what the app knows of it) has only just begun.
+ */
+export function waitedWords(ms: number): string {
   const min = Math.floor(ms / 60_000);
-  if (min < 1) return undefined;
+  if (min < 1) return "under a minute";
   if (min < 60) return `${min} min`;
   const h = Math.floor(min / 60);
   if (h < 24) return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;

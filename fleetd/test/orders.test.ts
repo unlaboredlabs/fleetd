@@ -2,6 +2,7 @@
 // agents_list over a hub's rows.
 import { expect, test } from "bun:test";
 import { store } from "../src/hub/store/hub_store.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { key, kit, project, workstream as storedWorkstream } from "./work-kit.ts";
@@ -86,6 +87,7 @@ test("a waiting agent's row says since when it has waited: queued since it was m
 
 test("a done agent that still waits on a job of its own is listed at work, idle, saying on what, since its turn ended", async () => {
   const k = kit();
+  k.hub.area("tasks", () => new Tasks(k.hub, { stop: async () => {} } as never));
   const r = { machineId: "devbox", projectId: "app" };
   project(k.hub, r, { title: "App" });
   const w = storedWorkstream(k.hub, r, "fix: the cart totals");
@@ -129,4 +131,14 @@ test("a done agent that still waits on a job of its own is listed at work, idle,
     ["T2", "idle"],
   ]);
   expect(got.doneLanes.map((l: { laneId: string }) => l.laneId)).toEqual(["T3"]);
+
+  // A person stops the one that waits on its PR: its wait goes, it stays done, and the list no longer shows it.
+  const stopped = await k.ok(key("operate", { human: true }), "task_stop", { taskId: "T2" });
+  expect(stopped.task.state).toBe("done");
+  expect(stopped.next).toBe("T2 had already ended (done), but its agent still waited on wait_ci for https://github.com/acme/app/pull/7 (until it merges): its wait is dropped now. The task stays done.");
+  expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM ci_waits WHERE task_id = 'T2'").get()).toEqual({ n: 0 });
+  const after = await k.ok(key("read"), "agents_list", {});
+  expect(after.agents.filter((a: { taskId?: string }) => a.taskId).map((a: { laneId: string }) => a.laneId)).toEqual(["T1"]);
+  // One that waits on nothing has nothing to stop, as before.
+  expect(await k.refused(key("operate", { human: true }), "task_stop", { taskId: "T3" })).toBe("invalid");
 });

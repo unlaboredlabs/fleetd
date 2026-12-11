@@ -59,9 +59,11 @@ group("a waiting row", () => {
     expect(other).not.toMatch(JARGON);
   });
 
-  it("says no time under a minute, and hours and days as they pass", () => {
+  it("says how long from the first moment, and hours and days as they pass", () => {
     const at = (min: number) => row(lane("queued", { statusReason: "fleet cap: 1 of 1 running", waitingSince: ago(min) })).words;
-    expect(at(0.5)).toBe("waiting for a free slot (1 of 1 agents running)");
+    expect(at(0.5)).toBe("waiting for a free slot (1 of 1 agents running) · under a minute");
+    // A start a little after the app's now (the hub's clock ahead): only just begun, never a negative time.
+    expect(at(-2)).toBe("waiting for a free slot (1 of 1 agents running) · under a minute");
     expect(at(72)).toMatch(/· 1 h 12 min$/u);
     expect(at(60 * 27)).toMatch(/· 1 d 3 h$/u);
   });

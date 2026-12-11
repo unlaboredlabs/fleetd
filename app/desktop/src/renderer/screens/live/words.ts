@@ -35,10 +35,8 @@ export interface Line {
 export const atTime = (line: Line, now: number): Line => {
   if (line.since === undefined) return line;
   const waited = now - line.since;
-  const words = waitedWords(waited);
   const stuck = line.ownJob === true && waited > STUCK_AFTER_MS;
-  if (words === undefined && !stuck) return line;
-  return { ...line, words: words === undefined ? line.words : `${line.words} · ${words}`, ...(stuck ? { tone: "warning" as const } : {}) };
+  return { ...line, words: `${line.words} · ${waitedWords(waited)}`, ...(stuck ? { tone: "warning" as const } : {}) };
 };
 
 /** A label's first word as the lane's line has it, lowercase, as its other words are; a name ("GitHub") keeps its case. */
