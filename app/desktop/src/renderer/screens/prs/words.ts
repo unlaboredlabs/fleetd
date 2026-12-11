@@ -114,6 +114,22 @@ export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRo
 
 export const isOpen = (r: Pick<PrRow, "state">): boolean => r.state === "open" || r.state === "draft";
 
+// A person's priority (`pr_priority`, PrRow.urgent): it moves the PR ahead of other work and nothing else, so its words
+// never say it skips a review, a check or an approval.
+export const URGENT_HINT = "A person moved it ahead of other work. Its reviews and checks still have to pass before it merges.";
+export const MARK_URGENT_HINT = "Move it ahead of other work. Its reviews and checks still have to pass.";
+export const UNMARK_URGENT_HINT = "Back to its normal place in line.";
+
+// fleetd's queue states a PR can still be moved ahead in: not on its way in now, nor done with.
+const MOVABLE: ReadonlySet<string> = new Set<ChangeState>(["queued", "reviewing", "ready", "rebasing", "ci", "needs_rebase", "ci_failed"]);
+
+/**
+ * Whether a person can mark this PR urgent, or remove its priority: an open PR fleetd is merging, in a state it can
+ * still be moved ahead from. Removing it is offered while it is marked and open, whatever its queue state.
+ */
+export const canPrioritize = (pr: Pick<PrRow, "state" | "queue" | "urgent">): boolean =>
+  pr.urgent === true ? isOpen(pr) : pr.state === "open" && pr.queue !== undefined && MOVABLE.has(pr.queue.state);
+
 export const openCount = (rows: readonly Pick<PrRow, "state">[]): number => rows.filter(isOpen).length;
 
 /**
