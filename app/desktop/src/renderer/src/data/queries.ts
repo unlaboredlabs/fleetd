@@ -186,6 +186,8 @@ export const createDataLayer = (
   // An older hub answers the report with no such tool: it is sent nothing more.
   const timings = new SectionTimings(async (sections) => {
     const out = await raw("timings_report", { sections });
+    // Usage's slowest list, open meanwhile, reads them again with these kept.
+    if (out.ok) void queryClient.invalidateQueries({ queryKey: ["call", "timings_get"] });
     return out.ok || (out.error.code !== "not_found" && out.error.code !== "invalid");
   });
   const typed: Call = async (tool, input, options) => {
@@ -255,6 +257,8 @@ export const createDataLayer = (
   // no event, and from another device no refetch either, so the rows read again each time they show.
   queryClient.setQueryDefaults(["call", "claude_accounts_get"], { refetchOnMount: "always" });
   queryClient.setQueryDefaults(["call", "model_accounts_get"], { refetchOnMount: "always" });
+  // Usage's slowest list: what the apps timed since it last showed comes with no event, so it reads them each time it shows.
+  queryClient.setQueryDefaults(["call", "timings_get"], { refetchOnMount: "always" });
 
   let reads = 0;
   /** By query hash: the newest read that answered. A read a reset made moot can land after; it never wins. */

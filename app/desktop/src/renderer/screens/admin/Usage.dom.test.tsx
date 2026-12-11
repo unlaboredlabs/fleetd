@@ -6,9 +6,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { TimingsGetOutput, WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
+import type { SectionTiming, TimingsGetOutput, TimingsReportInput, WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
-import { createDataLayer, type HubApi } from "../../src/data/queries";
+import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { Usage } from "./Usage";
@@ -46,9 +46,12 @@ const answer = (cloud: boolean): WorkspaceUsageOutput => {
 let host: HTMLDivElement;
 let root: Root;
 let asked: Array<Record<string, unknown>>;
+/** The sections the app reported (timings_report), where the test keeps them. */
+let reported: SectionTiming[];
 
 beforeEach(() => {
   asked = [];
+  reported = [];
   localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -63,13 +66,30 @@ afterEach(() => {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
-/** An older hub has no timings_get: it answers not found, as every tool not faked here. */
-async function render(cloud: boolean, output: WorkspaceUsageOutput = answer(cloud), timings?: TimingsGetOutput) {
+/**
+ * An older hub has no timings_get: it answers not found, as every tool not faked here. `timings` is its answer, or one
+ * read anew each time, the hub's timings_report answered then; `held` runs on the app's layer before Usage opens.
+ */
+async function render(
+  cloud: boolean,
+  output: WorkspaceUsageOutput = answer(cloud),
+  timings?: TimingsGetOutput | (() => TimingsGetOutput),
+  held?: (layer: DataLayer) => void,
+) {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
       if (tool === "workspace_usage") asked.push(input as Record<string, unknown>);
-      const faked = tool === "workspace_usage" ? output : tool === "timings_get" ? timings : undefined;
+      if (tool === "timings_report" && typeof timings === "function") {
+        // Kept a moment after it was sent, once the list has read what was kept before.
+        return new Promise((answered) =>
+          setTimeout(() => {
+            reported.push(...(input as TimingsReportInput).sections);
+            answered({ ok: true, output: { kept: 1 } } as never);
+          }, 0),
+        );
+      }
+      const faked = tool === "workspace_usage" ? output : tool === "timings_get" ? (typeof timings === "function" ? timings() : timings) : undefined;
       return Promise.resolve(faked !== undefined ? ({ ok: true, output: faked } as never) : ({ ok: false, error: { code: "not_found", message: "not faked" } } as never));
     },
     subscribe: (l) => ((listener = l), () => undefined),
@@ -77,10 +97,12 @@ async function render(cloud: boolean, output: WorkspaceUsageOutput = answer(clou
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  const layer = createDataLayer(hub);
+  held?.(layer);
   await act(async () => {
     root.render(
       <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
+        <DataProvider layer={layer}>
           <Usage />
         </DataProvider>
       </UiProvider>,
@@ -204,4 +226,19 @@ it("lists the slowest sections and calls with what each waited on; a hub without
   root = createRoot(host);
   await render(false);
   expect(host.textContent).not.toContain("Slowest sections and calls");
+});
+
+it("a section the app still holds is sent as Usage opens, and the list shows it once kept", async () => {
+  const kept = (): TimingsGetOutput => ({
+    budgetMs: 300,
+    since: "2026-11-26T08:00:00.000Z",
+    counts: [],
+    slowest: reported.map((r) => ({ what: "section", name: r.name, at: "2026-11-26T11:57:00.000Z", ms: r.ms })),
+  });
+  // A bot's page shown a moment ago, slow: its report would wait 15 s for others to go with it.
+  await render(false, answer(false), kept, (layer) => void layer.timings.shown("settings.bot.env", layer.timings.now() - 2400, []));
+  expect(reported.map((r) => r.name)).toEqual(["settings.bot.env"]);
+  const lines = [...host.querySelectorAll("ul[aria-label='Slowest sections and calls'] li")].map((li) => li.textContent);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain("Bot settings › Environment variables");
 });

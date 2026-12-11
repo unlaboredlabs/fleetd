@@ -2,9 +2,9 @@
 // until their data showed) and the slowest calls to the workspace, each with what it waited on (timings_get), the
 // slowest first, folded to five. What the hub or fleetd cloud kept since it last started; a workspace without timings
 // (an older hub) shows no section.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SlowTiming, TimingStepKind, TimingWaits } from "../../../shared/contracts";
-import { useToolQuery } from "../../src/data/react";
+import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import { ago } from "../../../shared/workspaces";
 import { useNow } from "../live";
@@ -68,7 +68,11 @@ export const waitedOn = (t: SlowTiming): string | null => {
 const since = (iso: string): string => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export function Slowest() {
+  const { timings } = useDataLayer();
   const read = useToolQuery("timings_get", {});
+  // The sections this app timed and still holds (data/timings.ts sends them in batches) go now, so the list has them
+  // once they are kept.
+  useEffect(() => timings.flush(), [timings]);
   const [all, setAll] = useState(false);
   const now = useNow(true, 60_000);
   // An older hub has no timings: no section rather than an error under Usage.
