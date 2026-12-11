@@ -73,8 +73,11 @@ const parse = (text: string): State => {
   }
 };
 
+/** A run that didn't pass is seen and its rerun didn't start: GitHub couldn't be read then. */
+const rerunWaits = (s: State): boolean => !s.final && s.runs.length === 1 && settle(s.runs.map((r) => r.seen))?.kind === "rerun";
+
 export class Screens {
-  private readonly configs = new Map<string, [number, Config | undefined]>();
+  private readonly configs = new Map<string, [number, Config | { why: string } | undefined]>();
 
   constructor(
     private readonly train: Train,
@@ -100,19 +103,21 @@ export class Screens {
     this.train.records.setWait(changeId, KIND, patch, JSON.stringify(s));
   }
 
-  /** The base's config, read at most every CONFIG_TTL_MS: undefined without one, or when it can't be used. */
-  private async config(repo: string, base: string): Promise<Config | undefined> {
+  /**
+   * The base's config, read at most every CONFIG_TTL_MS: undefined without one, and what is wrong with one that can't
+   * be used. It throws when GitHub can't be read, so the next look tries again.
+   */
+  private async config(repo: string, base: string): Promise<Config | { why: string } | undefined> {
     const key = `${repo}\u0000${base}`;
     const now = this.train.nowMs();
     const cached = this.configs.get(key);
     if (cached && now - cached[0] < CONFIG_TTL_MS) return cached[1];
-    let config: Config | undefined;
+    const text = await this.train.github.file(repo, CONFIG_PATH, base);
+    let config: Config | { why: string } | undefined;
     try {
-      const text = await this.train.github.file(repo, CONFIG_PATH, base);
       config = text === undefined ? undefined : parseConfig(text);
     } catch (error) {
-      this.train.warnHourly([`screens: ${CONFIG_PATH} on ${repo} ${base}`], (error as Error).message, `screens: ${CONFIG_PATH} not used on ${repo} ${base}: ${(error as Error).message}`);
-      config = undefined;
+      config = { why: (error as Error).message };
     }
     this.configs.set(key, [now, config]);
     return config;
@@ -125,7 +130,12 @@ export class Screens {
    */
   async start(change: Change, patchId: string): Promise<void> {
     const before = this.state(change.changeId);
-    if (before?.[0] === patchId) return this.overdue(change, before[1]);
+    if (before?.[0] === patchId) {
+      await this.overdue(change, before[1]);
+      // A rerun GitHub kept from starting: tried again on each look.
+      if (this.host.moved?.() === undefined && rerunWaits(before[1])) await this.next(change, patchId, before[1]);
+      return;
+    }
     if (this.host.moved?.() !== undefined) return;
     if (before) await this.drop(change, before[1]);
     const steps = this.steps(change);
@@ -139,9 +149,24 @@ export class Screens {
       console.warn(`screens: ${change.prUrl} not read: ${(error as Error).message}`);
       return;
     }
-    const config = await this.config(change.repo, pull.base.ref);
+    let config;
+    try {
+      config = await this.config(change.repo, pull.base.ref);
+    } catch (error) {
+      // GitHub away: the next look tries again.
+      this.train.warnHourly([`screens: ${CONFIG_PATH} on ${change.repo} ${pull.base.ref}`], (error as Error).message, `screens: ${CONFIG_PATH} not read on ${change.repo} ${pull.base.ref}: ${(error as Error).message}`);
+      return;
+    }
     if (!config) {
       begin({ patches, runs: [], skip: "untouched" });
+      return;
+    }
+    // A config that can't be used says so on every PR whose order has steps, and holds none.
+    if ("why" in config) {
+      const final: Settled = { kind: "couldnt", why: config.why };
+      begin({ patches, runs: [], final });
+      await this.post(change, line(steps, final));
+      this.statusNote(change, line(steps, final));
       return;
     }
     const files = await this.train.github.pullFiles(change.repo, change.prNumber).catch(() => undefined);
@@ -161,6 +186,7 @@ export class Screens {
     else state.final = { kind: "couldnt", why: task.why };
     begin(state);
     await this.post(change, state.final ? line(steps, state.final) : runningLine(steps));
+    if (state.final) this.statusNote(change, line(steps, state.final));
   }
 
   /** An earlier patch's check: its run at work is cancelled, and a hold it put on the Change goes. */
@@ -278,11 +304,25 @@ export class Screens {
       this.save(changeId, patch, s);
       return undefined;
     }
+    await this.next(change, patch, s);
+    return changeId;
+  }
+
+  /**
+   * Where the patch's check goes after its runs so far: it runs once more or settles, and the PR's line says where it
+   * stands. A rerun GitHub can't be read for waits for a later look (`start`), never counted as a run that couldn't
+   * run: beside a step that failed once, that would call a real break a flake and let it merge.
+   */
+  private async next(change: Change, patch: string, s: State): Promise<void> {
     const steps = this.steps(change) ?? [];
     let settled = settle(s.runs.map((r) => r.seen));
     if (settled?.kind === "rerun") {
-      const config = await this.config(change.repo, (await this.train.github.pull(change.repo, change.prNumber).catch(() => undefined))?.base.ref ?? "");
-      const again = config ? await this.spawn(change, config) : { why: `${CONFIG_PATH} is gone from the base` };
+      const again = await this.again(change);
+      if (again === undefined) {
+        // Nor can the PR's line change: it stays as it is until then.
+        this.save(change.changeId, patch, s);
+        return;
+      }
       if (typeof again === "string") s.runs.push({ task: again, atMs: this.train.nowMs() });
       else {
         s.runs.push({ task: "", seen: noVerdict(again.why) });
@@ -290,11 +330,25 @@ export class Screens {
       }
     }
     if (settled && settled.kind !== "rerun") s.final = settled;
-    this.save(changeId, patch, s);
+    this.save(change.changeId, patch, s);
     await this.post(change, settled ? this.withClip(change, line(steps, settled), s) : runningLine(steps));
     if (s.final) this.statusNote(change, line(steps, s.final));
     if (s.final?.kind === "failed") await this.block(change, patch, s, steps);
-    return changeId;
+  }
+
+  /** The check's second run: its task, why it couldn't start, or undefined while GitHub can't be read. */
+  private async again(change: Change): Promise<string | { why: string } | undefined> {
+    let config;
+    try {
+      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      config = await this.config(change.repo, pull.base.ref);
+    } catch (error) {
+      const message = (error as Error).message;
+      this.train.warnHourly([`screens: rerun of ${change.changeId}`], message, `screens: ${change.prUrl} runs its check again once GitHub can be read: ${message}`);
+      return undefined;
+    }
+    if (!config) return { why: `${CONFIG_PATH} is gone from the base` };
+    return "why" in config ? config : this.spawn(change, config);
   }
 
   /**
