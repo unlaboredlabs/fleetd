@@ -106,15 +106,21 @@ test("an urgent PR never merges if review is blocked or CI is red", async () => 
   expect(k.change(32).state).toBe("ci_failed");
 });
 
-test("an urgent label added by a bot is ignored; only a person's urgent label activates the urgent lane", async () => {
+test("an urgent label added by a bot or via a GitHub App token is ignored; only a person's urgent label activates the urgent lane", async () => {
   const k = kit();
   k.pr(41, "fleetd/T41-normal", { "a.md": "1\n" });
   k.pr(42, "fleetd/T42-bot-urgent", { "b.md": "2\n" });
+  k.pr(43, "fleetd/T43-app-user-urgent", { "c.md": "3\n" });
   const p42 = k.gh.pulls.get(42)!;
   p42.labels.push("urgent");
   p42.labelEvents = [{ event: "labeled", label: { name: "urgent" }, actor: { login: "fleetd[bot]", type: "Bot" } }];
+  const p43 = k.gh.pulls.get(43)!;
+  p43.labels.push("urgent");
+  p43.labelEvents = [{ event: "labeled", label: { name: "urgent" }, actor: { login: "alice", type: "User" }, performed_via_github_app: { id: 123, slug: "fleetd" } }];
 
   await k.enqueue(41);
   await k.enqueue(42);
+  await k.enqueue(43);
   expect(k.change(42).urgent).toBeUndefined();
+  expect(k.change(43).urgent).toBeUndefined();
 });

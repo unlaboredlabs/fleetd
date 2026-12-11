@@ -212,7 +212,7 @@ const REBASE_FIRST_WAIT_MS = 1000;
 /** How the wait for a re-review alongside CI ended. */
 export type ReviewWait = { kind: "clean"; reviews: ChangeReview[] } | { kind: "blocked" } | { kind: "waiting" };
 
-export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true };
+export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true } | { kind: "preempted" };
 
 /** What a wait on CI does between its reads of the checks. */
 export type Between = () => Promise<void>;
@@ -1191,9 +1191,15 @@ export class Train {
           this.warnHourly([`train: ready pass of ${repo} in CI failed`], String(error), `train: ready pass of ${repo} in CI failed: ${error}`);
         }
       }
+      if (change.urgent !== true && this.hasUrgentWaiting(repo)) return { kind: "preempted" };
       if (between) await between();
       await this.options.sleep(this.busyWait(start, CI_FIRST_WAIT_MS));
     }
+  }
+
+  /** Whether an urgent PR is waiting in `repo` (queued, reviewing, or ready). */
+  hasUrgentWaiting(repo: string): boolean {
+    return this.records.inTrain(repo, ["queued", "reviewing", "ready"]).some((c) => c.urgent === true);
   }
 
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
@@ -1639,8 +1645,8 @@ export class Train {
     const noted = [inCi.changeId];
     const started = this.nowMs();
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
-    // No batch stacks behind it where each PR merges as itself.
-    const stack = (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
+    // No batch stacks behind it where each PR merges as itself, or when it is urgent.
+    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
     // A repo with no CI at all goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
     const noCi = await this.withoutCi(inCi, base, true);
@@ -1655,6 +1661,11 @@ export class Train {
           : outcome.kind === "timeout"
             ? "didn't pass: its CI timed out"
             : "was pushed to during its CI";
+    if (outcome.kind === "preempted") {
+      batch.dropBehind(this, chain, "yielded to an urgent PR", base);
+      this.update(inCi.changeId, ["ci"], (c) => ({ ...c, state: batch.reviewed(c) ? "ready" : "reviewing", lastError: "yielded to an urgent PR" }));
+      return;
+    }
     if (failed) batch.dropBehind(this, chain, failed, base);
     if (outcome.kind === "red") return this.ciFailed(inCi, outcome.runs, undefined, outcome.own);
     if (outcome.kind === "timeout") return this.ciFailed(inCi, [], outcome.stall);

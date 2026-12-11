@@ -936,7 +936,7 @@ export class Panel {
     if (change.urgent === true) {
       mode = "single";
       why = "";
-      members = [lowRiskReviewer(models)];
+      members = picked.slice(0, 1);
       withBreaker = false;
       reviewedSha = opts.round > 1 && !opts.fresh ? (reviewedSha ?? this.reviewedBefore(change.changeId, patchId)) : undefined;
     } else if (opts.round > 1 && !opts.fresh) {

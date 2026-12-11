@@ -1115,16 +1115,16 @@ export class TrainGitHub {
     return issues.filter((i) => i.pull_request != null).map((i) => i.number);
   }
 
-  /** Whether the `urgent` label on PR `n` was added by a person (User, not a Bot/App). */
+  /** Whether the `urgent` label on PR `n` was added by a person (User, not a Bot/App or via a GitHub App token). */
   async urgentByPerson(repo: string, n: number): Promise<boolean> {
     try {
       const events = await this.json<
-        { event?: string; label?: { name?: string }; actor?: { login?: string; type?: string } }[]
+        { event?: string; label?: { name?: string }; actor?: { login?: string; type?: string }; performed_via_github_app?: unknown }[]
       >("GET", `repos/${repo}/issues/${n}/events?per_page=100`, [], (v) => (Array.isArray(v) ? v : undefined));
       for (let i = events.length - 1; i >= 0; i--) {
         const e = events[i];
         if (e?.event === "labeled" && e.label?.name?.toLowerCase() === URGENT_LABEL) {
-          return e.actor?.type === "User" && !(e.actor.login ?? "").endsWith("[bot]");
+          return e.actor?.type === "User" && !(e.actor.login ?? "").endsWith("[bot]") && e.performed_via_github_app == null;
         }
       }
       return false;

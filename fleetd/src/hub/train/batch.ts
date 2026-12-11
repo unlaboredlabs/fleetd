@@ -97,9 +97,9 @@ const own = (s: Stage) => s.members.slice(s.members.length - s.added);
 const stageName = (s: Stage) => (s.lone ? `#${s.pr}` : `batch #${s.pr}`);
 
 /** How a batch in CI failed to pass: its CI, or still in CI this long after the one ahead passed. */
-type Failed = { kind: "ci"; what: string } | { kind: "late"; waitMs: number };
-const failedCi = (f: Failed) => (f.kind === "ci" ? f.what : "ran late");
-const failedWhat = (f: Failed) => (f.kind === "ci" ? `didn't pass: its CI ${f.what}` : `was still in CI ${Math.floor(f.waitMs / 1000)} s after the one ahead passed`);
+type Failed = { kind: "ci"; what: string } | { kind: "late"; waitMs: number } | { kind: "preempted" };
+const failedCi = (f: Failed) => (f.kind === "ci" ? f.what : f.kind === "preempted" ? "yielded to an urgent PR" : "ran late");
+const failedWhat = (f: Failed) => (f.kind === "ci" ? `didn't pass: its CI ${f.what}` : f.kind === "preempted" ? "yielded to an urgent PR" : `was still in CI ${Math.floor(f.waitMs / 1000)} s after the one ahead passed`);
 
 /** Why a batch whose CI passed didn't land. */
 type Unlanded =
@@ -604,7 +604,7 @@ export function stacker(t: Train, repo: string, base: string, chain: Stage[]): B
   let tried: number | undefined;
   return async () => {
     const now = t.nowMs();
-    if (chain.length >= depth || (tried !== undefined && now - tried < every)) return;
+    if (t.hasUrgentWaiting(repo) || chain.length >= depth || (tried !== undefined && now - tried < every)) return;
     tried = now;
     const ahead = chain.at(-1);
     if (!ahead) return;
@@ -618,6 +618,11 @@ async function ride(t: Train, repo: string, base: string, lead: Stage): Promise<
   const started = t.nowMs();
   const chain: Stage[] = [lead];
   const failed = await stageCi(t, repo, base, lead, undefined, stacker(t, repo, base, chain));
+  if (failed?.kind === "preempted") {
+    dropBehind(t, chain, "yielded to an urgent PR", base);
+    release(t, own(lead), "yielded to an urgent PR");
+    return;
+  }
   if (failed) {
     dropBehind(t, chain, failedWhat(failed), base);
     return failAlone(t, lead, failed);
@@ -745,6 +750,7 @@ async function stageCi(t: Train, repo: string, base: string, stage: Stage, late?
   const outcome = await t.watchCi(own(stage)[0]!.change, repo, stage.sha, base, undefined, noted, late?.[0], between);
   if (!outcome) return { kind: "late", waitMs: late?.[1] ?? 0 };
   if (outcome.kind === "green") return undefined;
+  if (outcome.kind === "preempted") return { kind: "preempted" };
   if (outcome.kind === "red") return { kind: "ci", what: "red" };
   if (outcome.kind === "timeout") return { kind: "ci", what: "timed out" };
   return { kind: "ci", what: "superseded" };

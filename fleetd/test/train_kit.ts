@@ -88,7 +88,7 @@ export type FakePull = {
   mergeSha?: string;
   mergedAt?: string;
   labels: string[];
-  labelEvents?: { event: string; label?: { name: string }; actor?: { login: string; type: string } }[];
+  labelEvents?: { event: string; label?: { name: string }; actor?: { login: string; type: string }; performed_via_github_app?: unknown }[];
   draft: boolean;
   comments: string[];
   mergeable?: boolean;
