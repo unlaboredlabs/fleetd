@@ -88,6 +88,9 @@ type Open = {
   egress?: EgressAuth;
   /** Whether the hub still needs frames relayed over the link (`false` when every watcher has a direct peer). */
   relay?: boolean;
+  /** Peers that the in-box bridge has answered (`answer` sent) and not yet closed: frames are only suppressed on the
+   * hub link while at least one in-box peer is active, so `relay: false` never freezes a screen without cloud routing. */
+  rtcPeers?: Set<string>;
 };
 
 /** Where an agent session's hosted box is, for its browser, which runs in it (../place/box_chrome.ts), or `starting`
@@ -284,7 +287,15 @@ export class BrowserBroker {
   private rtcFor(sessionId: string): { sessionId: string } & BrowserRtcEvents {
     return {
       sessionId,
-      rtc: (r) => this.host.send({ t: "browser_rtc", ...r, sessionId }),
+      rtc: (r) => {
+        const entry = this.entryById(sessionId);
+        if (entry) {
+          entry.rtcPeers ??= new Set();
+          if (r.answer !== undefined) entry.rtcPeers.add(r.peer);
+          if (r.closed || r.error !== undefined) entry.rtcPeers.delete(r.peer);
+        }
+        this.host.send({ t: "browser_rtc", ...r, sessionId });
+      },
       input: (input) => this.input({ sessionId, input }),
     };
   }
@@ -609,7 +620,7 @@ export class BrowserBroker {
     };
     session.outgoingHook = outgoing;
     session.recording = { to: recording, steps: this.steps_ };
-    if (recording.boxVideoPort) entry.browser.rtcLink?.recordPort(recording.boxVideoPort);
+    if (recording.boxVideoPort) entry.browser.rtcLink?.recordPort(recording.boxVideoPort, session.offsetMs() > 0, session.offsetMs());
     else entry.browser.rtcLink?.record(Boolean(recording.video));
     entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
@@ -655,8 +666,12 @@ export class BrowserBroker {
       }
       entry.gen += 1;
       entry.browser = { ...again, handle };
-      if (entry.session.recording?.to.boxVideoPort) again.rtcLink?.recordPort(entry.session.recording.to.boxVideoPort, true);
-      else again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
+      entry.rtcPeers?.clear();
+      if (entry.session.recording?.to.boxVideoPort) {
+        again.rtcLink?.recordPort(entry.session.recording.to.boxVideoPort, true, entry.session.offsetMs());
+      } else {
+        again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
+      }
       again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
@@ -1008,7 +1023,7 @@ export class BrowserBroker {
       video: frame.video === true,
       relay: frame.relay,
       send: (f) => {
-        if (entry.browser.rtcLink && entry.relay === false) return;
+        if (entry.browser.rtcLink && entry.relay === false && (entry.rtcPeers?.size ?? 0) > 0) return;
         this.host.send(toBrowserFrame(f));
       },
     });

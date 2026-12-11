@@ -107,9 +107,9 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
       localVideoSock = undefined;
     };
 
-    const startLocalVideo = (recordPort: number, continued = false) => {
+    const startLocalVideo = (recordPort: number, continued = false, offsetMs = 0) => {
       stopLocalVideo();
-      localVideoStart = Date.now();
+      localVideoStart = Date.now() - Math.max(0, offsetMs);
       const vs = connect({ host: "127.0.0.1", port: recordPort, noDelay: true });
       localVideoSock = vs;
       vs.on("error", () => {
@@ -175,7 +175,8 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
         if (typeof msg.record === "boolean") recording = msg.record;
         if (typeof msg.recordPort === "number" && Number.isInteger(msg.recordPort) && msg.recordPort > 0) {
           recording = false;
-          startLocalVideo(msg.recordPort, msg.recordContinued === true);
+          const offsetMs = typeof msg.recordOffsetMs === "number" && Number.isFinite(msg.recordOffsetMs) ? msg.recordOffsetMs : 0;
+          startLocalVideo(msg.recordPort, msg.recordContinued === true, offsetMs);
         }
         if (msg.recordPort === null) stopLocalVideo();
         if (typeof msg.url === "string") url = msg.url;
