@@ -31,6 +31,7 @@ Each tool below says when only one of them gets it.
 - <span id="brief_read"></span>`brief_read`: Read the goal and limits of its work. Agents only.
 - <span id="report"></span>`report`: Record a review's verdict. Agents only.
 - <span id="wait_ci"></span>`wait_ci`: Wait for CI to finish, or a PR to merge, then carry on. Agents only.
+- <span id="start_helper"></span>`start_helper`: Hand a question to a cheap helper agent that looks and reports back. Agents only.
 - <span id="monitor"></span>`monitor`: Run a background command and wake on output, exit, or timeout.
 - <span id="review_read"></span>`review_read`: Read the review findings on its PRs.
 - <span id="review_choose"></span>`review_choose`: Grant one more round when a PR's review stops at the round limit. Lead only.
@@ -67,7 +68,7 @@ Each tool below says when only one of them gets it.
 - <span id="chat_read"></span>`chat_read`: Read the messages around one chat message. Lead only.
 - <span id="chat_file"></span>`chat_file`: Post a file in the chat, such as a screenshot.
 - <span id="publish_artifact"></span>`publish_artifact`: Publish a report that opens beside the chat.
-- <span id="share_port"></span>`share_port`: Share a dev server it started as a link only the workspace's members open. Agents only.
+- <span id="share_port"></span>`share_port`: Share a server on its machine as a link only the workspace's members open; fleetd can run its command. Agents only.
 - <span id="artifact_read"></span>`artifact_read`: Read a published report.
 - <span id="attachment_read"></span>`attachment_read`: Open a file you attached.
 

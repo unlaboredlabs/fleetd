@@ -2,7 +2,7 @@
 // scope and part; the workspace is ('', '')), and the tools the apps read and set them with: `ai_picks_get`,
 // `ai_picks_set`. A pick is Auto or a model at a reasoning level; a bot's own wins over the workspace's, and Auto runs
 // the strongest model of a connected company (shared/ai_models.ts). Each pick runs on a profile row of its model,
-// level and fast mode, made the first time one is needed, so launches, refusals and time spans go on keying by a
+// level and speed, made the first time one is needed, so launches, refusals and time spans go on keying by a
 // profile name that no screen shows.
 //
 // Which profile for what moved to Instructions under "Models" (`moveGuides`, once at the hub's start after the
@@ -12,6 +12,7 @@ import type { AiCompany, AiModel, AiPick, AiPickPart, AiPicksGetOutput, Effort, 
 import {
   aiModel,
   autoModel,
+  columnSpeed,
   companyOf,
   hintOf,
   known,
@@ -26,6 +27,12 @@ import {
   type RunsOn,
   type ServedModels,
   shortName,
+  type Speed,
+  SPEED_WORD,
+  speedColumn,
+  speedFlags,
+  speedOf,
+  speedsOf,
   tierOf,
   unservedReason,
 } from "../../shared/ai_models.ts";
@@ -42,6 +49,7 @@ import { leads } from "../leads/index.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
+import { ROUTINE_LINE } from "../tasks/cheap_rules.ts";
 import { INSTRUCTIONS } from "../prompts/entry.ts";
 import { entryOr, Prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
@@ -61,7 +69,7 @@ type Row = { model: string | null; fast: number; effort: string };
 const rowPick = (r: Row): AiPick => {
   if (r.model === null) return { auto: true };
   const effort = (EFFORTS as string[]).includes(r.effort) ? (r.effort as Effort) : "high";
-  return { model: r.model, ...(r.fast === 1 ? { fast: true as const } : {}), reasoning: effort };
+  return { model: r.model, ...speedFlags(columnSpeed(r.fast)), reasoning: effort };
 };
 
 /** The `ai_picks` rows. */
@@ -89,7 +97,7 @@ export class PickStore {
       this.changed?.(r, part);
       return;
     }
-    const [model, fast, effort] = "model" in pick ? [pick.model, pick.fast === true ? 1 : 0, pick.reasoning] : [null, 0, "high"];
+    const [model, fast, effort] = "model" in pick ? [pick.model, speedColumn(speedOf(pick)), pick.reasoning] : [null, 0, "high"];
     this.db
       .query(
         `INSERT INTO ai_picks (machine_id, project_id, part, model, fast, effort) VALUES (?, ?, ?, ?, ?, ?)
@@ -143,6 +151,12 @@ function claudeConnected(hub: Hub, claude: ClaudeAccountStore): boolean {
   return said.length === 0 || said.some((l) => l !== "logged_out");
 }
 
+/**
+ * Whether Ultrafast runs here: the workspace's OpenAI is an API key, on which fx sends `service_tier: "ultrafast"`.
+ * fx can't send it on a ChatGPT sign-in, so there an Ultrafast pin runs in Fast.
+ */
+export const ultrafastRuns = (hub: Hub): boolean => new ClaudeAccountStore(hub.db).openaiKey() !== undefined;
+
 /** Each model Claude refused, with its words, from the profiles a pick ran on. */
 export function refusedModels(db: Database): Map<string, string> {
   const rows = db.query<{ model: string; refused: string }, []>("SELECT model, refused FROM profiles WHERE refused IS NOT NULL ORDER BY id").all();
@@ -152,23 +166,25 @@ export function refusedModels(db: Database): Map<string, string> {
 /** What `part` runs on for `r` (none: the workspace's) now. */
 export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: ServedModels = cachedServed(hub)): RunsOn {
   const pick = picks(hub).resolved(r, part);
-  if ("model" in pick) return pinned(pick);
+  if ("model" in pick) return pinned(pick, ultrafastRuns(hub));
   const on = modelsOn(hub, served);
   return autoModel(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom);
 }
 
-/** A profile's name for a pick: its model (a runner's prefix made a dash), fast, and level, as spawn_agent once took. */
-export const profileName = (on: RunsOn): string =>
-  `${on.model.replace(/[^a-z0-9._-]/gu, "-")}${on.fast ? "-fast" : ""}-${on.effort}`.replace(/^[^a-z0-9]+/u, "").slice(0, 32);
+/** A profile's name for a pick: its model (a runner's prefix made a dash), speed, and level, as spawn_agent once took. */
+export const profileName = (on: RunsOn): string => {
+  const speed = speedOf(on);
+  return `${on.model.replace(/[^a-z0-9._-]/gu, "-")}${speed === undefined ? "" : `-${speed}`}-${on.effort}`.replace(/^[^a-z0-9]+/u, "").slice(0, 32);
+};
 
-/** The oldest profile of `on`'s model, level and fast mode, if one has them: read only. */
+/** The oldest profile of `on`'s model, level and speed, if one has them: read only. */
 export const profileOf = (db: Database, on: RunsOn): string | undefined =>
   db
     .query<{ name: string }, [string, string, number]>("SELECT name FROM profiles WHERE model = ? AND effort = ? AND fast = ? ORDER BY id LIMIT 1")
-    .get(on.model, on.effort, on.fast ? 1 : 0)?.name;
+    .get(on.model, on.effort, speedColumn(speedOf(on)))?.name;
 
 /**
- * The profile `on` runs on: the oldest one of its model, level and fast mode, else one made for it, named
+ * The profile `on` runs on: the oldest one of its model, level and speed, else one made for it, named
  * `profileName`. A pick on a model Claude refused clears nothing: a person's new pick does (`ai_picks_set`).
  */
 export function profileFor(db: Database, on: RunsOn, at: string): string {
@@ -180,7 +196,7 @@ export function profileFor(db: Database, on: RunsOn, at: string): string {
     name,
     on.model,
     on.effort,
-    on.fast ? 1 : 0,
+    speedColumn(speedOf(on)),
     at,
   );
   return name;
@@ -195,7 +211,7 @@ export const pickProfile = (hub: Hub, r: ProjectRef | undefined, part: AiPickPar
 /** The models the workspace offers now, for the pickers: those switched on in Settings › AI. */
 export function offered(hub: Hub, served: ServedModels = cachedServed(hub)): AiModel[] {
   const on = modelsOn(hub, served);
-  return listModels(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom);
+  return listModels(connectedCompanies(hub), refusedModels(hub.db.conn), served, on.enabled, on.custom, ultrafastRuns(hub));
 }
 
 /**
@@ -204,23 +220,24 @@ export function offered(hub: Hub, served: ServedModels = cachedServed(hub)): AiM
  */
 function offPins(hub: Hub, picked: readonly (AiPick | undefined)[], shown: readonly AiModel[], served: ServedModels): AiModel[] {
   const out: AiModel[] = [];
-  const has = (id: string, fast: boolean) => [...shown, ...out].some((m) => m.id === id && (m.fast === true) === fast);
+  const has = (id: string) => [...shown, ...out].some((m) => m.id === id);
   const all = allModels(hub, served);
+  const ultrafast = ultrafastRuns(hub);
   for (const p of picked) {
     if (p === undefined || !("model" in p)) continue;
-    const fast = p.fast === true;
-    if (has(p.model, fast)) continue;
-    const listed = all.find((m) => m.id === p.model && (m.fast === true) === fast);
-    const hint = hintOf(p.model, fast);
+    if (has(p.model)) continue;
+    const listed = all.find((m) => m.id === p.model);
+    const hint = hintOf(p.model);
+    const speeds = [...speedsOf(p.model)];
     const entry = listed ?? {
       id: p.model,
-      name: shortName(p.model, fast),
+      name: shortName(p.model),
       company: companyOf(p.model),
       tier: tierOf(p.model),
       ...(hint !== undefined ? { hint } : {}),
-      ...(fast ? { fast: true as const } : {}),
+      ...(speeds.length > 0 ? { speeds } : {}),
     };
-    out.push({ ...aiModel(entry, refusedModels(hub.db.conn)), off: true });
+    out.push({ ...aiModel(entry, refusedModels(hub.db.conn), ultrafast), off: true });
   }
   return out;
 }
@@ -234,7 +251,7 @@ export function view(hub: Hub, r: ProjectRef | undefined, served: ServedModels =
   const leads = s.get(undefined, "leads") ?? { auto: true };
   const agents = s.get(undefined, "agents") ?? { auto: true };
   const bot = r && { ...(s.get(r, "leads") ? { leads: s.get(r, "leads")! } : {}), ...(s.get(r, "agents") ? { agents: s.get(r, "agents")! } : {}) };
-  const models = listModels(companies, refused, served, on.enabled, on.custom);
+  const models = listModels(companies, refused, served, on.enabled, on.custom, ultrafastRuns(hub));
   return {
     leads,
     agents,
@@ -254,31 +271,46 @@ function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart
   return leads(hub).profileChanged(r) ? { leadRestart: true } : {};
 }
 
-const unknownModel = (model: string, fast: boolean) =>
-  new ToolError("invalid", `${fast ? `${shortName(model)} has no fast mode` : `${model} is not a model fleetd offers`}.`, "Pick one of ai_picks_get's models.");
+const unknownModel = (model: string, speed: Speed | undefined) =>
+  new ToolError(
+    "invalid",
+    `${speed !== undefined && known(model) ? `${shortName(model)} has no ${SPEED_WORD[speed]} speed` : `${model} is not a model fleetd offers`}.`,
+    "Pick one of ai_picks_get's models, at a speed its `speeds` list.",
+  );
 
 /**
  * A pick as given, checked: a model fleetd offers and the endpoint serves, at a level it takes (the nearest below
- * otherwise). With `switched`, it is also one switched on in Settings › AI, or `current`'s own model (a pin on a model
- * switched off or no longer listed since keeps taking a new level).
+ * otherwise) and a speed it offers here (Ultrafast only where it runs: `ultrafast`, the workspace's OpenAI key). With
+ * `switched`, it is also one switched on in Settings › AI, or `current`'s own model (a pin on a model switched off or
+ * no longer listed since keeps taking a new level, and keeps its speed).
  */
-export function checkedPick(pick: AiPick, served?: ServedModels, switched?: ModelsOn, current?: AiPick): AiPick {
+export function checkedPick(pick: AiPick, served?: ServedModels, switched?: ModelsOn, current?: AiPick, ultrafast = false): AiPick {
   if (!("model" in pick)) return { auto: true };
-  const fast = pick.fast === true;
-  const key = modelKey(pick.model, fast);
-  const same = current !== undefined && "model" in current && current.model === pick.model && (current.fast === true) === fast;
-  if (!same && !known(pick.model, fast, switched?.keys)) throw unknownModel(pick.model, fast);
-  const custom = switched?.custom.includes(pick.model) === true && !fast;
+  if (pick.fast === true && pick.ultrafast === true) throw new ToolError("invalid", "A pick is Fast or Ultrafast, not both.", "Send one of them.");
+  const speed = speedOf(pick);
+  const key = modelKey(pick.model);
+  const same = current !== undefined && "model" in current && current.model === pick.model;
+  const sameSpeed = same && speedOf(current) === speed;
+  if (!same && !known(pick.model, undefined, switched?.keys)) throw unknownModel(pick.model, undefined);
+  if (speed !== undefined && !sameSpeed && !known(pick.model, speed)) throw unknownModel(pick.model, speed);
+  if (speed === "ultrafast" && !sameSpeed && !ultrafast) {
+    throw new ToolError(
+      "invalid",
+      `${shortName(pick.model, "ultrafast")} runs only on the workspace's OpenAI API key, which this workspace hasn't added.`,
+      `Pick ${shortName(pick.model, "fast")}, or add the workspace's OpenAI API key in ${AI_PAGE}.`,
+    );
+  }
+  const custom = switched?.custom.includes(pick.model) === true;
   const why = custom ? undefined : unservedReason(pick.model, served);
   if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
   if (switched !== undefined && !switched.enabled.has(key) && !same) {
     // No switch to turn on: one fleetd no longer lists, unless added by its ID since.
-    const gone = switched.keys.has(key) ? undefined : notListed(pick.model, fast);
+    const gone = switched.keys.has(key) ? undefined : notListed(pick.model);
     if (gone !== undefined) throw gone;
-    throw new ToolError("invalid", `${shortName(pick.model, fast)} is switched off in ${AI_PAGE}.`, "Switch it on there, or pick one of ai_picks_get's models.");
+    throw new ToolError("invalid", `${shortName(pick.model)} is switched off in ${AI_PAGE}.`, "Switch it on there, or pick one of ai_picks_get's models.");
   }
-  const on = pinned(pick);
-  return { model: on.model, ...(fast ? { fast: true as const } : {}), reasoning: on.effort };
+  const on = pinned(pick, true);
+  return { model: on.model, ...speedFlags(speed), reasoning: on.effort };
 }
 
 /** Only owners and admins change the workspace's picks. */
@@ -296,7 +328,7 @@ function said(hub: Hub, r: ProjectRef | undefined, part: AiPickPart, served: Ser
   const pick = picks(hub).resolved(r, part);
   const on = runsOn(hub, r, part, served);
   if ("model" in pick) return pickWords(on);
-  return part === "leads" ? `Auto (${shortName(on.model, on.fast)} now)` : "Auto (the lead picks per task)";
+  return part === "leads" ? `Auto (${shortName(on.model, speedOf(on))} now)` : "Auto (the lead picks per task)";
 }
 
 export function register(tools: Registry): void {
@@ -317,7 +349,7 @@ export function register(tools: Registry): void {
     else requireWorkspaceAdmin(hub, caller);
     const part = input.part;
     const served = await refreshServed(hub);
-    const pick = input.pick === null ? undefined : checkedPick(input.pick, served, modelsOn(hub, served), picks(hub).get(r, part));
+    const pick = input.pick === null ? undefined : checkedPick(input.pick, served, modelsOn(hub, served), picks(hub).get(r, part), ultrafastRuns(hub));
     picks(hub).set(r, part, pick);
     // A person's new pin on a model Claude refused tries it again.
     if (pick !== undefined && "model" in pick) hub.db.conn.query("UPDATE profiles SET refused = NULL WHERE model = ?").run(pick.model);
@@ -356,11 +388,6 @@ export function agentsGuide(hub: Hub, r: ProjectRef): string | undefined {
   if ("model" in picks(hub).resolved(r, "agents")) return undefined;
   return modelsGuide(new Prompts(hub.db).current(r).instructions.map((i) => i.text));
 }
-
-/** What a lead with its bot's cheap helpers on is told of the routine ladder (tasks/ladder.ts `ledRoutine`): here, as
- * the lead's tools have no room left in Antigravity's budget for it. */
-export const ROUTINE_LINE =
-  "Cheap helpers are on: run a rebase, a conflict fix or PR text on model claude-sonnet-5-5. If its run fails there, it moves up to the Agents pick.";
 
 /** `modelsText` for the bot `r` now. */
 export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string => {

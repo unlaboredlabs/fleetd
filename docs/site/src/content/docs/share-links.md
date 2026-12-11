@@ -7,12 +7,23 @@ A share link turns a port on one of the workspace's machines into an address suc
 
 ## How agents use them {#agents}
 
-An agent that starts a dev server calls `share_port` with the port. The chat then shows an **Open preview** card. Tap it, and the app signs you in on the link and opens it in your browser.
+An agent that starts a server calls `share_port` with the port. The chat then shows an **Open preview** card. Tap it, and the app signs you in on the link and opens it in your browser.
+
+For a preview meant for people, agents build the app first and share its production server. A dev server is for their own checks.
 
 - The port has to be on the agent's own machine. An agent can't share a port on another machine.
 - Sharing the same port again renews its link rather than making a new one.
-- The dev server keeps running after the agent ends, for as long as its link is open. When the link expires or someone stops it, fleetd stops the server too. Only a server the agent's own session started is kept this way.
+- The agent can give the command that starts its server (`command`, and its folder `cwd`). fleetd then runs that command itself, so the server keeps running after the agent's turn ends.
+- The server keeps running for as long as its link is open. The link ends when it expires, when someone stops it, when the agent's order closes or when the agent is stopped. fleetd then stops the server too. Only a server the agent's own session or fleetd started is kept this way.
 - Each link has a random name. Nobody picks it.
+
+## When the server stopped {#stopped}
+
+**Open preview** first checks that something answers on the port. When nothing does, the card says **Preview stopped** instead of opening a broken page.
+
+- If the agent gave its command, the card shows **Restart**. Restart runs the command again in the same folder and opens the preview once the port answers.
+- If not, the card says **Ask the agent to share it again**.
+- On fleetd's computers, Restart works while the agent's computer is still up.
 
 ## Who can open one {#who}
 

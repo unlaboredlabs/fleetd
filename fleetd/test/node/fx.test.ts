@@ -2,12 +2,13 @@
 // shapes the real fx 0.0.18's), and the pure launch (runner/fx_spec.ts): what fx takes where it differs from agy, how
 // its errors and a plan's limit end a turn, and the install's checksum.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fx from "../../src/node/runner/fx.ts";
 import { marker } from "../../src/node/runner/host.ts";
 import { AcpDriver, fenced, harnessSubagent, SUBAGENT_TEXT, type AcpSpec } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
+import { RELAY_FILE } from "../../src/node/runner/host/fx_relay.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
 import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
@@ -98,12 +99,38 @@ test("fx starts on the person's sign-in or a key, with no OpenAI variable of the
   const key = fx.spawnEnv(machine, { kind: "key", key: "sk-team" }, "/sessions/s1/fx", [["OPENAI_API_KEY", "sk-bot"], ["OPENAI_BASE_URL", "https://bot.example/v1"], ["FX_PROVIDER", "codex"]]);
   expect([key.FLEETD_FX_API_KEY, key.OPENAI_API_KEY, key.OPENAI_BASE_URL, key.FX_PROVIDER, key.FX_HOME]).toEqual(["sk-team", "sk-bot", "https://bot.example/v1", "openai", "/sessions/s1/fx"]);
   // A key fx sends its own way: the endpoint it names, the key from FLEETD_FX_API_KEY, never in the file.
-  const settings = fx.settingsFor({ kind: "key", key: "sk-team", endpoint: "http://127.0.0.1:9/v1" }, "openai/gpt-6-luna");
+  const settings = fx.settingsFor({ kind: "key", key: "sk-team", endpoint: "http://127.0.0.1:9/v1" }, "openai/gpt-6-luna", "s1");
   expect(JSON.stringify(settings)).not.toContain("sk-team");
   expect(settings).toMatchObject({ provider: "openai", models: { openai: "gpt-6-luna" }, auto_upgrade: false, providers: { openai: { base_url: "http://127.0.0.1:9/v1", auth: { type: "bearer", env: fx.AUTH_ENV } } } });
+  // fx knows nothing of a model on a provider of its own naming: each level the profile picks from goes as its request
+  // fragment (effort and a summary), and every call carries the session's own cache key, the same at each start.
+  const luna = (settings as any).providers.openai.model_metadata["gpt-6-luna"];
+  expect(Object.keys(luna.reasoning_efforts)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  expect(luna.reasoning_efforts.xhigh).toEqual({ reasoning: { effort: "xhigh", summary: "auto" } });
+  expect(luna.request).toEqual({ prompt_cache_key: fx.cacheKey("s1") });
+  expect(fx.cacheKey("s1")).toBe(fx.cacheKey("s1"));
+  expect(fx.cacheKey("s1")).not.toBe(fx.cacheKey("s2"));
+  expect(fx.cacheKey("s1")).toMatch(/^fleetd-[0-9a-f]{32}$/);
   // The key never goes in the clear over a network.
   expect(["https://gw.example/v1", "http://localhost:8080/v1", "http://127.0.0.1/v1"].map(fx.endpointProblem)).toEqual([undefined, undefined, undefined]);
   expect(fx.endpointProblem("http://gw.example/v1")).toBeDefined();
+  // Plain http on the person's own network: a proxy on the tailnet, a LAN box.
+  expect(["http://devbox.tail1234.ts.net:8317/v1", "http://100.101.102.103:8317/v1", "http://192.168.1.20/v1", "http://devbox.local/v1"].map(fx.endpointProblem)).toEqual([undefined, undefined, undefined, undefined]);
+});
+
+test("a speed reaches OpenAI: on a ChatGPT sign-in fx's --fast (Ultrafast too, which runs at Fast there), on a key the model's service_tier", () => {
+  const signin = { kind: "signin" } as const;
+  const key = { kind: "key", key: "sk-team" } as const;
+  expect(fx.args("openai/gpt-6.2-sol")).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol"]);
+  expect(fx.args("gpt-6.2-sol", "fast", signin)).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol", "--fast"]);
+  expect([fx.speedOn(signin, "ultrafast"), fx.speedOn(key, "ultrafast"), fx.speedOn(signin, undefined)]).toEqual(["fast", "ultrafast", undefined]);
+  expect(fx.args("gpt-6.2-sol", fx.speedOn(signin, "ultrafast"), signin)).toContain("--fast");
+  // On a key fx's --fast sends no tier: the settings carry it, and the argv none.
+  for (const speed of [undefined, "fast", "ultrafast"] as const) expect(fx.args("gpt-6.2-sol", speed, key)).toEqual(["acp", "--ask", "--model", "gpt-6.2-sol"]);
+  const request = (speed?: fx.Speed) => (fx.settingsFor(key, "openai/gpt-6.2-sol", "s1", speed) as { providers: { openai: { model_metadata: Record<string, { request: unknown }> } } }).providers.openai.model_metadata["gpt-6.2-sol"]!.request;
+  expect(request()).toEqual({ prompt_cache_key: fx.cacheKey("s1") });
+  expect(request("fast")).toEqual({ prompt_cache_key: fx.cacheKey("s1"), service_tier: "priority" });
+  expect(request("ultrafast")).toEqual({ prompt_cache_key: fx.cacheKey("s1"), service_tier: "ultrafast" });
 });
 
 test("a turn streams and ends with its reply; the system prompt goes in session/new and the effort by fx's own option", async () => {
@@ -268,7 +295,7 @@ test("on the workspace's key fx's shell commands never see it: fx runs with none
   const home = join(root, `fx-home-${++n}`);
   mkdirSync(home, { mode: 0o700 });
   const settingsFile = join(home, fx.SETTINGS_FILE);
-  writeFileSync(settingsFile, JSON.stringify(fx.settingsFor({ kind: "key", key: KEY, endpoint: `http://127.0.0.1:${upstream.port}/v1` }, "openai/gpt-6-luna")), { mode: 0o600 });
+  writeFileSync(settingsFile, JSON.stringify(fx.settingsFor({ kind: "key", key: KEY, endpoint: `http://127.0.0.1:${upstream.port}/v1` }, "openai/gpt-6-luna", "s1")), { mode: 0o600 });
   const start = join(root, `fx-start-${n}.json`);
   try {
     const run = await Run.fresh({ apiKey: true }, { [fx.AUTH_ENV]: KEY, [fx.HOME_ENV]: home, FX_START: start });
@@ -295,6 +322,34 @@ test("on the workspace's key fx's shell commands never see it: fx runs with none
     expect(await fetch(`${openai.base_url}/responses`, { method: "POST", body: "{}" }).then(() => "answered", () => "gone")).toBe("gone");
   } finally {
     upstream.stop(true);
+  }
+});
+
+test("a key session's relay comes back at the same address at each start, so fx keeps sending its earlier reasoning; another endpoint gets another", async () => {
+  const home = join(root, `fx-home-${++n}`);
+  mkdirSync(home, { mode: 0o700 });
+  const settingsFile = join(home, fx.SETTINGS_FILE);
+  /** One start as the node makes it: fx's settings written afresh, then fx on the key, its relay's address read back. */
+  const start = async (endpoint: string) => {
+    writeFileSync(settingsFile, JSON.stringify(fx.settingsFor({ kind: "key", key: "k", endpoint }, "openai/gpt-6-luna", "s1")), { mode: 0o600 });
+    const run = await Run.fresh({ apiKey: true }, { [fx.AUTH_ENV]: "k", [fx.HOME_ENV]: home });
+    const url = JSON.parse(readFileSync(settingsFile, "utf8")).providers.openai.base_url as string;
+    await run.end();
+    return url;
+  };
+  const first = await start("http://127.0.0.1:9/v1");
+  expect(await start("http://127.0.0.1:9/v1")).toBe(first);
+  expect((statSync(join(home, RELAY_FILE)).mode & 0o777).toString(8)).toBe("600");
+  const elsewhere = await start("http://127.0.0.1:10/v1");
+  expect(new URL(elsewhere).pathname).not.toBe(new URL(first).pathname);
+  // Its port taken meanwhile: a new one, the same path.
+  const taken = Bun.serve({ hostname: "127.0.0.1", port: Number(new URL(elsewhere).port), fetch: () => new Response("") });
+  try {
+    const moved = await start("http://127.0.0.1:10/v1");
+    expect(new URL(moved).port).not.toBe(new URL(elsewhere).port);
+    expect(new URL(moved).pathname).toBe(new URL(elsewhere).pathname);
+  } finally {
+    taken.stop(true);
   }
 });
 

@@ -26,6 +26,7 @@ import { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
 import { CAP_CLAUDE_KEY_TRIAL, CAP_CLAUDE_SIGNIN, CAP_CLAUDE_TOKEN_TRIAL } from "../../shared/node_link.ts";
 import { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "./refusal.ts";
+import { endpointProblem } from "../../shared/model_endpoint.ts";
 
 export { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 
@@ -80,9 +81,8 @@ export function register(tools: Registry): void {
     const by = requireAdministrator(hub, caller);
     const seals = checkSeals(input.sealed ?? []);
     const endpoint = input.endpoint;
-    if (endpoint !== undefined && !/^https?:\/\/[^\s]{1,500}$/.test(endpoint)) {
-      throw new ToolError("invalid", "endpoint must be an http:// or https:// URL of at most 500 characters, no spaces.");
-    }
+    const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
+    if (problem) throw new ToolError("invalid", `The endpoint ${problem}.`);
     const s = accounts(hub);
     const before = s.hubApi();
     if (seals.length === 0 && !before) {

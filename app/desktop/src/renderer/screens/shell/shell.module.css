@@ -2,6 +2,11 @@
 .root {
   height: 100%;
 }
+/* A workspace's first open in this app, while it's asked whether Get started opens instead: its chat loads unseen, and
+   with it the frame around it (sidebar, top row, panel), so none of it shows before Get started takes the window. */
+.root[data-asking] {
+  visibility: hidden;
+}
 
 /* Every screen starts below the floating top row, except the chat, whose conversation scrolls on under its glass (it
    leaves the row's room at its own top); a banner above it still starts below the row. */

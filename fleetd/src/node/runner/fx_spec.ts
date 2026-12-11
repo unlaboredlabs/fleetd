@@ -5,7 +5,9 @@
 //
 // fx runs on a ChatGPT sign-in (`fx login codex`, kept as FX_HOME/chatgpt-auth.json) or on an OpenAI API key with an
 // endpoint of its own (`OPENAI_API_KEY`, `OPENAI_BASE_URL`), as its home's settings.json says.
+import { createHash } from "node:crypto";
 import type { Effort } from "../../shared/contracts.ts";
+import { effortsOf } from "../../shared/efforts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
 import { type AcpSpec, mcpServers } from "./antigravity_spec.ts";
 export { signInUrl } from "./sign_in_url.ts";
@@ -88,9 +90,28 @@ export type Auth = { kind: "signin" } | { kind: "key"; key: string; endpoint?: s
 export const authOf = (vars: Env): Auth =>
   vars[KEY_ENV] ? { kind: "key", key: vars[KEY_ENV]!, ...(vars[ENDPOINT_ENV] ? { endpoint: vars[ENDPOINT_ENV] } : {}) } : { kind: "signin" };
 
+/** A speed a session runs at: OpenAI's Fast or Ultrafast service tier; none, Standard. */
+export type Speed = "fast" | "ultrafast";
+
+/** The `service_tier` a key session's requests carry for a speed (OpenAI's API: `priority` is Fast, 2x Standard's
+ * price; `ultrafast` its own tier, on the models that offer it). */
+export const SERVICE_TIER: Record<Speed, string> = { fast: "priority", ultrafast: "ultrafast" };
+
+/** The speed a session on `auth` runs at for `speed`: a ChatGPT sign-in runs Ultrafast at Fast, since fx sends its
+ * `--ultrafast` through its own Gateway only and its `--fast` is the sign-in's one tier (`priority`). */
+export const speedOn = (auth: Auth, speed: Speed | undefined): Speed | undefined =>
+  auth.kind === "signin" && speed === "ultrafast" ? "fast" : speed;
+
 /** fx's argv: ACP, every shell command, file write and MCP call asked of fleetd first (./host/acp.ts answers them by
- * the role's rules), on the profile's model. */
-export const args = (model: string): string[] => ["acp", "--ask", "--model", fxModel(model) ?? model];
+ * the role's rules), on the profile's model; on a ChatGPT sign-in at Fast (or Ultrafast, which runs at Fast there)
+ * `--fast`. A key session's speed is in its settings (settingsFor): fx's `--fast` sends no tier on a key. */
+export const args = (model: string, speed?: Speed, auth: Auth = { kind: "signin" }): string[] => [
+  "acp",
+  "--ask",
+  "--model",
+  fxModel(model) ?? model,
+  ...(auth.kind === "signin" && speed !== undefined ? ["--fast"] : []),
+];
 
 /** fx's provider for an auth: `codex` is its ChatGPT sign-in, `openai` the key's, as settingsFor defines it. */
 const providerOf = (auth: Auth) => (auth.kind === "signin" ? "codex" : "openai");
@@ -114,31 +135,45 @@ export function spawnEnv(env: Env, auth: Auth, home: string | undefined, botVars
   return out;
 }
 
-/** fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint. The key itself
+/** The prompt cache key a session's every model call carries on the key: one per fleetd session, the same through a
+ * resume, a node's restart and the hub's, so OpenAI routes the session's calls to the cache holding its prefix. */
+export const cacheKey = (sessionId: string) => `fleetd-${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}`;
+
+/**
+ * fx's settings.json in a key session's own home: the key on OpenAI's Responses API at the endpoint, and at Fast or
+ * Ultrafast the model's requests' `service_tier` (fx sends a model's `request` fields as written). The key itself
  * never goes in the file: it names AUTH_ENV (`FLEETD_FX_API_KEY`), which the session host turns into a relay on
  * 127.0.0.1 that adds the key (./host/fx_relay.ts), so fx itself runs with no key. fx takes the home only when no one
- * else can write to it (0700). */
-export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string): Record<string, unknown> {
+ * else can write to it (0700).
+ *
+ * A provider of fx's own naming knows nothing of the model, so fx would send no reasoning at all, and keep none of it
+ * through a resume: its `model_metadata` lists the levels the profile picks from (each one's request fragment, which fx
+ * adds when the session runs at it: the effort and a reasoning summary; listing them also has fx ask for the encrypted
+ * reasoning it sends back on later calls) and a fragment fx adds to every call, the session's cache key (and the
+ * speed's tier). On a ChatGPT sign-in fx's own `codex` provider sends the effort and summary itself and refuses
+ * settings of fleetd's; its cache key is the `session-id` header fx sends, the same through a resume.
+ */
+export function settingsFor(auth: Extract<Auth, { kind: "key" }>, model: string, sessionId: string, speed?: Speed): Record<string, unknown> {
+  const id = fxModel(model) ?? model;
+  const reasoning_efforts = Object.fromEntries(effortsOf(model).map((effort) => [effort, { reasoning: { effort, summary: "auto" } }]));
+  const request = { prompt_cache_key: cacheKey(sessionId), ...(speed === undefined ? {} : { service_tier: SERVICE_TIER[speed] }) };
   return {
     provider: "openai",
-    providers: { openai: { protocol: "openai-responses", base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""), auth: { type: "bearer", env: AUTH_ENV } } },
-    models: { openai: fxModel(model) ?? model },
+    providers: {
+      openai: {
+        protocol: "openai-responses",
+        base_url: (auth.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, ""),
+        auth: { type: "bearer", env: AUTH_ENV },
+        model_metadata: { [id]: { reasoning_efforts, request } },
+      },
+    },
+    models: { openai: id },
     auto_upgrade: false,
   };
 }
 
-/** An endpoint fx takes: https, or http on this machine only. Undefined when fine, else why not. */
-export function endpointProblem(endpoint: string): string | undefined {
-  let url: URL;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    return "isn't a web address";
-  }
-  if (url.protocol === "https:") return undefined;
-  if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return undefined;
-  return "must start with https:// (http:// only for this machine itself)";
-}
+/** An endpoint fx takes: https, or http on the person's own network only. Undefined when fine, else why not. */
+export { endpointProblem } from "../../shared/model_endpoint.ts";
 
 /** The profile's effort as fx's: fx's levels run past Claude's, so each is its own. */
 export const thinking = (effort: Effort) => effort;
