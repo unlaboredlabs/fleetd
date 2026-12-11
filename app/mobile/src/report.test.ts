@@ -1,5 +1,5 @@
 // The phone's report geometry: which x labels draw (never two on top of each other, the newest always), where a
-// finger lands, when end labels give way to the legend, a bar's rounded data end, and a range chip's slice.
+// finger lands, how end labels nudge apart or give way to the legend, a bar's rounded data end, and a range chip's slice.
 import { describe, expect, it } from "vitest";
 import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, textWidth, valueExtent, type ReportChart } from "./report";
 
@@ -59,12 +59,25 @@ describe("nearestIndex", () => {
 });
 
 describe("endLabels", () => {
-  it("places labels that sit far enough apart", () => {
-    expect(endLabels([10, 40, 80], 16)).toEqual([10, 40, 80]);
+  it("leaves labels that already sit far enough apart where they are", () => {
+    expect(endLabels([10, 40, 80], 16, 0, 200)).toEqual([10, 40, 80]);
   });
 
-  it("gives way to the legend when any two would collide, in any order", () => {
-    expect(endLabels([80, 10, 70], 16)).toBeUndefined();
+  it("nudges close labels apart to the pitch, in the order given, as the desktop's", () => {
+    const ys = endLabels([80, 10, 74], 16, 0, 200) ?? [];
+    expect(ys[1]).toBe(10);
+    expect((ys[0] ?? 0) - (ys[2] ?? 0)).toBeCloseTo(16);
+    expect(((ys[0] ?? 0) + (ys[2] ?? 0)) / 2).toBeCloseTo(77);
+  });
+
+  it("keeps nudged labels inside the plot", () => {
+    const ys = endLabels([198, 199], 16, 4, 180) ?? [];
+    expect(Math.max(...ys)).toBeLessThanOrEqual(180);
+    expect(Math.abs((ys[0] ?? 0) - (ys[1] ?? 0))).toBeCloseTo(16);
+  });
+
+  it("gives way to the legend when they can't all fit", () => {
+    expect(endLabels([10, 11, 12, 13], 16, 0, 40)).toBeUndefined();
   });
 });
 
