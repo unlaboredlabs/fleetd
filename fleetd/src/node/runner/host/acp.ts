@@ -45,7 +45,9 @@ type Pending =
   | { what: "initialize" | "authenticate" | "resume" | "new" | "config" | "compact" }
   | { what: "prompt"; runId: string };
 /** `status`: the agent's latest word on the call (`pending` while it asks, `in_progress` once it runs). */
-type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string };
+/** `subagent`: the agent's own subagent tool (`harnessSubagent`), read off the call's first frame: later ones may not
+ * name it. */
+type Tool = { runId: string; title: string; startedAt: string; kind: ItemKind; toolName: string; status?: string; subagent?: boolean };
 type Ask = { rpcId: string | number; allow: string; deny: string; toolName: string; summary: string };
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
@@ -147,12 +149,18 @@ export function ruleName(call: Record<string, any>, servers: string[] = []): [st
 }
 
 /** The agent's own subagent tool: agy's invoke_subagent, manage_subagents, define_subagent, browser_subagent and the
- * like, fx's subagent. Neither agent can switch these off, so fleetd refuses every call to one (`#agentRequest`) and
- * cancels the turn of one that ran unasked: every helper is a fleetd agent, started with fleetd's own tools. */
+ * like, its swarm (parallel worker conversations) and run_workflow (agents in a pipeline), fx's subagent. Neither agent
+ * can switch these off, so fleetd refuses every call to one (`#agentRequest`) and cancels the turn of one that ran
+ * unasked: every helper is a fleetd agent, started with fleetd's own tools. */
 export function harnessSubagent(call: Record<string, any>, servers: string[] = []): boolean {
   if (mcpTool(call, servers)) return false;
-  return /subagent/i.test(str(call.name) ?? "");
+  const name = str(call.name) ?? "";
+  return /subagent/i.test(name) || name === "swarm" || name === "run_workflow";
 }
+
+/** agy's tools it announces in progress before it asks for them (then pending, then its permission request): only a
+ * later frame says one runs. */
+const ASKED_AFTER_START = new Set(["run_workflow"]);
 
 /** Why a turn whose agent ran its own subagent anyway ends failed. */
 export const SUBAGENT_TEXT =
@@ -1015,7 +1023,7 @@ export class AcpDriver {
           // The woken turn's model step goes on with a call: its words are yet to come.
           this.#wokeDone = false;
           const [k, title] = toolKind(u, this.#servers);
-          tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
+          tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool", ...(harnessSubagent(u, this.#servers) ? { subagent: true } : {}) };
           this.#tools.set(id, tool);
           this.#toolCalls.set(runId, (this.#toolCalls.get(runId) ?? 0) + 1);
           const [spanName, spanIn] = spanTool(u, this.#servers, title);
@@ -1023,9 +1031,13 @@ export class AcpDriver {
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
         if (status) tool.status = status;
-        // A subagent call that runs though fleetd never allowed it (the agent didn't ask): the turn ends, failed.
-        if ((status === "in_progress" || status === "completed") && !this.#refusedCalls.has(id) && harnessSubagent(u, this.#servers) && this.#active === runId && !this.#ranSubagent) {
-          this.warn(`${this.#name} ran its own subagent (${str(u.name)}) unasked: the turn is cancelled`);
+        // A subagent call that runs though fleetd never allowed it (the agent didn't ask): the turn ends, failed. fx's
+        // names it only in its first frame, `pending`, and says it runs in a later one with no name: what the first
+        // said is kept on the tool. agy's run_workflow starts `in_progress` and asks after: its first frame isn't one.
+        const runs = status === "in_progress" || status === "completed";
+        const said = kind === "tool_call_update" || !ASKED_AFTER_START.has(tool.toolName);
+        if (runs && said && tool.subagent === true && !this.#refusedCalls.has(id) && this.#active === runId && !this.#ranSubagent) {
+          this.warn(`${this.#name} ran its own subagent (${tool.toolName}) unasked: the turn is cancelled`);
           this.#ranSubagent = true;
           if (!this.#cancelled) this.#cancel(out, now);
         }

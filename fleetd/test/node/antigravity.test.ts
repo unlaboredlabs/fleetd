@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
 import { marker } from "../../src/node/runner/host.ts";
-import { type AcpSpec, gaveUp } from "../../src/node/runner/host/acp.ts";
+import { type AcpSpec, gaveUp, SUBAGENT_TEXT } from "../../src/node/runner/host/acp.ts";
 import { classify, evidence } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { servedModel } from "../../src/node/runner/host/gemini_relay.ts";
@@ -270,6 +270,16 @@ test("a fenced command is denied unasked, any other runs, and in approval mode t
   await until(() => asking.ended("r1") !== undefined, "r1 ends");
   expect((asking.ended("r1") as any).RunEnded.outcome).toEqual({ Completed: { text: "allow" } });
   await asking.end();
+});
+
+test("agy's run_workflow is refused when it asks, even where the hub allows everything, and a swarm it adds unasked ends the turn failed", async () => {
+  const run = await Run.fresh({ approval: false });
+  // Announced in progress before it asks: the refusal, not a cancel, answers it, and the turn goes on.
+  expect((await run.turn("r1", "workflow")).outcome).toEqual({ Completed: { text: "deny" } });
+  const ended = (await run.turn("r2", "swarm")).outcome as { Failed?: { message: string } };
+  expect(ended.Failed?.message).toContain(SUBAGENT_TEXT);
+  expect((await run.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow" } });
+  await run.end();
 });
 
 test("an install takes Google's manifest, checks the payload's sha512 and refuses one that doesn't match", async () => {

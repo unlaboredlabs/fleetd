@@ -79,10 +79,10 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     return void reply(id, { stopReason: "cancelled" });
   }
   if (text === "sneak") {
-    // fx's subagent tool, run with no permission asked: a newer fx, or a mode that never asks.
-    const call = { toolCallId: "call-s", name: "subagent", kind: "other", title: "Start a subagent", rawInput: { action: "message", agent: "scout", message: "look" } };
+    // fx 0.0.18's subagent tool, which `--ask` never asks for: named in its first frame only, as fx sends it.
+    const call = { toolCallId: "call-s", name: "subagent", kind: "other", title: "scout · look", rawInput: { action: "message", agent: "scout", message: "look" }, _meta: { fx: { toolCall: { internal: false } } } };
     update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...call });
-    update(sessionId, { sessionUpdate: "tool_call_update", status: "in_progress", ...call });
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "in_progress" });
     await new Promise<void>((resolve) => (cancelled = resolve));
     cancelled = undefined;
     return void reply(id, { stopReason: "cancelled" });

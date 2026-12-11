@@ -245,7 +245,7 @@ test("fx's own subagent is refused with no rule naming it, and one it runs unask
   expect((await run.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow_once" } });
   await run.end();
   // agy's names too; an MCP tool of that name is never one.
-  for (const name of ["invoke_subagent", "manage_subagents", "browser_subagent", "define_subagent"]) expect(harnessSubagent({ name, kind: "other" })).toBe(true);
+  for (const name of ["invoke_subagent", "manage_subagents", "browser_subagent", "define_subagent", "swarm", "run_workflow"]) expect(harnessSubagent({ name, kind: "other" })).toBe(true);
   expect(harnessSubagent({ name: "mcp_fleetd_helper", kind: "other", _meta: { fx: { toolCall: { mcp: { server: "fleetd", tool: "subagent" } } } } }, ["fleetd"])).toBe(false);
   expect(harnessSubagent({ name: "run_command", kind: "execute", rawInput: { CommandLine: "echo subagent" } })).toBe(false);
 });
