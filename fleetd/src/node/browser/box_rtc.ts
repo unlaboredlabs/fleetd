@@ -1,0 +1,286 @@
+// Direct WebRTC bridge in a hosted box for browser screens (`fleetd box-browser-rtc`): sits between the cloud holder
+// (`BrowserBroker`) and the box's Chrome pipe (`socat` on loopback) over loopback TCP, answering `browser_rtc` offers
+// with `Peers` right next to Chrome so screencast frames travel straight between the box and the app.
+//
+// Wire (both ways): binary framing (u32BE length, u8 type, body):
+//   1 UTF-8 CDP JSON message (without NUL; empty body sends a bare NUL to Chrome to flush a cut frame)
+//   2 UTF-8 JSON control/RTC envelope:
+//     holder -> bridge: { watch?, control?, rtc?, record?, url? }
+//     bridge -> holder: { ready?, rtc?, input? }
+import { timingSafeEqual } from "node:crypto";
+import { connect, createServer, type Socket } from "node:net";
+import type { BrowserControl, BrowserFrame, BrowserInput } from "../../shared/contracts.ts";
+import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
+import { Peers } from "../rtc/index.ts";
+import { attachBytes } from "../screen/live.ts";
+import { jpegSize } from "./fit.ts";
+
+const WAIT_MS = 30_000;
+const BRIDGE_ID_START = 2_000_000_000;
+const USAGE = "usage: fleetd box-browser-rtc --chrome-port P --port R --session ID (FLEETD_RTC_COOKIE)";
+
+function pack(type: number, body: Buffer | Uint8Array): Buffer {
+  const out = Buffer.allocUnsafe(5 + body.length);
+  out.writeUInt32BE(1 + body.length, 0);
+  out[4] = type;
+  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
+  return out;
+}
+
+function readRecords(s: Socket, onRecord: (type: number, body: Buffer) => void): void {
+  let buf: Buffer = Buffer.alloc(0);
+  s.on("data", (chunk: Buffer) => {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    while (buf.length >= 4) {
+      const len = buf.readUInt32BE(0);
+      if (buf.length < 4 + len) break;
+      const body = buf.subarray(4, 4 + len);
+      buf = buf.subarray(4 + len);
+      if (body.length < 1) continue;
+      onRecord(body[0]!, body.subarray(1));
+    }
+  });
+}
+
+export type ServeOptions = {
+  chromePort: number;
+  port: number;
+  cookie: string;
+  sessionId: string;
+  peer?: ConstructorParameters<typeof Peers>[1];
+};
+
+/** Runs `box-browser-rtc` for one holder connection, then closes. */
+export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; closed: Promise<void>; stop(): void }> {
+  const expected = Buffer.from(o.cookie, "utf8");
+  let served = false;
+  let holder: Socket | undefined;
+  let chrome: Socket | undefined;
+  let peers: Peers | undefined;
+  const closed = Promise.withResolvers<void>();
+
+  const finish = () => {
+    peers?.closeAll();
+    peers = undefined;
+    try {
+      chrome?.destroy();
+    } catch {}
+    try {
+      holder?.destroy();
+    } catch {}
+    server.close();
+    closed.resolve();
+  };
+
+  const server = createServer({ noDelay: true }, (s) => {
+    s.setNoDelay(true);
+    if (served) return void s.destroy();
+    served = true;
+    clearTimeout(waitTimer);
+    holder = s;
+
+    let authed = false;
+    let head: Buffer = Buffer.alloc(0);
+    let control: BrowserControl = "agent";
+    let recording = false;
+    let url: string | undefined;
+    let seq = 0;
+    let bridgeId = BRIDGE_ID_START;
+    const pendingBridgeIds = new Set<number>();
+
+    const sendHolder = (type: number, body: Buffer | Uint8Array) => {
+      if (!s.destroyed) s.write(pack(type, body));
+    };
+    const sendHolderJson = (obj: Record<string, unknown>) => {
+      sendHolder(2, Buffer.from(JSON.stringify(obj), "utf8"));
+    };
+    const sendChrome = (text: string) => {
+      if (chrome && !chrome.destroyed) chrome.write(`${text}\0`);
+    };
+
+    peers = new Peers(
+      {
+        watch: () => {},
+        input: (_id: string, input: BrowserInput) => {
+          sendHolderJson({ input });
+        },
+        report: (r: BrowserRtcReport) => {
+          sendHolderJson({ rtc: r });
+        },
+        machine: null,
+      },
+      o.peer,
+    );
+
+    const onHolderRecord = (type: number, body: Buffer) => {
+      if (type === 1) {
+        if (chrome && !chrome.destroyed) {
+          if (body.length === 0) chrome.write("\0");
+          else chrome.write(Buffer.concat([body, Buffer.from([0])]));
+        }
+        return;
+      }
+      if (type === 2) {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (typeof msg.record === "boolean") recording = msg.record;
+        if (typeof msg.url === "string") url = msg.url;
+        if ("watch" in msg) {
+          const w = msg.watch as BrowserWatchFrame | null;
+          if (w) peers?.fromHub(w);
+          else peers?.fromHub({ sessionId: o.sessionId, on: false });
+        }
+        if (typeof msg.control === "string") {
+          const c = msg.control as BrowserControl;
+          control = c;
+          if (c === "human" || c === "agent") {
+            peers?.fromHubControl({ sessionId: o.sessionId, control: c === "human" ? "human" : "agent", by: "holder" });
+          }
+        }
+        if (msg.rtcCloseAll === true) peers?.closeAll();
+        if (typeof msg.rtc === "object" && msg.rtc !== null) {
+          const r = msg.rtc as Omit<BrowserRtcFrame, "sessionId">;
+          if (typeof r.peer === "string") void peers?.rtc({ ...r, sessionId: o.sessionId });
+        }
+      }
+    };
+
+    const handleChromeMessage = (rawMsg: Buffer) => {
+      const text = rawMsg.toString("utf8");
+      if (text.includes('"Page.screencastFrame"')) {
+        try {
+          const parsed = JSON.parse(text) as {
+            method?: string;
+            sessionId?: string;
+            params?: { data?: string; sessionId?: number; metadata?: Record<string, unknown> };
+          };
+          if (parsed.method === "Page.screencastFrame" && typeof parsed.params?.data === "string") {
+            const jpeg = Buffer.from(parsed.params.data, "base64");
+            const sz = jpegSize(jpeg);
+            let relay = true;
+            if (sz) {
+              const [width, height] = sz;
+              seq += 1;
+              const bf: BrowserFrame = attachBytes(
+                {
+                  sessionId: o.sessionId,
+                  seq,
+                  jpegB64: "",
+                  width: Math.max(width, 1),
+                  height: Math.max(height, 1),
+                  control,
+                  ...(url !== undefined ? { url } : {}),
+                },
+                jpeg,
+              );
+              relay = peers?.frame(bf) ?? true;
+            }
+            if (!relay && !recording) {
+              if (parsed.params.sessionId !== undefined && parsed.sessionId) {
+                const id = bridgeId++;
+                pendingBridgeIds.add(id);
+                sendChrome(
+                  JSON.stringify({
+                    id,
+                    method: "Page.screencastFrameAck",
+                    params: { sessionId: parsed.params.sessionId },
+                    sessionId: parsed.sessionId,
+                  }),
+                );
+              }
+              return;
+            }
+          }
+        } catch {}
+      } else if (pendingBridgeIds.size > 0 && text.includes('"id":')) {
+        try {
+          const parsed = JSON.parse(text) as { id?: number };
+          if (typeof parsed.id === "number" && pendingBridgeIds.delete(parsed.id)) return;
+        } catch {}
+      }
+      sendHolder(1, rawMsg);
+    };
+
+    const connectChrome = () => {
+      const c = connect({ host: "127.0.0.1", port: o.chromePort, noDelay: true });
+      c.setNoDelay(true);
+      chrome = c;
+      let cBuf: Buffer = Buffer.alloc(0);
+      c.once("connect", () => {
+        sendHolderJson({ ready: true });
+      });
+      c.on("data", (chunk: Buffer) => {
+        cBuf = cBuf.length ? Buffer.concat([cBuf, chunk]) : chunk;
+        for (;;) {
+          const nul = cBuf.indexOf(0);
+          if (nul === -1) break;
+          const msg = cBuf.subarray(0, nul);
+          cBuf = cBuf.subarray(nul + 1);
+          if (msg.length > 0) handleChromeMessage(msg);
+        }
+      });
+      c.on("close", finish);
+      c.on("error", finish);
+    };
+
+    s.on("data", (chunk: Buffer) => {
+      if (authed) return;
+      head = head.length ? Buffer.concat([head, chunk]) : chunk;
+      const nl = head.indexOf(0x0a);
+      if (nl === -1) {
+        if (head.length > 1024) finish();
+        return;
+      }
+      const line = head.subarray(0, nl);
+      const rest = head.subarray(nl + 1);
+      if (line.length !== expected.length || !timingSafeEqual(line, expected)) {
+        finish();
+        return;
+      }
+      authed = true;
+      s.removeAllListeners("data");
+      readRecords(s, onHolderRecord);
+      connectChrome();
+      if (rest.length) s.emit("data", rest);
+    });
+    s.on("close", finish);
+    s.on("error", finish);
+  });
+
+  const waitTimer = setTimeout(finish, WAIT_MS);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(o.port, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : o.port;
+  return { port, closed: closed.promise, stop: finish };
+}
+
+/** `fleetd box-browser-rtc`: CLI entry point inside a hosted box. */
+export async function main(argv: string[]): Promise<number> {
+  const flag = (name: string): string | undefined => {
+    const i = argv.indexOf(name);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+  const chromePort = Number(flag("--chrome-port"));
+  const port = Number(flag("--port"));
+  const sessionId = flag("--session") ?? "";
+  const cookie = process.env.FLEETD_RTC_COOKIE ?? "";
+  if (!Number.isInteger(chromePort) || chromePort <= 0 || !Number.isInteger(port) || port < 0 || !sessionId || !cookie) {
+    process.stderr.write(`fleetd box-browser-rtc: ${USAGE}\n`);
+    return 2;
+  }
+  try {
+    const srv = await serveBrowserRtc({ chromePort, port, cookie, sessionId });
+    await srv.closed;
+    return 0;
+  } catch (e) {
+    process.stderr.write(`fleetd box-browser-rtc: ${(e as Error).message}\n`);
+    return 1;
+  }
+}

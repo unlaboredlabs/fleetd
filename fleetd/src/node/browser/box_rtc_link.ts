@@ -1,0 +1,170 @@
+// Holder's side of `fleetd box-browser-rtc` (./box_rtc.ts): starts the bridge in the box and speaks its binary framing,
+// exposing a CDP `Transport` (type 1) plus WebRTC signaling, watch state, control and recording toggles (type 2).
+import { randomBytes } from "node:crypto";
+import type { Duplex } from "node:stream";
+import type { BrowserControl, BrowserInput } from "../../shared/contracts.ts";
+import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
+import type { ScreenBox } from "../place/box_chrome.ts";
+import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
+import type { Transport } from "./cdp.ts";
+
+export type BrowserRtcEvents = {
+  rtc(report: BrowserRtcReport): void;
+  input(input: BrowserInput): void;
+};
+
+export type BrowserRtcLink = {
+  readonly transport: Transport;
+  watch(frame: BrowserWatchFrame | null): void;
+  controlTo(control: BrowserControl): void;
+  rtc(frame: Omit<BrowserRtcFrame, "sessionId">): void;
+  closePeers(): void;
+  record(on: boolean): void;
+  url(u: string): void;
+  flush(): void;
+  drop(): void;
+};
+
+function pack(type: number, body: Buffer | Uint8Array): Buffer {
+  const out = Buffer.allocUnsafe(5 + body.length);
+  out.writeUInt32BE(1 + body.length, 0);
+  out[4] = type;
+  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
+  return out;
+}
+
+const shq = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+
+/** Starts `fleetd box-browser-rtc` in `box` and dials it; throws if the box doesn't support it. */
+export async function startAndDialBrowserRtc(
+  box: ScreenBox,
+  chromePort: number,
+  sessionId: string,
+  events: BrowserRtcEvents,
+  ms = 8_000,
+): Promise<BrowserRtcLink> {
+  const at = 41_000 + Math.floor(Math.random() * 8_999);
+  const cookie = randomBytes(16).toString("hex");
+  const cmd = `if [ ! -x ${shq(`${BOX_DIR}/fleetd`)} ]; then exit 127; fi; setsid ${shq(`${BOX_DIR}/fleetd`)} box-browser-rtc --chrome-port ${chromePort} --port ${at} --session ${shq(sessionId)} </dev/null >/dev/null 2>&1 & echo box-browser-rtc:started`;
+  const r = await box.run({
+    argv: ["sh", "-c", cmd],
+    cwd: "/",
+    env: { FLEETD_RTC_COOKIE: cookie },
+    timeoutSec: 15,
+  });
+  if (r.notRun || r.exitCode !== 0 || !r.outputTail.includes("box-browser-rtc:started")) {
+    throw new Error(r.notRun ?? `box-browser-rtc launch exited ${r.exitCode}`);
+  }
+
+  const deadline = Date.now() + Math.min(ms, 8_000);
+  let sock: Duplex | undefined;
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    try {
+      sock = await box.dial("127.0.0.1", at);
+      (sock as { setNoDelay?: (on?: boolean) => void }).setNoDelay?.(true);
+      break;
+    } catch (e) {
+      lastErr = e;
+      await Bun.sleep(100);
+    }
+  }
+  if (!sock) throw new Error(`box-browser-rtc didn't answer: ${(lastErr as Error | undefined)?.message ?? "timeout"}`);
+
+  let open = true;
+  let buf: Buffer = Buffer.alloc(0);
+  let onMsg: (text: string) => void = () => {};
+  const closes: (() => void)[] = [];
+  const ready = Promise.withResolvers<void>();
+  sock.write(`${cookie}\n`);
+
+  sock.on("data", (chunk: Buffer) => {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    while (buf.length >= 4) {
+      const len = buf.readUInt32BE(0);
+      if (buf.length < 4 + len) break;
+      const body = buf.subarray(4, 4 + len);
+      buf = buf.subarray(4 + len);
+      if (body.length < 1) continue;
+      const type = body[0]!;
+      const payload = body.subarray(1);
+      if (type === 1) {
+        onMsg(payload.toString("utf8"));
+      } else if (type === 2) {
+        try {
+          const msg = JSON.parse(payload.toString("utf8")) as {
+            ready?: boolean;
+            rtc?: BrowserRtcReport;
+            input?: BrowserInput;
+          };
+          if (msg.ready) ready.resolve();
+          if (msg.rtc) events.rtc(msg.rtc);
+          if (msg.input) events.input(msg.input);
+        } catch {}
+      }
+    }
+  });
+
+  const onEnd = () => {
+    ready.reject(new Error("box-browser-rtc closed before ready"));
+    if (!open) return;
+    open = false;
+    sock.destroy();
+    for (const fn of closes) fn();
+  };
+  sock.on("end", onEnd);
+  sock.on("close", onEnd);
+  sock.on("error", onEnd);
+
+  try {
+    await Promise.race([
+      ready.promise,
+      Bun.sleep(Math.min(ms, 4_000)).then(() => Promise.reject(new Error("box-browser-rtc ready timeout"))),
+    ]);
+  } catch (e) {
+    open = false;
+    sock.destroy();
+    throw e;
+  }
+
+  const send = (type: number, body: Buffer | Uint8Array): boolean => {
+    if (!open || sock.destroyed) return false;
+    sock.write(pack(type, body));
+    return true;
+  };
+  const sendJson = (obj: Record<string, unknown>) => {
+    send(2, Buffer.from(JSON.stringify(obj), "utf8"));
+  };
+
+  const transport: Transport = {
+    send: (text: string) => send(1, Buffer.from(text, "utf8")),
+    onMessage: (fn: (text: string) => void) => {
+      onMsg = fn;
+    },
+    onClose: (fn: () => void) => {
+      if (open) closes.push(fn);
+      else fn();
+    },
+    close: () => {
+      open = false;
+      sock.destroy();
+    },
+  };
+
+  return {
+    transport,
+    watch: (frame) => sendJson({ watch: frame }),
+    controlTo: (control) => sendJson({ control }),
+    rtc: (frame) => sendJson({ rtc: frame }),
+    closePeers: () => sendJson({ rtcCloseAll: true }),
+    record: (on) => sendJson({ record: on }),
+    url: (u) => sendJson({ url: u }),
+    flush: () => {
+      send(1, Buffer.alloc(0));
+    },
+    drop: () => {
+      open = false;
+      sock.destroy();
+    },
+  };
+}

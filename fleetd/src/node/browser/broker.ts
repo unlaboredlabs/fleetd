@@ -24,7 +24,7 @@ import type { Duplex } from "node:stream";
 import type { ThreadItem } from "../../shared/sessions.ts";
 import type { BrowserControl, BrowserControlTo, BrowserInput, BrowserSessionState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import type { BrowserCallFrame, BrowserControlFrame, BrowserInputFrame, BrowserWatchFrame, SessionEndFrame } from "../../shared/screens_wire.ts";
+import type { BrowserCallFrame, BrowserControlFrame, BrowserInputFrame, BrowserRtcFrame, BrowserWatchFrame, SessionEndFrame } from "../../shared/screens_wire.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { type FillAddressCall, fillAddress } from "./address.ts";
 import { policy as agentBrowserPolicy } from "./agent_browser_policy.ts";
@@ -36,6 +36,7 @@ import { EGRESS_PORT, EgressAuth, type EgressKept, type EgressRoute, flags as eg
 import { serveGate } from "./gate.ts";
 import type { ChromeHandle, Launched } from "./launch_args.ts";
 import { type Credential, type VaultFor } from "./logins.ts";
+import type { BrowserRtcEvents } from "./box_rtc_link.ts";
 import { boxChrome, reattachChrome, type ScreenBox, timing } from "../place/box_chrome.ts";
 import { type Meta, type Recording, type RecordingStore, Steps } from "./recording.ts";
 import { requestSignIn } from "./sign_in.ts";
@@ -85,6 +86,11 @@ type Open = {
   here?: boolean;
   /** It goes out through its workspace's own address: the broker's answer to the gate's challenges (egress.ts). */
   egress?: EgressAuth;
+  /** Whether the hub still needs frames relayed over the link (`false` when every watcher has a direct peer). */
+  relay?: boolean;
+  /** Peers that the in-box bridge has answered (`answer` sent) and not yet closed: frames are only suppressed on the
+   * hub link while at least one in-box peer is active, so `relay: false` never freezes a screen without cloud routing. */
+  rtcPeers?: Set<string>;
 };
 
 /** Where an agent session's hosted box is, for its browser, which runs in it (../place/box_chrome.ts), or `starting`
@@ -217,13 +223,13 @@ export class BrowserBroker {
   boxed: ((thread: string) => BoxedFor | undefined) | undefined;
   /** How a hosted box's browser starts in it, on the bot's profile from before at `profile` there if given, with
    * `extra` flags (the workspace's own address's, egress.ts): the box's Chrome, or a test's. */
-  inBox: (box: ScreenBox, profile?: string, extra?: string[]) => Promise<Launched> = (box, profile, extra = []) =>
-    boxChrome(box, extra, profile ? { profile } : {});
+  inBox: (box: ScreenBox, profile?: string, extra?: string[], rtc?: { sessionId: string } & BrowserRtcEvents) => Promise<Launched> = (box, profile, extra = [], rtc) =>
+    boxChrome(box, extra, { ...(profile ? { profile } : {}), ...(rtc ? { rtc } : {}) });
   /** The box's port its Chrome's gate is at, when it goes out through the workspace's own address (egress.ts): a test's
    * may differ. */
   egressPort = EGRESS_PORT;
   /** How the box's Chrome is reached again after its connection dropped: a test's may stand in. */
-  reattach: (box: ScreenBox, handle: ChromeHandle, firstId: number, ms?: number) => Promise<Launched> = reattachChrome;
+  reattach: (box: ScreenBox, handle: ChromeHandle, firstId: number, ms?: number, rtc?: { sessionId: string } & BrowserRtcEvents) => Promise<Launched> = reattachChrome;
   /** 1Password: each session's vault and what it resolved, and each agent session's filled values. */
   readonly credentials: Credentials;
   /** The typed secure inputs sessions wait for, by browser session and request (secure_input.ts). */
@@ -271,6 +277,27 @@ export class BrowserBroker {
 
   live(thread: string): Session | undefined {
     return this.sessions.get(thread)?.session;
+  }
+
+  private entryById(id: string): Open | undefined {
+    for (const open of this.sessions.values()) if (open.session.id === id) return open;
+    return undefined;
+  }
+
+  private rtcFor(sessionId: string): { sessionId: string } & BrowserRtcEvents {
+    return {
+      sessionId,
+      rtc: (r) => {
+        const entry = this.entryById(sessionId);
+        if (entry) {
+          entry.rtcPeers ??= new Set();
+          if (r.answer !== undefined) entry.rtcPeers.add(r.peer);
+          if (r.closed || r.error !== undefined) entry.rtcPeers.delete(r.peer);
+        }
+        this.host.send({ t: "browser_rtc", ...r, sessionId });
+      },
+      input: (input) => this.input({ sessionId, input }),
+    };
   }
 
   byId(id: string): Session | undefined {
@@ -345,12 +372,13 @@ export class BrowserBroker {
       }
       let browser: Launched;
       let egress: EgressAuth | undefined;
+      const sessionId = newId();
       try {
         try {
           // A browser that opens no page is let go before anything goes into it, and another taken in its place: the
           // pool's next, or a new one. Handed out, its agent's every command would wait on it in vain.
           for (let tries = 1; ; tries++) {
-            ({ browser, egress } = await this.launchFor(thread, inside, legacy?.dir));
+            ({ browser, egress } = await this.launchFor(thread, inside, legacy?.dir, sessionId));
             const why = await opensPage(browser.cdp, pageCheck.ms);
             if (why === undefined) break;
             console.warn(`${new Date().toISOString()} WARN a browser that opens no page was let go {"try":${tries},"error":${JSON.stringify(why)}}`);
@@ -383,7 +411,7 @@ export class BrowserBroker {
           "try again; if it keeps failing, check the node's log",
         );
       }
-      const session = new Session(newId(), thread, browser.cdp, own, undefined, browser.platform);
+      const session = new Session(sessionId, thread, browser.cdp, own, undefined, browser.platform);
       session.routed = egress !== undefined;
       if (this.host.encoder) session.encodeWith(this.host.encoder);
       const here = inside ? undefined : this.boxOf(browser);
@@ -464,10 +492,15 @@ export class BrowserBroker {
 
   /** A browser for `thread`'s session: in its box when it runs in one (going out through the workspace's own address
    * when it should), else this machine's own; on the bot's profile from before at `profile`, when there is one. */
-  private async launchFor(thread: string, inside: ScreenBox | undefined, profile: string | undefined): Promise<{ browser: Launched; egress?: EgressAuth }> {
+  private async launchFor(
+    thread: string,
+    inside: ScreenBox | undefined,
+    profile: string | undefined,
+    sessionId: string,
+  ): Promise<{ browser: Launched; egress?: EgressAuth }> {
     if (!inside) return { browser: await this.launchHere(thread, profile) };
     const routed = await this.egressFor(thread);
-    const browser = await this.inBox(inside, profile, routed ? egressFlags(this.egressPort) : []);
+    const browser = await this.inBox(inside, profile, routed ? egressFlags(this.egressPort) : [], this.rtcFor(sessionId));
     if (!routed) return { browser };
     try {
       return { browser, egress: await EgressAuth.start(browser.cdp, newToken(), this.egressPort) };
@@ -581,11 +614,14 @@ export class BrowserBroker {
   private attach(thread: string, entry: Open, recording: Recording): void {
     const { session } = entry;
     session.onControl = () => {
+      entry.browser.rtcLink?.controlTo(session.control());
       session.stepAt("agent_resumed", {}, true, undefined, 0);
       void this.report(session, "live");
     };
     session.outgoingHook = outgoing;
     session.recording = { to: recording, steps: this.steps_ };
+    entry.browser.rtcLink?.record(Boolean(recording.video));
+    entry.browser.rtcLink?.controlTo(session.control());
     this.sessions.set(thread, entry);
     this.watchDrop(thread, entry);
     void entry.browser.exited?.then(() => this.browserGone(thread, entry, "its Chrome exited"));
@@ -622,13 +658,16 @@ export class BrowserBroker {
     const handle = entry.browser.handle!;
     let why: string;
     try {
-      const again = await this.reattach(entry.box!, handle, firstIdFor(entry.gen + 1), timing.graceMs);
+      const again = await this.reattach(entry.box!, handle, firstIdFor(entry.gen + 1), timing.graceMs, this.rtcFor(entry.session.id));
       if (this.lettingGo || this.sessions.get(thread) !== entry) {
         again.cdp.shut();
         return;
       }
       entry.gen += 1;
       entry.browser = { ...again, handle };
+      entry.rtcPeers?.clear();
+      again.rtcLink?.record(Boolean(entry.session.recording?.to.video));
+      again.rtcLink?.controlTo(entry.session.control());
       await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
       this.watchDrop(thread, entry);
@@ -959,11 +998,14 @@ export class BrowserBroker {
   }
 
   watch(frame: BrowserWatchFrame): void {
-    const session = this.byId(frame.sessionId);
-    if (!session) {
+    const entry = this.entryById(frame.sessionId);
+    const session = entry?.session;
+    if (!entry || !session) {
       if (frame.on) this.screenGone(frame.sessionId);
       return;
     }
+    entry.browser.rtcLink?.watch(frame.on ? frame : null);
+    entry.relay = frame.relay !== false;
     if (!frame.on) return session.setWatcher(undefined);
     if (session.watched()) {
       session.setBudget(frame.kbps, frame.video === true, frame.relay);
@@ -974,8 +1016,28 @@ export class BrowserBroker {
       kbps: frame.kbps,
       video: frame.video === true,
       relay: frame.relay,
-      send: (f) => this.host.send(toBrowserFrame(f)),
+      send: (f) => {
+        if (entry.browser.rtcLink && entry.relay === false && (entry.rtcPeers?.size ?? 0) > 0) return;
+        this.host.send(toBrowserFrame(f));
+      },
     });
+  }
+
+  /** Closes every open in-box WebRTC peer (called when the hub link drops, so revoked access cannot outlive it). */
+  closeRtcPeers(): void {
+    for (const entry of this.sessions.values()) {
+      entry.rtcPeers?.clear();
+      entry.browser.rtcLink?.closePeers();
+    }
+  }
+
+  /** An app's screen peer (`browser_rtc`): answered in the box by `box-browser-rtc` when the session is boxed.
+   * Returns `false` when the session isn't boxed (or isn't here), so the node's own `Peers` can answer it. */
+  rtc(frame: BrowserRtcFrame): boolean {
+    const entry = this.entryById(frame.sessionId);
+    if (!entry?.browser.rtcLink) return false;
+    entry.browser.rtcLink.rtc({ peer: frame.peer, offer: frame.offer, input: frame.input });
+    return true;
   }
 
   input(frame: BrowserInputFrame): void {
@@ -1009,8 +1071,9 @@ export class BrowserBroker {
 
   /** A person takes a session over, or hands it back; the hub waits for the node to say who drives, changed or not. */
   control(frame: BrowserControlFrame): void {
-    const session = this.byId(frame.sessionId);
-    if (!session) return this.screenGone(frame.sessionId);
+    const entry = this.entryById(frame.sessionId);
+    const session = entry?.session;
+    if (!entry || !session) return this.screenGone(frame.sessionId);
     const to: BrowserControlTo = frame.control;
     const now = session.control();
     let next: BrowserControl | undefined;
@@ -1018,6 +1081,7 @@ export class BrowserBroker {
     else if (to === "agent" && now === "human") next = "handing_back";
     if (next) {
       session.setControl(next);
+      entry.browser.rtcLink?.controlTo(next);
       session.stepAt(next === "human" ? "takeover" : "handback", { by: frame.by }, true, undefined, 0);
     }
     void this.report(session, "live");
@@ -1103,7 +1167,7 @@ export class BrowserBroker {
     let egress: EgressAuth | undefined;
     if (box) {
       try {
-        browser = await this.reattach(box, snapshot.handle, firstIdFor(snapshot.gen + 1));
+        browser = await this.reattach(box, snapshot.handle, firstIdFor(snapshot.gen + 1), undefined, this.rtcFor(snapshot.session.id));
       } catch (e) {
         why = (e as Error).message;
       }
