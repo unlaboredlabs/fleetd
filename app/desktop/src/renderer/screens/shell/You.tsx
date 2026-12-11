@@ -8,7 +8,7 @@
 // a screen that needs you, in the warning's colour. Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
 import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, PanelLeft, QrCode, Rows3, Settings, Sun, SunMoon } from "lucide-react";
-import { memo, useState, type ReactNode } from "react";
+import { memo, Suspense, useState, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, preloadable, preloadWhenIdle, THEME_MODES, Tooltip, useShownYet, useTheme, type ThemeMode } from "../../ui";
@@ -179,7 +179,10 @@ export const You = memo(function You({ screen, factory, go }: YouProps) {
           ) : null}
         </MenuContent>
       </Menu>
-      <PhoneDialog open={phone} onClose={() => setPhone(false)} />
+      {/* Its own boundary: the dialog's code still loading holds back nothing but the dialog, never the sidebar. */}
+      <Suspense fallback={null}>
+        <PhoneDialog open={phone} onClose={() => setPhone(false)} />
+      </Suspense>
     </div>
   );
 });
