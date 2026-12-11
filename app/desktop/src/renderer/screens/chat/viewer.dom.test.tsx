@@ -186,3 +186,32 @@ it("folds a lead's run of image blocks into one strip, their captions in the vie
   expect((await opened())?.textContent).toContain("Step 3");
   expect(viewer()?.textContent).toContain("3 of 3");
 });
+
+it("keeps the pictures it opened on: from a picture on its own, ← into a strip and → back out again", async () => {
+  // Before 1 and 2 as a strip, a word, then After alone: opened on After, the viewer steps through all three.
+  const chunks = [1, 2].map((n) => ({ v: 1, kind: "image", attachmentId: `S${String(n)}`, caption: `Before ${String(n)}` }));
+  const after = { v: 1, kind: "image", attachmentId: "S3", caption: "After" };
+  const texts = [...chunks.map((b) => `\`\`\`fleetd-block\n${JSON.stringify(b)}\n\`\`\``), "And after:", `\`\`\`fleetd-block\n${JSON.stringify(after)}\n\`\`\``];
+  const blocks = [chunks[0], chunks[1], undefined, after];
+  let at = 0;
+  const parts = texts.map((t, n) => {
+    const part = { start: at, end: at + t.length, ...(blocks[n] === undefined ? {} : { block: blocks[n] }) };
+    at += t.length + 2;
+    return part;
+  });
+  await mount({ ...lead(texts.join("\n\n")), message: { parts } as ChatItem["message"] });
+  expect(await tiles()).toHaveLength(2);
+  act(() => dom.host.querySelector<HTMLButtonElement>('[data-block="image"] button')?.click());
+  expect((await opened())?.textContent).toContain("3 of 3");
+  const key = (k: string) => {
+    act(() => {
+      viewer()?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    });
+  };
+  key("ArrowLeft");
+  await settle();
+  expect(viewer()?.textContent).toContain("2 of 3");
+  key("ArrowRight");
+  await settle();
+  expect(viewer()?.textContent).toContain("3 of 3");
+});

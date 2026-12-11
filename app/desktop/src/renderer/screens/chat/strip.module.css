@@ -1,8 +1,9 @@
 /*
  * Several pictures in a message: one strip, the same box whatever the pictures are (480 × 128, narrower with the
- * column: STRIP_BOX in shots.ts), split evenly into its tiles with 4 px between them. Each tile is its picture cropped to fill it, with the
- * hairline and corners a single picture has (view.module.css .attachmentImage), so the strip reads as the pictures
- * themselves. Its height is set before anything loads: nothing below it moves as they come.
+ * column: STRIP_BOX in shots.ts), split evenly into its tiles with 4 px between them. Each tile is its picture cropped
+ * to fill it, with the hairline a single picture has (view.module.css .attachmentImage). The strip's outer corners
+ * round as a single picture's do and its inner ones stay square, so it reads as one piece, as the phone's does. Its
+ * height is set before anything loads: nothing below it moves as they come.
  */
 .strip {
   display: grid;
@@ -15,10 +16,19 @@
   height: 100%;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   overflow: hidden;
   background: var(--bubble);
   cursor: zoom-in;
+}
+/* The strip's outer corners: the first tile's start, the last's end. */
+.tile:first-child {
+  border-start-start-radius: var(--radius-sm);
+  border-end-start-radius: var(--radius-sm);
+}
+.tile:last-child {
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
 }
 /* The hairline over the picture, so a dark one keeps its edge on a dark chat. */
 .tile::after {

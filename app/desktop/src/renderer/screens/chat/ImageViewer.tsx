@@ -54,7 +54,10 @@ export const held = (v: View, box: { w: number; h: number; sw: number; sh: numbe
 // The image's menu is drawn outside the viewer but is the viewer's child to React: its keys and clicks are its own.
 const inMenu = (e: { readonly target: EventTarget | null }) => e.target instanceof Element && e.target.closest("[role='menu']") !== null;
 
-export function ImageViewer({ project, shots, at, onAt }: { project: ProjectRef; shots: readonly Shot[]; at: string; onAt: (at: string | undefined) => void }) {
+export function ImageViewer({ project, shots: opening, at, onAt }: { project: ProjectRef; shots: readonly Shot[]; at: string; onAt: (at: string | undefined) => void }) {
+  // The pictures it opened with, kept while it is open: stepping from a picture on its own into a strip's never narrows
+  // them to the strip, which would leave no way back.
+  const [shots] = useState(opening);
   const n = shots.findIndex((s) => s.attachmentId === at);
   const shot = shots[n];
   // The bubble already read its preview: shown at once, until the picture itself comes.
