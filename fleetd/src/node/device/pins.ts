@@ -22,18 +22,21 @@ export const PACKAGES: Package[] = [
   {
     url: "https://dl.google.com/android/repository/platform-tools_r37.0.1-linux.zip",
     sha1: "477254aa5f903c15cf51001717bdf347fb6b53e0",
+    sha256: "d230f13842f60f782a8645f9c813f8f845bf36089ea7289f28c48f17979313f1",
     dest: "sdk",
     unpack: "zip",
   },
   {
     url: "https://dl.google.com/android/repository/emulator-linux_x64-16428233.zip",
     sha1: "cd7362ea55dfb86a418958138dc396e74165dd01",
+    sha256: "b08fc43d8608d2955f607f1b287beb525041e730086bdca3af152accac3af9c1",
     dest: "sdk",
     unpack: "zip",
   },
   {
     url: "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-35_r09.zip",
     sha1: "0103e6dab21290c4b9d16550a3ce99476f884eef",
+    sha256: "c67b9ba0ff5bc0eb6d046871bfa228af14d4d47b02f0cdae94f048e511b7566e",
     dest: "sdk/system-images/android-35/google_apis",
     unpack: "zip",
   },

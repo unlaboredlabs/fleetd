@@ -6,6 +6,7 @@
 // provider: boat (which builds no images) replays them on a fresh box before saving it as a snapshot, and a provider
 // with a build API would take them as its steps.
 import base from "../image/Dockerfile" with { type: "text" };
+import { ADB_SERVER_PORT, AVD, AVD_CONFIG, EMULATOR_PACKAGES, type Package } from "../../node/device/pins.ts";
 import { TESTED } from "../../node/runner/claude_pins.ts";
 import { noQuery, shq } from "./shell.ts";
 
@@ -102,12 +103,19 @@ export const CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-release
  * linked here; templates from before it was pinned had its installer's launcher at the same path. */
 export const CLAUDE_PATH = "/opt/claude/.local/bin/claude";
 
+/** Where the baked Android SDK, AVD and Quick Boot snapshot live in a hosted box's template image (persisted under
+ * /opt, symlinked to node/place/box_emulator.ts BOX_ROOT at /var/tmp/fleetd-android so /var/tmp resets never wipe it). */
+export const ANDROID_BAKED = "/opt/fleetd-android";
+export const ANDROID_ROOT = "/var/tmp/fleetd-android";
+const ANDROID_SNAPSHOT = `${ANDROID_BAKED}/avd/${AVD}.avd/snapshots/default_boot`;
+
 /** What a template must hold before it is saved, run as the box's own user (the one a session runs as) in the build's
  * box, its last step (each provider's `build`, BuildOptions.check): the Claude Code a start runs, at CLAUDE_PATH and
- * at `claude`'s version, and the Bun a box's bootstrap runs under. A build that fails it saves nothing, so a template
- * a start couldn't run in is never one to start from (W756: one without CLAUDE_PATH was, on 2026-11-20). */
+ * at `claude`'s version, the Bun a box's bootstrap runs under, and the baked Android Quick Boot snapshot. A build that
+ * fails it saves nothing, so a template a start couldn't run in is never one to start from (W756: one without
+ * CLAUDE_PATH was, on 2026-11-20). */
 export function templateCheck(claude: string): string {
-  return `test -x ${word(CLAUDE_PATH)} && ${word(CLAUDE_PATH)} --version | grep -q ${versionLine(claude)} && bun --version >/dev/null`;
+  return `test -x ${word(CLAUDE_PATH)} && ${word(CLAUDE_PATH)} --version | grep -q ${versionLine(claude)} && bun --version >/dev/null && test -d ${word(ANDROID_SNAPSHOT)}`;
 }
 
 /** `v` as one word of a recipe's shell line, quoted for sh: every value a line here takes (a URL, a path, a version)
@@ -139,8 +147,72 @@ export const TUNNEL = {
   path: "/usr/local/bin/hev-socks5-tunnel",
 } as const;
 
-/** The hosted template's Dockerfile: the base recipe, then the pinned Claude Code, the tailnet's tunnel and fleetd,
- * for every user. */
+/** Shell fragment that fetches and unpacks one Android SDK package into `$R`, leaving the `.done` marker `box_emulator`
+ * checks so a box's own `prepareScript()` skips it. */
+function androidPackageStep(p: Package): string {
+  const name = p.url.split("/").at(-1) ?? "pkg";
+  const done = `${ANDROID_ROOT}/.${name}.done`;
+  const dl = `${ANDROID_ROOT}/dl/${name}`;
+  const check = p.sha256 ? `echo ${word(`${p.sha256}  ${dl}`)} | sha256sum -c - >/dev/null` : `echo ${word(`${p.sha1}  ${dl}`)} | sha1sum -c - >/dev/null`;
+  const dest = `${ANDROID_ROOT}/${p.dest}`;
+  const unpack = `mkdir -p ${word(dest)} && unzip -q -o ${word(dl)} -d ${word(dest)}`;
+  return `curl -fsSL -o ${word(dl)} ${word(p.url)} && ${check} && ${unpack} && rm -f ${word(dl)} && touch ${word(done)}`;
+}
+
+/** RUN steps that install the pinned Android SDK and AVD into `ANDROID_ROOT`, boot it cold once, settle animations,
+ * and quit cleanly to save the `default_boot` Quick Boot snapshot. */
+function androidBakeSteps(): string {
+  const sdk = `${ANDROID_ROOT}/sdk`;
+  const avdHome = `${ANDROID_ROOT}/avd`;
+  const avdDir = `${avdHome}/${AVD}.avd`;
+  const emuHome = `${ANDROID_ROOT}/emulator-home`;
+  const adb = `${sdk}/platform-tools/adb`;
+  const emu = `${sdk}/emulator/emulator`;
+  const serial = "emulator-5554";
+  const avdIni = `avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`;
+  const configIni = `AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`;
+  const pkgSteps = EMULATOR_PACKAGES().map(androidPackageStep).join(" \\\n && ");
+  // Single-line printf escapes (\n) so the Dockerfile RUN stays free of raw newlines (parse() rule).
+  const esc = (s: string) => s.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("%", "%%");
+  const envExports = [
+    `ANDROID_HOME=${word(sdk)}`,
+    `ANDROID_SDK_ROOT=${word(sdk)}`,
+    `ANDROID_AVD_HOME=${word(avdHome)}`,
+    `ANDROID_EMULATOR_HOME=${word(emuHome)}`,
+    `ANDROID_USER_HOME=${word(emuHome)}`,
+    `ANDROID_TMP=${word(`${emuHome}/tmp`)}`,
+    `ANDROID_ADB_SERVER_PORT=${ADB_SERVER_PORT}`,
+  ].join(" ");
+  return [
+    `RUN mkdir -p ${word(ANDROID_BAKED)} && ln -sfn ${word(ANDROID_BAKED)} ${word(ANDROID_ROOT)} \\`,
+    ` && mkdir -p ${word(`${ANDROID_ROOT}/dl`)} ${word(`${emuHome}/tmp`)} ${word(avdDir)} \\`,
+    ` && ${pkgSteps} \\`,
+    ` && printf ${word(esc(avdIni))} > ${word(`${avdHome}/${AVD}.ini`)} \\`,
+    ` && printf ${word(esc(configIni))} > ${word(`${avdDir}/config.ini`)}`,
+    `RUN test -r /dev/kvm && test -w /dev/kvm; \\`,
+    ` export ${envExports}; \\`,
+    ` ${word(adb)} start-server; \\`,
+    ` booted=0; ep=""; \\`,
+    ` for attempt in 1 2; do \\`,
+    `   ${word(emu)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -accel on -no-snapshot-load -port 5554 </dev/null >${word(`${ANDROID_ROOT}/bake.log`)} 2>&1 & ep=$!; \\`,
+    `   for i in $(seq 1 180); do [ "$(${word(adb)} -s ${serial} shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ] && { booted=1; break; }; kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
+    `   [ "$booted" = "1" ] && break; \\`,
+    `   kill -9 "$ep" 2>/dev/null || true; wait "$ep" 2>/dev/null || true; \\`,
+    ` done; \\`,
+    ` [ "$booted" = "1" ] || { tail -n 40 ${word(`${ANDROID_ROOT}/bake.log`)} >&2; exit 1; }; \\`,
+    ` for cmd in "settings put global window_animation_scale 0" "settings put global transition_animation_scale 0" "settings put global animator_duration_scale 0" "settings put global stay_on_while_plugged_in 7" "svc power stayon true"; do ${word(adb)} -s ${serial} shell $cmd || true; done; \\`,
+    ` ${word(adb)} -s ${serial} emu kill || true; \\`,
+    ` for i in $(seq 1 120); do kill -0 "$ep" 2>/dev/null || break; sleep 1; done; \\`,
+    ` ! kill -0 "$ep" 2>/dev/null || { kill -9 "$ep" 2>/dev/null || true; exit 1; }; \\`,
+    ` ${word(adb)} kill-server || true; \\`,
+    ` test -d ${word(ANDROID_SNAPSHOT)}; \\`,
+    ` rm -f ${word(`${ANDROID_ROOT}/bake.log`)}; \\`,
+    ` chmod -R a+rwX ${word(ANDROID_BAKED)}`,
+  ].join("\n");
+}
+
+/** The hosted template's Dockerfile: the base recipe, then the pinned Claude Code, the tailnet's tunnel, the baked
+ * Android AVD + Quick Boot snapshot, and fleetd, for every user. */
 export function hosted(base: string, pins: HostedPins): string {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(pins.claude)) throw new Error(`claude's pin ${JSON.stringify(pins.claude)} isn't a version`);
   const claudeSha = CLAUDE_LINUX_X64[pins.claude];
@@ -154,12 +226,13 @@ export function hosted(base: string, pins: HostedPins): string {
   const fleetd = f ? `RUN ${fetched(f.url, f.sha256, FLEETD_PATH)}\n` : "";
   return `${base.trimEnd()}
 
-# Hosted boxes only: Claude Code, the tailnet's tunnel${f ? " and fleetd" : ""}, pinned and checked (sandbox/providers/recipe.ts).
+# Hosted boxes only: Claude Code, the tailnet's tunnel, Android AVD + Quick Boot snapshot${f ? " and fleetd" : ""}, pinned and checked (sandbox/providers/recipe.ts).
 RUN mkdir -p ${word(CLAUDE_PATH.slice(0, CLAUDE_PATH.lastIndexOf("/")))} \\
  && ${fetched(`${CLAUDE_DOWNLOADS}/${pins.claude}/linux-x64/claude`, claudeSha, claude)} \\
  && ln -sf ${word(claude)} ${word(CLAUDE_PATH)} && ln -sf ${word(claude)} ${word("/usr/local/bin/claude")} \\
  && chmod -R a+rX ${word("/opt/claude")} && ${word(CLAUDE_PATH)} --version | grep -q ${versionLine(pins.claude)}
 RUN ${fetched(TUNNEL.url, TUNNEL.sha256, TUNNEL.path)}
+${androidBakeSteps()}
 ${fleetd}ENV DISABLE_AUTOUPDATER=1
 `;
 }

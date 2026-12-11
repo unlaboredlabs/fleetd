@@ -102,6 +102,7 @@ export const boxEnv = (): Record<string, string> => {
     ANDROID_SDK_ROOT: s.root,
     ANDROID_AVD_HOME: s.avdHome,
     ANDROID_EMULATOR_HOME: s.emulatorHome,
+    ANDROID_USER_HOME: s.emulatorHome,
     ANDROID_TMP: `${s.emulatorHome}/tmp`,
     ANDROID_ADB_SERVER_PORT: String(ADB_SERVER_PORT),
   };
@@ -128,6 +129,7 @@ export async function kvmIn(box: Pick<Box, "run">): Promise<string | undefined> 
 const HEAD = [
   "set -e",
   `R=${shq(BOX_ROOT)}`,
+  'if [ -d /opt/fleetd-android ] && [ ! -e "$R" ]; then ln -s /opt/fleetd-android "$R"; fi',
   'mkdir -p "$R/dl" "$R/emulator-home/tmp"',
   'unz() { if command -v unzip >/dev/null; then unzip -q -o "$1" -d "$2"; else python3 -c "import zipfile,sys,os\nz=zipfile.ZipFile(sys.argv[1])\nfor i in z.infolist():\n  p=z.extract(i,sys.argv[2]); m=(i.external_attr>>16)&0o777\n  if m: os.chmod(p,m)" "$1" "$2"; fi; }',
 ];
@@ -161,8 +163,8 @@ export function prepareScript(): string {
   for (const p of EMULATOR_PACKAGES()) lines.push(...fetchLines(p));
   lines.push(
     `mkdir -p ${shq(avdDir)}`,
-    `printf %s ${shq(`avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`)} > ${shq(`${s.avdHome}/${AVD}.ini`)}`,
-    `printf %s ${shq(`AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`)} > ${shq(`${avdDir}/config.ini`)}`,
+    `[ -f ${shq(`${s.avdHome}/${AVD}.ini`)} ] || printf %s ${shq(`avd.ini.encoding=UTF-8\npath=${avdDir}\ntarget=android-35\n`)} > ${shq(`${s.avdHome}/${AVD}.ini`)}`,
+    `[ -f ${shq(`${avdDir}/config.ini`)} ] || printf %s ${shq(`AvdId=${AVD}\navd.ini.displayname=${AVD}\n${AVD_CONFIG}`)} > ${shq(`${avdDir}/config.ini`)}`,
   );
   return `${lines.join("\n")}\n`;
 }
@@ -245,14 +247,18 @@ export const agentToolsIn = (box: Pick<Box, "run">) => sh(box, agentToolsScript(
 
 const PID_FILE = `${BOX_ROOT}/emulator.pid`;
 
-/** Starts the box's adb server, then the emulator in a process session of its own (its pid in `pidFile`). */
-export function startScript(pidFile: string): string {
+/** Starts the box's adb server, then the emulator in a process session of its own (its pid in `pidFile`).
+ * By default it loads the baked Quick Boot snapshot when present and passes `-no-snapshot-save` so normal runs
+ * never overwrite it; `cold: true` forces a clean cold boot (`-no-snapshot-load -no-snapshot-save`). */
+export function startScript(pidFile: string, options: { cold?: boolean } = {}): string {
   const s = boxSdk();
+  const snapFlags = options.cold ? "-no-snapshot-load -no-snapshot-save" : "-read-only -no-snapshot-save";
   return [
     `${shq(s.adb)} start-server >/dev/null 2>&1`,
-    // Allow Quick Boot snapshot reuse across sessions in the same box instead of forcing a ~60s cold boot every time.
-    `setsid ${shq(s.emulator)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -accel on -port ${CONSOLE} </dev/null >${shq(`${BOX_ROOT}/emulator.log`)} 2>&1 &`,
-    `echo $! > ${shq(pidFile)}`,
+    `rm -f ${shq(pidFile)}`,
+    // Write the real session leader's PID from inside setsid (setsid forks when already a process group leader, so $! would exit at once).
+    `setsid sh -c 'echo $$ > "$1"; shift; exec "$@"' _ ${shq(pidFile)} ${shq(s.emulator)} -avd ${AVD} -no-window -no-audio -no-boot-anim -no-metrics -accel on ${snapFlags} -port ${CONSOLE} </dev/null >${shq(`${BOX_ROOT}/emulator.log`)} 2>&1 &`,
+    `for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s ${shq(pidFile)} ] && break; sleep 0.1; done`,
     "",
   ].join("\n");
 }
@@ -260,10 +266,17 @@ export function startScript(pidFile: string): string {
 const booted = async (box: AndroidBox) =>
   (await sh(box, `${shq(boxSdk().adb)} -s ${SERIAL} shell getprop sys.boot_completed 2>/dev/null || true`, 30).catch(() => "")).trim() === "1";
 
+const emulatorAlive = async (box: AndroidBox) =>
+  (await sh(box, `if [ -f ${shq(PID_FILE)} ] && kill -0 "$(cat ${shq(PID_FILE)})" 2>/dev/null; then echo alive; fi`, 15).catch(() => "")).trim() === "alive";
+
+const hasQuickBootSnapshot = async (box: AndroidBox) =>
+  (await sh(box, `if [ -d ${shq(`${boxSdk().avdHome}/${AVD}.avd/snapshots/default_boot`)} ]; then echo yes; fi`, 15).catch(() => "")).trim() === "yes";
+
 /**
- * The box's emulator, booted, with everything that drives it fetched: the first time in a box that fetches the pinned
- * pieces (about 1.3 GB) and boots cold; an emulator already booted there (a holder before started it) is taken as it
- * is (`reattached`).
+ * The box's emulator, booted, with everything that drives it fetched: if the hosted image baked the AVD and its
+ * Quick Boot snapshot (`default_boot`), it boots from that snapshot without overwriting it, falling back to a normal
+ * cold boot if the snapshot is missing or rejected; an emulator already booted there (a holder before started it) is
+ * taken as it is (`reattached`).
  */
 export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> {
   const why = await kvmIn(box);
@@ -276,9 +289,17 @@ export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> 
   ).catch(() => "");
   if (upAndBooted.trim() === "ready") return { reattached: true };
   await stopEmulator(box);
-  await sh(box, startScript(PID_FILE));
+  let tryingSnapshot = await hasQuickBootSnapshot(box);
+  await sh(box, startScript(PID_FILE, { cold: !tryingSnapshot }));
   const deadline = Date.now() + timing.upMs;
   while (!(await booted(box))) {
+    if (tryingSnapshot && !(await emulatorAlive(box))) {
+      // Snapshot load failed and the emulator exited; fall back to a clean cold boot.
+      tryingSnapshot = false;
+      await stopEmulator(box);
+      await sh(box, startScript(PID_FILE, { cold: true }));
+      continue;
+    }
     if (Date.now() > deadline) {
       const log = await sh(box, `tail -c 800 ${shq(`${BOX_ROOT}/emulator.log`)} 2>/dev/null || true`).catch(() => "");
       await stopEmulator(box);
