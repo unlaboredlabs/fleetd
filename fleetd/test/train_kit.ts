@@ -88,6 +88,7 @@ export type FakePull = {
   mergeSha?: string;
   mergedAt?: string;
   labels: string[];
+  labelEvents?: { event: string; label?: { name: string }; actor?: { login: string; type: string } }[];
   draft: boolean;
   comments: string[];
   mergeable?: boolean;
@@ -498,6 +499,11 @@ export class FakeGh implements GhRunner {
     if (a === "issues" && parts.length === 1) {
       const label = q("labels");
       return ok([...this.pulls].filter(([, p]) => p.state === "open" && p.labels.includes(label ?? "")).map(([n]) => ({ number: n, pull_request: {} })));
+    }
+    if (a === "issues" && c === "events" && method === "GET") {
+      const p = this.pulls.get(Number(b));
+      if (!p) return httpError(404, "Not Found");
+      return ok(p.labelEvents ?? p.labels.map((name) => ({ event: "labeled", label: { name }, actor: { login: "alice", type: "User" } })));
     }
     if (a === "issues" && c === "labels" && method === "POST") {
       const p = this.pulls.get(Number(b));

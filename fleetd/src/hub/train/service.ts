@@ -13,7 +13,7 @@ import * as back from "./back.ts";
 import * as batch from "./batch.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
-import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, READ_TRIES, TRAIN_CONTEXT, TrainGitHub, batchHeads, conflicts, held as isHeld, isUrgentPull, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
 import type { TrainHost } from "./host.ts";
@@ -1846,7 +1846,7 @@ export class Train {
     const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
     this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS], live);
     forgetRegens(this, repo, live);
-    for (const change of changes) {
+    for (let change of changes) {
       let pull: Pull;
       try {
         pull = await this.github.pull(repo, change.prNumber);
@@ -1855,6 +1855,13 @@ export class Train {
         continue;
       }
       this.guardBase(repo, pull.base.ref);
+      if (change.urgent !== true && isUrgentPull(pull) && (await this.github.urgentByPerson(repo, change.prNumber))) {
+        const marked = this.update(change.changeId, [change.state], (c) => ({ ...c, urgent: true }));
+        if (marked) {
+          this.records.toFront(marked.changeId);
+          change = marked;
+        }
+      }
       const moved = pull.head.sha.toLowerCase() !== change.headSha;
       const inLine = !moved && !pull.draft && ["queued", "reviewing", "ready"].includes(change.state);
       if (pull.merged) await this.mergedOnGitHub(change, pull);
@@ -2584,6 +2591,7 @@ export class Train {
         }
         this.guardBase(repo, pull.base.ref);
         const now = this.nowIso();
+        const urgent = isUrgentPull(pull) && (await this.github.urgentByPerson(repo, prNumber));
         const row: Change = {
           changeId: "X0",
           projectRef,
@@ -2597,6 +2605,7 @@ export class Train {
           state: "queued",
           reviews: [],
           ...(after.length > 0 ? { after } : {}),
+          ...(urgent ? { urgent: true } : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -2621,6 +2630,7 @@ export class Train {
         this.trainProject(repo, projectRef);
         const at = this.nowIso();
         const change = this.records.create({ ...row, state: "queued", createdAt: at, updatedAt: at });
+        if (urgent) this.records.toFront(change.changeId);
         // The row exists: a racing enqueue of this PR now finds it.
         releasePr();
         held = false;

@@ -187,8 +187,8 @@ export async function scratchPrefix(t: Train, repo: string): Promise<string | un
  * first one alone. True when it took or settled one. `fleetd:next` goes on the one taken alone and off every other.
  */
 export async function next_(t: Train, repo: string): Promise<boolean> {
-  const ready = t.records.inTrain(repo, ["reviewing", "ready"]).filter((c) => c.state === "ready" || rereviewing(t, c));
-  const [cands, settled] = await candidates(t, repo, fixesFirst(t, ready));
+  const ready = t.records.inTrain(repo, ["reviewing", "ready"]).filter((c) => c.state === "ready" || rereviewing(t, c) || urgentReviewing(t, c));
+  const [cands, settled] = await candidates(t, repo, urgentFirst(fixesFirst(t, ready)));
   next.pruneHeads(t, repo);
   const head = cands[0];
   if (!head) {
@@ -199,7 +199,7 @@ export async function next_(t: Train, repo: string): Promise<boolean> {
   const members: Candidate[] = [];
   const left: [Candidate, string][] = [];
   const reds = new Map<string, Red[]>();
-  const single = fixesRed(t, head.change) ? RED_FIX_ALONE : (await t.withoutCi(head.change, base)) ? NO_CI_ALONE : await t.oneAtATime(repo, base);
+  const single = head.change.urgent === true ? "it is marked urgent" : fixesRed(t, head.change) ? RED_FIX_ALONE : (await t.withoutCi(head.change, base)) ? NO_CI_ALONE : await t.oneAtATime(repo, base);
   if (single !== undefined) {
     // No batch: each PR merges as itself.
     for (const c of cands.slice(1)) left.push([c, `${head.change.changeId} goes first: ${single}`]);
@@ -279,7 +279,7 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
       }
       settled = true;
       const moved = t.records.get(change.changeId);
-      if (moved && moved.headSha === pull.head.sha.toLowerCase() && (moved.state === "ready" || rereviewing(t, moved))) change = moved;
+      if (moved && moved.headSha === pull.head.sha.toLowerCase() && (moved.state === "ready" || rereviewing(t, moved) || urgentReviewing(t, moved))) change = moved;
       else continue;
     }
     if (!reviewed(change) && change.state === "ready") {
@@ -437,6 +437,24 @@ export function rereviewing(t: Train, change: Change): boolean {
   );
 }
 
+/** An urgent Change in review whose review hasn't stalled or blocked: CI starts alongside its review. */
+export function urgentReviewing(t: Train, change: Change): boolean {
+  return (
+    change.urgent === true &&
+    change.state === "reviewing" &&
+    !t.overdueReview(change) &&
+    change.patchId !== undefined &&
+    t.gate.blocked?.(change) !== true
+  );
+}
+
+/** Urgent Changes first, preserving relative order within urgent and non-urgent. */
+export function urgentFirst(ready: Change[]): Change[] {
+  const urgent = ready.filter((c) => c.urgent === true);
+  if (urgent.length === 0) return ready;
+  return [...urgent, ...ready.filter((c) => c.urgent !== true)];
+}
+
 /** Back in place, with `why` as their last error: to ready, or to review for one whose re-review is not done. */
 function release(t: Train, members: Candidate[], why: string): void {
   for (const m of members) {
@@ -457,10 +475,10 @@ async function alone(t: Train, members: Candidate[], why: string): Promise<void>
   release(t, members, why);
   for (const m of members) {
     const ready = t.records.get(m.change.changeId);
-    if (ready && (ready.state === "ready" || rereviewing(t, ready))) {
+    if (ready && (ready.state === "ready" || rereviewing(t, ready) || urgentReviewing(t, ready))) {
       await t.take(ready);
       const after = t.records.get(m.change.changeId);
-      if (after && (after.state === "ready" || rereviewing(t, after))) return;
+      if (after && (after.state === "ready" || rereviewing(t, after) || urgentReviewing(t, after))) return;
     }
   }
 }

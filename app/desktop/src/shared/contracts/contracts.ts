@@ -2330,6 +2330,8 @@ export type Change = {
   /** The write task that opened it; absent when the lead enqueued a PR no task wrote. */
   taskId?: TaskId;
   updatedAt: Timestamp;
+  /** Marked urgent by a lead or via the GitHub `urgent` label: jumps to the front and runs review alongside CI. */
+  urgent?: boolean;
   workstreamId: WorkstreamId;
 };
 

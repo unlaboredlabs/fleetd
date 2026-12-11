@@ -746,6 +746,10 @@
           "description": "Merged by a person on GitHub rather than by the train; set on merge.",
           "type": "boolean"
         },
+        "urgent": {
+          "description": "Marked urgent by a lead or via the GitHub `urgent` label: jumps to the front and runs review alongside CI.",
+          "type": "boolean"
+        },
         "changeId": {
           "$ref": "#/$defs/ChangeId"
         },
