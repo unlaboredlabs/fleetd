@@ -44,10 +44,11 @@ const tryGit = (dir: string, args: string[]) => git(dir, args).catch(() => undef
 const turns = new Map<string, Promise<unknown>>();
 const serial = <T>(root: string, fn: () => Promise<T>) => inTurn(turns, root, fn);
 
-/** git that talks to a remote, in a process group of its own killed at `timeoutMs`. */
-export async function gitRemote(dir: string, args: string[], timeoutMs: number): Promise<string> {
+/** git that talks to a remote, in a process group of its own killed at `timeoutMs`. `token`: the workspace's GitHub
+ * token for it (the session's order's), which GitHub is answered with in place of the machine's own login. */
+export async function gitRemote(dir: string, args: string[], timeoutMs: number, token?: string): Promise<string> {
   const sshSet = process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await tryGit(dir, ["config", "--get", "core.sshCommand"]))?.trim();
-  const env = withGithubTokens(gitEnv(sshSet ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10" }));
+  const env = withGithubTokens(gitEnv(sshSet ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10" }), token);
   return new Promise((resolve, reject) => {
     const child = spawn("git", ["-C", dir, ...args], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let stdout = "";
@@ -351,7 +352,7 @@ const rfc3339 = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOStri
 
 /** Where a new writer's branch starts: the remote's `name`, freshly fetched; offline or refused, the last fetched
  * copy, else the local branch, each with an error saying so. With no remote, the local `name` or the current branch. */
-export async function freshBase(root: string, name: string, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<Base> {
+export async function freshBase(root: string, name: string, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), token?: string): Promise<Base> {
   const r = await remote(root);
   if (!r) {
     const local = (await refSha(root, `refs/heads/${name}`)) ? name : await currentBranch(root);
@@ -364,7 +365,7 @@ export async function freshBase(root: string, name: string, sleep = (ms: number)
   let why: { kind: BaseErrorKind; message: string } | undefined;
   for (let attempt = 0; ; attempt++) {
     try {
-      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${name}:refs/remotes/${r}/${name}`], FETCH_TIMEOUT_MS);
+      await gitRemote(root, ["fetch", "--no-tags", r, `+refs/heads/${name}:refs/remotes/${r}/${name}`], FETCH_TIMEOUT_MS, token);
       why = undefined;
       break;
     } catch (error) {
@@ -447,18 +448,18 @@ async function prRemote(root: string, repo: string): Promise<string | undefined>
 /** The head commit of the PR at `url`, fetched from the remote the PR belongs to, from whichever of GitHub's, GitLab's
  * or Bitbucket's PR refs it publishes, into the object store alone: no ref, no FETCH_HEAD, nothing of the human's
  * moves. Throws GitError when no remote is the PR's repo. */
-export async function prHead(root: string, url: string): Promise<string> {
+export async function prHead(root: string, url: string, token?: string): Promise<string> {
   const n = prNumber(url);
   if (n === undefined) throw new GitError(`no PR number in ${url}`);
   const repo = prRepo(url);
   if (!repo) throw new GitError(`no repo in ${url}`);
   const r = await prRemote(root, repo);
   if (!r) throw new GitError(`no remote is ${repo}`);
-  const listed = await gitRemote(root, ["ls-remote", r, `refs/pull/${n}/head`, `refs/merge-requests/${n}/head`, `refs/pull-requests/${n}/from`], LS_REMOTE_TIMEOUT_MS);
+  const listed = await gitRemote(root, ["ls-remote", r, `refs/pull/${n}/head`, `refs/merge-requests/${n}/head`, `refs/pull-requests/${n}/from`], LS_REMOTE_TIMEOUT_MS, token);
   const line = listed.split("\n").find((l) => l.includes("\t"));
   if (!line) throw new GitError(`${r} publishes no ref for PR ${n}`);
   const [sha, name] = line.split("\t").map((x) => x.trim()) as [string, string];
-  if (!(await refSha(root, sha))) await gitRemote(root, ["fetch", "--no-tags", "--no-write-fetch-head", r, name], FETCH_TIMEOUT_MS);
+  if (!(await refSha(root, sha))) await gitRemote(root, ["fetch", "--no-tags", "--no-write-fetch-head", r, name], FETCH_TIMEOUT_MS, token);
   const head = await refSha(root, sha);
   if (!head) throw new GitError(`${name} fetched without its commit ${sha}`);
   return head;

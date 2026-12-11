@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { reviewLevelOf, reviewSecondOf } from "../src/hub/project_lead/store.ts";
+import { reviewLevelOf, reviewSecondOf, setReviewSecond } from "../src/hub/project_lead/store.ts";
 import { NO_SECOND, secondOpinion } from "../src/hub/reviews/second.ts";
 import { listModels } from "../src/shared/ai_models.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -93,4 +93,18 @@ test("the migration makes a bot's picked second-opinion profile its model, fast 
   expect(of("blog")).toEqual({ model: "claude-opus-5-5", fast: true, reasoning: "low" });
   expect(of("docs")).toBeUndefined();
   expect(conn.query("SELECT COUNT(*) AS n FROM project_settings WHERE review_second IS NOT NULL").get()).toEqual({ n: 0 });
+});
+
+test("a second-opinion pick keeps its speed: Fast and Ultrafast read back as they were set", () => {
+  const conn = new Database(":memory:", { strict: true });
+  migrate(conn, MIGRATIONS);
+  const r = { machineId: "devbox", projectId: "shop" } as never;
+  for (const pick of [
+    { model: "gpt-6.2-sol", reasoning: "high" },
+    { model: "claude-opus-5-5", fast: true, reasoning: "low" },
+    { model: "gpt-6.2-sol", ultrafast: true, reasoning: "max" },
+  ] as const) {
+    setReviewSecond(conn, r, pick);
+    expect(reviewSecondOf(conn, r)).toEqual(pick);
+  }
 });

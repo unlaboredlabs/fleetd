@@ -177,11 +177,12 @@ export class Doctor {
     return out;
   }
 
-  /** The setup checks read from the hub's own state, as it is now: cheap, so setup reads them fresh. */
+  /** The setup checks read from the hub's own state, as it is now: cheap, so setup reads them fresh. Only setup reads
+   * Google's and OpenAI's (the Model step's other companies): the doctor's list keeps Claude's alone. */
   setupChecks(): DoctorCheck[] {
     const out = checks.setupChecks(this.sources.setupFacts());
     const claude = this.sources.claudeSetup();
-    if (claude) out.push(checks.claudeKey(claude), checks.claudeOwner(claude));
+    if (claude) out.push(...checks.modelChecks(claude));
     return out;
   }
 

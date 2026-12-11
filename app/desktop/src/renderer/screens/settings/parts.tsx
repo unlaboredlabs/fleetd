@@ -118,8 +118,9 @@ export function NoProject() {
 
 // ---- Settings as a document (DESIGN.md, Settings): every Settings page is built from these, and has no rows, lines or
 // cards of its own. A section is a short title over its rows, apart from the next by room; a row is a title and one
-// control at its right end; nothing draws a line between rows, and a card holds only one self-contained thing. What explains a row or a section is its `hint`; the quiet line under a
-// title (`line`, `intro`) is only for state the person needs now.
+// control at its right end; nothing draws a line between rows. What belongs together sits on a quiet card, by one rule
+// groups.module.css applies to every section: a list of items, or two rows or more. What explains a row or a section
+// is its `hint`; the quiet line under a title (`line`, `intro`) is only for state the person needs now.
 
 const said = (hint: ReactNode): boolean => hint !== undefined && hint !== null && hint !== false && hint !== "";
 
@@ -170,13 +171,13 @@ function HintWords(props: { id: string; hint: ReactNode }) {
 }
 
 /**
- * One section of a page: its quiet label, then its rows in one soft group. What the section is for is its `hint`, on
- * the label (which then takes keyboard focus); `intro` is a line under the label for state only (a warning, why the
- * section can't be changed). A search or a link for `reveal` lands on it; a section that search finds by an option
- * inside it names itself with `part` instead, so one place is one search result. No `title` when it is the page's
- * first or only section, which the page title names. `aside` sits at the label's right end: a section's plus. `bare`
- * holds what is not rows (a long editor, a form that opens in place) as a plain block; `card` puts one self-contained
- * thing on a card.
+ * One section of a page: its title, then its rows, on a quiet card when they are a list or two rows or more. What the
+ * section is for is its `hint`, on the label (which then takes keyboard focus); `intro` is a line under the label for
+ * state only (a warning, why the section can't be changed). A search or a link for `reveal` lands on it; a section
+ * that search finds by an option inside it names itself with `part` instead, so one place is one search result. No
+ * `title` when it is the page's first or only section, which the page title names. `aside` sits at the label's right
+ * end: a section's plus. `bare` holds what is not rows (a long editor, a form that opens in place) as a plain block;
+ * `card` puts one self-contained thing on a card.
  */
 export function SettingsSection(props: {
   title?: string | undefined;
@@ -187,8 +188,8 @@ export function SettingsSection(props: {
   aside?: ReactNode | undefined;
   bare?: boolean | undefined;
   /**
-   * The section holds one thing that stands on its own (the workspace's GitHub App, a plan): its rows on a card, a
-   * hairline edge and small corners. Never for a list or a section of settings (DESIGN.md, Cards).
+   * The section holds one thing that stands on its own (the workspace's GitHub App, a plan): on a card even as one
+   * row. A list or two rows or more are on one without it (DESIGN.md, Settings).
    */
   card?: boolean | undefined;
   /**
@@ -463,7 +464,7 @@ export function PlaceMark({ mark, label }: { mark: Mark | "none"; label?: string
   );
 }
 
-/** A list's rows in their group: no lines between them. `nested`: the rows a row of another list unfolds, set in under it. */
+/** A list's rows on their section's card, no lines between them. `nested`: the rows a row of another list unfolds, set in under it. */
 export function SettingsList(props: { label: string; nested?: boolean | undefined; children: ReactNode }) {
   return (
     <div className={cx(g.list, props.nested === true && g.nested)} role="list" aria-label={props.label}>

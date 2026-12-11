@@ -3,7 +3,7 @@
 // the next and the line says which ("1 of 2"). The palette reaches the same
 // Show through the chat.showWaiting command. Otherwise, while the project is blocked, why: the hub's reason, so you
 // know before sending into it, Resume when its machine's usage pause is the reason, Open machine (the words too) when
-// its machine is offline or degraded, and Billing and Add a machine for an admin when billing stops fleetd's computers. Otherwise what there is to
+// its machine is offline or degraded, Connect when no model is connected, and Billing and Add a machine for an admin when billing stops fleetd's computers. Otherwise what there is to
 // look at, which the lead flagged (a showcase, something to try, a risk) or an agent suggested trying: how many, the
 // oldest one's reason, Show, which goes to it and counts as seeing it, and Dismiss. A red main, which stops nothing,
 // is the island's (Island.tsx). One row with no dot: the words truncate, and Show, Dismiss or Resume stays.
@@ -12,6 +12,7 @@
 import { X } from "lucide-react";
 import { Button, cx, Text, Tooltip } from "../../ui";
 import { useCommands } from "../palette";
+import { ConnectModel } from "./ConnectModel";
 import { ResumeButton } from "./Resume";
 import type { LookAt, Waiting } from "./attentionModel";
 import s from "./view.module.css";
@@ -22,6 +23,7 @@ export function AttentionLine({
   which,
   resume,
   onOpenMachine,
+  connect,
   onBilling,
   onAddMachine,
   onShow,
@@ -38,6 +40,8 @@ export function AttentionLine({
   resume?: string | undefined;
   /** Opens the machine that blocks the project, offline or degraded: for whoever can fix it. */
   onOpenMachine?: (() => void) | undefined;
+  /** Shows Connect, which opens where a model connects, when no model connected is what blocks it. */
+  connect?: boolean | undefined;
   /** Opens Billing, when billing blocks the project on fleetd's computers: for an admin. */
   onBilling?: (() => void) | undefined;
   /** Opens Machines to add one of the workspace's own, which runs free: beside Billing, while it has none. */
@@ -96,6 +100,7 @@ export function AttentionLine({
             Open machine
           </Button>
         )}
+        {connect === true ? <ConnectModel /> : null}
         {onBilling === undefined ? null : (
           <Button variant="link" onClick={onBilling}>
             Billing

@@ -83,6 +83,8 @@ describe("modelWords", () => {
     expect(modelWords({ model: "claude-opus-5-5", modelName: "Opus 5.5" })).toBe("Opus 5.5");
     expect(modelWords({ model: "claude-opus-5-5", modelName: "Opus 5.5", fast: true })).toBe("Opus 5.5 Fast");
     expect(modelWords({ model: "claude-opus-5-5", modelName: "Opus 5.5 Fast", fast: true })).toBe("Opus 5.5 Fast");
+    expect(modelWords({ model: "gpt-6.2-sol", modelName: "GPT-6.2 Sol", fast: true, ultrafast: true })).toBe("GPT-6.2 Sol Ultrafast");
+    expect(modelWords({ model: "gpt-6.2-sol", ultrafast: true })).toBe("GPT-6.2 Sol Ultrafast");
   });
 
   it("makes one from an older hub's raw id, never showing the id", () => {

@@ -253,6 +253,8 @@ export const TOOLS = {
   push_badge: { scope: "read", module: "src/hub/push" },
   push_relay_set: { scope: "admin", module: "src/hub/push" },
   app_error_report: { scope: "read", module: "src/hub/app_errors" },
+  timings_report: { scope: "read", module: "src/hub/timings" },
+  timings_get: { scope: "read", module: "src/hub/timings" },
   app_build_report: { scope: "read", module: "src/hub/app_builds" },
   agents_list: { scope: "read", module: "src/hub/agents" },
   agent_work: { scope: "read", module: "src/hub/agents" },

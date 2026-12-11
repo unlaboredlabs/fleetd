@@ -36,7 +36,7 @@ import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
 import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
 import { builtCloudConfig } from "./src/cloud/config";
-import { cloudDomain, WORKSPACE_DELETED } from "./src/desktop";
+import { cloudDomain, isPhoneLink, parsePhoneLink, WORKSPACE_DELETED } from "./src/desktop";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
@@ -200,7 +200,8 @@ export default function App() {
       const before = account;
       await saveAccount(out.account);
       setAccount(out.account);
-      if (cloud !== null && before !== null && before.sessionId !== out.account.sessionId) void endSession(fetch, cloud, before.sessionId);
+      // A sign-in from Open on your phone's QR code has no session to end (an empty id).
+      if (cloud !== null && before !== null && before.sessionId !== "" && before.sessionId !== out.account.sessionId) void endSession(fetch, cloud, before.sessionId);
       const { hubs: list, dropped } = afterSignIn(hubs, out.teams);
       void revokeDropped((h) => revokeOver({ hub: h.hub, key: h.key, transport: webSocketTransport }), dropped);
       forgetPreviews(dropped.filter((h) => !list.some((k) => k.hub === h.hub)).map((h) => h.hub));
@@ -249,6 +250,28 @@ export default function App() {
       // A phone that isn't paired shows its pairing screens.
       if (paired !== null) setOpened(shortcut);
       return handled();
+    }
+    // Open on your phone's link, from fleetd.sh's page the phone's Camera opened: the welcome signs in with it, asked
+    // first, as anyone can send one. A phone already in a workspace says where to sign out first.
+    if (isPhoneLink(link)) {
+      if (cloud === null) return handled();
+      if (paired !== null) {
+        Alert.alert(`Connected to ${paired.hubName}`, "To sign in with another account, first sign out in Settings.");
+        return handled();
+      }
+      if (!pairNav.isReady()) return;
+      handled();
+      const grant = parsePhoneLink(link);
+      if (grant === null) {
+        haptics.warning();
+        Alert.alert("This QR code is damaged", "Show a new one: Open on your phone, in the web or desktop app.");
+        return;
+      }
+      Alert.alert("Sign In to fleetd?", `Only with a QR code from your own computer.`, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Sign In", isPreferred: true, onPress: () => pairNav.navigate("Welcome", { grant }) },
+      ]);
+      return;
     }
     const step = pairLinkStep(link, "outside", paired?.hubName ?? null, cloud === null ? null : cloudDomain(cloud.accountsUrl), DEVICE, refusedHub);
     if (step.t === "ignore") return handled();

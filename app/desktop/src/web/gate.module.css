@@ -1,10 +1,13 @@
 /* The web app's gate (Gate.tsx): Get started's open step, alone under the bot and the title (start.module.css),
    the same soft box, inset and gap, so the page that follows has it where this one did. */
 /* Under the app's top bar's height, as every screen of the app is (shell.module.css), so the bot and the title stay put
-   from Sign in to Get started. */
+   from Sign in to Get started; on the app's own page color (--bg) from edge to edge, as Get started is, not the
+   window's frame gray under it (body's --frame), so signing in and setting up read as one page. */
 .frame {
   position: fixed;
-  inset: var(--top-bar-height) 0 0;
+  inset: 0;
+  padding-top: var(--top-bar-height);
+  background: var(--bg);
 }
 
 .box {

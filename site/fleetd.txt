@@ -92,6 +92,7 @@ and connect your machine. Plans are for agents on our computers, and cover the
 whole workspace.
 
   Free     $0 a month    your own machines run the agents
+                         $1 of our computers to start, no card
   Solo    $20 a month      500 hours of computer time     25 agents at once
   Team    $50 a month    1,000 hours of computer time    100 agents at once
   Scale  $200 a month    4,300 hours of computer time    300 agents at once

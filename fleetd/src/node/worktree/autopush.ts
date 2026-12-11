@@ -32,7 +32,7 @@ async function inProgressOp(cwd: string): Promise<boolean> {
  * - Never pushes while detached or mid-rebase/merge/cherry-pick.
  * - Never force-pushes; if the remote moved ahead or diverged, skips or lets non-force push refuse.
  */
-export async function pushTaskBranch(cwd: string, taskBranch: string): Promise<PushOutcome> {
+export async function pushTaskBranch(cwd: string, taskBranch: string, token?: string): Promise<PushOutcome> {
   if (!taskBranch || PROTECTED_BRANCHES.has(taskBranch) || !existsSync(cwd)) return "skipped";
   const cur = (await tryGit(cwd, ["symbolic-ref", "--short", "HEAD"]))?.trim();
   if (cur !== taskBranch) return "skipped";
@@ -53,7 +53,7 @@ export async function pushTaskBranch(cwd: string, taskBranch: string): Promise<P
   }
 
   try {
-    await gitRemote(cwd, ["push", "--no-verify", remoteName, `refs/heads/${taskBranch}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS);
+    await gitRemote(cwd, ["push", "--no-verify", remoteName, `refs/heads/${taskBranch}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);
     return "pushed";
   } catch {
     return "failed";

@@ -67,9 +67,27 @@ function addConfig(env: Record<string, string | undefined>, key: string, value: 
   env[`GIT_CONFIG_VALUE_${n}`] = value;
 }
 
-/** `env` for a git that talks to a remote: on the runner, GitHub answered by its kept tokens alone. */
-export function withGithubTokens<E extends Record<string, string | undefined>>(env: E): E {
-  if (home === undefined) return env;
+/** Where a git given the workspace's token reads it: its own environment, never its command line or a repo's config. */
+export const GIT_TOKEN_ENV = "FLEETD_GIT_TOKEN";
+
+/** A token GitHub takes (an App's, a person's, a PAT), not one of the placeholders an order holds while it has none
+ * (shared/github_placeholders.ts, hub/github_app/session_rules.ts). */
+export const isGithubToken = (t: string | undefined): t is string => t !== undefined && /^(gh[opsu]_|github_pat_)[A-Za-z0-9_]+$/.test(t);
+
+/**
+ * `env` for a git that talks to a remote. On the runner, GitHub answered by its kept tokens alone. Elsewhere, given
+ * `token` (the workspace's for the repo: an App token sent with a clone, or the order's GH_TOKEN a session holds),
+ * GitHub answered by it alone, so a joined machine needs no `gh auth login` of its own; without one, the machine's
+ * own login, as before.
+ */
+export function withGithubTokens<E extends Record<string, string | undefined>>(env: E, token?: string): E {
+  if (home === undefined) {
+    if (!isGithubToken(token)) return env;
+    (env as Record<string, string | undefined>)[GIT_TOKEN_ENV] = token;
+    addConfig(env, "credential.https://github.com.helper", "");
+    addConfig(env, "credential.https://github.com.helper", `!f() { test "$1" = get || exit 0; echo username=x-access-token; printf 'password=%s\\n' "$${GIT_TOKEN_ENV}"; }; f`);
+    return env;
+  }
   // An empty helper clears the ones before it: the machine's own (a `gh` login) are never asked.
   addConfig(env, "credential.helper", "");
   addConfig(env, "credential.https://github.com.helper", "");

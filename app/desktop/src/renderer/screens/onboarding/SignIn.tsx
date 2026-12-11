@@ -47,8 +47,6 @@ export interface SignInNote {
 export type SignInStep =
   | { readonly at: "start"; readonly note: SignInNote | null }
   | { readonly at: "waiting" }
-  /** Back from the browser: who signed in, to confirm before anything connects. */
-  | { readonly at: "arrived"; readonly arrival: Arrival }
   /** The invitation at `index` asked about; `join`, the ones joined so far. */
   | { readonly at: "invited"; readonly arrival: Arrival; readonly index: number; readonly join: readonly number[] }
   /** Every invitation passed on, and in no team of their own: a team of their own, or sign in again later. */
@@ -63,9 +61,10 @@ let missed: ReadonlyArray<TeamOutcome & { ok: false }> = [];
 export const missedTeams = () => missed;
 
 /**
- * One sign-in: Sign in starts it in main and waits for the browser; once back, the account is named and each
- * invitation asked about; it ends connected (the hub screens take over), cancelled, or with a note. A screen that goes
- * away mid-wait stops it, and one that goes away before the person said it's them drops the answer.
+ * One sign-in: Sign in starts it in main and waits for the browser; once back, each invitation is asked about (the
+ * browser already named the account: its email, its code, or Continue as), and it ends connected (the hub screens take
+ * over), cancelled, or with a note. A screen that goes away mid-wait stops it, and one that goes away before it
+ * connected drops the answer.
  */
 export function useSignIn(onSignedIn?: (out: FinishOutcome & { ok: true }) => void) {
   const [step, setStep] = useState<SignInStep>({ at: "start", note: null });
@@ -79,20 +78,6 @@ export function useSignIn(onSignedIn?: (out: FinishOutcome & { ok: true }) => vo
       if (waiting.current) void window.fleetd.cloud.cancel();
       if (held.current) void window.fleetd.cloud.notMe();
     };
-  }, []);
-  const start = useCallback(() => {
-    setStep({ at: "waiting" });
-    waiting.current = true;
-    void window.fleetd.cloud.signIn().then((out) => {
-      waiting.current = false;
-      held.current = out.ok;
-      if (!mounted.current) {
-        if (out.ok) void window.fleetd.cloud.notMe();
-        return;
-      }
-      if (out.ok) setStep({ at: "arrived", arrival: out.arrival });
-      else setStep({ at: "start", note: out.cancelled === true ? null : { quiet: out.failure.code === "timeout", failure: out.failure } });
-    });
   }, []);
   const finish = useCallback(
     (join: readonly number[], make = false) => {
@@ -114,21 +99,24 @@ export function useSignIn(onSignedIn?: (out: FinishOutcome & { ok: true }) => vo
     },
     [onSignedIn],
   );
-  const cancel = useCallback(() => void window.fleetd.cloud.cancel(), []);
-  /** It's them: on to the invitations, else connect. */
-  const confirm = useCallback(() => {
-    if (step.at !== "arrived") return;
-    if (step.arrival.invitations.length === 0) {
-      if (step.arrival.canMake === true) setStep({ at: "no-team", arrival: step.arrival });
+  /** Back from the browser: straight on to the invitations, a workspace of their own, or connect. */
+  const start = useCallback(() => {
+    setStep({ at: "waiting" });
+    waiting.current = true;
+    void window.fleetd.cloud.signIn().then((out) => {
+      waiting.current = false;
+      held.current = out.ok;
+      if (!mounted.current) {
+        if (out.ok) void window.fleetd.cloud.notMe();
+        return;
+      }
+      if (!out.ok) setStep({ at: "start", note: out.cancelled === true ? null : { quiet: out.failure.code === "timeout", failure: out.failure } });
+      else if (out.arrival.invitations.length > 0) setStep({ at: "invited", arrival: out.arrival, index: 0, join: [] });
+      else if (out.arrival.canMake === true) setStep({ at: "no-team", arrival: out.arrival });
       else finish([]);
-    } else setStep({ at: "invited", arrival: step.arrival, index: 0, join: [] });
-  }, [step, finish]);
-  /** Not them: nothing was connected; the answer is dropped and its session ended. */
-  const notMe = useCallback(() => {
-    held.current = false;
-    setStep({ at: "start", note: null });
-    void window.fleetd.cloud.notMe().then(() => refreshCloud());
-  }, []);
+    });
+  }, [finish]);
+  const cancel = useCallback(() => void window.fleetd.cloud.cancel(), []);
   /** The invitation on screen: joined or left for the next sign-in, then the next one, or connect. */
   const answer = useCallback(
     (joined: boolean) => {
@@ -150,7 +138,7 @@ export function useSignIn(onSignedIn?: (out: FinishOutcome & { ok: true }) => vo
     toast({ title: "Your fleetd account is deleted" });
     void refreshCloud();
   }, []);
-  return { step, start, cancel, confirm, notMe, answer, makeTeam, noTeam, deleted };
+  return { step, start, cancel, answer, makeTeam, noTeam, deleted };
 }
 
 function Note({ note }: { note: SignInNote }) {
@@ -210,7 +198,7 @@ export function Waiting({ onCancel }: { onCancel: () => void }) {
     <Stage id="onboarding.signin">
       <Bot state="thinking" size={64} />
       <Text as="h1" size="xl" strong className={s.title}>
-        Finish signing in in your browser
+        Continue in your browser
       </Text>
       <Text as="p" tone="quiet" className={s.lede}>
         This window carries on by itself once you have.
@@ -233,29 +221,6 @@ export function Waiting({ onCancel }: { onCancel: () => void }) {
           onBlur={() => setCopied(false)}
         >
           {copied ? "Copied" : "Copy the sign-in link"}
-        </Button>
-      </Text>
-    </Stage>
-  );
-}
-
-/** Back from the browser: the account named first, so a sign-in that isn't theirs goes before anything connects. */
-export function SignedInAs({ email, onContinue, onNotMe }: { email: string; onContinue: () => void; onNotMe: () => void }) {
-  return (
-    <Stage id="onboarding.signed-in">
-      <Bot state="idle" size={64} />
-      <Text as="h1" size="xl" strong className={s.title}>
-        Signed in as {email}
-      </Text>
-      <div className={s.waitActions}>
-        <Button variant="primary" size="md" onClick={onContinue} autoFocus>
-          Continue
-        </Button>
-      </div>
-      <Text as="p" size="sm" tone="quiet" className={s.hubLine}>
-        Not you?{" "}
-        <Button variant="link" onClick={onNotMe}>
-          Sign out
         </Button>
       </Text>
     </Stage>
@@ -295,7 +260,7 @@ export function NoTeam({ email, onMake, onLater, onDeleted }: { email: string; o
         No workspace yet
       </Text>
       <Text as="p" tone="quiet" className={s.lede}>
-        {`Make one of your own for ${email}, or ask a teammate to invite this email.`}
+        Make one of your own for <span className={s.email}>{email}</span>, or ask a teammate to invite this email.
       </Text>
       <div className={s.waitActions}>
         <Button variant="primary" size="md" onClick={onMake}>
@@ -335,7 +300,6 @@ export function Finishing() {
 /** The steps after the browser, on the first screen: null when the sign-in isn't at one. */
 export function AfterBrowser({ signIn }: { signIn: ReturnType<typeof useSignIn> }) {
   const { step } = signIn;
-  if (step.at === "arrived") return <SignedInAs email={step.arrival.email} onContinue={signIn.confirm} onNotMe={signIn.notMe} />;
   if (step.at === "invited") {
     const invitation = step.arrival.invitations[step.index];
     return invitation === undefined ? null : <Invited key={step.index} invitation={invitation} onJoin={() => signIn.answer(true)} onLater={() => signIn.answer(false)} />;

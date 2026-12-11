@@ -56,14 +56,10 @@ const ports = (email: string, answer?: (url: string) => AuthResult): SignInPorts
 };
 
 /** The person's answers after the page, and every question asked, in order. */
-const answering = (me = true, join: (name: string) => boolean = () => false): AfterSignInAsk & { asked: string[] } => {
+const answering = (join: (name: string) => boolean = () => false): AfterSignInAsk & { asked: string[] } => {
   const asked: string[] = [];
   return {
     asked,
-    signedInAs: (email) => {
-      asked.push(`Signed in as ${email}`);
-      return Promise.resolve(me);
-    },
     invitation: (i) => {
       asked.push(`${i.invitedBy} invited you to ${i.name} as ${i.role}`);
       return Promise.resolve(join(i.name));
@@ -77,7 +73,8 @@ describe("Sign In", () => {
     const p = ports("ada@example.com");
     const ask = answering();
     const out = await signInAsking(p, ask);
-    expect(ask.asked).toEqual(["Signed in as ada@example.com"]);
+    // Nothing asks who signed in: the page named them.
+    expect(ask.asked).toEqual([]);
     expect(out).toMatchObject({ ok: true, account: { email: "ada@example.com" } });
     if (!out.ok) return;
     expect(fake.sessions.has(out.account.sessionId)).toBe(true);
@@ -117,11 +114,11 @@ describe("Sign In", () => {
     fake.invite("acme", "ada@example.com", "eve@other.example", "admin");
     const later = answering();
     const out = await signInAsking(ports("ada@example.com"), later);
-    expect(later.asked).toEqual(["Signed in as ada@example.com", "eve@other.example invited you to acme as admin"]);
+    expect(later.asked).toEqual(["eve@other.example invited you to acme as admin"]);
     expect(out).toMatchObject({ ok: true, teams: [{ name: "ada", ok: true }] });
     expect(fake.keys.map((k) => k.team)).toEqual(["ada"]);
     expect(fake.accepted).toEqual([]);
-    const join = answering(true, (name) => name === "acme");
+    const join = answering((name) => name === "acme");
     const again = await signInAsking(ports("ada@example.com"), join);
     expect(again).toMatchObject({ ok: true, teams: [{ name: "ada", ok: true }, { name: "acme", ok: true }] });
     expect(fake.accepted).toEqual(["acme ada@example.com"]);
