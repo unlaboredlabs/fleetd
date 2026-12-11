@@ -1,7 +1,7 @@
 // The phone's report geometry: which x labels draw (never two on top of each other, the newest always), where a
 // finger lands, how end labels nudge apart or give way to the legend, a bar's rounded data end, and a range chip's slice.
 import { describe, expect, it } from "vitest";
-import { axisFromZero, axisUnit, barPath, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "./report";
+import { axisFromZero, axisUnit, barPath, sidewaysScale, tipLeft, endLabels, LABEL_PAD, lastPoints, nearestIndex, parseReportBlock, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "./report";
 
 const TICK = 11;
 
@@ -90,8 +90,26 @@ describe("barPath", () => {
     expect(barPath(0, 0, 100, 20, 4, true)).toBe("M0,0H96Q100,0 100,4V16Q100,20 96,20H0Z");
   });
 
+  it("rounds a negative sideways bar's tip on its left", () => {
+    expect(barPath(0, 0, 100, 20, 4, true, true)).toBe("M100,0H4Q0,0 0,4V16Q0,20 4,20H100Z");
+  });
+
   it("draws nothing for a zero or negative size", () => {
     expect(barPath(0, 0, 20, 0, 4, false)).toBe("");
+  });
+});
+
+describe("sideways bars below 0", () => {
+  it("spans 0 to hi across the width when nothing is negative", () => {
+    const sx = sidewaysScale(0, 100, 200, 40);
+    expect([sx(0), sx(50), sx(100)]).toEqual([0, 100, 200]);
+  });
+
+  it("keeps room left of the lowest value for its label, which sits there clear of the row names", () => {
+    const sx = sidewaysScale(-50, 50, 240, 40);
+    expect([sx(-50), sx(0), sx(50)]).toEqual([40, 140, 240]);
+    expect(tipLeft(sx(-50), -50, 30)).toBe(4);
+    expect(tipLeft(sx(50), 50, 30)).toBe(246);
   });
 });
 

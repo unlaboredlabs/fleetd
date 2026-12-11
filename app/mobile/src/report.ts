@@ -167,17 +167,34 @@ export const endLabels = (ys: readonly number[], pitch: number, lo: number, hi: 
  */
 export const stackGap = (length: number, gap: number): number => (length <= 0 ? 0 : Math.min(gap, length / 2));
 
-/** A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up. */
-export const barPath = (x: number, y: number, w: number, h: number, r: number, horizontal: boolean): string => {
+/**
+ * A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up;
+ * sideways ones grow right, or left (`back`: a negative value's, its data end at `x`).
+ */
+export const barPath = (x: number, y: number, w: number, h: number, r: number, horizontal: boolean, back = false): string => {
   if (w <= 0 || h <= 0) return "";
   const f = (v: number) => (Math.round(v * 10) / 10).toString();
   if (horizontal) {
     const k = Math.min(r, w, h / 2);
+    if (back)
+      return `M${f(x + w)},${f(y)}H${f(x + k)}Q${f(x)},${f(y)} ${f(x)},${f(y + k)}V${f(y + h - k)}Q${f(x)},${f(y + h)} ${f(x + k)},${f(y + h)}H${f(x + w)}Z`;
     return `M${f(x)},${f(y)}H${f(x + w - k)}Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + k)}V${f(y + h - k)}Q${f(x + w)},${f(y + h)} ${f(x + w - k)},${f(y + h)}H${f(x)}Z`;
   }
   const k = Math.min(r, h, w / 2);
   return `M${f(x)},${f(y + h)}V${f(y + k)}Q${f(x)},${f(y)} ${f(x + k)},${f(y)}H${f(x + w - k)}Q${f(x + w)},${f(y)} ${f(x + w)},${f(y + k)}V${f(y + h)}Z`;
 };
+
+/**
+ * A sideways bar chart's scale, as the desktop's: [lo, hi] (lo ≤ 0) across `length`, with `negRoom` kept left of it
+ * when a value is negative, for that bar's value to sit left of its end, clear of the row names.
+ */
+export const sidewaysScale = (lo: number, hi: number, length: number, negRoom: number): ((v: number) => number) => {
+  const room = lo < 0 ? negRoom : 0;
+  return (v: number) => room + ((v - lo) / (hi - lo || 1)) * (length - room);
+};
+
+/** Where a sideways bar's value label `w` wide starts: past a positive bar's end, before a negative one's. */
+export const tipLeft = (end: number, v: number, w: number): number => (v >= 0 ? end + 6 : end - 6 - w);
 
 /** A heatmap's values' range, past nulls. */
 export const heatExtent = (values: readonly (readonly (number | null)[])[]): { min: number; max: number } => {

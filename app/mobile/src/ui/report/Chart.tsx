@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Svg, { Circle, Line, Path } from "react-native-svg";
-import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, stackGap, textWidth, valueExtent, type ReportChart } from "../../report";
+import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, rangeChips, seriesColor, shownLabels, sidewaysScale, stackGap, textWidth, tipLeft, valueExtent, type ReportChart } from "../../report";
 import { space, type } from "../../theme";
 import type { Inline } from "../../markdown";
 import { haptics } from "../haptics";
@@ -271,15 +271,17 @@ function Bars({ c, labels, colors, width }: PlotProps) {
   const rowH = k * thick + (k - 1) * GAP + 12;
   const ext = valueExtent(c);
   const ticks = niceTicks(ext.min, ext.max, 3);
+  const lo = ticks[0] ?? 0;
   const hi = ticks[ticks.length - 1] ?? 1;
   const nameW = Math.min(Math.max(...labels.short.map((s) => textWidth(s, 13))) + 4, width * 0.38);
   const left = nameW + space.sm;
   const tip = (v: number) => formatValue(v, c.unit);
   const totals = c.x.map((_, i) => (c.stacked ? c.series.reduce((s, x) => s + (x.values[i] ?? 0), 0) : Math.max(...c.series.map((s) => s.values[i] ?? 0))));
-  const tipW = Math.max(...totals.map((v) => textWidth(tip(v), TICK))) + 8;
+  const tipW = Math.max(...totals.map((v) => textWidth(tip(v), TICK))) + 12;
   const showTips = k === 1 || c.stacked;
   const plotW = Math.max(40, width - left - (showTips ? tipW : 8));
-  const sx = (v: number) => (v / (hi || 1)) * plotW;
+  // Below 0, a bar grows left of the 0 line and its value sits left of its end, in room kept for it.
+  const sx = sidewaysScale(lo, hi, plotW, showTips ? tipW : 4);
   const height = n * rowH + X_ROOM;
 
   const marks: React.ReactNode[] = [];
@@ -290,12 +292,13 @@ function Bars({ c, labels, colors, width }: PlotProps) {
     c.series.forEach((s, j) => {
       const v = s.values[i] ?? 0;
       const isEnd = !c.stacked || c.series.slice(j + 1).every((r) => (r.values[i] ?? 0) === 0);
-      const from = left + sx(acc);
+      const back = !c.stacked && v < 0;
+      const from = left + sx(back ? v : acc);
       const x0 = from + (c.stacked && j > 0 && acc > 0 ? stackGap(sx(acc + v) - sx(acc), GAP) : 0);
-      const w = left + sx(acc + v) - x0;
+      const w = left + sx(back ? 0 : acc + v) - x0;
       const y0 = c.stacked ? top : top + j * (thick + GAP);
       if (c.stacked) acc += v;
-      const d = isEnd ? barPath(x0, y0, w, thick, RADIUS, true) : w > 0 ? `M${String(x0)},${String(y0)}h${String(w)}v${String(thick)}h${String(-w)}Z` : "";
+      const d = isEnd ? barPath(x0, y0, w, thick, RADIUS, true, back) : w > 0 ? `M${String(x0)},${String(y0)}h${String(w)}v${String(thick)}h${String(-w)}Z` : "";
       if (d !== "") marks.push(<Path key={`${String(i)}:${String(j)}`} d={d} fill={colors[j] ?? ""} opacity={dim ? 0.4 : 1} />);
     });
   }
@@ -335,11 +338,15 @@ function Bars({ c, labels, colors, width }: PlotProps) {
           </Text>
         ))}
         {showTips
-          ? totals.map((v, i) => (
-              <Text key={i} maxFontSizeMultiplier={1} style={[styles.tick, { color: t.secondary, left: left + sx(v) + 6, top: i * rowH + rowH / 2 - 7, opacity: at !== undefined && at !== i ? 0.4 : 1 }]}>
-                {tip(v)}
-              </Text>
-            ))
+          ? totals.map((v, i) => {
+              // A few points over the estimate: a right-aligned negative value must never be cut short.
+              const w = textWidth(tip(v), TICK) + 6;
+              return (
+                <Text key={i} maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.tick, { color: t.secondary, left: tipLeft(left + sx(v), v, w), width: w, textAlign: v < 0 ? "right" : "left", top: i * rowH + rowH / 2 - 7, opacity: at !== undefined && at !== i ? 0.4 : 1 }]}>
+                  {tip(v)}
+                </Text>
+              );
+            })
           : null}
         {ticks.map((v) => {
           const s = formatTick(v, c.unit, hi);
