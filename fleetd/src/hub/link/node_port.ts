@@ -60,6 +60,8 @@ const CALLS: Record<string, [NodeOperation, number]> = {
   onepassword_test: ["read", 230_000],
   onepassword_cards: ["read", 230_000],
   claude_models: ["read", 15_000],
+  // Claude Code on the machine's own login answers within its Test's 90 s (node/actions/model_test.ts).
+  model_test: ["read", 100_000],
   mcp_test: ["read", 45_000],
   answer: ["answer", 15_000],
   repo_scan: ["read", 10_000],

@@ -280,6 +280,8 @@ export type SessionCall =
   | { op: "vault_import_search"; personId: PersonId; query: string; kinds?: VaultKind[] }
   /** The models the workspace's key for `provider` (default `"claude"`) lists at its endpoint. */
   | { op: "claude_models"; provider?: AiCompany }
+  /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login. */
+  | { op: "model_test"; provider: AiCompany; model: string }
   | { op: "project_worktrees"; projectId: ProjectId }
   /** The checkout's computer image for `setup` (its repo's): one due starts building, `rebuild` builds it again. */
   | { op: "project_image"; projectId: ProjectId; setup: WorktreeSetup; rebuild?: boolean; base?: string }
@@ -523,6 +525,7 @@ export type SessionOutput =
   | { kind: "vault_import_read"; items: VaultImportRead[]; errors: VaultImportError[] }
   | { kind: "vault_import_found"; items: VaultImportCandidate[]; error?: string }
   | { kind: "claude_models"; models: ApiModel[]; error?: string }
+  | { kind: "model_test"; ok: boolean; error?: string }
   | { kind: "skills"; skills: RepoSkill[] }
   | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
   | ({ kind: "session_copy" } & SessionCopy)
