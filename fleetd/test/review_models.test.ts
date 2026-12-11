@@ -361,3 +361,66 @@ test("a blocker beside a dropped OpenAI lane is proven on Claude's pick, never s
   expect(k.change(34).state).toBe("reviewing");
   expect(k.host.sends.map(([to, text]) => [to, text.includes("total() drops the tax")])).toEqual([["T34", true]]);
 });
+
+/** A blocking finding on line 1 of `path`. */
+const blocker = (path: string, claim: string): ReviewFinding => ({ severity: "blocking", path, line: 1, claim });
+
+test("a low-risk reviewer that lost its sign-in hands over, and its company never checks the next pick's blocker", async () => {
+  const { k, ended, report, spawned } = train([opus, astra]);
+  k.pr(43, "fleetd/T43-a", { "src/format.ts": "export const trim = (s: string) => s.trim();\n" });
+  const change = await k.enqueue(43);
+  await ended("T50", "failed", "Claude: not signed in");
+  await report("T51", change.headSha, [blocker("src/format.ts", "trim() crashes on null")]);
+  // Claude couldn't run: OpenAI's own pick proves the blocker with a failing test.
+  expect(spawned()).toEqual([
+    ["reviewer", "claude-opus-5-5"],
+    ["reviewer", "gpt-6.3-astra"],
+    ["breaker", "gpt-6.3-astra"],
+  ]);
+  // That proof loses its sign-in too: nothing is left to check it, so the blocker stands and reaches the writer.
+  await ended("T52", "failed", "OpenAI: not signed in");
+  await k.settle();
+  expect(k.change(43).state).toBe("reviewing");
+  expect(k.host.sends.map(([to, text]) => [to, text.includes("trim() crashes on null")])).toEqual([["T43", true]]);
+});
+
+test("a company that can't start on a risky PR never checks the other company's blocker", async () => {
+  const { k, report, spawned } = train([opus, astra]);
+  k.host.reviewSpawnFails = (s) => ((s as { lane?: string }).lane === "openai" ? "OpenAI: not signed in on this machine" : undefined);
+  k.pr(44, "fleetd/T44-a", { "src/billing/pay.ts": "export const pay = () => 1;\n" });
+  const change = await k.enqueue(44);
+  const lane = (l: string) => `T${50 + spawned().findIndex(([x]) => x === l)}`;
+  // OpenAI couldn't start: the council runs Claude's reviewer and the failing-test check, which finds nothing.
+  expect(spawned().map(([l]) => l)).toEqual(["claude", "openai", "breaker"]);
+  await report(lane("breaker"), change.headSha, []);
+  await report(lane("claude"), change.headSha, [blocker("src/billing/pay.ts", "pay() charges twice on retry")]);
+  expect(spawned().filter(([l]) => l === "check")).toEqual([]);
+  expect(spawned().at(-1)).toEqual(["breaker", "claude-opus-5-5"]);
+});
+
+test("a low-risk PR whose first pick can't start is reviewed by the next, and the first never checks its blocker", async () => {
+  const { k, report, spawned } = train([opus, astra]);
+  k.host.reviewSpawnFails = (s) => ((s as { model?: string }).model === "claude-opus-5-5" ? "Claude: not signed in" : undefined);
+  k.pr(45, "fleetd/T45-a", { "src/format.ts": "export const trim = (s: string) => s.trim();\n" });
+  const change = await k.enqueue(45);
+  expect(spawned()).toEqual([
+    ["reviewer", "claude-opus-5-5"],
+    ["reviewer", "gpt-6.3-astra"],
+  ]);
+  await report("T51", change.headSha, [blocker("src/format.ts", "trim() crashes on null")]);
+  expect(spawned().at(-1)).toEqual(["breaker", "gpt-6.3-astra"]);
+});
+
+test("a check that loses its sign-in refutes nothing: the blocker goes to the picked model left", async () => {
+  const { k, ended, report, spawned } = train([opus, astra]);
+  k.pr(46, "fleetd/T46-a", { "src/billing/pay.ts": "export const pay = () => 1;\n" });
+  const change = await k.enqueue(46);
+  const lane = (l: string) => `T${50 + spawned().findIndex(([x]) => x === l)}`;
+  await report(lane("openai"), change.headSha, []);
+  await report(lane("claude"), change.headSha, [blocker("src/billing/pay.ts", "pay() charges twice on retry")]);
+  expect(spawned().at(-1)).toEqual(["check", "gpt-6.3-astra"]);
+  await ended(lane("check"), "failed", "OpenAI: not signed in");
+  await k.settle();
+  expect(k.change(46).state).toBe("reviewing");
+  expect(spawned().at(-1)).toEqual(["breaker", "claude-opus-5-5"]);
+});

@@ -219,8 +219,8 @@ const councilLaneOf = (v: string | null | undefined): CouncilLane => (isCouncilL
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Who runs a lane, as a person reads it: "OpenAI's reviewer", "the failing-test check". */
 /**
- * The companies whose lane on the patch was dropped as it couldn't run (`dropLane`): they no longer count among the
- * council's companies, and no proof of the patch goes to them.
+ * The companies that can't run on the patch: their lane was dropped as it couldn't run (`dropLane`), or `markOut` says
+ * so. They no longer count among the council's companies, and no proof of the patch goes to them.
  */
 export function droppedCompanies(db: Database, changeId: string, patchId: string): Set<AiCompany> {
   const rows = db
@@ -234,6 +234,20 @@ export function droppedCompanies(db: Database, changeId: string, patchId: string
     else if (isCompanyLane(r.company) && r.lane !== "check" && r.lane !== "breaker") out.add(r.company);
   }
   return out;
+}
+
+/**
+ * Records that `company` can't run on the patch (a reviewer of it couldn't start, or a reviewer or proof of it stopped or
+ * lost its sign-in) when no lane of its own was dropped for it: `droppedCompanies` then leaves it out too. The row is no
+ * task and no lane of the patch's council.
+ */
+export function markOut(db: Database, changeId: string, patchId: string, company: AiCompany): void {
+  db.query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'dropped', ?3, ?4)").run(
+    `out:${changeId}:${patchId}:${company}`,
+    changeId,
+    patchId,
+    company,
+  );
 }
 
 const whose = (lane: CouncilLane): string => (isCompanyLane(lane) ? `${laneWord(lane)}'s reviewer` : laneWord(lane));
@@ -989,6 +1003,7 @@ export class Panel {
       const title = mode === "single" ? reviewTitle(pull?.title, change.prNumber) : councilTitle(pull?.title, change.prNumber, member.companyName);
       const first = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
       if (first.ok) continue;
+      if (first.unavailable) markOut(this.db, change.changeId, patchId, member.company);
       if (first.unavailable && activeLanes.filter((l) => isCompanyLane(l)).length > 1) {
         const idx = activeLanes.indexOf(lane);
         if (idx >= 0) activeLanes.splice(idx, 1);
@@ -999,10 +1014,12 @@ export class Panel {
         // The only reviewer can't sign in: another picked model reviews instead, never the same one again.
         let instead: CouncilMember | undefined;
         for (const other of mode === "single" ? picked.filter((m) => m.model !== member.model) : []) {
-          if ((await this.spawnCouncilTask(change, patchId, lane, title, prompt, other)).ok) {
+          const res = await this.spawnCouncilTask(change, patchId, lane, title, prompt, other);
+          if (res.ok) {
             instead = other;
             break;
           }
+          if (res.unavailable) markOut(this.db, change.changeId, patchId, other.company);
         }
         if (instead !== undefined) {
           memberByLane.set(lane, instead);
@@ -1012,6 +1029,7 @@ export class Panel {
       }
       const second = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
       if (second.ok) continue;
+      if (second.unavailable) markOut(this.db, change.changeId, patchId, member.company);
       if (second.unavailable && activeLanes.filter((l) => isCompanyLane(l)).length > 1) {
         const idx = activeLanes.indexOf(lane);
         if (idx >= 0) activeLanes.splice(idx, 1);
@@ -1105,6 +1123,9 @@ export class Panel {
         const tried = new Set(tasks.map((t) => t.model).filter((m): m is string => typeof m === "string" && m !== ""));
         member = lane === "reviewer" ? picked.find((m) => !tried.has(m.model)) : undefined;
         if (member !== undefined) {
+          // The company that couldn't run is out of the patch: no proof of the next pick's findings goes to it.
+          const was = last.company ?? (last.model ? companyOf(last.model) : undefined);
+          if (isCompanyLane(was) && was !== member.company) markOut(this.db, change.changeId, patchId, was);
           if (this.live(last.taskId)) await this.stop(change, last.taskId, `${capital(why)}, so ${member.modelName} reviews instead.`);
           this.g.note(change.changeId, `review: ${why}, so ${member.modelName} reviews instead`);
         } else if (cant.kind === "parked") {

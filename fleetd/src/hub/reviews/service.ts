@@ -17,7 +17,7 @@ import { fixYourPr, RESOLVED, RESTARTED, type ReviewGate, type Train, type Verdi
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
 import { Screens } from "./screens.ts";
 import { postVerdict } from "./post.ts";
-import { limitStop } from "./endings.ts";
+import { limitStop, providerUnavailable } from "./endings.ts";
 import { compare, type Rebase } from "./rebase.ts";
 import { checkAfterMs } from "../usage/state.ts";
 import { isoMs } from "../store/time.ts";
@@ -34,7 +34,7 @@ import {
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
 import { checkFindingsText, findingText, findingsText as listText, where } from "./finding_text.ts";
 import { ROUND_LIMIT_PREFIX } from "../train/notes.ts";
-import { droppedCompanies, heldLine, Panel, panelHead } from "./panel.ts";
+import { droppedCompanies, heldLine, markOut, Panel, panelHead } from "./panel.ts";
 import { chosenMembers } from "./second.ts";
 import {
   attributionOf,
@@ -1902,6 +1902,13 @@ export class Reviews implements ReviewGate {
             )
             .get(round.changeId, round.patchId, round.lane)?.c ?? 1;
           this.limitedUntil.set(taskId, limit.resetMs ?? this.nowMs() + checkAfterMs(Math.max(limited - 1, 0)));
+        } else if (this.host.task(taskId)?.state === "cancelled" || providerUnavailable(this.finalText(taskId))) {
+          // A proof that couldn't run (stopped, or its sign-in gone) refutes nothing: its company is out of the patch, and
+          // another picked model proves its findings, or they stand.
+          const company = round.company ?? (round.model ? companyOf(round.model) : undefined);
+          if (company !== undefined) markOut(this.db, round.changeId, round.patchId, company);
+          this.db.query("DELETE FROM review_checks WHERE check_task = ?1 AND outcome IS NULL").run(taskId);
+          this.note(round.changeId, `review: the check ${taskId} couldn't run, so another picked model checks its findings, or they stand`);
         } else {
           for (const proofRow of proofRows) {
             if (proofRow.outcome === null) this.answerProof(proofRow.task_id, proofRow.n, "refuted", "its proof check ended without an answer");
