@@ -16,7 +16,7 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason, validModelId } from "../src/shared/ai_models.ts";
+import { autoModel, catalogOf, defaultEnabled, isModelServed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, unservedReason, validModelId } from "../src/shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
@@ -555,6 +555,10 @@ test("Settings › AI's switches: only models switched on feed the pickers, the 
   expect(claude.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);
   expect(claude.models.map((m) => m.id)).toContain("claude-sonnet-5-5");
   expect(listed.companies.find((c) => c.company === "google")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gemini-4-neon"]);
+  // Each company's newest flagship starts on too, so a connected OpenAI keeps its review council reviewer.
+  expect(listed.companies.find((c) => c.company === "openai")!.models.filter((m) => m.enabled).map((m) => m.id)).toEqual(["gpt-6.2-sol"]);
+  expect([...defaultEnabled(catalogOf("openai", ["gpt-7-sol", "gpt-6.2-sol", "gpt-7-luna"]))]).toEqual(["gpt-7-sol"]);
+  expect([...defaultEnabled(catalogOf("openai", ["gpt-7", "gpt-6.2-astra", "gpt-7-luna"]))]).toEqual(["gpt-7"]);
 
   const got = await t.call<AiPicksGetOutput>("ai_picks_get", {});
   expect(got.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-2"]);

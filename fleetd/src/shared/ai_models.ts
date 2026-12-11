@@ -4,10 +4,10 @@
 // Each company's list is what its live models list serves (a workspace key's `/models`), else fleetd's own FALLBACK:
 // every model of each family, strongest first within a company, newest first within a tier. Custom model IDs a person
 // added join it. A model is on (`isEnabled`) by a person's switch, else by default: the newest Opus, Fable and Gemini
-// Neon (`defaultEnabled`). The pickers, the lead's Models list and Auto use only enabled models. Fast mode is its own
-// entry (`fast: true`) on the model that has it. A pick is Auto or a model with a reasoning level; a bot's own pick
-// wins over the workspace's, and Auto resolves to the strongest enabled model of a connected company that Claude
-// hasn't refused.
+// Neon, and each company's newest flagship (`defaultEnabled`). The pickers, the lead's Models list and Auto use only
+// enabled models. Fast mode is its own entry (`fast: true`) on the model that has it. A pick is Auto or a model with a
+// reasoning level; a bot's own pick wins over the workspace's, and Auto resolves to the strongest enabled model of a
+// connected company that Claude hasn't refused.
 import type { AiCompany, AiModel, AiModelRef, AiPick, Effort } from "./contracts.ts";
 import { effortsOf, nearestBelow } from "./efforts.ts";
 
@@ -263,15 +263,25 @@ export function catalogOf(company: AiCompany, live?: readonly string[], custom: 
 /** The families whose newest model starts on: Opus, Fable and Gemini Neon. */
 const ON_BY_DEFAULT: readonly RegExp[] = [/^claude-opus-/u, /^claude-fable-/u, /^(antigravity\/)?gemini-[\d.]+-neon$/u];
 
-/** The keys of the models on until a person switches them: the newest Opus, Fable and Gemini Neon of `models`. */
+/**
+ * The keys of the models on until a person switches them: the newest Opus, Fable and Gemini Neon of `models`, and
+ * each company's newest flagship (the newest of its strongest models: for OpenAI the newest GPT Sol), so a company
+ * connected always has one model on, and the review council keeps a reviewer of each. A person who switches one off
+ * drops it on purpose.
+ */
 export function defaultEnabled(models: readonly { id: string; fast?: boolean | undefined; custom?: boolean | undefined }[]): Set<string> {
   const out = new Set<string>();
+  const own = models.filter((m) => m.fast !== true && m.custom !== true);
+  const newest = (ids: string[]) => ids.sort(newer)[0];
   for (const family of ON_BY_DEFAULT) {
-    const newest = models
-      .filter((m) => m.fast !== true && m.custom !== true && family.test(m.id))
-      .map((m) => m.id)
-      .sort(newer)[0];
-    if (newest !== undefined) out.add(modelKey(newest));
+    const id = newest(own.filter((m) => family.test(m.id)).map((m) => m.id));
+    if (id !== undefined) out.add(modelKey(id));
+  }
+  for (const company of COMPANIES) {
+    const theirs = own.filter((m) => companyOf(m.id) === company);
+    const top = Math.min(...theirs.map((m) => TIER_RANK[tierOf(m.id)]));
+    const id = newest(theirs.filter((m) => TIER_RANK[tierOf(m.id)] === top).map((m) => m.id));
+    if (id !== undefined) out.add(modelKey(id));
   }
   return out;
 }
