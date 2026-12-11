@@ -1670,6 +1670,11 @@ export const botLookOf = (projectId: string): { shape: KnownBotShape; color: Kno
 
 export type BoxPublicKey = string;
 
+/** The one action that fixes why a bot is blocked, for the button beside its reason. */
+export type KnownBlockedFix = "connect_model" | "connect_github" | "open_machine" | "resume" | "billing";
+/** KnownBlockedFix, or a value from a newer hub. */
+export type BlockedFix = KnownBlockedFix | (string & {});
+
 export type BreakerState = "closed" | "open";
 
 export type Brief = {
@@ -8689,6 +8694,11 @@ export type ProjectStatusRow = {
   /** Its task agents holding a slot now (the lead's own turn is not one). */
   agentsRunning: number;
   asOf: Timestamp;
+  /**
+   * Blocked only: the one action that fixes it, when a person can. Absent on older hubs and where nothing a person does
+   * fixes it.
+   */
+  blockedFix?: BlockedFix;
   /** Blocked only: why, in one line, for the expanded row. */
   blockedReason?: string;
   counts: StatusCounts;

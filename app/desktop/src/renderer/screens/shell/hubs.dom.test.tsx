@@ -26,8 +26,8 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add` and `sections`: what project_discover, project_add and chat_sections_get answer, when a test sets them.
-  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown }>();
+  // `discover`, `add`, `sections` and `status`: what project_discover, project_add, chat_sections_get and status_get answer, when a test sets them.
+  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; status?: unknown }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
   const chats: Array<[string, unknown]> = [];
@@ -70,6 +70,8 @@ const fake = vi.hoisted(() => {
         if (tool === "project_discover" && discover !== undefined) return Promise.resolve({ ok: true, output: discover });
         const add = of(id).add;
         if (tool === "project_add" && add !== undefined) return Promise.resolve({ ok: true, output: add });
+        const status = of(id).status;
+        if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
         return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
@@ -286,6 +288,33 @@ describe("a bot the workspace doesn't list (W890)", () => {
     expect(window.location.hash).toBe("#/project/devbox/storefront");
     expect(streaming()).toBe("hub:storefront");
     expect(host.querySelector("[data-screen='chat.missing']")).toBeNull();
+  });
+
+  it("opens a workspace `fleetd init` made with no model connected on Get started, once; its chat after that", async () => {
+    window.location.hash = "#/";
+    fake.of("hub").status = { rows: [{ projectRef: { machineId: "devbox", projectId: "storefront" }, title: "storefront", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "Connect a model to start", blockedFix: "connect_model" }] };
+    await mount([{ id: "hub", label: "devbox" }]);
+    act(() => {
+      hub("hub").send(live());
+      hub("hub").send(project("devbox", "storefront"));
+    });
+    await settle();
+    await until(() => window.location.hash.startsWith("#/start"));
+    expect(window.location.hash).toBe("#/start");
+    expect(streaming()).toBeNull();
+    // Opened again (Get started done, or skipped by going elsewhere), the home is its chat.
+    act(() => root.unmount());
+    host.remove();
+    fake.chats.length = 0;
+    window.location.hash = "#/";
+    await mount([{ id: "hub", label: "devbox" }]);
+    act(() => {
+      hub("hub").send(live());
+      hub("hub").send(project("devbox", "storefront"));
+    });
+    await until(() => window.location.hash !== "#/");
+    expect(window.location.hash).toBe("#/project/devbox/storefront");
+    expect(streaming()).toBe("hub:storefront");
   });
 
   it("goes to a workspace's own home, not another workspace's bot named on it", async () => {

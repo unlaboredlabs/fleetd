@@ -14,6 +14,7 @@ import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
 import { threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
+import { settingsPath } from "../../shared/settings_path.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { connectedSplit, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
@@ -29,7 +30,7 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
 import { leadState } from "./lead_state.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
-import { eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, placeLead } from "./placement.ts";
+import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
 import { leadWiring } from "./ports.ts";
 import { renderLeadStart, reposBlock, startPrompt, whole } from "./prompt.ts";
 import { recap, startedAgain, unanswered } from "./recap.ts";
@@ -125,6 +126,7 @@ export class Leads {
           online: isOnline ? isOnline(m.machineId) : m.status !== "offline",
           agents: roles.agents && m.agentsMac !== true,
           ready: m.status !== "degraded",
+          ...(m.status === "degraded" && m.degradedCause === "claude_login" ? { needsModel: true } : {}),
         };
       });
   }
@@ -177,11 +179,13 @@ export class Leads {
         "The lead moves automatically if its machine stays offline for two minutes.",
       );
     }
-    throw new ToolError(
-      "machine_offline",
-      "No machine is online to run this bot's lead.",
-      "Start fleetd on a machine that takes agents; the lead starts once one is online.",
-    );
+    throw noLeadMachine(list);
+  }
+
+  /** Why no machine can run a lead now (placement.ts leadBlocker): undefined while one can, or none is known. */
+  blocker(): "model" | "offline" | undefined {
+    const list = this.machines();
+    return list.length === 0 ? undefined : leadBlocker(list);
   }
 
   withState(lead: StoredLead): Lead {
@@ -1048,3 +1052,21 @@ export const leads = (hub: Hub) => hub.area("leads", (h) => new Leads(h));
 /** The profile the project's current lead session started on (records.rs `lead_profile_get`). */
 export const leadProfile = (hub: Hub, r: ProjectRef) => leads(hub).records.leadProfileGet(r);
 
+/**
+ * Why no machine can run a lead, as the refusal that holds the message: its first sentence is what the chat says. No
+ * model connected where a machine is online is said as that, never as no machine online.
+ */
+export function noLeadMachine(machines: readonly LeadMachine[]): ToolError {
+  if (leadBlocker(machines) === "model") {
+    return new ToolError(
+      "machine_offline",
+      `${CONNECT_MODEL}.`,
+      `Sign in to a model in ${settingsPath()} › AI; the lead starts and your message goes in by itself then.`,
+    );
+  }
+  return new ToolError(
+    "machine_offline",
+    "No machine is online to run this bot's lead.",
+    "Start fleetd on a machine that takes agents; the lead starts once one is online.",
+  );
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { restartNote, waitingFor, endedAt, atWork, wakeOf, wakePose, wakeWords, type Wake, type WakeIn } from "./wake";
+import { carriesOnWords, needsModel, restartNote, waitingFor, endedAt, atWork, wakeOf, wakePose, wakeWords, type Wake, type WakeIn } from "./wake";
 
 const T = Date.parse("2026-11-22T10:00:00.000Z");
 const iso = (ms: number) => new Date(T + ms).toISOString();
@@ -48,5 +48,15 @@ describe("the bot in the reply's place on every turn", () => {
     expect(wakeOf(at({ waiting: true, stale: true }))).toBeUndefined();
     // A lead at work on a stale ask is still at work on it.
     expect(wakeOf(at({ working: true, waiting: true, stale: true }))).toEqual({ phase: "thinking" });
+  });
+});
+
+describe("no model connected", () => {
+  test("is told from the hub's words, and a lead mid-turn says it carries on once one is connected", () => {
+    expect(needsModel("Connect a model to start. Your message goes in by itself once one is connected.")).toBe(true);
+    expect(needsModel("No machine is online.")).toBe(false);
+    expect(needsModel(undefined)).toBe(false);
+    expect(carriesOnWords("Connect a model to start")).toBe("Connect a model to start. The lead carries on once one is connected.");
+    expect(carriesOnWords("devbox is offline")).toBe("devbox is offline. The lead carries on when a machine is back.");
   });
 });

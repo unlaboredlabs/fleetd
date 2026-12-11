@@ -24,6 +24,8 @@ export interface Kept {
   readonly modelOpen?: true;
   /** The cloud's model sign-in left until after Start's checkout. */
   readonly modelLater?: true;
+  /** This app opened the workspace once already: a workspace with a bot no longer opens on Get started (firstOpen.tsx). */
+  readonly opened?: true;
 }
 
 const keyOf = (hub: string) => `fleetd.start.${hub}`;
@@ -32,7 +34,7 @@ export const readKept = (hub: string): Kept => {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(keyOf(hub)) ?? "{}");
     if (typeof raw !== "object" || raw === null) return {};
-    const { github, later, repo, own, plan, starting, model, modelOpen, modelLater } = raw as Record<string, unknown>;
+    const { github, later, repo, own, plan, starting, model, modelOpen, modelLater, opened } = raw as Record<string, unknown>;
     return {
       ...(github === "skipped" || github === "requested" ? { github } : {}),
       ...(later === true ? { later } : {}),
@@ -43,6 +45,7 @@ export const readKept = (hub: string): Kept => {
       ...(model === "claude" || model === "google" || model === "openai" ? { model } : {}),
       ...(modelOpen === true ? { modelOpen } : {}),
       ...(modelLater === true ? { modelLater } : {}),
+      ...(opened === true ? { opened } : {}),
     };
   } catch {
     return {};

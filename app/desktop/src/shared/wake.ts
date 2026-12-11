@@ -95,6 +95,15 @@ export const FOLLOW_UP_MS = 15_000;
 /** The bot's words while no eligible machine is online and the hub gave no reason of its own. */
 export const MACHINE_OFFLINE_LINE = "No machine is online.";
 
+/**
+ * The hub's words when what stops the lead is that no model is connected (its machine is online; placement.ts
+ * CONNECT_MODEL): its held reply, chat_send's word and Status's reason all start with them, and Connect goes beside.
+ */
+export const CONNECT_MODEL_LINE = "Connect a model to start";
+
+/** Whether a held reason is the hub's no-model one, which Connect answers. */
+export const needsModel = (reason: string | undefined): boolean => reason?.trim().startsWith(CONNECT_MODEL_LINE) === true;
+
 /** Past this, a start is slow: its word says so, with the time so far. */
 export const SLOW_MS = 30_000;
 /** How long the bot shows still asleep in the reply's place before it stirs, so the wake is seen and not skipped. */
@@ -424,7 +433,8 @@ export const followUpUntil = (
 /** A lead whose machine went offline mid-turn, in one line: why (Status's reason), and that it carries on. */
 export const carriesOnWords = (why: string | undefined): string => {
   const reason = why?.trim().replace(/[.\s]+$/u, "") ?? "";
-  // Its words as they come: they start with the machine's name or "No machine is online".
+  // Its words as they come: they start with the machine's name, "No machine is online" or "Connect a model to start".
+  if (needsModel(reason)) return `${reason}. The lead carries on once one is connected.`;
   return `${reason === "" ? "No machine is online" : reason}. The lead carries on when a machine is back.`;
 };
 

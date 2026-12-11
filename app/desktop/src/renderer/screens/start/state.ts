@@ -372,9 +372,13 @@ export function useStart(
     }
     return { paths, list };
   }, [discover.data, now]);
+  // A bot made already (by `fleetd init`, or another device) picked its repo: the page goes on to the model.
+  const madeRepo = bots[0] === undefined ? undefined : (bots[0].project.repos?.[0]?.name ?? null);
   const selfRepo: RepoStep =
     kept.repo !== undefined
       ? { at: "picked", repo: kept.repo === "" ? null : kept.repo }
+      : madeRepo !== undefined
+        ? { at: "picked", repo: madeRepo }
       : {
           at: "pick",
           repos: local.list,

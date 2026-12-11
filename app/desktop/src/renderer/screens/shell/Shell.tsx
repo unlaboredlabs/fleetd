@@ -38,6 +38,7 @@ import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { useAdministers } from "../admin/role";
+import { asksFirst, FirstOpen } from "../start/firstOpen";
 import { display } from "../../../shared/shortcuts";
 import s from "./shell.module.css";
 import { onWeb } from "../../src/web";
@@ -229,6 +230,12 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   const base = sheet ? { ...beneath, at: route.at } : route;
   const named = useNamesHub();
   const own = sheet || named;
+  // The first time this app opens a self-hosted workspace with a bot, nothing shows until it's known whether Get
+  // started opens instead of its chat (start/firstOpen.tsx).
+  const scope = useHub();
+  const [firstOpen, setFirstOpen] = useState(() => asksFirst(scope, base.id === "home", readLast(route.at) !== null));
+  const firstOpenDone = useCallback(() => setFirstOpen(false), []);
+  const asking = firstOpen && projects?.some((p) => p.hub === route.at) === true;
   const homeRow = base.id === "home" && projects !== undefined ? homeProject(own ? projects.filter((p) => p.hub === route.at) : projects, readLast(own ? route.at : undefined)) : null;
   const home: Screen | null = homeRow === null ? null : { id: "project", project: routeOf(homeRow), message: null, at: homeRow.hub };
   const screen: Screen = useMemo(
@@ -479,6 +486,8 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
                   <FirstRun onAddProject={() => go({ id: "projects.add" })} />
                 </Suspense>
               </div>
+            ) : asking ? (
+              <FirstOpen onDone={firstOpenDone} />
             ) : (
               <>
                 <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
