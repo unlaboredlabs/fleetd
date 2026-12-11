@@ -1,4 +1,4 @@
-/* Settings › AI (Ai.tsx): a form that opens in place under a company's row; Models' pickers (Models.tsx). */
+/* Settings › AI (Ai.tsx): a form that opens in place under a company's row; Add a model ID (AiModels.tsx). */
 .form {
   display: flex;
   flex-direction: column;
@@ -11,21 +11,15 @@
   flex: 1;
 }
 
-/* Models (Models.tsx): the model in one column down the section, how hard it reasons in the next, empty under Auto. */
-.pair {
-  display: grid;
-  grid-template-columns: 200px 168px;
+/* Add a model ID (AiModels.tsx): the ID's field and its button, at the row's end. */
+.addForm {
+  display: flex;
   align-items: center;
   gap: var(--space-2);
 }
 
-.model,
-.reasoning {
-  width: 100%;
-}
-
-.more {
-  color: var(--quiet);
+.addInput {
+  width: 220px;
 }
 
 /* Use an API key: the quiet way beside Sign in, a link in the quiet colour a step smaller, its own when pointed at. */

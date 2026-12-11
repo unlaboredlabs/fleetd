@@ -67,6 +67,70 @@ export const CLAIM_MAX = 1000;
 export const EVIDENCE_MAX = 4000;
 export const TEST_MAX = 8000;
 
+/** The shortest summary a verdict records: a placeholder ("placeholder", "", "tbd") is shorter, a real one isn't. */
+export const SUMMARY_MIN = 40;
+export const SUMMARY_MAX = 4000;
+
+/** The fewest words a summary that opens as a stand-in ("Placeholder verdict, the real review follows.") needs to be
+ * taken as a real one: a real summary that names placeholders, TODOs or WIP in the code says more than this. */
+export const STAND_IN_WORDS = 8;
+
+// Words that stand in for a verdict: at a summary's start, or a phrase saying the real one comes later.
+const STAND_IN = /^\W*(?:placeholders?|tbd|todo|wip|dummy|stub|lorem ipsum)\b|\bplaceholder (?:verdict|summary|review|report|finding)s?\b|\b(?:real|actual|full|final) (?:verdict|summary|review|report) (?:follows|to follow|comes? later|coming)\b/i;
+// A claim that is nothing but stand-in words ("PLACEHOLDER", "TODO: finding").
+const ONLY_STAND_IN = /^\W*(?:(?:placeholders?|tbd|todo|wip|dummy|stub|lorem|ipsum|n\/a|finding|claim)\W*)+$/i;
+
+const words = (s: string) => s.split(/\s+/).filter((w) => /\w/.test(w)).length;
+
+/** The words that make `text` a stand-in, when they do: a summary that opens as one and is under STAND_IN_WORDS words,
+ * or a claim that is only such words. A real verdict that mentions placeholders, TODOs or WIP records. */
+export function standIn(text: string, kind: "summary" | "claim"): string | undefined {
+  const t = text.trim();
+  if (kind === "claim") return ONLY_STAND_IN.test(t) ? t : undefined;
+  const m = STAND_IN.exec(t);
+  return m && words(t) < STAND_IN_WORDS ? m[0].replace(/^\W+/, "") : undefined;
+}
+
+/** What to send instead, in the refusal of a placeholder verdict. */
+const REAL_VERDICT =
+  `Call report once, when the review is done: summary in ${SUMMARY_MIN} to ${SUMMARY_MAX} characters saying what you checked and what you ` +
+  "found, and findings listing every finding with its severity and claim ([] when there are none). Nothing is recorded until then.";
+
+/**
+ * Refuses a verdict that stands in for the real one: an empty summary, one under SUMMARY_MIN characters or a few words
+ * of stand-in ("Placeholder verdict, the real review follows."), or a finding whose claim is only a stand-in. Recorded, it would read as a clean pass whenever it blocks nothing, and stand when the
+ * real verdict never came.
+ */
+export function refusePlaceholder(v: ReviewVerdict): void {
+  const summary = v.summary.trim();
+  if (summary === "") throw new ToolError("invalid", "summary: empty, so this verdict was not recorded.", REAL_VERDICT);
+  const matched = standIn(summary, "summary");
+  if (matched !== undefined) {
+    throw new ToolError(
+      "invalid",
+      `summary: ${JSON.stringify(headChars(summary, 60))} reads as a stand-in for the verdict: ${JSON.stringify(matched)} in ${words(summary) === 1 ? "a single word" : `only ${words(summary)} words`}, so it was not recorded.`,
+      REAL_VERDICT,
+    );
+  }
+  if ([...summary].length < SUMMARY_MIN) {
+    throw new ToolError(
+      "invalid",
+      `summary: ${[...summary].length} characters (${JSON.stringify(summary)}), under the ${SUMMARY_MIN} a verdict needs, so it was not recorded.`,
+      REAL_VERDICT,
+    );
+  }
+  const stub = v.findings?.findIndex((f) => standIn(f.claim, "claim") !== undefined) ?? -1;
+  if (stub >= 0) {
+    throw new ToolError(
+      "invalid",
+      `findings[${stub}].claim: ${JSON.stringify(headChars(v.findings![stub]!.claim.trim(), 60))} is only a stand-in, so this verdict was not recorded.`,
+      REAL_VERDICT,
+    );
+  }
+}
+
+const headChars = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n).join("")}…` : s);
+
 /** Who is recording: the lead's project and its `by`, and the task when the call comes from a task's session. */
 export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string };
 
@@ -93,8 +157,13 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     return v;
   };
   const summary = raw.summary;
-  if (typeof summary !== "string" || [...summary].length < 1 || [...summary].length > 4000) {
-    throw new ToolError("invalid", "summary: expected text of 1 to 4000 characters");
+  if (typeof summary !== "string" || [...summary].length < 1) throw new ToolError("invalid", `summary: expected text of 1 to ${SUMMARY_MAX} characters`);
+  if ([...summary].length > SUMMARY_MAX) {
+    throw new ToolError(
+      "invalid",
+      `summary: ${[...summary].length} characters, over the ${SUMMARY_MAX} a verdict takes`,
+      "Shorten summary to what you checked and what you found; each finding's detail goes in its own claim and evidence.",
+    );
   }
   const findings = raw.findings == null ? undefined : readFindings(raw.findings);
   const checks = raw.checks == null ? undefined : readChecks(raw.checks);

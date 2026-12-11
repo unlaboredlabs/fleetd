@@ -15,6 +15,7 @@ import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, OAUTH_TOKEN_ENV, opened, providerModels, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
+import { testModel } from "./model_test.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
@@ -80,6 +81,7 @@ export const OPS = [
   "onepassword_test",
   "onepassword_cards",
   "claude_models",
+  "model_test",
   "repo_clone",
   "gh_repo_list",
   "landed_log",
@@ -421,6 +423,13 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         return { kind: "claude_models", models: await providerModels(home, call.provider ?? "claude") };
       } catch (error) {
         return { kind: "claude_models", models: [], error: (error as Error).message };
+      }
+    case "model_test":
+      try {
+        await testModel(home, call.provider, call.model, isRunner() ? undefined : { binary: ctx.claudeBin, env: ctx.runnerEnv() });
+        return { kind: "model_test", ok: true };
+      } catch (error) {
+        return { kind: "model_test", ok: false, error: (error as Error).message };
       }
     case "repo_clone":
       await repoClone(call.addId, call.url, call.dest, (p) => ctx.send({ t: "clone_progress", ...p }));

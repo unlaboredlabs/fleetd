@@ -313,6 +313,8 @@ export function SwitchRow(props: {
   checked: boolean;
   disabled?: boolean | undefined;
   onCheckedChange: (on: boolean) => void;
+  /** A control before the switch (an added model ID's Remove). */
+  before?: ReactNode | undefined;
 }) {
   const id = useId();
   const hintId = `${id}-hint`;
@@ -328,13 +330,16 @@ export function SwitchRow(props: {
       line={props.line}
       lineTone={props.lineTone}
       control={
-        <Toggle
-          id={id}
-          checked={props.checked}
-          disabled={props.disabled}
-          aria-describedby={said(props.hint) ? hintId : undefined}
-          onCheckedChange={props.onCheckedChange}
-        />
+        <>
+          {props.before}
+          <Toggle
+            id={id}
+            checked={props.checked}
+            disabled={props.disabled}
+            aria-describedby={said(props.hint) ? hintId : undefined}
+            onCheckedChange={props.onCheckedChange}
+          />
+        </>
       }
     />
   );

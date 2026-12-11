@@ -280,6 +280,8 @@ export type SessionCall =
   | { op: "vault_import_search"; personId: PersonId; query: string; kinds?: VaultKind[] }
   /** The models the workspace's key for `provider` (default `"claude"`) lists at its endpoint. */
   | { op: "claude_models"; provider?: AiCompany }
+  /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login. */
+  | { op: "model_test"; provider: AiCompany; model: string }
   | { op: "project_worktrees"; projectId: ProjectId }
   /** The checkout's computer image for `setup` (its repo's): one due starts building, `rebuild` builds it again. */
   | { op: "project_image"; projectId: ProjectId; setup: WorktreeSetup; rebuild?: boolean; base?: string }
@@ -400,6 +402,11 @@ export const RESUME_REFUSED = "the session can't resume: ";
 /** What a node's refusal says when the person's own sign-in a session ran on was removed and it may not go on on the
  * workspace's key (`signed_out`): the hub then waits for a sign-in or the key rather than fail the task. */
 export const SIGNED_OUT_MARK = "sign-in this agent ran on was removed";
+/** What a node's refusal says when work on the workspace's Gemini key starts on a machine that holds none (it was
+ * removed, or never came): `signed_out` too, so the hub waits for the key there rather than fail the task. */
+export const KEY_GONE_MARK = "holds no team Gemini key";
+/** Whether a refused start was refused as signed out (SIGNED_OUT_MARK, KEY_GONE_MARK). */
+export const signedOutRefusal = (message: string) => message.includes(SIGNED_OUT_MARK) || message.includes(KEY_GONE_MARK);
 /** How a relative `project_upsert`'s refusal starts when the folder is another project's. */
 export const FOLDER_TAKEN = "folder taken: ";
 /** How a `folder_make`'s refusal starts when the folder holds something. */
@@ -523,6 +530,7 @@ export type SessionOutput =
   | { kind: "vault_import_read"; items: VaultImportRead[]; errors: VaultImportError[] }
   | { kind: "vault_import_found"; items: VaultImportCandidate[]; error?: string }
   | { kind: "claude_models"; models: ApiModel[]; error?: string }
+  | { kind: "model_test"; ok: boolean; error?: string }
   | { kind: "skills"; skills: RepoSkill[] }
   | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
   | ({ kind: "session_copy" } & SessionCopy)

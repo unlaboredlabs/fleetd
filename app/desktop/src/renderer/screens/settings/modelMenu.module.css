@@ -1,0 +1,227 @@
+/* The model menu (ModelMenu.tsx): a field that says the pick, and under it a search over the models switched on, by
+   company, each by its name (a quiet note under it only for one not offered as it is), the reasoning levels at the end of the row under the pointer or the keys.
+   The menu is the app's one kind (Overlay.module.css): the same surface, rows, group labels and tick. */
+
+/* A Select's trigger (Overlay.module.css .trigger), one field wide enough for "GPT-6.2 Sol · xhigh". */
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 260px;
+  min-width: 0;
+  height: var(--field);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-md);
+  background: var(--field-bg);
+  box-shadow: var(--field-shadow);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: default;
+  transition:
+    border-color var(--dur-quick) var(--ease-snap),
+    box-shadow var(--dur-quick) var(--ease-snap);
+}
+.trigger:hover:not(:disabled) {
+  border-color: var(--field-border-hover);
+}
+.trigger:focus-visible,
+.trigger[data-state="open"] {
+  border-color: var(--field-border-focus);
+  outline: none;
+  box-shadow: var(--field-shadow), var(--field-ring);
+}
+.trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.trigger > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--quiet);
+}
+.triggerValue {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What follows the pick's word in the field and the row ("· high", "· Opus 5.5"). */
+.more {
+  color: var(--quiet);
+}
+
+/* The open menu: the search fixed at its top, the list scrolling under it. Doubled to win over the popover's padding. */
+.menu.menu {
+  display: flex;
+  flex-direction: column;
+  width: 460px;
+  max-height: min(480px, var(--radix-popover-content-available-height, 70vh));
+  padding: 0;
+  overflow: hidden;
+}
+
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--menu-edge);
+}
+.search > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--quiet);
+}
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  outline: none;
+}
+.searchInput::placeholder {
+  color: var(--faint);
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+}
+
+/* A company's quiet word over its models (Overlay.module.css .label), with a breath above all but the first. */
+.group {
+  padding: 10px var(--space-2) 4px;
+  color: var(--quiet);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-xs);
+}
+.first {
+  padding-top: 6px;
+}
+.none {
+  padding: var(--space-5) var(--space-3);
+  color: var(--quiet);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+/* A row: its name (over its note), the levels or the chosen level at its end, then the tick's column. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 34px;
+  padding: 4px var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: default;
+  user-select: none;
+}
+.lit {
+  background: var(--selected);
+}
+.words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: var(--leading-md);
+}
+.hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--quiet);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+}
+.off .name {
+  color: var(--quiet);
+}
+.refused {
+  color: var(--danger);
+}
+
+/* The levels the lit row takes (Segmented.module.css, a step smaller): picking one picks the model at it. */
+.levels {
+  flex: none;
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.level {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--quiet);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 22px;
+  white-space: nowrap;
+  cursor: default;
+  transition: color var(--dur-quick) var(--ease-snap);
+}
+.level:hover {
+  color: var(--text);
+}
+.level[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--chip);
+}
+/* The chosen row's level, when the row isn't lit. */
+.levelWord {
+  flex: none;
+  color: var(--quiet);
+  font-size: var(--text-xs);
+}
+.tick {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+}
+.tick > svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (forced-colors: active) {
+  .lit {
+    outline: 1px solid Highlight;
+  }
+  .level[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

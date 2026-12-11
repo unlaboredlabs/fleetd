@@ -623,7 +623,7 @@
       "x-open": true
     },
     "AiModel": {
-      "description": "A model a pick may name (`ai_picks_get`): fleetd's own list, the newest of each family, of connected companies.",
+      "description": "A model a pick may name (`ai_picks_get`): one switched on in Settings › AI, of a connected company.",
       "properties": {
         "company": {
           "$ref": "#/$defs/AiCompany"
@@ -645,6 +645,11 @@
           "description": "Its fast mode: `id` with fast on, its own entry.",
           "type": "boolean"
         },
+        "hint": {
+          "description": "What it is for, in a few plain words: \"best for UI and taste\", \"fast\", \"costly\".",
+          "maxLength": 80,
+          "type": "string"
+        },
         "id": {
           "$ref": "#/$defs/ModelName"
         },
@@ -652,6 +657,11 @@
           "description": "Its short name: \"Opus 5.5\", \"Opus 5.5 Fast\", \"GPT-6.2 Sol\".",
           "maxLength": 80,
           "type": "string"
+        },
+        "off": {
+          "const": true,
+          "description": "Switched off in Settings › AI: listed only because a pick still names it, which keeps running on it.",
+          "type": "boolean"
         },
         "refused": {
           "description": "Claude refused it, in Claude's words: Auto skips it, and a pin on it runs the runner's own model.",
@@ -667,6 +677,26 @@
       ],
       "type": "object"
     },
+    "AiModelAddInput": {
+      "description": "Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked.",
+      "properties": {
+        "company": {
+          "$ref": "#/$defs/AiCompany"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName",
+          "description": "The provider's own ID: `claude-…`, `gemini-…` or `antigravity/…`, `gpt-…` or `openai/…`."
+        }
+      },
+      "required": [
+        "company",
+        "model"
+      ],
+      "type": "object"
+    },
+    "AiModelAddOutput": {
+      "$ref": "#/$defs/AiModelsGetOutput"
+    },
     "AiModelRef": {
       "description": "A model, fast or not.",
       "properties": {
@@ -680,6 +710,174 @@
       },
       "required": [
         "model"
+      ],
+      "type": "object"
+    },
+    "AiModelRemoveInput": {
+      "description": "Remove a model ID a person added; fleetd's own and a live list's stay and are switched off instead.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelName"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "AiModelRemoveOutput": {
+      "$ref": "#/$defs/AiModelsGetOutput"
+    },
+    "AiModelSetInput": {
+      "description": "Switch one model on or off (Settings › AI).",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "fast": {
+          "const": true,
+          "description": "Its fast mode's entry.",
+          "type": "boolean"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName"
+        }
+      },
+      "required": [
+        "enabled",
+        "model"
+      ],
+      "type": "object"
+    },
+    "AiModelSetOutput": {
+      "$ref": "#/$defs/AiModelsGetOutput"
+    },
+    "AiModelSource": {
+      "description": "Where a company's list comes from: its live models list (a workspace key's), else fleetd's own.",
+      "enum": [
+        "live",
+        "fallback"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "AiModelsCompany": {
+      "description": "One company's models in Settings › AI.",
+      "properties": {
+        "company": {
+          "$ref": "#/$defs/AiCompany"
+        },
+        "connected": {
+          "description": "The workspace runs it: a workspace key, someone's own plan or sign-in, or a machine's login (Claude).",
+          "type": "boolean"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/AiModelsEntry"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/AiModelSource"
+        }
+      },
+      "required": [
+        "company",
+        "connected",
+        "models",
+        "source"
+      ],
+      "type": "object"
+    },
+    "AiModelsEntry": {
+      "description": "One model of a company's list in Settings › AI (`ai_models_get`).",
+      "properties": {
+        "custom": {
+          "const": true,
+          "description": "A person added it (Add a model ID): it can be removed.",
+          "type": "boolean"
+        },
+        "defaultEffort": {
+          "$ref": "#/$defs/Effort",
+          "description": "The level a pin starts at."
+        },
+        "efforts": {
+          "description": "The reasoning levels it takes, lowest first.",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          },
+          "maxItems": 5,
+          "type": "array"
+        },
+        "enabled": {
+          "description": "On: the pickers, the lead's Models list and Auto may use it.",
+          "type": "boolean"
+        },
+        "fast": {
+          "const": true,
+          "description": "Its fast mode: `id` with fast on, its own entry.",
+          "type": "boolean"
+        },
+        "hint": {
+          "description": "What it is for, in a few plain words.",
+          "maxLength": 80,
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/ModelName"
+        },
+        "name": {
+          "description": "Its short name: \"Opus 5.5\", \"Gemini 2.5 Pro\".",
+          "maxLength": 80,
+          "type": "string"
+        },
+        "pinned": {
+          "const": true,
+          "description": "A workspace's or a bot's Leads or Agents pick names it.",
+          "type": "boolean"
+        },
+        "refused": {
+          "description": "Claude refused it, in Claude's words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "defaultEffort",
+        "efforts",
+        "enabled",
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AiModelsGetInput": {
+      "type": "object"
+    },
+    "AiModelsGetOutput": {
+      "properties": {
+        "canEdit": {
+          "description": "The caller may switch models and add or remove model IDs: an owner or admin.",
+          "type": "boolean"
+        },
+        "companies": {
+          "description": "Claude, Google, OpenAI, in that order, connected or not.",
+          "items": {
+            "$ref": "#/$defs/AiModelsCompany"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "canEdit",
+        "companies"
       ],
       "type": "object"
     },
@@ -768,7 +966,7 @@
           "description": "The workspace's Leads pick."
         },
         "models": {
-          "description": "What a pick may name: connected companies' models, the newest of each family.",
+          "description": "What a pick may name: connected companies' models switched on, then any switched off that a pick still names (`off`).",
           "items": {
             "$ref": "#/$defs/AiModel"
           },
@@ -9975,6 +10173,30 @@
         "agents_list.output": {
           "$ref": "#/$defs/AgentsListOutput"
         },
+        "ai_model_add.input": {
+          "$ref": "#/$defs/AiModelAddInput"
+        },
+        "ai_model_add.output": {
+          "$ref": "#/$defs/AiModelAddOutput"
+        },
+        "ai_model_remove.input": {
+          "$ref": "#/$defs/AiModelRemoveInput"
+        },
+        "ai_model_remove.output": {
+          "$ref": "#/$defs/AiModelRemoveOutput"
+        },
+        "ai_model_set.input": {
+          "$ref": "#/$defs/AiModelSetInput"
+        },
+        "ai_model_set.output": {
+          "$ref": "#/$defs/AiModelSetOutput"
+        },
+        "ai_models_get.input": {
+          "$ref": "#/$defs/AiModelsGetInput"
+        },
+        "ai_models_get.output": {
+          "$ref": "#/$defs/AiModelsGetOutput"
+        },
         "ai_picks_get.input": {
           "$ref": "#/$defs/AiPicksGetInput"
         },
@@ -11491,6 +11713,14 @@
         "agent_work.output",
         "agents_list.input",
         "agents_list.output",
+        "ai_model_add.input",
+        "ai_model_add.output",
+        "ai_model_remove.input",
+        "ai_model_remove.output",
+        "ai_model_set.input",
+        "ai_model_set.output",
+        "ai_models_get.input",
+        "ai_models_get.output",
         "ai_picks_get.input",
         "ai_picks_get.output",
         "ai_picks_set.input",

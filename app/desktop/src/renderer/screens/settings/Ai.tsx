@@ -4,7 +4,7 @@
 // your own plan, Use an API key beside it as a quiet link (the workspace's key, an admin's), and once connected a menu
 // for the rest. Whether members' work may run on the key is a check in that menu. A form opens in place under its row.
 // Get started and the setup guide show the same rows (CompanyList). Under them Models: what leads and agents think with
-// (Models.tsx).
+// (Models.tsx), and the models each company offers, switched on or off (AiModels.tsx).
 import { Check, MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
@@ -23,6 +23,7 @@ import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
+import { AiModels } from "./AiModels";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -109,6 +110,7 @@ export function AiPage() {
           <CompanyList />
         </SettingsSection>
         {live ? <WorkspaceModels /> : null}
+        {live ? <AiModels /> : null}
       </div>
     </div>
   );
@@ -375,7 +377,7 @@ function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "
       (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
       (e: unknown) => errorText(e),
     );
-    if (failed === null) refetch([read, "model_accounts_get", "setup_list"]);
+    if (failed === null) refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]);
     return failed;
   };
 }
@@ -683,7 +685,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's Gemini API key?",
                 description: "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
                 action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list"]))),
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
               }),
           },
         ]
@@ -780,7 +782,7 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
                 title: "Remove the workspace's OpenAI API key?",
                 description: "Each machine forgets it. Agents on OpenAI run on their person's ChatGPT sign-in from their next start.",
                 action: "Remove",
-                onRemove: () => hubCall("openai_key_remove", {}).then(() => (row.setTried(undefined), refetch(["openai_status", "model_accounts_get", "setup_list"]))),
+                onRemove: () => hubCall("openai_key_remove", {}).then(() => (row.setTried(undefined), refetch(["openai_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get"]))),
               }),
           },
         ]

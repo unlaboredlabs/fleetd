@@ -155,6 +155,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's Restart lead goes once its lead
   // started again (ai_picks_get's leadRestarting). Older apps' profile lists follow the same changes.
   if (type === "ai_picks.changed" || type === "lead.started") out.push({ tool: "ai_picks_get" });
+  // A model switched on or off, or a model ID added, in Settings › AI: its lists, and the menus that offer them.
+  if (type === "ai_models.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_picks_get" });
   if (type === "lead.started" || type === "project.settings" || type === "ai_picks.changed") out.push({ tool: "profiles_list" });
   // A vault item made, changed, moved or deleted, or used (an audit row): the Vault's lists, the open item and its
   // activity; a card's label shows in Payments too.
