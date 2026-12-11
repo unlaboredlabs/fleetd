@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, isBotRelay, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, withScreens, type ThreadRow } from "./chatView";
+import { answersOf, attachmentBubbles, bubbles, foldPictures, isBotRelay, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -169,5 +169,29 @@ describe("bot relays", () => {
     expect(runs(rows)).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g:g*", "h:g"]);
     // A screen card landing between two of them breaks their run too.
     expect(runs(withScreens(rows, [{ id: "S", at: "2026-12-07T10:06:30Z" }], false))).toEqual(["a:a*", "b:a", "c:a", "d", "e", "f", "g", "screen:S", "h"]);
+  });
+});
+
+describe("Several pictures in a message", () => {
+  const image = (n: number) => ({ kind: "image" as const, attachmentId: `a${String(n)}`, name: `shot-${String(n)}.png` });
+
+  it("fold into one strip where two or more run together, a quote over one ending the run", () => {
+    const text = { kind: "text" as const, text: "Here:" };
+    const items = [text, image(1), image(2), image(3), image(4), text, image(5)];
+    const folded = foldPictures(items, (b) => b, (b) => b === items[4]);
+    expect(folded.map((f) => [f.n, f.strip?.map((p) => p.attachmentId)])).toEqual([
+      [0, undefined],
+      [1, ["a1", "a2", "a3"]],
+      [4, undefined],
+      [5, undefined],
+      [6, undefined],
+    ]);
+  });
+
+  it("sent with a message fold only when two or more are pictures, the other files apart", () => {
+    const file = { attachmentId: "f", name: "tests.log", mime: "text/plain", bytes: 1 };
+    const pic = (n: number) => ({ attachmentId: `a${String(n)}`, name: `shot-${String(n)}.png`, mime: "image/png", bytes: 1 });
+    expect(sentStrip(attachmentBubbles({ attachments: [pic(1), file] }))).toBeUndefined();
+    expect(sentStrip(attachmentBubbles({ attachments: [pic(1), file, pic(2)] }))?.map((p) => p.attachmentId)).toEqual(["a1", "a2"]);
   });
 });

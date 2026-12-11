@@ -29,7 +29,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { botNamed, chatItems, emptyChat, holds, pickTransientStatus, replied, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -66,7 +66,7 @@ import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { HoldMenu } from "../ui/HoldMenu";
 import { ArtifactLinks, Grid, Markdown } from "../ui/Markdown";
-import { FileBubble, ImageBubble, ImageViewer, type OpenedImage } from "../ui/Media";
+import { FileBubble, ImageBubble, ImageStrip, ImageViewer, type OpenedImage } from "../ui/Media";
 import { shareFile } from "../shareFile";
 import { RevealArea, Revealed } from "../ui/Reveal";
 import type { MenuItem } from "../ui/Menu";
@@ -1320,12 +1320,7 @@ const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, acti
     const when = fullTime(row.item.at);
     const who = agentName(row.item.message);
     const said = { who, at: bubbleTime(row.item.at) };
-    const media =
-      files.length === 0
-        ? null
-        : files.map((b, i) => (
-            <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={more} />
-          ));
+    const media = files.length === 0 ? null : <SentFiles files={files} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={more} />;
     const relay = (
       <BotRelayRow
         item={row.item}
@@ -1596,13 +1591,17 @@ function ItemView({
             {retry ? <NotSent chatKey={chatKey} id={item.id} note={note} /> : null}
           </View>
         )}
-        {files.map((b, i) => (
-          // Each in a view of its own, the last's holding the mark of a slow send: one tree from sending to sent.
-          <View key={i}>
-            <MediaView bubble={b} chatKey={chatKey} mine actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={messageId === undefined ? undefined : moreActions(actions, messageId, pinned)} />
-            {i === files.length - 1 ? <SendWait state={item.state} at={item.at} /> : null}
-          </View>
-        ))}
+        <SentFiles
+          files={files}
+          chatKey={chatKey}
+          mine
+          actions={actions}
+          when={when}
+          said={said}
+          target={messageId === undefined ? undefined : { id: messageId, part: 0, who }}
+          more={messageId === undefined ? undefined : moreActions(actions, messageId, pinned)}
+          wait={<SendWait state={item.state} at={item.at} />}
+        />
         {mentionOrigin !== undefined ? (
           <MentionOriginLine origin={mentionOrigin} align="right" onOpen={actions.openBot} />
         ) : sentToBots.length > 0 ? (
@@ -1639,9 +1638,7 @@ function ItemView({
     return (
       <View style={[styles.them, gap]}>
         {streamView}
-        {files.map((b, i) => (
-          <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={undefined} />
-        ))}
+        <SentFiles files={files} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={undefined} />
       </View>
     );
   }
@@ -1650,9 +1647,19 @@ function ItemView({
   const said = { who, at: bubbleTime(item.at) };
   const parts = partBubbles(item);
   const more = messageId === undefined ? undefined : moreActions(actions, messageId, pinned);
-  const shown = parts.map(({ bubble: b, part }, i) => {
-        // The person's message this bubble answers, over its first bubble: only where the hub kept one.
-        const answers = i > 0 && parts[i - 1]?.part === part ? undefined : answersOf(item.message, part);
+  // The person's message a bubble answers, over its part's first bubble: only where the hub kept one.
+  const answersAt = (i: number) => (i > 0 && parts[i - 1]?.part === parts[i]?.part ? undefined : answersOf(item.message, parts[i]?.part ?? 0));
+  const folded = foldPictures(
+    parts.map((p, i) => ({ ...p, i })),
+    (p) => p.bubble,
+    (p) => answersAt(p.i) !== undefined,
+  );
+  const shown = folded.map(({ item: { bubble: b, i }, strip }) => {
+        const answers = answersAt(i);
+        if (strip !== undefined)
+          return (
+            <StripView key={i} pictures={strip} chatKey={chatKey} actions={actions} when={when} said={said} mine={false} target={messageId === undefined ? undefined : { id: messageId, part: i, who }} more={more} />
+          );
         return (
           <BubbleView
             key={i}
@@ -1673,9 +1680,7 @@ function ItemView({
           />
         );
       });
-  const media = files.map((b, i) => (
-    <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={more} />
-  ));
+  const media = <SentFiles files={files} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={more} />;
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
   const linked = item.author === "human" || !item.text.includes("artifact:") ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
@@ -2002,6 +2007,56 @@ function MediaView({
     >
       {view(false)}
     </HoldMenu>
+  );
+}
+
+/** Several pictures as one strip (ui/Media.tsx); held, it lifts with Reply. A tile opens the viewer on its picture. */
+function StripView({
+  pictures,
+  chatKey,
+  mine,
+  actions,
+  when,
+  target,
+  more,
+  said,
+}: {
+  pictures: readonly Picture[];
+  chatKey: Key;
+  mine: boolean;
+  actions: ThreadActions;
+  when: string;
+  target?: { id: string; part: number; who: string } | undefined;
+  more?: readonly MenuItem[] | undefined;
+  said: Said;
+}) {
+  const what = `${String(pictures.length)} photos`;
+  const menu: MenuItem[] = [...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: `Photos: ${what}` }) }]), ...(more ?? [])];
+  const view = (held: boolean) => <ImageStrip chatKey={chatKey} images={pictures} onOpen={held ? () => undefined : actions.openImage} />;
+  return (
+    <HoldMenu items={menu} title={when} radius={BUBBLE_RADIUS} align={mine ? "right" : "left"} preview={() => view(true)} accessibilityLabel={bubbleLabel(said.who, what, said.at)}>
+      {view(false)}
+    </HoldMenu>
+  );
+}
+
+/**
+ * What was sent with a message: two or more pictures as one strip ahead of the other files, one picture as itself.
+ * Each in a view of its own, the last's holding `wait` (the mark of a slow send): one tree from sending to sent.
+ */
+function SentFiles({ files, wait, ...rest }: { files: readonly BubbleData[]; wait?: ReactNode; chatKey: Key; mine: boolean; actions: ThreadActions; when: string; target?: { id: string; part: number; who: string } | undefined; more?: readonly MenuItem[] | undefined; said: Said }) {
+  const strip = sentStrip(files);
+  const loose = strip === undefined ? files : files.filter((b) => b.kind !== "image");
+  const shown: ReactNode[] = [...(strip === undefined ? [] : [<StripView key="strip" pictures={strip} {...rest} />]), ...loose.map((b, i) => <MediaView key={`f${String(i)}`} bubble={b} {...rest} />)];
+  return (
+    <>
+      {shown.map((node, i) => (
+        <View key={i}>
+          {node}
+          {i === shown.length - 1 ? wait : null}
+        </View>
+      ))}
+    </>
   );
 }
 
