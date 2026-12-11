@@ -71,10 +71,25 @@ export const TEST_MAX = 8000;
 export const SUMMARY_MIN = 40;
 export const SUMMARY_MAX = 4000;
 
-// A summary or claim that says it stands in for the real one. Only its opening words, or a phrase no real summary
-// uses, so a review of placeholder text in the code still records.
-const PLACEHOLDER =
-  /^\W*(?:placeholders?|tbd|todo|wip|dummy|lorem ipsum)\b|\bplaceholder (?:verdict|summary|review|report|finding)s?\b|\b(?:real|actual|full|final) (?:verdict|summary|review|report) (?:follows|to follow|comes? later|coming)\b/i;
+/** The fewest words a summary that opens as a stand-in ("Placeholder verdict, the real review follows.") needs to be
+ * taken as a real one: a real summary that names placeholders, TODOs or WIP in the code says more than this. */
+export const STAND_IN_WORDS = 8;
+
+// Words that stand in for a verdict: at a summary's start, or a phrase saying the real one comes later.
+const STAND_IN = /^\W*(?:placeholders?|tbd|todo|wip|dummy|stub|lorem ipsum)\b|\bplaceholder (?:verdict|summary|review|report|finding)s?\b|\b(?:real|actual|full|final) (?:verdict|summary|review|report) (?:follows|to follow|comes? later|coming)\b/i;
+// A claim that is nothing but stand-in words ("PLACEHOLDER", "TODO: finding").
+const ONLY_STAND_IN = /^\W*(?:(?:placeholders?|tbd|todo|wip|dummy|stub|lorem|ipsum|n\/a|finding|claim)\W*)+$/i;
+
+const words = (s: string) => s.split(/\s+/).filter((w) => /\w/.test(w)).length;
+
+/** The words that make `text` a stand-in, when they do: a summary that opens as one and is under STAND_IN_WORDS words,
+ * or a claim that is only such words. A real verdict that mentions placeholders, TODOs or WIP records. */
+export function standIn(text: string, kind: "summary" | "claim"): string | undefined {
+  const t = text.trim();
+  if (kind === "claim") return ONLY_STAND_IN.test(t) ? t : undefined;
+  const m = STAND_IN.exec(t);
+  return m && words(t) < STAND_IN_WORDS ? m[0].replace(/^\W+/, "") : undefined;
+}
 
 /** What to send instead, in the refusal of a placeholder verdict. */
 const REAL_VERDICT =
@@ -82,14 +97,20 @@ const REAL_VERDICT =
   "found, and findings listing every finding with its severity and claim ([] when there are none). Nothing is recorded until then.";
 
 /**
- * Refuses a verdict that stands in for the real one: a summary under SUMMARY_MIN characters or worded as a placeholder,
- * or a finding whose claim is. Recorded, it would read as a clean pass whenever it blocks nothing, and stand when the
+ * Refuses a verdict that stands in for the real one: an empty summary, one under SUMMARY_MIN characters or a few words
+ * of stand-in ("Placeholder verdict, the real review follows."), or a finding whose claim is only a stand-in. Recorded, it would read as a clean pass whenever it blocks nothing, and stand when the
  * real verdict never came.
  */
 export function refusePlaceholder(v: ReviewVerdict): void {
   const summary = v.summary.trim();
-  if (summary === "" || PLACEHOLDER.test(summary)) {
-    throw new ToolError("invalid", `summary: ${JSON.stringify(headChars(summary, 60))} reads as a placeholder, so this verdict was not recorded.`, REAL_VERDICT);
+  if (summary === "") throw new ToolError("invalid", "summary: empty, so this verdict was not recorded.", REAL_VERDICT);
+  const matched = standIn(summary, "summary");
+  if (matched !== undefined) {
+    throw new ToolError(
+      "invalid",
+      `summary: ${JSON.stringify(headChars(summary, 60))} reads as a stand-in for the verdict: ${JSON.stringify(matched)} in ${words(summary) === 1 ? "a single word" : `only ${words(summary)} words`}, so it was not recorded.`,
+      REAL_VERDICT,
+    );
   }
   if ([...summary].length < SUMMARY_MIN) {
     throw new ToolError(
@@ -98,9 +119,13 @@ export function refusePlaceholder(v: ReviewVerdict): void {
       REAL_VERDICT,
     );
   }
-  const stub = v.findings?.findIndex((f) => PLACEHOLDER.test(f.claim.trim()) && [...f.claim.trim()].length < SUMMARY_MIN) ?? -1;
+  const stub = v.findings?.findIndex((f) => standIn(f.claim, "claim") !== undefined) ?? -1;
   if (stub >= 0) {
-    throw new ToolError("invalid", `findings[${stub}].claim: ${JSON.stringify(v.findings![stub]!.claim.trim())} reads as a placeholder, so this verdict was not recorded.`, REAL_VERDICT);
+    throw new ToolError(
+      "invalid",
+      `findings[${stub}].claim: ${JSON.stringify(headChars(v.findings![stub]!.claim.trim(), 60))} is only a stand-in, so this verdict was not recorded.`,
+      REAL_VERDICT,
+    );
   }
 }
 
