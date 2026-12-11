@@ -45,10 +45,13 @@ import { switches } from "../projects/models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
+import { cheapHelpersOn } from "../project_lead/store.ts";
+import { LADDER_MODEL, routineProfile } from "./ladder.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
 import { taskSetup } from "../projects/settings.ts";
+import { CHECKER_TOOLS } from "../reviews/screens_rules.ts";
 import { store } from "../store/hub_store.ts";
 import { changeRecords } from "../train/index.ts";
 import { parsePrUrl } from "../train/records.ts";
@@ -178,6 +181,11 @@ export interface TaskPorts {
   refreshModels?(): Promise<void>;
   /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
   spawnProfile(r: ProjectRef, ask: SpawnAsk): string;
+  /**
+   * The ladder's next step for a routine task of `r` on `profile` (tasks/ladder.ts): the bot's Agents pick while its
+   * cheap-helpers switch is on and it runs on the first step, else undefined.
+   */
+  climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
   wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
@@ -258,8 +266,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 
     launch: (m, request) =>
       call(async () => {
-        // A new worktree is set up first, by a node that can, with its repo's commands.
-        const setup = request.worktree && link(hub).can(m, CAP_WORKTREE_SETUP) ? taskSetup(hub, request.projectRef, request.repoId) : undefined;
+        // A new worktree is set up first, by a node that can, with its repo's commands; a check on screens's build after.
+        const canSetup = request.worktree !== undefined && link(hub).can(m, CAP_WORKTREE_SETUP);
+        const repoSetup = canSetup ? taskSetup(hub, request.projectRef, request.repoId) : undefined;
+        const build = canSetup ? request.screens?.build : undefined;
+        const setup = build !== undefined ? { ...repoSetup, commands: [...(repoSetup?.commands ?? []), build] } : repoSetup;
         // The checkout it runs in, where its order's GitHub token goes.
         const on: ProjectRef = { machineId: m, projectId: request.projectId };
         let prompt = request.prompt;
@@ -279,8 +290,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ? undefined
             : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
-        // Its order's GitHub token (D187); a writer that can't have its starter's isn't run on the machine's login.
-        if (request.orderId !== undefined) {
+        // Its order's GitHub token (D187); a writer that can't have its starter's isn't run on the machine's login. A check
+        // on screens has no use for it.
+        if (request.orderId !== undefined && request.screens === undefined) {
           try {
             const pending = await deliverAtLaunch(hub, request.projectRef, request.orderId, request.repoId, request.kind === "write", on);
             if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
@@ -313,6 +325,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ...(onepassword !== undefined ? { onepassword } : {}),
             ...(request.place !== undefined ? { place: request.place } : {}),
             ...(request.size !== undefined ? { size: request.size } : {}),
+            // A check on screens works through its desktop alone: no shell, no files, no code.
+            ...(request.screens !== undefined ? { onlyTools: CHECKER_TOOLS, desktopStart: request.screens.start } : {}),
           },
         );
       }),
@@ -428,6 +442,17 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       await refreshServed(hub, { waitMs: SERVED_SPAWN_WAIT_MS });
     },
     spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
+    climbProfile: (r, profile) => {
+      // Off, a bot's tasks end as they always have, whatever model a lead named.
+      if (!cheapHelpersOn(hub.db.conn, r) || modelOf(hub, r, profile) !== LADDER_MODEL) return undefined;
+      try {
+        const up = profileFor(hub.db.conn, runsOn(hub, r, "agents"), isoMs(hub.clock.now()));
+        return modelOf(hub, r, up) === LADDER_MODEL ? undefined : up;
+      } catch (error) {
+        console.warn(`tasks: the ladder's next step not read (${r.projectId}):`, error);
+        return undefined;
+      }
+    },
     wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
@@ -492,10 +517,11 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 }
 
 /**
- * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a lead's profile
- * from before Settings › AI, when it names no model, on it while the workspace has it; else what `resolveRunsOn` says.
+ * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a routine job the
+ * ladder's first step while its bot's switch is on (tasks/ladder.ts); a lead's profile from before Settings › AI, when
+ * it names no model, on it while the workspace has it; else what `resolveRunsOn` says, made when no profile has its
+ * model and level yet.
  */
-/** The profile a spawn runs on (`resolveRunsOn`), made when no profile has its model and level yet. */
 export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   const listed = cachedServed(hub);
   const models = offered(hub, listed);
@@ -512,6 +538,10 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
       if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     }
     return ask.reviewProfile;
+  }
+  if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined) {
+    const routine = routineProfile(hub.db.conn, r, models, isoMs(hub.clock.now()));
+    if (routine !== undefined) return routine;
   }
   const legacy = ask.kind !== "review" && ask.model === undefined && ask.reasoning === undefined ? ask.profile : undefined;
   const legacyProfile = legacy !== undefined ? profiles(hub).byName(legacy) : undefined;

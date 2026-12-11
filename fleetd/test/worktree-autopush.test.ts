@@ -136,33 +136,23 @@ describe("worktree autopush", () => {
   });
 
   test("canPushFromBox rejects a hosted box paused mid-rebase or on another branch", async () => {
-    const { bare, work: nodeClone } = await initRepoWithBareRemote();
-    const branch = "fleetd/task-rebase-guard";
-    await git(nodeClone, ["checkout", "-b", branch]);
-    writeFileSync(join(nodeClone, "shared.txt"), "task commit 1\n");
-    await git(nodeClone, ["add", "shared.txt"]);
-    await git(nodeClone, ["commit", "-m", "task 1"]);
-    writeFileSync(join(nodeClone, "shared.txt"), "task commit 2\n");
-    await git(nodeClone, ["add", "shared.txt"]);
-    await git(nodeClone, ["commit", "-m", "task 2"]);
-    expect(await pushTaskBranch(nodeClone, branch)).toBe("pushed");
-
-    // Push a conflicting commit on main.
-    const mainClone = tempDir("fleetd-autopush-main-");
-    await git(mainClone, ["clone", "--branch", "main", bare, "."]);
-    await git(mainClone, ["config", "user.email", "test@fleetd.dev"]);
-    await git(mainClone, ["config", "user.name", "Fleetd Test"]);
-    writeFileSync(join(mainClone, "shared.txt"), "conflicting main\n");
-    await git(mainClone, ["add", "shared.txt"]);
-    await git(mainClone, ["commit", "-m", "main conflict"]);
-    await git(mainClone, ["push", "origin", "main"]);
-
-    // Hosted box clone of the task branch pauses mid-rebase against origin/main.
+    // The box's clone as one repository: its task branch and a main it conflicts with, as a fetch of origin/main
+    // leaves them (no remote: the check reads only the clone's own state).
     const boxClone = tempDir("fleetd-autopush-box-");
-    await git(boxClone, ["clone", "--branch", branch, bare, "."]);
+    const branch = "fleetd/task-rebase-guard";
+    await git(boxClone, ["init", "--initial-branch=main"]);
     await git(boxClone, ["config", "user.email", "test@fleetd.dev"]);
     await git(boxClone, ["config", "user.name", "Fleetd Test"]);
-    await git(boxClone, ["fetch", "origin", "main"]);
+    writeFileSync(join(boxClone, "shared.txt"), "init\n");
+    await git(boxClone, ["add", "shared.txt"]);
+    await git(boxClone, ["commit", "-m", "initial"]);
+    await git(boxClone, ["checkout", "-b", branch]);
+    writeFileSync(join(boxClone, "shared.txt"), "task commit\n");
+    await git(boxClone, ["commit", "-am", "task"]);
+    await git(boxClone, ["checkout", "main"]);
+    writeFileSync(join(boxClone, "shared.txt"), "conflicting main\n");
+    await git(boxClone, ["commit", "-am", "main conflict"]);
+    await git(boxClone, ["checkout", branch]);
 
     const localBox: BoxFs = {
       run: async ({ argv, env }) => {
@@ -182,7 +172,7 @@ describe("worktree autopush", () => {
     expect(await canPushFromBox(localBox, { cwd: boxClone, branch, env: {} })).toBe(true);
 
     // Start a conflicting rebase: paused mid-rebase must be rejected.
-    const rebaseFailed = await git(boxClone, ["rebase", "origin/main"]).then(
+    const rebaseFailed = await git(boxClone, ["rebase", "main"]).then(
       () => false,
       () => true,
     );

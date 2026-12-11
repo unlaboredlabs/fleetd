@@ -678,7 +678,7 @@
       "type": "object"
     },
     "AiModelAddInput": {
-      "description": "Add a model ID (Settings › AI): one of a company's, saved once one tiny call on it worked.",
+      "description": "Add a model ID (Settings › AI): one of a company's, saved once its key's models list names it or one tiny call on it worked.",
       "properties": {
         "company": {
           "$ref": "#/$defs/AiCompany"
@@ -17655,6 +17655,10 @@
     },
     "ProjectSetInput": {
       "properties": {
+        "cheapHelpers": {
+          "description": "Its cheap-helpers switch, off by default: its routine jobs (rebases, conflict fixes, repeat reviews, PR text) start on Sonnet and move up to its Agents pick on a failure. It turns on only while Sonnet 5.5 is switched on in Settings › AI. An owner's or admin's key only; absent: unchanged.",
+          "type": "boolean"
+        },
         "leadDefault": {
           "description": "Drop its lead's own profile: its lead switches back to the hub's lead profile at its next idle moment.",
           "type": "boolean"

@@ -1,9 +1,11 @@
 // Host-side monitor (`mcp__fleetd__monitor`): arms a background command over FLEETD_MONITOR_SOCK and wakes an ACP
 // agent (Antigravity / fx.sh) with a new turn when it prints a line or exits, with no timers or sleeps.
 import { afterEach, describe, expect, test } from "bun:test";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
 import { marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
@@ -22,6 +24,26 @@ function tempDir(): string {
   const d = mkdtempSync(join(tmpdir(), "fleetd-host-mon-"));
   dirs.push(d);
   return d;
+}
+
+/** A child process the test drives: its `exit`, its output and its `close`, in the order a test needs. */
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    pid: undefined,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    /** Writes `last` to stdout, closes both pipes, then emits `close` as Node does once they have. */
+    async finish(last: string) {
+      const closed = Promise.all([once(child.stdout, "close"), once(child.stderr, "close")]);
+      child.stdout.end(last);
+      child.stderr.end();
+      child.stdout.resume();
+      child.stderr.resume();
+      await closed;
+      child.emit("close", 0, null);
+    },
+  });
+  return child;
 }
 
 describe("host monitor", () => {
@@ -98,6 +120,48 @@ describe("host monitor", () => {
     expect(armed.ok).toBe(true);
     await woke;
     expect(wakes[0]).toContain('Monitor "silent job" exited (code 0)');
+  });
+
+  test("a command that exits before its last line is read wakes with that line", async () => {
+    // Node may fire a child's `exit` before its stdout's last `data`: the pre-push check's monitor prints its
+    // result line (`check.sh: pushable …`) as it exits, and the writer must be woken with it.
+    const dir = tempDir();
+    const wakes: string[] = [];
+    const child = fakeChild();
+    const monitors = new HostMonitors({ env: process.env, marker: "test-marker-late", cwd: dir, dir, onWake: (t) => wakes.push(t), spawn: () => child as never });
+    cleanups.push(() => monitors.stop());
+
+    expect(monitors.arm({ command: "scripts/check.sh --wait", description: "pre-push check" }).ok).toBe(true);
+    child.emit("exit", 0, null);
+    await child.finish("check.sh: pushable abc123\n");
+    expect(wakes).toEqual(['Monitor "pre-push check" output:\ncheck.sh: pushable abc123']);
+  });
+
+  test("a command that exits leaving a background process on its output still wakes", async () => {
+    // `server & exit`: the server keeps the output pipe open, so no `close` comes; the exit still wakes the agent.
+    const dir = tempDir();
+    const wakes: string[] = [];
+    let resolveWake!: () => void;
+    const woke = new Promise<void>((r) => (resolveWake = r));
+    const child = fakeChild();
+    const monitors = new HostMonitors({
+      env: process.env,
+      marker: "test-marker-held",
+      cwd: dir,
+      dir,
+      stdioGraceMs: 0,
+      onWake: (t) => {
+        wakes.push(t);
+        resolveWake();
+      },
+      spawn: () => child as never,
+    });
+    cleanups.push(() => monitors.stop());
+
+    expect(monitors.arm({ command: "server >/dev/null &", description: "start server" }).ok).toBe(true);
+    child.emit("exit", 0, null);
+    await woke;
+    expect(wakes).toEqual(['Monitor "start server" exited (code 0).']);
   });
 
   test("monitor commands source CLAUDE_ENV_FILE so bot variables reach them without workspace creds", async () => {

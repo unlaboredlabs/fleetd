@@ -377,3 +377,40 @@ test("a run queued behind a waiting permission is preserved when the session die
     rmSync(agyLog, { force: true });
   }
 });
+
+test("an agent kept to a few tools, as a screen check's checker is, has every other tool refused on agy, even at full access", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  // What fleetd answered agy's permission asks (fake-agy logs every line it gets).
+  const answered = () =>
+    readFileSync(agyLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((m) => String(m.id).startsWith("perm-"))
+      .map((m) => m.result?.outcome?.optionId as string);
+  const run = async (sessionId: string, only: boolean) => {
+    writeFileSync(agyLog, "");
+    await ok("launch", {
+      sessionId,
+      projectId: "p1",
+      runtimeMode: "full-access",
+      workspace: { type: "root" },
+      prompt: "cmd cat app/desktop/src/main/index.ts",
+      runId: `${sessionId}-1`,
+      profile: "gemini",
+      model: "gemini-4-neon",
+      effort: "high",
+      ...(only ? { allowedTools: ["mcp__fleetd__session_start", "mcp__fleetd__desktop", "mcp__fleetd__session_end", "mcp__fleetd__report"], allowedOnly: true } : {}),
+    });
+    await until(`${sessionId}'s turn ends`, () => summary(sessionId)?.latestRun?.status === "completed");
+    return answered();
+  };
+  try {
+    expect(await run("all-tools", false)).toEqual(["allow"]);
+    expect(await run("four-tools", true)).toEqual(["deny"]);
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(agyLog, { force: true });
+  }
+});

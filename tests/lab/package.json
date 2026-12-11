@@ -10,7 +10,10 @@
     "lab": "node testLab.ts",
     "factory": "node factory/run.ts",
     "record-fixtures": "node failure/recordFixtures.ts",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "bench": "node bench/bench.ts",
+    "bench:freeze": "node bench/freeze.ts",
+    "bench:test": "node --test bench/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",

@@ -1,14 +1,16 @@
 // The chat's Artifacts (W367). artifacts-published: storefront's chat, where its sweep agent published a dependency
 // sweep twice (Markdown; version 2 is the newest) and the lead a chart of build times (HTML, drawn by its own script);
 // the lead's messages link them, bare and titled, each showing its card in the bubble; the tab lists two files sent in
-// the chat under them. artifacts-none: a hub that serves
-// Artifacts, none published yet.
+// the chat under them. artifacts-report: a Markdown report drawn with every report block (charts, tiles, a heatmap, a
+// diagram, checks) and one bad block shown as a table; the lead's last message has a chat chart block, drawn by the
+// same chart.
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import { type Draft, writeChat } from "../kit/chat.ts";
 import { at } from "../kit/ids.ts";
 import { AGENT } from "../agents/route.ts";
 import { BUILD_TIMES_HTML } from "./chart.ts";
+import { REPORT_MD } from "./report.ts";
 
 const STOREFRONT = { machineId: AGENT.machineId, projectId: AGENT.projectId };
 const SWEEPER = "Sweep the dependencies";
@@ -95,6 +97,28 @@ const published = (base: Fixture): Fixture => {
   return f;
 };
 
+const DAILY = { v: 1, kind: "chart", chart: "bar", title: "Checkouts per day", x: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], series: [{ name: "Checkouts", values: [6812, 6904, 7118, 7020, 8236, 6311, 5874] }] };
+const DAILY_INTRO = "steady, Friday's the peak:";
+const DAILY_TEXT = `${DAILY_INTRO}\n\n\`\`\`fleetd-block\n${JSON.stringify(DAILY)}\n\`\`\``;
+
+const report = (base: Fixture): Fixture => {
+  const f = Fixture.from(base, "artifacts-report", "Artifacts: a Markdown report with every report block, and a bad block shown as a table under its note.");
+  if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "artifacts"] };
+  const v1 = version(1, "Checkout: week 49", "md", "Lead", 8, REPORT_MD, f.now);
+  writeChat(f, STOREFRONT, [
+    { author: "human", text: "how did checkout do this week?", minutesAgo: 12 },
+    { author: "lead", text: "latency's down a fifth, one release check failed: [Checkout: week 49](artifact:checkout-week-49)", minutesAgo: 8 },
+    { author: "human", text: "and checkouts per day?", minutesAgo: 6 },
+    // A chat chart block: drawn by the same chart as the report's.
+    { author: "lead", text: DAILY_TEXT, minutesAgo: 5, parts: [{ start: 0, end: DAILY_INTRO.length }, { start: DAILY_INTRO.length + 2, end: DAILY_TEXT.length, block: DAILY }] },
+  ]);
+  f.answer("artifacts_list", { projectRef: STOREFRONT }, { artifacts: [{ name: "checkout-week-49", newest: v1 }], files: [] });
+  const got = { name: "checkout-week-49", artifact: v1, content: REPORT_MD, versions: [v1] };
+  f.answer("artifact_get", { projectRef: STOREFRONT, name: "checkout-week-49" }, got);
+  f.answer("artifact_get", { projectRef: STOREFRONT, name: "checkout-week-49", version: 1 }, got);
+  return f;
+};
+
 export default defineGroup({
-  fixtures: (base) => [published(base("many-agents"))],
+  fixtures: (base) => [published(base("many-agents")), report(base("many-agents"))],
 });

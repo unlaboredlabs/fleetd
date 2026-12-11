@@ -8,7 +8,9 @@ import { people } from "../src/hub/people/store.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { loadOrCreateBoxKey, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { ProjectRef, ProjectSummary } from "../src/shared/contracts.ts";
-import { AT, open, type Opened, PASS, place, type Place, rewritten, stateOf } from "./transfer-kit.ts";
+import { checkExport } from "../src/hub/transfer/import.ts";
+import { KDF_N } from "../src/hub/transfer/seal.ts";
+import { AT, exportOf, open, type Opened, PASS, place, type Place, rewritten, stateOf } from "./transfer-kit.ts";
 
 const M = "devbox";
 const PROJECT: ProjectRef = { machineId: M, projectId: "p1" };
@@ -55,13 +57,13 @@ async function source() {
   return { p, k, bo, login };
 }
 
-/** `source`, exported with its secrets under PASS. */
+/** `source`, exported with its secrets under PASS, at the kit's low scrypt cost: the import tests read only what
+ * `fleetd import` does with a file, and each full-cost scrypt (128 MiB) took seconds on a loaded machine. A real
+ * `fleetd export` is the export test's. */
 async function exported() {
   const from = await source();
-  process.env[PASSPHRASE_ENV] = PASS;
-  const done = await exportCommand(["--home", from.p.home, "--out", from.p.file]);
-  delete process.env[PASSPHRASE_ENV];
-  return { ...from, done };
+  await exportOf(from.p);
+  return from;
 }
 
 describe("fleetd export, then fleetd import", () => {
@@ -78,6 +80,14 @@ describe("fleetd export, then fleetd import", () => {
     expect(await exportCommand(["--home", join(from.dir, "nowhere"), "--out", out])).toMatchObject({ code: 1, stderr: `fleetd: There is no workspace at ${join(from.dir, "nowhere")}.\n` });
     expect((await exportCommand(["--home", from.home, "--passphrase", PASS])).code).toBe(2);
     expect(existsSync(out) || existsSync(`${out}.part`)).toBe(false);
+    // With all it needs, it writes the export, at the passphrase's full cost, and never prints the passphrase.
+    process.env[PASSPHRASE_ENV] = PASS;
+    const done = await exportCommand(["--home", from.home, "--out", out]);
+    expect(done).toMatchObject({ code: 0, stderr: "" });
+    expect(done.stdout).toStartWith(`Exported the workspace at ${from.home} to ${out} (`);
+    expect(done.stdout).not.toContain(PASS);
+    expect((await checkExport(out)).header.secrets?.kdf).toMatchObject({ alg: "scrypt", N: KDF_N });
+    expect(existsSync(`${out}.part`)).toBe(false);
   });
 
   test("import refuses with the exit code a script reads, and changes nothing", async () => {
