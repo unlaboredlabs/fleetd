@@ -50,11 +50,28 @@ type Item = { label: string; onSelect: () => void; danger?: true } | { label: st
 /** What opens under a row: a form. */
 type Panel = { kind: "plan" | "key" | "token" };
 
-/** Who runs on what in a line: "Your work runs on your subscription.", "Leads and automations run on the workspace's API key." */
-function runsOnSaid(who: string, runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
+/** What a person's work or the leads run on, in words: "your subscription", "each machine's own sign-in"; null for nothing to say. */
+function runsOnWhat(runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
   if (runsOn === undefined || runsOn.kind === "refused") return null;
-  if (runsOn.kind === "machine_login") return noMachine ? null : `${who} on each machine's own sign-in.`;
-  return `${who} on ${accountWords(runsOn.account, people, me)}.`;
+  if (runsOn.kind === "machine_login") return noMachine ? null : "each machine's own sign-in";
+  return accountWords(runsOn.account, people, me);
+}
+
+/**
+ * Who runs on what, as the row's hint says it: "Your work runs on your subscription.", then "Leads and automations run
+ * on the workspace's API key."; one line when both run on the same ("Your work, leads and automations run on …").
+ */
+function runsOnSaid(
+  mine: ClaudeRunsOn | undefined,
+  leads: ClaudeRunsOn | undefined,
+  people: ReadonlyArray<PersonRef>,
+  me: string | undefined,
+  noMachine: boolean,
+): [mine: string | null, leads: string | null] {
+  const a = runsOnWhat(mine, people, me, noMachine);
+  const b = runsOnWhat(leads, people, me, noMachine);
+  if (a !== null && a === b) return [`Your work, leads and automations run on ${a}.`, null];
+  return [a === null ? null : `Your work runs on ${a}.`, b === null ? null : `Leads and automations run on ${b}.`];
 }
 
 /** Where a key is held and how its last test went, in the row's hover. */
@@ -526,10 +543,11 @@ export function claudeView(
   const people = (data.people ?? []).map((p) => p.person);
   const myId = me?.person.personId;
   const words = joinWords([sub === undefined ? null : "Signed in", key === undefined ? null : "API key"]);
+  const [mine, leads] = runsOnSaid(me?.runsOn, data.leadsRunOn, people, myId, opts.noMachine);
   const hint = [
-    runsOnSaid("Your work runs", me?.runsOn, people, myId, opts.noMachine),
+    mine,
     sub === undefined ? null : sealedLine(sub.sealedOn),
-    runsOnSaid("Leads and automations run", data.leadsRunOn, people, myId, opts.noMachine),
+    leads,
     ...(key === undefined || !opts.admin ? [] : [...keyLines(key, opts.nowMs), membersLine(opts.members)]),
   ]
     .filter((l) => l !== null)
@@ -603,10 +621,11 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     sub === undefined ? (signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`) : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
+  const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
   const hint = [
-    runsOnSaid("Your work runs", plan.me?.runsOn, [], plan.me?.person.personId, noMachine),
+    mine,
     signed.length === 0 ? null : `Signed in on ${signed.map((m) => `${name(m.machineId)} (${m.signedIn ?? ""})`).join(", ")}.`,
-    runsOnSaid("Leads and automations run", plan.leadsRunOn, [], plan.me?.person.personId, noMachine),
+    leads,
     ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
     keyIn.length === 0 ? null : `Bots with their own key: ${botNames(keyIn)}.`,
   ]
@@ -699,10 +718,11 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
     sub === undefined ? null : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
+  const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
   const hint = [
-    runsOnSaid("Your work runs", plan.me?.runsOn, [], plan.me?.person.personId, noMachine),
+    mine,
     sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
-    runsOnSaid("Leads and automations run", plan.leadsRunOn, [], plan.me?.person.personId, noMachine),
+    leads,
     ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
     keyIn.length === 0 ? null : `Bots with their own key: ${botNames(keyIn)}.`,
   ]
