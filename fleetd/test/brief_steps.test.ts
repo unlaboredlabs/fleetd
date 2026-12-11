@@ -99,7 +99,7 @@ test("steps the hub refuses open no order: a lead's retry leaves no orphan draft
   const before = open();
   const hidden = brief.steps!.map((s) => ({ ...s, hidden: true }));
   const res = await answerer(k.hub).answer(P.machineId, { id: "c1", cwd: "/home/me/shop", call: { op: "brief_create", text: "Add Claude sign-in", brief: { ...brief, steps: hidden } } });
-  expect(res.error?.message).toContain("hide 2 at most");
+  expect("error" in res && res.error.message).toContain("hide 2 at most");
   expect(open()).toBe(before);
   k.hub.shutdown.abort();
 });
