@@ -4,7 +4,7 @@ import { IPC } from "../shared/channels";
 import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SecretOutcome } from "../shared/hub";
 import type { VaultRevealOutcome } from "../shared/ipc";
 import type { HubEntry, HubId } from "../shared/hubs";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, PhoneLinkOutcome, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
@@ -206,6 +206,7 @@ const api: FleetdApi = {
     accountPreview: () => ipcRenderer.invoke(IPC.cloudAccountPreview) as Promise<AccountPreviewOutcome>,
     deleteAccount: (email) => ipcRenderer.invoke(IPC.cloudDeleteAccount, email) as Promise<DeleteAccountOutcome>,
     installGithub: (hub) => ipcRenderer.invoke(IPC.cloudInstallGithub, hub) as Promise<InstallGithubOutcome>,
+    phoneLink: (hub) => ipcRenderer.invoke(IPC.cloudPhoneLink, hub) as Promise<PhoneLinkOutcome>,
     billing: (hub) => ipcRenderer.invoke(IPC.cloudBilling, hub) as Promise<BillingOutcome>,
     billingOpen: (hub, what) => ipcRenderer.invoke(IPC.cloudBillingOpen, hub, what) as Promise<BillingOpenOutcome>,
     billingCap: (hub, capCents) => ipcRenderer.invoke(IPC.cloudBillingCap, hub, capCents) as Promise<BillingCapOutcome>,

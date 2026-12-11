@@ -137,6 +137,15 @@ export const BILLING_SAMPLES = {
     recordingsKeptDays: 30,
   },
   /** fleetd's computers not switched on for teams yet: nothing is sold. */
+  /** A new workspace on its free $1 alone: 62 cents left of it, ending in 30 days; one size used. */
+  free: {
+    ...base,
+    plan: null,
+    credits: { leftCents: 62, capCents: null, capSpentCents: 0, expiring: { cents: 62, at: "2026-11-18T10:30:00.000Z" } },
+    free: { grantCents: 100, leftCents: 62, expires: "2026-11-18T10:30:00.000Z" },
+    usage: { ...month, seconds: 6.3 * 3600, cents: 38, bySize: [{ cpu: 2, memGb: 4, seconds: 6.3 * 3600, cents: 38 }] },
+    recordingsKeptDays: 30,
+  },
   off: {
     ...base,
     providedOn: false,

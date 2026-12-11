@@ -67,9 +67,6 @@ const people = (base: Fixture, name: string, note: string, me: JsonObject, cloud
 export default defineGroup({
   fixtures: (base) => [
     unpaired("first-screen", "First launch on a build with fleetd cloud: Sign in, and Use your own workspace under it.", {}),
-    unpaired("signed-in", "Back from the browser: who signed in, before anything connects.", {
-      signIn: { arrival: { email: EMAIL, invitations: [] } },
-    }),
     unpaired("invited", "Back from the browser with an invitation from someone else's workspace: asked before it connects.", {
       signIn: { arrival: { email: EMAIL, invitations: [{ name: "security", invitedBy: "eve@example.com", role: "admin" }] } },
     }),

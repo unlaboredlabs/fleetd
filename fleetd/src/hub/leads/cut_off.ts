@@ -118,21 +118,35 @@ export function failedTurn(event: HubEvent, leads: StoredLead[]): { project: Pro
   return { project: lead.projectRef, message: typeof error?.message === "string" ? error.message : "", ...(runId ? { runId } : {}) };
 }
 
+/** The model a lead's failed turn ran on (its short name) and where it was chosen: the bot's own Leads pick, the
+ * workspace's, or Auto's. */
+export type LeadModel = { name: string; chosen: "bot" | "workspace" | "auto" };
+
 /**
  * The chat's line for a lead's turn that failed before it replied (`failedTurn`), in plain words with what to do: a key
- * out of credit named as such, any other failure in its own words. `workspaceKey`: the lead runs on the workspace's
- * Anthropic key, which an admin replaces in Settings.
+ * out of credit named as such, any other failure in its own words, with the model it ran on and where that was chosen
+ * (`model`). A bot's own pick wins over Settings › AI, so a line pointing only there sent the person to a page that
+ * said Auto while the bot ran on the model that failed. `workspaceKey`: the lead runs on the workspace's Anthropic
+ * key, which an admin replaces in Settings.
  */
-export function failedLine(message: string, workspaceKey: boolean): string {
-  const retry = "pick another model in Settings › AI › Models";
+export function failedLine(message: string, workspaceKey: boolean, model?: LeadModel): string {
+  const where = model?.chosen === "bot" ? "this bot's settings › AI" : "Settings › AI › Models";
+  const retry = `pick another model in ${where}`;
   if (CREDIT_REFUSED.test(message)) {
     const key = workspaceKey ? "the workspace’s Anthropic API key" : "the Anthropic API key it runs on";
     const swap = workspaceKey ? `, put in another key in Settings › AI, or ${retry}` : ` or ${retry}`;
     return `The lead couldn’t answer: ${key} is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing)${swap}, then send your message again.`;
   }
   const said = oneLine(message, 300);
-  return `The lead couldn’t answer: its turn failed before it replied${said === "" ? "" : ` (“${said}”)`}. Send your message again; if it fails the same way, ${retry}.`;
+  const what = model === undefined ? "its turn" : `${model.name} (${CHOSEN[model.chosen]})`;
+  return `The lead couldn’t answer: ${what} failed before it replied${said === "" ? "" : ` (“${said}”)`}. Send your message again; if it fails the same way, ${retry}.`;
 }
+
+const CHOSEN: Record<LeadModel["chosen"], string> = {
+  bot: "pinned in this bot's settings, which win over Settings › AI",
+  workspace: "pinned in Settings › AI",
+  auto: "Auto's pick",
+};
 
 /** The chat's line when Claude refused the lead's sign-in, by what the lead runs on (the thread's account; none: the
  * machine's own login) and where (`machineId`): where it is reconnected, and that the lead then carries on by itself.

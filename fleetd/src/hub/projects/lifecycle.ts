@@ -1,6 +1,6 @@
 // Adding, removing and inspecting projects (crates/fleetd/src/hub/projects/tools.rs's project_discover, project_add,
-// project_remove, and repos.rs), and their loops: a clone a restart cut off fails once, and closed orders' variables
-// go (order_env.rs `run`).
+// project_remove, and repos.rs), and their loops: a clone a restart cut off fails once, closed orders' variables
+// go (order_env.rs `run`), and a delete a restart cut off finishes (remove.ts `follow`).
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
 import { events } from "../store/events.ts";
@@ -8,7 +8,7 @@ import { add, clones, failInterrupted, now } from "./add.ts";
 import * as calls from "./calls.ts";
 import { discover } from "./discover.ts";
 import * as orderEnv from "./order_env.ts";
-import { remove } from "./remove.ts";
+import { follow as followDeletes, remove } from "./remove.ts";
 import * as repos from "./repos.ts";
 
 export function register(tools: Registry): void {
@@ -29,4 +29,6 @@ export function start(hub: Hub): void {
     console.warn("projects: cut-off clones not checked:", error);
   }
   orderEnv.start(hub);
+  // Deletes a restart or a lost machine cut off finish once their machine is linked.
+  followDeletes(hub);
 }

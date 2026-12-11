@@ -6,7 +6,8 @@ import { accounts } from "../src/hub/claude_accounts/tools.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { chatState, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { againLine } from "../src/hub/chat/resend.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -78,6 +79,32 @@ test("chat_send starts the lead with the message, then sends the next into its s
   expect(history.moreBefore).toBe(false);
   done();
 });
+
+test("a resend after the lead's turn failed keeps one message, and the lead is asked again, never given a second copy", async () => {
+  const { hub, clock, call, launches, sends, done } = withFlow();
+  const first = await call(human, "chat_send", { projectRef: PROJECT, text: "write hello.txt", clientRequestId: "c1" });
+  events(hub).append({
+    at: new Date(clock.ms).toISOString(),
+    type: "thread.failed",
+    machineId: PROJECT.machineId,
+    projectId: PROJECT.projectId,
+    threadId: "lead-1",
+    summary: "failed",
+    data: { runId: "r1", endCause: "failed", error: { class: "other", message: "ModelError" } },
+  });
+  for (let i = 0; i < 200 && chatState(hub, PROJECT).waitEndedNotice === undefined; i++) await Bun.sleep(10);
+  expect(chatState(hub, PROJECT).waitEndedNotice?.tone).toBe("danger");
+  clock.ms += 5000;
+  const resent = await call(human, "chat_send", { projectRef: PROJECT, text: "write hello.txt", clientRequestId: "c2" });
+  expect(resent.message.messageId).toBe(first.message.messageId);
+  expect(launches.filter((p) => p.includes("write hello.txt")).length).toBe(1);
+  expect(sends).toEqual([{ text: againLine(first.message), crid: `chat:${first.message.messageId}:again:${human.keyId}:c2` }]);
+  // Something else is a message of its own.
+  await call(human, "chat_send", { projectRef: PROJECT, text: "and a README", clientRequestId: "c3" });
+  const history = await call(caller("read"), "chat_history", { projectRef: PROJECT });
+  expect(history.messages.filter((m: { author: string }) => m.author === "human").map((m: { text: string }) => m.text)).toEqual(["write hello.txt", "and a README"]);
+  done();
+}, 30_000);
 
 test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and where to fix it, never Claude's", async () => {
   const { hub, clock, call, done } = withFlow();

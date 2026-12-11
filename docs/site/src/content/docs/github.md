@@ -5,36 +5,35 @@ description: Give the workspace its own GitHub App, then connect your GitHub acc
 
 This page sets up GitHub: the workspace's own GitHub App, and your own GitHub account.
 
-The App is what the merge train works as. Your account is what agents open PRs as. fleetd has no shared App: each workspace
-makes its own, and its keys stay with you.
+The App is what the workspace merges PRs as. Your account is what agents open PRs as. fleetd has no shared App: each
+workspace makes its own, and its keys stay with you.
 
-## Create the App {#create}
+## Connect GitHub {#create}
 
-An owner or admin does this once, in **Settings › Workspace › Connections**.
+An owner or admin does this once, in **Settings › Workspace › Connections**. It is one trip to GitHub:
 
-1. Pick where the App lives: your account, or an organization you administer.
-2. Check its name. It defaults to "fleetd on" and the workspace's name. If GitHub says it's taken, pick another on
-   GitHub's form.
-3. Press **Create GitHub App**. GitHub's form opens, filled in. Press **Create GitHub App** there too.
+1. Press **Connect GitHub**. GitHub's form opens, filled in. Press **Create GitHub App** there.
+2. Pick all repositories, or the ones fleetd works on, and press **Install**.
+3. GitHub sends you back to fleetd, signed in.
 
-GitHub sends you back to fleetd. The workspace fetches the App's keys from GitHub and stores them encrypted. Nobody sees them.
+The workspace fetches the App's keys from GitHub and stores them encrypted; nobody sees them. The App is named "fleetd on"
+and the workspace's name, or "… 2" when GitHub has that name already. To make it in an organization you administer,
+press **Use an organization instead** first. When an organization's owner has to approve the install, fleetd says so,
+and the step finishes once they do.
 
-With no desktop app, run this on the workspace machine instead:
+Your GitHub account becomes the workspace's commit author (`id+login@users.noreply.github.com`), unless you set one
+with `fleetd init --git-identity`.
 
-```sh
-fleetd github-app create              # on your account
-fleetd github-app create --org acme   # in an organization
-```
+With no desktop app, run `fleetd github-app create` on the workspace machine (`--org acme` for an organization). It
+opens the browser, or prints one link to open elsewhere.
 
-## Install it on repositories {#install}
+## Install it on more repositories {#install}
 
-1. Press **Install it on repositories**.
-2. Pick all repositories, or the ones fleetd works on.
-3. Press **Test**. It checks the App can reach each one.
-
-Add repositories later with **Install on more repositories**. The workspace sees new ones within 10 minutes.
+Press **Install on more repositories**. The workspace sees new ones within 10 minutes.
 
 ## Connect your own account {#connect}
+
+Everyone else connects their own account:
 
 1. Open **Settings › Account › GitHub**.
 2. Press **Connect GitHub** and allow the App on GitHub's page.
@@ -49,7 +48,7 @@ On a repository the App is installed on:
 - **Work you started, while you're connected**: agents act as you, and PRs open as you.
 - **Work you started, while you're not connected**: writers can't start. The lead asks you to connect, then starts
   them. Reviewers carry on.
-- **Work nobody started** (automations, fixes the merge train opens): agents act as the App.
+- **Work nobody started** (automations, fixes fleetd opens while merging): agents act as the App.
 
 On a repository without the App, agents use the `gh` login of the machine they run on.
 

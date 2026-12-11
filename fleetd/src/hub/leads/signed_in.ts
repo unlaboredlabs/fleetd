@@ -4,6 +4,7 @@
 // that refusal. Nothing else wakes it, so a sign-in that stays
 // broken never loops.
 import type { Hub } from "../api/hub.ts";
+import type { Link } from "../link/server.ts";
 import { end, SIGNED_IN_LINE } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { leadEventsRef, newestFirst } from "./start_retry.ts";
@@ -22,6 +23,9 @@ export function signedOut(hub: Hub, lead: StoredLead): boolean {
 /** A Claude account was connected again, or one removed: every lead refused for its sign-in carries on, and every task
  * waiting for a sign-in (its person's removed) looks again. */
 export function signedInAgain(hub: Hub): void {
+  // The machines' verdicts hang on which companies the workspace uses (join_uses.ts): one held for Claude's login
+  // comes online now that OpenAI or Google runs its bots. Only a link the hub already serves (peek never makes one).
+  hub.peek<Link>("link")?.recheckRunners();
   tasks(hub).retrySoon();
   const area = leads(hub);
   for (const lead of area.records.leadsList()) {

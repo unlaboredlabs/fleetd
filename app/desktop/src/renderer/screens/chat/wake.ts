@@ -9,6 +9,7 @@ import { activeTransientStatus, latestLeadAt, pickTransientStatus, transientStat
 import { leadLaneId } from "../../../shared/turnWords";
 import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
+import { resendsOf, retrying } from "../../src/data/chat";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectLeadAtWork } from "../../src/data/selectors";
 import type { DataState, ProjectKey } from "../../src/data/store";
@@ -29,8 +30,12 @@ const activitySinceOf = (s: DataState, key: ProjectKey) => {
   return Number.isNaN(at) ? undefined : at;
 };
 
-/** One of your messages is on its way to the hub (not one it refused). */
-const sendingTo = (s: DataState, key: ProjectKey) => (s.chatSends[key] ?? []).some((r) => r.state.t !== "failed");
+/** One of your messages is on its way to the hub (not one it refused, nor a resend after a failed turn: resendsOf). */
+const sendingTo = (s: DataState, key: ProjectKey) => {
+  const sends = s.chatSends[key] ?? [];
+  const again = resendsOf(sends, s.chats[key]?.messages ?? [], retrying(s.chatStates[key]));
+  return sends.some((r) => r.state.t !== "failed" && !again.has(r.clientRequestId));
+};
 
 /** The hub's word on why the lead doesn't have your newest message (leadWaitingFor), until the lead writes after it. */
 const leadWaitingOf = (s: DataState, key: ProjectKey): string | undefined => {
