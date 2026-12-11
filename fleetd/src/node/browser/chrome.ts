@@ -68,7 +68,7 @@ export const installTmp = (home: string) => join(home, "browser", "install-tmp")
  * disk, never a /tmp held in memory (a 120 MB zip). */
 export function installCommand(root: string, tmp: string): { cmd: string[]; env: Record<string, string> } {
   return {
-    cmd: ["npx", "--yes", `playwright@${PLAYWRIGHT_VERSION}`, "install", "chromium-headless-shell", "ffmpeg"],
+    cmd: ["npx", "--yes", `playwright@${PLAYWRIGHT_VERSION}`, "install", "chromium", "ffmpeg"],
     env: { PLAYWRIGHT_BROWSERS_PATH: root, TMPDIR: tmp, TMP: tmp, TEMP: tmp },
   };
 }
@@ -112,13 +112,16 @@ function newest(root: string, prefix: string): string | undefined {
     .map((e) => join(root, e.name))[0];
 }
 
-/** Playwright's headless shell in an install directory. */
+/** Playwright's full Chromium (Chrome for Testing) in an install directory. */
 export function findChrome(root: string): string | undefined {
-  const dir = newest(root, "chromium_headless_shell");
+  const dir = newest(root, "chromium");
   if (!dir) return undefined;
-  return ["chrome-headless-shell-linux64", "chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64"]
-    .map((platform) => join(dir, platform, "chrome-headless-shell"))
-    .find((bin) => existsSync(bin));
+  return [
+    join(dir, "chrome-linux64", "chrome"),
+    join(dir, "chrome-linux", "chrome"),
+    join(dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+    join(dir, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+  ].find((bin) => existsSync(bin));
 }
 
 

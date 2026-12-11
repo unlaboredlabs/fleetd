@@ -20,6 +20,8 @@ export function args(chrome: string, profile: string, sandboxed: boolean, extra:
     "--disable-default-apps",
     "--disable-extensions",
     "--disable-sync",
+    "--disable-popup-blocking",
+    "--disable-blink-features=AutomationControlled",
     "--disable-features=Translate,AutofillServerCommunication,PasswordManagerOnboarding",
     "--password-store=basic",
     "--use-mock-keychain",
