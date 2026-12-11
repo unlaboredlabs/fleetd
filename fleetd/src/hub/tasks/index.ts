@@ -59,6 +59,7 @@ import {
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
 import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
 import { withParts } from "./report.ts";
+import { agentBrief } from "../leads/steps.ts";
 import { KeptSteps } from "./steps_kept.ts";
 import * as recovery from "./recovery.ts";
 import {
@@ -444,7 +445,9 @@ export class Tasks {
     }
     // Its rules are its checkout's.
     const policy = await this.ports.policy(checkout);
-    const brief = this.workstream(task.workstreamId)?.brief;
+    // Its hidden steps never reach an agent (leads/steps.ts).
+    const stored = this.workstream(task.workstreamId)?.brief;
+    const brief = stored ? agentBrief(stored) : undefined;
     const write = task.kind === "write";
     // Every task gets a worktree of its own from the default branch, a writer's on its branch and a reader's
     // detached. A reader still runs in the checkout on a node too old for a detached workspace.
@@ -2570,7 +2573,7 @@ export class Tasks {
     return {
       workstreamId: w.workstreamId,
       title: w.title,
-      ...(w.brief ? { brief: w.brief } : { next: "Your workstream has no brief yet: your task message is all there is." }),
+      ...(w.brief ? { brief: agentBrief(w.brief) } : { next: "Your workstream has no brief yet: your task message is all there is." }),
     };
   }
 

@@ -1,7 +1,7 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { AiCompany, AiModel, Brief, Effort, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, Brief, Effort, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
 import type { Lane } from "../reviews/panel_rules.ts";
 
@@ -134,6 +134,11 @@ export interface TrainHost {
   instructions?(projectRef: ProjectRef): string[];
   /** The workstream brief's goal text (passed to reviewers without the PR description). */
   workstreamGoal?(workstreamId: string): string | undefined;
+  /** The brief's visible user steps (passed to reviewers like the goal); never its hidden ones. */
+  workstreamSteps?(workstreamId: string): string[];
+  /** Every user step of the order, hidden ones too, for the proof run alone (leads/steps.ts `proofSteps`): null while
+   * its bot doesn't check changes on screens, or it has none. Never into a prompt, a PR or a commit. */
+  proofSteps?(workstreamId: string): UserStep[] | null;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */

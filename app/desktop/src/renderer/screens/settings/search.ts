@@ -142,6 +142,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   },
   { key: "projects.merges", label: "Who merges", tab: "projects", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
   { key: "projects.merge_mode", label: "How it merges", tab: "projects", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
+  { key: "projects.proof", label: "Check changes on screens before merge", tab: "projects", keywords: ["proof", "qa", "test", "user steps", "screens", "clip", "try"] },
   { key: "projects.approvals", label: ASK_TITLE, tab: "projects", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
   { key: "projects.mcp", label: "Bot connections", tab: "projects", keywords: ["what this bot uses", "this bot's connections"] },
   { key: "projects.payments", label: "Payments", tab: "projects", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
