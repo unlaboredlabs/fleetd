@@ -12,7 +12,8 @@ import type { Database } from "bun:sqlite";
 import type { ChatAuthor, ChatFindHas, ChatMessage, PersonId, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { FIND_COUNT_CAP, indexed as isIndexed, indexedText, type Term } from "./find_rules.ts";
-import { parse, visibleChatSql } from "./rules.ts";
+import { visibleChatSql } from "./rules.ts";
+import { readStored } from "./stored_answers.ts";
 
 /** A search: its terms and filters, newest first from before message number `beforeN`. */
 export type FindQuery = {
@@ -204,7 +205,7 @@ export function find(conn: Database, r: ProjectRef, asked: FindQuery): Found {
     .query<{ data: string }, (string | number)[]>(`SELECT m.data ${from} ORDER BY f.rowid DESC LIMIT ?${args.length + 1}`)
     .all(...args, q.limit + 1);
   const more = rows.length > q.limit;
-  const out: Found = { messages: rows.slice(0, q.limit).map((row) => parse(row.data)), more, ...indexing };
+  const out: Found = { messages: rows.slice(0, q.limit).map((row) => readStored(conn, row.data)), more, ...indexing };
   if (q.count) {
     const n = (
       conn

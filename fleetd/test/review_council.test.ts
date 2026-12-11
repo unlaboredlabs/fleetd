@@ -24,6 +24,7 @@ import {
   sameFinding,
 } from "../src/hub/reviews/panel_rules.ts";
 import { reviewRead } from "../src/hub/reviews/read.ts";
+import { chosenMembers } from "../src/hub/reviews/second.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { CheckVerdict, MustFixAnswer, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { record } from "../src/hub/reviews/verdicts.ts";
@@ -37,6 +38,7 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import { PrsGitHub } from "../src/hub/prs/github.ts";
 import { Prompts } from "../src/hub/prompts/store.ts";
+import type { RunsOn } from "../src/shared/ai_models.ts";
 import type { AiModel, Change } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { Kit, REPO } from "./train_kit.ts";
@@ -53,6 +55,9 @@ const f = (path: string, line: number, claim: string, extra: Partial<ReviewFindi
   ...extra,
 });
 
+/** The person's picks in Settings › AI, one per offered model: reviews run only on these. */
+const picksOf = (models: AiModel[]): RunsOn[] => models.map((m) => ({ model: m.id, fast: false, effort: "high" }));
+
 let kits: Kit[] = [];
 afterEach(() => {
   for (const k of kits) k.done();
@@ -63,7 +68,10 @@ function lab(opts: { models?: AiModel[]; goal?: string } = {}) {
   const k = new Kit();
   kits.push(k);
   const host = k.host as unknown as Record<string, unknown>;
-  if (opts.models) host.offeredModels = () => opts.models;
+  if (opts.models) {
+    host.offeredModels = () => opts.models;
+    host.reviewModels = () => picksOf(opts.models!);
+  }
   if (opts.goal) host.workstreamGoal = () => opts.goal;
   const toldPerson: string[] = [];
   host.tellPerson = (_r: unknown, text: string) => toldPerson.push(text);
@@ -156,7 +164,7 @@ test("merge pass: dedupes within ±3 lines + same claim, votes by company, requi
     [claude, google],
     [
       // Cross-company check upholds T1#2 -> Must fix.
-      { taskId: "T1", n: 2, kind: "check", company: "openai", model: "gpt-6.2-sol", outcome: "upheld" },
+      { taskId: "T1", n: 2, kind: "check", company: "openai", model: "gpt-6.3-astra", outcome: "upheld" },
       // Cross-company check refutes T1#5 -> Follow-up.
       { taskId: "T1", n: 5, kind: "check", company: "google", model: "gemini-4-neon", outcome: "refuted", why: "currency is validated at entry" },
       // Same-company check cannot prove T1#3 -> Follow-up (unproven).
@@ -178,7 +186,7 @@ test("merge pass: dedupes within ±3 lines + same claim, votes by company, requi
   const upheld = merged.find((m) => m.id === "T1#2")!;
   expect(upheld.bucket).toBe("must");
   expect(upheld.why).toBe("upheld");
-  expect(attributionOf(upheld)).toBe("Opus 5.5, GPT-6.2 Sol");
+  expect(attributionOf(upheld)).toBe("Opus 5.5, GPT-6.3 Astra");
 
   // T1#3 and T2#2 were >3 lines apart -> did NOT merge; T1#3 same-company check didn't count -> unproven Follow-up; T2#2 still needs proof.
   const far1 = merged.find((m) => m.id === "T1#3")!;
@@ -366,7 +374,7 @@ test("code enforcement: models never block on CI-owned checks and round 2+ never
         findings: [f("src/inv.ts", 20, currencyClaim, { repro: { command: "bun test inv.test.ts", output: "expected 1000, got 1.000" } })],
       },
       { taskId: "T2", lane: "google", company: "google", model: "gemini-4-neon", findings: [f("src/inv.ts", 21, currencyClaim)] },
-      { taskId: "T3", lane: "openai", company: "openai", model: "gpt-6.2-sol", findings: [f("src/inv.ts", 20, currencyClaim)] },
+      { taskId: "T3", lane: "openai", company: "openai", model: "gpt-6.3-astra", findings: [f("src/inv.ts", 20, currencyClaim)] },
     ],
     [],
     { connectedCompanies: 3 },
@@ -1167,7 +1175,7 @@ test("one checker per round: N>1 findings with a duplicate pair spawn one checke
   const models = [
     mkModel("claude-opus-5-5", "claude", "Opus 5.5"),
     mkModel("gemini-4-neon", "google", "Gemini 4 Neon"),
-    mkModel("gpt-6.2-sol", "openai", "GPT-6.2 Sol"),
+    mkModel("gpt-6.3-astra", "openai", "GPT-6.3 Astra"),
   ];
 
   // 1. Pure helpers: checkBatchTitle, planChecks, resolveCheckVerdicts, and mergeCouncil duplicateOf + blocking/outOfScope.
@@ -1192,14 +1200,14 @@ test("one checker per round: N>1 findings with a duplicate pair spawn one checke
     taskId: "T11",
     lane: "openai",
     company: "openai",
-    model: "gpt-6.2-sol",
+    model: "gpt-6.3-astra",
     findings: [f("src/auth/verify.ts", 45, "Token expiry timestamp is never compared to now")],
   };
   const pending = needsProof(mergeCouncil([googleLane, openaiLane], [], { connectedCompanies: 3 }));
   expect(pending.length).toBe(6);
 
   // Google + OpenAI findings in a 3-company council plan into ONE Opus checker (cross-company for all 6).
-  const batches = planChecks(pending, models);
+  const batches = planChecks(pending, chosenMembers(picksOf(models)));
   expect(batches.length).toBe(1);
   expect(batches[0]!.kind).toBe("check");
   expect(batches[0]!.member.company).toBe("claude");
@@ -1302,7 +1310,7 @@ test("one checker per round: N>1 findings with a duplicate pair spawn one checke
     ],
     { company: "google", model: "gemini-4-neon" },
   );
-  await env.report("T52", c1.headSha, [], { company: "openai", model: "gpt-6.2-sol" });
+  await env.report("T52", c1.headSha, [], { company: "openai", model: "gpt-6.3-astra" });
 
   // Exactly ONE checker agent spawned for all 4 findings (NOT 4!), on Opus, with plain title!
   expect(env.k.host.spawns.length).toBe(4);
@@ -1428,7 +1436,7 @@ test("cross-company refuted, non-blocking, or out-of-scope duplicates linked by 
     taskId: "T11",
     lane: "openai",
     company: "openai",
-    model: "gpt-6.2-sol",
+    model: "gpt-6.3-astra",
     findings: [
       f("src/b.ts", 50, "Bug alpha seen elsewhere"),
       f("src/d.ts", 60, "Same minor style issue"),
@@ -1486,7 +1494,7 @@ test("two-company workspace where both companies raise unproved blockers plans t
       { connectedCompanies: 2 },
     ),
   );
-  const batches = planChecks(pending, models);
+  const batches = planChecks(pending, chosenMembers(picksOf(models)));
   expect(batches.length).toBe(2);
   expect(batches.map((b) => [b.kind, b.member.company, b.items.map((i) => `${i.id}=${i.checkId}`)])).toEqual([
     ["check", "google", ["T1#1=F1"]],

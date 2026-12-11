@@ -10,6 +10,7 @@ import { ALLOW_ESCAPES, workflowRun } from "../src/hub/train/github.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "../src/hub/train/host.ts";
 import { isLabelBrief } from "../src/hub/train/label.ts";
 import { type ReviewGate, Train, type TrainOptions, type Verdict } from "../src/hub/train/service.ts";
+import type { RunsOn } from "../src/shared/ai_models.ts";
 import type { Brief, Change, Merger, MergeMode, ProjectRef, RiskRules } from "../src/shared/contracts.ts";
 
 export const REPO = "acme/storefront";
@@ -720,6 +721,11 @@ export class FakeHost implements TrainHost {
 
   task(taskId: string) {
     return this.tasks.get(taskId);
+  }
+  /** The models the person picked that reviews run on: the bot's Agents pick, on Auto Opus 5.5. */
+  picked: RunsOn[] = [{ model: "claude-opus-5-5", fast: false, effort: "high" }];
+  reviewModels(): RunsOn[] {
+    return this.picked;
   }
   moved(): string | undefined {
     return this.movedTo;

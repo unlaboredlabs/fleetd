@@ -1,10 +1,11 @@
-// Which models review a PR: the council's members (one strongest model per connected company, grouped by model family
-// so Claude models run via another harness never duplicate Claude), the single strongest model for low-risk PRs, and a
-// cross-company model for the check proof step. Pure, so the workspace, apps and fleetd cloud read the same answer.
+// Which models review a PR: one reviewer per company from the models the person picked in Settings › AI (the bot's
+// Agents pick, then its Leads pick, each as it runs now), never a model nobody picked. Grouped by model family so a
+// Claude model run via another harness never duplicates Claude. Pure, so the workspace, apps and fleetd cloud read the
+// same answer.
 //
 // Also keeps the legacy `secondOpinion` exports while Settings removes the bot's Review level and Second opinion rows.
 import type { AiCompany, AiModel, Effort, ReviewLevel, SecondOpinion, SecondOpinionPick } from "../../shared/contracts.ts";
-import { autoModel, CATALOG, COMPANIES, companyOf, defaultEffortOf, pinned, type RunsOn, runsSpeed, shortName, speedFlags, speedOf, tierOf } from "../../shared/ai_models.ts";
+import { COMPANIES, companyOf, defaultEffortOf, pinned, type RunsOn, runsSpeed, shortName, speedFlags, speedOf, tierOf } from "../../shared/ai_models.ts";
 
 const TIER_RANK = { strongest: 0, strong: 1, fast: 2, fastest: 3 } as const;
 
@@ -33,9 +34,6 @@ export function familyOf(model: string): CouncilCompany {
   return "claude";
 }
 
-/** fleetd's ordered list of coding models, strongest first within each company. */
-export const STRONGEST: readonly string[] = CATALOG.map((e) => e.id);
-
 /** One council member (or low-risk reviewer / cross-company check model). */
 export type CouncilMember = {
   company: CouncilCompany;
@@ -45,107 +43,43 @@ export type CouncilMember = {
   effort: Effort;
 };
 
-/** How a PR's review is staffed: its model members (1 for low-risk, 1 per connected company for council) and whether
- * the breaker joins from the start (risky PR with only 1 connected company). */
+/** How a PR's review is staffed: its members (1 for low-risk, 1 per picked company for council) and whether the
+ * breaker joins from the start (risky PR with only 1 picked company). */
 export type CouncilPlan = {
   members: CouncilMember[];
   breaker: boolean;
 };
 
-const strengthRank = (id: string): [number, number] => {
-  const idx = STRONGEST.indexOf(id);
-  return [TIER_RANK[tierOf(id)], idx < 0 ? STRONGEST.length : idx];
-};
-
-const compareStrength = (a: AiModel, b: AiModel): number => {
-  const [ax, ay] = strengthRank(a.id);
-  const [bx, by] = strengthRank(b.id);
-  return ax !== bx ? ax - bx : ay - by;
-};
-
-const compareMemberStrength = (a: CouncilMember, b: CouncilMember): number => {
-  const [ax, ay] = strengthRank(a.model);
-  const [bx, by] = strengthRank(b.model);
-  if (ax !== bx) return ax - bx;
-  const ac = COMPANIES.indexOf(a.company);
-  const bc = COMPANIES.indexOf(b.company);
-  return ac !== bc ? ac - bc : ay - by;
-};
-
-const toMember = (m: AiModel, company: CouncilCompany): CouncilMember => ({
-  company,
-  companyName: COMPANY_DISPLAY[company],
-  model: m.id,
-  modelName: m.name,
-  effort: defaultEffortOf(m.id),
-});
-
-const fallbackMember = (): CouncilMember => {
-  const on = autoModel([], new Map());
-  const company = familyOf(on.model);
-  return {
-    company,
-    companyName: COMPANY_DISPLAY[company],
-    model: on.model,
-    modelName: shortName(on.model, runsSpeed(on)),
-    effort: on.effort,
-  };
-};
-
-/** The strongest usable non-fast model of `company` (grouped by `familyOf`), never the fastest tier when a stronger
- * one is offered; undefined when that company has no usable model. */
-export function strongestOf(models: readonly AiModel[], company: AiCompany): CouncilMember | undefined {
-  const family: CouncilCompany = company === "google" ? "google" : company === "openai" ? "openai" : "claude";
-  const usable = models.filter((m) => m.fast !== true && m.refused === undefined && familyOf(m.id) === family).sort(compareStrength);
-  const picked = usable.find((m) => tierOf(m.id) !== "fastest") ?? usable[0];
-  return picked ? toMember(picked, family) : undefined;
-}
-
 /**
- * The council's members: one strongest usable model per connected company (Claude, Google Antigravity, OpenAI),
- * grouped by `familyOf` so one family never appears twice. Never empty: with no usable model listed, falls back to the
- * workspace's default model so review never fails for want of a provider.
+ * The reviewers the person picked, in order: one per company (grouped by `familyOf`), the first pick of a company
+ * winning, at the pick's own reasoning level and never in a fast mode. A company no pick names gets none.
  */
-export function councilMembers(models: readonly AiModel[]): CouncilMember[] {
+export function chosenMembers(chosen: readonly RunsOn[]): CouncilMember[] {
   const members: CouncilMember[] = [];
-  for (const company of COMPANIES) {
-    const member = strongestOf(models, company);
-    if (member) members.push(member);
+  for (const on of chosen) {
+    const company = familyOf(on.model);
+    if (members.some((m) => m.company === company)) continue;
+    members.push({ company, companyName: COMPANY_DISPLAY[company], model: on.model, modelName: shortName(on.model), effort: on.effort });
   }
-  return members.length > 0 ? members : [fallbackMember()];
-}
-
-/** The single reviewer for a low-risk PR: the workspace's strongest connected model. */
-export function lowRiskReviewer(models: readonly AiModel[]): CouncilMember {
-  return [...councilMembers(models)].sort(compareMemberStrength)[0]!;
+  return members;
 }
 
 /**
- * Who reviews a PR: low-risk PRs get one reviewer (the workspace's strongest connected model); risky PRs get the
- * council (one member per connected company — 3 for all three, 2 for two, and 1 plus the breaker when only one
- * company is connected). Never fails for want of a provider.
+ * Who reviews a PR, from the picked `members`: a low-risk PR gets the first alone; a risky PR gets each (one per
+ * company), and the breaker too when only one company is picked. With none picked, nobody: the PR waits for a pick.
  */
-export function councilPlan(models: readonly AiModel[], risky: boolean): CouncilPlan {
-  if (!risky) return { members: [lowRiskReviewer(models)], breaker: false };
-  const members = councilMembers(models);
-  return { members, breaker: members.length <= 1 };
+export function councilPlan(members: readonly CouncilMember[], risky: boolean): CouncilPlan {
+  if (members.length === 0) return { members: [], breaker: false };
+  if (!risky) return { members: [members[0]!], breaker: false };
+  return { members: [...members], breaker: members.length === 1 };
 }
 
 /**
- * The model for the check proof step on a single-company blocker: the strongest connected model of a *different*
- * company than `excludeCompanies`, never the fastest tier when a stronger one exists. Undefined when no other company
- * is connected (the caller then uses a breaker instead).
+ * The model for the check proof step on a single-company blocker: the first picked member of a *different* company
+ * than `excludeCompanies`. Undefined when no other company is picked (the caller then uses a breaker instead).
  */
-export function checkModelFor(models: readonly AiModel[], excludeCompanies: readonly AiCompany[]): CouncilMember | undefined {
-  const excluded = new Set(excludeCompanies);
-  const candidates: CouncilMember[] = [];
-  for (const company of COMPANIES) {
-    if (excluded.has(company)) continue;
-    const member = strongestOf(models, company);
-    if (member) candidates.push(member);
-  }
-  candidates.sort(compareMemberStrength);
-  return candidates.find((m) => tierOf(m.model) !== "fastest") ?? candidates[0];
+export function checkModelFor(members: readonly CouncilMember[], excludeCompanies: readonly AiCompany[]): CouncilMember | undefined {
+  return members.find((m) => !excludeCompanies.includes(m.company));
 }
 
 const companyName = (model: string) => COMPANY_NAME[companyOf(model) as keyof typeof COMPANY_NAME] ?? companyOf(model);

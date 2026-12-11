@@ -6,11 +6,11 @@
 // - tasks/index.ts: off-Claude tasks (`google:*`, `openai:*`) are never marked `hostable` for hosted sandboxes.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { councilRiskOf, memberPrompt, Panel } from "../src/hub/reviews/panel.ts";
-import { checkModelFor, COMPANY_DISPLAY, councilMembers, councilPlan, familyOf, lowRiskReviewer, strongestOf } from "../src/hub/reviews/second.ts";
+import { checkModelFor, chosenMembers, COMPANY_DISPLAY, councilPlan, familyOf } from "../src/hub/reviews/second.ts";
 import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { slots } from "../src/hub/slots/index.ts";
-import { listModels } from "../src/shared/ai_models.ts";
-import type { AiCompany, AiModel } from "../src/shared/contracts.ts";
+import { listModels, type RunsOn } from "../src/shared/ai_models.ts";
+import type { AiCompany, AiModel, Effort } from "../src/shared/contracts.ts";
 import { tasksKit } from "./tasks-kit.ts";
 import { Kit } from "./train_kit.ts";
 
@@ -25,7 +25,7 @@ const bug = (path: string, line: number, extra: Partial<ReviewFinding> = {}): Re
 });
 const repro = { command: "bun test price.test.ts", output: "1 fail", test: "test('price', () => expect(total()).toBe(10));" };
 
-test("second.ts: familyOf groups models by family, councilPlan staffs 3/2/1/0 companies and low-risk picks strongest", () => {
+test("second.ts: familyOf groups models by family; the council is the person's picks, one per company, and nobody else", () => {
   expect(familyOf("claude-opus-5-5")).toBe("claude");
   expect(familyOf("antigravity/claude-opus-5-5")).toBe("claude");
   expect(familyOf("gemini-4-neon")).toBe("google");
@@ -33,53 +33,29 @@ test("second.ts: familyOf groups models by family, councilPlan staffs 3/2/1/0 co
   expect(familyOf("gpt-6.2-sol")).toBe("openai");
   expect(familyOf("openai/gpt-6.2-sol")).toBe("openai");
 
-  const all3 = listModels(["claude", "google", "openai"]);
-  // Even if Antigravity also offers a Claude model, familyOf groups it under Claude so Claude never appears twice.
-  const withAgyClaude: AiModel[] = [
-    ...all3,
-    { id: "antigravity/claude-opus-5-5", name: "Opus 5.5", company: "google", efforts: ["high"], defaultEffort: "high" },
-  ];
-  const three = councilPlan(withAgyClaude, true);
-  expect(three.breaker).toBe(false);
-  expect(three.members.map((m) => [m.company, m.companyName, m.model, m.modelName])).toEqual([
-    ["claude", "Claude", "claude-opus-5-5", "Opus 5.5"],
-    ["google", "Google Antigravity", "gemini-4-neon", "Gemini 4 Neon"],
-    ["openai", "OpenAI", "gpt-6.2-sol", "GPT-6.2 Sol"],
+  const on = (model: string, effort: Effort = "high"): RunsOn => ({ model, fast: false, effort });
+  // The Agents pick, then the Leads pick: each its own company's lane, at its own reasoning level.
+  const two = chosenMembers([on("gemini-4-neon", "xhigh"), on("gpt-6.3-astra")]);
+  expect(two.map((m) => [m.company, m.companyName, m.model, m.modelName, m.effort])).toEqual([
+    ["google", "Google Antigravity", "gemini-4-neon", "Gemini 4 Neon", "xhigh"],
+    ["openai", "OpenAI", "gpt-6.3-astra", "GPT-6.3 Astra", "high"],
   ]);
+  // A second pick of a company already in (a Claude model run via Antigravity too) adds no lane; fast modes never run.
+  const same = chosenMembers([{ model: "claude-opus-5-5", fast: true, effort: "high" }, on("antigravity/claude-opus-5-5")]);
+  expect(same.map((m) => [m.company, m.model])).toEqual([["claude", "claude-opus-5-5"]]);
 
-  // Two companies connected => two members, no upfront breaker.
-  const two = councilPlan(listModels(["claude", "openai"]), true);
-  expect(two.breaker).toBe(false);
-  expect(two.members.map((m) => m.company)).toEqual(["claude", "openai"]);
+  // Risky: each picked company, the breaker too when only one is picked; low-risk: the first pick alone.
+  expect(councilPlan(two, true)).toEqual({ members: two, breaker: false });
+  expect(councilPlan(same, true)).toEqual({ members: same, breaker: true });
+  expect(councilPlan(two, false)).toEqual({ members: [two[0]!], breaker: false });
+  // Nothing picked: nobody, never a model fleetd chose by itself.
+  expect(councilPlan([], true)).toEqual({ members: [], breaker: false });
+  expect(councilPlan([], false)).toEqual({ members: [], breaker: false });
 
-  // One company connected => that model plus breaker.
-  const one = councilPlan(listModels(["google"]), true);
-  expect(one.breaker).toBe(true);
-  expect(one.members.map((m) => [m.company, m.model])).toEqual([["google", "gemini-4-neon"]]);
-
-  // Zero companies listed => falls back to default model + breaker; never throws.
-  const zero = councilPlan([], true);
-  expect(zero.breaker).toBe(true);
-  expect(zero.members.length).toBe(1);
-  expect(zero.members[0]!.model).toBe("claude-opus-5-5");
-
-  // Low-risk PR keeps 1 reviewer: the workspace's strongest connected model (Gemini Neon beats Haiku).
-  const haikuAndNeon: AiModel[] = [
-    { id: "claude-haiku-5-5", name: "Haiku 5.5", company: "claude", efforts: ["low"], defaultEffort: "low" },
-    { id: "gemini-4-neon", name: "Gemini 4 Neon", company: "google", efforts: ["high"], defaultEffort: "high" },
-  ];
-  expect(lowRiskReviewer(haikuAndNeon)).toMatchObject({ company: "google", model: "gemini-4-neon", modelName: "Gemini 4 Neon" });
-  expect(councilPlan(all3, false)).toEqual({
-    members: [strongestOf(all3, "claude")!],
-    breaker: false,
-  });
-
-  // Cross-company check picker always selects another connected company's strongest model, or undefined with 1 company.
-  expect(checkModelFor(all3, ["claude"])?.company).toBe("google");
-  expect(checkModelFor(all3, ["google"])?.company).toBe("claude");
-  expect(checkModelFor(all3, ["claude", "google"])?.company).toBe("openai");
-  expect(checkModelFor(listModels(["claude"]), ["claude"])).toBeUndefined();
-  expect(councilMembers(all3).length).toBe(3);
+  // The check proof step: the first pick of another company, or none.
+  expect(checkModelFor(two, ["google"])?.model).toBe("gpt-6.3-astra");
+  expect(checkModelFor(two, ["openai"])?.model).toBe("gemini-4-neon");
+  expect(checkModelFor(two, ["google", "openai"])).toBeUndefined();
   expect(COMPANY_DISPLAY).toEqual({ claude: "Claude", google: "Google Antigravity", openai: "OpenAI" });
 });
 
@@ -152,6 +128,9 @@ type SpawnRecord = {
   lane?: string;
 };
 
+/** Each company's model the person picked in these tests. */
+const PICKS = { claude: "claude-opus-5-5", google: "gemini-4-neon", openai: "gpt-6.3-astra" } as const;
+
 function councilLab(opts: {
   companies?: AiCompany[];
   instructions?: string[];
@@ -163,9 +142,12 @@ function councilLab(opts: {
   kits.push(k);
   // Council metadata columns (company, model, kind, repro) are created by migration 202612092010_review_council.sql.
   const offered = listModels(opts.companies ?? ["claude", "google", "openai"]);
+  // The person picked one model of each connected company (their Agents and Leads picks), in this order.
+  const picked = (opts.companies ?? ["claude", "google", "openai"]).map((c): RunsOn => ({ model: PICKS[c as keyof typeof PICKS], fast: false, effort: "high" }));
   const spawns: SpawnRecord[] = [];
   const host = k.host as unknown as Record<string, unknown>;
   host.offeredModels = () => offered;
+  host.reviewModels = () => picked;
   host.profileFor = (on: { model: string; effort: string }) => `auto:${on.model}:${on.effort}`;
   host.instructions = () => opts.instructions ?? [];
   host.workstreamGoal = () => opts.goal;
@@ -235,7 +217,7 @@ test("startCouncil: risky PR spawns 1 member per connected company, each getting
   expect(spawns.map((s) => [s.lane, s.company, s.model, s.profile])).toEqual([
     ["claude", "claude", "claude-opus-5-5", "auto:claude-opus-5-5:high"],
     ["google", "google", "gemini-4-neon", "auto:gemini-4-neon:high"],
-    ["openai", "openai", "gpt-6.2-sol", "auto:gpt-6.2-sol:high"],
+    ["openai", "openai", "gpt-6.3-astra", "auto:gpt-6.3-astra:high"],
   ]);
   for (const s of spawns) {
     expect(s.prompt).toContain("Fix rounding in invoice totals");
@@ -249,7 +231,7 @@ test("startCouncil: risky PR spawns 1 member per connected company, each getting
   expect(st?.lanes.map((l) => [l.lane, l.company, l.model, l.verdict])).toEqual([
     ["claude", "claude", "claude-opus-5-5", "reviewing"],
     ["google", "google", "gemini-4-neon", "reviewing"],
-    ["openai", "openai", "gpt-6.2-sol", "reviewing"],
+    ["openai", "openai", "gpt-6.3-astra", "reviewing"],
   ]);
 });
 
@@ -286,7 +268,7 @@ test("advanceCouncil: single-company blocker triggers a cross-company check when
 
   // Google and OpenAI report clean: now Claude's single-company blocker gets a cross-company check (NOT Claude!).
   bindVerdict("T51", change.patchId!, change.headSha, [], { company: "google", model: "gemini-4-neon" });
-  bindVerdict("T52", change.patchId!, change.headSha, [], { company: "openai", model: "gpt-6.2-sol" });
+  bindVerdict("T52", change.patchId!, change.headSha, [], { company: "openai", model: "gpt-6.3-astra" });
   await panel.advanceCouncil(change, change.patchId!);
   expect(spawns.length).toBe(4);
   const check = spawns[3]!;
@@ -346,7 +328,7 @@ test("round 2 only reruns the company whose finding blocked, with delta and earl
   // Google finds a blocker with repro; Claude and OpenAI approve.
   bindVerdict("T50", patch1, sha1, [], { company: "claude", model: "claude-opus-5-5" });
   bindVerdict("T51", patch1, sha1, [bug("src/billing/pay.ts", 1, { repro })], { company: "google", model: "gemini-4-neon" });
-  bindVerdict("T52", patch1, sha1, [], { company: "openai", model: "gpt-6.2-sol" });
+  bindVerdict("T52", patch1, sha1, [], { company: "openai", model: "gpt-6.3-astra" });
   const st1 = panel.stateCouncil(c1.changeId, patch1)!;
   expect(st1.settled).toBe(true);
   expect(st1.blocks).toBe(true);
