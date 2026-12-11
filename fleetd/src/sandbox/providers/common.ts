@@ -67,6 +67,11 @@ export type CreateOptions = {
   size?: Size;
   /** A bot's image build's box (`snapshot`): made so the provider can save it. */
   keep?: boolean;
+  /** Files the provider writes in the box before anything in it starts, its image's own services included: each a
+   * path under /tmp or the box user's home, and its text. A secret may go here, as in a start's environment. */
+  files?: { path: string; content: string }[];
+  /** The box's ports `connect` dials, their addresses taken with the create, so a first dial asks for none. */
+  ports?: number[];
   signal?: AbortSignal;
 };
 

@@ -24,7 +24,8 @@
 //
 // A hosted box has no unix socket the node reaches: there the guest listens on `--port` for one WebSocket at a time,
 // through the provider's private port, and takes it only with fleetd's own per-box secret in SECRET_HEADER (the
-// value of FLEETD_BOX_SECRET in its environment, given at its start, never at the box's create).
+// value of FLEETD_BOX_SECRET in its environment: given at its start, or, where the box's image starts the guest
+// itself, read from the file the box's create wrote, ./remote/bootstrap.ts `guestService`).
 //
 // - runs a command where the agent runs when the node asks (a worktree's setup commands), confined to its cwd and
 //   killed with its process group at its timeout or the node's `cancel`.
@@ -35,7 +36,8 @@
 // "timeoutSec","scrub","root"?}` (`root`: the node's own command, never run as the agent's user) and `{"id":n,"op":"cancel","run"}`, and for a box without the node's files (hosted)
 // `{"id":n,"op":"write","path","data":base64,"append"?,"mode"?}` and `{"id":n,"op":"read","path","offset","max"}`
 // (answers `{"data":base64,"size"}`), and `{"id":n,"op":"ping"}` (any answer: it still answers); guest → node `{"id":n,"ok":{…}}` or
-// `{"id":n,"error":"…"}`, on every link first `{"op":"hello","protocol":n,"host":{"protocol","refused","lines"}|null}`,
+// `{"id":n,"error":"…"}`, on every link first `{"op":"hello","protocol":n,"version":v,"host":{"protocol","refused","lines"}|null}`
+// (`version`: the build's own, `fleetd --version`'s; a guest before it said none),
 // `{"op":"hostLines","n":n}`: the session host has taken the node's first n lines, and `{"op":"dial","channel"[,"error"]}`.
 // In a hosted box, `{"id":n,"op":"tailnet","suffix":s|null}` switches the team's tailnet in the box on or off
 // (./tailnet_box.ts), and the node says how each of its connections' dials went with `{"op":"tailnetDialed","channel"[,"error"]}`.
@@ -48,6 +50,7 @@ import { Duplex } from "node:stream";
 import { runConfined, type RunOutcome } from "../cmd/index.ts";
 import { timingSafeEqual } from "node:crypto";
 import { selfArgv } from "../util.ts";
+import { VERSION } from "../../shared/version.ts";
 import { SECRET_HEADER } from "../../sandbox/providers/common.ts";
 import { COMMAND as SESSION_HOST, hostAlive, readRegistration, type Registration } from "../runner/host.ts";
 import { GUEST_PROTOCOL, HOST, type HostInfo, Mux, NODE_CHANNELS, READ_CHUNK, type Target } from "./mux.ts";
@@ -196,7 +199,7 @@ export class Guest {
     });
     this.#mux = mux;
     const h = this.#live();
-    mux.control({ op: "hello", protocol: GUEST_PROTOCOL, host: h ? { ...h.info, lines: h.pipe.lines } : null });
+    mux.control({ op: "hello", protocol: GUEST_PROTOCOL, version: VERSION, host: h ? { ...h.info, lines: h.pipe.lines } : null });
     const held = [...this.#held];
     this.#held.clear();
     for (const c of held) (clearTimeout(c.timer), c.open(mux));
