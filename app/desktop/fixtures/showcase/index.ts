@@ -44,11 +44,13 @@ export const STEPS = {
   phoneAsks: 13_600,
   phoneBack: 18_000,
   pr232: 19_000,
-  pr233: 20_800,
-  approved: 21_800,
-  batch: 22_600,
-  merged: 25_000,
-  end: 36_900,
+  // Room for the screens clip's take: Take over, the code, Hand back and the saved cart all land before the phone's
+  // screen ends, 600 ms before #233 opens.
+  pr233: 23_800,
+  approved: 24_800,
+  batch: 25_600,
+  merged: 28_000,
+  end: 39_900,
 } as const;
 
 /** The web screen's pages, by when each shows. */

@@ -1344,7 +1344,16 @@ var fleetdMedia={};
       svg.style.setProperty("--now", "none");
       if (getComputedStyle(svg).display === "none") return;
       const o = loop.getBoundingClientRect();
-      const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left - o.left, r: r.right - o.left, y: (r.top + r.bottom) / 2 - o.top }; };
+      // Where a piece rests: before it rises (and while it does) it sits a few px lower, so its translate is taken out.
+      const shift = (el) => {
+        let x = 0, y = 0;
+        for (let e = el; e && e !== loop; e = e.parentElement) {
+          const t = getComputedStyle(e).transform;
+          if (t !== "none") { const m = new DOMMatrixReadOnly(t); x += m.m41; y += m.m42; }
+        }
+        return { x, y };
+      };
+      const box = (el) => { const r = el.getBoundingClientRect(), s = shift(el); return { l: r.left - s.x - o.left, r: r.right - s.x - o.left, y: (r.top + r.bottom) / 2 - s.y - o.top }; };
       const ask = box(loop.querySelector(".ask img")), done = box(loop.querySelector(".done.wide img"));
       const agentEls = pcs(".agents .card"), prEls = pcs(".prs .card");
       const agents = agentEls.map(box), prs = prEls.map(box);

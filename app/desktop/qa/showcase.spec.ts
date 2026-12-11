@@ -217,6 +217,24 @@ const hideByClass = async (page: Page, selector: string, text: string, how: "dis
 };
 
 const sleepUntil = (at: number) => new Promise((done) => setTimeout(done, Math.max(0, at - Date.now())));
+/**
+ * When a screen just opened by a click shows its first frame in the recording: its take starts no sooner, or it would
+ * open on the screen still empty. Fails the recording when it hasn't painted within 5 s.
+ */
+const painted = async (page: Page, purpose: string, what: string) => {
+  // Inside that screen's own view: the screen it was opened from can still be in the page, drawn, while this one mounts.
+  const drawn = (purpose: string) =>
+    [...document.querySelectorAll<HTMLElement>("section[aria-label]")]
+      .filter((v) => v.getAttribute("aria-label")?.includes(purpose))
+      .flatMap((v) => [...v.querySelectorAll<HTMLImageElement>('[aria-label^="The page"] img[data-seq]')])
+      .some((i) => i.complete && i.naturalWidth > 0);
+  await page.waitForFunction(drawn, purpose, { timeout: 5000 }).catch(() => {
+    throw new Error(`${what} hadn't painted its first frame 5 s after it opened`);
+  });
+  // Painted isn't in the recording yet: the screencast runs behind the window, by up to half a second on a busy machine
+  // (a take started 150 ms after the paint opened on 0.4 s of empty screen, 400 ms after on 0.1 s).
+  return Date.now() + 800;
+};
 
 /**
  * The frames as the video plays them: from `first` on, the last FADE fading into the FADE before `first`, so its end
@@ -475,7 +493,7 @@ async function typeCode(page: Page, takenAt: number) {
     await sleepUntil(from + k * DIGIT_MS.every);
     await page.keyboard.type(digit);
   }
-  note(page, "type", from, Date.now(), await where(page.getByLabel("The page: your clicks and keys go to it")));
+  note(page, "type", from, Date.now(), await where(page.getByLabel(/: your clicks and keys go to it/u)));
 }
 
 /** The clips, in the page's order. */
@@ -486,7 +504,7 @@ const clips = (frames: ReadonlyArray<{ at: number }>): Record<"lead" | "team" | 
     const { typing, sent } = await ask(page, REQUEST, frames);
     // The screens are rows of the Agents list, under its agents.
     await sleepUntil(sent + 10_200);
-    await press(page, page.getByRole("link", { name: /iPhone app/u }));
+    await press(page, page.getByRole("link", { name: /Tap through the saved cart/u }));
     await sleepUntil(sent + STEPS.phoneAsks + 1200);
     await press(page, page.getByRole("button", { name: "Take over", exact: true }));
     await typeCode(page, sent + STEPS.phoneAsks + 1200);
@@ -515,21 +533,36 @@ const clips = (frames: ReadonlyArray<{ at: number }>): Record<"lead" | "team" | 
     const { sent } = await ask(page, REQUEST, frames);
     await sleepUntil(sent + STEPS.screens + 800);
     await press(page, page.getByRole("link", { name: /signed-in shopper/u }));
+    const web = Math.max(sent + STEPS.screens + 1000, await painted(page, "signed-in shopper", "screens: the web screen"));
     await look(page, sent + STEPS.screens + 1500, sent + 8500, page.getByLabel(/^The page/u));
     await sleepUntil(sent + 9600);
     await press(page, page.getByRole("button", { name: "All screens" }));
     await sleepUntil(sent + 10_200);
-    await press(page, page.getByRole("link", { name: /iPhone app/u }));
-    const takeOver = sent + STEPS.phoneAsks + 1200;
+    await press(page, page.getByRole("link", { name: /Tap through the saved cart/u }));
+    const phone = Math.max(sent + STEPS.phoneAsks - 300, await painted(page, "Tap through the saved cart", "screens: the phone's screen"));
+    const takeOver = sent + STEPS.phoneAsks + 800;
     await sleepUntil(takeOver);
     await press(page, page.getByRole("button", { name: "Take over", exact: true }));
-    await typeCode(page, takeOver);
-    await sleepUntil(sent + STEPS.phoneAsks + 3400);
+    // The rest from when the phone's screen shows, yours: on a busy machine the click and the screen's first frame can
+    // come a second or two late, and on fixed times the code, Hand back and the take's end would leave it out.
+    await page.getByLabel(/: your clicks and keys go to it/u).first().waitFor({ state: "visible", timeout: 10_000 });
+    const shown = Date.now();
+    console.log(`screens: the phone's screen showed ${String(shown - takeOver)} ms after Take over was due`);
+    await typeCode(page, shown);
+    const typed = shown + DIGIT_MS.first + CODE.length * DIGIT_MS.every;
+    await sleepUntil(typed + 600);
     await press(page, page.getByRole("button", { name: /^Hand back/u }));
-    await sleepUntil(sent + STEPS.phoneAsks + 4800);
+    // The take ends from when the phone is the agent's again, so the hand-back and the saved cart after it are in it.
+    await page.getByLabel(/: your clicks and keys go to it/u).first().waitFor({ state: "hidden", timeout: 10_000 });
+    const back = Date.now();
+    console.log(`screens: handed back ${String(back - typed - 600)} ms after Hand back was due`);
+    // The phone's screen ends 600 ms before #233 opens; a take that ran into it would show its blank saving pane.
+    if (back + 2400 > sent + STEPS.pr233 - 600) throw new Error(`screens: the take runs ${String(back + 2400 - sent - STEPS.pr233 + 600)} ms into the phone's screen ending`);
+    await sleepUntil(back + 2400);
     return {
-      takes: [[sent + STEPS.screens + 1000, sent + 9300], [sent + STEPS.phoneAsks - 300, sent + STEPS.phoneAsks + 4800]],
-      poster: takeOver + DIGIT_MS.first + CODE.length * DIGIT_MS.every + 200,
+      takes: [[web, sent + 9300], [phone, back + 2400]],
+      // The whole code in: the screencast runs behind the window, so a poster just after the last digit can miss it.
+      poster: typed + 500,
     };
   },
 });

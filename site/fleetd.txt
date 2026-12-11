@@ -14,26 +14,25 @@ GitHub:      https://github.com/unlaboredlabs/fleetd
 
 
 WHAT IS A SOFTWARE FACTORY?
-Most AI coding tools give you one agent to prompt, wait on, check and merge
-yourself. A software factory turns one request into parallel work that's
-reviewed, tested and merged for you.
+You tell a lead agent what you want, and it hands the work to agents that
+write the code in parallel. Every change is reviewed, tested and merged for
+you, and you step in only for decisions.
   You ask: "Let shoppers save their cart and pick it up on the web or the
   iPhone app." Three agents start at once, one on each part. Each opens a pull
-  request, tested and in review. Then the lead says: "#230 to #233 merged as
-  one batch. Saved carts now follow shoppers between the web and the iPhone
-  app."
+  request, tested and reviewed by three models. Then the lead says: "#231, #232
+  and #233 merged as one batch. Saved carts now follow shoppers between the web
+  and the iPhone app."
 
 
 OTHERS CHASE COMPLEXITY. WE CHASE SIMPLICITY.
-Most agent tools keep adding features until the whole app is bloated, and you
-spend your time learning it. We believe simplicity ships faster.
+Each bot is one chat with its lead, and the sidebar and panel close when you
+don't need them. There's little to learn, so your time goes into the work.
 Clip: showcase-simple-dark.webm, showcase-simple-light.webm (the app in a small
 window closing its sidebar, then its panel). Still: showcase-simple-folded-dark.jpg.
 
-OTHER TOOLS GIVE DEVELOPERS MORE THREADS. FLEETD GIVES THE WHOLE TEAM ONE LEAD AGENT.
-fleetd puts one lead on each project. It runs as many agents as the work
-needs, can merge changes on its own and learns from every request, keeping all the
-context of your work.
+ONE LEAD AGENT FOR THE WHOLE TEAM.
+It runs as many agents as the work needs, can merge changes on its own and
+learns from every request, keeping all the context of your work.
 
 
 ASK THE LEAD; IT READIES OR MERGES THE PRS
@@ -65,13 +64,14 @@ showcase-screens-dark.jpg. More: https://fleetd.sh/docs/browser-sessions
 
 
 BRING THE MODELS YOU ALREADY PAY FOR
-fleetd doesn't resell model usage. Agents run on your own subscription or API key.
+Agents run on your own subscription or API key, and fleetd doesn't resell
+model usage.
                  Subscription    API key
   Anthropic      Claude          Anthropic API
   Google         Antigravity     Gemini API
   OpenAI         ChatGPT         OpenAI API
-Your agents run on what you connect. A subscription keeps its own usage
-limits; a key is billed by its provider. fleetd adds nothing on top.
+A subscription keeps its own usage limits, and a key is billed by its
+provider. fleetd adds nothing on top.
 
 
 RUN IT YOURSELF, OR ON FLEETD CLOUD
