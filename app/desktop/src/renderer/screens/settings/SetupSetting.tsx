@@ -11,7 +11,7 @@ import { useCallback, useState } from "react";
 import { Button, Select, Textarea } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
 import { useNow } from "../live";
-import { useData, useHub, useToolQuery } from "../../src/data/react";
+import { useData, useHub, useSectionShown, useToolQuery } from "../../src/data/react";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { CommandLine } from "../onboarding/Prose";
 import { HoldsPlace } from "./HoldsPlace";
@@ -26,6 +26,7 @@ export function RepoComputer({ project, repo }: { project: { machineId: string; 
   return <Computer project={project} settings={read.data?.settings} title={`Computer: ${repo}`} repo={repo} />;
 }
 
+const SETTINGS_READ = ["project_settings_get"] as const;
 const COMPUTER_HINT = "What's installed on each agent's computer before it starts. Setup runs once on a fresh computer, and agents start from a saved copy of the result.";
 const SETUP_HINT =
   "One command per line, run in order in the agent's working copy with the bot's variables (each with sh -c, for up to 10 minutes): install tools and dependencies, generate code. If one fails, the rest are skipped and the agent starts anyway, told what failed. A working copy set up before isn't set up again while the repo's lockfiles are unchanged. Never write a secret to disk here: the saved copy would keep it.";
@@ -42,6 +43,7 @@ export function Computer(props: {
   reveal?: string;
 }) {
   const { project, settings, title, repo, reveal } = props;
+  useSectionShown("settings.bot.computer", settings !== undefined, SETTINGS_READ);
   // As tall as it was when last shown here until the hub answers, so its image and setup rows move nothing under them.
   return (
     <HoldsPlace id={`computer:${project.machineId}/${project.projectId}/${repo ?? ""}`} ready={settings !== undefined}>

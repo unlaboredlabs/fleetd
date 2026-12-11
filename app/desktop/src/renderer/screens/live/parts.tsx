@@ -1,9 +1,11 @@
 // What an agent is doing, as the agents view draws it: words, then its machine text cut in the middle.
 import { useLayoutEffect, useRef, useState } from "react";
 import { useSteady } from "../../../shared/steady";
+import { useDataIf } from "../../src/data/react";
 import { Tooltip, Truncate, cx, useBeatRef } from "../../ui";
+import { useNow } from "./clock";
 import { middleEllipsis } from "./format";
-import type { Line, Tone } from "./words";
+import { atTime, type Line, type Tone } from "./words";
 import s from "./lanes.module.css";
 
 const TONE_CLASS: Partial<Record<Tone, string | undefined>> = {
@@ -65,12 +67,16 @@ export function SteadyActivityLine({ line }: { line: Line }) {
 
 /**
  * What an agent is doing now: words in the UI voice, then machine text in mono cut in the middle to the room it has.
+ * A wait adds how long it has lasted, as the minute turns (words.ts atTime), by the hub's clock: its `since` is the
+ * hub's, and this computer's clock may run behind or ahead of it (the live feed's skew).
  */
-export function ActivityLine({ line }: { line: { readonly words: string; readonly machine?: string | undefined; readonly tone: Tone; readonly thinking?: boolean } }) {
-  const scan = useBeatRef<HTMLSpanElement>(line.thinking === true);
+export function ActivityLine({ line: given }: { line: Line }) {
+  const skew = useDataIf((d) => d?.live.skewMs ?? 0);
+  const line = atTime(given, useNow(given.since !== undefined, 60_000) + skew);
+  const scan = useBeatRef<HTMLSpanElement>(line.thinking);
   return (
     // Thinking, its words carry the sweep (base.css): alive, without a letter changing.
-    <span ref={scan} className={cx(s.activity, TONE_CLASS[line.tone] ?? s.quietText)} data-sweep={line.thinking === true ? "" : undefined}>
+    <span ref={scan} className={cx(s.activity, TONE_CLASS[line.tone] ?? s.quietText)} data-sweep={line.thinking ? "" : undefined}>
       {line.machine !== undefined ? (
         <>
           <span className={s.words}>{line.words}</span>

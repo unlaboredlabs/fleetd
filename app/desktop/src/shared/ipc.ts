@@ -80,6 +80,8 @@ export const CallRequest = z.strictObject({
   /** Defaults to 30 s. Long-polls such as events_wait pass their own; the longest, Google's first sign-in on a machine,
    * which may install agy first, waits a little past the hub's 10 minutes (GoogleSignIn.tsx's AGY_SIGN_IN_WAIT_MS). */
   timeoutMs: z.int().min(100).max(610_000).optional(),
+  /** The call's request id (data/timings.ts): the hub and fleetd cloud time the call under it. */
+  rid: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/u).optional(),
 });
 export type CallRequest = z.infer<typeof CallRequest>;
 

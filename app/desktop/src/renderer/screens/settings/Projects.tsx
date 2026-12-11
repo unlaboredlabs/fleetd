@@ -15,7 +15,7 @@ import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, Tool
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
-import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
+import { useData, useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { RemoveProjectDialog, type RemoveTarget } from "../projects/RemoveProjectDialog";
 import { archiveProject } from "../projects/actions";
@@ -176,6 +176,8 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
   const [checking, setChecking] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
   const reading = settings === undefined;
+  // Its variables (their count, in a vault) and its rules come with the bot's settings.
+  useSectionShown("settings.bot.env", !reading, SETTINGS_READ);
   const unknown = settings === undefined || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its working copies yet.");
   const open = async () => {
     setChecking(true);
@@ -269,6 +271,9 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
     </>
   );
 }
+
+/** The calls a section of the bot's page waits for: its settings. */
+const SETTINGS_READ = ["project_settings_get"] as const;
 
 function useSave() {
   const hubCall = useHubCall();
