@@ -450,3 +450,92 @@ test("a watchdog-stalled agent with a queued steer resumes as promised instead o
   expect(resumed?.message).toContain("no progress for 601 s outside a tool");
   k.hub.shutdown.abort();
 });
+
+test("a watchdog-stalled agent whose active run ends before its queued boundary steer still resumes instead of failing as requested", async () => {
+  const { settle } = await import("../src/node/sessions/state.ts");
+  const { applyMachineEvent, newShellState, transitionEvent } = await import("../src/hub/executor/shell_mapper.ts");
+  const k = tasksKit();
+  void k.t.run();
+  await k.spawn("Boundary steer stall");
+  k.ports.runs.set("s1", "r1");
+
+  const shell = newShellState();
+  const summary: import("../src/shared/sessions.ts").SessionSummary = {
+    sessionId: "s1",
+    projectId: "p1",
+    title: "Boundary steer stall",
+    status: "running",
+    model: "claude-opus-4-6",
+    effort: "high",
+    runtimeMode: "full-access",
+    createdAt: "2026-12-11T00:00:00.000Z",
+    updatedAt: "2026-12-11T00:00:00.000Z",
+  };
+  const runs: import("../src/shared/sessions.ts").RunInfo[] = [
+    { id: "r1", ordinal: 1, status: "running", startedAt: "2026-12-11T00:16:00.000Z" },
+  ];
+  let seq = 1;
+  const emit = (at: string) => {
+    settle(summary, runs, at);
+    const applied = applyMachineEvent(shell, seq++, { type: "session_updated", ...structuredClone(summary) }, {
+      machineId: "lab-a",
+      now: new Date(k.clock.ms).toISOString(),
+      stored: new Map(),
+      baseline: false,
+    });
+    for (const tr of applied.transitions) {
+      const ev = transitionEvent(tr, shell.threads.get("s1")!, "lab-a");
+      k.thread(ev.type as never, "s1", (ev.data ?? {}) as Record<string, unknown>);
+    }
+  };
+
+  emit("2026-12-11T00:16:00.000Z");
+  runs.push({ id: "r2", ordinal: 2, status: "queued" });
+  emit("2026-12-11T00:19:00.000Z");
+
+  // Watchdog stalls r1 -> task queues for automatic recovery.
+  k.thread("thread.failed", "s1", {
+    status: "failed",
+    runId: "r1",
+    reason: "stalled",
+    inTool: false,
+    error: { class: "stalled", message: "no progress for 601 s outside a tool, so fleetd interrupted it" },
+  });
+  await until(() => k.t.get("T1")?.state === "queued" && k.t.get("T1")?.recovery?.nextAt !== undefined);
+
+  // Active r1 ends Interrupted BEFORE queued boundary steer r2 ends (Claude graceful/forced kill, agy #dropped/forced kill).
+  runs[0] = {
+    ...runs[0]!,
+    status: "interrupted",
+    endedAt: "2026-12-11T00:35:28.000Z",
+    end: "requested",
+    endedBy: "watchdog",
+    failure: { class: "process_exited", message: "watchdog", retries: 0 },
+  };
+  emit("2026-12-11T00:35:28.000Z");
+  runs[1] = {
+    ...runs[1]!,
+    status: "interrupted",
+    endedAt: "2026-12-11T00:35:29.000Z",
+    end: "requested",
+    endedBy: "watchdog",
+  };
+  emit("2026-12-11T00:35:29.000Z");
+
+  // Flush the follower deterministically via a sentinel task on s2.
+  await k.spawn("Sentinel", "read");
+  k.ports.runs.set("s2", "s2-r1");
+  k.thread("thread.completed", "s2", { runId: "s2-r1", endCause: "completed" });
+  await until(() => k.t.get("T2")?.state === "done");
+
+  const stillQueued = k.t.get("T1") as Task;
+  expect(stillQueued.state).toBe("queued");
+  expect(stillQueued.recovery?.nextAt).toBeDefined();
+  expect(stillQueued.result).toBeUndefined();
+
+  // Recovery resumes automatically once its delay passes.
+  k.clock.ms = Date.parse(stillQueued.recovery!.nextAt!) + 1000;
+  k.t.retrySoon();
+  await until(() => k.t.get("T1")?.state === "running");
+  k.hub.shutdown.abort();
+});

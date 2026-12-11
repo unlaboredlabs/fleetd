@@ -212,5 +212,35 @@ test("a queued run behind an active run and its withdrawal on interrupt emit no 
   expect(state.threads.get("s-d")?.activeRunStarting).toBe(true);
   push(BEFORE + 10, row("d", 10, run("d2", "queued", 2), { status: "running", activeRunId: "d1" }));
   expect(state.threads.get("s-d")?.activeRunStarting).toBe(true);
+
+  // Reverse interrupt order (Claude/agy boundary steer): active r5 ends interrupted BEFORE queued r6 ends,
+  // transiently leaving activeRunId="r6" with status="queued". Must emit no spurious thread.started for r6.
+  events.length = 0;
+  push(BEFORE + 11, running("c", 11, "r5", 5));
+  push(BEFORE + 12, row("c", 12, run("r6", "queued", 6), { status: "running", activeRunId: "r5" }));
+  push(BEFORE + 13, row("c", 13, run("r6", "queued", 6), { status: "running", activeRunId: "r6" }));
+  push(
+    BEFORE + 14,
+    row("c", 14, run("r5", "interrupted", 5, { end: "requested", endedBy: "watchdog", failure: { class: "process_exited", message: "watchdog", retries: 0 } }), {
+      status: "interrupted",
+    }),
+  );
+  expect(events).toEqual([
+    ["thread.started", "r5", undefined],
+    ["thread.interrupted", "r5", "requested"],
+  ]);
+
+  // Normal takeover via transient queued-only frame: thread.started fires once r8 actually enters running.
+  events.length = 0;
+  push(BEFORE + 15, running("c", 15, "r7", 7));
+  push(BEFORE + 16, row("c", 16, run("r8", "queued", 8), { status: "running", activeRunId: "r7" }));
+  push(BEFORE + 17, row("c", 17, run("r8", "queued", 8), { status: "running", activeRunId: "r8" }));
+  push(BEFORE + 18, running("c", 18, "r8", 8));
+  push(BEFORE + 19, row("c", 19, run("r8", "completed", 8, { end: "completed" }), { status: "idle" }));
+  expect(events).toEqual([
+    ["thread.started", "r7", undefined],
+    ["thread.started", "r8", undefined],
+    ["thread.completed", "r8", "completed"],
+  ]);
 });
 
