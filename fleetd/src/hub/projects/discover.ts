@@ -31,6 +31,7 @@ import { ExecutorError, executors, type NodeOperation } from "../executor/index.
 import { eligibleLeadMachines } from "../leads/placement.ts";
 import { link } from "../link/index.ts";
 import { rolesOn } from "../machine_roles/places.ts";
+import { beingDeleted } from "../project_lead/erase.ts";
 import { store } from "../store/hub_store.ts";
 import { systemGh } from "../train/gh.ts";
 import { noRulesOnPlan } from "../train/budget.ts";
@@ -168,6 +169,12 @@ export async function repoClone(hub: Hub, m: MachineId, addId: string, url: stri
   if (out.kind !== "repo_facts") throw ExecutorError.failed(m, "project", "the node sent no repo facts");
   const { kind: _kind, ...facts } = out;
   return facts;
+}
+
+/** The bot at `workspaceRoot` on `m` as a folder list shows it: none while that bot is being deleted. */
+function addedAt(hub: Hub, m: MachineId, workspaceRoot: string): ProjectId | undefined {
+  const projectId = projectAt(hub, m, workspaceRoot);
+  return projectId !== undefined && beingDeleted(hub, { machineId: m, projectId }) ? undefined : projectId;
 }
 
 /** The node project whose directory is `workspaceRoot` on `m`, as the hub has the machine's projects or checkouts cached. */
@@ -357,7 +364,7 @@ export async function cloneTarget(hub: Hub, m: MachineId, repo: GitHubRepo, dest
     path = `${root.replace(/\/+$/, "")}/${name}`;
   }
   const facts = await repoInspect(hub, m, path).catch(nodeError(m));
-  const projectId = projectAt(hub, m, path);
+  const projectId = addedAt(hub, m, path);
   return {
     machineId: m,
     path,
@@ -387,7 +394,7 @@ export async function discover(hub: Hub, caller: Caller, input: ProjectDiscoverI
           cloneRoot: scan.cloneRoot,
           ...(scan.projectsRoot !== undefined ? { projectsRoot: scan.projectsRoot } : {}),
           repos: scan.repos.map((r) => {
-            const projectId = projectAt(hub, m, r.path);
+            const projectId = addedAt(hub, m, r.path);
             const repo = r.remote !== undefined ? githubRepo(r.remote) : undefined;
             return {
               path: r.path,

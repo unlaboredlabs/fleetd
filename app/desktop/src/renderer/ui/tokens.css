@@ -403,6 +403,8 @@
   --settings-current: var(--row-on);
   --settings-field: #0f17200a;
   --settings-fill: #eff1f3;
+  --settings-card: #0f172004;
+  --settings-card-edge: #0f172012;
   --settings-fill-hover: #e9ebee;
   --settings-chip: var(--row-on-lift);
   --settings-control-edge: var(--control-border);
@@ -414,6 +416,8 @@
   --settings-current: var(--row-on);
   --settings-field: #ffffff0d;
   --settings-fill: #1d1f23;
+  --settings-card: #ffffff05;
+  --settings-card-edge: #ffffff12;
   --settings-fill-hover: #23252a;
   --settings-chip: var(--row-on-lift);
   --settings-control-edge: var(--control-border);
