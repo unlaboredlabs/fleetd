@@ -488,16 +488,16 @@ test("Settings › AI lists only fleetd's own current models: a live list hides 
       "gemini-4-neon", "gemini-4-neon-high", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon", "gemini-4-hydrogen-xhigh",
       "gemini-4-hydrogen-tiered", "gemini-4-hydrogen-sonar", "gemini-4-carbon-medium", "gemini-3.8-flash", "gemini-3-flash", "gemini-embedding-2",
     ],
-    openai: ["gpt-6.2-sol-2026-11-01", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-6.2-realtime", "gpt-image-2"],
+    openai: ["gpt-6.2-sol-2026-11-01", "gpt-6.1-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-6.2-realtime", "gpt-image-2"],
   };
   const names = (company: "claude" | "google" | "openai") => catalogOf(company, live[company]).map((m) => m.name);
   expect(names("claude")).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5"]);
   expect(names("google")).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen"]);
-  expect(names("openai")).toEqual(["GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra"]);
+  expect(names("openai")).toEqual(["GPT-6.2 Sol", "GPT-6.3 Astra", "GPT-6.1 Terra"]);
   // With no live list, fleetd's own current models, no fast mode and no older generation.
   expect(catalogOf("claude").map((m) => m.name)).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
   expect(catalogOf("google").map((m) => m.name)).toEqual(["Gemini 4 Neon", "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen"]);
-  expect(catalogOf("openai").map((m) => m.name)).toEqual(["GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra", "GPT-6 Luna"]);
+  expect(catalogOf("openai").map((m) => m.name)).toEqual(["GPT-6.2 Sol", "GPT-6.3 Astra", "GPT-6.1 Terra", "GPT-6 Luna"]);
   const served = new Set(live.claude);
   for (const id of ["claude-opus-5-5-high", "claude-opus-4-8", "claude-fable-5-dd-dereit-hsalf-8.3-inimeg", "claude-haiku-5-5"]) {
     expect(listed("claude", id, false, served)).toBe(false);

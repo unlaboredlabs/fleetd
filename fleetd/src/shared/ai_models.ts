@@ -63,7 +63,7 @@ const CURRENT: readonly Entry[] = [
   entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google"),
   entry("gemini-4-carbon", "Gemini 4 Carbon", "google"),
   entry("gpt-6.2-sol", "GPT-6.2 Sol", "openai"),
-  entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai"),
+  entry("gpt-6.3-astra", "GPT-6.3 Astra", "openai"),
   entry("gpt-6.1-terra", "GPT-6.1 Terra", "openai"),
   entry("gpt-6-luna", "GPT-6 Luna", "openai"),
 ];
@@ -80,6 +80,7 @@ const UNLISTED: readonly Entry[] = [
   entry("claude-fable-5", "Fable 5", "claude"),
   entry("claude-sonnet-5", "Sonnet 5", "claude"),
   entry("gemini-3.8-flash", "Gemini 3.8 Flash", "google"),
+  entry("gpt-6.2-astra", "GPT-6.2 Astra", "openai"),
   entry("gpt-6.1-sol", "GPT-6.1 Sol", "openai"),
   entry("gpt-6-sol", "GPT-6 Sol", "openai"),
   entry("gpt-6-astra", "GPT-6 Astra", "openai"),
