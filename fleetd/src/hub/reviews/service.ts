@@ -978,7 +978,7 @@ export class Reviews implements ReviewGate {
       return [{ ready: false, waitingForHead: false, why: `waiting for a clean review of patch ${shortPatch}` }, []];
     }
     const state = this.councilState(change, patchId, this.cachedDeltaRanges(change, patchId));
-    if (change.urgent === true && !state.blocks && rows.some((r) => r.blocking === 0)) {
+    if (change.urgent === true && !state.blocks && !state.merged.some((m) => m.why === "checking") && rows.some((r) => r.blocking === 0)) {
       const cleanReviews: ChangeReview[] = rows
         .filter((r) => r.blocking === 0)
         .map((r) => ({

@@ -671,6 +671,9 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
         own(stage),
         `batch #${stage.pr} was still in CI ${Math.floor(waitMs / 1000)} s after ${stageName(lands)} ahead of it passed, which landed without it; it forms again on ${base}`,
       );
+    } else if (f.kind === "preempted") {
+      console.info(`train: batch #${stage.pr} of ${repo} yielded to an urgent PR; ${stageName(lands)} ahead lands without it`);
+      release(t, own(stage), "yielded to an urgent PR");
     }
     const why = `batch #${stage.pr} ahead of it ${failedWhat(f)}; it forms again on ${base}`;
     for (const behind of chain.slice(at + 1)) release(t, own(behind), why);
@@ -709,7 +712,7 @@ export async function landChain(t: Train, repo: string, base: string, chain: Sta
     at = ahead;
   }
   if (landed.ok) {
-    if (failed && failed[1].kind !== "late") await failAlone(t, chain[failed[0]]!, failed[1]);
+    if (failed && failed[1].kind !== "late" && failed[1].kind !== "preempted") await failAlone(t, chain[failed[0]]!, failed[1]);
   } else {
     // Nothing landed ahead of the red batch: its own PRs form again with the rest.
     if (failed) release(t, own(chain[failed[0]]!), landed.unlanded.why);

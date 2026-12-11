@@ -1197,9 +1197,17 @@ export class Train {
     }
   }
 
-  /** Whether an urgent PR is waiting in `repo` (queued, reviewing, or ready). */
+  /** Whether a runnable urgent PR is waiting in `repo` (only in serialized batch mode, never for blocked/draft/held PRs). */
   hasUrgentWaiting(repo: string): boolean {
-    return this.records.inTrain(repo, ["queued", "reviewing", "ready"]).some((c) => c.urgent === true);
+    const train = this.records.train(repo);
+    if (train && verifying(this, this.trainProject(repo, train.projectRef))) return false;
+    return this.records.inTrain(repo, ["reviewing", "ready"]).some((c) => {
+      if (c.urgent !== true) return false;
+      if (c.state === "reviewing" && !batch.urgentReviewing(this, c)) return false;
+      const err = c.lastError;
+      if (err !== undefined && (err === DRAFT || err === HELD || err === PEOPLE || err === person.APPROVAL || err.startsWith(next.WAITING_ON))) return false;
+      return true;
+    });
   }
 
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
