@@ -1,9 +1,11 @@
 // `pnpm build:web` ends with this: the web app's bundle (out/web) holds nothing of Electron or Node (a module Vite left
 // out for the browser leaves its stub, `__vite-browser-external`) and loads nothing from another origin, which the
 // cloud's CSP ('self') would refuse anyway. And its first load, the files index.html names (vite.web.config.ts), comes
-// in one wave and stays within its budget, with nothing in it the first chat doesn't draw. Fails with what it found.
+// in one wave and stays within its budget, with nothing in it the first chat doesn't draw. And the page opens: loaded
+// once in headless Chromium, it draws into #root with no error thrown. Fails with what it found.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -23,10 +25,11 @@ const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
  * session were read without zod and Medium and SemiBold came after the chat (W793), 383 KB / 22 once the app's shared
  * modules came as one chunk and the icons chunk held only the first chat's (scripts/firstLoadChunks.ts), 359 KB / 20
  * once New bot's flow, Get started's model and the chart card came after the chat, 366 KB / 23 with the page's first
- * script (src/web/first.ts) and the error reports (shared/errorReport.ts), 390 KB / 21 by December, 381 KB / 16 once
+ * script (src/web/first.ts) and the error reports (shared/errorReport.ts), 390 KB / 21 by December, 381 KB / 18 once
  * toasts, dialogs, right-click menus and checkboxes came on use (the first chat draws none open), and the overlays it
- * does draw and the page's modules later chunks share came as a file each (scripts/firstLoadChunks.ts). A change that needs more moves what the first chat doesn't
- * draw out of it (a chunk loaded on use, or once the chat has shown: ui/lib/idle.ts), rather than raising these.
+ * does draw and the page's modules later chunks share came as a file each (scripts/firstLoadChunks.ts). A change that
+ * needs more moves what the first chat doesn't draw out of it (a chunk loaded on use, or once the chat has shown:
+ * ui/lib/idle.ts), rather than raising these.
  */
 const FIRST_LOAD_KB = 390;
 const FIRST_LOAD_FILES = 32;
@@ -173,4 +176,55 @@ if (found.length > 0) {
   console.error(`The web bundle's first load is off:\n${found.join("\n")}`);
   process.exit(1);
 }
-console.log(`out/web: the web app's bundle, browser only; first load in one wave: ${sizes.join("; ")}`);
+
+/**
+ * The page opens: out/web served as the cloud does, with no hub or session behind it, loaded once in headless Chromium
+ * ($CHROME, else google-chrome or chromium on PATH, else Playwright's own). It must draw into #root (the screen that says
+ * the session can't be read) with no error thrown: chunks that import each other can each parse and still leave the page
+ * blank, a binding read before the chunk that holds it ran.
+ */
+const opens = async (): Promise<string | null> => {
+  const types: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
+  const server = http.createServer((req, res) => {
+    const at = new URL(req.url ?? "/", "http://localhost").pathname;
+    const file = path.join(dir, at === "/" ? "index.html" : path.normalize(at));
+    if (!file.startsWith(dir) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" }).end(fs.readFileSync(file));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  const onPath = ["google-chrome", "chromium", "chromium-browser"].find((name) => spawnSync("sh", ["-c", `command -v ${name}`]).status === 0);
+  const executablePath = process.env.CHROME ?? (onPath === undefined ? undefined : spawnSync("sh", ["-c", `command -v ${onPath}`], { encoding: "utf8" }).stdout.trim());
+  const { chromium } = await import("@playwright/test");
+  const browser = await chromium.launch(executablePath === undefined ? {} : { executablePath });
+  try {
+    const page = await (await browser.newContext({ serviceWorkers: "block" })).newPage();
+    const errors: string[] = [];
+    // The first error ends the wait: the page won't draw after it.
+    const thrown = new Promise<void>((resolve) =>
+      page.on("pageerror", (e) => {
+        errors.push(e.message);
+        resolve();
+      }),
+    );
+    await page.goto(`http://127.0.0.1:${port}/`);
+    // In the page, as text: this script's types are Node's.
+    const drawn = page.waitForFunction("(document.getElementById('root')?.childElementCount ?? 0) > 0", undefined, { timeout: 15_000 });
+    const ok = await Promise.race([drawn.then(() => true, () => false), thrown.then(() => false)]);
+    if (errors.length > 0) return `the page throws as it opens: ${errors.join("; ")}`;
+    return ok ? null : "the page opens blank: nothing drawn into #root";
+  } finally {
+    await browser.close();
+    server.close();
+  }
+};
+const blank = await opens();
+if (blank !== null) {
+  console.error(`The web bundle's first load is off:\n${blank}`);
+  process.exit(1);
+}
+console.log(`out/web: the web app's bundle, browser only, opens; first load in one wave: ${sizes.join("; ")}`);

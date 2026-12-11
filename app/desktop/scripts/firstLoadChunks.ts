@@ -12,8 +12,11 @@
 // - `overlays`: Radix's tooltip, dropdown menu and popover, whose closed triggers the first chat draws, with the
 //   libraries they import, in one file. The overlays loaded on use (a dialog, a toast, a right-click menu) share them
 //   with it: left to Rolldown, each set of chunks sharing some of them was a file of its own, six in the first load.
-// - `shared`: the page's own modules that a chunk loaded later imports too (cx, idle, the overlays' styles), in one
-//   file: left to Rolldown, each was a file of a few hundred bytes in both first loads.
+// - `page`: the page's modules that a chunk loaded later imports too (sessions, routes, clipboard, the overlays' styles),
+//   in one file: left to Rolldown, each was a file of a few hundred bytes in both first loads. Only those whose every
+//   import is in it too, or in a group above: the entry's chunk imports it, so it runs first, and one that imported
+//   the entry's chunk back would find its bindings not yet set, a blank page (web-check opens it to be sure). Not all
+//   the page's modules: through a package's index (radix-ui's) a group would take modules nothing uses.
 import type { Plugin } from "vite";
 
 /** Every icon of lucide-react's index, by each name it exports: `ChevronRight` → its module's path's end. */
@@ -54,9 +57,13 @@ export interface FirstLoadChunks {
 export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
   const inApp = new Set<string>();
   const overlays = new Set<string>();
-  const shared = new Set<string>();
+  const pageGroup = new Set<string>();
   const firstIcons = new Set<string>();
   let allIcons = false;
+  const icon = (id: string) => {
+    const path = id.replace(/\\/gu, "/");
+    return /lucide-react\/dist\/esm\/icons\//u.test(path) ? path.slice(path.lastIndexOf("/icons/")) : null;
+  };
   const plugin: Plugin = {
     name: "fleetd-first-load-chunks",
     apply: "build",
@@ -93,9 +100,20 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
       // From the packages themselves: through radix-ui's index every Radix package is reachable, used or not.
       overlays.clear();
       for (const id of statics(ids.filter((i) => DRAWN_CLOSED.test(i)))) if (OVERLAYS.test(id)) overlays.add(id);
-      shared.clear();
+      pageGroup.clear();
+      const entryId = at(entry);
       for (const id of page)
-        if (!id.includes("node_modules") && (this.getModuleInfo(id)?.importers ?? []).some((by) => !page.has(by))) shared.add(id);
+        if (id !== entryId && (this.getModuleInfo(id)?.importers ?? []).some((by) => !page.has(by))) pageGroup.add(id);
+      // Closed: only those whose every import is in it, or in a group of its own above (icons, overlays).
+      const elsewhere = (id: string) => overlays.has(id) || icon(id) !== null;
+      for (let dropped = true; dropped; ) {
+        dropped = false;
+        for (const id of pageGroup)
+          if ((this.getModuleInfo(id)?.importedIds ?? []).some((next) => !pageGroup.has(next) && !elsewhere(next))) {
+            pageGroup.delete(id);
+            dropped = true;
+          }
+      }
 
       firstIcons.clear();
       allIcons = false;
@@ -112,10 +130,6 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
       }
     },
   };
-  const icon = (id: string) => {
-    const path = id.replace(/\\/gu, "/");
-    return /lucide-react\/dist\/esm\/icons\//u.test(path) ? path.slice(path.lastIndexOf("/icons/")) : null;
-  };
   const groups = [
     {
       name: "icons",
@@ -128,7 +142,7 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
     // Only the modules found above: Rolldown's default would add their imports too, the page's own among them.
     { name: "main", test: (id: string) => inApp.has(id), includeDependenciesRecursively: false },
     { name: "overlays", test: (id: string) => overlays.has(id), includeDependenciesRecursively: false },
-    { name: "shared", test: (id: string) => shared.has(id), includeDependenciesRecursively: false },
+    { name: "page", test: (id: string) => pageGroup.has(id), includeDependenciesRecursively: false },
   ];
   return { plugin, groups };
 };
