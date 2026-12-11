@@ -36,7 +36,7 @@ import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
 import { leads } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
-import { placeLead } from "../leads/placement.ts";
+import { CONNECT_MODEL, placeLead } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
@@ -522,9 +522,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           nowMs: nowMs(hub.clock),
           moveAfterMs: area.moveAfterMs,
         });
-        if (decision.kind === "wait" && decision.reason === "no_machine") {
-          return { message, waiting: "No machine is online, so your message waits and goes in once a machine is online." };
-        }
+        if (decision.kind === "wait" && decision.reason === "no_machine") return { message, waiting: noMachineWaiting(hub) };
         if (decision.kind === "move" && !triedMove) {
           // Release sending lock briefly so moveLead can acquire it and deliver this held message atomically.
           release();
@@ -609,20 +607,29 @@ function waits(hub: Hub, r: ProjectRef, gone: Gone): Gone {
     gone.waiting ??
     (gone.message.delivery === "queued"
       ? runM === undefined
-        ? "No machine is online, so your message waits and goes in once a machine is online."
+        ? noMachineWaiting(hub)
         : machineAway(hub, runM)
       : undefined);
   return { message: gone.message, ...(waiting === undefined ? {} : { waiting }) };
 }
 
+/** Why a message waits while no machine can run the bot's lead: no model connected, said as that, else none online. */
+function noMachineWaiting(hub: Hub): string {
+  return leads(hub).blocker() === "model"
+    ? `${CONNECT_MODEL}. Your message goes in by itself once one is connected.`
+    : "No machine is online, so your message waits and goes in once a machine is online.";
+}
+
 /** Why nothing reaches the lead now, what's safe and what brings it back; undefined while it is linked. The
- * chat shows its first sentence, so that one says it plainly: no "node", which people needn't know. */
+ * chat shows its first sentence, so that one says it plainly, naming the machine: no "node", which people needn't know. */
 export function machineAway(hub: Hub, m: MachineId): string | undefined {
-  if (!store(hub).machineGet(m)) {
+  const machine = store(hub).machineGet(m);
+  if (!machine) {
     return "No machine is online, so your message waits and goes in once a machine is online.";
   }
   if (!writeQueue(hub).isConnected(m)) {
-    return `Your message waits and goes in once a machine takes it. If ${m} is on, Repair it in ${settingsPath()} › Machines.`;
+    const name = machine.name.trim() === "" ? m : machine.name;
+    return `${name} isn't connected, so your message waits and goes in once it is. If ${name} is on, Repair it in ${settingsPath()} › Machines.`;
   }
   return undefined;
 }

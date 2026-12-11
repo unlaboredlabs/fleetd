@@ -27,7 +27,7 @@
 //   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
 // Pure, so every state is unit-tested.
 import type { Profile } from "../../../shared/contracts";
-import { profileNameFor, providerOf } from "../../../shared/agentProviders";
+import { providerOf } from "../../../shared/agentProviders";
 
 /** A repository GitHub lets fleetd's App reach, newest push first. */
 export interface StartRepo {
@@ -97,8 +97,8 @@ export interface ModelStep {
   readonly open?: true;
   /** On the cloud before paying: a plan's sign-in has nowhere to run yet, so it comes after Start's checkout. */
   readonly laterOk?: true;
-  /** That sign-in left until after the checkout: Start is open meanwhile. */
-  readonly later?: true;
+  /** That sign-in left until after the checkout, or until the person's own computer links: Start is open meanwhile. */
+  readonly later?: "checkout" | "computer";
 }
 
 /** The picked company's own step. */
@@ -136,47 +136,6 @@ export const providerOfModel = (model: string): ModelProvider => {
 export const runsOnOf = (profiles: readonly Profile[] | undefined): ModelProvider | undefined => {
   const first = profiles?.find((p) => p.default);
   return first === undefined ? undefined : providerOfModel(first.model);
-};
-
-/**
- * Whether the default is still the one the workspace started with, which no person set: `high`, set within a second of `medium` (both made together, and only people edit profiles), and no lead profile marked.
- * Anything else, a person set: Start then changes only its own bot.
- */
-export const startingDefault = (profiles: readonly Profile[]): boolean => {
-  const first = profiles.find((p) => p.default);
-  const medium = profiles.find((p) => p.name === "medium");
-  if (first === undefined || medium === undefined) return false;
-  if (first.name !== "high" || profiles.some((p) => p.lead === true)) return false;
-  const apart = Math.abs(Date.parse(first.updatedAt) - Date.parse(medium.updatedAt));
-  return Number.isFinite(apart) && apart < 1000;
-};
-
-/**
- * What Start does with the workspace's profiles so the new bot runs on `provider`:
- * - `none`: its lead already starts on it (the default runs on it, and no lead profile says otherwise);
- * - the default is the one the workspace started with: a profile on it becomes the default and the lead's (`use`,
- *   made first when none runs on it: `make`), so the bot's lead, its agents and reviews run on what was connected;
- * - a person set the default: nothing of the workspace's changes; the bot's own lead runs on a profile on it
- *   (`bot`, `make` first when none runs on it), which its agents may pick too.
- */
-export type ProfilePlan =
-  | { readonly kind: "none" }
-  | { readonly kind: "use"; readonly id: number }
-  | { readonly kind: "make"; readonly name: string; readonly model: string; readonly forBot: boolean }
-  | { readonly kind: "bot"; readonly name: string };
-
-export const profilePlan = (profiles: readonly Profile[], models: readonly { readonly id: string }[], provider: ModelProvider): ProfilePlan | null => {
-  const on = (p: Profile) => providerOfModel(p.model) === provider;
-  const first = profiles.find((p) => p.default);
-  const marked = profiles.find((p) => p.lead === true);
-  if (first !== undefined && on(first) && (marked === undefined || on(marked))) return { kind: "none" };
-  const workspace = startingDefault(profiles);
-  // On the bot's own lead: the lead profile when it runs on it, else the first that does.
-  const have = marked !== undefined && on(marked) ? marked : profiles.find(on);
-  if (have !== undefined) return workspace ? { kind: "use", id: have.id } : { kind: "bot", name: have.name };
-  const offered = models.find((m) => providerOfModel(m.id) === provider);
-  if (offered === undefined) return null;
-  return { kind: "make", name: profileNameFor(provider === "google" ? "antigravity" : provider, profiles), model: offered.id, forBot: !workspace };
 };
 
 /** A workspace key as the step reads it: none; its last Test worked; its Test not in yet; or refused, in its words. */
@@ -337,7 +296,7 @@ export const stepDone = (view: StartView, step: StepId): boolean => {
 };
 
 /** Whether the page goes past a step: done, or the model's sign-in left until after Start's checkout. */
-const stepPassed = (view: StartView, step: StepId): boolean => stepDone(view, step) || (view.who === "owner" && step === "model" && view.model.later === true);
+const stepPassed = (view: StartView, step: StepId): boolean => stepDone(view, step) || (view.who === "owner" && step === "model" && view.model.later !== undefined);
 
 /**
  * The steps the page shows, in order: the same three on both paths. A teammate's workspace has its bots already:

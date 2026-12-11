@@ -17,8 +17,9 @@ export const mergesLine = (merges: Merger | undefined): string =>
     ? "fleetd merges this bot's PRs once they're reviewed and green. To merge them yourself, switch Who merges in the bot's settings."
     : "You merge this bot's PRs on GitHub once they're reviewed and green. To let fleetd merge them, switch Who merges in the bot's settings.";
 
-/** The line a held intro leaves, once: what the lead does as soon as it can. */
-export const waitingLine = (title: string): string => `The lead reads ${title} and writes here first as soon as it can start on this bot's machine.`;
+/** The line a held intro leaves, once: what the lead does as soon as it can; `noModel`, what it waits on is a model. */
+export const waitingLine = (title: string, noModel = false): string =>
+  noModel ? "Connect a model and I’ll start." : `The lead reads ${title} and writes here first as soon as it can start on this bot's machine.`;
 
 /** Starts a new bot's lead on its intro turn; `again`, a held one retried. Never throws: the bot is made either way. */
 export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promise<void> {
@@ -37,7 +38,7 @@ export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promis
     const text = prompts(hub.db).current(r).render("lead.intro", { project: project.title });
     const out = await leads(hub).autoStart(r, text);
     if (out.kind === "held" && !again) {
-      chat(hub).activity(r, { kind: "lead", label: "Waiting to start intro", detail: waitingLine(project.title) });
+      chat(hub).activity(r, { kind: "lead", label: "Waiting to start intro", detail: waitingLine(project.title, leads(hub).blocker() === "model") });
     }
   } catch (error) {
     console.warn(`the intro of ${r.machineId}/${r.projectId} was not started:`, error);

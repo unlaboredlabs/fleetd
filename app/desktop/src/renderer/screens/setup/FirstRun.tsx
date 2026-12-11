@@ -17,6 +17,9 @@ import { useRunsNothing } from "../start/runs";
 import { ConnectComputer, whereOpen } from "./ConnectComputer";
 import { useFreshSetup, Welcome } from "./SetupScreen";
 
+// Shell opens it from this chunk: one file with what opens a fresh workspace.
+export { FirstOpen } from "../start/firstOpen";
+
 const noInput = {};
 
 export function FirstRun({ onAddProject }: { onAddProject: () => void }) {

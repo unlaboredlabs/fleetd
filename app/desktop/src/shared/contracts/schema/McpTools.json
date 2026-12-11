@@ -2643,6 +2643,37 @@
       ],
       "type": "object"
     },
+    "BlockedFix": {
+      "description": "The one action that fixes why a bot is blocked, for the button beside its reason.",
+      "oneOf": [
+        {
+          "const": "connect_model",
+          "description": "No model is connected for the machine that runs its lead: Connect opens the model step.",
+          "type": "string"
+        },
+        {
+          "const": "connect_github",
+          "description": "No GitHub access to its repo: Connect GitHub.",
+          "type": "string"
+        },
+        {
+          "const": "open_machine",
+          "description": "Its machine is offline or can't run agents: Open machine.",
+          "type": "string"
+        },
+        {
+          "const": "resume",
+          "description": "A usage pause on its machine's login: Resume (usage_resume).",
+          "type": "string"
+        },
+        {
+          "const": "billing",
+          "description": "fleetd's computers stopped for billing (no plan or credits, used up, the spend cap): Billing.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
     "BreakerState": {
       "enum": [
         "closed",
@@ -18164,6 +18195,10 @@
         },
         "asOf": {
           "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "blockedFix": {
+          "$ref": "#/$defs/BlockedFix",
+          "description": "Blocked only: the one action that fixes it, when a person can. Absent on older hubs and where nothing a person does fixes it."
         },
         "blockedReason": {
           "description": "Blocked only: why, in one line, for the expanded row.",

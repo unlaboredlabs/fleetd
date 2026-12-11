@@ -67,7 +67,7 @@ export const SAMPLES = {
   // Bought for a business: Stripe asks its VAT number, name and address.
   "start-business": { ...ready, run: { ...buy, business: true } },
   // The model's sign-in left until after the checkout.
-  "start-model-later": { ...ready, model: { ...model, picked: "google", later: true }, run: buy },
+  "start-model-later": { ...ready, model: { ...model, picked: "google", later: "checkout" }, run: buy },
   // Back from Stripe: paid, its word on the way; or cancelled, nothing charged.
   "start-paid": { ...ready, run: { ...buy, back: "paid" } },
   "start-cancelled": { ...ready, run: { ...buy, back: "cancelled" } },
