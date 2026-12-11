@@ -4624,6 +4624,19 @@
     "SharePortCall": {
       "description": "`share_port`: a lead or task shares a port on its own session's machine as a share link, for the workspace's signed-in\nmembers only. The same port again renews its link.",
       "properties": {
+        "command": {
+          "description": "The one-line shell command that serves the port (`npm run start -- --port 4173`). fleetd runs it in cwd when\nthe port isn't answering, keeps it running after you end, and runs it again when a person taps Restart.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The folder command runs in, a full path; default your working directory.",
+          "maxLength": 1000,
+          "pattern": "^/[^\\r\\n]*$",
+          "type": "string"
+        },
         "label": {
           "description": "What it shows (\"The login page\").",
           "maxLength": 120,

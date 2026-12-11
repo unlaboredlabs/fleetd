@@ -93,6 +93,7 @@
     "./shared/errors": "./fleetd/src/shared/errors.ts",
     "./shared/key_fallback": "./fleetd/src/shared/key_fallback.ts",
     "./shared/lead_once": "./fleetd/src/shared/lead_once.ts",
+    "./shared/model_endpoint": "./fleetd/src/shared/model_endpoint.ts",
     "./shared/node_link": "./fleetd/src/shared/node_link.ts",
     "./shared/oauth_return": "./fleetd/src/shared/oauth_return.ts",
     "./shared/redact": "./fleetd/src/shared/redact.ts",

@@ -231,6 +231,7 @@ import m227 from "../hub/store/migrations/202612111530_ai_models.sql" with { typ
 import m228 from "../hub/store/migrations/202612111700_proof_by_use.sql" with { type: "text" };
 import m229 from "../hub/store/migrations/202612111900_cheap_helpers.sql" with { type: "text" };
 import m230 from "../hub/store/migrations/202612111946_project_erases_ask.sql" with { type: "text" };
+import m231 from "../hub/store/migrations/202612112006_share_link_command.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -464,4 +465,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612111700_proof_by_use", sql: m228 },
   { name: "202612111900_cheap_helpers", sql: m229 },
   { name: "202612111946_project_erases_ask", sql: m230 },
+  { name: "202612112006_share_link_command", sql: m231 },
 ];

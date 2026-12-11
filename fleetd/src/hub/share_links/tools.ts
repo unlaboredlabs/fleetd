@@ -2,7 +2,12 @@
 // own session, its machine the session's), `share_links_list`, `share_link_renew`, `share_link_revoke`,
 // `share_link_open` (a signed-in device's one-time way in) and the admins' `share_links_settings_set`. Each change is
 // an audit row of its own (`share_link.*`), written here, as an agent's share is no registry call.
-import type { AuditActor, MachineId, ShareLink, SharePortOutput } from "../../shared/contracts.ts";
+//
+// An agent's share may name the `command` that serves the port: fleetd starts it on the machine itself (node/share/
+// serve.ts), past the agent's turn, until the link ends. `share_link_open` checks the port first: when nothing answers
+// it says the preview stopped instead of opening a dead page, and with `restart` it starts the command again.
+import type { AuditActor, MachineId, ShareLink, ShareLinkOpenOutput, SharePortOutput } from "../../shared/contracts.ts";
+import { CAP_PREVIEW_SERVE } from "../../shared/share_kept.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { Hub } from "../api/hub.ts";
@@ -11,7 +16,9 @@ import { isHuman } from "../api/grants.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
 import { sessionOf } from "../intake/chat_file.ts";
+import { executors } from "../executor/index.ts";
 import { leadCalls } from "../lead_calls/index.ts";
+import { link as nodes } from "../link/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
 import { people } from "../people/store.ts";
 import { administrator } from "../people/tools.ts";
@@ -70,6 +77,9 @@ export type Share = {
   actor: AuditActor;
   projectId?: string;
   threadId?: string;
+  /** The shell command that serves the port, and its folder: an agent's. */
+  command?: string;
+  cwd?: string;
 };
 
 /** Shares a port: a new link, or the open one of that port renewed. */
@@ -87,6 +97,7 @@ export function share(hub: Hub, s: Share): ShareLink {
   const ref = s.projectId !== undefined ? { machineId: s.machineId, projectId: s.projectId } : undefined;
   const already = sl.openAt(s.machineId, s.port);
   if (already) {
+    if (s.command !== undefined) sl.setCommand(already.name, s.command, s.cwd);
     const renewed = sl.renew(already.name, Math.max(expiresMs, already.expiresMs), label)!;
     audit(hub, "share_link.renew", s.actor, renewed, `Renewed the share link of ${where(renewed)}`, ref);
     sendKept(hub, renewed.machineId);
@@ -103,6 +114,8 @@ export function share(hub: Hub, s: Share): ShareLink {
     ...(s.projectId !== undefined ? { projectId: s.projectId } : {}),
     ...(s.threadId !== undefined ? { threadId: s.threadId } : {}),
     expiresMs,
+    ...(s.command !== undefined ? { command: s.command } : {}),
+    ...(s.cwd !== undefined ? { cwd: s.cwd } : {}),
   });
   audit(hub, "share_link.create", s.actor, made, `Shared ${where(made)} for ${minutes} minutes`, ref);
   sendKept(hub, made.machineId);
@@ -118,9 +131,62 @@ function member(hub: Hub, caller: Caller): { personId: string; name: string } {
   return { personId: p.personId, name: p.name };
 }
 
-/** The agent's share: its own session's machine, the agent named as the bot's. */
-function agentShare(hub: Hub, caller: LeadCaller, call: Record<string, unknown>): SharePortOutput & { block: Record<string, unknown>; next: string } {
+/** How long a start waits for the machine: the node's own wait for the port (node/share/serve.ts), and some. */
+const START_WAIT_MS = 45_000;
+
+export type Served = { answering: boolean; started?: boolean; log?: string; why?: string };
+
+/**
+ * Asks the link's machine whether its port answers, and with `start`, when it doesn't, to start the link's command
+ * there. Undefined when the machine can't say (offline, or a node from before `preview_serve`): the link is taken to
+ * be up, as before.
+ */
+export async function served(hub: Hub, l: Held, start: boolean): Promise<Served | undefined> {
+  if (!nodes(hub).can(l.machineId, CAP_PREVIEW_SERVE)) return undefined;
+  const go = start && l.command !== undefined && l.threadId !== undefined;
+  try {
+    const out = await executors(hub).call(
+      l.machineId,
+      "read",
+      {
+        op: "preview_serve",
+        ...(l.threadId !== undefined ? { thread: l.threadId } : {}),
+        port: l.port,
+        start: go,
+        ...(go ? { command: l.command!, ...(l.cwd !== undefined ? { cwd: l.cwd } : {}), untilMs: l.expiresMs } : {}),
+      },
+      go ? START_WAIT_MS : 10_000,
+    );
+    if (out.kind !== "preview_serve") return undefined;
+    if (go && l.cwd === undefined && out.cwd !== undefined) shareLinks(hub).setCwd(l.name, out.cwd);
+    return { answering: out.answering, ...(out.started ? { started: true } : {}), ...(out.log ? { log: out.log } : {}), ...(out.why ? { why: out.why } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** An agent's `command`, or why it can't be one. */
+function commandOf(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || v.trim() === "" || v.length > 2000 || /[\r\n]/.test(v)) {
+    throw new ToolError("invalid", "command: the one-line shell command that serves the port, such as `npm run start -- --port 4173`.");
+  }
+  return v.trim();
+}
+
+/** An agent's `cwd`: a full path. */
+function cwdOf(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !v.startsWith("/") || v.length > 1000 || /[\r\n]/.test(v)) throw new ToolError("invalid", "cwd: a full path, starting with /.");
+  return v;
+}
+
+/** The agent's share: its own session's machine, the agent named as the bot's. With a command, fleetd starts it there
+ * when the port doesn't answer yet, and says how that went. */
+async function agentShare(hub: Hub, caller: LeadCaller, call: Record<string, unknown>): Promise<SharePortOutput & { block: Record<string, unknown>; next: string }> {
   const session = sessionOf(hub, caller);
+  const command = commandOf(call.command);
+  const cwd = cwdOf(call.cwd);
   const link = share(hub, {
     machineId: session.machineId,
     port: call.port,
@@ -129,7 +195,19 @@ function agentShare(hub: Hub, caller: LeadCaller, call: Record<string, unknown>)
     actor: { kind: "agent", name: caller.agent.kind === "task" ? "An agent" : "The lead" },
     projectId: caller.projectRef.projectId,
     threadId: session.threadId,
+    ...(command !== undefined ? { command } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
   });
+  const held = shareLinks(hub).get(link.name)!;
+  const out = held.command !== undefined ? await served(hub, held, true) : undefined;
+  const server =
+    held.command === undefined
+      ? "Without a command, nobody can restart the server once it stops: share_port again with command to have fleetd run it."
+      : out === undefined
+        ? "Its machine didn't say whether the port answers."
+        : out.answering
+          ? `${out.started ? "fleetd started your command and keeps it running" : "The port answers. fleetd starts your command again if it stops, and keeps it running"} past your turn, until the link ends or your order closes.${out.log ? ` Its log: ${out.log}.` : ""}`
+          : `The port doesn't answer: ${out.why ?? "nothing listens there."}${out.log ? ` Its log: ${out.log}.` : ""} Fix it and share_port again.`;
   const block = { v: 1, kind: "preview", name: link.name, port: link.port, ...(link.label !== undefined ? { label: link.label } : {}) };
   return {
     link,
@@ -137,8 +215,28 @@ function agentShare(hub: Hub, caller: LeadCaller, call: Record<string, unknown>)
     next:
       "Put the block in your message (a lead) or your result (a task) as a ```fleetd-block fence: the chat shows it as an Open preview card. " +
       `Only the workspace's signed-in members open it, until ${link.expiresAt}; share_port again renews it. ` +
-      "The dev server keeps running after you end, until the link ends; then fleetd stops it.",
+      server,
   };
+}
+
+/** `share_link_open`'s answer while the port answers nothing: whether a Restart can start it, and after one, why not. */
+async function openOrStopped(hub: Hub, l: Held, restart: boolean): Promise<ShareLinkOpenOutput | undefined> {
+  const out = await served(hub, l, restart);
+  if (out === undefined || out.answering) return undefined;
+  const restartable = l.command !== undefined && l.threadId !== undefined;
+  return { stopped: true, restartable, ...(restart && out.why ? { why: out.why } : {}) };
+}
+
+/** An order closed or an agent stopped: the links its agents made end, and the servers fleetd ran for them stop. */
+export function endFor(hub: Hub, threads: string[], why: string): void {
+  const sl = shareLinks(hub);
+  const ended = sl.openOfThreads(threads);
+  for (const l of ended) {
+    sl.revoke(l.name);
+    cut(hub, l.name);
+    audit(hub, "share_link.revoke", { kind: "workspace", name: "fleetd" }, l, `Stopped the share link of ${where(l)}: ${why}`);
+  }
+  for (const machineId of new Set(ended.map((l) => l.machineId))) sendKept(hub, machineId);
 }
 
 export function registerLeadCalls(hub: Hub): void {
@@ -172,10 +270,12 @@ export function register(tools: Registry): void {
     sendKept(hub, l.machineId);
     return {};
   });
-  tools.add("share_link_open", (hub, caller, input) => {
+  tools.add("share_link_open", async (hub, caller, input) => {
     const who = member(hub, caller);
     if (!shareLinks(hub).enabled()) throw off();
     const l = openLink(hub, input.name);
+    const stopped = await openOrStopped(hub, l, input.restart === true);
+    if (stopped) return stopped;
     const code = newToken();
     codes(hub).put(code, { name: l.name, personId: who.personId, untilMs: hub.clock.now() + CODE_MS }, hub.clock.now());
     return { url: enterUrl(base(hub), l.name, code, input.to) };

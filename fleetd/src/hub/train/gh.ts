@@ -1,6 +1,7 @@
 // One `gh` run (`run_gh`): what the train, the PR views and the
 // GitHub App ask of GitHub goes through the `gh` CLI on the hub machine. Tests fake the runner.
 import { parseApi, runApi } from "./gh_api.ts";
+import { step } from "../../shared/timing.ts";
 
 export type GhOut = { exitCode: number; stdout: string; stderr: string };
 
@@ -22,7 +23,12 @@ const LOGIN_TTL_MS = 5 * 60_000;
  *
  * A `gh api` call of the real gh is answered in this process instead (gh_api.ts): the same answer, without a process.
  */
-export async function runGh(program: string, args: string[], token?: string, env?: Record<string, string>): Promise<GhOut> {
+export function runGh(program: string, args: string[], token?: string, env?: Record<string, string>): Promise<GhOut> {
+  // Its subcommand names the step (`gh api`, `gh pr`): never an argument after it.
+  return step("github", /^[a-z][a-z-]*$/u.test(args[0] ?? "") ? `gh ${args[0]}` : "gh", () => ghRun(program, args, token, env));
+}
+
+async function ghRun(program: string, args: string[], token?: string, env?: Record<string, string>): Promise<GhOut> {
   const call = program === "gh" && env === undefined && onGithubCom() ? parseApi(args) : undefined;
   if (call) {
     const as = token ?? (await login.token());
