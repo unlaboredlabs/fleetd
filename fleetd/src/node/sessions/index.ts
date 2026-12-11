@@ -74,6 +74,7 @@ import { images, takesImage } from "../place/image.ts";
 import * as hooks from "../worktree/hooks.ts";
 import type { LaunchArea, ScreenHooks } from "../api.ts";
 import * as warm from "../worktree/warm.ts";
+import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
@@ -522,6 +523,8 @@ export class SessionService {
   #onRunning: ((n: number) => void)[] = [];
   #reaper: ReturnType<typeof setInterval> | undefined;
   #warmPruner: ReturnType<typeof setInterval> | undefined;
+  #autoPusher: ReturnType<typeof setInterval> | undefined;
+  #pushing = new Set<string>();
   /** Called for each step stored as completed or failed (node.area("items")). */
   onItemEnded: ((sessionId: string, item: ThreadItem) => void) | undefined;
   /** What the node's areas add to a lead's or a worker's launch (node.area("launch")). */
@@ -625,6 +628,8 @@ export class SessionService {
     service.#reaper = setInterval(() => service.#reap(), Math.min(60_000, Math.max(1_000, service.#idleReapMs / 4)));
     // Once a day every checkout's warm builds are pruned to node.json's `warmBuilds`.
     service.#warmPruner = setInterval(() => void warm.prune(config.home, warm.keep(config.home)), warm.PRUNE_EVERY_MS);
+    // Periodically push active writers' own task branches so a machine dropping loses no committed work.
+    service.#autoPusher = setInterval(() => void service.#autoPush(), AUTOPUSH_EVERY_MS);
     // Once a day the steps older than 30 days go, the first a while after the node starts.
     const pruneItems = (after: number) => {
       service.#itemsPruner = setTimeout(() => {
@@ -642,11 +647,11 @@ export class SessionService {
     return service;
   }
 
-  /** Wakes, once, each session whose Monitors were lost in the restart before this node: at the hub's first
-   * subscription, which comes once the hub has handed out fresh GitHub tokens, or HELD_WAKE_MS after the start. One
-   * a turn reached meanwhile (a lead's message) has heard from claude itself that its Monitor didn't finish. */
+  /** Wakes, once, each session whose Monitors were lost in the restart before this node: only after the hub has
+   * subscribed (which happens after `beforeSubscribe` has stopped any moved/stale threads and renewed GitHub tokens). */
   #wakeHeld(): void {
     clearTimeout(this.#heldTimer);
+    if (!this.#subscribed) return;
     for (const id of this.#held.splice(0)) {
       const row = this.store.session(id);
       const armed = row?.local.monitors ?? [];
@@ -1401,7 +1406,7 @@ export class SessionService {
       }
       [cwd, addDirs, baseRef, branch] = [taken.local.cwd, taken.local.addDirs, taken.local.baseRef, taken.local.branch];
     } else if (ws.type === "worktree" && base) {
-      await worktree.ensure(root, path, ws.branch, base.sha);
+      await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
       const sha = prHead ?? ((ws.head && (await worktree.knownCommit(root, ws.head))) || base.sha);
@@ -2396,8 +2401,10 @@ export class SessionService {
   }
 
   #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = [], toolCalls?: number): void {
-    // A hosted session's turn ended: its box's work comes back to the machine, while the next turn goes on.
-    if (hasBox(id)) void checkpoint(id);
+    // A hosted session's turn ended: its box's work comes back to the machine, then any new commits on its task
+    // branch are pushed; a local writer pushes its task branch right away before stopIdle can remove it from #live.
+    if (hasBox(id)) void checkpoint(id).then(() => this.#pushSession(id));
+    else this.#pushSession(id);
     // The node cut it after the machine woke: a network failure, which the node's retry resumes.
     if (live.slept === runId) {
       live.slept = undefined;
@@ -3235,6 +3242,8 @@ export class SessionService {
   }
 
   async #stop(id: string, removeWorktree: boolean, why = "stopped"): Promise<SessionOutput> {
+    // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
+    this.#held = this.#held.filter((h) => h !== id);
     // A run still in its worktree's setup ends with it: its command is killed and no claude starts.
     const settingUp = this.#cancelSetup(id);
     if (settingUp) {
@@ -3254,6 +3263,13 @@ export class SessionService {
     // idle reap closes it once the screen ends, and the nightly sweep removes the worktree after.
     if (removeWorktree && this.screens?.holdsScreen(id))
       throw invalid(`${row.local.cwd} not removed: its session's browser is still open, maybe for a person to take over`);
+    // Cancel any pending network-retry timers for this session so it never restarts after being stopped.
+    for (const [runId, wait] of this.#retryWaits) {
+      if (wait.sessionId === id) {
+        clearTimeout(wait.timer);
+        this.#retryWaits.delete(runId);
+      }
+    }
     const live = this.#live.get(id);
     if (live) {
       live.ending = { kind: "requested", why };
@@ -3266,6 +3282,16 @@ export class SessionService {
         } catch {}
         await Promise.race([live.exited, Bun.sleep(5_000)]);
       }
+    }
+    // Clear armed Monitors and close any remaining active runs (e.g. a stopped stale session with no live host).
+    if ((row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
+      this.update(id, (c) => {
+        c.row.local.monitors = undefined;
+        if (!live && c.runs.some((r) => isActive(r.status))) {
+          state.closeOut(c.runs, { kind: "requested", why }, c.at);
+          this.#cancelPending(c);
+        }
+      });
     }
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
     if (row.local.role === "worker") {
@@ -3584,12 +3610,43 @@ export class SessionService {
     return this.midStep();
   }
 
+  /** Pushes unpushed commits on a single writer session's own task branch (only while connected to the hub). */
+  #pushSession(id: string): void {
+    if (this.#stopping || !this.#subscribed || this.#pushing.has(id)) return;
+    const row = this.store.session(id);
+    if (!row?.local.branch) return;
+    this.#pushing.add(id);
+    void pushTaskBranch(row.local.cwd, row.local.branch)
+      .then((outcome) => {
+        if (outcome === "pushed") {
+          console.log(`${nowIso()} INFO auto-pushed task branch {"sessionId":"${id}","branch":"${row.local.branch}"}`);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.#pushing.delete(id);
+      });
+  }
+
+  /** Pushes unpushed commits on each live writer's own task branch so a machine dropping loses none of them. */
+  async #autoPush(): Promise<void> {
+    if (this.#stopping || !this.#subscribed) return;
+    for (const id of this.#live.keys()) {
+      if (this.#pushing.has(id)) continue;
+      const row = this.store.session(id);
+      if (!row?.local.branch) continue;
+      if (hasBox(id)) void checkpoint(id).then(() => this.#pushSession(id));
+      else this.#pushSession(id);
+    }
+  }
+
   /** The node stops: every host is let go of (its session runs on, and the next node re-adopts it). */
   async shutdown(): Promise<void> {
     this.#stopping = true;
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
     clearInterval(this.#warmPruner);
+    clearInterval(this.#autoPusher);
     clearTimeout(this.#itemsPruner);
     clearTimeout(this.#prober);
     clearTimeout(this.#loginCheck);
@@ -3614,6 +3671,7 @@ export class SessionService {
     clearTimeout(this.#heldTimer);
     clearInterval(this.#reaper);
     clearInterval(this.#warmPruner);
+    clearInterval(this.#autoPusher);
     clearTimeout(this.#itemsPruner);
     clearTimeout(this.#prober);
     clearTimeout(this.#loginCheck);

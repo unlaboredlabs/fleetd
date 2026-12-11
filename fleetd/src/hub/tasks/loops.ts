@@ -79,8 +79,18 @@ export function start(hub: Hub): void {
   });
   // The landing scanner found git on a machine lose or regain GitHub: its agents hear it once per flip.
   work(hub).onGithubReach = (machineId, reached) => t.githubReach(machineId, reached);
-  // A node back from a restart has reported every run it cut off: their tasks resume now, not after the settle.
-  executors(hub).sinks.caughtUp = () => t.retrySoon();
+  // Before a reconnecting machine renews GitHub tokens or subscribes/wakes held sessions, stop any threads of tasks
+  // that moved off it so they cannot act or push on the moved branch.
+  const prevBeforeSubscribe = executors(hub).sinks.beforeSubscribe;
+  executors(hub).sinks.beforeSubscribe = async (machineId) => {
+    await t.stopStaleThreadsOn(machineId);
+    await prevBeforeSubscribe?.(machineId);
+  };
+  // A node back from a restart has reported every run it cut off: resume tasks waiting for it.
+  executors(hub).sinks.caughtUp = (machineId) => {
+    void t.stopStaleThreadsOn(machineId);
+    t.retrySoon();
+  };
   sweep(hub).register({ name: "unreachable-tasks", run: () => t.unreachable() });
   // Orphaned tasks, sessions nobody owns, and breakers whose quiet spell is over.
   sweep(hub).register({ name: "tasks", run: () => t.sweep() });

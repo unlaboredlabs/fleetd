@@ -483,7 +483,7 @@ export class Tasks {
     });
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
-    const from = handoff !== undefined ? task.threadRef?.threadId : undefined;
+    const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
       projectId: checkout.projectId,
       projectRef: r,
@@ -714,10 +714,12 @@ export class Tasks {
     const usagePaused = this.ports.usageGate(machine, account);
     if (usagePaused !== undefined) return { now: this.queue(stored, "usage", usagePaused) };
     // A recovery due now goes on as its mode says: in its thread, `/compact` first, or in a fresh thread.
+    // If the task moved to a different machine, it must restart fresh there with a handoff naming what it lost.
     const recovering = task.threadRef !== undefined && task.recovery?.nextAt !== undefined;
+    const movedMachine = task.threadRef !== undefined && task.threadRef.machineId !== machine;
     const mode = recovering ? (task.recovery?.mode ?? "resume") : undefined;
-    const fresh = mode === "fresh";
-    const compact = mode === "compact";
+    const fresh = mode === "fresh" || movedMachine;
+    const compact = mode === "compact" && !movedMachine;
     const continuing = task.threadRef !== undefined && !fresh && (stored.pendingMessage !== undefined || recovering);
     // The claude its last run's end ended is still being stopped: it goes on in its thread once that is done.
     if (continuing && this.stopping.has(task.taskId)) {
@@ -739,7 +741,9 @@ export class Tasks {
     let handoff: string | undefined;
     if (fresh) {
       handoff = this.handoffReady(task);
-      if (handoff === undefined) return { now: task };
+      if (handoff === undefined) {
+        return { now: task.state === "queued" ? task : this.queue(stored, "recovering", `preparing handoff for ${machine}`) };
+      }
     }
     // On a Claude account (never an off-Claude `google:`/`openai:` key or the machine's own login): a hosted box may take it.
     const request: SlotRequest = {
@@ -757,7 +761,7 @@ export class Tasks {
     if (continuing && task.threadRef) slots(this.hub).bind(task.taskId, task.threadRef);
     // A paused agent's thread is still pushing its work: it continues once that turn ended.
     if ((continuing || fresh) && this.asking.has(task.taskId)) return { now: next.task };
-    if ((continuing || fresh) && task.threadRef && store(this.hub).threadGet(task.threadRef)?.thread.status === "running") {
+    if ((continuing || fresh) && !movedMachine && task.threadRef && store(this.hub).threadGet(task.threadRef)?.thread.status === "running") {
       return { now: next.task };
     }
     this.starting.add(task.taskId);
@@ -1320,7 +1324,7 @@ export class Tasks {
     const known = this.handoffs.get(task.taskId);
     if (known && known[0] === attempt) return known[1];
     this.handoffs.set(task.taskId, [attempt, undefined]);
-    if (!task.threadRef || !task.recovery) return undefined;
+    if (!task.threadRef) return undefined;
     const [thread, rec] = [task.threadRef, task.recovery];
     spawnInBackground(
       "a fresh restart's handoff",
@@ -1342,14 +1346,17 @@ export class Tasks {
   }
 
   /** `task.handoff` from the earlier thread: its last words, its branch's commits, what is uncommitted and its PR. */
-  private async handoff(task: Task, thread: ThreadRef, rec: TaskRecovery): Promise<string> {
+  private async handoff(task: Task, thread: ThreadRef, rec: TaskRecovery | undefined): Promise<string> {
+    const targetMachine = this.runsOn(task);
+    const movedMachine = thread.machineId !== targetMachine;
+    const oldOnline = !movedMachine || this.ports.isConnected(thread.machineId);
     const latest = this.tryDb(() => store(this.hub).threadGet(thread))?.thread.latestMessageTail.trim();
     const tail = latest ? tailOf(latest, HANDOFF_TAIL) : "(none)";
-    const changes = task.kind === "write" ? await this.bounded(this.ports.changes(thread)) : undefined;
+    const changes = task.kind === "write" && oldOnline ? await this.bounded(this.ports.changes(thread)) : undefined;
     const path = changes?.worktreePath ?? task.worktreePath;
     const branch = changes?.branch ?? task.branch;
     const git = async (argv: string[]) => {
-      if (path === undefined) return undefined;
+      if (path === undefined || !oldOnline) return undefined;
       const out = await this.bounded(this.ports.runCommand(thread.machineId, path, argv, 30));
       if (!out || out.exitCode !== 0) return undefined;
       const text = out.outputTail.trim();
@@ -1359,16 +1366,34 @@ export class Tasks {
     let commits = "none";
     let uncommitted = "none";
     let workspace = "It changed no files.";
+    let moveCommitState: recovery.MoveCommitState = "unknown";
     if (path !== undefined && branch !== undefined) {
       // The branch's own commits: not on any remote's copy of another branch, so pushed ones count too.
       commits = (await git(["git", "log", "--oneline", "-n", "20", "HEAD", "--not", `--exclude=*/${branch}`, "--remotes"])) ?? unknown;
       uncommitted = (await git(["git", "status", "--short"])) ?? unknown;
-      workspace = `You work in its worktree ${path}, on its branch ${branch}.`;
+      workspace = movedMachine
+        ? `You are continuing on a new machine (${targetMachine}) on branch ${branch}.`
+        : `You work in its worktree ${path}, on its branch ${branch}.`;
+      if (movedMachine && oldOnline) {
+        const unpushed = await git(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"]);
+        if (unpushed === "0") moveCommitState = "pushed";
+        else if (unpushed !== undefined) moveCommitState = "unpushed_lost";
+      }
+    } else if (movedMachine && branch !== undefined) {
+      workspace = `You are continuing on a new machine (${targetMachine}) on branch ${branch}.`;
     }
     // The branch's PR as a finished task's result links it (D67), never the last URL in the thread's words.
     const pr = (task.kind === "write" ? (await this.bounded(this.lookUpPr(task)))?.pr : undefined) ?? "none";
-    const why = rec.lastCause === "context_full" ? "its context filled up again after `/compact`" : rec.lastCauseText;
-    return prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("task.handoff", { why, workspace, tail, commits, uncommitted, pr });
+    const why =
+      rec === undefined
+        ? `its machine changed from ${thread.machineId} to ${targetMachine}`
+        : rec.lastCause === "context_full"
+          ? "its context filled up again after `/compact`"
+          : rec.lastCauseText;
+    const rendered = prompts(this.hub.db).forThread(thread.machineId, thread.threadId).render("task.handoff", { why, workspace, tail, commits, uncommitted, pr });
+    return movedMachine
+      ? `${rendered}\n\n${recovery.machineMoveNotice(thread.machineId, targetMachine, branch, moveCommitState)}`
+      : rendered;
   }
 
   /** The `task.recover` note a resume starts with: why the run ended and what it was doing. */
@@ -1587,8 +1612,18 @@ export class Tasks {
     if (!stored) return;
     const task = stored.task;
     // A thread the task was restarted fresh from: whatever it reports, the task has moved on.
+    // Stop it if it is still running so a task never has two live threads acting or pushing.
     if (!sameThread(task.threadRef, threadRef)) {
       console.info(`task event for an earlier thread ignored (${task.taskId}, seq ${event.seq})`);
+      if (event.type === "thread.started") {
+        spawnInBackground(
+          "stopping a moved task's earlier thread",
+          this.ports.stop(threadRef).catch((error) => {
+            const e = portError(error);
+            if (!e.gone) console.warn(`moved task's earlier thread not stopped (${task.taskId}, ${threadRef.threadId}):`, e.message);
+          }),
+        );
+      }
       return;
     }
     // An earlier run's end is not this run's: the task goes on.
@@ -2698,6 +2733,22 @@ export class Tasks {
       // The lead says so in plain words before it spawns (decision M): a new agent, not the old one picked up again.
       "Tell the person in one plain line that you'll start a new agent for it, since a finished agent in a closed order can't be picked up again, then spawn it in an open order with a short handoff of what the old one did.",
     ];
+  }
+
+  /**
+   * Stops any earlier threads on `machineId` whose tasks have since moved to a newer thread (e.g. on another machine),
+   * so a reconnecting machine never lets an orphan thread act or push alongside the task's current thread.
+   */
+  async stopStaleThreadsOn(machineId: MachineId): Promise<void> {
+    const all = this.tryDb(() => this.list({ limit: SCAN_LIMIT })) ?? [];
+    await Promise.all(
+      recovery.staleThreadsOn(all, machineId).map((thread) =>
+        this.ports.stop(thread).catch((error) => {
+          const e = portError(error);
+          if (!e.gone) console.warn(`stale thread not stopped on reconnect (${thread.machineId}/${thread.threadId}):`, e.message);
+        }),
+      ),
+    );
   }
 
   /**
