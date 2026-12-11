@@ -3,10 +3,13 @@
 // boxChrome (box_chrome.ts, used on fleetd's computers and held Linux sessions), across pages, cross-origin
 // navigations, same- and cross-origin iframes, popups, new tabs, dedicated/shared/service workers, and adopt/reconnect.
 import { afterEach, expect, test } from "bun:test";
+import { connect, createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type BrokerHost, BrowserBroker, type BrowserSnapshot } from "../src/node/browser/broker.ts";
 import { findChrome, launch } from "../src/node/browser/chrome.ts";
+import { EgressAuth, flags as egressFlags, newToken } from "../src/node/browser/egress.ts";
+import { serveGate } from "../src/node/browser/gate.ts";
 import { canHold, localBox } from "../src/node/browser/held.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
 import type { Meta, Recording, RecordingStore } from "../src/node/browser/recording.ts";
@@ -16,6 +19,7 @@ import {
   hostPlatformFrom,
   parseBoxProbe,
   parseChromeVersion,
+  rewriteHintHeaders,
   userAgentFromVersion,
 } from "../src/node/browser/user_agent.ts";
 import { boxChrome } from "../src/node/place/box_chrome.ts";
@@ -109,15 +113,58 @@ test("userAgentFromVersion skips non-Chrome stand-ins and extracts real Chrome v
   expect(fromHeadless?.userAgentMetadata.platform).toBe("Linux");
 });
 
+test("rewriteHintHeaders rewrites only dirty present headers and leaves clean or absent ones untouched", () => {
+  const override = buildUserAgent("156.0.8078.4", hostPlatformFrom("linux", "x64"));
+  const clean = {
+    Accept: "text/html",
+    "User-Agent": override.userAgent,
+    "sec-ch-ua": `"Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156"`,
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": `"Linux"`,
+  };
+  expect(rewriteHintHeaders(clean, override)).toBeUndefined();
+
+  const dirty = {
+    Accept: "text/html",
+    "User-Agent": override.userAgent,
+    "sec-ch-ua": `"Not:A-Brand";v="8", "Chromium";v="156", "HeadlessChrome";v="156"`,
+    "sec-ch-ua-full-version-list": `"Not:A-Brand";v="8.0.0.0", "Chromium", "HeadlessChrome"`,
+    "sec-ch-ua-arch": `""`,
+    "sec-ch-ua-bitness": `""`,
+    "sec-ch-ua-full-version": `""`,
+  };
+  const rewritten = rewriteHintHeaders(dirty, override);
+  expect(rewritten).toEqual([
+    { name: "Accept", value: "text/html" },
+    { name: "User-Agent", value: override.userAgent },
+    { name: "sec-ch-ua", value: `"Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156"` },
+    { name: "sec-ch-ua-full-version-list", value: `"Not:A-Brand";v="8.0.0.0", "Chromium";v="156.0.8078.4", "Google Chrome";v="156.0.8078.4"` },
+    { name: "sec-ch-ua-arch", value: `"x86"` },
+    { name: "sec-ch-ua-bitness", value: `"64"` },
+    { name: "sec-ch-ua-full-version", value: `"156.0.8078.4"` },
+  ]);
+  // Never injects high-entropy headers that were not on the request.
+  expect(rewritten!.some((h) => h.name.toLowerCase() === "sec-ch-ua-platform-version")).toBe(false);
+});
+
 const ACCEPT_CH =
   "Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Full-Version, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Model, Sec-CH-UA-WoW64";
 
-function makeProbeServer(tag: string, recorded: Record<string, Record<string, string>>) {
+function makeProbeServer(
+  tag: string,
+  recorded: Record<string, Record<string, string>>,
+  reports: Record<string, { ua: string; brands: { brand: string; version: string }[] }> = {},
+) {
   const srv = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/report") {
+        const body = (await req.json()) as { from: string; ua: string; brands: { brand: string; version: string }[] };
+        reports[body.from] = { ua: body.ua, brands: body.brands };
+        return new Response("ok");
+      }
       recorded[`${tag}${url.pathname}`] = Object.fromEntries(req.headers.entries());
       const headers = {
         "content-type": url.pathname.endsWith(".js") ? "application/javascript" : "text/html",
@@ -159,7 +206,13 @@ function makeProbeServer(tag: string, recorded: Record<string, Record<string, st
           { headers },
         );
       }
-      return new Response(`<!doctype html><html><head><title>${tag}${url.pathname}</title></head><body>ok</body></html>`, { headers });
+      if (url.pathname === "/blank" || url.pathname === "/noopener") {
+        return new Response(
+          `<!doctype html><script>fetch("/report", { method: "POST", body: JSON.stringify({ from: "${tag}${url.pathname}", ua: navigator.userAgent, brands: navigator.userAgentData?.brands }) });</script>`,
+          { headers },
+        );
+      }
+      return new Response(`<!doctype html><html><head><title>${tag}${url.pathname}</title></head><body><a id="blank-link" target="_blank" href="/blank">blank</a></body></html>`, { headers });
     },
   });
   cleanups.push(() => void srv.stop(true));
@@ -184,7 +237,7 @@ async function connectDriver(url: string) {
   const call = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       const id = next++;
-      const timer = setTimeout(() => reject(new Error(`no answer to ${method}`)), 10_000);
+      const timer = setTimeout(() => reject(new Error(`no answer to ${method} (${JSON.stringify(params).slice(0, 120)})`)), 10_000);
       answers.set(id, (m) => {
         clearTimeout(timer);
         resolve(m);
@@ -238,8 +291,9 @@ test.skipIf(!chrome)(
     });
 
     const recorded: Record<string, Record<string, string>> = {};
-    const s1 = makeProbeServer("s1", recorded);
-    const s2 = makeProbeServer("s2", recorded);
+    const reports: Record<string, { ua: string; brands: { brand: string; version: string }[] }> = {};
+    const s1 = makeProbeServer("s1", recorded, reports);
+    const s2 = makeProbeServer("s2", recorded, reports);
 
     const started = (await t.local.call("session_start", { purpose: "check UA" }, "t-ua")) as { sessionId: string; cdp: string };
     const d = await connectDriver(started.cdp);
@@ -287,16 +341,25 @@ test.skipIf(!chrome)(
             (reg.active || navigator.serviceWorker.controller).postMessage("hi");
           });
           const msgs = {};
-          const done = new Promise((resolve) => {
+          const iframesDone = new Promise((resolve) => {
             window.addEventListener("message", (e) => {
               msgs[e.data.from] = e.data;
-              if (msgs["s1-iframe"] && msgs["s2-iframe"] && msgs["popup"]) resolve();
+              if (msgs["s1-iframe"] && msgs["s2-iframe"]) resolve();
             });
           });
           const f1 = document.createElement("iframe"); f1.src = "/iframe"; document.body.appendChild(f1);
           const f2 = document.createElement("iframe"); f2.src = "http://localhost:${s2.port}/iframe"; document.body.appendChild(f2);
+          await iframesDone;
+          const popupDone = new Promise((resolve) => {
+            window.addEventListener("message", (e) => {
+              if (e.data.from === "popup") {
+                msgs.popup = e.data;
+                resolve();
+              }
+            });
+          });
           window.open("http://127.0.0.1:${s1.port}/popup");
-          await done;
+          await popupDone;
           return { ua: navigator.userAgent, brands: navigator.userAgentData.brands, platform: navigator.userAgentData.platform, mobile: navigator.userAgentData.mobile, hi, worker, shared, sw, msgs };
         })()`,
         awaitPromise: true,
@@ -363,16 +426,43 @@ test.skipIf(!chrome)(
     expect(tabUa.result.result.value.ua).toBe(want.userAgent);
     expect(tabUa.result.result.value.brands).toEqual(want.userAgentMetadata.brands);
 
-    // Direct Target.createTarget(url) never deadlocks and its User-Agent header + JS have no Headless.
+    // Direct Target.createTarget(url) (agent-browser tab new / click --new-tab), <a target="_blank">, and
+    // window.open(..., "noopener") all send clean UA and Sec-CH-UA* client hints on their very first request.
     const directTab = (await d.call("Target.createTarget", { url: `http://127.0.0.1:${s1.port}/directtab` })) as { result: { targetId: string } };
     const directAtt = (await d.call("Target.attachToTarget", { targetId: directTab.result.targetId, flatten: true })) as { result: { sessionId: string } };
-    for (const end = Date.now() + 10_000; Date.now() < end && !recorded["s1/directtab"]; ) await Bun.sleep(25);
-    expect(recorded["s1/directtab"]?.["user-agent"]).toBe(want.userAgent);
+    for (const end = Date.now() + 10_000; Date.now() < end; ) {
+      if (recorded["s1/directtab"]) {
+        const ready = (await d.call("Runtime.evaluate", { expression: "document.title", returnByValue: true }, directAtt.result.sessionId).catch(() => ({}))) as {
+          result?: { result?: { value?: string } };
+        };
+        if (ready.result?.result?.value === "s1/directtab") break;
+      }
+      await Bun.sleep(25);
+    }
     const directUa = (await d.call("Runtime.evaluate", { expression: "({ ua: navigator.userAgent, brands: navigator.userAgentData.brands })", returnByValue: true }, directAtt.result.sessionId)) as {
       result: { result: { value: { ua: string; brands: { brand: string; version: string }[] } } };
     };
     expect(directUa.result.result.value.ua).toBe(want.userAgent);
     expect(directUa.result.result.value.brands).toEqual(want.userAgentMetadata.brands);
+
+    await d.call(
+      "Runtime.evaluate",
+      {
+        expression: `document.getElementById("blank-link").click(); window.open("http://127.0.0.1:${s1.port}/noopener", "_blank", "noopener");`,
+        returnByValue: true,
+      },
+      ps,
+    );
+    for (
+      const end = Date.now() + 10_000;
+      Date.now() < end && (!recorded["s1/blank"] || !recorded["s1/noopener"] || !reports["s1/blank"] || !reports["s1/noopener"]);
+    ) {
+      await Bun.sleep(25);
+    }
+    for (const key of ["s1/blank", "s1/noopener"]) {
+      expect(reports[key]?.ua, `${key} inline JS UA`).toBe(want.userAgent);
+      expect(reports[key]?.brands, `${key} inline JS brands`).toEqual(want.userAgentMetadata.brands);
+    }
 
     // Cross-origin navigation (renderer swap) keeps the override intact.
     await navigateAndWait(ps, `http://localhost:${s2.port}/after-swap`, "s2/after-swap");
@@ -388,6 +478,9 @@ test.skipIf(!chrome)(
     assertCleanUaAndHints("s2/iframe", recorded["s2/iframe"], want.userAgent, major, fullVersion, host.platform);
     assertCleanUaAndHints("s1/popup", recorded["s1/popup"], want.userAgent, major, fullVersion, host.platform, true);
     assertCleanUaAndHints("s1/newtab", recorded["s1/newtab"], want.userAgent, major, fullVersion, host.platform, true);
+    assertCleanUaAndHints("s1/directtab", recorded["s1/directtab"], want.userAgent, major, fullVersion, host.platform, true);
+    assertCleanUaAndHints("s1/blank", recorded["s1/blank"], want.userAgent, major, fullVersion, host.platform, true);
+    assertCleanUaAndHints("s1/noopener", recorded["s1/noopener"], want.userAgent, major, fullVersion, host.platform, true);
     assertCleanUaAndHints("s2/after-swap", recorded["s2/after-swap"], want.userAgent, major, fullVersion, host.platform);
     assertCleanUaAndHints("s1/worker.js", recorded["s1/worker.js"], want.userAgent, major, fullVersion, host.platform);
     assertCleanUaAndHints("s1/from-worker", recorded["s1/from-worker"], want.userAgent, major, fullVersion, host.platform);
@@ -480,7 +573,81 @@ test.skipIf(!chrome || !canHold())(
     for (const end = Date.now() + 10_000; Date.now() < end && !recorded["box/after-tab"]; ) await Bun.sleep(25);
     assertCleanUaAndHints("box/after-tab", recorded["box/after-tab"], want.userAgent, major, fullVersion, host.platform, true);
 
+    // Direct Target.createTarget(url) after adopt also gets clean UA and client hints on its first request.
+    await d2.call("Target.createTarget", { url: `http://127.0.0.1:${srv.port}/after-direct` });
+    for (const end = Date.now() + 10_000; Date.now() < end && !recorded["box/after-direct"]; ) await Bun.sleep(25);
+    assertCleanUaAndHints("box/after-direct", recorded["box/after-direct"], want.userAgent, major, fullVersion, host.platform, true);
+
     await second.call("t-box", { id: "2", cwd: "/", call: { op: "session_end" } as never });
+  },
+  45_000,
+);
+
+test.skipIf(!chrome)(
+  "UA client-hint Fetch rewriting coexists with EgressAuth proxy authentication on routed sessions",
+  async () => {
+    const home = tempHome();
+    cleanups.push(home.done);
+    const recorded: Record<string, Record<string, string>> = {};
+    const origin = makeProbeServer("routed", recorded);
+
+    const token = newToken();
+    const gate = createServer((sock) => {
+      void serveGate(sock, {
+        token,
+        route: async () => ({
+          kind: "via",
+          open: (_host, port) =>
+            new Promise((resolve, reject) => {
+              const s = connect(port, "127.0.0.1");
+              s.once("connect", () => resolve(s)).once("error", reject);
+            }),
+        }),
+      });
+    });
+    await new Promise<void>((r) => gate.listen(0, "127.0.0.1", () => r()));
+    cleanups.push(() => void gate.close());
+    const gatePort = (gate.address() as { port: number }).port;
+
+    let egress: EgressAuth | undefined;
+    const t = testNode();
+    t.link.answer = async (op, args) =>
+      op === "browser_recording_part" ? { bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length } : {};
+    const broker = start(
+      t.node,
+      new Broker(t.node, async () => {
+        const b = await launch(chrome!, join(home.dir, "profiles"), false, undefined, egressFlags(gatePort));
+        egress = await EgressAuth.start(b.cdp, token, gatePort);
+        return b;
+      }),
+    );
+    cleanups.push(async () => {
+      egress?.end();
+      await broker.shutdown();
+      t.done();
+    });
+
+    const started = (await t.local.call("session_start", { purpose: "routed UA" }, "t-routed")) as { cdp: string };
+    const d = await connectDriver(started.cdp);
+    const ver = (await d.call("Browser.getVersion")) as { result: { product: string } };
+    const fullVersion = parseChromeVersion(ver.result.product)!;
+    const major = fullVersion.split(".")[0]!;
+    const host = expectedHost();
+    const want = buildUserAgent(fullVersion, host);
+
+    // Non-loopback hostname goes through the proxy gate (requiring 407 Proxy-Authorization via EgressAuth).
+    const targets = (await d.call("Target.getTargets")) as { result: { targetInfos: { targetId: string; type: string }[] } };
+    const page = targets.result.targetInfos.find((ti) => ti.type === "page")!;
+    const att = (await d.call("Target.attachToTarget", { targetId: page.targetId, flatten: true })) as { result: { sessionId: string } };
+    await d.call("Page.navigate", { url: `http://site.test:${origin.port}/via-gate` }, att.result.sessionId);
+    for (const end = Date.now() + 10_000; Date.now() < end && !recorded["routed/via-gate"]; ) await Bun.sleep(25);
+    assertCleanUaAndHints("routed/via-gate", recorded["routed/via-gate"], want.userAgent, major, fullVersion, host.platform);
+
+    await d.call("Target.createTarget", { url: `http://site.test:${origin.port}/via-gate-direct` });
+    for (const end = Date.now() + 10_000; Date.now() < end && !recorded["routed/via-gate-direct"]; ) await Bun.sleep(25);
+    assertCleanUaAndHints("routed/via-gate-direct", recorded["routed/via-gate-direct"], want.userAgent, major, fullVersion, host.platform);
+
+    await t.local.call("session_end", {}, "t-routed");
   },
   45_000,
 );

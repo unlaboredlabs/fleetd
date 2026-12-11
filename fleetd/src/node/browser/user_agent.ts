@@ -6,10 +6,15 @@
 // 1. At launch (`chrome.ts`, `../place/box_chrome.ts`), `--user-agent` sets the browser-process default UA so requests
 //    that happen before a target attaches (ServiceWorker script fetches, worker initial navigator.userAgent) never carry
 //    `HeadlessChrome`.
-// 2. Over CDP (`applyUserAgentOverride`), a broker-owned session on the browser target auto-attaches to every page,
-//    popup and worker (`waitForDebuggerOnStart: true`) and applies `Emulation.setUserAgentOverride` with full
-//    `userAgentMetadata`, restoring the real Chrome version, platform, architecture, bitness and non-headless brand list
-//    before the target's first request fires.
+// 2. Over CDP (`applyUserAgentOverride`), a broker-owned session on the browser target:
+//    - auto-attaches to every page, popup, tab, shared worker and service worker (`waitForDebuggerOnStart: true`) and
+//      pipelines `Emulation.setUserAgentOverride` (with full `userAgentMetadata`) + `Runtime.runIfWaitingForDebugger`
+//      so both HTTP headers and initial inline scripts see the real Chrome version, platform, architecture, bitness and
+//      non-headless brand list (iframes and dedicated workers inherit from their page);
+//    - enables `Fetch.enable` for `Document` requests so initial navigations on opener-less tabs
+//      (`Target.createTarget({ url })`, `agent-browser tab new`, `agent-browser click --new-tab`, `<a target="_blank">`,
+//      `window.open(..., "noopener")`), whose first `NavigationRequest` Chromium builds before `Target.attachedToTarget`
+//      fires, also have their `Sec-CH-UA*` / `User-Agent` headers rewritten before leaving Chrome.
 //
 // Box side (docs/CONTRIBUTING.md "The package"): pure over Cdp, with no fs, process or env imports.
 import type { Cdp } from "./cdp.ts";
@@ -178,12 +183,62 @@ export function userAgentFromVersion(version: Record<string, unknown>, host?: Ho
   return buildUserAgent(fullVersion, host ?? inferPlatform(rawUa));
 }
 
+/** Formats a `brands` or `fullVersionList` array as a Structured Fields list (`"Brand";v="156", …`). */
+function formatBrandList(list: readonly UserAgentBrandVersion[]): string {
+  return list.map((b) => `"${b.brand}";v="${b.version}"`).join(", ");
+}
+
+/** Expected `User-Agent` and `Sec-CH-UA*` header values for `override`, keyed by lower-case header name. */
+function expectedHintHeaders(override: UserAgentOverride): Record<string, string> {
+  const m = override.userAgentMetadata;
+  return {
+    "user-agent": override.userAgent,
+    "sec-ch-ua": formatBrandList(m.brands),
+    "sec-ch-ua-full-version-list": formatBrandList(m.fullVersionList),
+    "sec-ch-ua-full-version": `"${m.fullVersion}"`,
+    "sec-ch-ua-platform": `"${m.platform}"`,
+    "sec-ch-ua-platform-version": `"${m.platformVersion}"`,
+    "sec-ch-ua-arch": `"${m.architecture}"`,
+    "sec-ch-ua-bitness": `"${m.bitness}"`,
+    "sec-ch-ua-mobile": m.mobile ? "?1" : "?0",
+    "sec-ch-ua-model": `"${m.model}"`,
+    "sec-ch-ua-wow64": m.wow64 ? "?1" : "?0",
+  };
+}
+
+/**
+ * Rewrites any present `User-Agent` or `Sec-CH-UA*` headers that disagree with `override` (for example the initial
+ * document navigation of an opener-less tab created by `Target.createTarget({ url })` or `<a target="_blank">`, which
+ * Chromium builds before `Target.attachedToTarget` fires). Returns `undefined` when every present header already
+ * matches, so `Fetch.continueRequest` passes the request through untouched; never injects headers the browser did not
+ * send.
+ */
+export function rewriteHintHeaders(
+  headers: Record<string, string>,
+  override: UserAgentOverride,
+  expected = expectedHintHeaders(override),
+): { name: string; value: string }[] | undefined {
+  let dirty = false;
+  for (const [name, value] of Object.entries(headers)) {
+    const want = expected[name.toLowerCase()];
+    if (want !== undefined && value !== want) {
+      dirty = true;
+      break;
+    }
+  }
+  if (!dirty) return undefined;
+  return Object.entries(headers).map(([name, value]) => ({
+    name,
+    value: expected[name.toLowerCase()] ?? value,
+  }));
+}
+
 /**
  * Applies normal Chrome UA and User-Agent Client Hints to every existing and future target on `cdp` (pages, popups,
  * iframes and workers) over a broker-owned session on the browser target, hidden from the driver.
  *
  * On reconnect or adopt, `previousSession` (from the earlier holder) is detached first so Chrome releases any target
- * that paused while nobody answered and the new session re-applies overrides to every open target.
+ * or request that paused while nobody answered and the new session re-applies overrides to every open target.
  */
 export async function applyUserAgentOverride(
   cdp: Cdp,
@@ -205,6 +260,7 @@ export async function applyUserAgentOverride(
   if (!browserTarget) return undefined;
 
   const browserSession = await cdp.attach(browserTarget);
+  const expected = expectedHintHeaders(override);
   const pending = new Set<Promise<void>>();
   const track = (p: Promise<void>) => {
     pending.add(p);
@@ -213,7 +269,13 @@ export async function applyUserAgentOverride(
 
   const stop = cdp.events((e) => {
     if (e.sessionId !== browserSession) return;
-    if (e.method === "Target.attachedToTarget") {
+    if (e.method === "Fetch.requestPaused") {
+      const requestId = typeof e.params.requestId === "string" ? e.params.requestId : undefined;
+      if (!requestId) return;
+      const rawHeaders = (e.params.request as { headers?: Record<string, string> } | undefined)?.headers ?? {};
+      const rewritten = rewriteHintHeaders(rawHeaders, override, expected);
+      cdp.post(browserSession, "Fetch.continueRequest", rewritten ? { requestId, headers: rewritten } : { requestId });
+    } else if (e.method === "Target.attachedToTarget") {
       const sid = typeof e.params.sessionId === "string" ? e.params.sessionId : undefined;
       if (!sid) return;
       cdp.ownSession(sid);
@@ -235,10 +297,19 @@ export async function applyUserAgentOverride(
   });
 
   try {
+    await cdp.call(browserSession, "Fetch.enable", {
+      patterns: [{ urlPattern: "*", resourceType: "Document" }],
+    });
     await cdp.call(browserSession, "Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
       flatten: true,
+      filter: [
+        { type: "page", exclude: false },
+        { type: "shared_worker", exclude: false },
+        { type: "service_worker", exclude: false },
+        { exclude: true },
+      ],
     });
     // Wait until every target already open when setAutoAttach ran has received its override.
     if (pending.size > 0) await Promise.all([...pending]);
