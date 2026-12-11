@@ -11,6 +11,7 @@ import { leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
 import { runHuman, setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
+import { briefSteps, proofOn } from "./steps.ts";
 
 export type IntakeInput = {
   projectRef: ProjectRef;
@@ -112,11 +113,13 @@ export class Workstreams {
    * `brief` from the lead of `caller`: sets the brief of a draft and starts it, or edits it. `folded` is a project
    * message the lead folds into it, said in a `workstream.state` event of its own.
    */
-  briefCreate(caller: ProjectRef, workstreamId: string, brief: Brief, folded?: string): { workstreamId: string; state: WorkstreamState; next: string } {
+  briefCreate(caller: ProjectRef, workstreamId: string, given: Brief, folded?: string): { workstreamId: string; state: WorkstreamState; next: string } {
     const w = this.own(caller, workstreamId);
     const id = w.workstreamId;
     if (isClosed(w.state)) throw new ToolError("invalid", `${id} is ${w.state}; its brief can no longer change.`);
-    const running = `Spawn its agents with \`spawn_agent\` for ${id}.`;
+    // Steps only while the bot checks changes on screens: off, they are dropped, and the lead hears so.
+    const { brief, dropped } = briefSteps(given, proofOn(this.hub, w.projectRef));
+    const running = `${dropped ? "Steps dropped: this bot doesn't check changes on screens. " : ""}Spawn its agents with \`spawn_agent\` for ${id}.`;
     if (folded !== undefined) this.event(w, "workstream.state", `${id} takes ask ${folded}`, { workstreamId: id, state: w.state, asked: folded });
     if (w.brief !== undefined && JSON.stringify(w.brief) === JSON.stringify(brief)) return { workstreamId: id, state: w.state, next: `Unchanged. ${running}` };
     // A draft starts running: it stays open, now with a brief.

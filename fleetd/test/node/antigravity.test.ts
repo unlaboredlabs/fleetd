@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import * as agy from "../../src/node/runner/antigravity.ts";
 import { marker } from "../../src/node/runner/host.ts";
-import { type AcpSpec, gaveUp } from "../../src/node/runner/host/acp.ts";
+import { type AcpSpec, gaveUp, SUBAGENT_TEXT } from "../../src/node/runner/host/acp.ts";
 import { classify, evidence } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { servedModel } from "../../src/node/runner/host/gemini_relay.ts";
@@ -231,6 +231,14 @@ test("agy's give-up notices: its known words as a reply's last line, else a repl
   expect(gaveUp("hello", "hello")).toBeUndefined();
 });
 
+test("agy compacts at the role's size, as Claude does: 200k for an agent, 300k for a lead, its own for a person's thread or a size already set", () => {
+  expect(agy.compactEnv("worker", {})).toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "200000" });
+  expect(agy.compactEnv("lead", {})).toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "300000" });
+  expect(agy.compactEnv("assistant", {})).toEqual({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "300000" });
+  expect(agy.compactEnv("plain", {})).toEqual({});
+  expect(agy.compactEnv("worker", { AGY_CLI_AUTO_COMPACT_OVERRIDE: "80%" })).toEqual({});
+});
+
 test("a served model for agy's at a level: the level, else the nearest below it, else above; none when agy's own is served", () => {
   const served = new Set(["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]);
   expect(servedModel("gemini-4-neon", "high", served)).toBe("gemini-4-neon-high");
@@ -262,6 +270,19 @@ test("a fenced command is denied unasked, any other runs, and in approval mode t
   await until(() => asking.ended("r1") !== undefined, "r1 ends");
   expect((asking.ended("r1") as any).RunEnded.outcome).toEqual({ Completed: { text: "allow" } });
   await asking.end();
+});
+
+test("agy's run_workflow is refused when it asks, even where the hub allows everything, and a swarm it adds unasked ends the turn failed", async () => {
+  const run = await Run.fresh({ approval: false });
+  // Announced in progress before it asks: the refusal, not a cancel, answers it, and the turn goes on.
+  expect((await run.turn("r1", "workflow")).outcome).toEqual({ Completed: { text: "deny" } });
+  const ended = (await run.turn("r2", "swarm")).outcome as { Failed?: { message: string } };
+  expect(ended.Failed?.message).toContain(SUBAGENT_TEXT);
+  // agy's process ends with the swarm in it; the next message starts another on the session.
+  await until(() => run.events.some((e) => typeof e === "object" && "Exited" in e), "agy exits");
+  const next = await Run.fresh({ approval: false, stateFile: join(run.dir, "agy-session") });
+  expect((await next.turn("r3", "cmd ls")).outcome).toEqual({ Completed: { text: "allow" } });
+  await next.end();
 });
 
 test("an install takes Google's manifest, checks the payload's sha512 and refuses one that doesn't match", async () => {

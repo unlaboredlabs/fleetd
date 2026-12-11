@@ -7,7 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { profiles } from "../projects/profiles.ts";
 import { emit, task as readTask } from "../train/seams.ts";
-import { encode, prKey, readVerdict, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
+import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
 export { type CheckVerdict, type MustFixAnswer, prKey, readVerdict, type ReviewFinding, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
@@ -17,8 +17,9 @@ export type ReviewedHead = (task: Task) => Promise<string | undefined>;
 /** Set by the reviews area: its round's head, else the PR's head now. */
 export const reviewedHeads = (hub: Hub) => hub.area<{ of?: ReviewedHead }>("reviewed_head", () => ({}));
 
-/** Stores the verdict against its task and head and emits `review.verdict`. */
+/** Stores the verdict against its task and head and emits `review.verdict`; a placeholder is refused, never stored. */
 export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdict): Promise<ReviewVerdict> {
+  refusePlaceholder(input);
   const verdict = { ...input };
   const named = verdict.taskId;
   delete verdict.taskId;

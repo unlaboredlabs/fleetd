@@ -25,10 +25,10 @@ describe("a profile's reasoning levels", () => {
     expect(effortOnModel(MODELS, "gemini-4-neon", "max")).toBe("xhigh");
     expect(effortOnModel(MODELS, "gemini-4-argon", "xhigh")).toBe("high");
     expect(effortOnModel(MODELS, "claude-opus-5-5", "max")).toBe("max");
-    // Extra high picked on Neon, then the model moved to Argon: saved at High.
+    // xhigh picked on Neon, then the model moved to Argon: saved at high.
     expect(createInput(MODELS, { name: "g", model: "gemini-4-argon", effort: "xhigh", fast: false }).effort).toBe("high");
     const saved = { id: 4, name: "g", model: "gemini-4-neon", effort: "max", fast: false } as Profile;
-    expect(runsLine(MODELS, saved)).toBe("Gemini 4 Neon · extra high effort");
+    expect(runsLine(MODELS, saved)).toBe("Gemini 4 Neon · xhigh effort");
     expect(updateInput(MODELS, saved, { name: "g", model: "gemini-4-neon", effort: "max", fast: false })).toEqual({ id: 4, effort: "xhigh" });
   });
 

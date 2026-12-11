@@ -766,6 +766,8 @@ test("a Google or OpenAI model ID behind a routing prefix takes its runner's pre
   expect(agyModel("antigravity/cyber/gemini-5-neon")).toBe("cyber/gemini-5-neon");
   expect(familyOf("openai/cyber/gpt-7")).toBe("openai");
   expect(familyOf("antigravity/cyber/gemini-5-neon")).toBe("google");
+  expect(shortName("openai/cyber/gpt-7")).toBe("cyber/GPT-7");
+  expect(shortName("antigravity/cyber/gemini-5-neon")).toBe("cyber/Gemini 5 Neon");
   // Claude's stays as typed: Claude Code calls the endpoint with it whole.
   expect(validModelId("claude", "cyber/claude-mythos-5-2")).toBeUndefined();
 });

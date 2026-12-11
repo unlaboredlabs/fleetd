@@ -2,7 +2,7 @@
 // it, and how the writer, the PR comment and review_read read it back (hub/reviews/finding_text.ts).
 import { expect, test } from "bun:test";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
-import { encode, readVerdict, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
+import { encode, readVerdict, refusePlaceholder, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 
 const blocking: ReviewFinding = {
   severity: "blocking",
@@ -90,4 +90,33 @@ test("a verdict with findings takes its counts from the list; counts that disagr
   ).toThrow();
   expect(() => readVerdict({ summary: "s", checks: [{ id: "F1", verdict: "maybe" }] })).toThrow("verdict: expected upheld or refuted");
   expect(() => readVerdict({ summary: "s", checks: [{ id: "F1", verdict: "upheld", duplicateOf: "  " }] })).toThrow("duplicateOf: expected a non-empty id");
+});
+
+test("only a near-empty stand-in verdict is refused, naming the words that matched; a real one that mentions placeholders, TODOs or WIP records", () => {
+  const refused = (summary: string, claim?: string) => {
+    try {
+      refusePlaceholder({ blocking: 0, nonBlocking: claim ? 1 : 0, summary, findings: claim ? [{ severity: "nonBlocking", claim }] : [] });
+      return undefined;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  // Real verdicts on code with placeholders in it, or on this very check (a reviewer's examples).
+  for (const real of [
+    "Checked the diff: placeholder verdicts are now refused and real ones recorded, tests pass.",
+    "Placeholder text in the empty state is fine; checked the copy.",
+    "TODO comments left in a.ts are harmless; read the whole diff.",
+    "WIP commits are squashed by the train, so nothing blocks here.",
+  ]) {
+    expect(refused(real)).toBeUndefined();
+  }
+  expect(refused("Checked the whole diff of a.md and ran its tests.", "TODO left in a.ts:3 drops the error")).toBeUndefined();
+  // Stand-ins, each refusal naming what matched.
+  expect(refused("Placeholder; will update after checking the diff")).toBe(
+    'summary: "Placeholder; will update after checking the diff" reads as a stand-in for the verdict: "Placeholder" in only 7 words, so it was not recorded.',
+  );
+  expect(refused("TODO")).toBe('summary: "TODO" reads as a stand-in for the verdict: "TODO" in a single word, so it was not recorded.');
+  expect(refused("Checked the whole diff of a.md and ran its tests.", "placeholder finding")).toBe(
+    'findings[0].claim: "placeholder finding" is only a stand-in, so this verdict was not recorded.',
+  );
 });

@@ -25,7 +25,7 @@ import type {
   WorkScope,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { RESUME_REFUSED, SIGNED_OUT_MARK, type WorktreeBase } from "../../shared/sessions.ts";
+import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
 import { sendRunId } from "../executor/sessions.ts";
@@ -59,6 +59,7 @@ import {
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
 import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
 import { withParts } from "./report.ts";
+import { agentBrief } from "../leads/steps.ts";
 import { KeptSteps } from "./steps_kept.ts";
 import * as recovery from "./recovery.ts";
 import {
@@ -414,12 +415,14 @@ export class Tasks {
   }
 
   /** `kind` says what it waits for (`offline`, `usage`, `slot`) for the time inspector's queue spans. */
-  private queue(stored: StoredTask, kind: string, reason: string): Task {
+  /** `changed`: the caller changed `stored.task` (a recovery's attempt and streak), kept even when its reason is the same. */
+  private queue(stored: StoredTask, kind: string, reason: string, changed = false): Task {
     const task = stored.task;
-    if (task.state === "queued" && task.queuedReason === queuedReasonText(reason)) return { ...task };
+    const same = task.state === "queued" && task.queuedReason === queuedReasonText(reason);
+    if (same && !changed) return { ...task };
     const next: Task = { ...task, state: "queued", queuedReason: queuedReasonText(reason) };
     this.put({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) });
-    this.emit(next, "task.queued", `${task.taskId} queued: ${reason}`, { queuedReason: reason, queuedKind: kind });
+    if (!same) this.emit(next, "task.queued", `${task.taskId} queued: ${reason}`, { queuedReason: reason, queuedKind: kind });
     return next;
   }
 
@@ -444,7 +447,9 @@ export class Tasks {
     }
     // Its rules are its checkout's.
     const policy = await this.ports.policy(checkout);
-    const brief = this.workstream(task.workstreamId)?.brief;
+    // Its hidden steps never reach an agent (leads/steps.ts).
+    const stored = this.workstream(task.workstreamId)?.brief;
+    const brief = stored ? agentBrief(stored) : undefined;
     const write = task.kind === "write";
     // Every task gets a worktree of its own from the default branch, a writer's on its branch and a reader's
     // detached. A reader still runs in the checkout on a node too old for a detached workspace.
@@ -733,7 +738,8 @@ export class Tasks {
     // A person's sign-in removed under it: it waits queued, saying what it needs, until a sign-in or the workspace's key
     // is on its machine (a save in Settings › AI, and its spread to each machine, run the queue again:
     // leads/signed_in.ts), never fails for it.
-    if (fresh && task.recovery?.signature === "SignedOut") {
+    // A task refused before it ever had a thread waits the same: it has no thread to restart, so it isn't `fresh`.
+    if (task.recovery?.nextAt !== undefined && task.recovery.signature === "SignedOut" && (fresh || task.threadRef === undefined)) {
       const refused = this.ports.claudeRefusal(r, task.workstreamId, task.profile, machine);
       if (refused !== undefined) return { now: this.queue(stored, "signin", `waits for a sign-in: ${refused.join(" ")}`) };
     }
@@ -895,8 +901,9 @@ export class Tasks {
       }
       // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over.
       if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message, fromQueue);
-      // Its person's sign-in was removed and the workspace's key isn't its to go on on: it waits for one, never fails.
-      if (started.message.includes(SIGNED_OUT_MARK)) return this.signedOut(stored, started.message, fromQueue);
+      // Its person's sign-in was removed and the workspace's key isn't its to go on on, or the workspace's key isn't on
+      // its machine: it waits for one, never fails.
+      if (signedOutRefusal(started.message)) return this.signedOut(stored, started.message, fromQueue);
       return this.failToStart(stored, started.message, fromQueue);
     }
     const { thread: threadRef, branch, base } = started;
@@ -919,7 +926,9 @@ export class Tasks {
       else delete next.base;
     }
     next.state = "running";
-    if (recovering && next.recovery) {
+    // Recovered: also a task refused before it had a thread, which isn't `recovering`, whose `nextAt` would otherwise
+    // make its next message start it over in a fresh thread.
+    if (next.recovery?.nextAt !== undefined) {
       const { nextAt: _n, ...kept } = next.recovery;
       next.recovery = { ...kept, resumedAt: at };
     }
@@ -1303,7 +1312,8 @@ export class Tasks {
     this.resumeAt(rec);
     const next: Task = { ...task, attempt: task.attempt + 1, recovery: rec };
     slots(this.hub).release(task.taskId);
-    return this.queue({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) }, "recover", reason);
+    // Its attempt and streak are kept even when a start refused within the same second leaves the same reason.
+    return this.queue({ task: next, ...(stored.pendingMessage !== undefined ? { pendingMessage: stored.pendingMessage } : {}) }, "recover", reason, true);
   }
 
   /** The node would not resume the task's thread (`message`, its words): a fresh thread takes over, once. */
@@ -2570,7 +2580,7 @@ export class Tasks {
     return {
       workstreamId: w.workstreamId,
       title: w.title,
-      ...(w.brief ? { brief: w.brief } : { next: "Your workstream has no brief yet: your task message is all there is." }),
+      ...(w.brief ? { brief: agentBrief(w.brief) } : { next: "Your workstream has no brief yet: your task message is all there is." }),
     };
   }
 

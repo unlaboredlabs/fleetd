@@ -28,15 +28,19 @@ export const LEAKS: ReadonlyArray<readonly [string, RegExp]> = [
   ["the lab", /fleetd-lab|fleetd-testbed|unlaboredlabs/iu],
 ];
 
+/** Account names that are everyday words, banned only as a home path: a person's own name is banned anywhere. */
+const COMMON_ACCOUNTS = new Set(["user", "admin", "dev", "runner", "ubuntu", "root", "ec2-user", "vscode", "node"]);
+
 /** This machine's user and host, and FLEETD_FIXTURE_DENYLIST's words: local, so only checked where they are set. */
 export const localWords = (): Array<readonly [string, RegExp]> => {
   // A CI runner's user and host are generic words ("runner") that fixtures may well contain.
   const words = process.env["CI"] === undefined ? [os.userInfo().username, os.hostname()] : [];
   const file = process.env["FLEETD_FIXTURE_DENYLIST"];
   if (file !== undefined) words.push(...fs.readFileSync(file, "utf8").split("\n"));
+  // A common account name ("user" on the devbox) is an ordinary word in fixtures; LEAKS still bans its home path.
   return words
     .map((w) => w.trim())
-    .filter((w) => w.length >= 3 && w !== "dev")
+    .filter((w) => w.length >= 3 && !COMMON_ACCOUNTS.has(w.toLowerCase()))
     .map((w) => ["a denylisted word", new RegExp(`(?<![A-Za-z0-9])${escape(w)}(?![A-Za-z0-9])`, "iu")] as const);
 };
 
