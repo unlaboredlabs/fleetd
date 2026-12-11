@@ -3,7 +3,7 @@
 // replay's sandbox shows, where the devbox can make one.
 // `npm run bench:test --prefix tests/lab`.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { card, compare, estimate, FIRST_GUESS, headline, summarize } from "./car
 import { type Case, notReplayable, sampleOf, scrub } from "./cases.ts";
 import { groupOf, passedIn } from "./hidden_tests.ts";
 import { roundsOf, verdictOf } from "./history.ts";
+import { inDir, killAll } from "./procs.ts";
 import { dataReports, publishData, publishReport, readData, type Tool } from "./reports.ts";
 import { afterSendBack, fixPrompt, GH_SHIM, parseScore, parseVerdict, reviewPrompt, type RunResult, nodeDirName, sandboxFor, transcriptUsage } from "./run_case.ts";
 
@@ -358,6 +359,29 @@ test("GH_SHIM: refuses GitHub, but answers `gh auth token` from the environment 
     assert.equal(out.status, 1);
     assert.match(out.stderr, /bench replay with no GitHub/u);
   }
+});
+
+test("killAll: a process left working in a replay's dir is killed, its tree left or not; one elsewhere is left alone", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "bench-procs-"));
+  const other = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "bench-procs-other-"));
+  fs.mkdirSync(path.join(dir, "check/sub"), { recursive: true });
+  // As a check's test leaves one: in a subdir, out of its parent's tree (setsid), and the dir deleted under it.
+  const left = spawn("setsid", ["sleep", "60"], { cwd: path.join(dir, "check/sub"), stdio: "ignore", detached: true });
+  const elsewhere = spawn("sleep", ["60"], { cwd: other, stdio: "ignore" });
+  t.after(() => {
+    for (const p of [left, elsewhere]) p.kill("SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(other, { recursive: true, force: true });
+  });
+  await new Promise((r) => setTimeout(r, 200));
+  fs.rmSync(path.join(dir, "check"), { recursive: true, force: true });
+  const found = inDir(dir);
+  assert.ok(found.length >= 1, "the process left in the dir is found");
+  assert.ok(!found.includes(elsewhere.pid!) && !found.includes(process.pid));
+  killAll([], [], [dir]);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(inDir(dir), []);
+  assert.equal(elsewhere.exitCode === null && elsewhere.signalCode === null, true, "the one elsewhere still runs");
 });
 
 // A replay dir under the devbox user's home (an agent's TMPDIR is), which the sandbox hides with the rest of it.
