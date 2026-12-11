@@ -131,11 +131,34 @@ export const LABEL_PAD = 8;
 const LABEL_GAP = 4;
 const LABEL_SLOP = -4;
 
-/** End labels' y, or undefined when any two would sit closer than `gap` (then the legend alone names the lines). */
-export const endLabels = (ys: readonly number[], gap: number): readonly number[] | undefined => {
-  const sorted = ys.slice().sort((a, b) => a - b);
-  for (let i = 1; i < sorted.length; i++) if ((sorted[i] ?? 0) - (sorted[i - 1] ?? 0) < gap) return undefined;
-  return ys;
+/**
+ * End labels' y, each nudged off its neighbours to at least `pitch` apart and kept inside [lo, hi], in the order given,
+ * as the desktop's; undefined when they can't all fit (then the legend alone names the lines).
+ */
+export const endLabels = (ys: readonly number[], pitch: number, lo: number, hi: number): number[] | undefined => {
+  if (ys.length * pitch > hi - lo + pitch) return undefined;
+  const order = ys.map((y, i) => ({ y, i })).sort((a, b) => a.y - b.y);
+  const out = order.map((o) => Math.min(hi, Math.max(lo, o.y)));
+  for (let pass = 0; pass < 20; pass++) {
+    let moved = false;
+    for (let k = 1; k < out.length; k++) {
+      const gap = (out[k] ?? 0) - (out[k - 1] ?? 0);
+      if (gap < pitch - 0.01) {
+        const push = (pitch - gap) / 2;
+        out[k - 1] = (out[k - 1] ?? 0) - push;
+        out[k] = (out[k] ?? 0) + push;
+        moved = true;
+      }
+    }
+    const first = out[0] ?? lo;
+    if (first < lo) for (let k = 0; k < out.length; k++) out[k] = (out[k] ?? 0) + (lo - first);
+    const last = out[out.length - 1] ?? hi;
+    if (last > hi) for (let k = 0; k < out.length; k++) out[k] = (out[k] ?? 0) - (last - hi);
+    if (!moved) break;
+  }
+  const back: number[] = [];
+  order.forEach((o, k) => (back[o.i] = out[k] ?? o.y));
+  return back;
 };
 
 /** A bar's path: square at its baseline, its data end rounded by `r` (less on a short bar). Vertical bars grow up. */

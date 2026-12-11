@@ -104,9 +104,13 @@ interface PlotProps {
   width: number;
 }
 
-/** Each series' value at `i`, top to bottom as the stack draws, and the stack's total. */
+/**
+ * Each series' value at `i`, top to bottom as the stack draws, and the stack's total. One series under a title that
+ * names it reads as just its value, as the desktop's.
+ */
 const readoutRows = (c: ReportChart, i: number, colors: readonly string[]) => {
-  const rows = c.series.map((s, k) => ({ name: s.name, value: s.values[i] ?? 0, color: colors[k] ?? "" }));
+  const bare = c.series.length === 1 && c.title !== undefined;
+  const rows = c.series.map((s, k) => ({ name: bare ? "" : s.name, value: s.values[i] ?? 0, color: colors[k] ?? "" }));
   return c.stacked ? rows.slice().reverse() : rows;
 };
 
@@ -128,11 +132,12 @@ function Plot({ c, labels, colors, width }: PlotProps) {
 
   // End labels on lines and areas, ≤ 4 series, where they don't collide: the right gutter is theirs.
   const last = n - 1;
-  const ends = c.series.map((s, k) => ({ name: s.name, value: formatValue(s.values[last] ?? 0, c.unit), top: c.stacked ? c.series.slice(0, k + 1).reduce((sum, x) => sum + (x.values[last] ?? 0), 0) : (s.values[last] ?? 0) }));
-  const endRoom = Math.max(...ends.map((e) => textWidth(e.name, TICK, true) + 4 + textWidth(e.value, TICK))) + 10;
+  // One series: the title names it, so its end label is just the value.
+  const ends = c.series.map((s, k) => ({ name: c.series.length === 1 ? "" : s.name, value: formatValue(s.values[last] ?? 0, c.unit), top: c.stacked ? c.series.slice(0, k + 1).reduce((sum, x) => sum + (x.values[last] ?? 0), 0) : (s.values[last] ?? 0) }));
+  const endRoom = Math.max(...ends.map((e) => (e.name === "" ? 0 : textWidth(e.name, TICK, true) + 4) + textWidth(e.value, TICK))) + 10;
   const wantsEnds = !bar && c.series.length <= 4 && endRoom < width * 0.4;
   const y = (v: number) => PLOT_H - ((v - lo) / (hi - lo || 1)) * PLOT_H;
-  const endYs = wantsEnds ? endLabels(ends.map((e) => y(e.top)), END_GAP) : undefined;
+  const endYs = wantsEnds ? endLabels(ends.map((e) => y(e.top)), END_GAP, 4, PLOT_H - 4) : undefined;
   const right = endYs === undefined ? 8 : endRoom;
   const plotW = Math.max(40, width - left - right);
   const x = (i: number) => left + along(i, n, plotW, bar);
@@ -194,7 +199,7 @@ function Plot({ c, labels, colors, width }: PlotProps) {
   };
   const step = (by: number) => setAt((a) => Math.min(n - 1, Math.max(0, (a ?? (by > 0 ? -1 : n)) + by)));
   const rows = at === undefined ? [] : readoutRows(c, at, colors);
-  const said = at === undefined ? "Swipe up or down to read the values" : `${labels.long[at] ?? ""}: ${rows.map((r) => `${r.name} ${formatFull(r.value, c.unit)}`).join(", ")}`;
+  const said = at === undefined ? "Swipe up or down to read the values" : `${labels.long[at] ?? ""}: ${rows.map((r) => `${r.name} ${formatFull(r.value, c.unit)}`.trim()).join(", ")}`;
 
   return (
     <Scrub
@@ -244,8 +249,8 @@ function Plot({ c, labels, colors, width }: PlotProps) {
           ? null
           : ends.map((e, j) => (
               <Text key={e.name} maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.tick, styles.end, { left: left + plotW + 8, top: (endYs[j] ?? 0) - 7 }]}>
-                <Text style={[styles.endName, { color: t.label }]}>{e.name}</Text>
-                <Text style={{ color: t.quiet }}>{` ${e.value}`}</Text>
+                {e.name === "" ? null : <Text style={[styles.endName, { color: t.label }]}>{`${e.name} `}</Text>}
+                <Text style={{ color: t.quiet }}>{e.value}</Text>
               </Text>
             ))}
         {at === undefined ? null : <Readout title={labels.long[at] ?? ""} rows={rows} unit={c.unit} total={c.stacked} shape={bar ? "box" : "line"} anchor={x(at)} width={width} />}
@@ -302,7 +307,7 @@ function Bars({ c, labels, colors, width }: PlotProps) {
   };
   const step = (by: number) => setAt((a) => Math.min(n - 1, Math.max(0, (a ?? (by > 0 ? -1 : n)) + by)));
   const rows = at === undefined ? [] : readoutRows(c, at, colors);
-  const said = at === undefined ? "Swipe up or down to read the values" : `${labels.long[at] ?? ""}: ${rows.map((r) => `${r.name} ${formatFull(r.value, c.unit)}`).join(", ")}`;
+  const said = at === undefined ? "Swipe up or down to read the values" : `${labels.long[at] ?? ""}: ${rows.map((r) => `${r.name} ${formatFull(r.value, c.unit)}`.trim()).join(", ")}`;
 
   return (
     <Scrub onPoint={(_, py) => pick(py, false)} onTap={(_, py) => pick(py, true)} style={{ height, marginTop: space.xs }}>
@@ -371,11 +376,13 @@ function Readout({ title, rows, unit, total, shape, anchor, width, top = 0 }: { 
       </Text>
       {rows.map((r) => (
         <View key={r.name} style={styles.readRow}>
-          <Key color={r.color} shape={shape} />
+          {r.name === "" ? null : <Key color={r.color} shape={shape} />}
           <Text style={[type.footnote, styles.readValue, { color: t.label }]}>{formatFull(r.value, unit)}</Text>
-          <Text style={[type.footnote, styles.grow, { color: t.secondary }]} numberOfLines={1}>
-            {r.name}
-          </Text>
+          {r.name === "" ? null : (
+            <Text style={[type.footnote, styles.grow, { color: t.secondary }]} numberOfLines={1}>
+              {r.name}
+            </Text>
+          )}
         </View>
       ))}
       {total ? (
