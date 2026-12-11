@@ -26,7 +26,7 @@ import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
 import { type AcpSpec, agyModel, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, saidNothing } from "../fx_spec.ts";
+import { bareText, classify as fxClassify, fxModel, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT, refusalWords, saidNothing } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -862,6 +862,12 @@ export class AcpDriver {
     if (c?.runId === runId && c.running) {
       c.running = false;
       if (c.done) this.#compacting = undefined;
+    }
+    // fx 0.0.18 sends a streamed provider failure as a final text chunk, then fails session/prompt with just
+    // “ModelError”. Use that notice, not an earlier reply already flushed before a tool call.
+    if (this.#fx && (failed === "ModelError" || reason === "refused") && this.#text.text.trim()) {
+      this.#text.text = refusalWords(this.#text.text);
+      if (failed === "ModelError") failed = this.#text.text;
     }
     this.#flush(now, out);
     const own = this.#usageOf(result);

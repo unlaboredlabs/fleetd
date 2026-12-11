@@ -11,6 +11,8 @@ import { classify } from "../../src/node/runner/host/failure.ts";
 import { RELAY_FILE } from "../../src/node/runner/host/fx_relay.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
+import { failureEnd } from "../../src/node/sessions/state.ts";
+import { death, decide, RECOVERY_MAX } from "../../src/hub/tasks/recovery.ts";
 import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
 
 const FAKE = join(import.meta.dir, "fake-fx.ts");
@@ -85,7 +87,7 @@ class Run {
 }
 
 const of = <K extends string>(events: RunnerEvent[], key: K) => events.filter((e): e is Extract<RunnerEvent, Record<K, unknown>> => typeof e === "object" && key in e);
-const failure = (e: Ended) => (e.outcome as { Failed: { class: string; message: string } }).Failed;
+const failure = (e: Ended) => (e.outcome as Extract<Ended["outcome"], { Failed: unknown }>).Failed;
 
 /** What the stand-in's sessions (on `openai/gpt-6-luna`) are told they run on. */
 const LUNA = identityText({ agent: "fx", model: "openai/gpt-6-luna" });
@@ -332,6 +334,34 @@ test("a key OpenAI refuses, an account out of credit and a missing sign-in fail 
   const out = await Run.fresh({}, { FX_SIGNED_OUT: "1" });
   expect(failure(await out.turn("r1", "hi"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.SIGNIN_TEXT) });
   await out.end();
+});
+
+test("an OpenAI safety flag behind fx's ModelError names the flag and resumes the task just once", async () => {
+  const run = await Run.fresh();
+  const message = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+  const http = `HTTP 400: ${JSON.stringify({ error: { type: "invalid_request_error", message } })}`;
+  const first = failure(await run.turn("r1", `provider invalid_request_error: ${message}`));
+  const again = failure(await run.turn("r2", http));
+  const other = failure(await run.turn("r3", "provider invalid_request_error: This model does not support images."));
+  const policy = failure(await run.turn("r4", `HTTP 400: ${JSON.stringify({ error: { code: "content_policy_violation", message: "Please change the request." } })}`));
+  await run.end();
+  expect(policy.message).toStartWith("OpenAI blocked this turn under its content safety policy.");
+
+  expect(of(run.events, "AssistantText").map((e) => e.AssistantText.text).join("\n")).not.toContain("{");
+  const cause = "OpenAI flagged this turn as a possible security risk.";
+  for (const error of [first, again]) {
+    expect(error.message).toStartWith(cause);
+    expect(error.message).toContain(message);
+    expect(error.message).not.toContain("sign-in");
+    expect(error.message).not.toContain("{");
+  }
+  const died = (error: typeof first, tool?: string) => death("thread.failed", { endCause: failureEnd(error), error }, "devbox", tool);
+  const action = decide(died(first), undefined, false, 0, 0, RECOVERY_MAX);
+  expect(action).toMatchObject({ kind: "resume", recovery: { mode: "resume", count: 1, lastCauseText: cause } });
+  if (action.kind !== "resume") throw new Error("not resumed");
+  expect(decide(died(again, "Read a file"), action.recovery, false, 1, 0, RECOVERY_MAX)).toMatchObject({ kind: "escalate", why: expect.stringContaining(cause) });
+  expect(other.message).toContain("This model does not support images.");
+  expect(decide(died(other), undefined, false, 0, 0, RECOVERY_MAX).kind).toBe("escalate");
 });
 
 test("fx refusing its start before any message came fails the first one in its words, then lets fx go", async () => {

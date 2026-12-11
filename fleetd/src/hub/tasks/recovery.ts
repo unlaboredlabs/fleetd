@@ -44,6 +44,8 @@ export type Kind =
   /** The model declined to answer its turn (the API's stop reason `refusal`): its node dropped that turn from the
    * conversation, but a note to continue could ask the same again, so its lead decides. */
   | "Declined"
+  /** OpenAI flagged the turn: it can be a one-off, so resume once. */
+  | "Flagged"
   /** The person's own sign-in it ran on was removed and the workspace's key isn't theirs to go on on (the node's
    * `signed_out`): it waits for a sign-in or the key, then restarts fresh on it, using none of the budget. */
   | "SignedOut"
@@ -98,6 +100,7 @@ export function apiWords(klass: string, message: string, model?: string): string
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\b(?:API )?Error:? 5(?!29)\d\d\b/.test(message) ? `${who}'s API failed` : `${who} was overloaded`;
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return `${who}'s rate limit was reached`;
   if (klass === "network") return `${who} couldn't be reached`;
+  if (klass === "content_safety") return message.split("\n")[0];
   if (klass === "refused") return "the model declined to answer its last turn, so fleetd dropped that turn from its conversation (its brief stays)";
   return undefined;
 }
@@ -121,9 +124,11 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
           ? ["NoSandbox", "failed"]
           : klass === "refused"
             ? ["Declined", "failed"]
-            : klass === "signed_out"
-              ? ["SignedOut", "failed"]
-              : ["Fatal", "failed"];
+            : klass === "content_safety"
+              ? ["Flagged", "failed"]
+              : klass === "signed_out"
+                ? ["SignedOut", "failed"]
+                : ["Fatal", "failed"];
   // The node's own words for its stop and its restart are the node going away whatever else the event says.
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
@@ -188,8 +193,8 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     kind,
     ...(stalled ? { reported: "stalled" } : reported !== undefined ? { reported } : {}),
     cause,
-    // However the box's failure or the sign-in's is worded: the same twice in a row is the same death.
-    signature: kind === "NoSandbox" || kind === "SignedOut" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
+    // The same failure twice, however the box, sign-in or safety filter worded it and whatever tool ran last.
+    signature: kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
     text,
   };
 }
@@ -238,6 +243,10 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       break;
     case "ContextFull":
     case "Cut":
+      delay = 0;
+      break;
+    case "Flagged":
+      if (streak !== 1) return { kind: "escalate", why: `${d.text} The retry was flagged too` };
       delay = 0;
       break;
     case "Refused":

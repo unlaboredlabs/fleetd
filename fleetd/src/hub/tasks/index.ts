@@ -1297,7 +1297,7 @@ export class Tasks {
     const stalled = death.kind === "Stalled" && typeof message === "string" ? `[stalled] ${message}` : undefined;
     if (action.kind !== "resume") this.stopEnded(task, thread);
     // A routine job whose run failed on the ladder's first step goes on once, fresh, on the next (tasks/ladder.ts).
-    const up = action.kind !== "resume" && !stopped && death.kind !== "NotDead" && death.kind !== "Cut" && task.routine === true
+    const up = action.kind !== "resume" && !stopped && death.kind !== "NotDead" && death.kind !== "Cut" && death.kind !== "Flagged" && task.routine === true
       ? this.ports.climbProfile?.(task.projectRef, task.profile)
       : undefined;
     if (up !== undefined) {

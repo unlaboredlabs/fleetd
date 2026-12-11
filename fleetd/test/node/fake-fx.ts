@@ -127,6 +127,15 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HTTP 429 · api_key_spend_limit_exceeded: You have exceeded the spending limit set for this API key." } });
     return void reply(id, { stopReason: "refused" });
   }
+  if (text.startsWith("provider ")) {
+    // fx 0.0.18: a streamed response.failed sends the provider's error as text, then fails the prompt itself.
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(9) } });
+    return void refuse(id, -32603, "ModelError");
+  }
+  if (text.startsWith("HTTP 400: ")) {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    return void reply(id, { stopReason: "refused" });
+  }
   if (text === "modelerror") {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ModelError" } });
     return void reply(id, { stopReason: "refused" });
