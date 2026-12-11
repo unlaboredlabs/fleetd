@@ -370,13 +370,32 @@ class Applier {
     const summary = toThreadSummary(this.ctx.machineId, session, prev?.[0], this.ctx.now);
     const latestRun = session.latestRun?.id;
     const activeRunId = session.activeRunId;
+    const activeStatus =
+      activeRunId === undefined
+        ? undefined
+        : session.latestRun?.id === activeRunId
+          ? session.latestRun.status
+          : session.activeRunStatus;
+    const queuedOnly = activeStatus === "queued";
+    // The run this thread is currently on:
+    // - While the active run is still only `queued` behind a prior running/waiting turn (the transient frames
+    //   when the prior run ends interrupted before one or more queued runs behind it are withdrawn), keep the
+    //   prior run id so we never emit a premature `thread.started` for a queued run that never starts.
+    // - Otherwise, the active run while one is active (never a later queued run behind it), else the latest run.
+    const currentRun =
+      queuedOnly && (prev?.[0].status === "running" || prev?.[0].status === "waiting") && typeof prev[1] === "string"
+        ? prev[1]
+        : (activeRunId ?? latestRun);
     const starting =
-      session.latestRun !== undefined &&
-      session.latestRun.id === activeRunId &&
-      (session.latestRun.status === "queued" || session.latestRun.status === "starting");
+      activeRunId !== undefined &&
+      (activeStatus !== undefined
+        ? activeStatus === "queued" || activeStatus === "starting"
+        : known?.activeRunId === activeRunId
+          ? known.activeRunStarting
+          : false);
     const next: TrackedThread = {
       summary,
-      runId: latestRun ?? null,
+      runId: currentRun ?? null,
       ...(activeRunId !== undefined ? { activeRunId } : {}),
       activeRunStarting: starting,
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
@@ -389,20 +408,20 @@ class Applier {
     if (known && known.summary.projectId !== summary.projectId) this.touch(known.summary.projectId);
     this.touch(summary.projectId);
     const runStatus = phase(summary);
-    const runChanged = stored !== undefined && (stored.lastRunId !== latestRun || stored.lastRunStatus !== runStatus);
+    const runChanged = stored !== undefined && (stored.lastRunId !== currentRun || stored.lastRunStatus !== runStatus);
     // An unknown run always differs, even from a known absent one.
-    const prevRunDiffers = !prev || prev[1] === undefined || (prev[1] ?? undefined) !== latestRun;
+    const prevRunDiffers = !prev || prev[1] === undefined || (prev[1] ?? undefined) !== currentRun;
     if (!prev || runChanged || prevRunDiffers || !sameSummary(prev[0], summary)) {
       this.threads.push({
         summary,
         ...(sequence !== undefined ? { lastSequence: sequence } : {}),
-        ...(latestRun !== undefined ? { lastRunId: latestRun } : {}),
+        ...(currentRun !== undefined ? { lastRunId: currentRun } : {}),
         lastRunStatus: runStatus,
       });
     }
     let kind: EventType | undefined;
     if (!(quietIfNew && !prev)) {
-      kind = transition(prev ? [prev[0], prev[1] === undefined ? undefined : prev[1]] : undefined, [summary, latestRun]);
+      kind = transition(prev ? [prev[0], prev[1] === undefined ? undefined : prev[1]] : undefined, [summary, currentRun]);
       // A second prompt in the same run, raised before the hub saw it run again, is a new wait.
       if (kind === undefined && summary.status === "waiting" && known && next.pending?.requestId !== known.pending?.requestId) {
         kind = "waiting";

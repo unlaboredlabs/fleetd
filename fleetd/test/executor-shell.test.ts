@@ -167,3 +167,109 @@ test("a waiting permission with a long or escaping-heavy summary stays within MA
   });
 });
 
+test("a queued run behind an active run and its withdrawal on interrupt emit no spurious thread.started", () => {
+  const state = beforeTurns();
+  const events: [string, string | undefined, string | undefined][] = [];
+  const push = (seq: number, s: SessionSummary) => {
+    const applied = applyMachineEvent(state, seq, updated(s), { machineId: MACHINE, now: NOW, stored: new Map(), baseline: false });
+    for (const tr of applied.transitions) {
+      const ev = transitionEvent(tr, state.threads.get(tr.threadId)!, MACHINE);
+      const data = ev.data as Record<string, unknown>;
+      events.push([ev.type, data.runId as string | undefined, data.endCause as string | undefined]);
+    }
+  };
+  // Active run r1 starts, then steer r2 is queued behind it.
+  push(BEFORE + 1, running("c", 1, "r1", 1));
+  push(BEFORE + 2, row("c", 2, run("r2", "queued", 2), { status: "running", activeRunId: "r1" }));
+  // Watchdog interrupts: queued r2 ends withdrawn first, so settle() reverts latestRun back to r1 while r1 is still running.
+  push(BEFORE + 3, running("c", 3, "r1", 1));
+  // Active run r1 then ends interrupted by the watchdog.
+  push(
+    BEFORE + 4,
+    row("c", 4, run("r1", "interrupted", 1, { end: "requested", endedBy: "watchdog", failure: { class: "process_exited", message: "watchdog", retries: 0 } }), {
+      status: "interrupted",
+    }),
+  );
+  expect(events).toEqual([
+    ["thread.started", "r1", undefined],
+    ["thread.interrupted", "r1", "requested"],
+  ]);
+
+  // When a queued steer r4 genuinely takes over from r3, thread.started fires once r4 becomes active.
+  events.length = 0;
+  push(BEFORE + 5, running("c", 5, "r3", 3));
+  push(BEFORE + 6, row("c", 6, run("r4", "queued", 4), { status: "running", activeRunId: "r3" }));
+  push(BEFORE + 7, running("c", 7, "r4", 4));
+  push(BEFORE + 8, row("c", 8, run("r4", "completed", 4, { end: "completed" }), { status: "idle" }));
+  expect(events).toEqual([
+    ["thread.started", "r3", undefined],
+    ["thread.started", "r4", undefined],
+    ["thread.completed", "r4", "completed"],
+  ]);
+
+  // Queueing behind a starting run preserves activeRunStarting until the active run itself leaves starting.
+  push(BEFORE + 9, row("d", 9, run("d1", "starting", 1), { status: "running", activeRunId: "d1" }));
+  expect(state.threads.get("s-d")?.activeRunStarting).toBe(true);
+  push(BEFORE + 10, row("d", 10, run("d2", "queued", 2), { status: "running", activeRunId: "d1" }));
+  expect(state.threads.get("s-d")?.activeRunStarting).toBe(true);
+
+  // Reverse interrupt order (Claude/agy boundary steer): active r5 ends interrupted BEFORE queued r6 ends,
+  // transiently leaving activeRunId="r6" with status="queued". Must emit no spurious thread.started for r6.
+  events.length = 0;
+  push(BEFORE + 11, running("c", 11, "r5", 5));
+  push(BEFORE + 12, row("c", 12, run("r6", "queued", 6), { status: "running", activeRunId: "r5" }));
+  push(BEFORE + 13, row("c", 13, run("r6", "queued", 6), { status: "running", activeRunId: "r6" }));
+  push(
+    BEFORE + 14,
+    row("c", 14, run("r5", "interrupted", 5, { end: "requested", endedBy: "watchdog", failure: { class: "process_exited", message: "watchdog", retries: 0 } }), {
+      status: "interrupted",
+    }),
+  );
+  expect(events).toEqual([
+    ["thread.started", "r5", undefined],
+    ["thread.interrupted", "r5", "requested"],
+  ]);
+
+  // Normal takeover via transient queued-only frame: thread.started fires once r8 actually enters running.
+  events.length = 0;
+  push(BEFORE + 15, running("c", 15, "r7", 7));
+  push(BEFORE + 16, row("c", 16, run("r8", "queued", 8), { status: "running", activeRunId: "r7" }));
+  push(BEFORE + 17, row("c", 17, run("r8", "queued", 8), { status: "running", activeRunId: "r8" }));
+  push(BEFORE + 18, running("c", 18, "r8", 8));
+  push(BEFORE + 19, row("c", 19, run("r8", "completed", 8, { end: "completed" }), { status: "idle" }));
+  expect(events).toEqual([
+    ["thread.started", "r7", undefined],
+    ["thread.started", "r8", undefined],
+    ["thread.completed", "r8", "completed"],
+  ]);
+
+  // Two queued runs (r10, r11) behind active r9: when r9 ends interrupted first, activeRunStatus="queued"
+  // suppresses spurious thread.started for r10 and r11; when r10 genuinely starts while r11 is still queued,
+  // activeRunStatus="running" emits thread.started for r10.
+  events.length = 0;
+  push(BEFORE + 20, running("c", 20, "r9", 9));
+  push(BEFORE + 21, row("c", 21, run("r11", "queued", 11), { status: "running", activeRunId: "r9", activeRunStatus: "running" }));
+  push(BEFORE + 22, row("c", 22, run("r11", "queued", 11), { status: "running", activeRunId: "r10", activeRunStatus: "queued" }));
+  push(BEFORE + 23, row("c", 23, run("r11", "queued", 11), { status: "running", activeRunId: "r11" }));
+  push(
+    BEFORE + 24,
+    row("c", 24, run("r9", "interrupted", 9, { end: "requested", endedBy: "watchdog", failure: { class: "process_exited", message: "watchdog", retries: 0 } }), {
+      status: "interrupted",
+    }),
+  );
+  expect(events).toEqual([
+    ["thread.started", "r9", undefined],
+    ["thread.interrupted", "r9", "requested"],
+  ]);
+
+  events.length = 0;
+  push(BEFORE + 25, running("c", 25, "r12", 12));
+  push(BEFORE + 26, row("c", 26, run("r14", "queued", 14), { status: "running", activeRunId: "r12", activeRunStatus: "running" }));
+  push(BEFORE + 27, row("c", 27, run("r14", "queued", 14), { status: "running", activeRunId: "r13", activeRunStatus: "queued" }));
+  push(BEFORE + 28, row("c", 28, run("r14", "queued", 14), { status: "running", activeRunId: "r13", activeRunStatus: "running" }));
+  expect(events).toEqual([
+    ["thread.started", "r12", undefined],
+    ["thread.started", "r13", undefined],
+  ]);
+});
+

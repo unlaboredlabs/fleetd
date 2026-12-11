@@ -244,6 +244,9 @@ export class AcpDriver {
   /** A steer a person's stop dropped: its prompt is out, and it ends withdrawn when it answers, never as a turn. */
   #dropped: string | undefined;
   #cancelled = false;
+  /** The last active run ended `Interrupted` (a stop/watchdog cancel): a failed `tool_call_update` right after is the
+   * cancelled command tearing down, not the agent waking into a new turn. */
+  #interrupted = false;
   #stopping = false;
   #tools = new Map<string, Tool>();
   /** Commands agy runs on in the background past the turn that started them (see #background): their end, when it
@@ -615,6 +618,7 @@ export class AcpDriver {
     if (!this.#open.includes(runId)) this.#open.push(runId);
     this.#active = runId;
     this.#cancelled = false;
+    this.#interrupted = false;
     this.#runStderr = "";
     this.#reply = "";
     this.#lastChunk = "";
@@ -741,6 +745,7 @@ export class AcpDriver {
     if (this.#active === runId) {
       this.#active = undefined;
       this.#cancelled = false;
+      this.#interrupted = outcome === "Interrupted";
       this.#sessionCostUsd = undefined;
     }
     if (this.#woken === runId) this.#woken = undefined;
@@ -825,8 +830,19 @@ export class AcpDriver {
 
   #update(u: Record<string, any>, now: Now, out: AcpOut): void {
     const kind = str(u.sessionUpdate);
-    const output = kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call" || kind === "tool_call_update";
-    if (output && this.#active === undefined && !this.#stopping && this.#sessionId !== undefined) this.#wake(now, out);
+    if (this.#active === undefined && !this.#stopping && this.#sessionId !== undefined) {
+      if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+        if (str(u.content?.text)) this.#wake(now, out);
+      } else if (kind === "tool_call") {
+        this.#wake(now, out);
+      } else if (kind === "tool_call_update") {
+        const id = str(u.toolCallId);
+        const ended = id ? this.#background.get(id) : undefined;
+        // Only a tracked background command exiting on its own wakes a turn; a late update for an already-closed
+        // tool, or a background command killed by a stop (`#interrupted` + `failed`), must not mint a zombie turn.
+        if (ended && !(this.#interrupted && str(u.status) === "failed")) this.#wake(now, out);
+      }
+    }
     const runId = this.#active;
     switch (kind) {
       case "agent_message_chunk": {
@@ -850,14 +866,15 @@ export class AcpDriver {
       }
       case "tool_call":
       case "tool_call_update": {
-        if (runId === undefined) return;
-        this.#flush(now, out);
         const id = str(u.toolCallId);
         if (!id) return;
-        const status = str(u.status);
         const ended = this.#background.get(id);
+        if (runId === undefined && !ended) return;
+        if (runId !== undefined) this.#flush(now, out);
+        const status = str(u.status);
         let tool = this.#tools.get(id) ?? ended;
         if (!tool) {
+          if (runId === undefined) return;
           // The woken turn's model step goes on with a call: its words are yet to come.
           this.#wokeDone = false;
           const [k, title] = toolKind(u, this.#servers);

@@ -2218,6 +2218,7 @@ export class SessionService {
             runId = started;
             secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
+            live.ending = undefined;
             this.#steers.delivered(started, false);
             this.update(id, (c) => {
               let run = c.runs.find((r) => r.id === started);
@@ -2496,7 +2497,7 @@ export class SessionService {
         else delete run.endedBy;
         if (toolCalls !== undefined) run.toolCalls = toolCalls;
       }
-      if (!wasQueued || !c.runs.some((r) => isActive(r.status))) live.ending = undefined;
+      if (!c.runs.some((r) => isActive(r.status))) live.ending = undefined;
       // A turn that went through to its end took in the notice of a Monitor whose time ran out during it, unless the
       // Monitor ended after the turn's last request: that notice starts a turn of its own, which the task's end must
       // not cut off, so it stays kept until that turn starts.
