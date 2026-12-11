@@ -49,7 +49,9 @@ test("the key is sealed to each machine's box key, the agents' Mac never; a past
   expect(keyOf("two words")).toBeUndefined();
   expect(keyOf("")).toBeUndefined();
   expect(endpointProblem("http://100.101.102.103:8317")).toBeUndefined();
-  expect(endpointProblem("100.101.102.103:8317")).toBe("an http:// or https:// URL");
+  expect(endpointProblem("http://devbox.tail1234.ts.net:8317/v1")).toBeUndefined();
+  expect(endpointProblem("100.101.102.103:8317")).toBe("the endpoint must start with https:// or http://");
+  expect(endpointProblem("http://example.com")).toMatch(/^the endpoint must start with https:\/\//u);
 });
 
 test("Anthropic's own endpoint, as prefilled, is saved as none", async () => {
