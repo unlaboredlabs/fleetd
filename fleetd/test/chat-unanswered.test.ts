@@ -3,9 +3,9 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { run } from "../src/hub/chat/flow.ts";
+import { reachOf, run } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { NO_REPLY_LINE, unanswered } from "../src/hub/chat/unanswered.ts";
+import { dueAsk, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
@@ -379,5 +379,102 @@ test("a turn ending while the lead's next one already runs leaves its unanswered
   expect(acts.map((e) => (e.data as { label?: string }).label)).toEqual([NO_REPLY_LINE]);
   await ends();
   expect(wakes).toHaveLength(1);
+  done();
+});
+
+/** A chat whose lead's runs the test writes: the person's sends and the lead's texts, each in a run of its own. */
+function runsRig() {
+  const t = testHub();
+  const { hub, clock } = t;
+  const thread: ThreadRef = { machineId: PROJECT.machineId, threadId: THREAD };
+  const runs: RunInfo[] = [];
+  const wakes: string[] = [];
+  leads(hub).wakes.trigger = (_r, trigger) => void wakes.push((trigger as { text: string }).text);
+  const at = () => new Date((clock.ms += 1000)).toISOString();
+  /** The person writes, and the send's run starts at once (a turn of its own, or joining the running one). */
+  const ask = (text: string) => {
+    const startedAt = at();
+    const m = chat(hub).add(PROJECT, { author: "human", text }).message;
+    const run: RunInfo = { id: sendRunId(thread, `chat:${m.messageId}`), ordinal: runs.length + 1, startedAt, status: "running" };
+    runs.push(run);
+    return { m, run };
+  };
+  /** The lead's turn of run `runId` writes `text` now. */
+  const reply = (text: string, runId: string) => chat(hub).add(PROJECT, { author: "lead", text, reach: reachOf(thread, runs, { id: "x", role: "assistant", text, createdAt: at(), runId }) }).message;
+  /** The turn ends: its runs end, and the hub checks what it left. */
+  const end = (seq: number, ...ended: RunInfo[]) => {
+    for (const run of ended) Object.assign(run, { status: "completed", endedAt: at() });
+    unanswered(hub, PROJECT, thread, seq);
+  };
+  const open = () => chat(hub).open(PROJECT).map((m) => m.messageId);
+  return { ...t, thread, runs, wakes, ask, reply, end, open, at };
+}
+
+test("an unmarked answer to a newer message leaves an earlier one waiting for its ask open, and the ask still goes", () => {
+  const { hub, wakes, ask, reply, end, open, done } = runsRig();
+  // A background turn writes its update; then the person's question joins that turn, after its last text.
+  const background: RunInfo = { id: "background", ordinal: 0, startedAt: new Date(0).toISOString(), status: "running" };
+  reply("The nightly build finished.", background.id);
+  const first = ask("Which model?");
+  end(10, background, first.run);
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain(`[${first.m.messageId}] "Which model?" has no reply`);
+  // Before that ask goes, the person's next question starts a turn of its own: the ask, flushing meanwhile, waits.
+  const second = ask("Why is sign-in down?");
+  expect(dueAsk(hub, PROJECT, true)).toBeUndefined();
+  // That turn answers its own question without ids: the earlier one isn't its, so it stays open and is asked for.
+  expect(reply("The auth service is down.", second.run.id).addressed).toEqual([second.m.messageId]);
+  expect(open()).toEqual([first.m.messageId]);
+  end(20, second.run);
+  expect(wakes).toHaveLength(2);
+  expect(wakes[1]).toContain(`[${first.m.messageId}] "Which model?" has no reply`);
+  expect(wakes[1]).not.toContain(second.m.messageId);
+  expect(leads(hub).waitingAsk(PROJECT)).toBe(first.m.messageId);
+  // The asked turn answers it without ids: it does, and nothing more is asked or said.
+  expect(reply("The lead uses Astra.", "ask").addressed).toBeUndefined();
+  expect(open()).toEqual([]);
+  end(30);
+  expect(wakes).toHaveLength(2);
+  expect(events(hub).page(0).events.filter((e) => e.type === "chat.activity")).toEqual([]);
+  done();
+});
+
+test("a deferred message stays open through the next turn's unmarked update or its answer to a third question", () => {
+  for (const next of ["update", "third question"]) {
+    const { hub, thread, wakes, ask, reply, end, open, at, done } = runsRig();
+    const a = ask("Which model?");
+    const b = ask("Why is sign-in down?");
+    reply(`[${a.m.messageId}] The lead uses Astra.`, a.run.id);
+    for (const run of [a.run, b.run]) Object.assign(run, { status: "completed", endedAt: at() });
+    // The turn's end is read while the lead's next turn already runs: B's ask waits for that turn's end.
+    unansweredLater(hub, PROJECT, thread, 10);
+    if (next === "update") expect(reply("The build finished.", "background").addressed).toEqual([]);
+    else {
+      const c = ask("Publish the docs");
+      expect(reply("Docs published.", c.run.id).addressed).toEqual([c.m.messageId]);
+    }
+    expect(open()).toEqual([b.m.messageId]);
+    end(20);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toContain(`[${b.m.messageId}] "Why is sign-in down?" has no reply`);
+    expect(leads(hub).waitingAsk(PROJECT)).toBe(b.m.messageId);
+    done();
+  }
+});
+
+test("an ask still queued when one of its messages is answered goes for the others alone", async () => {
+  const { hub, clock, sends, flush, endTurn, done } = wakeRig();
+  clock.ms += 1000;
+  const a = chat(hub).add(PROJECT, { author: "human", text: "Which model?" }).message;
+  clock.ms += 1000;
+  const b = chat(hub).add(PROJECT, { author: "human", text: "Sign-in down?" }).message;
+  endTurn();
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "lead", text: `[${a.messageId}] Astra.` });
+  endTurn();
+  await flush();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toContain(`[${b.messageId}] "Sign-in down?" has no reply`);
+  expect(sends[0]).not.toContain(`[${a.messageId}]`);
   done();
 });

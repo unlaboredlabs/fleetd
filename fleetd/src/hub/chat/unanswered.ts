@@ -18,6 +18,7 @@ import { store } from "../store/hub_store.ts";
 import { writer } from "../people/store.ts";
 import { parseMs } from "../store/time.ts";
 import { answerQuote } from "./answers.ts";
+import { type Asked, asked, askedKey } from "./asks.ts";
 import { chat } from "./index.ts";
 
 /** The chat's line when the lead, asked once, still didn't answer. */
@@ -26,16 +27,6 @@ export const NO_REPLY_LINE = "The lead ended its turn without replying to your m
 /** The wake's line: which message has no answer, by its id, and that `(quiet)` isn't one. */
 export const askLine = (m: Pick<ChatMessage, "messageId" | "text">) =>
   `- The person's message [${m.messageId}] "${oneLine(m.text, 200) || "(files only)"}" has no reply: your turn ended without words for it (it ended with \`(quiet)\`, which posts nothing, no text, a reply that named only their other messages, or one that named none while several of theirs waited). \`(quiet)\` never answers a person's own message: answer it now, in a line or two, with what you did or found, opening the answer with [${m.messageId}]. If a reply above already answered it, open a line with [${m.messageId}] and say so in a few words instead of repeating it.`;
-
-/**
- * The messages each project's lead was asked to answer, by project: each id, and whether its ask is `deferred`. A
- * deferred one wasn't asked yet: its queued ask was dropped because a turn was already running when it flushed, or the
- * turn it came into ended while the lead's next turn already ran. If that next turn also leaves it open, it's asked
- * once (even though it predates the earlier turn's end). In memory: a restart between the ask and its turn's end
- * leaves that turn as it ends, and asks nothing again, since the message is then older than the thread's last end.
- */
-type Asked = Map<string, boolean>;
-const asked = (hub: Hub) => hub.area("chat_unanswered", () => new Map<string, Asked>());
 
 /** Whether the project's lead thread is currently mid-turn, as the store last saw it. */
 function threadWorking(hub: Hub, r: ProjectRef): boolean {
@@ -61,24 +52,26 @@ const openFor = (hub: Hub, r: ProjectRef) => {
 const isAsk = (t: { kind: string; line?: string }) => t.kind === "line" && t.line === "unanswered";
 
 /**
- * Re-checks a queued `unanswered` wake at delivery: true only when a message it asks for still has no lead answer
- * covering it (chat `open`) and the lead isn't already mid-turn (which will either answer it or end and check again).
- * When dropped for a running turn, marks its messages deferred so if that turn also leaves them open they're asked once.
+ * Re-checks a queued `unanswered` wake at delivery: its text, for the messages it asks for that still have no lead
+ * answer covering them (chat `open`), or undefined when there are none or the lead is already mid-turn (which will
+ * either answer them or end and check again). A message answered while the ask waited drops out of its text. When dropped
+ * for a running turn, marks its messages deferred so if that turn also leaves them open they're asked once.
  */
-export function stillUnanswered(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): boolean {
-  const k = `${r.machineId}/${r.projectId}`;
+export function dueAsk(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): string | undefined {
+  const k = askedKey(r);
   const entry = asked(hub).get(k);
-  if (entry === undefined) return false;
-  const open = new Set(openFor(hub, r).map((m) => m.messageId));
-  for (const id of [...entry.keys()]) if (!open.has(id)) entry.delete(id);
+  if (entry === undefined) return undefined;
+  const open = openFor(hub, r);
+  const ids = new Set(open.map((m) => m.messageId));
+  for (const id of [...entry.keys()]) if (!ids.has(id)) entry.delete(id);
   if (entry.size === 0) asked(hub).delete(k);
-  const due = [...entry].filter(([, deferred]) => !deferred).map(([id]) => id);
-  if (due.length === 0) return false;
+  const due = open.filter((m) => entry.get(m.messageId) === false);
+  if (due.length === 0) return undefined;
   if (working) {
-    for (const id of due) entry.set(id, true);
-    return false;
+    for (const m of due) entry.set(m.messageId, true);
+    return undefined;
   }
-  return true;
+  return due.map(askLine).join("\n");
 }
 
 /** The lead thread's last end (a completed or stopped turn) before `seq`, in ms. */
@@ -109,8 +102,8 @@ function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number, open: Cha
  * status/Activity event ending the wait. Returns true when it ended the wait (caller updates chat state).
  */
 export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): boolean {
-  leadWiring(hub).hooks.unansweredOk ??= (p) => stillUnanswered(hub, p);
-  const k = `${r.machineId}/${r.projectId}`;
+  leadWiring(hub).hooks.unansweredAsk ??= (p) => dueAsk(hub, p);
+  const k = askedKey(r);
   const open = openFor(hub, r);
   const prev = asked(hub).get(k);
   const again = open.filter((m) => prev?.get(m.messageId) === false);
@@ -135,7 +128,7 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
  * once if they're still open, though they came before this turn's end.
  */
 export function unansweredLater(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): void {
-  const k = `${r.machineId}/${r.projectId}`;
+  const k = askedKey(r);
   const prev = asked(hub).get(k);
   const fresh = owed(hub, r, thread, seq, openFor(hub, r), prev);
   if (fresh.length === 0) return;

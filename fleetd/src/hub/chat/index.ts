@@ -32,7 +32,8 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { addressedIds, answering, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { addressedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { askDeferred } from "./asks.ts";
 import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
@@ -353,13 +354,14 @@ export class Chat {
   }
 
   /**
-   * What a reply naming no message answers, read from the person's messages since the lead's last reply that answered
-   * any, and where each stood when its turn wrote it (`reach`, from the lead's runs). Those that hadn't reached that turn
-   * (held, or still waiting behind it) it never answers. Of those in the turn, one alone is what it answers: undefined
-   * when that is the newest (the reply answers it, as any reply naming none), else its id. Several in the turn leave it
-   * ambiguous, so it answers none of them (`[]`) and each stays open for an answer that names it: which one it meant is
-   * never read from its words. One that ran in an earlier turn isn't the turn's: a turn with none of the person's (a
-   * wake's, the ask for them) answers what they last said, as before.
+   * What a reply naming no message answers, read from the person's messages no lead answer covers yet (`openIds`), and
+   * where each stood when its turn wrote it (`reach`, from the lead's runs). Those that hadn't reached that turn (held,
+   * or still waiting behind it) it never answers. Of those in the turn, one alone is what it answers: undefined when no
+   * other waits (the reply answers it, as any reply naming none), else its id, so one from an earlier turn stays open.
+   * Several in the turn leave it ambiguous, so it answers none of them (`[]`) and each stays open for an answer that names
+   * it: which one it meant is never read from its words. A turn with none of the person's (a wake's, the ask for them)
+   * answers what they last said, as before, unless one waits for an ask the lead hasn't had yet (unanswered.ts): then it
+   * answers none, and that ask still goes. One a Send Now pushed aside is left to a reply naming it (`interrupted`).
    */
   private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage) => Reach): string[] | undefined {
     const rows = c
@@ -368,19 +370,18 @@ export class Chat {
          AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
          ORDER BY seq DESC LIMIT 50`,
       )
-      .all(m.projectRef.machineId, m.projectRef.projectId, m.seq);
-    const since: { person: ChatMessage; stood: Reach | "held" }[] = [];
-    for (const row of rows) {
-      const prior = readStored(c, row.data);
-      if (prior.author === "human") since.push({ person: prior, stood: row.held !== 0 ? "held" : reach?.(prior) });
-      else if (answering(prior) && prior.addressed?.length !== 0) break;
-    }
-    // One a Send Now among them pushed aside isn't what the turn answers: the lead was told to name it (`interrupted`).
-    const aside = new Set(since.flatMap((p) => p.person.interrupted ?? []));
-    const inTurn = since.filter((p) => p.stood === undefined && !aside.has(p.person.messageId));
+      .all(m.projectRef.machineId, m.projectRef.projectId, m.seq)
+      .map((row) => ({ prior: readStored(c, row.data), held: row.held !== 0 }));
+    const open = openIds(rows.map((p) => p.prior));
+    const aside = new Set(rows.flatMap((p) => (p.prior.author === "human" ? (p.prior.interrupted ?? []) : [])));
+    const waiting = rows
+      .filter((p) => p.prior.author === "human" && open.has(p.prior.messageId) && !aside.has(p.prior.messageId))
+      .map((p) => ({ person: p.prior, stood: p.held ? ("held" as const) : reach?.(p.prior) }));
+    const inTurn = waiting.filter((p) => p.stood === undefined);
     if (inTurn.length > 1) return [];
-    const newest = since[0]?.stood;
-    return newest === "held" || newest === "waiting" ? inTurn.map((p) => p.person.messageId) : undefined;
+    if (inTurn.length === 1) return waiting.length === 1 ? undefined : [inTurn[0]!.person.messageId];
+    const unasked = waiting.some((p) => p.stood !== "earlier" || askDeferred(this.hub, m.projectRef, p.person.messageId));
+    return unasked ? [] : undefined;
   }
 
   /**

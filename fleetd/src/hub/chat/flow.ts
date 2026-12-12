@@ -64,7 +64,7 @@ import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { interruptedLeft, interrupting, stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
+import { dueAsk, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
 import { answerMarker, answerQuote } from "./answers.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
@@ -1267,7 +1267,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
  */
 export async function run(hub: Hub): Promise<void> {
   const signal = hub.shutdown.signal;
-  leadWiring(hub).hooks.unansweredOk = (r) => stillUnanswered(hub, r, leadWorking(hub, r));
+  leadWiring(hub).hooks.unansweredAsk = (r) => dueAsk(hub, r, leadWorking(hub, r));
   // The machine stays running across back-to-back turns: there may be no thread.completed until the queue
   // drains. The follow has each run's own end, after its texts (or together in a snapshot after a relink).
   // Mirror the same stored replies, never manufacture a thread end: the lead still has work to do.
