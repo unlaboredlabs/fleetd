@@ -222,7 +222,11 @@ jobs:
           GENERATION: ${{ needs.sequence.outputs.generation }}
         run: |
           dir="$RUNNER_TEMP/renderer"
-          gh release download edge -R "$GITHUB_REPOSITORY" -p renderer.json -O "$RUNNER_TEMP/held.json" 2>/dev/null || true
+          # The page edge serves, read for sure: a read that fails is no proof edge serves none, nor a lower generation.
+          assets="$(gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          if grep -qx renderer.json <<< "$assets"; then
+            gh release download edge -R "$GITHUB_REPOSITORY" -p renderer.json -O "$RUNNER_TEMP/held.json"
+          fi
           # Never over a newer commit's page, nor once a build tagged holds this commit.
           .github/release/renderer-plan.sh publishable "$RUNNER_TEMP/held.json" || exit 0
           # Main publishes only a sequenced page of this run's generation: never one an app that took a page would
@@ -230,6 +234,14 @@ jobs:
           generation="$(jq -r '.generation // empty' "$dir/payload.json")"
           if [ "$generation" != "$GENERATION" ] || [ "$(jq -r .commit "$dir/payload.json")" != "$RELEASE_SHA" ]; then
             echo "::error::the page isn't sequenced as generation $GENERATION of $RELEASE_SHA (it holds '${generation:-none}'): not publishing"
+            exit 1
+          fi
+          # Nor at or below the generation of the page edge serves, which apps may have taken: a re-run of failed jobs
+          # keeps the generation its first attempt reserved, and another run can have published above it since.
+          held=0
+          if [ -f "$RUNNER_TEMP/held.json" ]; then held="$(jq -r '.payload | fromjson | .generation // 0' "$RUNNER_TEMP/held.json")"; fi
+          if ! [[ "$held" =~ ^[0-9]+$ ]] || [ "$held" -ge "$GENERATION" ]; then
+            echo "::error::edge serves generation $held, not below this run's $GENERATION: not publishing; re-run all jobs, which takes a fresh generation"
             exit 1
           fi
           archive="$(jq -r .file "$dir/payload.json")"

@@ -215,25 +215,62 @@ test("main publishes only a sequenced page, its generation taken where nothing o
   expect(guard).toBeLessThan(run.indexOf("gh release upload"));
 });
 
-test("the publish refuses a page that isn't this run's generation and commit", () => {
+test("the publish refuses a page that isn't this run's generation and commit, or not above the page edge serves", () => {
   const w = yaml("desktop-renderer.yml");
   const publish = (w.jobs.publish.steps as { name?: string; run?: string }[]).find((s) => s.name === "Publish")?.run ?? "";
-  // The guard as the workflow runs it, over a payload.json: everything from reading the generation to the guard's end.
-  const start = publish.indexOf('generation="$(jq');
-  const guard = publish.slice(start, publish.indexOf("fi\n", start) + 2);
+  // The step as the workflow runs it, up to the upload, with edge's release and the plan's checks faked.
+  const upTo = publish.slice(0, publish.indexOf('archive="$(jq -r .file'));
   const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-renderer-guard-${Math.random().toString(36).slice(2)}`;
-  mkdirSync(dir, { recursive: true });
-  const ran = (payload: object, generation = "7") => {
-    writeFileSync(join(dir, "payload.json"), JSON.stringify(payload));
-    const r = Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${guard}\necho ok`], {
-      env: { PATH: process.env.PATH ?? "", dir, GENERATION: generation, RELEASE_SHA: MINE },
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  mkdirSync(join(dir, ".github/release"), { recursive: true });
+  mkdirSync(join(dir, "renderer"), { recursive: true });
+  writeFileSync(join(dir, ".github/release/renderer-plan.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(dir, "bin/gh"),
+    `#!/bin/sh
+case "$1 $2" in
+  "release view") [ -z "$VIEW_FAILS" ] || exit 1; echo renderer-x.bin; [ ! -f "$HELD" ] || echo renderer.json ;;
+  "release download") while [ "$1" != -O ]; do shift; done; cp "$HELD" "$2" ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const ran = (payload: object, o: { generation?: string; held?: object; viewFails?: boolean } = {}) => {
+    rmSync(join(dir, "held.json"), { force: true });
+    rmSync(join(dir, "served.json"), { force: true });
+    if (o.held !== undefined) writeFileSync(join(dir, "served.json"), JSON.stringify({ payload: JSON.stringify(o.held) }));
+    writeFileSync(join(dir, "renderer/payload.json"), JSON.stringify(payload));
+    const r = Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${upTo}\necho ok`], {
+      cwd: dir,
+      env: {
+        PATH: `${dir}/bin:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: dir,
+        GITHUB_REPOSITORY: "o/r",
+        HELD: join(dir, "served.json"),
+        GENERATION: o.generation ?? "7",
+        RELEASE_SHA: MINE,
+        VIEW_FAILS: o.viewFails === true ? "1" : "",
+      },
     });
-    return r.stdout.toString().trim();
+    return { out: r.stdout.toString().trim(), status: r.exitCode };
   };
-  expect(ran({ version: "1", generation: 7, commit: MINE })).toBe("ok");
-  expect(ran({ version: "1" })).toContain("::error::the page isn't sequenced as generation 7");
-  expect(ran({ version: "1", generation: 6, commit: MINE })).toContain("::error::");
-  expect(ran({ version: "1", generation: 7, commit: NEWER })).toContain("::error::");
-  expect(ran({ version: "1" }, "")).toContain("::error::");
+  const page = { version: "1", generation: 7, commit: MINE };
+  expect(ran(page)).toEqual({ out: "ok", status: 0 });
+  expect(ran(page, { held: { version: "0", generation: 6, commit: OLDER } }).out).toBe("ok");
+  expect(ran(page, { held: { version: "0" } }).out).toBe("ok");
+  expect(ran({ version: "1" }).out).toContain("::error::the page isn't sequenced as generation 7");
+  expect(ran({ version: "1", generation: 6, commit: MINE }).out).toContain("::error::");
+  expect(ran({ version: "1", generation: 7, commit: NEWER }).out).toContain("::error::");
+  expect(ran({ version: "1" }, { generation: "" }).out).toContain("::error::");
+  // A re-run of only the failed jobs keeps its first attempt's generation, 2, while an older commit's full re-run has
+  // published 3 since: apps that took 3 would refuse 2, so it doesn't go out.
+  const stale = ran({ version: "1", generation: 2, commit: MINE }, { generation: "2", held: { version: "0", generation: 3, commit: OLDER } });
+  expect(stale.status).toBe(1);
+  expect(stale.out).toContain("::error::edge serves generation 3, not below this run's 2");
+  expect(ran(page, { held: { version: "0", generation: 7, commit: OLDER } }).status).toBe(1);
+  expect(ran(page, { held: { version: "0", generation: "x", commit: OLDER } }).status).toBe(1);
+  // Edge's release unread is no proof it serves nothing newer.
+  expect(ran(page, { held: { version: "0", generation: 9, commit: OLDER }, viewFails: true }).status).not.toBe(0);
   rmSync(dir, { recursive: true, force: true });
 });
