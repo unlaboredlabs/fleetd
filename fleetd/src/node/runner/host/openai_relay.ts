@@ -38,11 +38,11 @@ function withCode(text: string, status?: number): string {
 
 // A provider can echo a rejected credential in either an HTTP error or a response.failed SSE frame.
 // Buffer only the unfinished line: a token split between network packets must still be removed.
-function sanitized(body: ReadableStream<Uint8Array> | null, token: string) {
+function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text: string) => string) {
   if (!body) return null;
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  const clean = (text: string) => encoder.encode(text.replaceAll(token, "…").replace(/^data: *(.+)$/gm, (line, data: string) =>
+  const clean = (text: string) => encoder.encode(redact(text).replace(/^data: *(.+)$/gm, (line, data: string) =>
     /"type"\s*:\s*"(?:response\.failed|error)"/.test(data) ? `data: ${withCode(data)}` : line,
   ));
   let pending = "";
@@ -70,8 +70,11 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
     async fetch(request) {
       const path = new URL(request.url).pathname;
       if (request.method !== "POST" || path !== `${prefix}/responses`) return new Response("not found", { status: 404 });
-      let credentials = typeof auth === "string" ? { token: auth } : auth();
+      const credentials = typeof auth === "string" ? { token: auth } : auth();
       if (!credentials) return Response.json({ error: { message: spec?.apiKey ? KEY_MISSING_TEXT : SIGNIN_TEXT } }, { status: 401 });
+      // A retry can echo either bearer. Keep the two values only for this request, longest first
+      // so redacting a prefix never leaves the rest of the replacement visible.
+      const tokens = [credentials.token];
       const headers = new Headers(request.headers);
       for (const name of ["host", "accept-encoding", "content-length", "chatgpt-account-id"]) headers.delete(name);
       headers.set("authorization", `Bearer ${credentials.token}`);
@@ -102,7 +105,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
           const fresh = auth();
           if (fresh && fresh.account === credentials.account && fresh.token !== credentials.token) {
             await answer.body?.cancel();
-            credentials = fresh;
+            tokens.push(fresh.token);
+            tokens.sort((a, b) => b.length - a.length);
             headers.set("authorization", `Bearer ${fresh.token}`);
             answer = await post();
           }
@@ -114,8 +118,9 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       const back = new Headers(answer.headers);
       back.delete("content-encoding");
       back.delete("content-length");
-      for (const [name, value] of back) if (value.includes(credentials.token)) back.delete(name);
-      const result = answer.ok ? sanitized(answer.body, credentials.token) : withCode((await answer.text()).replaceAll(credentials.token, "…"), answer.status);
+      for (const [name, value] of [...back]) if (tokens.some((token) => value.includes(token))) back.delete(name);
+      const redact = (text: string) => tokens.reduce((out, token) => out.replaceAll(token, "…"), text);
+      const result = answer.ok ? sanitized(answer.body, redact) : withCode(redact(await answer.text()), answer.status);
       return new Response(result, { status: answer.status, headers: back });
     },
   });
