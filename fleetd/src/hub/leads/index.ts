@@ -8,7 +8,6 @@ import { ToolError } from "../../shared/errors.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
-import { keepPromptDecisions } from "../approvals/permissions.ts";
 import { mirror } from "../chat/flow.ts";
 import { writeQueue } from "../queue/index.ts";
 import { chat } from "../chat/index.ts";
@@ -830,7 +829,7 @@ export class Leads {
       if (!this.records.handingOff(r) && !this.profileChanged(r) && !this.startFailed(lead)) continue;
       this.failures.delete(projectKey(r));
       this.records.leadSwitchSet(r, "model");
-      keepPromptDecisions(approvals(this.hub), r, lead.threadId);
+      approvals(this.hub).expirePrompts(r, lead.threadId);
       this.rescue(r, threadOf(lead));
       // Jobs serialize by bot. A second choice made while an earlier stop is outstanding is read at launch time.
       void this.handoff(r).catch((error) => console.warn("lead model switch:", error));

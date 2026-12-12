@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { approvals } from "../src/hub/approvals/index.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { mirror, send } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
@@ -42,7 +43,7 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     fleetd: [process.execPath, join(import.meta.dir, "../src/main.ts")],
   }));
   try {
-    const { ok } = hubCalls(() => node);
+    const { call, ok } = hubCalls(() => node);
     const { machineId, projectId } = r;
     await ok("project_upsert", { projectId, title: "Shop", workspaceRoot: repo });
     hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', 0)");
@@ -52,7 +53,7 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     const old = "previous";
     const model = "gemini-4-neon";
     await ok("launch", { sessionId: old, projectId, role: "lead", profile: "google", model, effort: "high", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "first" });
-    await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
+    const permission = await until("a permission prompt", () => node.store.session(old)?.summary.pendingPermission);
     node.attach((f) => {
       if (f.t === "machine_event" || f.t === "thread_event") ex.handleFrame(machineId, f as Parameters<typeof ex.handleFrame>[1]);
     });
@@ -68,6 +69,17 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     area.records.leadProfilePut(r, old, "google", JSON.stringify({ model, effort: "high", fast: false }));
     picks(hub).set(r, "leads", { model, reasoning: "high" });
     start(hub);
+    const card = approvals(hub).create({ projectRef: r, kind: "approval", text: "Run the example", at, atMs: t.clock.now(), permission: { ...permission, threadId: old } });
+    let lateAnswer: ReturnType<typeof call> | undefined;
+    const retire = node.handle.bind(node);
+    node.handle = (frame) => {
+      const stopped = retire(frame);
+      if (frame.call.op === "stop" && frame.call.sessionId === old) {
+        // The stop has marked the session superseded but the old process has not exited yet.
+        lateAnswer = call("answer", { sessionId: old, requestId: permission.requestId, decision: { behavior: "allow" } });
+      }
+      return stopped;
+    };
     expect(view(hub, r).leadRunning?.model).toBe(model);
     chat(hub).add(r, { author: "human", text: "check the example" });
     const input = { projectRef: r, clientRequestId: "second", text: "also check the docs" };
@@ -79,6 +91,7 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     switches(hub).set(next, true);
     const saved = await tools.call(hub, owner, "ai_picks_set", { ...r, part: "leads", pick: { model: next, reasoning: "high" } });
     expect(saved).toMatchObject({ output: { leadRestarting: true } });
+    expect(approvals(hub).get(card.requestId)).toMatchObject({ state: "denied", answeredBy: "hub" });
     await until("the replacement session", () => {
       const error = area.switchError(r);
       if (error) throw new Error(error);
@@ -86,6 +99,8 @@ test("saving a lead pick takes over an actual blocked session and its queued mes
     });
     const threadId = area.get(r)!.threadId;
     expect(node.store.session(old)?.local.superseded).toBe(true);
+    expect((await lateAnswer)?.result).toMatchObject({ err: { code: "not_found" } });
+    expect(node.store.session(old)?.summary.pendingPermission).toBeUndefined();
     await until("the reply", () => {
       const run = node.store.session(threadId)?.summary.latestRun;
       if (run?.failure) throw new Error(run.failure.message);

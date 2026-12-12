@@ -231,6 +231,8 @@ export interface ApprovalHub {
   mcpServers(project: ProjectRef): Promise<McpServer[]>;
   /** Resolves a thread event's `(runMachineId, nodeProjectId, threadId)` back to its canonical bot `ProjectRef`. */
   resolveBot?(runMachineId: string, nodeProjectId: string, threadId: string): ProjectRef;
+  /** Synchronous fence just before filing or answering a native prompt, after any asynchronous policy reads. */
+  promptCurrent?(project: ProjectRef, threadId: string): boolean;
   /** The machine where `project`'s `threadId` currently runs (may differ from `project.machineId` after a lead move). */
   threadMachine?(project: ProjectRef, threadId: string): string;
   /** The execution machine, node project id, and workspace root where `project`'s lead currently runs. */
@@ -254,7 +256,7 @@ export interface ApprovalEvents {
 export interface PromptApprovals {
   readonly deps: {
     hooks: ApprovalHooks;
-    hub: Pick<ApprovalHub, "mcpServers" | "wakeRequest" | "resolveBot" | "threadMachine">;
+    hub: Pick<ApprovalHub, "mcpServers" | "wakeRequest" | "resolveBot" | "threadMachine" | "promptCurrent">;
     nodes: Pick<ApprovalNodes, "answerPermission" | "pendingPermission">;
     clock: Clock;
     events: ApprovalEvents;

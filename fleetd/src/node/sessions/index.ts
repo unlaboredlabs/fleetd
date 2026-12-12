@@ -2635,6 +2635,7 @@ export class SessionService {
   }
 
   #permission(id: string, live: Live, requestId: string, toolName: string, input: unknown, summary: string, runId: string | undefined): void {
+    if (this.#session(id).local.superseded) return;
     const decision = this.update(id, (c) => {
       const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input);
       this.#putItem(c, {
@@ -3564,6 +3565,7 @@ export class SessionService {
     if (superseded && !row.local.superseded) {
       this.update(id, (c) => {
         c.row.local.superseded = true;
+        this.#cancelPending(c);
       });
     }
     const live = this.#live.get(id);
@@ -3621,7 +3623,7 @@ export class SessionService {
 
   async #answer(id: string, requestId: string, decision: unknown, by: string | undefined): Promise<SessionOutput> {
     const row = this.#session(id);
-    if (row.summary.pendingPermission?.requestId !== requestId) throw notFound(`no permission request ${requestId} is waiting in session ${id}`);
+    if (row.local.superseded || row.summary.pendingPermission?.requestId !== requestId) throw notFound(`no permission request ${requestId} is waiting in session ${id}`);
     const live = this.#live.get(id);
     if (!live || !live.link.send({ Answer: { request_id: requestId, decision, by: by ?? null } })) throw notFound("the run that asked has ended");
     this.update(id, (c) => {

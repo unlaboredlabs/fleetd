@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
 import { chatItem, requestOutcome, wakeLine } from "../src/hub/approvals/outcome.ts";
-import { CONFIRM_TOOL, keepPromptDecisions, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
+import { CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
   defaultHooks,
@@ -351,19 +351,91 @@ test("a prompt becomes one approval and approve runs the tool with the input cla
   expect(fake.request("Q3")).toBeUndefined();
 });
 
-test("a model handoff keeps the permission decision without replaying the old invocation", async () => {
+test("a model handoff expires only the old native prompt; identical input requires fresh consent", async () => {
   const fake = new Fake();
   const a = fake.approvals();
-  fake.pending = prompt("p-1", "mcp__mail__send", "send a mail", { body: "hi" });
-  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
-  keepPromptDecisions(a, PROJECT, "T1");
+  const ask = prompt("p-1", "mcp__mail__send", "send a mail", { body: "hi" });
+  fake.pending = ask;
+  await onThreadEvent(a, threadEvent("thread.waiting", ask));
+  const durable = await a.gatedRun(PROJECT, migration());
+  a.expirePrompts(PROJECT, "T1");
+  expect(fake.request("Q1")).toMatchObject({ state: "denied", answeredBy: "hub" });
+  expect(fake.request(durable.requestId).state).toBe("open");
+  await expect(a.answer(person, "Q1", true)).rejects.toThrow(/already denied/);
+  expect([fake.answers, fake.woken, fake.runs]).toEqual([[], [], []]);
+  // The new runner can even reuse its local prompt id. The old card and late old events cannot act on it.
+  await onThreadEvent(a, { ...threadEvent("thread.waiting", ask), threadId: "replacement" });
   await onThreadEvent(a, threadEvent("thread.interrupted"));
-  expect(fake.request("Q1").state).toBe("open");
-  await a.answer(person, "Q1", true);
-  expect(fake.request("Q1").state).toBe("approved");
+  expect(fake.request("Q3").state).toBe("open");
   expect(fake.answers).toEqual([]);
-  expect(fake.woken).toHaveLength(1);
-  await expect(a.answer(person, "Q1", true)).rejects.toThrow(/already approved/);
+  await a.answer(person, "Q3", true);
+  await expect(a.answer(person, "Q3", true)).rejects.toThrow(/already approved/);
+  expect(fake.answers).toEqual([{ machine: PROJECT.machineId, thread: "replacement", request: ask.requestId, decision: { behavior: "allow" }, by: "human" }]);
+  expect(fake.request(durable.requestId).state).toBe("open");
+});
+
+test("a model handoff does not carry an approved checker override to another invocation", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  const input = { body: "hi" };
+  const ask = prompt("p-1", "mcp__mail__send", "send a mail", input);
+  fake.pending = ask;
+  a.create({ projectRef: PROJECT, kind: "approval", text: "send a mail", at: a.now(), atMs: fake.now,
+    permission: { threadId: "T1", ...ask, checker: { verdict: "block", reason: "check first" } } });
+  await a.answer(person, "Q1", true);
+  a.expirePrompts(PROJECT, "T1");
+  await onThreadEvent(a, { ...threadEvent("thread.waiting", ask), threadId: "replacement" });
+  expect(fake.answers).toEqual([]);
+  expect(fake.request("Q2").state).toBe("open");
+});
+
+test("an answer in flight at handoff cannot reopen an old card or grant the new lead a site", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  let current = true;
+  a.deps.hub.promptCurrent = () => current;
+  const sent = Promise.withResolvers<void>();
+  const delivery = Promise.withResolvers<void>();
+  let attempts = 0;
+  const sites: string[] = [];
+  a.deps.hooks.allowSite = async (_project, site) => { sites.push(site); };
+  a.deps.nodes.answerPermission = async () => {
+    attempts++;
+    sent.resolve();
+    return delivery.promise;
+  };
+  const old = a.create({ projectRef: PROJECT, kind: "approval", text: "visit site", at: a.now(), atMs: fake.now,
+    permission: { threadId: "T1", ...prompt("p-1", "WebFetch", "visit site", { url: "https://devbox.example" }), site: "devbox.example" } });
+  const answer = a.answer(person, old.requestId, true);
+  await sent.promise;
+  current = false;
+  a.expirePrompts(PROJECT, "T1");
+  delivery.reject(new NodeCommandError("offline", "link lost"));
+  await answer;
+  expect(fake.request(old.requestId).state).not.toBe("open");
+  await expect(a.answer(person, old.requestId, true)).rejects.toThrow();
+  expect(sites).toEqual([]);
+  expect(attempts).toBe(1);
+  expect(fake.woken).toEqual([]);
+});
+
+test("a prompt still being checked when a lead changes cannot open a stale card or authorize a tool", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  const checking = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let current = true;
+  a.deps.hub.promptCurrent = () => current;
+  a.deps.hub.mcpServers = async () => { checking.resolve(); await resume.promise; return []; };
+  fake.pending = prompt("p-1", "mcp__mail__send", "send a mail", { body: "hi" });
+  const filing = onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
+  await checking.promise;
+  current = false;
+  a.expirePrompts(PROJECT, "T1");
+  resume.resolve();
+  await filing;
+  expect(fake.request("Q1")).toBeUndefined();
+  expect(fake.answers).toEqual([]);
 });
 
 test("a purchase is a record approved as it opens and its card fills once within its window", async () => {
