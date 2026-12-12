@@ -2330,6 +2330,8 @@ export type Change = {
   /** The write task that opened it; absent when the lead enqueued a PR no task wrote. */
   taskId?: TaskId;
   updatedAt: Timestamp;
+  /** Marked urgent by a lead or via the GitHub `urgent` label: jumps to the front and runs review alongside CI. */
+  urgent?: boolean;
   workstreamId: WorkstreamId;
 };
 
@@ -7620,6 +7622,18 @@ export type PrCouncil = {
   verdict: PrCouncilVerdict;
 };
 
+export type PrPriorityInput = {
+  number: number;
+  repo: GitHubRepo;
+  urgent: boolean;
+};
+
+export type PrPriorityOutput = {
+  next?: string;
+  truncated?: boolean;
+  urgent: boolean;
+};
+
 export type ReviewChooseInput = {
   choice: ReviewChoice;
   number: number;
@@ -7737,6 +7751,8 @@ export type PrRow = {
   /** GitHub's title; the writing agent's task title when GitHub wasn't reached. */
   title: string;
   updatedAt: Timestamp;
+  /** True while a person marked this PR urgent in the merge train. */
+  urgent?: boolean;
   url: GitHubPrUrl;
   /** The work it belongs to, when fleetd's agents wrote it. */
   workstreamId?: WorkstreamId;
@@ -13250,6 +13266,7 @@ export interface ToolMap {
   project_sites: { input: ProjectSitesInput; output: ProjectSitesOutput };
   project_stop: { input: ProjectStopInput; output: ProjectStopOutput };
   prompt_get: { input: PromptGetInput; output: PromptGetOutput };
+  pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };
   push_device_register: { input: PushDeviceRegisterInput; output: PushDeviceRegisterOutput };

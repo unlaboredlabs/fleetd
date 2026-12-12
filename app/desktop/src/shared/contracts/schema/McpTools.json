@@ -11377,6 +11377,12 @@
         "requests_list.output": {
           "$ref": "#/$defs/RequestsListOutput"
         },
+        "pr_priority.input": {
+          "$ref": "#/$defs/PrPriorityInput"
+        },
+        "pr_priority.output": {
+          "$ref": "#/$defs/PrPriorityOutput"
+        },
         "review_choose.input": {
           "$ref": "#/$defs/ReviewChooseInput"
         },
@@ -12191,6 +12197,8 @@
         "push_relay_set.output",
         "requests_list.input",
         "requests_list.output",
+        "pr_priority.input",
+        "pr_priority.output",
         "review_choose.input",
         "review_choose.output",
         "sandbox_connect.input",
@@ -16247,6 +16255,10 @@
         "updatedAt": {
           "$ref": "defs.json#/$defs/Timestamp"
         },
+        "urgent": {
+          "description": "True while a person marked this PR urgent in the merge train.",
+          "type": "boolean"
+        },
         "url": {
           "$ref": "defs.json#/$defs/GitHubPrUrl"
         },
@@ -19362,6 +19374,44 @@
         }
       ],
       "x-open": true
+    },
+    "PrPriorityInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        },
+        "urgent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "urgent"
+      ],
+      "type": "object"
+    },
+    "PrPriorityOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "urgent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "urgent"
+      ],
+      "type": "object"
     },
     "ReviewChooseInput": {
       "properties": {

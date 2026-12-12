@@ -243,6 +243,7 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
   const council = change ? ctx.councils.get(change.changeId) : undefined;
   if (council !== undefined) out.council = council;
   if (change) out.queue = queue(change, length);
+  if (change?.urgent === true && !TERMINAL_STATES.includes(change.state)) out.urgent = true;
   const branch = pull && pull.headRefName !== "" ? pull.headRefName : change?.branch;
   if (branch !== undefined && branch !== "") out.branch = branch;
   const ws = change?.workstreamId ?? task?.workstreamId;

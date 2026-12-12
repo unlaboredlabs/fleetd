@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import zlib from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -147,6 +148,62 @@ const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], mu
   ok("inventory's agents wait: two on a Monitor of their own, one queued for a free slot");
 };
 
+/**
+ * Two synthetic queued PRs in inventory's Shipping queue (`acme/inventory` #21 and #22),
+ * so screen checks can select a PR waiting behind other work and exercise real `pr_priority` mark/remove.
+ * No live GitHub repo is touched.
+ */
+const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstreamId: string) => {
+  const hubDb = path.join(f.dir, "hub", "hub.sqlite");
+  check(fs.existsSync(hubDb), `seedQueue: expected existing hub database at ${hubDb}`);
+  const db = new DatabaseSync(hubDb);
+  try {
+    const now = new Date().toISOString();
+    const repo = "acme/inventory";
+    db.prepare(
+      "INSERT OR REPLACE INTO trains (repo, machine_id, project_id, watch_since_ms) VALUES (?, ?, ?, ?)",
+    ).run(repo, f.ref.machineId, f.ref.projectId, Date.now());
+    const insert = db.prepare(
+      "INSERT INTO changes (repo, pr_number, state, machine_id, project_id, train_order, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    const items = [
+      {
+        n: 1,
+        prNumber: 21,
+        branch: "fleetd/T21-stock-threshold",
+        headSha: "1111111111111111111111111111111111111111",
+      },
+      {
+        n: 2,
+        prNumber: 22,
+        branch: "fleetd/T22-alert-dedupe",
+        headSha: "2222222222222222222222222222222222222222",
+      },
+    ];
+    for (const item of items) {
+      const data = JSON.stringify({
+        changeId: `X${item.n}`,
+        projectRef: f.ref,
+        repo,
+        prNumber: item.prNumber,
+        prUrl: `https://github.com/${repo}/pull/${item.prNumber}`,
+        branch: item.branch,
+        workstreamId,
+        headSha: item.headSha,
+        patchId: item.headSha,
+        state: "ready",
+        reviews: [{ taskId: `T${item.n}`, prHeadSha: item.headSha, patchId: item.headSha, blocking: 0, nonBlocking: 0 }],
+        createdAt: now,
+        updatedAt: now,
+      });
+      insert.run(repo, item.prNumber, "ready", f.ref.machineId, f.ref.projectId, item.n, data);
+    }
+  } finally {
+    db.close();
+  }
+  ok("inventory's Shipping queue seeded with 2 synthetic PRs (acme/inventory #21, #22)");
+};
+
 /** A square PNG, a diagonal blend of two colours: a project picture with no file to ship. */
 const picture = ([from, to]: readonly [Rgb, Rgb], size = 256) => {
   const raw = Buffer.alloc((size * 3 + 1) * size);
@@ -266,6 +323,7 @@ await withFactory(
       // What inventory's agents wrote to each other, with every outcome, for the DM views.
       await seedAgentMessages(f);
       await seedWaits(f, must);
+      seedQueue(f, workstreamId);
 
       const refs = [...seeded];
       if (BUSY_MS > 0) {

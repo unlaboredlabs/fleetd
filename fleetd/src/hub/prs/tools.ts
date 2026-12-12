@@ -1,12 +1,13 @@
 // pr_list, pr_get, pr_files and pr_diff. All read-only.
-import type { Change, PrReviewEntry, PrRow, ProjectRef } from "../../shared/contracts.ts";
+import type { Change, PrPriorityOutput, PrReviewEntry, PrRow, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { redact } from "../../shared/redact.ts";
-import { requireRole } from "../api/grants.ts";
+import { isHuman, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { intOr, optionalText, positive, projectRef, repo as repoInput, text } from "../train/input.ts";
 import { clip, isoMs, project as projectRow } from "../train/seams.ts";
+import { trainArea } from "../train/index.ts";
 import { hubReviewChoose } from "../reviews/choose.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import {
@@ -35,7 +36,37 @@ export function register(tools: Registry): void {
   tools.add("pr_get", (hub, caller, input) => prGet(hub, caller, input as Record<string, unknown>));
   tools.add("pr_files", (hub, caller, input) => prFiles(hub, caller, input as Record<string, unknown>));
   tools.add("pr_diff", (hub, caller, input) => prDiff(hub, caller, input as Record<string, unknown>));
+  tools.add("pr_priority", (hub, caller, input) => prPriority(hub, caller, input as Record<string, unknown>));
   tools.add("review_choose", (hub, caller, input) => hubReviewChoose(hub, caller, input as Record<string, unknown>));
+}
+
+const URGENT_PERSON_ONLY = "Only a person may mark a PR urgent.";
+const URGENT_PERSON_ONLY_FIX = "Ask a person to change this PR's priority from the app.";
+
+function parseUrgent(raw: unknown): boolean {
+  if (typeof raw === "boolean") return raw;
+  throw new ToolError("invalid", `urgent: expected boolean, got ${String(raw)}`, "Pass urgent: true or false.");
+}
+
+async function prPriority(hub: Hub, caller: Caller, input: Record<string, unknown>): Promise<PrPriorityOutput> {
+  const repo = repoInput(input, "repo");
+  const number = positive(input, "number");
+  const urgent = parseUrgent(input.urgent);
+  const project = ownerOf(hub, repo);
+  if (!project) {
+    throw new ToolError("not_found", `No bot of this workspace lands PRs on ${repo}.`, "pr_list shows a bot's PRs.");
+  }
+  requireRole(caller, "operate", project.machineId);
+  if (!isHuman(caller)) {
+    throw new ToolError("forbidden", URGENT_PERSON_ONLY, URGENT_PERSON_ONLY_FIX);
+  }
+  trainArea(hub).train.setUrgent(repo, number, urgent);
+  return {
+    urgent,
+    next: urgent
+      ? `Marked ${repo}#${number} urgent in the merge train.`
+      : `Returned ${repo}#${number} to normal priority in the merge train.`,
+  };
 }
 
 const errorText = (error: string | undefined) => (error === undefined ? {} : { githubError: clip(error, 300) });
