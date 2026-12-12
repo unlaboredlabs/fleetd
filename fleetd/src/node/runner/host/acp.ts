@@ -681,7 +681,7 @@ export class AcpDriver {
         // Unlike a review, a lead may run at the nearest supported reasoning level. A model change can alter that list.
         if (!this.spec.exactReview && id === "thought_level" && !values(field).includes(wanted)) continue;
         if (!field || !wanted || !values(field).includes(wanted) || this.#exactSetting === id || this.#exactSetting === "thought_level") {
-          if (!this.spec.exactReview) return this.#startFailed(`${this.#name} cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
+          if (!this.spec.exactReview) return this.#startFailed(`Antigravity cannot confirm ${this.spec.model}. Check the account or choose another model.`, now, out);
           return this.#startFailed(`The runner cannot confirm the assigned review ${id}: ${wanted}.`, now, out);
         }
         this.#exactSetting = id;
