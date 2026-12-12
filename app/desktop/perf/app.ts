@@ -51,21 +51,27 @@ export interface LaunchOptions {
   readonly dir?: string;
 }
 
-export const launch = (options: LaunchOptions = {}): Launched => {
-  const dir = options.dir ?? mkdtempSync(path.join(tmpdir(), "fleetd-perf-"));
+/** The app's environment on state `dir`: its own FLEETD_HOME there, the fixture, `extra`, and only what Electron needs
+ * of ours (never the user's fleetd state or the agent's own session variables). */
+export const appEnv = (dir: string, extra: Record<string, string> = {}): Record<string, string> => {
   const env: Record<string, string> = {
     FLEETD_HOME: path.join(dir, "fleetd"),
     FLEETD_PERF: "1",
     FLEETD_FIXTURE: FIXTURE,
     FLEETD_FIXTURE_DIR: path.join(desktopDir, "fixtures"),
     LANG: "en_US.UTF-8",
-    ...options.env,
+    ...extra,
   };
-  // Only what Electron needs: never the user's fleetd state or the agent's own session variables.
   for (const key of ["HOME", "PATH", "USER", "TMPDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]) {
     const value = process.env[key];
     if (value !== undefined && env[key] === undefined) env[key] = value;
   }
+  return env;
+};
+
+export const launch = (options: LaunchOptions = {}): Launched => {
+  const dir = options.dir ?? mkdtempSync(path.join(tmpdir(), "fleetd-perf-"));
+  const env = appEnv(dir, options.env);
   const args = [`--user-data-dir=${path.join(dir, "chromium")}`];
   if (options.debug === true) args.push("--remote-debugging-port=0");
   if (process.platform === "linux") {

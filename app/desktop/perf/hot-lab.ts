@@ -17,31 +17,57 @@
 //      the next new window paints the app's own page.
 //   7. Quit, and reopen offline: the app's own page, not A (still once good, still once on disk), with the draft.
 //
-// It exits non-zero on any lost draft or control, unsolicited reload, blank window, wrong or mixed page, or rollback of
-// a sound page; it prints a table of each step and what the app logged about its pages.
+// It exits non-zero on any lost draft or control, unsolicited reload, blank or textless window, wrong or mixed page, or
+// rollback of a sound page (the draft must be on screen as typed beside the chat's messages, and the control shown); it
+// prints a table of each step and what the app logged about its pages.
 //
 //   pnpm build:test && node fixtures/build.ts && xvfb-run -a node perf/hot-lab.ts [label]     (Linux)
 //   pnpm build:test && node fixtures/build.ts && node perf/hot-lab.ts [label]                 (macOS)
+//
+// Its assertions and isolation (the staged pages and their signatures, the loopback feed, the app's environment, how a
+// window is judged) are checked without Electron, in a second: `pnpm vitest run perf/hot-lab-kit.test.ts`.
+// The run above is still the proof: on Linux and on a Mac, it fails past LAB_MS rather than hang.
 //
 // HOT_LAB_KEEP=1 keeps its temporary directory (the app's state and log) for a look afterwards.
 // Nothing leaves the machine: the feed is a loopback server over a temporary directory, the key is made per run, and
 // the app runs on its own temporary state with the fixture's hub (perf/app.ts).
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, watch as watchDir, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { devtoolsPort, launch, openChat, type Launched } from "./app.ts";
+import {
+  APP_OWN,
+  failedBackToOwn,
+  isPage,
+  judge,
+  judgeDraft,
+  labEnv,
+  MARK,
+  NO_FEED,
+  pageIn,
+  paintedOf,
+  publish,
+  rollbacks,
+  serveFeed,
+  stage,
+  stored as storedIn,
+  until,
+  withdraw,
+  type Feed,
+  type Staged,
+  type StoreState,
+} from "./hot-lab-kit.ts";
 import { SESSION } from "../fixtures/sessions/ids.ts";
 
 const desktopDir = path.resolve(import.meta.dirname, "..");
 const label = process.argv[2] ?? "this tree";
-const MARK = "fleetd-lab-page";
-const APP_OWN = "app's own";
 const STOREFRONT = { machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ffa22" };
 const DRAFT = "Draft kept across the update";
+/** The whole run's bound: past it the lab fails, stops its app and exits (a full run takes about five minutes). */
+const LAB_MS = 15 * 60_000;
 
 const work = mkdtempSync(path.join(tmpdir(), "fleetd-hot-lab-"));
 const state = path.join(work, "state");
@@ -51,82 +77,23 @@ mkdirSync(feedDir);
 
 // The lab's own signing key; the app trusts it only through FLEETD_HOT_LAB_CERT, which only a test build reads.
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const cert = path.join(work, "cert.pem");
 writeFileSync(cert, publicKey.export({ type: "spki", format: "pem" }));
 const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: desktopDir, encoding: "utf8" }).trim();
-const cli = (...args: Array<string>) =>
-  execFileSync(process.execPath, ["scripts/renderer-bundle.ts", ...args], {
-    cwd: desktopDir,
-    encoding: "utf8",
-    env: { PATH: process.env["PATH"] ?? "", UPDATES_PRIVATE_KEY_PEM: privateKey.export({ type: "pkcs8", format: "pem" }).toString() },
-  });
-
-interface Staged {
-  readonly version: string;
-  readonly dir: string;
-  readonly sha256: string;
-}
-
-/**
- * A compatible page: this build's own page beside the same main and preload (so the same contract), marked with
- * `version` twice (a <meta>, and a stylesheet of its own that sets --fleetd-lab-page), packed and signed as the release
- * does it. A `broken` one also loads, after the app's entry, a module that throws.
- */
-const stage = (version: string, generation: number, broken = false): Staged => {
-  const name = version.replace(/[^\w.-]/gu, "_");
-  const out = path.join(work, `out-${name}`);
-  mkdirSync(out);
-  for (const part of ["main", "preload"]) symlinkSync(path.join(desktopDir, "out", part), path.join(out, part));
-  cpSync(path.join(desktopDir, "out", "renderer"), path.join(out, "renderer"), { recursive: true });
-  writeFileSync(path.join(out, "renderer", "assets", `lab-${name}.css`), `:root { --fleetd-lab-page: "${version}"; }\n`);
-  if (broken) writeFileSync(path.join(out, "renderer", "assets", "lab-broken.js"), `throw new Error("the lab's broken page ${version}");\n`);
-  const index = path.join(out, "renderer", "index.html");
-  const html = readFileSync(index, "utf8")
-    .replace("<title>", `<meta name="${MARK}" content="${version}" />\n    <link rel="stylesheet" href="./assets/lab-${name}.css" />\n    <title>`)
-    .replace("</head>", broken ? `  <script type="module" src="./assets/lab-broken.js"></script>\n  </head>` : "</head>");
-  writeFileSync(index, html);
-  const dir = path.join(work, `staged-${name}`);
-  process.stdout.write(cli("pack", out, version, dir, "--generation", String(generation), "--commit", commit));
-  cli("sign", dir);
-  const payload = JSON.parse(readFileSync(path.join(dir, "payload.json"), "utf8")) as { sha256: string };
-  return { version, dir, sha256: payload.sha256 };
-};
-const A = stage("0.0.1+lab-good", 1);
-const B = stage("0.0.2+lab-broken", 2, true);
+const signer = { desktopDir, work, privateKeyPem };
+const built = path.join(desktopDir, "out");
+const A = stage({ ...signer, built, version: "0.0.1+lab-good", generation: 1, commit });
+const B = stage({ ...signer, built, version: "0.0.2+lab-broken", generation: 2, commit, broken: true });
 
 // The feed: nothing until a page is published; every byte it serves is counted. Offline is no server at all.
-let served = 0;
-let server: Server | null = null;
-let feed = "http://127.0.0.1:9";
+let feed: Feed | null = null;
 const online = async (): Promise<void> => {
-  server = createServer((request, response) => {
-    const name = path.basename(new URL(request.url ?? "/", "http://lab").pathname);
-    let body: Buffer;
-    try {
-      body = readFileSync(path.join(feedDir, name));
-    } catch {
-      response.writeHead(404).end();
-      return;
-    }
-    served += body.length;
-    response.writeHead(200).end(body);
-  });
-  const s = server;
-  await new Promise<void>((resolve) => s.listen(0, "127.0.0.1", resolve));
-  const address = s.address();
-  feed = `http://127.0.0.1:${String(typeof address === "object" && address !== null ? address.port : 9)}`;
+  feed = await serveFeed(feedDir);
 };
-const offline = () => {
-  server?.close();
-  server = null;
-};
-const publish = (page: Staged) => {
-  for (const name of readdirSync(page.dir)) if (name !== "payload.json") cpSync(path.join(page.dir, name), path.join(feedDir, name));
-};
-const withdraw = (pages: ReadonlyArray<Staged>) => {
-  const list = path.join(work, "withdrawn.json");
-  writeFileSync(list, JSON.stringify({ withdrawn: pages.map((p) => p.sha256), floor: 0 }));
-  cli("sign-withdrawn", list, path.join(feedDir, "renderer-withdrawn.json"));
+const offline = async () => {
+  await feed?.close();
+  feed = null;
 };
 
 interface Window {
@@ -142,7 +109,7 @@ const rows: Array<Record<string, string | number | boolean>> = [];
 const running: { now: { app: Launched; browser?: Browser } | null } = { now: null };
 const start = async (): Promise<{ app: Launched; browser: Browser; at: number }> => {
   const at = performance.now();
-  const app = launch({ debug: true, dir: state, env: { FLEETD_FIXTURE: "sessions-preview", FLEETD_HOT_LAB_CERT: cert, FLEETD_BASE_URL: feed } });
+  const app = launch({ debug: true, dir: state, env: labEnv(cert, feed?.url ?? NO_FEED) });
   running.now = { app };
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${String(await devtoolsPort(app))}`);
   running.now = { app, browser };
@@ -154,11 +121,13 @@ const stop = async (app: Launched, browser?: Browser) => {
   await app.stop();
 };
 
-/** Waits for the page to draw; how many times it navigated before it did (a launch's own), which the table shows. */
+/** A window a person can use: drawn, with text they can read (not only a frame or an empty shell). */
+const usable = () => (document.getElementById("root")?.childElementCount ?? 0) > 0 && document.body.innerText.trim() !== "";
+/** Waits for the page to be usable; how many times it navigated before it did (a launch's own), which the table shows. */
 const drawn = async (page: Page): Promise<number> => {
   for (let navigations = 0; ; navigations++) {
     try {
-      await page.waitForFunction(() => (document.getElementById("root")?.childElementCount ?? 0) > 0, undefined, { timeout: 30_000 });
+      await page.waitForFunction(usable, undefined, { timeout: 30_000 });
       return navigations;
     } catch (error) {
       if (navigations > 3 || !String(error).includes("Execution context was destroyed")) throw error;
@@ -180,76 +149,43 @@ const mainPage = async (browser: Browser): Promise<Page> => {
   }
 };
 
-/** Waits, woken by the writes to `file`'s directory, for `test` to hold of its text. */
-const until = (file: string, test: (text: string) => boolean, what: string, timeoutMs: number): Promise<void> => {
-  const dir = path.dirname(file);
-  mkdirSync(dir, { recursive: true });
-  return new Promise((resolve, reject) => {
-    const check = () => {
-      if (!existsSync(file) || !test(readFileSync(file, "utf8"))) return;
-      done();
-      resolve();
-    };
-    const watcher = watchDir(dir, check);
-    const timer = setTimeout(() => {
-      done();
-      reject(new Error(`no ${what} within ${String(timeoutMs)} ms`));
-    }, timeoutMs);
-    const done = () => {
-      watcher.close();
-      clearTimeout(timer);
-    };
-    check();
-  });
-};
 const appLog = path.join(state, "fleetd", "logs", "app.log");
-const escape = (s: string) => s.replace(/[.+]/gu, "\\$&");
 /** The app's log (index.ts: FLEETD_HOME's logs/app.log) has a line matching `pattern`. */
 const logged = (pattern: RegExp, timeoutMs: number) => until(appLog, (text) => pattern.test(text), `log line ${String(pattern)}`, timeoutMs);
-interface StoreState {
-  readonly active: string | null;
-  readonly confirmed: boolean;
-  readonly revoked: ReadonlyArray<string>;
-}
-/** The store's state.json (renderer-store.ts) satisfies `test`. */
-const stored = (test: (s: StoreState) => boolean, what: string, timeoutMs: number) =>
-  until(path.join(store, "state.json"), (text) => {
-    try {
-      return test(JSON.parse(text) as StoreState);
-    } catch {
-      return false;
-    }
-  }, what, timeoutMs);
+const stored = (test: (s: StoreState) => boolean, what: string, timeoutMs: number) => storedIn(store, test, what, timeoutMs);
 
-/** What the window painted, by both marks: its <meta>, and the stylesheet's --fleetd-lab-page ("app's own" for none). */
-const painted = (page: Page) =>
-  page.evaluate(
-    ([mark, own]) => {
-      const meta = document.querySelector(`meta[name="${mark}"]`)?.getAttribute("content") ?? own;
-      const css = getComputedStyle(document.documentElement).getPropertyValue("--fleetd-lab-page").trim().replace(/^"|"$/gu, "") || own;
-      return meta === css ? meta : `mixed: ${meta} / ${css}`;
-    },
-    [MARK, APP_OWN] as const,
+/** What the window shows: what it painted by both marks, whether it is blank, and the text a person sees in it. */
+const seen = async (w: Window) => {
+  const shown = await w.page.evaluate(
+    (mark) => ({
+      meta: document.querySelector(`meta[name="${mark}"]`)?.getAttribute("content") ?? null,
+      css: getComputedStyle(document.documentElement).getPropertyValue("--fleetd-lab-page"),
+      blank: (document.getElementById("root")?.childElementCount ?? 0) === 0,
+      text: document.body.innerText.trim(),
+      origin: performance.timeOrigin,
+    }),
+    MARK,
   );
-const blank = (page: Page) => page.evaluate(() => (document.getElementById("root")?.childElementCount ?? 0) === 0);
-const draftOf = (page: Page) => page.getByLabel("Message the lead").evaluate((e) => (e instanceof HTMLTextAreaElement ? e.value : e.textContent));
-/** Whether the person still has the screen they took over (SessionView: "you’re in control", and Hand back). */
-const inControl = async (page: Page) => (await page.getByText("you’re in control").count()) > 0 && (await page.getByRole("button", { name: "Hand back" }).count()) > 0;
+  return { painted: paintedOf(shown.meta, shown.css), reloaded: shown.origin !== w.origin, blank: shown.blank, text: shown.text };
+};
+/** Whether the person still has the screen they took over, on screen (SessionView: "you’re in control", and Hand back). */
+const inControl = async (page: Page) => (await page.getByText("you’re in control").isVisible()) && (await page.getByRole("button", { name: "Hand back" }).isVisible());
 
 const record = async (step: string, windows: ReadonlyArray<Window>, expected: string, extra: Record<string, string | number | boolean> = {}) => {
   for (const w of windows) {
-    const reloaded = (await w.page.evaluate(() => performance.timeOrigin)) !== w.origin;
-    const row = { step, window: w.name, painted: await painted(w.page), reloaded, blank: await blank(w.page), ...extra };
-    rows.push(row);
-    if (row.blank) failures.push(`${step}: ${w.name} is blank`);
-    if (reloaded) failures.push(`${step}: ${w.name} reloaded on its own`);
-    if (row.painted !== expected) failures.push(`${step}: ${w.name} painted ${row.painted}, not ${expected}`);
+    const now = await seen(w);
+    rows.push({ step, window: w.name, painted: now.painted, reloaded: now.reloaded, blank: now.blank, textChars: now.text.length, ...extra });
+    failures.push(...judge(step, w.name, now, expected));
   }
 };
+/** The chat's draft, as typed and on screen, beside messages the person can read in its conversation. */
 const expectDraft = async (step: string, page: Page): Promise<boolean> => {
-  const draft = await draftOf(page);
-  if (draft !== DRAFT) failures.push(`${step}: the draft reads ${JSON.stringify(draft)}`);
-  return draft === DRAFT;
+  const composer = page.getByLabel("Message the lead");
+  const value = await composer.evaluate((e) => (e instanceof HTMLTextAreaElement ? e.value : e.textContent));
+  const conversation = (await page.getByLabel("Conversation with the lead").innerText()).trim();
+  const found = [...judgeDraft(step, DRAFT, value, await composer.isVisible()), ...(conversation === "" ? [`${step}: the conversation shows no messages`] : [])];
+  failures.push(...found);
+  return found.length === 0;
 };
 
 /**
@@ -262,7 +198,7 @@ const openSession = async (page: Page, browser: Browser, session: string): Promi
   await page.evaluate((r) => (globalThis as unknown as App).fleetd.app.sessionWindow(r), { ...STOREFRONT, session });
   const window = await opened;
   if (window === undefined) throw new Error("no window opened");
-  await window.waitForFunction(() => (document.getElementById("root")?.childElementCount ?? 0) > 0);
+  await window.waitForFunction(usable);
   return window;
 };
 /** Opens a new session window and times it to a usable page. */
@@ -280,13 +216,13 @@ const newWindow = async (name: string, page: Page, browser: Browser, session: st
 const READ_MS = 65_000;
 /** Longer than TRIAL_STABLE_MS (renderer-hot.ts), which a page must stay up for the app to confirm it. */
 const CONFIRM_MS = 120_000;
-const isIn = (p: Staged) => new RegExp(`The window page ${escape(p.version)} is in`, "u");
-const keyed = (s: StoreState, p: Staged) => s.active !== null && s.active.endsWith(`-${p.sha256.slice(0, 16)}`);
+const keyed = (s: StoreState, p: Staged) => isPage(s.active, p);
 
-try {
+const journey = async () => {
   // 1. Online, nothing published: a draft in the chat, and a live screen taken over in a window of its own.
   await online();
-  let { app, browser, at } = await start();
+  let { app, browser } = await start();
+  let at: number;
   const chat = await watch("chat", await mainPage(browser));
   const { composer } = await openChat(chat.page);
   await composer.click();
@@ -297,10 +233,10 @@ try {
   await record("1 before any update", [chat, screen], APP_OWN);
 
   // 2. A comes in while both windows are open, and the person reads on.
-  publish(A);
+  publish(A, feedDir);
   app.child.kill("SIGUSR2");
-  await logged(isIn(A), 60_000);
-  const bytes = served;
+  await logged(pageIn(A.version), 60_000);
+  const bytes = feed?.served() ?? 0;
   await new Promise((resolve) => setTimeout(resolve, READ_MS));
   const control = await inControl(screen.page);
   if (!control) failures.push("2: the taken-over screen is no longer in the person's control");
@@ -315,7 +251,7 @@ try {
 
   // 4. Quit, and reopen offline: A, with the draft.
   await stop(app, browser);
-  offline();
+  await offline();
   ({ app, browser, at } = await start());
   const four = await watch("main", await mainPage(browser));
   await openChat(four.page);
@@ -340,39 +276,50 @@ try {
   const six = await watch("main", await mainPage(browser));
   await openChat(six.page);
   await record("6 relaunched online", [six], A.version);
-  publish(B);
+  publish(B, feedDir);
   app.child.kill("SIGUSR2");
-  await logged(isIn(B), 60_000);
-  withdraw([A]);
+  await logged(pageIn(B.version), 60_000);
+  withdraw(signer, feedDir, [A]);
   app.child.kill("SIGUSR2");
   await stored((s) => s.revoked.includes(A.sha256), "A's withdrawal", 60_000);
   await stored((s) => keyed(s, B), "B still the page new windows load", 1_000);
   const broken = await watch("new window on B", await openSession(six.page, browser, SESSION.share));
-  await logged(new RegExp(`The window page ${escape(B.version)} logged an error; back to the app's own page`, "u"), 60_000);
-  rows.push({ step: "6 B failed", window: broken.name, painted: await painted(broken.page) });
+  await logged(failedBackToOwn(B.version), 60_000);
+  rows.push({ step: "6 B failed", window: broken.name, painted: (await seen(broken)).painted });
   const after = await newWindow("next new window", six.page, browser, SESSION.pricing);
   await record("6 after B failed", [after.w], APP_OWN, { usableMs: after.ms });
   await stop(app, browser);
 
   // 7. Quit, and reopen offline: the app's own page, not A, with the draft; A's files are gone from the store.
-  offline();
+  await offline();
   ({ app, browser, at } = await start());
   const seven = await watch("main", await mainPage(browser));
   await openChat(seven.page);
-  const aOnDisk = readdirSync(store).some((d) => d.endsWith(`-${A.sha256.slice(0, 16)}`));
+  const aOnDisk = readdirSync(store).some((d) => isPage(d, A));
   if (aOnDisk) failures.push("7: A's files are still in the store");
   await record("7 reopened offline", [seven], APP_OWN, { usableMs: Math.round(performance.now() - at), draft: await expectDraft("7", seven.page), aOnDisk });
   await stop(app, browser);
+};
+
+let bound: NodeJS.Timeout | undefined;
+try {
+  await Promise.race([
+    journey(),
+    new Promise((_, reject) => {
+      bound = setTimeout(() => reject(new Error(`the lab ran past ${String(LAB_MS / 60_000)} minutes`)), LAB_MS);
+    }),
+  ]);
+} catch (error) {
+  failures.push(`stopped: ${error instanceof Error ? error.message : String(error)}`);
 } finally {
+  clearTimeout(bound);
   if (running.now !== null) await stop(running.now.app, running.now.browser);
   // What the app said about its pages: taken, switched, failed or gone back.
-  const said = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").filter((line) => /window page|Windows load|window keeps|window.s page|didn.t load/u.test(line)) : [];
-  for (const line of said) {
-    console.log(line.replace(/^\S+ /u, ""));
-    // A is sound: sent back for a death, a failed load or an error on trial, it is a false alarm to fix.
-    if (new RegExp(`page ${escape(A.version)} .*won't be taken again`, "u").test(line)) failures.push(`A was rolled back: ${line.replace(/^.*?: /u, "")}`);
-  }
-  offline();
+  const log = existsSync(appLog) ? readFileSync(appLog, "utf8") : "";
+  for (const line of log.split("\n").filter((l) => /window page|Windows load|window keeps|window.s page|didn.t load/u.test(l))) console.log(line.replace(/^\S+ /u, ""));
+  // A is sound: sent back for a death, a failed load or an error on trial, it is a false alarm to fix.
+  for (const line of rollbacks(log, A.version)) failures.push(`A was rolled back: ${line.replace(/^.*?: /u, "")}`);
+  await offline();
   if (process.env["HOT_LAB_KEEP"] === undefined) rmSync(work, { recursive: true, force: true });
   else console.log(`kept ${work}`);
 }
@@ -383,3 +330,5 @@ if (failures.length > 0) {
   console.log(`FAILED:\n- ${failures.join("\n- ")}`);
   process.exitCode = 1;
 } else console.log("passed: no lost draft or control, unsolicited reload, blank window, wrong or mixed page, or sound page rolled back");
+// Whatever a step left pending when it failed (a wait on a window that is gone) doesn't hold the lab open.
+process.exit();
