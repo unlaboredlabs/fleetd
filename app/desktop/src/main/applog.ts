@@ -19,6 +19,8 @@ export interface LogEntry {
   readonly error?: { readonly message: string; readonly stack?: string | undefined; readonly name?: string | undefined } | undefined;
   /** The window's hash route, when known; written without its query or ids. */
   readonly route?: string | undefined;
+  /** A window's: the renderer hot update its page runs (renderer-hot.ts pageVersion), null for the app's own page. */
+  readonly page?: string | null | undefined;
 }
 
 export class AppLog {
