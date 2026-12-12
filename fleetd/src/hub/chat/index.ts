@@ -329,7 +329,7 @@ export class Chat {
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
-      this.answers(c, message, n.source);
+      this.answers(c, message, n.source, n.waited);
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
@@ -340,11 +340,33 @@ export class Chat {
    * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
    * check-in offer the hub posts in the lead's name answers nobody.
    */
-  private answers(c: Database, m: ChatMessage, source?: string): void {
+  private answers(c: Database, m: ChatMessage, source?: string, waited?: (person: ChatMessage) => boolean): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
-    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : addressedIds(m);
+    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, waited));
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
+  }
+
+  /**
+   * What a reply naming no message answers when the person's newest messages hadn't reached the turn that wrote it:
+   * held, or still waiting behind that turn (`waited`). The newest of the person's messages that had, else none. Undefined
+   * when the newest had: the reply answers it, as any reply naming none.
+   */
+  private reached(c: Database, m: ChatMessage, waited?: (person: ChatMessage) => boolean): string[] | undefined {
+    const rows = c
+      .query<{ data: string; held: number }, [string, string, number]>(
+        `SELECT data, held FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL
+         ORDER BY seq DESC LIMIT 50`,
+      )
+      .all(m.projectRef.machineId, m.projectRef.projectId, m.seq);
+    let newest = true;
+    for (const row of rows) {
+      const person = readStored(c, row.data);
+      if (!row.held && !waited?.(person)) return newest ? undefined : [person.messageId];
+      newest = false;
+    }
+    return newest ? undefined : [];
   }
 
   /**

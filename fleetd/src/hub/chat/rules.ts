@@ -81,6 +81,11 @@ export type NewMessage = {
   createdMs?: number;
   /** Flagged for the person's look as it is added. */
   nudge?: string;
+  /**
+   * A lead reply's: whether the person's message hadn't reached the turn that wrote it yet (its send still waiting
+   * behind that turn, from the lead's own runs). Read as the reply lands, never stored.
+   */
+  waited?: (person: ChatMessage) => boolean;
 };
 
 /** `s` cut to `max` UTF-16 units, never splitting a surrogate pair (executor/shell_mapper.rs `js_take`). */

@@ -22,7 +22,7 @@ import type {
   ThreadRef,
 } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { runActive } from "../../shared/sessions.ts";
+import { type RunInfo, runActive } from "../../shared/sessions.ts";
 import { zone } from "../attention/index.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
@@ -241,10 +241,31 @@ async function past(hub: Hub, r: ProjectRef): Promise<NewMessage[]> {
 }
 
 /** The lead session's messages and the runs that completed, the ones whose last text posts; undefined unread. */
-async function turnsOf(hub: Hub, thread: ThreadRef): Promise<{ messages: ThreadMessage[]; completed: ReadonlySet<string>; going: boolean } | undefined> {
+async function turnsOf(
+  hub: Hub,
+  thread: ThreadRef,
+): Promise<{ messages: ThreadMessage[]; runs: RunInfo[]; completed: ReadonlySet<string>; going: boolean } | undefined> {
   const views = executors(hub).views;
   const [messages, runs] = await Promise.all([views.messages(thread), views.runs(thread)]).catch(() => [undefined, undefined]);
-  return messages && runs ? { messages, completed: completedRuns(runs), going: runs.some((r) => runActive(r.status)) } : undefined;
+  return messages && runs ? { messages, runs, completed: completedRuns(runs), going: runs.some((r) => runActive(r.status)) } : undefined;
+}
+
+/**
+ * Whether the person's message hadn't reached the lead's turn when it wrote `text`: the message's send in this session
+ * (`chat:<id>`) is a run of its own, not the text's, that the node hadn't yet started or joined to the turn then (its
+ * own stamps, in the order it took them). A send this session has no run for (another session's, a message from
+ * before) is no evidence: the reply answers it as before.
+ */
+export function waitedFor(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage) => boolean {
+  const written = text ? parseMs(text.createdAt) : undefined;
+  return (person) => {
+    if (written === undefined || person.author !== "human") return false;
+    const id = sendRunId(thread, `chat:${person.messageId}`);
+    const run = runs.find((r) => r.id === id);
+    if (!run || run.id === text?.runId) return false;
+    const started = run.startedAt === undefined ? undefined : parseMs(run.startedAt);
+    return started === undefined || started >= written;
+  };
 }
 
 /** Reads the project's past into its chat, once. */
@@ -976,6 +997,7 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
   const messages = retiring?.active ? read?.messages.filter((m) => m.runId !== retiring.active) : read?.messages;
   const c = chat(hub);
   const since = c.historyMs(r) ?? 0;
+  const texts = new Map((messages ?? []).map((m) => [leadSource(thread.threadId, m.id), m]));
   let landed = false;
   for (const m of leadMessages(thread.threadId, messages ?? [], read?.completed ?? new Set())) {
     try {
@@ -986,7 +1008,8 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
       }
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
-      const added = c.add(r, old ? { ...fresh, history: "lead_message" } : fresh);
+      const waited = waitedFor(thread, read?.runs ?? [], texts.get(m.source ?? ""));
+      const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, waited });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;
         unshown(hub, r, added.message.text);

@@ -13,7 +13,8 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
-import type { ThreadMessage } from "../src/shared/sessions.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
+import type { RunInfo, ThreadMessage } from "../src/shared/sessions.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const THREAD = "lead-1";
@@ -29,7 +30,8 @@ async function rig(o: { unread?: boolean } = {}) {
     if (o.unread) throw new Error("the node didn't answer");
     return said;
   };
-  executors(hub).views.runs = async (_thread: ThreadRef) => [];
+  const runs: RunInfo[] = [];
+  executors(hub).views.runs = async (_thread: ThreadRef) => runs;
   const wakes: Trigger[] = [];
   leads(hub).wakes.trigger = (_r, trigger) => void wakes.push(trigger);
   void run(hub);
@@ -41,10 +43,10 @@ async function rig(o: { unread?: boolean } = {}) {
     clock.ms += 1000;
     return chat(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
   };
-  /** The lead's session wrote `text` in its turn. */
-  const lead = (text: string) => {
+  /** The lead's session wrote `text` in its turn (run `runId`, when the test follows runs). */
+  const lead = (text: string, runId?: string) => {
     clock.ms += 1000;
-    said.push({ id: `a${++n}`, role: "assistant", text, createdAt: at() });
+    said.push({ id: `a${++n}`, role: "assistant", text, createdAt: at(), ...(runId ? { runId } : {}) });
   };
   /** The lead's turn ends as `type`, and the hub has followed it. */
   const ends = async (type: "thread.completed" | "thread.interrupted" = "thread.completed") => {
@@ -55,7 +57,7 @@ async function rig(o: { unread?: boolean } = {}) {
   };
   events(hub).append({ at: at(), type: "thread.started", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "started" });
   const lines = () => chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => `${m.author}: ${m.text}`);
-  return { ...t, wakes, person, lead, ends, lines };
+  return { ...t, wakes, person, lead, ends, lines, runs, at };
 }
 
 test("a turn answering a person that ends with only (quiet) asks the lead once; a second silent turn posts a plain line, then nothing more", async () => {
@@ -240,5 +242,57 @@ test("a reply naming only the earlier message doesn't answer the newer one throu
   await ends();
   expect(wakes).toHaveLength(3);
   expect(wakes[2]).toMatchObject({ line: "unanswered", text: expect.stringContaining('"one more: the logo" has no reply') });
+  done();
+});
+
+test("a reply its turn wrote before the person's next message reached the session doesn't answer it; one written after it joined the turn does", async () => {
+  const { hub, wakes, person, lead, ends, runs, at, done } = await rig();
+  const thread = { machineId: PROJECT.machineId, threadId: THREAD };
+  /** The node's run for a chat message's send, started (or joined to a running turn) now or still waiting. */
+  const sent = (m: { messageId: string }, started: boolean): RunInfo => {
+    const run: RunInfo = { id: sendRunId(thread, `chat:${m.messageId}`), status: started ? "running" : "queued", ordinal: runs.length + 1, ...(started ? { startedAt: at() } : {}) };
+    runs.push(run);
+    return run;
+  };
+  const a = person("is the build green?");
+  const runA = sent(a, true);
+  // B arrives after A's turn made its last tool call: its send waits behind the turn, which then writes its reply.
+  const b = person("separate: the docs link is broken");
+  const runB = sent(b, false);
+  lead("Tests are working.", runA.id);
+  runA.status = "completed";
+  await ends();
+  const reply = chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!;
+  expect(reply.text).toBe("Tests are working.");
+  expect(reply.addressed).toEqual([a.messageId]);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"separate: the docs link is broken" has no reply') }]);
+  // B's own turn answers it.
+  runB.status = "running";
+  runB.startedAt = at();
+  lead("The docs link is fixed.", runB.id);
+  runB.status = "completed";
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toBeUndefined();
+  expect(wakes).toHaveLength(1);
+
+  // D joins C's running turn (taken at a tool boundary) before the turn writes its reply: the reply answers D too.
+  const c = person("and the logo?");
+  const runC = sent(c, true);
+  const d = person("also the favicon");
+  const runD = sent(d, true);
+  lead("Logo and favicon are fixed.", runC.id);
+  runC.status = runD.status = "completed";
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toBeUndefined();
+  expect(wakes).toHaveLength(1);
+
+  // A message still held for the lead hadn't reached any turn: a reply landing meanwhile answers the one before it.
+  const e = person("and the readme?");
+  const runE = sent(e, true);
+  chat(hub).add(PROJECT, { author: "human", text: "one more: the changelog", held: true });
+  lead("The readme is updated.", runE.id);
+  runE.status = "completed";
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([e.messageId]);
   done();
 });
