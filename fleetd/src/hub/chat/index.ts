@@ -33,6 +33,7 @@ import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
 import { addressedIds, markAnswers, replyAnswers } from "./answers.ts";
+import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
@@ -328,17 +329,20 @@ export class Chat {
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
-      this.answers(c, message);
+      this.answers(c, message, n.source);
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
     }
   }
 
-  /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
-  private answers(c: Database, m: ChatMessage): void {
+  /**
+   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
+   * check-in offer the hub posts in the lead's name answers nobody.
+   */
+  private answers(c: Database, m: ChatMessage, source?: string): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
-    const addressed = addressedIds(m);
+    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : addressedIds(m);
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
   }

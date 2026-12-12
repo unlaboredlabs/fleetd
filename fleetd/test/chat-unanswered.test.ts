@@ -199,7 +199,7 @@ test("a reply marked only for an earlier message leaves the person's newer messa
   done();
 });
 
-test("a reply that marks the newer message too, or leaves a bubble unmarked, answers it", async () => {
+test("a reply that marks the newer message too, or names no message at all, answers it", async () => {
   const { wakes, person, lead, ends, done } = await rig();
   const a = person("which model?");
   const b = person("and the sign-in 500?");
@@ -207,12 +207,38 @@ test("a reply that marks the newer message too, or leaves a bubble unmarked, ans
   await ends();
   expect(wakes).toEqual([]);
   const c = person("one more: the docs link");
-  lead(`[${b.messageId}] The 500 is fixed.\n\nThe docs link is next.`);
+  lead("The 500 is fixed.\n\nThe docs link is next.");
   await ends();
   expect(wakes).toEqual([]);
   person("and the logo?");
   lead(`[${a.messageId}] [${c.messageId}] Both done.`);
   await ends();
   expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"and the logo?" has no reply') }]);
+  done();
+});
+
+test("a reply naming only the earlier message doesn't answer the newer one through a paragraph of its own, a reply of blocks alone, or a check-in offer", async () => {
+  const { hub, wakes, person, lead, ends, done } = await rig();
+  const a = person("is the build green?");
+  person("separate: the docs link is broken");
+  lead(`[${a.messageId}] Build is green.\n\nAll 12 tests passed.`);
+  await ends();
+  const reply = chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!;
+  expect(reply.parts?.length).toBe(2);
+  expect(reply.addressed).toEqual([a.messageId]);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"separate: the docs link is broken" has no reply') }]);
+  person("and the test log?");
+  const table = { v: 1, kind: "table", title: "Tests", columns: ["Suite", "Pass"], rows: [["unit", "12"]] };
+  lead(`\`\`\`fleetd-block\n${JSON.stringify(table)}\n\`\`\``);
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([]);
+  expect(wakes).toHaveLength(2);
+  expect(wakes[1]).toMatchObject({ line: "unanswered", text: expect.stringContaining('"and the test log?" has no reply') });
+  person("one more: the logo");
+  chat(hub).add(PROJECT, { author: "lead", text: "Still working on this. Want a check-in?", source: "checkin:run-1" });
+  lead(`[${a.messageId}] Still green.`);
+  await ends();
+  expect(wakes).toHaveLength(3);
+  expect(wakes[2]).toMatchObject({ line: "unanswered", text: expect.stringContaining('"one more: the logo" has no reply') });
   done();
 });
