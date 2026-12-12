@@ -65,6 +65,22 @@ const PROJECTS: ReadonlyArray<{ readonly title: string; readonly picture?: reado
     status: "Stripe secret rotation due Friday",
     chat: [["Rotate the Stripe webhook secret before Friday.", "Noted. I'll ask you for the new secret when it's time; nothing to do yet."]],
   },
+  ...(process.argv.includes("--screen-check") ? [
+    {
+      title: "dashboard",
+      status: "Factory dashboard design",
+      chat: [["Outline the new Factory dashboard.", [
+        "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**",
+        "- Order-to-merge trend with median and slowest 10% (p90).\n- Throughput and comparisons against the previous period.\n- Time spent in review, fixes, queues and CI.\n- Click any spike to see the individual changes behind it.",
+        "One prominent trend chart, restrained supporting visuals and deeper details on demand. No overwhelming wall of metrics.",
+      ].join("\n\n")]],
+    },
+    {
+      title: "release",
+      status: "Release notes format",
+      chat: [["Prepare the release notes.", "Should I use a short summary or a detailed changelog?"]],
+    },
+  ] as const : []),
   {
     title: "docs",
     chat: [["Proofread the getting started page.", "Done: two typos and a broken link to the CLI reference. PR #14 is up."]],
