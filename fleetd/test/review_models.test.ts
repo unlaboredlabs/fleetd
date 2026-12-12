@@ -697,6 +697,63 @@ test("a reviewer parked on a usage limit stays assigned: the lead is asked, and 
   expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T51"]);
 });
 
+test("a parked reviewer that ends before the lead answers is asked about again with its real reason, also after a restart", async () => {
+  for (const end of [{ state: "cancelled" }, { state: "failed", resultTail: "Stopped" }, { state: "done" }] as const) {
+    const l = lab();
+    await l.start();
+    await l.report("T50");
+    Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
+    await l.reviews.again(l.change());
+    const wait = l.decide("retry");
+    Object.assign(l.k.host.tasks.get("T51")!, { ...end, parked: undefined });
+    await l.reviews.again(l.change());
+    l.restart();
+    await l.reviews.again(l.change());
+    expect(l.run().slots[1]!.failure).toBeDefined();
+    expect(l.run().slots[1]!.waiting).toBeUndefined();
+    expect(l.run().pending?.kind).toBe("failure");
+    expect(l.run().pending?.request).not.toBe(wait.request);
+    await expect(l.reviews.decide(PROJECT, wait)).rejects.toThrow("no longer open");
+    await l.reviews.decide(PROJECT, l.decide("retry"));
+    expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T52"]);
+    await l.report("T52");
+    expect(l.reviews.gateReady(l.change())).toBe(true);
+  }
+});
+
+test("a lead's retry keeps a parked reviewer that has since reported, and replaces only what is still unavailable", async () => {
+  const l = lab();
+  await l.start();
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  Object.assign(l.k.host.tasks.get("T51")!, { state: "failed", resultTail: "Stopped" });
+  await l.reviews.again(l.change());
+  const both = l.decide("retry");
+  Object.assign(l.k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  await l.report("T50");
+  await expect(l.reviews.decide(PROJECT, both)).rejects.toThrow("no longer open");
+  await l.reviews.decide(PROJECT, l.decide("retry"));
+  expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T52"]);
+  expect(l.k.host.spawns).toHaveLength(3);
+  await l.report("T52");
+  expect(l.reviews.gateReady(l.change())).toBe(true);
+});
+
+test("a retry sent after the parked reviewer's verdict is stored, before the train sees it, replaces nobody", async () => {
+  const l = lab();
+  await l.start();
+  await l.report("T50");
+  Object.assign(l.k.host.tasks.get("T51")!, { state: "idle", parked: true });
+  await l.reviews.again(l.change());
+  const retry = l.decide("retry");
+  Object.assign(l.k.host.tasks.get("T51")!, { state: "running", parked: undefined });
+  l.write("T51");
+  await expect(l.reviews.decide(PROJECT, retry)).rejects.toThrow("no longer open");
+  expect(l.k.host.spawns).toHaveLength(2);
+  await l.reviews.again(l.change());
+  expect(l.reviews.gateReady(l.change())).toBe(true);
+  expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T51"]);
+});
+
 test("a lead's retry still replaces a parked reviewer, and the replaced one's late verdict never counts", async () => {
   const l = lab();
   await l.start();

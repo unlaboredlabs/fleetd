@@ -41,6 +41,12 @@ export const CAP_ROUNDS = MAX_ROUNDS;
 
 export const FOLLOWED = ["review.verdict", "task.completed", "task.failed", "task.cancelled"];
 
+/** What the lead must decide about failed or parked reviewers, or undefined when there is none. */
+function failureWhy(run: Run): string | undefined {
+  const failures = run.slots.filter(slot => slot.failure || slot.waiting);
+  return failures.length ? failures.map(s => `${s.model} (${s.effort}): ${s.failure ?? s.waiting}`).join("; ") : undefined;
+}
+
 /** The saved choices and the person-only action must agree, even after a held head moves away and back. */
 function canAccept(change: Change, run: Run | undefined, decision: { headSha?: string; patchId: string } | undefined): boolean {
   return !!change.patchId && !!run?.settled && !run.pending && openFindings(run).length > 0 &&
@@ -490,6 +496,16 @@ export class Reviews implements ReviewGate {
     this.notify(change, `limit:${change.headSha}`, `${why} You can grant one more round with review_choose. Only a person can choose Merge as is.`);
   }
 
+  /** Read parked reviewers again; the reason the lead still needs to act on, if any. */
+  private recheckWaits(run: Run): string | undefined {
+    for (const slot of run.slots) {
+      if (!slot.waiting) continue;
+      this.report(run, slot);
+      if (slot.failure) delete slot.waiting;
+    }
+    return failureWhy(run);
+  }
+
   private request(run: Run, kind: Pending["kind"], why: string) {
     run.pending = { request: crypto.randomUUID(), kind, why };
   }
@@ -510,6 +526,14 @@ export class Reviews implements ReviewGate {
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];
+      if (pending.kind === "failure" && run.slots.some(slot => slot.waiting) && !this.recheckWaits(run)) {
+        // Every parked reviewer went on or reported since the request: nothing is left to replace.
+        delete run.pending;
+        this.notified.delete(change.changeId);
+        this.save(change, run);
+        this.train.kick(change.repo);
+        throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
+      }
       if (pending.kind === "dispute") {
         const error = groupError(groups, openFindings(run));
         if (error) throw new ToolError("invalid", error);
@@ -645,14 +669,17 @@ export class Reviews implements ReviewGate {
     } else if (!run || run.patchId !== patchId || run.headSha !== change.headSha) run = await this.begin(change, run);
     if (!this.current(change)) return { kind: "pending" };
     if (run.pending?.kind === "failure" && run.slots.some(slot => slot.waiting)) {
-      // A parked reviewer went on, or reported, before the lead answered: the request was only about the wait.
-      for (const slot of run.slots) if (slot.waiting) this.report(run, slot);
-      if (!run.slots.some(slot => slot.failure || slot.waiting)) {
+      // A parked reviewer went on, reported or ended before the lead answered: withdraw the request or ask again with the real reason.
+      const why = this.recheckWaits(run);
+      if (!why) {
         delete run.pending;
         this.notified.delete(id);
-        this.save(change, run);
         if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(id, "The parked reviewer went on.");
+      } else if (why !== run.pending.why) {
+        this.request(run, "failure", why);
+        this.note(id, NEEDS_YOU_PREFIX + why);
       }
+      this.save(change, run);
     }
     if (!run.pending && !run.settled) {
       if (!run.slots.length) this.request(run, "plan", "The lead needs to choose reviewers and effort.");
@@ -660,9 +687,9 @@ export class Reviews implements ReviewGate {
         await this.startSlots(change, run);
         if (!this.current(change)) return { kind: "pending" };
         const reports = run.slots.flatMap(slot => this.report(run!, slot) ?? []);
-        const failures = run.slots.filter(slot => slot.failure || slot.waiting);
-        if (failures.length) {
-          this.request(run, "failure", failures.map(s => `${s.model} (${s.effort}): ${s.failure ?? s.waiting}`).join("; "));
+        const failures = failureWhy(run);
+        if (failures) {
+          this.request(run, "failure", failures);
         } else if (reports.length === run.slots.length) {
           const { merged, disputed } = evaluateRound(reports, run.earlier);
           const stored = merged.map(toStoredFinding);
