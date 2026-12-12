@@ -4,6 +4,8 @@ import { leadCalls, type LeadCall, type LeadCaller } from "../src/hub/lead_calls
 import { registerLeadCalls as briefs } from "../src/hub/leads/calls.ts";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { approvals } from "../src/hub/approvals/index.ts";
+import { registerLeadCalls as approvalCalls } from "../src/hub/approvals/lead_calls.ts";
 import { storeHub } from "../src/hub/approvals/wire.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, requester } from "../src/hub/leads/inputs.ts";
@@ -206,7 +208,10 @@ test("the starter's steer, a settled approval and a train update carry only thei
   await k.ok(device(ada), "steer_send", k.direct);
   await flush();
   expect(await k.callLead(k.message)).toHaveProperty("result");
-  await storeHub(k.hub, async () => []).wakeRequest({ projectRef: bot, workstreamId: k.order, requestId: "Q1", kind: "approval", state: "approved", text: "Report", createdAt: AT });
+  await storeHub(k.hub, async () => []).wakeRequest({
+    projectRef: bot, requestId: "Q1", kind: "approval", state: "approved", text: "Report", createdAt: AT,
+    permission: { threadId: k.task.threadRef!.threadId, requestId: "prompt", toolName: "Read", summary: "Report" },
+  });
   await flush();
   expect(await k.spawn(k.order)).toHaveProperty("result");
   await new HubHost(k.hub).wakeLead(bot, `Check ${other}`, undefined, k.order);
@@ -246,4 +251,38 @@ test("a lead's review round checks the change's personal account before recordin
   const { repo } = reviewing(k);
   turnFor(k.hub, bot, bo);
   expect(await k.callLead({ op: "review_choose", repo, number: 1, choice: "round" })).toMatchObject(refused);
+});
+
+test("a request cannot nominate a different person's order, including through an order sink", async () => {
+  const k = await setup();
+  approvalCalls(k.hub);
+  turnFor(k.hub, bot, bo);
+  const gated = { op: "gated_run", workstreamId: k.order, class: "irreversible", argv: ["true"], reason: "Synthetic report" } as const;
+  expect(await k.callLead(gated)).toMatchObject(refused);
+  expect(await k.callLead({ op: "request_secret", sink: `order:devbox:${k.order}`, key: "report", text: "Synthetic report" })).toMatchObject(refused);
+  expect(approvals(k.hub).listQuiet({})).toHaveLength(0);
+  turnFor(k.hub, bot, ada);
+  expect(await k.callLead(gated)).toMatchObject({ result: { requestId: "Q1" } });
+});
+
+test("a card's routing reference does not authorize an order continuation when settled", async () => {
+  const k = await setup();
+  const { flush } = dispatch(k);
+  turnFor(k.hub, bot, bo);
+  // An older request can name an order with no proof the issuing turn could act on it.
+  const card = await approvals(k.hub).gatedRun(bot, {
+    workstreamId: k.order, class: "irreversible", argv: ["true"], reason: "Synthetic report", timeoutSec: 60,
+  });
+  await k.ok(device(bo), "approval_answer", { requestId: card.requestId, decision: "deny", message: "No" });
+  await flush();
+  expect(await k.spawn(k.order)).toMatchObject(refused);
+  const wake = storeHub(k.hub, async () => []);
+  for (const result of [{}, { answeredByPerson: bo }]) {
+    await wake.wakeRequest({ ...card, state: "ran", ...result });
+    await flush();
+    expect(await k.callLead(k.message)).toMatchObject(refused);
+  }
+  await wake.wakeRequest({ ...card, state: "ran", answeredByPerson: ada });
+  await flush();
+  expect(await k.spawn(k.order)).toHaveProperty("result");
 });

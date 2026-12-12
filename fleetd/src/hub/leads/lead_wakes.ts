@@ -357,7 +357,7 @@ export class LeadWakes {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
-        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "request"].includes(t.line))));
+        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
       if (continuations.length) input = { kind: "background", continuations };
     }
     // A lead due a fresh session gets its events in the first message of a fresh session.

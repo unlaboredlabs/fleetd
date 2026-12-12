@@ -4,6 +4,9 @@ import type { HumanRequest, McpServer, ProjectRef } from "../../shared/contracts
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { requestOrder } from "../chat/about.ts";
+import { readWorkstream } from "../leads/records.ts";
+import { getOn } from "../people/store.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import { nodePort } from "../link/node_port.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { events } from "../store/events.ts";
@@ -89,6 +92,20 @@ export function linkNodes(hub: Hub): ApprovalNodes {
   };
 }
 
+/** An order named on a card is a routing hint. A follow-up needs a prompt from that order's actual
+ * task, or a positive answer from its active starter. A denial or withdrawal never grants access. */
+function verifiedRequest(hub: Hub, request: HumanRequest, order: string): boolean {
+  const r = request.projectRef;
+  if (request.permission) {
+    if (request.state !== "approved") return false;
+    const task = TaskRecords.byThread(hub.db.conn, { machineId: r.machineId, threadId: request.permission.threadId })?.task;
+    return task?.workstreamId === order && task.projectRef.machineId === r.machineId && task.projectRef.projectId === r.projectId;
+  }
+  if (!(request.gated && (request.state === "ran" || request.state === "failed")) && !(request.secret && request.state === "stored")) return false;
+  const person = request.answeredByPerson && getOn(hub.db.conn, request.answeredByPerson.personId);
+  return !!person && !person.removedAt && readWorkstream(hub.db.conn, order)?.startedBy?.personId === person.personId;
+}
+
 export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<McpServer[]>): ApprovalHub {
   const runTarget = (project: ProjectRef): { machineId: string; projectId: string; workspaceRoot?: string } => {
     const lead = hub.db.conn
@@ -115,7 +132,11 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
     },
     async wakeRequest(request: HumanRequest) {
       const workstreamId = requestOrder(hub, request);
-      leadWakes(hub).trigger(request.projectRef, { kind: "line", line: "request", text: wakeLine(request), ...(workstreamId ? { workstreamId } : {}) });
+      leadWakes(hub).trigger(request.projectRef, {
+        kind: "line", line: "request", text: wakeLine(request),
+        ...(workstreamId ? { workstreamId } : {}),
+        ...(workstreamId && verifiedRequest(hub, request, workstreamId) ? { verifiedRequest: true } : {}),
+      });
     },
     mcpServers,
     runTarget,
