@@ -16,6 +16,7 @@ import { nowMs } from "../store/time.ts";
 import type { Task, TodoItem } from "../../shared/contracts.ts";
 import { tasks } from "./index.ts";
 import { TaskRecords } from "./records.ts";
+import { effortOf, levelOn } from "../orders/cards.ts";
 
 /** How long a stopped agent ran: "40s", "1m 12s", "2h 5m". */
 export function ranFor(ms: number): string {
@@ -72,7 +73,9 @@ export function register(tools: Registry): void {
         task.model = thread.model;
         task.modelName = shortName(thread.model);
       }
-      if (thread?.effort) task.effort = thread.effort;
+      // The level it thought at on that model, as its lane shows it (levelOn).
+      const level = levelOn(thread?.model || undefined, effortOf(thread?.effort));
+      if (level !== undefined) task.effort = level;
     }
     return { task, next };
   });

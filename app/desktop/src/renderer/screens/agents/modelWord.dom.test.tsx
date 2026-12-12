@@ -78,3 +78,12 @@ it("shows the level beside the model on every role's row, as a reviewer's, and s
   await render({ role: "reviewer", model: "claude-opus-5-5", modelName: "Opus 5.5" });
   expect(dom.host.textContent).toBe("Opus 5.5 · level not recorded");
 });
+
+it("shows no level for a model that takes none, and the level a model runs a missing one at", async () => {
+  await render({ model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5", effort: "high" });
+  expect(dom.host.textContent).toBe("Haiku 4.5");
+  await render({ model: "claude-sonnet-4-6", modelName: "Sonnet 4.6", effort: "xhigh" });
+  expect(dom.host.textContent).toBe("Sonnet 4.6 · high");
+  await render({ role: "reviewer", model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5" });
+  expect(dom.host.textContent).toBe("Haiku 4.5");
+});

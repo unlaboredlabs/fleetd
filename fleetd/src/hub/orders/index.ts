@@ -18,6 +18,7 @@ import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { executors, peek } from "../executor/index.ts";
 import { profiles } from "../projects/profiles.ts";
+import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { stillWaiting } from "../tasks/still_waits.ts";
@@ -76,7 +77,11 @@ export function lookups(hub: Hub, stillKnown?: ReturnType<typeof stillWaiting>):
   return {
     thread: (r) => {
       const s = executors(hub).tracked(r)?.summary;
-      return s ? { status: s.status, ...(s.model !== undefined ? { model: s.model } : {}), ...(s.effort !== undefined ? { effort: s.effort } : {}) } : undefined;
+      if (s) return { status: s.status, ...(s.model !== undefined ? { model: s.model } : {}), ...(s.effort !== undefined ? { effort: s.effort } : {}) };
+      // Not live (a restart before its node reconnects, a session gone from its snapshot): what the execution stored,
+      // as task_get reads it. Its stored status may be stale, so the task's own state says how it stands.
+      const t = store(hub).threadGet(r)?.thread;
+      return t ? { ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}) } : undefined;
     },
     live: (r) => peek<ActivityLive>(hub, "activity")?.live(r),
     hosted: (taskId) => {

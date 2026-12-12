@@ -68,6 +68,14 @@ export const modelWords = (r: RanOn): string => {
   return fast(id.split("-").map(idWord).join(" "));
 };
 
+/** Its model and level as every screen words them (withLevel); a review without a recorded run says so (reviewModel). */
+export const agentModel = (a: AgentRow): string =>
+  a.role === "reviewer" || a.role === "qa" ? reviewModel({ ...a, modelName: modelWords(a) }) : withLevel(modelWords(a), a.effort, a.model);
+
+/** An ended agent's line under its title: what it ran on, then when it ended ("Opus 5.5 · high, ended 14:05"). */
+export const endedDetail = (model: string, at: string | undefined): string | undefined =>
+  at === undefined ? (model === "" ? undefined : model) : model === "" ? `Ended ${at}` : `${model}, ended ${at}`;
+
 const ENDED = new Set<AgentRow["status"]>(["done", "failed", "cancelled"]);
 
 export type Tone = "accent" | "warning" | "danger" | "quiet";
@@ -94,7 +102,7 @@ export const agentLines = (agents: readonly AgentRow[]): AgentLine[] =>
       id: a.laneId,
       taskId: a.taskId,
       title: a.role === "lead" ? "Lead" : a.title,
-      model: a.role === "reviewer" || a.role === "qa" ? (a.model ? reviewModel({ ...a, modelName: modelWords(a) }) : "") : withLevel(modelWords(a), a.effort),
+      model: agentModel(a),
       status: a.statusReason !== undefined && a.status !== "working" ? `${STATUS[a.status]}: ${a.statusReason}` : STATUS[a.status],
       tone: statusTone(a.status),
     }));

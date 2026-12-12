@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRow, ProjectSettings, ProjectSummary } from "../../desktop";
-import { agentLines, deleteConfirmed, deleteWords, modelWords } from "./model";
+import { agentLines, agentModel, deleteConfirmed, deleteWords, endedDetail, modelWords } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -50,7 +50,7 @@ describe("Delete", () => {
 
 
 describe("Agents", () => {
-  const row = (laneId: string, role: AgentRow["role"], ran: { model?: string; modelName?: string; profile?: string; effort?: NonNullable<AgentRow["effort"]> } = {}): AgentRow => ({
+  const row = (laneId: string, role: AgentRow["role"], ran: { model?: string; modelName?: string; profile?: string; effort?: NonNullable<AgentRow["effort"]>; status?: AgentRow["status"] } = {}): AgentRow => ({
     laneId,
     role,
     title: `${laneId} work`,
@@ -92,6 +92,23 @@ describe("Agents", () => {
       "GPT-6.3 Astra · high",
       "GPT-6.3 Astra · level not recorded",
     ]);
+  });
+
+  it("shows no level for a model that takes none, the level a model runs a missing one at, and a review not yet run as unknown", () => {
+    const lines = agentLines([
+      row("T1", "implementer", { model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5", effort: "high" }),
+      row("T2", "implementer", { model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5" }),
+      row("T3", "implementer", { model: "claude-sonnet-4-6", modelName: "Sonnet 4.6", effort: "xhigh" }),
+      row("T4", "reviewer", {}),
+    ]);
+    expect(lines.map((l) => l.model)).toEqual(["Haiku 4.5", "Haiku 4.5", "Sonnet 4.6 · high", "Model not recorded"]);
+  });
+
+  it("says what an ended agent ran on beside when it ended", () => {
+    const ended = row("T1", "implementer", { model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "medium", status: "done" });
+    expect(endedDetail(agentModel(ended), "14:05")).toBe("Opus 5.5 · medium, ended 14:05");
+    expect(endedDetail(agentModel(row("T2", "implementer", { status: "done" })), "14:05")).toBe("Ended 14:05");
+    expect(endedDetail(agentModel(row("T3", "reviewer", { status: "failed" })), undefined)).toBe("Model not recorded");
   });
 });
 

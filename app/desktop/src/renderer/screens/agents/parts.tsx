@@ -42,7 +42,7 @@ type ModelProps = {
  * from a hub before model names, the profile it runs on. */
 export function modelWord(row: ModelProps): string | undefined {
   if (row.role === "reviewer" || row.role === "qa") return reviewModel(row);
-  if (row.modelName !== undefined && row.modelName !== "") return withLevel(row.modelName, row.effort);
+  if (row.modelName !== undefined && row.modelName !== "") return withLevel(row.modelName, row.effort, row.model);
   return row.profile === undefined ? undefined : profileWord(row.profile);
 }
 
