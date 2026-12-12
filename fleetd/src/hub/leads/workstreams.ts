@@ -13,6 +13,7 @@ import { leadOrigin } from "./inputs.ts";
 import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
 import { briefSteps, proofOn } from "./steps.ts";
+import { stallNow } from "./incident.ts";
 
 export type IntakeInput = {
   projectRef: ProjectRef;
@@ -116,7 +117,14 @@ export class Workstreams {
    * `brief` from the lead of `caller`: sets the brief of a draft and starts it, or edits it. `folded` is a project
    * message the lead folds into it, said in a `workstream.state` event of its own.
    */
-  briefCreate(caller: ProjectRef, workstreamId: string, given: Brief, folded?: string): { workstreamId: string; state: WorkstreamState; next: string } {
+  briefCreate(
+    caller: ProjectRef,
+    workstreamId: string,
+    given: Brief,
+    folded?: string,
+    recurred?: boolean,
+  ): { workstreamId: string; state: WorkstreamState; next: string } {
+    if (recurred) return this.recur(caller, workstreamId, given, folded);
     const w = this.own(caller, workstreamId);
     const id = w.workstreamId;
     if (isClosed(w.state)) throw new ToolError("invalid", `${id} is ${w.state}; its brief can no longer change.`);
@@ -138,12 +146,50 @@ export class Workstreams {
   }
 
   /**
-   * `close` from the lead of `caller`: the workstream is done, with why, and its agents still at it are stopped.
-   * Refused while any of its PRs is still in the train.
+   * `brief` with `recurred`: the lead judged a new report the same failure as the open incident `workstreamId`. Stamped
+   * on the order (no progress: its stall clock goes on), its brief edited as given, and the answer says its step that
+   * is stalled now, which is then not woken for again.
    */
-  async close(caller: ProjectRef, workstreamId: string, why: string, by: string): Promise<{ workstreamId: string; state: WorkstreamState; next: string }> {
+  private recur(caller: ProjectRef, workstreamId: string, given: Brief, folded?: string): { workstreamId: string; state: WorkstreamState; next: string } {
+    const w = this.own(caller, workstreamId);
+    const id = w.workstreamId;
+    if (isClosed(w.state)) throw new ToolError("invalid", `${id} is ${w.state}.`, "Open a new order with `brief`, with brief.incident, for the failure that came back.");
+    if (w.brief?.incident === undefined || given.incident === undefined) {
+      throw new ToolError("invalid", `${id} is no incident order.`, "Set brief.incident (the report and the retry that proves recovery) to make it one; recurred is for an incident's repeat.");
+    }
+    const edited = this.briefCreate(caller, id, given, folded);
+    const now = this.own(caller, id);
+    this.records.workstreamPut({ ...now, recurredAt: this.nowIso() });
+    this.event(now, "workstream.state", `${id}: the same failure was reported again`, { workstreamId: id, state: now.state });
+    const stall = stallNow(this.hub, { ...now, recurredAt: this.nowIso() });
+    const step = stall
+      ? stall.line
+      : `${id}: its work is moving; tell its running agents the failure recurred, and keep its retry as the proof.`;
+    return { workstreamId: id, state: now.state, next: `Recorded the recurrence on ${id}; no new order. ${step} ${edited.next}` };
+  }
+
+  /**
+   * `close` from the lead of `caller`: the workstream is done, with why, and its agents still at it are stopped.
+   * Refused while any of its PRs is still in the train. An incident order closes only with `recovered` (the retry and
+   * what succeeded) or `blocker` (what still stops it), never on a merge or a reply alone.
+   */
+  async close(
+    caller: ProjectRef,
+    workstreamId: string,
+    why: string,
+    by: string,
+    proof: { recovered?: string; blocker?: string } = {},
+  ): Promise<{ workstreamId: string; state: WorkstreamState; next: string }> {
     const order = this.own(caller, workstreamId);
     const id = order.workstreamId;
+    const incident = order.brief?.incident;
+    if (incident !== undefined && (proof.recovered === undefined) === (proof.blocker === undefined)) {
+      throw new ToolError(
+        "invalid",
+        `${id} is an urgent incident: close it with recovered or blocker, one of them.`,
+        `recovered: what "${incident.retry}" showed once retried after the fix. A merge, a deploy or an agent's reply isn't recovery: until the retry runs, keep it open or close with blocker saying what stops it.`,
+      );
+    }
     if (!isClosed(order.state)) await checkQueued(this.hub, caller, id);
     // The order and its PRs may have changed during the GitHub read. Check both again before writing.
     const w = this.own(caller, id);
@@ -156,11 +202,18 @@ export class Workstreams {
         "Close it once they merge. To drop one, close the PR on GitHub and the train lets it go.",
       );
     }
-    const done: Workstream = { ...w, state: "done", updatedAt: this.nowIso() };
+    const done: Workstream = {
+      ...w,
+      state: "done",
+      updatedAt: this.nowIso(),
+      ...(incident === undefined ? {} : { recovery: { at: this.nowIso(), ...(proof.recovered ? { recovered: proof.recovered } : { blocker: proof.blocker! }) } }),
+    };
     this.records.workstreamPut(done);
     this.event(done, "workstream.done", `${id} is done: ${why}`, { workstreamId: id, reason: why, by });
     const { stopped, running } = await this.stopLeftovers(caller, id, why);
     let next = "Closed.";
+    if (done.recovery?.recovered) next += ` Tell the person what worked: ${done.recovery.recovered}`;
+    if (done.recovery?.blocker) next += ` Tell the person it is not recovered, and what still blocks it: ${done.recovery.blocker}`;
     if (stopped.length > 0) next += ` Stopped its agents still at it: ${stopped.join(", ")}.`;
     if (running.length > 0) next += ` ${running.join(", ")} could not be stopped yet: call stop_agent on each shortly.`;
     // Its ended agents go on no more either: their order's variables, its GitHub token among them, go with it.

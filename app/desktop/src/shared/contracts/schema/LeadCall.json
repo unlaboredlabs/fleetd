@@ -307,6 +307,10 @@
         "brief": {
           "$ref": "defs.json#/$defs/Brief"
         },
+        "recurred": {
+          "description": "With workstreamId of an incident order: the lead judged a new report the same failure again. It is recorded\non the order (no new one opens) and the answer says the order's step that is stalled now.",
+          "type": "boolean"
+        },
         "text": {
           "description": "The order in the human's words, when this opens the workstream.",
           "maxLength": 4000,
@@ -793,6 +797,18 @@
     "CloseCall": {
       "description": "`close`: the lead says a workstream is done, and why. fleetd records it and stops the workstream's agents still\nqueued, running or waiting, except the merge train's reviewers.",
       "properties": {
+        "blocker": {
+          "description": "An incident order only, instead of recovered: what still blocks its retry from succeeding.",
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "recovered": {
+          "description": "An incident order only, instead of blocker: the retry run since the fix and what succeeded. A merge, a\ndeploy or an agent's reply alone is no recovery.",
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
         "why": {
           "description": "One line on why it is done, as the human would read it.",
           "maxLength": 500,

@@ -1742,6 +1742,12 @@ export type Brief = {
   /** At least one. */
   doneWhen: string[];
   goal: string;
+  /**
+   * The lead judged it an urgent incident: its one owner (the order's lead) carries the original report through a
+   * proven recovery. Set, its order closes only with `recovered` or `blocker`, and a step stalled 5 minutes, or one the
+   * same failure recurred on, wakes the lead.
+   */
+  incident?: Incident;
   pointers: string[];
   /**
    * What a user will try on screens before its PR merges, in the person's words: 3 to 6, at most 2 hidden. Only for an
@@ -1749,6 +1755,21 @@ export type Brief = {
    */
   steps?: UserStep[];
   why: string;
+};
+
+/** An urgent incident's original report and the action that proves it recovered. */
+export type Incident = {
+  /** The failing action as it was reported, in the reporter's words. */
+  report: string;
+  /** The concrete action its owner retries to prove recovery: the reported action itself, never a merge or a deploy. */
+  retry: string;
+};
+
+/** How an incident order ended: what its retry showed succeeding, or what still blocks it. Exactly one of the two. */
+export type IncidentRecovery = {
+  at: Timestamp;
+  blocker?: string;
+  recovered?: string;
 };
 
 /**
@@ -13023,6 +13044,10 @@ export type Workstream = {
   headline?: string;
   headlineAt?: Timestamp;
   projectRef: ProjectRef;
+  /** An incident order's close: what its retry showed, or what still blocks it. */
+  recovery?: IncidentRecovery;
+  /** An incident order: when its lead last said the same failure was reported again. */
+  recurredAt?: Timestamp;
   source: WorkstreamSource;
   /**
    * The person whose message started it: the writer of the first human message in the lead's turn that opened the

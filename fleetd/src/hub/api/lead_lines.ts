@@ -28,6 +28,8 @@ export type LineKind =
   | "factory"
   /** A GitHub issue whose order is open was closed before anything of it landed (hub/issues). */
   | "issue"
+  /** An urgent incident order's step stalled, or its failure recurred, before its recovery was proven (leads/incident.ts). */
+  | "incident"
   /** A notable workspace or watcher event the person should hear about; the lead writes the message in its own words. */
   | "event";
 

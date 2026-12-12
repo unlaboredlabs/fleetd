@@ -171,6 +171,10 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
       }
     }
     context.push(`Done when: ${input.doneWhen ?? ""}`);
+    if (brief.incident) {
+      context.push(`Urgent incident, owned by your lead until its retry succeeds. Reported: ${oneLine(brief.incident.report, 2000)}`);
+      context.push(`Recovery is proven only by this retry succeeding, never by a merge, a deploy or a reply: ${oneLine(brief.incident.retry, 2000)}`);
+    }
     context.push(...stepsLines(brief));
   }
   if (input.decisions.length > 0) {

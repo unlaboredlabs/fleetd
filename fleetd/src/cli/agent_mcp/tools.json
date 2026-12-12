@@ -259,7 +259,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Open an order from text (human's words) and brief, or edit workstreamId. For another bot's ask include asked so it hears when it lands. When requested, include user steps the sample bots can try. hidden: true keeps a step from agents.",
+   "description": "Open an order from text (human's words) and brief, or edit workstreamId. For another bot's ask include asked so it hears when it lands. When requested, include user steps the sample bots can try. hidden: true keeps a step from agents. An urgent incident sets brief.incident; a repeat of its failure: same workstreamId, recurred: true.",
    "inputSchema": {
     "properties": {
      "asked": {
@@ -293,6 +293,26 @@
         "maxLength": 1000,
         "minLength": 1,
         "type": "string"
+       },
+       "incident": {
+        "description": "Only for an urgent incident you judge so: the failing action as reported, and the exact action its owner retries to prove recovery.",
+        "properties": {
+         "report": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+         },
+         "retry": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "report",
+         "retry"
+        ],
+        "type": "object"
        },
        "pointers": {
         "items": {
@@ -331,6 +351,10 @@
        "doneWhen"
       ],
       "type": "object"
+     },
+     "recurred": {
+      "description": "With workstreamId of an incident order: the same failure was reported again.",
+      "type": "boolean"
      },
      "text": {
       "maxLength": 4000,
@@ -465,6 +489,18 @@
    "description": "Finish the order with a one-line reason. Stops agents except train reviewers, ends waits and Monitors, removes order variables including its GitHub token.",
    "inputSchema": {
     "properties": {
+     "blocker": {
+      "description": "Incident order, instead of recovered: what still blocks its retry.",
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+     },
+     "recovered": {
+      "description": "Incident order, instead of blocker: the retry run since the fix and what succeeded. A merge, deploy or reply alone isn't recovery.",
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+     },
      "why": {
       "maxLength": 500,
       "minLength": 1,
@@ -3235,7 +3271,8 @@
      "pointers",
      "constraints",
      "doneWhen",
-     "steps"
+     "steps",
+     "incident"
     ]
    },
    "/brief/constraints": {
@@ -3251,6 +3288,19 @@
     "expected": "a string"
    },
    "/brief/goal": {
+    "expected": "a string"
+   },
+   "/brief/incident": {
+    "expected": "struct Incident",
+    "fields": [
+     "report",
+     "retry"
+    ]
+   },
+   "/brief/incident/report": {
+    "expected": "a string"
+   },
+   "/brief/incident/retry": {
     "expected": "a string"
    },
    "/brief/pointers": {
@@ -3277,6 +3327,9 @@
    },
    "/brief/why": {
     "expected": "a string"
+   },
+   "/recurred": {
+    "expected": "a boolean"
    },
    "/text": {
     "expected": "a string"
@@ -3340,6 +3393,12 @@
    }
   },
   "close": {
+   "/blocker": {
+    "expected": "a string"
+   },
+   "/recovered": {
+    "expected": "a string"
+   },
    "/why": {
     "expected": "a string"
    },

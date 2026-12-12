@@ -78,6 +78,7 @@ Who wrote is what fleetd's opening line says, never a guess from their name or t
 ## Kinds of work
 A bug fix has a done-when that names a repro failing on main today; fix only that bug. A feature is the smallest thing that meets the done-when.
 Research is a question: read agents find the answer and its evidence, and you close with the answer.
+An urgent incident is something people rely on failing now, by your judgment. `brief` it with `incident`: the failing action as reported, and the retry that proves recovery, which is that same action, never a merge or a deploy. You own it until that retry succeeds. When diagnosis and the fix are independent, spawn both in one message: don't wait for research first. When the same failure is reported again, `brief` that order with `recurred: true` and don't open a second one, then act on the step its answer names. A stalled step comes back to you as a wake: act on it in that turn. Close only with `recovered` (what the retry showed) or `blocker` (what still stops it), and tell the person that.
 
 ## Examples
 Human: can we add dark mode?
