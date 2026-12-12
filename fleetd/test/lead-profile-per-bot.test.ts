@@ -360,6 +360,40 @@ test("a switch after a lost send acknowledgment recovers the completed reply wit
   expect(t.prompts[1]).not.toContain("unanswered): order one cake");
 });
 
+test("failover after a failed switch launch does not reopen a confirmed lost-ack request", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const queue = writeQueue(t.hub);
+  let online = true;
+  queue.writer.isConnected = () => online;
+  queue.writer.sendWith = async () => {
+    online = false;
+    throw new WriteError("MachineNotConnected", "lost ack", undefined, true);
+  };
+  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "order one cake", clientRequestId: "one" });
+  const id = sendRunId({ machineId: PROJECT.machineId, threadId: old.threadId }, `chat:${message.messageId}`);
+  const views = executors(t.hub).views;
+  views.runs = async () => [{ id, status: "completed", ordinal: 1 }];
+  views.messages = async () => [{ id: "answer", runId: id, role: "assistant", text: "cake ordered", createdAt: isoMs(t.clock.now()) }];
+  const ports = leadWiring(t.hub).ports;
+  ports.launch = async (machine, input) => {
+    t.prompts.push(input.prompt);
+    if (machine === PROJECT.machineId) throw new Error("connection lost during launch");
+    return "replacement";
+  };
+  await set(t, "claude-sonnet-5-5");
+  await until(() => !!area.switchError(PROJECT));
+  expect(chat(t.hub).sinceHuman(PROJECT).map((m) => m.text)).toEqual(["cake ordered"]);
+  expect(await area.moveLead(PROJECT, "devbox", "offline")).toBe(true);
+  expect(t.prompts).toHaveLength(3);
+  for (const prompt of t.prompts.slice(1)) {
+    expect(prompt).toContain("cake ordered");
+    expect(prompt).not.toContain("unanswered): order one cake");
+    expect(prompt).not.toContain("answer them now");
+  }
+});
+
 test("an uncertain follow-up missing from the old node stays unanswered when its preceding reply lands", async () => {
   const t = hubWithTools();
   const area = leads(t.hub);

@@ -195,8 +195,8 @@ export class WriteQueue {
   activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, unanswered: string[]): void {
     // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.
     const db = this.hub.db;
-    // The handoff recap has reconciled uncertain chat sends. Remove them in the same transaction as the
-    // generation change, never before: a failed launch must still have their ids on retry.
+    // Confirmed replies have already been reconciled. Keep the remaining uncertain sends until their
+    // unanswered IDs are committed with the replacement, so a failed launch can still recover them.
     db.conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND client_request_id LIKE 'chat:%' AND sent_ms IS NOT NULL")
       .run(previous.machineId, previous.threadId);
     const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id", [previous.machineId, previous.threadId]);

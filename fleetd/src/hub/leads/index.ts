@@ -935,7 +935,14 @@ export class Leads {
     );
     for (const { client_request_id: key } of uncertain) {
       const id = /^chat:(m[0-9]+)$/.exec(key)?.[1];
-      if (id && !completed?.has(sendRunId(thread, key))) previous.add(id);
+      if (!id) continue;
+      if (!completed?.has(sendRunId(thread, key))) previous.add(id);
+      else if (!open.has(id)) {
+        // The reply is already in chat. Persist that reconciliation before launch: a retry on another
+        // machine may have no access to the retired thread's runs.
+        this.hub.db.conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND client_request_id = ? AND sent_ms IS NOT NULL")
+          .run(thread.machineId, thread.threadId, key);
+      }
     }
     for (const m of messages) {
       if (m.author === "human" && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
