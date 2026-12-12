@@ -266,7 +266,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
               detail={a.model === "" ? undefined : a.model}
               value={a.status}
               valueColor={toneColor(t, a.tone)}
-              {...(a.title === "Lead" ? {} : { onPress: () => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title }) })}
+              onPress={() => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title })}
             />
           ))
         )}

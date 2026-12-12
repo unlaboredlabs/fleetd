@@ -1,11 +1,12 @@
-// One agent, pushed from its bot's Info: the desktop's agent page on the phone. While it works: its model and state,
+// One agent, or the lead, pushed from its bot's Info: the desktop's agent page on the phone. While it works: its model and state,
 // what it does now, Watch when it has a screen open, Stop, a box to steer it, and its newest steps. Once it ends, the
 // record the workspace kept: how it ended and how long it ran, its report, the files it changed, its commits, its
 // screens' replays and its step log, read-only. Read again on its task's and thread's events and on focus.
+// The lead has no task: its state and its thread's steps, with neither Stop nor a box to steer it.
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { AgentRow, BrowserSession, HubError, Task, WorkStep } from "../../desktop";
+import type { AgentRow, BrowserSession, HubError, Task, ThreadRef, WorkStep } from "../../desktop";
 import { changeStat, changeTotals, reviewModel, runModel } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
@@ -55,15 +56,22 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
     if (!r.ok) return setError(r.error);
     setError(null);
     setRow(r.value);
+    // A task's record and screens; the lead has no task, only its thread.
     const id = r.value?.taskId ?? route.params.taskId;
-    if (id === undefined) return;
-    const [tr, sr] = await Promise.all([readTask(session, id), readScreens(session, p, id)]);
-    if (tr.ok) setTask(tr.value);
-    if (sr.ok) setScreens(sr.value);
-    const thread = (tr.ok ? tr.value.threadRef : undefined) ?? r.value?.threadRef;
-    if (thread === undefined) return;
+    let taskThread: ThreadRef | undefined;
+    if (id !== undefined) {
+      const [tr, sr] = await Promise.all([readTask(session, id), readScreens(session, p, id)]);
+      if (tr.ok) setTask(tr.value);
+      if (sr.ok) setScreens(sr.value);
+      taskThread = tr.ok ? tr.value.threadRef : undefined;
+    }
+    const thread = taskThread ?? r.value?.threadRef;
+    // No thread to read yet: no steps yet, rather than a spinner for good.
+    if (thread === undefined) return setSteps((had) => had ?? { list: [] });
     const w = await readSteps(session, thread);
-    if (w.ok) setSteps((had) => (had === undefined || had.list.length <= w.value.steps.length ? { list: w.value.steps, before: w.value.before } : had));
+    // A read that failed says so above (Not read: …) and offers to read again where the steps would be.
+    if (!w.ok) return setError(w.error);
+    setSteps((had) => (had === undefined || had.list.length <= w.value.steps.length ? { list: w.value.steps, before: w.value.before } : had));
   }, [p, session, laneId, route.params.taskId]);
 
   // Its task's or thread's events read it again, a beat apart at most.
@@ -82,6 +90,13 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
     [session, taskId, row?.threadRef, reload],
   );
   useEffect(() => () => clearTimeout(pending.current), []);
+  // The link back after a drop: read again, as what it missed meanwhile came as no event.
+  const linkLive = state.hub.phase === "live";
+  const wasLive = useRef(linkLive);
+  useEffect(() => {
+    if (linkLive && !wasLive.current) void reload();
+    wasLive.current = linkLive;
+  }, [linkLive, reload]);
   useFocusEffect(
     useCallback(() => {
       void reload();
@@ -196,7 +211,9 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
       )}
       <Problem text={error === null ? undefined : `Not read: ${errorWords(error)}`} />
       <ListSection header="Steps">
-        {steps === undefined ? (
+        {steps === undefined && error !== null ? (
+          <ListRow title="Try Again" onPress={() => void reload()} chevron={false} />
+        ) : steps === undefined ? (
           <View style={styles.text}>
             <ActivityIndicator />
           </View>

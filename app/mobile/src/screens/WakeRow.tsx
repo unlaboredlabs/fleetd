@@ -3,24 +3,22 @@
 // one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how long its turn has run
 // ("Editing index.html · 0:42"), never dots. A tap on the line opens the turn's last few steps under it, and a second
 // folds them. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
-// beside it that rises out as the next rises in (ui/motion.ts swapIn and swapOut). A failed try slumps, with one plain
+// beside it that rises out as the next rises in (Swap; ui/motion.ts swapLeave). A failed try slumps, with one plain
 // reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
 // tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
 // message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
 // (WakeSlot; its timing, shared/wakeHold.ts).
-import { useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useState, type ReactNode } from "react";
+import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import {
   activityLabel,
   askedAt,
   atWork,
-  mergeSteps,
   plainStep,
   restartNote,
   resumeNote,
   RUNNER_ID,
-  stepLabel,
   STIR_MS,
   tryAgainLabel,
   tryAgainNow,
@@ -31,7 +29,6 @@ import {
   wakePose,
   wakeWords,
   workingLine,
-  type StepLabel,
   type TransientStatus,
   type Wake,
 } from "../desktop";
@@ -42,7 +39,8 @@ import { mono, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
-import { swapIn, swapOut, useReduceMotion } from "../ui/motion";
+import { SWAP_LEAVE_MS, swapInAfter, swapLeave, useReduceMotion } from "../ui/motion";
+import { readTurnSteps, TurnStepsReader, type TurnStepsView } from "../turnSteps";
 import { restartLead } from "./manage/api";
 
 /** The bot's size in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
@@ -88,11 +86,11 @@ function ActivityStatusRow({ status, title, picture }: { status: TransientStatus
       <View style={styles.row} accessibilityRole="text" accessibilityLabel={status.label}>
         <Avatar name={title} size={BOT_SIZE} picture={picture} bot={pose} />
         <View style={styles.words}>
-          <Animated.View key={`activity:${String(status.seq)}`} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+          <Swap id={`activity:${status.label}`} reduce={reduce}>
             <Text style={[type.subhead, { color }]} numberOfLines={2}>
               {status.label}
             </Text>
-          </Animated.View>
+          </Swap>
         </View>
       </View>
     </Animated.View>
@@ -142,9 +140,12 @@ function WokenRow({
     return () => clearInterval(timer);
   }, [ticking]);
   // What the lead does now in plain words, held steady through its short tool calls; a computer's start is wakeWords'.
+  // Between named steps, "Thinking" or "Working" as its turn's phase says, held the same way: a phase that flips for a
+  // moment (a step with no words of its own between two that have them) waits its gap rather than swapping the line.
   const activity = slice?.activity;
   const step = activity === undefined || activity.kind === "starting" ? undefined : activityLabel(activity);
-  const doing = useSteady(step, step ?? "", step === undefined);
+  const between = wake.phase === "thinking" ? "Thinking" : wake.phase === "working" ? "Working" : undefined;
+  const doing = useSteady(step ?? between, step ?? between ?? "", step === undefined);
   // Since its turn began; opened mid-turn, since your message it answers.
   const messages = slice?.messages;
   const since = slice?.turnSince ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
@@ -158,7 +159,7 @@ function WokenRow({
   // "Writing… 42 words" counts on in place: its line swaps only for the next step, never for each word.
   const key =
     activityLabelNow !== undefined
-      ? `activity:${String(status?.seq)}`
+      ? `activity:${activityLabelNow}`
       : said === undefined
         ? ""
         : said.count === undefined || atStep
@@ -181,20 +182,20 @@ function WokenRow({
               }}
               style={({ pressed }) => [styles.line, pressed && { backgroundColor: t.fill }]}
             >
-              <Animated.View key={key} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+              <Swap id={key} reduce={reduce}>
                 <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={1}>
                   {activityLabelNow !== undefined ? activityLabelNow : <Runs text={said.words} />}
                 </Text>
-              </Animated.View>
+              </Swap>
               {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{` · ${said.count}`}</Text>}
             </Pressable>
           ) : (
-            <Animated.View key={key} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+            <Swap id={key} reduce={reduce}>
               <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={2}>
                 {said.words}
                 {said.count === undefined ? null : <Text style={{ color: t.tertiary }}>{`  ${said.count}`}</Text>}
               </Text>
-            </Animated.View>
+            </Swap>
           )}
           {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} chatKey={chatKey} wake={wake} now={now} /> : null}
           {wake.phase === "unstarted" ? <RestartLead chatKey={chatKey} /> : null}
@@ -203,6 +204,45 @@ function WokenRow({
       </View>
       {open && atStep ? <TurnSteps chatKey={chatKey} since={since} now={now} doing={doing} /> : null}
     </Animated.View>
+  );
+}
+
+/**
+ * Words that give way to the next, the desktop's Swap (screens/chat/WakeRow.tsx): `id` names what they say, and words
+ * with a new id rise in as the old rise out (ui/motion.ts swapLeave). The old are drawn here, in the new words' own
+ * box and cut short to its width, never where they stood: the time beside the line moves at once and nothing is drawn
+ * over it. They leave the tree on a timer of their own, so no frame the phone skipped leaves them behind; a swap
+ * during a swap drops the older at once. The same id again (the same step twice, two "Remembered" in a row) swaps
+ * nothing.
+ */
+function Swap({ id, reduce, children }: { id: string; reduce: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState<{ id: string; node: ReactNode; old?: { id: string; node: ReactNode } | undefined }>({ id, node: children });
+  if (shown.id !== id) setShown({ id, node: children, old: reduce ? undefined : { id: shown.id, node: shown.node } });
+  else if (shown.node !== children) setShown({ ...shown, node: children });
+  const leaving = shown.old?.id;
+  useEffect(() => {
+    if (leaving === undefined) return;
+    const timer = setTimeout(() => setShown((x) => ({ id: x.id, node: x.node })), SWAP_LEAVE_MS);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+  return (
+    <View style={styles.said}>
+      <Animated.View key={shown.id} entering={swapInAfter(reduce)}>
+        {shown.node}
+      </Animated.View>
+      {shown.old === undefined ? null : (
+        <Animated.View
+          key={`old:${shown.old.id}`}
+          entering={swapLeave}
+          style={styles.leaving}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          {shown.old.node}
+        </Animated.View>
+      )}
+    </View>
   );
 }
 
@@ -223,60 +263,83 @@ function Runs({ text }: { text: string }) {
   );
 }
 
-/** The most steps the line opens: the turn's last few. */
-const RECENT = 6;
-
 /**
  * The turn's last few steps under the row, oldest first, each in plain words with its time into the turn, the one it
- * is on now last and in full voice: read when opened (agent_work on the lead's thread, from agents_list's lead row),
- * and again as its step moves on.
+ * is on now last and in full voice: read when opened (turnSteps.ts, one read at a time), again as its step moves on and
+ * when the link or the app is back. A read that failed says why, with Try again, under the steps it had (none in full
+ * voice then, as they may no longer be current); one that comes back empty shows what it does now.
  */
 function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number | undefined; now: number; doing: string | undefined }) {
   const t = useTheme();
   const session = useSession();
-  const [steps, setSteps] = useState<readonly (StepLabel & { readonly at: number })[]>();
+  // The live link itself, not just whether one is live: back from behind, a fresh link can take over from the old one
+  // while the phone stays live (client.ts adoptSpare), failing a read that was out on the old one.
+  const link = useHubSelect((s) => (s.hub.phase === "live" ? s.hub : undefined));
+  const live = link !== undefined;
+  const [view, setView] = useState<TurnStepsView>({ t: "reading" });
+  const [reader, setReader] = useState<TurnStepsReader>();
+  // One reader per turn while the list is open: a new turn starts at "Reading its steps…", never on the last turn's.
   useEffect(() => {
-    let gone = false;
-    void (async () => {
-      const agents = await session.call("agents_list", { projectRef: refOf(chatKey) });
-      const thread = agents.ok ? agents.output.agents.find((a) => a.role === "lead")?.threadRef : undefined;
-      if (thread === undefined) return;
-      const work = await session.call("agent_work", { machineId: thread.machineId, threadId: thread.threadId, limit: 40 });
-      if (gone || !work.ok) return;
-      const labelled = work.output.steps.flatMap((step) => {
-        const at = Date.parse(step.at);
-        if (step.kind !== "action" || (since !== undefined && at < since)) return [];
-        const label = stepLabel(step);
-        return label === undefined || label.prose === true ? [] : [{ ...label, at }];
-      });
-      // In the order they happened; the one running now, which the hub stamps with its start, last.
-      const ordered = labelled
-        .map((step, i) => ({ step, i }))
-        .sort((a, b) => Number(a.step.running === true) - Number(b.step.running === true) || a.step.at - b.step.at || a.i - b.i)
-        .map(({ step }) => step);
-      setSteps(mergeSteps(ordered).slice(-RECENT) as (StepLabel & { readonly at: number })[]);
-    })();
-    return () => {
-      gone = true;
-    };
-  }, [session, chatKey, since, doing]);
-  const shown = useMemo(() => steps ?? [], [steps]);
+    const r = new TurnStepsReader(() => readTurnSteps(session, refOf(chatKey), since), setView);
+    setView(r.view);
+    setReader(r);
+    return () => r.stop();
+  }, [session, chatKey, since]);
+  // Read on opening, as its step moves on, and when a link comes back.
+  useEffect(() => {
+    if (link !== undefined) reader?.want();
+  }, [reader, link, doing]);
+  // And back from behind: the chat's lane slept (session.ts sleep) while the lead may have run steps and come back to
+  // the same words, with the link live throughout.
+  useEffect(() => {
+    if (reader === undefined || !live) return;
+    let was = AppState.currentState;
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active" && was === "background") reader.want();
+      was = s;
+    });
+    return () => sub.remove();
+  }, [reader, live]);
+  const shown = view.t === "read" ? view.steps : [];
+  const stale = view.t === "read" ? view.stale : undefined;
+  const why = view.t === "failed" ? view.why : stale;
+  const retry = (
+    <Pressable
+      accessibilityRole="button"
+      hitSlop={space.sm}
+      onPress={() => {
+        haptics.tap();
+        reader?.retry();
+      }}
+    >
+      <Text style={[type.footnote, styles.act, { color: t.label }]}>Try again</Text>
+    </Pressable>
+  );
   return (
     <Animated.View entering={FadeIn.duration(200)} style={styles.steps}>
-      {steps === undefined ? (
+      {view.t === "reading" ? (
         <Text style={[type.footnote, { color: t.secondary }]}>Reading its steps…</Text>
-      ) : shown.length === 0 ? (
+      ) : view.t === "failed" ? null : shown.length === 0 && stale === undefined ? (
         <Text style={[type.footnote, { color: t.secondary }]}>{doing ?? "Thinking"}</Text>
       ) : (
+        // Steps whose refresh failed are no longer current: none in full voice, and why under them.
         shown.map((step, i) => (
           <View key={`${String(i)}:${step.text}`} style={styles.step}>
-            <Text style={[type.footnote, styles.stepText, { color: i === shown.length - 1 ? t.label : t.secondary }]} numberOfLines={1}>
+            <Text style={[type.footnote, styles.stepText, { color: i === shown.length - 1 && stale === undefined ? t.label : t.secondary }]} numberOfLines={1}>
               <Runs text={step.text} />
               {step.failed === undefined ? null : <Text style={{ color: t.danger }}>{` · ${step.failed}`}</Text>}
             </Text>
             {since === undefined ? null : <Text style={[type.footnote, styles.count, { color: t.tertiary }]}>{turnClock(Math.min(step.at, now) - since)}</Text>}
           </View>
         ))
+      )}
+      {why === undefined ? null : (
+        <View style={styles.step}>
+          <Text style={[type.footnote, styles.stepText, { color: t.secondary }]} accessibilityLiveRegion="polite">
+            {why}
+          </Text>
+          {retry}
+        </View>
       )}
     </Animated.View>
   );
@@ -395,6 +458,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, paddingTop: space.sm, paddingBottom: space.xs },
   words: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space.sm + 2 },
   said: { flexShrink: 1 },
+  // The words leaving: over the new words' box, no wider (cut short with an ellipsis), so never over the time beside it.
+  leaving: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden" },
   slot: { width: BOT_SIZE, height: BOT_SIZE },
   line: { flexDirection: "row", alignItems: "baseline", flexShrink: 1, marginLeft: -space.sm, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: 8 },
   count: { fontVariant: ["tabular-nums"] },
