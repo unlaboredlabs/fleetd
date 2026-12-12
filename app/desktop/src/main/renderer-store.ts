@@ -22,6 +22,13 @@ export interface Running {
   readonly electron: string;
 }
 
+/**
+ * The shell as misfit and refusal read it: Running, or what a caller that knows no Electron passes (the publication's
+ * shell tests, fleetd/test/desktop_shell.test.ts, match its served-page check to refusal). Without one no sequenced
+ * page fits; an unsequenced page is judged as before.
+ */
+export type Shell = Omit<Running, "electron"> & Partial<Pick<Running, "electron">>;
+
 export interface State {
   /** The bundle the windows load, by its key (keyOf); null for the page the app was built with. */
   readonly active: string | null;
@@ -62,12 +69,12 @@ export const blameOf = (payload: Payload): string => (sequenced(payload) ? paylo
  * is at least as new otherwise), built beside the same main and preload, a sequenced page for the same Electron, and
  * neither failed here nor withdrawn. Checked at each launch for the bundle the windows load, offline as online.
  */
-export const misfit = (payload: Payload, running: Running, state: Pick<State, "bad" | "revoked">): string | null => {
+export const misfit = (payload: Payload, running: Shell, state: Pick<State, "bad"> & Partial<Pick<State, "revoked">>): string | null => {
   if (compareVersions(payload.version, running.version) !== 1) return "not newer than this app";
   if (payload.contract !== running.contract) return "built for another main process and preload: waiting for the full update";
   if (sequenced(payload) && payload.electron !== running.electron) return `built for Electron ${payload.electron}: waiting for the full update`;
   if (state.bad.includes(blameOf(payload))) return "failed here before";
-  if (state.revoked.includes(payload.sha256)) return "withdrawn";
+  if ((state.revoked ?? []).includes(payload.sha256)) return "withdrawn";
   return null;
 };
 
@@ -76,12 +83,18 @@ export const misfit = (payload: Payload, running: Running, state: Pick<State, "b
  * when it does. Besides fitting (misfit): a sequenced page above every generation this app took, so stale metadata
  * never takes an app back; an unsequenced one newer than the active page, and never once the app took a sequenced one.
  */
-export const refusal = (payload: Payload, running: Running, state: Pick<State, "bad" | "revoked" | "highest">, pulled: boolean, active: Payload | null = null): string | null => {
+export const refusal = (
+  payload: Payload,
+  running: Shell,
+  state: Pick<State, "bad"> & Partial<Pick<State, "revoked" | "highest">>,
+  pulled: boolean,
+  active: Payload | null = null,
+): string | null => {
   const misfits = misfit(payload, running, state);
   if (misfits !== null) return misfits;
   if (sequenced(payload)) {
-    if (payload.generation <= state.highest) return "not past the newest page this app took";
-  } else if (state.highest > 0) return "unsequenced, and this app takes sequenced pages";
+    if (payload.generation <= (state.highest ?? 0)) return "not past the newest page this app took";
+  } else if ((state.highest ?? 0) > 0) return "unsequenced, and this app takes sequenced pages";
   else if (active !== null && compareVersions(payload.version, active.version) !== 1) return "not newer than the page the windows load";
   if (pulled) return "pulled from the rollout";
   return null;
