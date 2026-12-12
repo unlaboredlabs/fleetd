@@ -4,6 +4,7 @@ import type { HumanRequest, ProjectRef, Workstream } from "../../shared/contract
 import type { HubDb } from "../store/db.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
+import { owedStateLine } from "./owed_rules.ts";
 import { stalledLines as rules } from "./stalled_rules.ts";
 
 export { STALLED_MS } from "./stalled_rules.ts";
@@ -42,9 +43,21 @@ function lastMoved(db: HubDb, r: ProjectRef, w: Workstream): number {
   return Math.max(...[w.createdAt, w.updatedAt, row?.task, row?.change].map((at) => parseMs(at ?? "") ?? 0));
 }
 
-/** A line per open order with nothing running, queued or waiting for over STALLED_MS, the longest idle first. */
+/**
+ * A line per open research order whose answer is still owed after its one ask, none of its agents at work again (owed.ts;
+ * a closed one can't be answered by closing it), oldest first, then one per open order with nothing running, queued or waiting for over STALLED_MS,
+ * the longest idle first.
+ */
 export function stalledLines(db: HubDb, r: ProjectRef, open: Workstream[], requests: HumanRequest[], nowMs: number): string[] {
   const now = isoMs(nowMs);
+  const owed = db.all<{ workstream_id: string; through_ms: number }>(
+    `SELECT o.workstream_id, o.through_ms FROM research_owed o JOIN workstreams w ON 'W' || w.n = o.workstream_id
+       WHERE o.machine_id = ?1 AND o.project_id = ?2 AND o.settled_ms IS NULL AND o.asked_ms IS NOT NULL AND w.state = 'open'
+       ORDER BY o.through_ms, o.workstream_id`,
+    [r.machineId, r.projectId],
+  );
   const orders = open.map((w) => ({ workstreamId: w.workstreamId, lastMovedMs: lastMoved(db, r, w), busy: busy(db, r, w.workstreamId, now) }));
-  return rules(orders, requests, nowMs);
+  // Not while the order's agents are at work again: its answer waits for them.
+  const owing = owed.filter((o) => !busy(db, r, o.workstream_id, now));
+  return [...owing.map((o) => owedStateLine(o.workstream_id, o.through_ms)), ...rules(orders, requests, nowMs)];
 }
