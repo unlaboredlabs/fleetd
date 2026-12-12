@@ -299,11 +299,11 @@ const started = async (fake: { push: (f: never) => void }, seq: number) => {
   for (let i = 0; i < 3; i++) await settle();
 };
 
-it("choosing a bot's Lead is the whole switch: no Restart lead, it says it is switching, then nothing once the new model runs", async () => {
+it("choosing a bot's Lead switches without Restart and shows the confirmed model after reopening", async () => {
   const calls: Call[] = [];
   const fake = await render(<BotModels projectRef={BOT} />, calls);
   expect([...dom.host.querySelectorAll("[data-pick='leads'] button")].map((b) => b.textContent)).not.toContain("Restart lead");
-  expect(row("leads")).toBe("LeadWorkspace's");
+  expect(row("leads")).toContain("Runs on Opus 5.5");
   await choose("Leads think with", "Gemini 4 Argon");
   expect(sets(calls)).toEqual([{ ...BOT, part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } }]);
   expect(calls.map((c) => c.tool)).not.toContain("project_set");
@@ -312,7 +312,13 @@ it("choosing a bot's Lead is the whole switch: no Restart lead, it says it is sw
   // The machine says the new session serves the chat.
   lead = { running: { model: "gemini-4-argon" } };
   await started(fake, 2);
-  expect(row("leads")).toBe("LeadGemini 4 Argon · high");
+  expect(row("leads")).toContain("Runs on Gemini 4 Argon");
+  expect(row("leads")).not.toContain("Switching");
+  await act(async () => dom.root.render(null));
+  await render(<BotModels projectRef={BOT} />, calls);
+  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · high");
+  expect(row("leads")).toContain("Runs on Gemini 4 Argon");
+  expect(sets(calls)).toHaveLength(1);
 });
 it("says the switch is under way from the moment the pick is chosen, with no gap while the hub answers", async () => {
   held = [];
@@ -349,18 +355,21 @@ it("choosing the same Lead again after its switch failed sends it again, the hub
   await choose("Leads think with", "Gemini 4 Argon");
   expect(sets(calls)).toHaveLength(2);
 });
-it("says the model a bot's lead runs on where it isn't its pick's, and nothing where it is", async () => {
+it("shows the confirmed model for matching, mismatched and inherited picks but never infers it from a saved pick", async () => {
   switchOnPick = false;
   bot = { leads: { model: "gemini-4-argon", reasoning: "high" } };
   const fake = await render(<BotModels projectRef={BOT} />);
   expect(row("leads")).toContain("Runs on Opus 5.5");
   lead = { running: { model: "gemini-4-argon" } };
   await started(fake, 2);
-  expect(row("leads")).not.toContain("Runs on");
+  expect(row("leads")).toContain("Runs on Gemini 4 Argon");
   // Workspace's on Auto: the model Auto runs leads on now.
   bot = {};
   lead = { running: { model: "claude-opus-5-5" } };
   await started(fake, 3);
+  expect(row("leads")).toContain("Runs on Opus 5.5");
+  lead = {};
+  await started(fake, 4);
   expect(row("leads")).toBe("LeadWorkspace's");
 });
 it("picks in quick succession go in order, and only the last one shows and is switched to", async () => {

@@ -187,8 +187,8 @@ const sameModel = (a: AiModelRef, b: AiModelRef): boolean => a.model === b.model
 /**
  * A bot's Lead row's line, the first that holds: the pick the hub refused, in the danger's tone; why its lead couldn't
  * switch (`leadSwitchError`), in the danger's tone, the pick kept as chosen; that it is switching, from the model still
- * answering to the chosen one (also while the pick is on its way to the hub); the model its lead runs on, where that
- * isn't the pick's; else the pick's own line (rowLine).
+ * answering to the chosen one (also while the pick is on its way to the hub); then the confirmed running model,
+ * even when it matches the saved pick. Keep any availability or speed note alongside it.
  */
 function leadLine(
   view: AiPicksGetOutput,
@@ -206,8 +206,10 @@ function leadLine(
     const from = running === undefined || (target !== undefined && sameModel(running, target)) ? "" : ` · ${pinWords(view.models, running)} answers until then`;
     return { line: `Switching${to}…${from}` };
   }
-  if (running !== undefined && target !== undefined && !sameModel(running, target)) return { line: `Runs on ${pinWords(view.models, running)}` };
-  return rowLine(view, own, undefined, unconnected);
+  const note = rowLine(view, own, undefined, unconnected);
+  if (running === undefined) return note;
+  const status = `Runs on ${pinWords(view.models, running)}`;
+  return { line: note.line ? `${status} · ${note.line}` : status };
 }
 
 /**
