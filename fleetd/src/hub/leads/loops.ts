@@ -42,6 +42,8 @@ import { stopOrphans, syncAfterTurn } from "./sync.ts";
 import { failedStarts, hubSleep, retryWhenDue, type Sleep } from "./start_retry.ts";
 import { wire as wirePorts } from "./wiring.ts";
 import { intake } from "./workstreams.ts";
+import { INCIDENT_CHECK_MS, wakeStalledIncidents } from "./incident.ts";
+import { every } from "../sweep/index.ts";
 
 export const STOPPED_REASON = "its bot was removed";
 export const REPO_REASON = "its repo was removed from the bot";
@@ -178,6 +180,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     console.warn("prompts: start failed:", error);
   }
   wakes(hub).start();
+  // Urgent incidents' stalled steps back to their leads, once each (incident.ts).
+  if (o.sleep === undefined) every(hub, INCIDENT_CHECK_MS, () => void wakeStalledIncidents(hub));
 
   // Project removals: catch up at start, then follow project.removed.
   void (async () => {

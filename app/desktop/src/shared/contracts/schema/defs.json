@@ -629,6 +629,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "incident": {
+          "$ref": "#/$defs/Incident",
+          "description": "The lead judged it an urgent incident: its one owner (the order's lead) carries the original report through a\nproven recovery. Set, its order closes only with `recovered` or `blocker`, and a step stalled 5 minutes, or one the\nsame failure recurred on, wakes the lead."
+        },
         "pointers": {
           "items": {
             "maxLength": 500,
@@ -2366,6 +2370,50 @@
         "class",
         "reason",
         "timeoutSec"
+      ],
+      "type": "object"
+    },
+    "Incident": {
+      "description": "An urgent incident's original report and the action that proves it recovered.",
+      "properties": {
+        "report": {
+          "description": "The failing action as it was reported, in the reporter's words.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "retry": {
+          "description": "The concrete action its owner retries to prove recovery: the reported action itself, never a merge or a deploy.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "report",
+        "retry"
+      ],
+      "type": "object"
+    },
+    "IncidentRecovery": {
+      "description": "How an incident order ended: what its retry showed succeeding, or what still blocks it. Exactly one of the two.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "blocker": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "recovered": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "at"
       ],
       "type": "object"
     },
@@ -6745,6 +6793,14 @@
         },
         "projectRef": {
           "$ref": "#/$defs/ProjectRef"
+        },
+        "recovery": {
+          "$ref": "#/$defs/IncidentRecovery",
+          "description": "An incident order's close: what its retry showed, or what still blocks it."
+        },
+        "recurredAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "An incident order: when its lead last said the same failure was reported again."
         },
         "source": {
           "$ref": "#/$defs/WorkstreamSource"
