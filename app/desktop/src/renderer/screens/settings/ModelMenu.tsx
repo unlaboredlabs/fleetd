@@ -49,9 +49,12 @@ export function ModelMenu(props: {
   /** A bot's: the workspace's pick in words; Workspace's comes first and `value` undefined is it. */
   workspace?: string | undefined;
   disabled: boolean;
+  /** Choosing the current row sends it again (a lead whose switch to it failed: choosing it again retries). */
+  again?: boolean | undefined;
   onChange: (p: AiPick | null) => void;
 }) {
   const { models, value } = props;
+  const again = props.again === true;
   const unconnected = props.unconnected ?? NONE;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -123,15 +126,15 @@ export function ModelMenu(props: {
   const pick = (e: Entry, level?: Effort) => {
     close();
     if (e.kind === "workspace") {
-      if (current !== WORKSPACE) props.onChange(null);
+      if (again || current !== WORKSPACE) props.onChange(null);
       return;
     }
     if (e.kind === "auto") {
-      if (current !== AUTO) props.onChange({ auto: true });
+      if (again || current !== AUTO) props.onChange({ auto: true });
       return;
     }
     const next: AiPick = { ...(pickOf(e.key, models, value, speedAt(e)) as Pinned), reasoning: level ?? levelOf(e) };
-    if (JSON.stringify(next) !== JSON.stringify(value)) props.onChange(next);
+    if (again || JSON.stringify(next) !== JSON.stringify(value)) props.onChange(next);
   };
   const onKey = (ev: KeyboardEvent<HTMLInputElement>) => {
     const e = shown[lit];

@@ -332,6 +332,23 @@ it("keeps the chosen Lead when its lead couldn't switch, and says why and what t
   expect(row("leads")).toContain("Couldn't switch to Gemini 4 Argon: Google Antigravity isn't signed in on devbox. Sign in under Settings › AI, then choose it again.");
   expect(row("leads")).not.toContain("Switching");
 });
+it("choosing the same Lead again after its switch failed sends it again, the hub's retry, and says it is switching", async () => {
+  const calls: Call[] = [];
+  const fake = await render(<BotModels projectRef={BOT} />, calls);
+  await choose("Leads think with", "Gemini 4 Argon");
+  lead = { running: { model: "claude-opus-5-5" }, switching: true, error: "Google Antigravity isn't signed in on devbox. Sign in under Settings › AI, then choose it again." };
+  await started(fake, 2);
+  await choose("Leads think with", "Gemini 4 Argon");
+  expect(sets(calls)).toHaveLength(2);
+  expect(sets(calls)[1]).toEqual({ ...BOT, part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } });
+  expect(row("leads")).toContain("Switching to Gemini 4 Argon…");
+  expect(row("leads")).not.toContain("Couldn't switch");
+  // Once it runs, choosing the same Lead again sends nothing.
+  lead = { running: { model: "gemini-4-argon" } };
+  await started(fake, 3);
+  await choose("Leads think with", "Gemini 4 Argon");
+  expect(sets(calls)).toHaveLength(2);
+});
 it("says the model a bot's lead runs on where it isn't its pick's, and nothing where it is", async () => {
   switchOnPick = false;
   bot = { leads: { model: "gemini-4-argon", reasoning: "high" } };
