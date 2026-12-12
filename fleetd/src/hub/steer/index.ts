@@ -189,7 +189,7 @@ export const steersSince = (hub: Hub): number => hub.area("steer_since", (h) => 
  * this process stored was sent, or is being sent, by the call that stored it.
  */
 function cut(hub: Hub, steer: Steer, crid: string): boolean {
-  if (steer.stage !== "queued" || steer.runId !== sendRunId(steer.thread, crid)) return false;
+  if (steer.stage !== "queued" || steer.held || steer.runId !== sendRunId(steer.thread, crid)) return false;
   const stored = hub.db.all<{ queued_ms: number }>("SELECT queued_ms FROM steers WHERE n = ?", [steers.steerN(steer.id) ?? 0])[0]?.queued_ms;
   return stored !== undefined && stored < steersSince(hub) && !steers.isHeld(hub.db, steer.id) && !writeQueue(hub).hasSteer(steer.id);
 }
@@ -342,7 +342,7 @@ export function takeHeld(hub: Hub, taskId: string, thread: ThreadRef, clientRequ
 export function holdUnrun(hub: Hub, taskId: string, runId: string): string[] {
   const out: string[] = [];
   for (const { steer, message: m } of steers.ofRun(hub.db, taskId, runId)) {
-    if (steer.deliveredAt !== undefined || (steer.stage !== "queued" && steer.stage !== "failed")) continue;
+    if (steer.held || steer.deliveredAt !== undefined || (steer.stage !== "queued" && steer.stage !== "failed")) continue;
     const text = m ?? steer.text;
     const again: Steer = { ...steer, stage: "queued", held: true, detail: `its run never began; it goes again with ${taskId}'s resumed run` };
     try {
@@ -414,9 +414,17 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   const got = steers.get(hub.db, r.steerId);
   if (!got) return void console.warn(`a receipt for an unknown steer ${r.steerId}`);
   const steer = { ...got.steer };
-  if (steer.thread.machineId !== machineId || steer.runId !== r.runId) return void console.warn(`a receipt for ${r.steerId} from another thread`);
+  if (steer.thread.machineId !== machineId || steer.thread.threadId !== r.sessionId || steer.runId !== r.runId) return void console.warn(`a receipt for ${r.steerId} from another thread`);
   // Held again for its task's resumed run: what its earlier run says of it is over.
-  if (isFinal(steer.stage) || rankOf(r.stage) <= rankOf(steer.stage) || steers.isHeld(hub.db, steer.id)) return;
+  if (isFinal(steer.stage) || steers.isHeld(hub.db, steer.id)) return;
+  // The node kept this input for recovery. Record the hold on the displayed steer only: unlike
+  // the hub's held queue it must neither resend the input nor ignore this run's later receipts.
+  if (r.stage === "queued" && r.heldForRecovery && steer.stage === "queued" && !steer.held) {
+    steers.put(hub.db, { ...steer, held: true });
+    return;
+  }
+  if (rankOf(r.stage) <= rankOf(steer.stage)) return;
+  delete steer.held;
   // When the hub heard it, so the sweep's grace runs on the hub's own clock.
   const at = nowMs(hub.clock);
   let delivered: number | undefined;
@@ -574,7 +582,7 @@ export function sweep(hub: Hub): number {
     return 0;
   }
   for (const { steer, at } of list) {
-    if (now - at < RECEIPT_GRACE_MS || writeQueue(hub).hasSteer(steer.id)) continue;
+    if (steer.held || now - at < RECEIPT_GRACE_MS || writeQueue(hub).hasSteer(steer.id)) continue;
     const status = store(hub).threadGet(steer.thread)?.thread.status;
     if (status === "running" || status === "waiting") continue;
     const m = steer.thread.machineId;

@@ -61,6 +61,8 @@ export type SteerReceipt = {
   runId: string;
   steerId: SteerId;
   stage: SteerStage;
+  /** Still queued on the node after host loss, to be carried by a recovery turn. Not a delivery. */
+  heldForRecovery?: true;
   at: Timestamp;
   how?: DeliveredHow;
   stoppedTool?: string;
