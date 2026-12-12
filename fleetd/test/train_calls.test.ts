@@ -210,3 +210,29 @@ test("review_verdict binds the current session, model and effort even when two h
     op: "review_verdict", summary: "late update on head1, sent after head2 was reviewed", findings: [],
   })).rejects.toThrow("Only the current reviewer");
 });
+
+test("review_verdict takes a reviewer resumed from a usage pause before the train looks again, exactly once", async () => {
+  const { k, hub, reviews, task } = lab();
+  startTrain(hub);
+  link(hub).can = (_machine, cap) => cap === CAP_EXACT_REVIEW;
+  const url = k.pr(15, "fleetd/T15-a", { "a.md": "a\n" });
+  const change = await k.enqueue(15);
+  task("T50", "review", url);
+  const ref = { machineId: PROJECT.machineId, threadId: "thread-T50" };
+  hub.db.conn.query("UPDATE tasks SET data = json_set(data, '$.threadRef', json(?)) WHERE n = 50").run(JSON.stringify(ref));
+  const at = new Date(k.clock.ms).toISOString();
+  store(hub).threadUpsert({ thread: { ...PROJECT, ...ref, status: "running", model: k.host.picked[0]!.model, effort: "high",
+    asOf: at, lastProgressAt: at, stale: false, title: "Review", headline: "", latestMessageTail: "" } });
+  Object.assign(k.host.tasks.get("T50")!, { state: "idle", parked: true });
+  expect((await reviews.again(k.change(15))).kind).toBe("pending");
+  expect(k.host.wakes.some(w => w.includes("review_plan"))).toBe(true);
+  // The usage gate continues it; it reports before the train's next pass.
+  Object.assign(k.host.tasks.get("T50")!, { state: "running", parked: undefined });
+  const reviewer: LeadCaller = { via: ref.machineId, threadId: ref.threadId, projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T50" } };
+  const send = leadCalls(hub).handler("review_verdict")!;
+  const clean = { op: "review_verdict", summary: "Checked the whole diff of a.md and found nothing to fix.", findings: [] } as const;
+  expect(((await send(reviewer, clean)) as { verdict: { prHeadSha?: string } }).verdict.prHeadSha).toBe(change.headSha);
+  await expect(send(reviewer, clean)).rejects.toThrow("Only the current reviewer");
+  await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId: "T50", prHeadSha: change.headSha, blocking: 0, nonBlocking: 0 } });
+  expect(k.change(15).state).toBe("ready");
+});
