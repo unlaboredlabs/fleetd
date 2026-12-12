@@ -63,16 +63,29 @@ export function usageLine(_machine: string, paused: string): string {
 
 /**
  * One plain line when the project's free slots have sat idle a while and approved work could take more agents;
- * undefined otherwise.
+ * undefined otherwise. `held`: orders with an agent already waiting to start. The disk guard holds one before it claims a
+ * slot, so `agents.queued` misses it; its order's work is in, and spawning it again would duplicate it.
  */
-export function idleLine(agents: AgentsLine, workstreams: Workstream[], openRequests: HumanRequest[], paused: boolean): string | undefined {
+export function idleLine(
+  agents: AgentsLine,
+  workstreams: Workstream[],
+  openRequests: HumanRequest[],
+  paused: boolean,
+  held: ReadonlySet<string> = new Set(),
+): string | undefined {
   const [free, minutes] = [agentsFree(agents), agents.idleMinutes];
   const waiting = (w: Workstream) => openRequests.some((r) => r.workstreamId === w.workstreamId);
-  const approved = workstreams.filter((w) => w.brief !== undefined && !waiting(w)).length;
+  const idle = workstreams.filter((w) => w.brief !== undefined && !waiting(w) && !held.has(w.workstreamId));
+  const approved = idle.length;
   if (paused || agents.queued > 0 || free === 0 || minutes < IDLE_SLOTS_MINUTES || approved === 0) return undefined;
   const slots = free === 1 ? "slot has" : "slots have";
   const orders = approved === 1 ? "1 approved order is" : `${approved} approved orders are`;
-  return `Idle: ${free} ${slots} sat free for ${minutes} min while ${orders} open. Split the work into parts that touch different files and spawn them now; sequence only parts that share code.`;
+  const line = `Idle: ${free} ${slots} sat free for ${minutes} min while ${orders} open. Split the work into parts that touch different files and spawn them now; sequence only parts that share code.`;
+  // A personal order's agents start only in a turn its starter or its own update brought: this line is in every wake.
+  const personal = idle.filter((w) => w.startedBy !== undefined).length;
+  if (personal === 0) return line;
+  const which = personal === approved ? (approved === 1 ? "It runs" : "They run") : `${personal} of them ${personal === 1 ? "runs" : "run"}`;
+  return `${line} ${which} on a person's own account: spawn for such an order only in a turn its starter's own message or its own update brought, and otherwise leave it waiting.`;
 }
 
 function scopeLabel(d: Decision): string {
