@@ -991,6 +991,33 @@ test("an ask a start sent while the last result was still debouncing, refused by
   k.done();
 });
 
+test("a restart between a run that closed and answered the order and the person's queued run after it never skips that verdict", async () => {
+  for (const restart of [false, true]) {
+    const k = rig();
+    const w = k.order("Desktop OTA");
+    k.ends(k.agent(w), w);
+    await k.flush();
+    k.close(w);
+    k.lead("Desktop OTA: ship it.");
+    k.personNext("And the incident?");
+    if (restart) {
+      k.restart();
+      k.check(true);
+      resumeOwed(k.hub);
+      await k.flush();
+    }
+    k.lead("Nine minutes.");
+    k.endTurn();
+    await k.flush();
+    expect(k.settled(w)).toBe("closed");
+    expect(k.asks()).toHaveLength(0);
+    k.endTurn();
+    await k.flush();
+    expect(k.notices(w)).toHaveLength(0);
+    k.done();
+  }
+});
+
 test("a turn that ends while the ask's wake is still being sent doesn't ask again: the ask is on its way", async () => {
   const k = rig();
   const w = k.order("Desktop OTA");

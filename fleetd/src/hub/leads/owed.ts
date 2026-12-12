@@ -15,7 +15,6 @@ import { isClosed, readWorkstream, threadOf } from "./records.ts";
 import { runWindow } from "./requested.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { leadSource } from "../chat/history.ts";
-import { events } from "../store/events.ts";
 
 type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; ask_request: string | null; checked_seq: number | null };
 
@@ -418,8 +417,9 @@ export function resumeOwed(hub: Hub): void {
         [threadOf(lead).machineId, lead.threadId, row.raised_ms, row.checked_seq ?? 0],
       ).length > 0;
     if (unchecked) continue;
-    // The ends so far are looked at: a send of this ask the node refuses goes again at the next check, a reconnect's too.
-    hub.db.conn.query("UPDATE research_owed SET checked_seq = ?2 WHERE workstream_id = ?1").run(row.workstream_id, events(hub).head());
+    // Marked as asked for at a check (0 when no end was looked at yet: none is skipped), so a send of this ask the node
+    // refuses goes again at the next check, a reconnect's too.
+    hub.db.conn.query("UPDATE research_owed SET checked_seq = coalesce(checked_seq, 0) WHERE workstream_id = ?1").run(row.workstream_id);
     ask(hub, r, row.workstream_id, w.title, w.state);
   }
 }
