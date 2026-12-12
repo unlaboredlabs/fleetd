@@ -11149,7 +11149,7 @@ export type TailMessage = {
 export type TailRole = "user" | "assistant" | "system";
 
 export type Task = {
-  /** Recorded review execution, when known on task_get. Not the current profile. */
+  /** The recorded execution, when known on task_get. Not the current profile. */
   model?: string;
   modelName?: string;
   effort?: string;
