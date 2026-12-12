@@ -13,7 +13,9 @@
 # action=resume undoes any of them.) An urgent fix,
 # a security one, goes to everyone at once, without the first ring, the cloud or the stages: action=urgent (hubs on
 # Update speed Steady still wait their 2 days). A phone update the same way, by its iOS update id: action=phone-halt,
-# phone-pull, phone-resume or phone-urgent with build=<update id>. With dry_run, a flag reads the rollout as it is,
+# phone-pull, phone-resume or phone-urgent with build=<update id>. A desktop page alone (desktop-renderer.yml's renderer
+# hot update) is withdrawn by its archive's SHA-256, renderer.json's payload.sha256: action=page-withdraw with
+# build=<that SHA-256> (.github/release/renderer-withdraw.sh; no app takes it again, and one on it goes back). With dry_run, a flag reads the rollout as it is,
 # says what each write would be and which feeds and stages would move, and changes nothing: a drill before launch
 # day, `-f action=halt -f build=<the newest build> -f dry_run=true`. A flag has no
 # concurrency group: a queued run would cancel a waiting one and drop its halt; each write reads rollout.json back
@@ -33,12 +35,12 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "tick, or for one build: pass, halt, pull, app-pull (its desktop app alone), resume or urgent (everyone now); for one phone update: phone-halt, phone-pull, phone-resume or phone-urgent"
+        description: "tick, or for one build: pass, halt, pull, app-pull (its desktop app alone), resume or urgent (everyone now); for one phone update: phone-halt, phone-pull, phone-resume or phone-urgent; for one desktop page: page-withdraw"
         type: choice
-        options: [tick, pass, halt, pull, app-pull, resume, urgent, phone-halt, phone-pull, phone-resume, phone-urgent]
+        options: [tick, pass, halt, pull, app-pull, resume, urgent, phone-halt, phone-pull, phone-resume, phone-urgent, page-withdraw]
         default: tick
       build:
-        description: The build's number, as 0.9.4, or the phone update's id (not for tick)
+        description: The build's number, as 0.9.4, the phone update's id, or the desktop page archive's SHA-256 (not for tick)
         type: string
         default: ""
       dry_run:
@@ -51,7 +53,7 @@ permissions:
 
 jobs:
   flag:
-    if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && inputs.action != 'tick'
+    if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && inputs.action != 'tick' && inputs.action != 'page-withdraw'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -73,10 +75,43 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: bun .github/release/rollout.ts "$ACTION" "$BUILD"
 
+  page-withdraw:
+    # A desktop page's withdrawal: edge's renderer-withdrawn.json with its archive added, signed with the update key.
+    # Its own job, apart from the flag's: the key is never beside the cloud's credentials, and nothing of npm's runs
+    # (renderer-bundle.ts and renderer-withdraw.mts need only Node's own modules). One at a time; one that waited and
+    # lost its place shows as cancelled, and one that lost a race to another fails once it reads the list back.
+    if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && inputs.action == 'page-withdraw'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: desktop-page-withdraw
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/release
+            app/desktop/scripts/renderer-bundle.ts
+            app/desktop/src/main/renderer-bundle.ts
+            app/desktop/package.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Withdraw
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ inputs.build }}
+          ROLLOUT_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+          UPDATES_PRIVATE_KEY_PEM: ${{ secrets.UPDATES_PRIVATE_KEY_PEM }}
+          UPDATES_CERT_PEM: ${{ vars.UPDATES_CERT_PEM }}
+        run: .github/release/renderer-withdraw.sh "$ARCHIVE"
+
   ticker:
     needs: flag
     # A drill wrote nothing: nothing new to tick for.
-    if: always() && github.repository == 'unlaboredlabs/fleetd' && needs.flag.result != 'failure' && inputs.dry_run != true
+    if: always() && github.repository == 'unlaboredlabs/fleetd' && needs.flag.result != 'failure' && inputs.dry_run != true && inputs.action != 'page-withdraw'
     # One ticker at a time; a newer start waits, and runs once the one ticking ends.
     concurrency:
       group: rollout-ticker
