@@ -7,12 +7,23 @@
 // The app holds that key's certificate from its build. The prefix keeps a signature made for the phone from ever
 // passing here. The payload names the archive (`file`, its SHA-256 and size) and every file in it with its SHA-256,
 // and main checks a file against that list each time it serves it, so a file changed on disk is never served.
+//
+// A sequenced page (format 2) also names, signed with the rest: its `generation`, a number that only grows across every
+// page the feed ever serves, a republished one's too, so an app never goes back to an older page on stale metadata;
+// its source `commit`; and the exact `electron` it was built for. With `contract`, whose main inlines the digest of the
+// shell's native inputs (build.ts SHELL_INPUTS), that is everything of the installed shell the page relies on. A reader
+// that predates these fields ignores them and reads the page as before, so one renderer.json serves every installed app.
+//
+// Beside it, renderer-withdrawn.json, signed the same way under WITHDRAWN_PREFIX, lists the archives the feed withdrew
+// (by SHA-256) and a floor generation; it is never pruned, and an app keeps what it read past any manifest.
 import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 export const SIGNING_PREFIX = "fleetd desktop renderer bundle v1\n";
+/** renderer-withdrawn.json's: another domain, so a withdrawal's signature never passes for a page's, nor the other way. */
+export const WITHDRAWN_PREFIX = "fleetd desktop renderer withdrawn v1\n";
 const MAGIC = Buffer.from("FLRB1\n");
 
 export interface Payload {
@@ -26,6 +37,20 @@ export interface Payload {
   readonly size: number;
   /** Every file in the page, by its path under out/renderer, with its SHA-256. */
   readonly files: Readonly<Record<string, string>>;
+  /** A sequenced page's place: higher than every page the feed served before it. Absent on an unsequenced page. */
+  readonly generation?: number;
+  /** The commit the page was built from (a sequenced page's). */
+  readonly commit?: string;
+  /** The Electron the page was built for (a sequenced page's): it applies only in an app running exactly that one. */
+  readonly electron?: string;
+}
+
+/** renderer-withdrawn.json's payload. */
+export interface Withdrawn {
+  /** Archives, by SHA-256, never taken nor kept again. */
+  readonly withdrawn: ReadonlyArray<string>;
+  /** No sequenced page at or below this generation is taken. */
+  readonly floor: number;
 }
 
 export interface Manifest {
@@ -38,7 +63,10 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/u;
 /** A file name the archive may hold: no "..", no leading slash, no backslash, only the build's characters. */
 const PATH = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)*$/u;
 const ASSET = /^renderer-[\w.+-]{1,100}\.bin$/u;
+const COMMIT = /^[0-9a-f]{40}$/u;
+const ELECTRON = /^\d+\.\d+\.\d+(?:-[\w.]+)?$/u;
 const MAX_FILES = 5000;
+const MAX_WITHDRAWN = 1024;
 const MAX_BYTES = 200 * 1024 * 1024;
 
 export const sha256 = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
@@ -54,7 +82,7 @@ export const parsePayload = (text: string): Payload | null => {
     return null;
   }
   if (!isRecord(raw)) return null;
-  const { version, contract, file, sha256: sum, size, files } = raw;
+  const { version, contract, file, sha256: sum, size, files, generation, commit, electron } = raw;
   if (typeof version !== "string" || version.length > 200 || !VERSION.test(version)) return null;
   if (typeof contract !== "string" || !HEX64.test(contract)) return null;
   if (typeof file !== "string" || !ASSET.test(file)) return null;
@@ -64,33 +92,72 @@ export const parsePayload = (text: string): Payload | null => {
   const entries = Object.entries(files);
   if (entries.length === 0 || entries.length > MAX_FILES || !("index.html" in files)) return null;
   for (const [path, hash] of entries) if (!PATH.test(path) || typeof hash !== "string" || !HEX64.test(hash)) return null;
-  return { version, contract, file, sha256: sum, size, files: files as Record<string, string> };
+  const page = { version, contract, file, sha256: sum, size, files: files as Record<string, string> };
+  // Unsequenced (format 1): none of the sequenced fields. Any of them makes it sequenced, and then each must be right.
+  if (generation === undefined && commit === undefined && electron === undefined) return page;
+  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1) return null;
+  if (typeof commit !== "string" || !COMMIT.test(commit)) return null;
+  if (typeof electron !== "string" || electron.length > 64 || !ELECTRON.test(electron)) return null;
+  return { ...page, generation, commit, electron };
 };
+
+/** A withdrawal list's fields checked; null for anything else. */
+export const parseWithdrawn = (text: string): Withdrawn | null => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(raw)) return null;
+  const { withdrawn, floor } = raw;
+  if (!Array.isArray(withdrawn) || withdrawn.length > MAX_WITHDRAWN) return null;
+  if (!withdrawn.every((w): w is string => typeof w === "string" && HEX64.test(w))) return null;
+  if (typeof floor !== "number" || !Number.isSafeInteger(floor) || floor < 0) return null;
+  return { withdrawn, floor };
+};
+
+/** Whether the page is sequenced (format 2): it carries its generation, commit and Electron. */
+export const sequenced = (payload: Payload): payload is Payload & { readonly generation: number; readonly commit: string; readonly electron: string } =>
+  payload.generation !== undefined;
 
 /** RSA and EC keys sign a SHA-256 digest; Ed25519 takes no digest. */
 const algorithm = (key: KeyObject): string | null => (key.asymmetricKeyType === "ed25519" ? null : "sha256");
 
-const signed = (payload: string): Buffer => Buffer.from(SIGNING_PREFIX + payload, "utf8");
-
-/** The payload renderer.json carries, once its signature checks out with `certificate` (a PEM certificate or public key). */
-export const verifyManifest = (body: unknown, certificate: string): Payload | null => {
+/** `body`'s payload text, once its signature over `prefix` + it checks out with `certificate`; else null. */
+const signedText = (body: unknown, certificate: string, prefix: string): string | null => {
   if (!isRecord(body) || typeof body["payload"] !== "string" || typeof body["signature"] !== "string") return null;
   const { payload, signature } = body as unknown as Manifest;
   try {
     const key = createPublicKey(certificate);
-    if (!verify(algorithm(key), signed(payload), key, Buffer.from(signature, "base64"))) return null;
+    return verify(algorithm(key), Buffer.from(prefix + payload, "utf8"), key, Buffer.from(signature, "base64")) ? payload : null;
   } catch {
     return null;
   }
-  return parsePayload(payload);
+};
+
+const signText = (text: string, privateKey: string, prefix: string): Manifest => {
+  const key = createPublicKey(privateKey);
+  return { payload: text, signature: sign(algorithm(key), Buffer.from(prefix + text, "utf8"), privateKey).toString("base64") };
+};
+
+/** The payload renderer.json carries, once its signature checks out with `certificate` (a PEM certificate or public key). */
+export const verifyManifest = (body: unknown, certificate: string): Payload | null => {
+  const text = signedText(body, certificate, SIGNING_PREFIX);
+  return text === null ? null : parsePayload(text);
 };
 
 /** renderer.json for `payload`, signed with `privateKey` (PEM). For the release's signing job and tests. */
-export const signManifest = (payload: Payload, privateKey: string): Manifest => {
-  const text = JSON.stringify(payload);
-  const key = createPublicKey(privateKey);
-  return { payload: text, signature: sign(algorithm(key), signed(text), privateKey).toString("base64") };
+export const signManifest = (payload: Payload, privateKey: string): Manifest => signText(JSON.stringify(payload), privateKey, SIGNING_PREFIX);
+
+/** The list renderer-withdrawn.json carries, once its signature checks out with `certificate`. */
+export const verifyWithdrawn = (body: unknown, certificate: string): Withdrawn | null => {
+  const text = signedText(body, certificate, WITHDRAWN_PREFIX);
+  return text === null ? null : parseWithdrawn(text);
 };
+
+/** renderer-withdrawn.json for `list`, signed with `privateKey` (PEM). For the release's signing job and tests. */
+export const signWithdrawn = (list: Withdrawn, privateKey: string): Manifest => signText(JSON.stringify(list), privateKey, WITHDRAWN_PREFIX);
 
 /** Every file under `dir`, by its path from there ("/"-separated), sorted. Plain readdir and stat: main reads its own
  * files inside the app's asar with it, where Electron's fs answers those two. */

@@ -19,9 +19,16 @@ const devCsp = (): Plugin => ({
 // Resources/licenses (electron-builder.yml), since bundling strips the packages' own LICENSE files.
 const license = { fileName: "licenses.md" };
 
+// The digest of the shell's native inputs the release passes (src/main/build.ts SHELL_INPUTS), checked here so that
+// anything but 64 hex is inlined as "unknown", exactly as when none is passed: main's contract then can't tell them apart.
+const shellInputs = process.env["MAIN_VITE_FLEETD_SHELL_INPUTS"] ?? "";
+
 export default defineConfig({
   // zod and ws are bundled: loading zod's ESM build file by file took ~25 ms of startup, and ws's CommonJS files ~6 ms more.
-  main: { build: { license, externalizeDeps: { exclude: ["zod", "ws"] } } },
+  main: {
+    build: { license, externalizeDeps: { exclude: ["zod", "ws"] } },
+    define: { "import.meta.env.MAIN_VITE_FLEETD_SHELL_INPUTS": JSON.stringify(/^[0-9a-f]{64}$/u.test(shellInputs) ? shellInputs : "unknown") },
+  },
   // A sandboxed preload can't require anything but `electron`, so it is one self-contained CommonJS file.
   preload: {
     build: {

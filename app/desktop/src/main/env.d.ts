@@ -15,6 +15,12 @@ interface ImportMetaEnv {
    * certificate, inlined from build-release.yml for builds from main and tags. Unset, the app takes none.
    */
   readonly MAIN_VITE_FLEETD_RENDERER_CERT?: string;
+  /**
+   * The digest of the native shell's packaging and runtime inputs (.github/release/desktop-shell.ts), inlined from the
+   * release's builds: it puts them in contractOf's hash of main, so a page applies only over the very shell it was
+   * built beside. build.ts SHELL_INPUTS.
+   */
+  readonly MAIN_VITE_FLEETD_SHELL_INPUTS?: string;
 }
 
 interface ImportMeta {

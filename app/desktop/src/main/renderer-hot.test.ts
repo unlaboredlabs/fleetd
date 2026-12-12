@@ -1,10 +1,10 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { pack, sha256, signManifest, type Manifest, type Payload } from "./renderer-bundle";
+import { pack, sha256, signManifest, signWithdrawn, type Manifest, type Payload } from "./renderer-bundle";
 import { RELOAD_WAIT } from "./in-use";
 import { HELD_QUESTION, heldBy, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
 import { RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
@@ -14,10 +14,14 @@ const KEY = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const CERT = publicKey.export({ type: "spki", format: "pem" }).toString();
 const FEED = "https://feed.test";
 const CONTRACT = "c".repeat(64);
-const RUNNING: Running = { version: "0.9.232+20261209.2fe7855", contract: CONTRACT };
+const ELECTRON = "39.2.1";
+const RUNNING: Running = { version: "0.9.232+20261209.2fe7855", contract: CONTRACT, electron: ELECTRON };
 
-/** A signed bundle of `version` whose page says `text`, as the release publishes it. */
-const bundle = (version: string, text: string, contract = CONTRACT) => {
+/**
+ * A signed bundle of `version` whose page says `text`, as the release publishes it; a sequenced one (format 2) with
+ * `generation`.
+ */
+const bundle = (version: string, text: string, contract = CONTRACT, seq?: { generation: number; electron?: string }) => {
   const entries = [
     ["index.html", Buffer.from(`<html>${text}</html>`)],
     [`assets/index-${sha256(text).slice(0, 8)}.js`, Buffer.from(`render(${JSON.stringify(text)})`)],
@@ -30,13 +34,20 @@ const bundle = (version: string, text: string, contract = CONTRACT) => {
     sha256: sha256(archive),
     size: archive.length,
     files: Object.fromEntries(entries.map(([path, data]) => [path, sha256(data)])),
+    ...(seq === undefined ? {} : { generation: seq.generation, commit: sha256(text).slice(0, 40), electron: seq.electron ?? ELECTRON }),
   };
   return { manifest: signManifest(payload, KEY), archive, payload, asset: entries[1][0] };
 };
 
 /** A feed serving `published`, and the app's hot updates over a fresh store; `timers` holds what `later` was asked. */
 const setup = (root = mkdtempSync(join(tmpdir(), "renderer-hot-"))) => {
-  const feed: { manifest: Manifest | null; archives: Map<string, Uint8Array>; rollout: unknown } = { manifest: null, archives: new Map(), rollout: null };
+  const feed: { manifest: Manifest | null; archives: Map<string, Uint8Array>; rollout: unknown; withdrawn: Manifest | null; online: boolean } = {
+    manifest: null,
+    archives: new Map(),
+    rollout: null,
+    withdrawn: null,
+    online: true,
+  };
   const publish = (b: ReturnType<typeof bundle>) => {
     feed.manifest = b.manifest;
     feed.archives.set(`${FEED}/${b.payload.file}`, b.archive);
@@ -50,9 +61,20 @@ const setup = (root = mkdtempSync(join(tmpdir(), "renderer-hot-"))) => {
         store,
         running: () => RUNNING,
         feed: FEED,
-        json: (url) => Promise.resolve(url === `${FEED}/renderer.json` ? feed.manifest : url === `${FEED}/rollout.json` ? feed.rollout : null),
+        json: (url) =>
+          Promise.resolve(
+            !feed.online
+              ? null
+              : url === `${FEED}/renderer.json`
+                ? feed.manifest
+                : url === `${FEED}/rollout.json`
+                  ? feed.rollout
+                  : url === `${FEED}/renderer-withdrawn.json`
+                    ? feed.withdrawn
+                    : null,
+          ),
         bytes: (url) => {
-          const data = feed.archives.get(url);
+          const data = feed.online ? feed.archives.get(url) : undefined;
           return data === undefined ? Promise.reject(new Error("404")) : Promise.resolve(data);
         },
         log: (what) => void logs.push(what),
@@ -235,5 +257,186 @@ describe("a page's unsent work", () => {
     expect(heldBy(null, false)).toBe(true);
     // A broken bundle's page may never have loaded held.ts: the rollback still moves it.
     expect(heldBy(null, true)).toBe(false);
+  });
+});
+
+/** Takes `b` and lets a window run it until its trial ends: the last good page from then on. */
+const confirmed = async (t: ReturnType<typeof setup>, hot: RendererHot, b: ReturnType<typeof bundle>, window = 1) => {
+  t.publish(b);
+  await hot.check();
+  hot.pageStarted(window);
+  hot.pageReady(window);
+  for (const run of t.timers.splice(0)) run();
+  expect(hot.version()).toBe(b.payload.version);
+};
+
+describe("sequenced pages", () => {
+  it("go only forward by generation, whatever their version says, and never back to an unsequenced page", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    t.publish(bundle("0.9.240+20261212.aaaaaaa", "g5", CONTRACT, { generation: 5 }));
+    await hot.check();
+    expect(store.state.highest).toBe(5);
+    // Stale metadata: a higher build number but an older generation, the same generation again, an unsequenced page.
+    for (const b of [
+      bundle("0.9.250+20261212.bbbbbbb", "g4", CONTRACT, { generation: 4 }),
+      bundle("0.9.250+20261212.bbbbbbb", "g5 again", CONTRACT, { generation: 5 }),
+      bundle("0.9.250+20261212.ccccccc", "v1"),
+    ]) {
+      t.publish(b);
+      await hot.check();
+      expect(hot.version()).toBe("0.9.240+20261212.aaaaaaa");
+    }
+    // A lower build number with a higher generation is newer: the sequence is the page's own.
+    t.publish(bundle("0.9.239+20261212.ddddddd", "g6", CONTRACT, { generation: 6 }));
+    await hot.check();
+    expect(hot.version()).toBe("0.9.239+20261212.ddddddd");
+    // The high-water mark outlives the run.
+    expect(t.open().store.state.highest).toBe(6);
+  });
+
+  it("apply only over the exact shell: the same main and preload, and the same Electron", async () => {
+    for (const b of [
+      bundle("0.9.233+20261212.abcdef0", "other electron", CONTRACT, { generation: 1, electron: "39.2.2" }),
+      bundle("0.9.233+20261212.abcdef0", "other main", "d".repeat(64), { generation: 1 }),
+      bundle("0.9.232+20261212.abcdef0", "not past the app", CONTRACT, { generation: 1 }),
+    ]) {
+      const t = setup();
+      const { hot } = t.open();
+      t.publish(b);
+      await hot.check();
+      expect(hot.version()).toBeNull();
+    }
+  });
+
+  it("blame a failure on its archive, not its number: another archive under the same number still applies", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    t.publish(bundle("0.9.233+20261212.abcdef0", "broken", CONTRACT, { generation: 1 }));
+    await hot.check();
+    hot.pageStarted(1);
+    hot.pageFailed(1, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    t.publish(bundle("0.9.233+20261212.abcdef0", "fixed", CONTRACT, { generation: 2 }));
+    await hot.check();
+    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>fixed</html>");
+  });
+});
+
+describe("the last good page", () => {
+  it("is where a failing page goes back to, and stays there offline across relaunches", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    t.publish(bundle("0.9.234+20261212.bbbbbbb", "crashes", CONTRACT, { generation: 2 }));
+    await hot.check();
+    hot.pageStarted(2);
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBe(good.payload.version);
+    expect(hot.goingBack()).toBe(true);
+    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>good</html>");
+    // Offline: nothing from the feed, and the app starts on the last good page.
+    t.feed.online = false;
+    for (let launch = 0; launch < TRIAL_LAUNCHES + 1; launch++) {
+      const again = t.open();
+      await again.hot.check();
+      expect(again.hot.version()).toBe(good.payload.version);
+      expect(await text(await again.hot.serve("app://fleetd/index.html"))).toBe("<html>good</html>");
+    }
+  });
+
+  it("takes over from a page that never comes up in its launches, without a network", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    t.publish(bundle("0.9.234+20261212.bbbbbbb", "blank", CONTRACT, { generation: 2 }));
+    await hot.check();
+    t.feed.online = false;
+    for (let launch = 2; launch <= TRIAL_LAUNCHES; launch++) expect(t.open().hot.version()).toBe("0.9.234+20261212.bbbbbbb");
+    expect(t.open().hot.version()).toBe(good.payload.version);
+  });
+
+  it("goes when the app updates past it; the built-in page is then the way back", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    await confirmed(t, hot, bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 }));
+    const relaunch = new RendererStore(t.root, CERT);
+    expect(relaunch.launch(() => ({ ...RUNNING, version: "0.9.240+20261212.eeeeeee" }))).toBeNull();
+    expect(relaunch.state.good).toEqual([]);
+    expect(readdirSync(t.root)).toEqual(["state.json"]);
+  });
+
+  it("opens from a state an earlier app wrote, which names the page by its version", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "kept");
+    t.publish(b);
+    await hot.check();
+    const state = JSON.parse(readFileSync(join(t.root, "state.json"), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(t.root, "state.json"), JSON.stringify({ active: b.payload.version, confirmed: true, launches: 0, bad: [] }));
+    expect(state["active"]).not.toBe(b.payload.version);
+    const again = t.open();
+    expect(again.hot.version()).toBe(b.payload.version);
+  });
+});
+
+describe("a withdrawal", () => {
+  const withdraw = (t: ReturnType<typeof setup>, withdrawn: Array<string>, floor = 0, key = KEY) => {
+    t.feed.withdrawn = signWithdrawn({ withdrawn, floor }, key);
+  };
+
+  it("sends the windows back to the last good page without blaming the withdrawn one, and outlives the list", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    const bad = bundle("0.9.234+20261212.bbbbbbb", "withdrawn", CONTRACT, { generation: 2 });
+    await confirmed(t, hot, bad, 2);
+    withdraw(t, [bad.payload.sha256]);
+    await hot.check();
+    expect(hot.version()).toBe(good.payload.version);
+    expect(store.state.bad).toEqual([]);
+    // The feed drops the list, and still serves the withdrawn page: it never comes back, in this run or the next.
+    t.feed.withdrawn = null;
+    t.publish(bad);
+    await hot.check();
+    expect(hot.version()).toBe(good.payload.version);
+    const again = t.open();
+    await again.hot.check();
+    expect(again.hot.version()).toBe(good.payload.version);
+  });
+
+  it("goes back to the built-in page when the last good page is withdrawn too", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    withdraw(t, [good.payload.sha256]);
+    await hot.check();
+    expect(hot.version()).toBeNull();
+    expect(t.open().hot.version()).toBeNull();
+  });
+
+  it("raises the generation a page must pass to its floor", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    withdraw(t, [], 10);
+    t.publish(bundle("0.9.233+20261212.aaaaaaa", "below the floor", CONTRACT, { generation: 9 }));
+    await hot.check();
+    expect(hot.version()).toBeNull();
+    expect(store.state.highest).toBe(10);
+  });
+
+  it("counts only when it is signed", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    withdraw(t, [good.payload.sha256], 50, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    await hot.check();
+    expect(hot.version()).toBe(good.payload.version);
+    expect(store.state).toMatchObject({ highest: 1, revoked: [] });
   });
 });

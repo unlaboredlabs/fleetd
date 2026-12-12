@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { app, BrowserWindow, type WebContents } from "electron";
 import { asError } from "../shared/scrub";
 import type { AppLog } from "./applog";
-import { RELEASE_BUILD } from "./build";
+import { RELEASE_BUILD, SHELL_INPUTS } from "./build";
 import { contractOf } from "./renderer-bundle";
 import { HELD_QUESTION, heldBy, quietNow, RendererHot } from "./renderer-hot";
 import { RendererStore, type Running } from "./renderer-store";
@@ -61,7 +61,11 @@ export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
   const write = (what: string, error?: unknown) => log.write({ source: "main", what, ...(error === undefined ? {} : { error: asError(error) }) });
   let running: Running | null = null;
   const runningNow = (): Running =>
-    (running ??= { version: app.getVersion(), contract: contractOf({ main: import.meta.dirname, preload: join(import.meta.dirname, "../preload") }) });
+    (running ??= {
+      version: app.getVersion(),
+      contract: contractOf({ main: import.meta.dirname, preload: join(import.meta.dirname, "../preload") }),
+      electron: process.versions.electron,
+    });
   const store = new RendererStore(join(app.getPath("userData"), "renderer"), certificate);
   let launched = null;
   try {
@@ -69,7 +73,7 @@ export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
   } catch (error) {
     write("The window page this app took couldn't be opened; using its own", error);
   }
-  if (launched !== null) write(`Windows load the page of ${launched.payload.version}`);
+  if (launched !== null) write(`Windows load the page of ${launched.payload.version} over shell inputs ${SHELL_INPUTS}`);
   const hot = new RendererHot(
     {
       store,
@@ -96,7 +100,7 @@ export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
     asking.add(page.id);
     try {
       // Going back to the built-in page (a rollback or a pull) moves a page that never came up; else no hook holds.
-      const goingBack = hot.version() === null;
+      const goingBack = hot.goingBack();
       const answer = page.executeJavaScript(HELD_QUESTION).then(
         (said: unknown) => heldBy(said, goingBack),
         () => false,
