@@ -2325,6 +2325,9 @@
     "GatedRunSpec": {
       "description": "Stored with the approval and never changed: the human approves exactly these bytes.",
       "properties": {
+        "target": {
+          "$ref": "#/$defs/GatedTaskTarget"
+        },
         "argv": {
           "items": {
             "type": "string"
@@ -2363,6 +2366,30 @@
         "class",
         "reason",
         "timeoutSec"
+      ],
+      "type": "object"
+    },
+    "GatedTaskTarget": {
+      "properties": {
+        "confirmationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "machineName": {
+          "type": "string"
+        },
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "confirmationId",
+        "machineId",
+        "machineName",
+        "taskId"
       ],
       "type": "object"
     },

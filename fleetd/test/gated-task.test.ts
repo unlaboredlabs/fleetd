@@ -1,0 +1,181 @@
+// The real lead decoder, requests store, approval tool and linked-node handler, with two
+// synthetic computers and a recording executor. No process or service is started.
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, realpathSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { approvals } from "../src/hub/approvals/index.ts";
+import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
+import { chatItem } from "../src/hub/approvals/outcome.ts";
+import { canonical, kindRule } from "../src/hub/approvals/store.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { fakeNodePort } from "../src/hub/link/node_port.ts";
+import { approvalNotice } from "../src/hub/push/payload.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { taskCommand, type TaskFrame } from "../src/node/gated/target.ts";
+import type { SessionRow } from "../src/node/sessions/store.ts";
+import type { GatedRun } from "../src/node/wire.ts";
+import type { HumanRequest } from "../src/shared/contracts.ts";
+import { tempHome } from "./helpers.ts";
+import { nodeTurn, turnFor } from "./lead-input.ts";
+import { AT, key, kit, project } from "./work-kit.ts";
+
+const bot = { machineId: "home", projectId: "shop" };
+const writer = { machineId: "devbox", threadId: "writer" };
+const person = { personId: "p-ada", name: "Ada" };
+const human = key("operate", { human: true, person });
+const cmd = { argv: ["echo", "example"], class: "credential", reason: "Check the example" };
+let cleanup: () => void;
+afterEach(() => cleanup());
+
+function setup() {
+  const k = kit();
+  const { hub } = k;
+  const home = tempHome();
+  cleanup = () => { hub.shutdown.abort(); hub.db.close(); home.done(); };
+  const root = realpathSync(home.dir);
+  const cwd = join(root, "writer");
+  mkdirSync(cwd);
+  const { workspaceRoot } = project(hub, bot);
+  store(hub).machineUpsert({ machineId: writer.machineId, name: "Build computer", nodeVersion: "1", status: "online", lastSeenAt: AT });
+  store(hub).checkoutUpsert(bot, writer.machineId, "shop", root);
+  nodeTurn(hub, writer, ["run"]);
+  const worker = executors(hub).tracked(writer);
+  turnFor(hub, bot, person);
+  const lead = executors(hub).tracked;
+  executors(hub).tracked = (r) => r.machineId === writer.machineId && r.threadId === writer.threadId ? worker : lead(r);
+  const open = () => workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: "lead:home/shop" }).workstreamId;
+  const workstreamId = open();
+  const task = TaskRecords.create(hub.db.conn, { projectRef: bot, taskId: "", threadRef: writer, workstreamId, title: "Report", kind: "write", state: "running", attempt: 1, prompt: "Check", createdAt: AT });
+  const session = {
+    summary: { sessionId: writer.threadId, projectId: "shop", worktreePath: cwd },
+    local: { role: "worker", orderId: workstreamId, workspaceRoot: root, cwd, started: true, baseRef: "main", branch: "writer" },
+  } as SessionRow;
+  const ran: GatedRun[] = [];
+  const delivered: string[] = [];
+  const link = { online: true, capable: true, drop: false, unknown: false };
+  hub.area("node_port", () => fakeNodePort({
+    can: () => link.capable,
+    linkId: () => link.online ? "live" : undefined,
+    async request(machineId, frame) {
+      delivered.push(`${machineId}:${String(frame.t)}`);
+      if (frame.t === "gated_resume") return link.unknown ? { unknown: "lost" } : { exitCode: 0, outputTail: "recovered" };
+      if (frame.t === "gated_run") return { exitCode: 0, outputTail: "default" };
+      const result = await taskCommand({ ...frame, id: "pending" } as TaskFrame, { machineId, roots: [root] },
+        { session: () => session, project: () => ({ workspaceRoot: root }) }, async (command) => {
+          ran.push(command);
+          return { id: command.id, exitCode: 0, outputTail: "example", timedOut: false };
+        });
+      if (link.drop && frame.t === "gated_task_run") throw new Error("lost reply");
+      return result;
+    },
+  }));
+  registerLeadCalls(hub);
+  const a = approvals(hub);
+  const woke = Promise.withResolvers<HumanRequest>();
+  a.deps.hub.wakeRequest = async (r) => { woke.resolve(r); };
+  const ask = (extra = {}) => leadCalls(hub).answer(bot.machineId, { id: "test", cwd: workspaceRoot, threadId: "th-lead",
+    call: { op: "gated_task_run", ...cmd, taskId: task.taskId, workstreamId, ...extra } });
+  const pending = async () => {
+    const result = await ask();
+    if ("error" in result) throw new Error(result.error.message);
+    const requestId = String(result.result.requestId);
+    const request = a.get(requestId)!;
+    return { request, input: { requestId, decision: "approve", confirmationId: request.gated?.target?.confirmationId } };
+  };
+  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, wake: woke.promise };
+}
+
+test("the person sees the exact command and linked folder; a legacy app or downgraded hub cannot approve it", async () => {
+  const k = setup();
+  const { request, input } = await k.pending();
+  const { requestId } = request;
+  expect(request.gated).toMatchObject({ argv: cmd.argv, cwd: k.cwd, target: { machineId: "devbox", machineName: "Build computer", taskId: k.task.taskId } });
+  expect(chatItem(request)).toMatchObject({ machineId: "devbox", gated: request.gated });
+  expect(approvalNotice(request)[1]).toBe("review");
+  const raw = JSON.parse(k.hub.db.all<{ data: string }>("SELECT data FROM requests")[0]!.data);
+  expect(raw.gated).toBeUndefined();
+  expect(kindRule(canonical(raw))).toBeDefined();
+  expect(await k.refused(human, "approval_answer", { requestId, decision: "approve" })).toBe("invalid");
+  expect(await k.refused(human, "approval_answer", { ...input, confirmationId: "old" })).toBe("invalid");
+  expect(await k.refused(key("operate"), "approval_answer", input)).toBe("forbidden");
+  for (const machines of [["home"], ["devbox"]]) {
+    expect(await k.refused(key("operate", { human: true, person, machines }), "approval_answer", input)).toBe("forbidden");
+  }
+  expect(k.ran).toHaveLength(0);
+  await k.ok(human, "approval_answer", input);
+  expect(await k.wake).toMatchObject({ state: "ran", outputTail: "example", evidence: expect.stringContaining("on devbox") });
+  expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run"]);
+  expect(k.ran).toEqual([{ argv: cmd.argv, cwd: k.cwd, timeoutSec: 1800, requestId, id: "pending" }]);
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+});
+
+test("denial is final, even when the writer is offline", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.link.online = false;
+  await k.ok(human, "approval_answer", { requestId: input.requestId, decision: "deny" });
+  k.link.online = true;
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  expect(k.a.get(input.requestId)?.state).toBe("denied");
+  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
+});
+
+test("no arbitrary host, path, variables, other order, other bot or unsupported computer", async () => {
+  const k = setup();
+  for (const extra of [{ cwd: k.cwd }, { machineId: "home" }, { secretEnv: [] }, { workstreamId: k.open() }]) expect(await k.ask(extra)).toHaveProperty("error");
+  k.link.capable = false;
+  expect(await k.ask()).toHaveProperty("error");
+  k.link.capable = true;
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, projectRef: { ...bot, projectId: "other" } } });
+  expect(await k.ask()).toHaveProperty("error");
+  expect(k.delivered).toEqual([]);
+});
+
+test("offline, downgraded, moved and revoked targets cannot receive the approved command", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.link.online = false;
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  k.link.online = true;
+  k.link.capable = false;
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  k.link.capable = true;
+  TaskRecords.put(k.hub.db.conn, { task: { ...k.task, threadRef: { ...writer, machineId: "home" } } });
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  TaskRecords.put(k.hub.db.conn, { task: k.task });
+  k.hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(person.personId);
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
+});
+
+test("moving the folder after approval was requested fails closed on the node", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  renameSync(k.cwd, `${k.cwd}-old`);
+  mkdirSync(k.cwd);
+  await k.ok(human, "approval_answer", input);
+  expect((await k.wake).state).toBe("failed");
+  expect(k.ran).toHaveLength(0);
+});
+
+test("lost reply only asks the same computer for its result; reopening invalidates the first confirmation", async () => {
+  const k = setup();
+  const { input } = await k.pending();
+  k.link.drop = k.link.unknown = true;
+  await k.ok(human, "approval_answer", input);
+  expect((await k.wake).state).toBe("open");
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  expect(k.delivered).toEqual(["devbox:gated_task_target", "devbox:gated_task_run", "devbox:gated_resume"]);
+  expect(k.ran).toHaveLength(1);
+});
+
+test("plain commands still run on the lead computer", async () => {
+  const k = setup();
+  const r = await k.a.gatedRun(bot, { ...cmd, timeoutSec: 60 });
+  await k.ok(human, "approval_answer", { requestId: r.requestId, decision: "approve" });
+  expect((await k.wake).state).toBe("ran");
+  expect(k.delivered).toEqual(["home:gated_run"]);
+});

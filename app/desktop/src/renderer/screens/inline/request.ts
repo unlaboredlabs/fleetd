@@ -36,6 +36,7 @@ export const withRequest = (item: ChatItem, request: HumanRequest | undefined): 
     ...item,
     state: request.state,
     ...note,
+    ...(request.gated?.target === undefined ? {} : { gated: request.gated }),
     ...(request.exitCode === undefined ? {} : { exitCode: request.exitCode }),
     ...(request.outputTail === undefined ? {} : { outputTail: request.outputTail }),
     ...(request.answeredAt === undefined ? {} : { answeredAt: request.answeredAt }),
@@ -169,6 +170,7 @@ export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
 
 /** A command that can't be undone, a delete or a spend ask once more before they run. */
 export const needsConfirm = (item: CommandApprovalItem): boolean =>
+  item.gated?.target !== undefined ||
   item.gated?.class === "irreversible" ||
   (item.permission?.preview !== undefined && previewNeedsConfirm(item.permission.preview));
 

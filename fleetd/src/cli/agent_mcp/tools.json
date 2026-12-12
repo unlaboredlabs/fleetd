@@ -556,6 +556,62 @@
    }
   },
   {
+   "name": "gated_task_run",
+   "op": "gated_task_run",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Ask a person to approve this exact command in a running writer's working folder on its linked computer. Name the taskId and workstreamId from agents for this bot and order. No cwd, machine or secretEnv overrides. If unavailable, do not substitute gated_run.",
+   "inputSchema": {
+    "properties": {
+     "argv": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+     },
+     "class": {
+      "enum": [
+       "irreversible",
+       "money",
+       "credential"
+      ],
+      "type": "string"
+     },
+     "reason": {
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+     },
+     "timeoutSec": {
+      "default": 1800,
+      "maximum": 14400,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "workstreamId": {
+      "pattern": "^W[1-9][0-9]*$",
+      "type": "string"
+     },
+     "taskId": {
+      "pattern": "^T[1-9][0-9]*$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "argv",
+     "class",
+     "reason",
+     "workstreamId",
+     "taskId"
+    ],
+    "type": "object",
+    "additionalProperties": false
+   }
+  },
+  {
    "name": "decisions_search",
    "op": "decisions_search",
    "lead": true,
@@ -3337,6 +3393,38 @@
    "/workstreamId": {
     "expected": "a string",
     "pattern": "expected a string matching ^W[1-9][0-9]*$, got {got}"
+   }
+  },
+  "gated_task_run": {
+   "/argv": {
+    "expected": "a sequence"
+   },
+   "/argv/*": {
+    "expected": "a string"
+   },
+   "/class": {
+    "variants": [
+     "irreversible",
+     "money",
+     "credential"
+    ],
+    "expected": "string or map"
+   },
+   "/reason": {
+    "expected": "a string"
+   },
+   "/timeoutSec": {
+    "expected": "a JSON number",
+    "fraction": "expected an integer",
+    "range": "expected an integer between 1 and 14400"
+   },
+   "/workstreamId": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^W[1-9][0-9]*$, got {got}"
+   },
+   "/taskId": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^T[1-9][0-9]*$, got {got}"
    }
   },
   "decisions_search": {

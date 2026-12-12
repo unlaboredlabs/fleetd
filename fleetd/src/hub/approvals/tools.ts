@@ -21,7 +21,7 @@ export function register(tools: Registry): void {
       throw new ToolError("invalid", "approval_answer takes requestId and decision (approve or deny).");
     }
     const message = typeof input.message === "string" ? input.message : undefined;
-    const request = await approvals(hub).answer(who(caller), input.requestId, input.decision === "approve", message);
+    const request = await approvals(hub).answer(who(caller), input.requestId, input.decision === "approve", message, input.confirmationId);
     return { request };
   });
   tools.add("sign_in_dismiss", async (hub, caller, input) => {

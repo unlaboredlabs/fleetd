@@ -18,6 +18,7 @@ import { REFUSED, runCmdCheck } from "./cmd/index.ts";
 import { notRunResult } from "./cmd/refusal.ts";
 import { defaultNodeHome, isMachineId, readConfig, writeConfig, type NodeConfig } from "./config.ts";
 import { enrolAt, movedConfig, readRejoin } from "./rejoin.ts";
+import { taskCommand, type TaskFrame } from "./gated/target.ts";
 import { GatedRuns } from "./gated/index.ts";
 import { loadOrCreateBoxKey, loadOrCreateIdentity, type NodeBoxKey } from "./identity.ts";
 import { LeadRelay, leadSocketPath, serveLeadSocket, type LeadResultFrame, type LeadSocketHooks } from "./lead/index.ts";
@@ -80,7 +81,7 @@ const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, 
 export const CAPABILITIES = [
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
-  CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.HAS_FILE,
+  CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
   CAP.LANDED_LOG, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.CODEX, CAP.ONEPASSWORD,
   CAP.ONEPASSWORD_CARDS, CAP.CLAUDE_MODELS, CAP.PROVIDER_MODELS, CAP.MODEL_TEST, CAP.MODEL_TEST_SIGNIN, CAP.BUILD_BUN, CAP.VAULT, CAP.LAUNCH_AHEAD, CAP.REJOIN, CAP.MCP_TAILNET,
   CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN,
@@ -684,6 +685,14 @@ export async function startNode(
           return;
         }
         return ctx.send({ t: "secret_result", ...deliverSecret(deliver, secretsCtx) });
+      }
+      case "gated_task_target":
+      case "gated_task_run": {
+        const task = frame as TaskFrame;
+        const result = taskCommand(task, secretsCtx, config.runner || hasBox(task.threadId) ? undefined : sessions.store,
+          (command) => gated.run(command, ctx.hubId, secretsCtx));
+        void result.then((r) => ctx.send({ t: "gated_result", ...r }), logFailed(frame.t));
+        return;
       }
       case "gated_run":
         if (config.runner) return ctx.send({ t: "gated_result", id: String(frame.id ?? ""), exitCode: null, outputTail: "", timedOut: false, error: runnerNoCommands() });

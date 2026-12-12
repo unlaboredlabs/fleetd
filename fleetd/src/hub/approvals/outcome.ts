@@ -62,7 +62,7 @@ export function chatItem(r: HumanRequest): ChatItem {
   return strip({
     kind: "command_approval",
     requestId: r.requestId,
-    machineId: r.projectRef.machineId,
+    machineId: r.gated?.target?.machineId ?? r.projectRef.machineId,
     gated: r.gated,
     permission: r.permission,
     purchase: r.purchase,

@@ -1,5 +1,6 @@
 // A person's request as the store keeps it, without the database (store.ts numbers and stores them): what a new one
 // holds, a list's filter, its row's key order, the kind rule a reader holds it to, and the words for one already settled.
+import type { TaskRoute } from "./task_target.ts";
 import type {
   GatedRunSpec,
   HumanRequest,
@@ -20,6 +21,7 @@ export type NewRequest = {
   text: string;
   secret?: SecretRequest;
   gated?: GatedRunSpec;
+  taskRoute?: TaskRoute;
   permission?: ToolPermission;
   purchase?: Purchase;
   secureInput?: SecureInput;

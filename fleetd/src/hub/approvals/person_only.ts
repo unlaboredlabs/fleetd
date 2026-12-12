@@ -12,7 +12,7 @@ export const pays = (program: string) => PAYMENT_CLIS.includes(program.split("/"
  * tool of an MCP server, and a command that spends. A checker or a YOLO mode must leave these to the person.
  */
 export function personOnly(r: HumanRequest): boolean {
-  if (r.purchase || r.secureInput) return true;
+  if (r.gated?.target || r.purchase || r.secureInput) return true;
   if (r.permission?.preview?.action === "spend") return true;
   return !!r.gated && (r.gated.class === "money" || pays(r.gated.argv[0] ?? ""));
 }

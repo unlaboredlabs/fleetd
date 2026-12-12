@@ -22,6 +22,7 @@ import {
   NodeCommandError,
   type PendingPermission,
 } from "./ports.ts";
+import { checkedTaskRun } from "./task_target.ts";
 import { Requests } from "./store.ts";
 
 /** A node that keeps an approved command's result for a `gated_resume` (node_link.rs `CAP_GATED_RESUME`). */
@@ -181,6 +182,10 @@ export function hooksFilled(hub: Hub, base: ApprovalHooks): ApprovalHooks {
 export function hubDeps(hub: Hub): ApprovalsDeps {
   const deps: ApprovalsDeps = {
     requests: new Requests(hub.db),
+    prepareTask(request, route, personId) {
+      const input = checkedTaskRun(hub, request, route, personId);
+      return async () => gatedOutcome(await nodePort(hub).request(input.machineId, { ...input, t: "gated_task_run" }));
+    },
     nodes: linkNodes(hub),
     hub: storeHub(hub, async (r) => {
       try {

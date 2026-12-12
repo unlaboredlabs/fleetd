@@ -30,7 +30,7 @@ describe("agent-mcp", () => {
     ]);
     const lead = names("lead");
     for (const tool of [
-      "spawn_agent", "message_agent", "agents", "stop_agent", "request_secret", "decide", "brief", "close", "gated_run",
+      "spawn_agent", "message_agent", "agents", "stop_agent", "request_secret", "decide", "brief", "close", "gated_run", "gated_task_run",
       "remember", "forget", "memory_read", "nudge", "checklist", "skill_install", "skill_save", "project_message",
       "factory_status", "chat_search", "chat_read", "confirm_step", "review_read", "chat_file", "publish_artifact",
       "artifact_read", "attachment_read",

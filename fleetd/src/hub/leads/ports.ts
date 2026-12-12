@@ -2,6 +2,7 @@
 // executor's launch and send, the node's one-lead mode, open requests and decisions, and the hooks of later areas
 // (tasks, usage, train, work). Launch and send stay Rust's `Unwired` until the leads start sets them on
 // `leadWiring(hub)` (wiring.ts); the reads are wired to the stores they read.
+import { readRequest } from "../approvals/store.ts";
 import type { Decision, HumanRequest, ProjectRef, ThreadRef, UsageParked } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
@@ -98,7 +99,7 @@ export function openRequests(hub: Hub, r: ProjectRef | undefined, limit: number)
         : "SELECT data FROM requests WHERE state = 'open' ORDER BY n DESC LIMIT ?2",
       [r ? `${r.machineId}/${r.projectId}` : null, Math.max(limit, 1)],
     )
-    .map((row) => JSON.parse(row.data) as HumanRequest);
+    .map((row) => readRequest(row.data).request);
 }
 
 /** Global, project and every workstream-scoped decision in the project. */

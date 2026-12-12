@@ -1089,6 +1089,8 @@ export type AppServerMessage = {
 };
 
 export type ApprovalAnswerInput = {
+  /** Required to approve a command in a linked agent's folder. */
+  confirmationId?: string;
   decision: ApprovalDecision;
   /** A denial's reason, passed to the lead. */
   message?: string;
@@ -4031,12 +4033,21 @@ export type GatedClass = "irreversible" | "money" | "credential";
 
 /** Stored with the approval and never changed: the human approves exactly these bytes. */
 export type GatedRunSpec = {
+  /** A linked agent's verified computer. Only a client showing this target can approve. */
+  target?: GatedTaskTarget;
   argv: string[];
   class: GatedClass;
   cwd?: string;
   reason: string;
   secretEnv?: SecretEnvEntry[];
   timeoutSec: number;
+};
+
+export type GatedTaskTarget = {
+  confirmationId: string;
+  machineId: MachineId;
+  machineName: string;
+  taskId: TaskId;
 };
 
 /** Where a repo's merges are read from. */
