@@ -201,6 +201,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     console.warn(`vault: variables not brought up to date before a launch: ${(error as Error).message}`);
   }
   if (options.exactReview && !link(hub).can(m, CAP_EXACT_REVIEW)) {
+    if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
   }
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);

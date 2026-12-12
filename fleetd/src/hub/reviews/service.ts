@@ -33,6 +33,7 @@ export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased } from "./ca
 export const REVIEWS_BY = "hub:reviews";
 /** The start of a Change's `lastError` while must-fix findings on its patch hold it in review until a new head. */
 export const BLOCKED = "waiting for a new head: ";
+const NO_WRITER = "No writer for this PR. Choose fix to take responsibility for arranging the fix, or request an independent recheck.";
 const LANDED_MAX = 100;
 
 /** Hard round limit before stopping and asking via `needs-you` (`review_choose`). */
@@ -226,7 +227,7 @@ export class Reviews implements ReviewGate {
   private approved(change: Change, run = runOf(this.db, change.changeId)): ChangeReview[] | undefined {
     if (!change.patchId || getCouncil(this.db, change.changeId)?.needsYou) return;
     if (this.override(change)) return [{ taskId: "merge-as-is", prHeadSha: change.headSha, patchId: change.patchId, blocking: 0, nonBlocking: 0 }];
-    if (!run || run.patchId !== change.patchId || run.pending || !run.slots.length || !run.settled || openFindings(run).length) return;
+    if (!run || run.headSha !== change.headSha || run.patchId !== change.patchId || run.pending || !run.slots.length || !run.settled || openFindings(run).length) return;
     const reviews: ChangeReview[] = [];
     for (const slot of run.slots) {
       if (!slot.taskId || slot.failure || !slot.reportId) return;
@@ -274,7 +275,8 @@ export class Reviews implements ReviewGate {
     const below = dropped.at(-1) ?? fromBase;
     const approvedDiff = await github.diff(repo, below, fromHead);
     const now = await github.diff(repo, ownBase, change.headSha);
-    const moved = await github.diff(repo, fromBase, ownBase);
+    if (!approvedDiff.startsWith("diff --git ") || !now.startsWith("diff --git ")) return undefined;
+    const moved = fromBase === ownBase ? "" : await github.diff(repo, fromBase, ownBase);
     const outcome = await carryOutcome(compare(approvedDiff, now, moved), own.commits.length, rev.commits.length, dropped.length, async () =>
       (await github.patchIdFrom(repo, below, fromHead)) === patchId,
     );
@@ -283,7 +285,7 @@ export class Reviews implements ReviewGate {
 
   private async carry(change: Change, run: Run): Promise<boolean> {
     if (!run.settled || !this.approved({ ...change, patchId: run.patchId, headSha: run.headSha }, run) || openFindings(run).length) return false;
-    if (run.patchId === change.patchId) return true;
+    if (run.headSha === change.headSha) return false;
     let compared;
     try {
       compared = await this.classify(change, change.patchId!, run);
@@ -301,16 +303,40 @@ export class Reviews implements ReviewGate {
     return true;
   }
 
+  /** A reopened PR has a new Change. Inherit only its outstanding claims, never approvals, choices or another bot's work. */
+  private priorChange(change: Change): string | undefined {
+    return this.db.query<{ id: string }, [string, number, string, string, number]>(
+      `SELECT 'X' || c.n AS id FROM changes c
+       WHERE c.repo = ? AND c.pr_number = ? AND c.machine_id = ? AND c.project_id = ? AND c.n < ?
+         AND (EXISTS (SELECT 1 FROM review_councils WHERE change_id = 'X' || c.n AND plan IS NOT NULL)
+           OR EXISTS (SELECT 1 FROM review_rounds WHERE change_id = 'X' || c.n)
+           OR EXISTS (SELECT 1 FROM review_tasks WHERE change_id = 'X' || c.n))
+       ORDER BY c.n DESC LIMIT 1`,
+    ).get(change.repo, change.prNumber, change.projectRef.machineId, change.projectRef.projectId, Number(change.changeId.slice(1)))?.id;
+  }
+
   /** A reported claim survives a superseding push, even if the remaining reviewers never got to report. */
   private prior(change: Change, run?: Run): StoredFinding[] {
+    let id = change.changeId;
+    if (!run && !this.db.query(`SELECT 1 FROM review_rounds WHERE change_id = ?1
+        UNION ALL SELECT 1 FROM review_tasks WHERE change_id = ?1 LIMIT 1`).get(id)) {
+      const previous = this.priorChange(change);
+      if (!previous) return [];
+      id = previous;
+      run = runOf(this.db, id);
+    }
     if (run?.settled) return openFindings(run);
-    const rounds = listRounds(this.db, change.changeId);
+    const rounds = listRounds(this.db, id);
     const last = rounds.at(-1);
     const earlier = run?.earlier ?? last?.findings.filter(f => f.bucket === "must") ?? [];
-    const rows = this.db.query<{ task_id: string; data: string; model: string | null }, [string]>(
+    // A settled legacy round supersedes the raw verdicts it adjudicated. Only reports
+    // from an unfinished later round can add claims to that last authoritative set.
+    const rows = this.db.query<{ task_id: string; data: string; model: string | null }, [string, number | null]>(
       `SELECT t.task_id, v.data, t.model FROM review_tasks t JOIN review_verdicts v ON t.task_id = v.task_id
        WHERE t.change_id = ? AND t.role NOT IN ('resolved','superseded') AND COALESCE(t.lane,'') != 'check' AND (t.head_sha IS NULL OR v.sha = t.head_sha)
-       ORDER BY v.n`).all(change.changeId);
+         AND (?2 IS NULL OR (v.at_ms > ?2 AND NOT EXISTS (
+           SELECT 1 FROM review_rounds r WHERE r.change_id = t.change_id AND r.head_sha = v.sha AND r.at_ms >= v.at_ms)))
+       ORDER BY v.n`).all(id, run ? null : last?.atMs ?? null);
     const claims = rows.flatMap(r => {
       const v: ReviewVerdict = JSON.parse(r.data);
       const findings = v.findings ?? (v.blocking ? [{ severity: "blocking" as const, claim: v.summary }] : []);
@@ -461,7 +487,12 @@ export class Reviews implements ReviewGate {
       if (pending.kind === "dispute") {
         const error = groupError(groups, openFindings(run));
         if (error) throw new ToolError("invalid", error);
-        if (action === "fix") run.groups = groups;
+        if (action === "fix") {
+          run.groups = groups;
+          // A PR from outside the bot has no writer. Only an explicit lead acknowledgement
+          // transfers responsibility for arranging the fix; a wake alone is not delivery.
+          if (!change.taskId) run.sent = true;
+        }
         else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason);
         else throw new ToolError("invalid", "Send all open findings for a fix or give a reason to recheck.");
       } else {
@@ -490,10 +521,11 @@ export class Reviews implements ReviewGate {
       })();
       await this.cancel(change, stopped);
       if (!this.current(change)) return { next: "The PR changed. The train will review the new head." };
-      this.note(change.changeId, `Lead chose ${action}.${reason ? ` ${redact(oneLine(reason, 300))}` : ""}`);
+      const handoff = action === "fix" && !change.taskId;
+      this.note(change.changeId, handoff ? `${BLOCKED}the lead is arranging a fix` : `Lead chose ${action}.${reason ? ` ${redact(oneLine(reason, 300))}` : ""}`);
       await this.evaluate(change.changeId);
       this.train.kick(change.repo);
-      return { next: "The train continues the review. No action needed unless another request arrives." };
+      return { next: handoff ? "Arrange a fix for all open findings. The train will review the new head." : "The train continues the review. No action needed unless another request arrives." };
     });
   }
 
@@ -516,16 +548,26 @@ export class Reviews implements ReviewGate {
       council.line = "Waiting for the lead to answer a review question.";
       council.short = "Waiting for lead";
     }
+    if (run.sent && !change.taskId && council.verdict === "fixing") council.line = "The lead is arranging a fix for the open findings.";
     setSnapshot(this.db, change.changeId, council, this.nowMs());
     return council;
+  }
+
+  private handoff(change: Change, run: Run, why: string) {
+    this.request(run, "dispute", why);
+    this.db.transaction(() => {
+      this.save(change, run);
+      this.snapshot(change, run);
+      this.train.records.note(change.changeId, NEEDS_YOU_PREFIX + why);
+    })();
+    this.notify(change, run.pending!.request, `Read review_read, then answer with review_plan. ${why}`);
   }
 
   private async send(change: Change, run: Run) {
     const fixes = openFindings(run);
     const author = change.taskId;
     if (!author) {
-      this.note(change.changeId, `${BLOCKED}the author must address ${fixes.length} findings.`);
-      await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, "No writer for these blockers. Read review_read and arrange the fix."));
+      return this.handoff(change, run, NO_WRITER);
     } else {
       const grouped = run.groups?.map(g => `One fix for ${g.ids.join(", ")}.`).join("\n") ?? "";
       const summary = fixes.map(f => `${f.id}: ${findingText(asFinding(f), undefined, f.by)}`).join("\n\n");
@@ -536,9 +578,7 @@ export class Reviews implements ReviewGate {
       this.note(change.changeId, `${BLOCKED}review found ${fixes.length} must-fix at ${short(run.headSha)}; sent to ${author}`);
       const failed = await tellWriter(this.train, change, author, message, REVIEWS_BY);
       if (failed) {
-        this.request(run, "dispute", `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`);
-        this.save(change, run);
-        return;
+        return this.handoff(change, run, `Could not send blockers to writer: ${redact(oneLine(failed, 300))}`);
       }
     }
     run.sent = true;
@@ -557,11 +597,11 @@ export class Reviews implements ReviewGate {
     try { await this.screens.start(change, patchId); }
     catch (error) { console.warn(`reviews: screen check not started: ${error}`); return { kind: "pending" }; }
     let run = runOf(this.db, id);
-    if (run && run.patchId !== patchId && !this.override(change)) await this.carry(change, run);
+    if (run && run.headSha !== change.headSha && !this.override(change)) await this.carry(change, run);
     if (!this.current(change)) return { kind: "pending" };
     const approved = this.approved(change, run);
     if (approved) return this.unlessHeld(change, { kind: "ready", reviews: approved });
-    if (run?.settled && !run.pending && !openFindings(run).length && run.patchId === patchId) {
+    if (run?.settled && !run.pending && !openFindings(run).length && run.headSha === change.headSha && run.patchId === patchId) {
       // A late legacy update invalidated an approval. Preserve its claims; never trust a cached clean snapshot.
       delete run.settled;
       run = await this.begin(change, run);
@@ -587,6 +627,8 @@ export class Reviews implements ReviewGate {
             if (must.length && round.round >= MAX_ROUNDS + (record?.extraRounds ?? 0)) {
               const why = `${must.length} must-fix findings still open after ${round.round} rounds.`;
               setNeedsYou(this.db, id, { limit: "rounds", why, patchId, headSha: change.headSha, atMs: this.nowMs() }, this.nowMs());
+            } else if (must.length && !change.taskId) {
+              this.request(run!, "dispute", NO_WRITER);
             } else if (must.length && (disputed || must.length > 1 || reports.some(v => !v.findings.some(f => f.severity === "blocking" && !f.outOfScope) && !v.resolved?.some(a => a.status === "open")))) {
               this.request(run!, "dispute", "Reviewers reported open issues. Group duplicates, send all for fixes or ask for an evidence-based recheck.");
             }
@@ -613,7 +655,7 @@ export class Reviews implements ReviewGate {
     if (!run.settled) return { kind: "pending" };
     if (openFindings(run).length) {
       if (!run.sent) await this.send(change, run);
-      return { kind: "blocked" };
+      return run.pending ? { kind: "pending" } : { kind: "blocked" };
     }
     const reviews = this.approved(change, run);
     return reviews ? this.unlessHeld(change, { kind: "ready", reviews }) : { kind: "pending" };
@@ -698,7 +740,8 @@ export class Reviews implements ReviewGate {
       }
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
       const run = runOf(this.db, change.changeId);
-      if (choice === "merge" && (!run?.settled || run.pending || run.headSha !== change.headSha || run.patchId !== patchId ||
+      if (choice === "merge" && (!change.patchId || !run?.settled || run.pending || run.headSha !== change.headSha || run.patchId !== patchId ||
+          (rec?.needsYou && (rec.needsYou.headSha !== change.headSha || rec.needsYou.patchId !== patchId)) ||
           !openFindings(run).length || (isOverride && (rec?.choice?.headSha !== change.headSha || rec.choice.patchId !== patchId)))) {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }

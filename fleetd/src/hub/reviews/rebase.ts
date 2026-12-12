@@ -8,9 +8,9 @@ export type Rebase = { kind: "unchanged" } | { kind: "conflicts"; files: string[
 type Block = { old: [number, number]; neu: [number, number]; body: string[] };
 type File = { header: string[]; blocks: Block[] };
 
-/** Rust's `str::lines`: split on \n, a trailing \r dropped, no last empty line. */
+/** Preserve every byte of hunk content, including a trailing carriage return. */
 function lines(text: string): string[] {
-  const out = text.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+  const out = text.split("\n");
   if (out.at(-1) === "") out.pop();
   return out;
 }

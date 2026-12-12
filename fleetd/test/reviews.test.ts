@@ -144,7 +144,7 @@ test("reviewPrompt lists earlier must-fixes even on a fresh review without a pri
   expect(prompt).toContain("M1: `a.ts:1`: leaks the key");
 });
 
-test("a PR blocked by findings starts a fresh review when main is merged into it with the same patch id, while non-blocked PRs keep patch-id dedupe", async () => {
+test("a PR blocked by findings starts a fresh review when main is merged into it with the same patch id, and only verified unchanged rebases carry approval", async () => {
   const { k, reviews } = lab();
   const report = async (taskId: string, sha: string, findings: unknown[], resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
     const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
@@ -183,7 +183,7 @@ test("a PR blocked by findings starts a fresh review when main is merged into it
   await k.settle();
   expect(k.change(15).state).toBe("merged");
 
-  // 2. Non-blocked PRs (in-flight review and approved ready PR) keep patch-id dedupe when main is merged in.
+  // 2. In-flight verdicts cannot carry. A completed review can carry after comparing the diff.
   k.pr(16, "fleetd/T16-b", { "b.md": "b\n" });
   const c2 = await k.enqueue(16);
   const spawnsAfterPr16 = k.host.spawns.length;
@@ -195,7 +195,7 @@ test("a PR blocked by findings starts a fresh review when main is merged into it
 
   await k.train.step("acme/storefront");
   expect(k.change(16).headSha).toBe(inFlightHead2);
-  expect(k.host.spawns.length).toBe(spawnsAfterPr16);
+  expect(k.host.spawns.length).toBe(spawnsAfterPr16 + 1);
 
   // Clean verdict approves PR #16; another main merge on the ready PR also keeps patch-id dedupe and merges without re-review.
   await report("T52", c2.headSha, []);

@@ -369,3 +369,91 @@ test("a late unrelated verdict cannot hide the bound reports or replace open cla
   expect(openBlocking(l.k.db, current.prUrl)).not.toContain("obsolete report");
   expect(l.reviews.gateReady(current)).toBe(false);
 });
+
+
+test("revision: a Python indentation change keeps git patch-id but cannot inherit an approval", async () => {
+  const l = lab();
+  l.k.host.picked.length = 1;
+  const push = (indent: string) => l.k.pr(32, "fleetd/T32-a", { "x.py": `def update(can_edit):\n    if can_edit:\n        validate()\n${indent}save()\n` });
+  push("        ");
+  const first = await l.k.enqueue(32);
+  await l.report("T50");
+  expect(l.change().state).toBe("ready");
+  push("    ");
+  await l.k.settle();
+  const moved = l.change();
+  expect(moved.headSha).not.toBe(first.headSha);
+  expect(moved.patchId).toBe(first.patchId);
+  expect(moved.state).toBe("reviewing");
+  expect(l.reviews.gateReady(moved)).toBe(false);
+  expect(l.k.host.spawns).toHaveLength(2);
+  await l.report("T51", [bug("unauthorized save")]);
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+});
+
+test("revision: closing and reopening a PR at the same head preserves claims but not approval", async () => {
+  const l = lab();
+  l.k.host.picked.length = 1;
+  const c = await l.start();
+  await l.report("T50", [bug("lost refund")]);
+  l.k.gh.pulls.get(32)!.state = "closed";
+  await l.k.train.step(REPO);
+  l.k.gh.pulls.get(32)!.state = "open";
+  const reopened = await l.k.enqueue(32);
+  expect(reopened.changeId).not.toBe(c.changeId);
+  expect(reopened.headSha).toBe(c.headSha);
+  expect(runOf(l.k.db.conn, reopened.changeId)?.earlier).toMatchObject([{ id: "M1", claim: "lost refund", evidence: "trace: lost refund" }]);
+  await l.report("T51");
+  expect(l.reviews.gateReady(reopened)).toBe(false);
+});
+
+test("revision: the latest settled legacy round supersedes older raw blockers at cutover", async () => {
+  const l = lab();
+  l.k.host.picked.length = 1;
+  const c = await l.start();
+  await l.report("T50", [bug("Saving loses data on network failure")]);
+  l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
+  await l.k.train.step(REPO);
+  await l.report("T51", [], [{ id: "M1", status: "fixed", why: "retry now saves" }]);
+  l.k.db.conn.query("UPDATE review_tasks SET role = 'panel' WHERE change_id = ?").run(c.changeId);
+  l.k.db.conn.query("UPDATE review_councils SET plan = NULL WHERE change_id = ?").run(c.changeId);
+  l.k.host.assignedReviewers = () => undefined;
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(l.run().pending?.kind).toBe("plan");
+  expect(l.run().earlier).toEqual([]);
+});
+
+test("revision: the lead can find its pending decision past 200 newer Changes without reading another bot", async () => {
+  const l = lab();
+  l.k.host.assignedReviewers = () => undefined;
+  const c = await l.start();
+  for (let i = 1; i <= 201; i++) l.k.train.records.create({ ...c, prNumber: 100 + i, prUrl: `https://github.com/${REPO}/pull/${100+i}`, state: "merged" });
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
+  for (const pr of [c.prUrl, "#32", undefined]) {
+    expect(reviewRead(hub, lead, { pr }).prs).toMatchObject([{ pr: c.prUrl, decision: { request: l.run().pending!.request } }]);
+  }
+  expect(() => reviewRead(hub, { ...lead, projectRef: { ...PROJECT, projectId: "other" } }, { pr: c.prUrl })).toThrow("not one of");
+});
+
+for (const missing of [true, false]) {
+  test(`revision: ${missing ? "external PR" : "failed writer send"} leaves a durable lead handoff, not a sent claim`, async () => {
+    const l = lab();
+    l.k.host.picked.length = 1;
+    const c = await l.start();
+    if (missing) l.k.train.records.put({ ...c, taskId: undefined });
+    else l.k.host.messageTask = async () => { throw new Error("offline writer"); };
+    const calls: unknown[] = [];
+    l.k.host.wakeLead = async (_project, _line, startIfAbsent?: "review") => { calls.push(startIfAbsent); };
+    await l.report("T50", [bug("payment doubled")]);
+    expect(l.run().sent).not.toBe(true);
+    expect(l.run().pending?.kind).toBe("dispute");
+    expect(getCouncil(l.k.db.conn, c.changeId)?.snapshot?.short).toBe("Waiting for lead");
+    expect(l.change().lastError).toContain("held: needs you:");
+    l.restart();
+    await l.reviews.again(l.change());
+    expect(calls).toEqual(["review", "review"]);
+    expect(l.reviews.gateReady(l.change())).toBe(false);
+  });
+}

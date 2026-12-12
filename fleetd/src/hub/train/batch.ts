@@ -79,7 +79,7 @@ function ownJudged(runs: CheckRun[], fast: Fast | undefined, batch: string[]): C
 }
 
 /** A clean review is bound to the Change's current patch: nothing else lets the train take it. */
-export const reviewed = (c: Change) => c.patchId !== undefined && c.reviews.some((r) => r.blocking === 0 && r.patchId === c.patchId);
+export const reviewed = (c: Change) => c.patchId !== undefined && c.reviews.some((r) => r.blocking === 0 && r.patchId === c.patchId && r.prHeadSha === c.headSha);
 
 /**
  * The batch PR a Change landed in. `found`: read back from GitHub after a restart or a failed call, the batch PR's base
@@ -432,7 +432,7 @@ export function rereviewing(t: Train, change: Change): boolean {
     change.state === "reviewing" &&
     !t.overdueReview(change) &&
     change.patchId !== undefined &&
-    change.reviews.some((r) => r.blocking === 0 && r.patchId !== change.patchId) &&
+    change.reviews.some((r) => r.blocking === 0 && (r.patchId !== change.patchId || r.prHeadSha !== change.headSha)) &&
     t.gateRereview(change)
   );
 }

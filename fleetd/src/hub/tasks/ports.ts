@@ -456,6 +456,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       await refreshServed(hub, { waitMs: SERVED_SPAWN_WAIT_MS });
     },
     checkReviewResume: (task, thread) => {
+      if (!ex().isConnected(thread.machineId)) throw PortError.offline(thread.machineId);
       const slot = assignedReviewer(hub, { reviewTask: task.taskId, profile: task.profile ?? "" });
       if (slot && !link(hub).can(thread.machineId, CAP_EXACT_REVIEW)) {
         throw new PortError(false, "Update the node before resuming the assigned review.");

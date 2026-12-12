@@ -175,3 +175,17 @@ test("assigned reviews require a capable node and confirmation of the exact tupl
   reply(call, { kind: "launched", summary: summary((call.call as SessionLaunch).sessionId, { model: options.model[0], effort: "low" }) });
   await expect(attempt).rejects.toThrow("did not confirm");
 });
+
+
+test("a review node disconnecting before launch remains a retryable transport failure", async () => {
+  const { hub, ex, calls } = await node();
+  const original = found.beforeLaunch;
+  try {
+    link(hub).can = m => ex.isConnected(m);
+    found.beforeLaunch = async () => { ex.detach("devbox"); };
+    await expect(launch(hub, "devbox", input("disconnected"), {
+      exactReview: true, model: ["claude-opus-5-5", "high"],
+    })).rejects.toMatchObject({ kind: "not_connected" });
+    expect(calls.some(c => c.call.op === "launch")).toBe(false);
+  } finally { found.beforeLaunch = original; }
+});

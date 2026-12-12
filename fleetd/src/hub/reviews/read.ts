@@ -1,7 +1,7 @@
 // `review_read`: an author reads every finding of its PRs' latest reviews,
 // whole, and people's reviews on GitHub still open on them (people.ts), and of any other PR of its project it names (one it builds on), a reviewer those of the one PR it reviews, and
 // a lead its project's. Read-only; another project's PR is refused, and so is any PR but its own for a reviewer.
-import type { Task } from "../../shared/contracts.ts";
+import type { Change, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { redact } from "../../shared/redact.ts";
 import type { Hub } from "../api/hub.ts";
@@ -31,7 +31,13 @@ type PrReviews = { pr: string; open?: StoredFinding[]; decision?: unknown; revie
 export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown }): { prs: PrReviews[]; next?: string } {
   const task = caller.agent.kind === "task" ? caller.agent.taskId : undefined;
   const picked = typeof call.pr === "string" ? call.pr.trim() : undefined;
-  const { prs: mine, reviewer } = callerPrs(hub, caller, task, picked !== undefined);
+  // The PR list is paged; an old pending decision must still be readable by URL, number, or in the queue.
+  const parsed = picked && parsePrUrl(`https://${prKey(picked)}`);
+  const number = parsed ? parsed.number : picked && /^#?\d+$/.test(picked) ? Number(picked.replace("#", "")) : undefined;
+  const changes = Number.isSafeInteger(number) || (picked === undefined && !task)
+    ? new ChangeRecords(hub.db).forReview(caller.projectRef, number, parsed ? parsed.repo : undefined)
+    : projectChanges(hub, caller.projectRef);
+  const { prs: mine, reviewer } = callerPrs(hub, caller, task, picked !== undefined, changes);
   let prs = mine;
   if (picked !== undefined) {
     prs = mine.filter((pr) => names(picked, pr));
@@ -44,7 +50,6 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
       );
     }
   }
-  const changes = projectChanges(hub, caller.projectRef);
   const out: { prs: PrReviews[]; next?: string } = {
     prs: prs.map((pr) => {
       const people = openOf(hub.db.conn, pr).map(peopleFinding);
@@ -80,9 +85,8 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
  * project's in the merge queue. With `all`, a lead and an author get every PR the project knows too, after an author's
  * own; a reviewer still gets only the PR it reviews.
  */
-function callerPrs(hub: Hub, caller: LeadCaller, task: string | undefined, all: boolean): { prs: string[]; reviewer: boolean } {
+function callerPrs(hub: Hub, caller: LeadCaller, task: string | undefined, all: boolean, changes: Change[]): { prs: string[]; reviewer: boolean } {
   const project = caller.projectRef;
-  const changes = projectChanges(hub, project);
   const prs: string[] = [];
   if (task !== undefined) {
     const own = readTask<Task>(hub.db.conn, task);
