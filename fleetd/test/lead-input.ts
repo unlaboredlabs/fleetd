@@ -9,12 +9,13 @@ import { LeadRecords, threadOf } from "../src/hub/leads/records.ts";
 import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../src/shared/contracts.ts";
 import type { RunInfo, SessionSummary } from "../src/shared/sessions.ts";
 
-export function nodeTurn(hub: Hub, thread: ThreadRef, running: string[], queued: string[] = []) {
+export function nodeTurn(hub: Hub, thread: ThreadRef, running: string[], queued: string[] = [], legacy = false) {
   const state = newShellState();
   const now = new Date(hub.clock.now()).toISOString();
   const session = { sessionId: thread.threadId, projectId: "shop", title: "Lead", model: "test", effort: "low", runtimeMode: "full-access", createdAt: now, updatedAt: now } as SessionSummary;
   const runs = [...running, ...queued].map((id, i): RunInfo => ({ id, ordinal: i + 1, status: i < running.length ? "running" : "queued" }));
   settle(session, runs, now);
+  if (legacy) delete session.turnRunIds;
   applyMachineEvent(state, 1, { type: "session_updated", ...session }, { machineId: thread.machineId, now, stored: new Map(), baseline: false });
   executors(hub).tracked = (r) => r.machineId === thread.machineId ? state.threads.get(r.threadId) : undefined;
 }

@@ -87,6 +87,19 @@ for (const [first, second] of [[admin, member], [member, admin]] as const) {
   });
 }
 
+test("an older node can identify a lone input but cannot vouch for overlapping runs", async () => {
+  const { hub, say, guard, open } = setup();
+  const a = await say(admin);
+  const b = await say(member);
+  nodeTurn(hub, thread, [a], [], true);
+  expect(guard).not.toThrow();
+  nodeTurn(hub, thread, [a, b], [], true);
+  expect(guard).toThrow("admins");
+  expect(open).toThrow("no clear requester");
+  nodeTurn(hub, thread, [b], [], true);
+  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(member);
+});
+
 test("unknown or removed senders cannot open personal orders or write another person's memory", async () => {
   const { hub, say, guard } = setup();
   registerLeadCalls(hub);
