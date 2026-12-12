@@ -46,6 +46,13 @@ describe("order to merge", () => {
     expect(trendOf(data, columns)).toBeUndefined();
   });
 
+  it("does not claim a direction when an older hub omits the prior timed count", () => {
+    const lead = answer().tiles.orderToMerged;
+    delete lead.previousN;
+    delete lead.previousTrend;
+    expect(direction({ ...lead, medianMs: 7_200_000, previousMedianMs: 3_600_000 })).toBe("1h last period · Sample size unknown");
+  });
+
   it("keeps partial endpoints, whole units and days-long spikes without flattening the median", () => {
     const data = answer();
     const first = columnsOf(data.days)[0];

@@ -1,24 +1,10 @@
 // Calendar buckets are anchored to the start of each period. Never pool percentiles or treat a clipped
 // detail list as a sample: the omitted changes are precisely the older part of the trend.
-import type { MetricsGetOutput, MetricsMerge, OrderToMergedTile } from "../../../shared/contracts";
+import type { MetricsGetOutput, MetricsMerge, OrderToMergedBucket, OrderToMergedTile } from "../../../shared/contracts";
 import { fmtMs, localDay, niceTicks, type Column } from "./model.ts";
 
-export interface Bucket {
-  from: string;
-  to: string;
-  n: number;
-  fromOpened: number;
-  medianMs?: number;
-  p90Ms?: number;
-}
-
-export type Timing = OrderToMergedTile & {
-  trend?: Bucket[];
-  previousTrend?: Bucket[];
-  previousN?: number;
-  previousP90Ms?: number;
-  previousFromOpened?: number;
-};
+export type Bucket = OrderToMergedBucket;
+export type Timing = OrderToMergedTile;
 
 /** As in metrics_get, median truncates the mean of the middle pair; p90 uses nearest rank. */
 export function quantiles(values: readonly number[]) {
@@ -69,7 +55,8 @@ export function direction(lead: Timing) {
   const { medianMs, previousMedianMs: was } = lead;
   if (medianMs === undefined) return "No recorded order times";
   if (was === undefined) return "No prior median";
-  if (lead.n < 2 || (lead.previousN !== undefined && lead.previousN < 2)) return `Too few to compare · ${fmtMs(was)} last period`;
+  if (lead.previousN === undefined) return `${fmtMs(was)} last period · Sample size unknown`;
+  if (lead.n < 2 || lead.previousN < 2) return `Too few to compare · ${fmtMs(was)} last period`;
   if (medianMs === was) return "Same as the previous period";
   const change = `${fmtMs(Math.abs(medianMs - was))} ${medianMs < was ? "faster" : "slower"}`;
   return fmtMs(medianMs) === fmtMs(was) ? `${change} than the previous period` : `${change} · ${fmtMs(was)} last period`;
