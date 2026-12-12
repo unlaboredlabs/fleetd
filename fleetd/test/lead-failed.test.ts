@@ -3,7 +3,10 @@
 // out of credit failed in a second and the chat said nothing, so the app showed "Waiting for the lead to start" for good.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
+import { failedHeld } from "../src/hub/chat/flow.ts";
+import { replySource } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { failedLine, type LeadModel } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
@@ -148,5 +151,28 @@ test("a failed turn a steer carried on: each message whose run's chain reaches t
     expect(c.open(PROJECT)).toEqual([]);
   } finally {
     done();
+  }
+});
+
+test("a model switch's recovery never asks the replacement again for a message a reply named or a failed turn left to a resend", async () => {
+  for (const outcome of ["named", "failed"] as const) {
+    const { hub, done } = testHub();
+    try {
+      const thread = { machineId: PROJECT.machineId, threadId: "lead-1" };
+      const m = chat(hub).add(PROJECT, { author: "human", text: "What is blocked?", delivery: "turn" }).message;
+      const run = sendRunId(thread, `chat:${m.messageId}`);
+      if (outcome === "failed") await failedHeld(hub, PROJECT, thread, run);
+      else {
+        const text = `[${m.messageId}] No blockers.`;
+        chat(hub).add(PROJECT, { author: "lead", text, source: replySource(thread.threadId, run, text), addressed: [m.messageId] });
+      }
+      // Its send's run is still unfinished as the old session retires (the reply was mid-turn; the turn failed).
+      const recover = (leads(hub) as unknown as { recovery: (...a: unknown[]) => { ids: string[]; first: string } }).recovery.bind(leads(hub));
+      const recovery = recover(PROJECT, thread, new Set([run]), new Set());
+      expect({ outcome, ids: recovery.ids }).toEqual({ outcome, ids: [] });
+      expect(recovery.first).not.toContain("unanswered)");
+    } finally {
+      done();
+    }
   }
 });

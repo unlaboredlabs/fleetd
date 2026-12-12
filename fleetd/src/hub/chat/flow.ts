@@ -308,10 +308,13 @@ export function sameTurn(runs: RunInfo[], first: string, run: string | undefined
  * only a message the failed run itself took in.
  */
 export async function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+  // Those open as it failed, each at its attempt then: one sent again while the runs are read is a new attempt, which
+  // this failure never marks.
+  const attempts = new Map(chat(hub).open(r).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
   const runs = await executors(hub).views.runs(thread).catch((): RunInfo[] => []);
   if (hub.shutdown.signal.aborted) return;
   const c = chat(hub);
-  const open = c.open(r);
+  const open = c.open(r).filter((m) => attempts.get(m.messageId) === (resends(hub).get(m.messageId) ?? 0));
   const bound = c.runsBound(r, open.map((m) => m.messageId));
   for (const m of open) {
     const ids = [sendRunId(thread, `chat:${m.messageId}`), ...(bound.get(m.messageId) ?? [])];
@@ -461,9 +464,13 @@ function resent(hub: Hub, r: ProjectRef, input: ChatSendInput, person: string | 
  * A resend after a failed turn: the chat keeps the one message, and the lead, unless it already works on it, is asked
  * again with a line (againLine) under the request's own key, so the same request twice asks once.
  */
+/** How many times each of the person's messages was sent again in the same words (`sendAgain`), in memory. */
+const resends = (hub: Hub) => hub.area("chat_resends", () => new Map<string, number>());
+
 async function sendAgain(hub: Hub, r: ProjectRef, message: ChatMessage, request: string): Promise<ChatSendOutput> {
   let out: Gone = { message };
   // Sent again as the failure's line asked: it waits on the lead once more.
+  resends(hub).set(message.messageId, (resends(hub).get(message.messageId) ?? 0) + 1);
   chat(hub).setTurnFailed(message, undefined);
   if (!chatState(hub, r).leadWorking) {
     askedAgain(hub).set(projectKey(r), message.messageId);

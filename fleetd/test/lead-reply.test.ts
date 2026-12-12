@@ -708,3 +708,18 @@ test("a failed turn's message sent again in the same words is the same one, wait
   expect(f2.message.messageId).not.toBe(f1.message.messageId);
   expect([...open()]).toEqual([f2.message.messageId]);
 });
+
+test("a same-words resend that lands while the failed turn's runs are still being read is a new attempt the failure never marks", async () => {
+  const { hub, say, open } = setup();
+  const f1 = await say("Which model?");
+  const read = Promise.withResolvers<RunInfo[]>();
+  executors(hub).views.runs = () => read.promise;
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${f1.run}` });
+  const marking = failedHeld(hub, bot, thread, f1.run);
+  const again = await say("Which model?");
+  expect(again.message.messageId).toBe(f1.message.messageId);
+  read.resolve([{ id: f1.run, ordinal: 1, status: "failed" }, { id: again.run, ordinal: 2, status: "running" }]);
+  await marking;
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
+  expect([...open()]).toEqual([f1.message.messageId]);
+});
