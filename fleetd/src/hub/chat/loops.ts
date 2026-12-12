@@ -22,6 +22,7 @@ const running = new WeakMap<AppConn, () => void>();
 export function start(hub: Hub): void {
   chatState(hub);
   leadWiring(hub).hooks.unansweredOk = (r) => stillUnanswered(hub, r, leadWorking(hub, r));
+  leadWiring(hub).hooks.leadWorking = (r) => leadWorking(hub, r);
   // `fleetd people remove` hands a removed person's cards on from its own process: what the hub kept of the chats' states
   // goes, read again from the messages as they are now.
   events(hub).onOthers((got) => {

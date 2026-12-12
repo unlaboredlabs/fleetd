@@ -14,7 +14,10 @@
 //   result was raised replied to what it had before.
 // Anything else asks the lead once per newest result (`owedLine`), once the result was taken by a turn that ended and no
 // later turn is still to come. Still owed after that, an open order stays on the lead's state (`owedStateLine`) with no
-// further ask; a closed one, which can't be closed again, is let go once its ask was taken (`retired`).
+// further ask. A closed order can't be closed again, so its ask goes only in a wake of its own into no turn already
+// running (`askAlone`), where the run's own reply is its answer; one asked while it was open and closed after with
+// nothing posted is asked once more that way (`askSpent`). An ask taken in silence is never repeated, and never counts
+// as an answer: the row stays owed, for an audit of results that never reached the person.
 import type { LineKind } from "../api/lead_lines.ts";
 import { oneLine } from "./text.ts";
 
@@ -24,9 +27,12 @@ export const OWED_LINE: LineKind = "research_owed";
 /** Lines that carry one order's own news: a task's result or question, or the ask for research's answer. */
 export const ORDER_LINES: ReadonlySet<string> = new Set(["task_result", "task_waiting", OWED_LINE]);
 
-/** The wake line asking the lead, once, to answer the order's finished research. */
-export const owedLine = (workstreamId: string, title: string) =>
-  `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. No reply was published for this order: one that mixed in other messages or news doesn't count. Give the person its answer now, in your own words from the results (one message, not the reports), and close ${workstreamId} in this turn if it is done: when this wake names other orders too, only closing it with your reply marks it answered. If an earlier reply already gave it, close ${workstreamId} now with a short line saying so. Until then your state lists it as owed.`;
+/** The wake line asking the lead, once, to answer the order's finished research; `closed`: the order is closed already,
+ * and the wake is about it alone (`askAlone`). */
+export const owedLine = (workstreamId: string, title: string, closed = false) =>
+  closed
+    ? `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. ${workstreamId} is closed, but no reply giving its answer was published. Give the person its answer now, in your own words from the results (one message, not the reports); don't close it again. This wake is about ${workstreamId} alone, so your reply in this turn is its answer. If an earlier reply already gave it, say so in one short line instead of repeating it.`
+    : `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. No reply was published for this order: one that mixed in other messages or news doesn't count. Give the person its answer now, in your own words from the results (one message, not the reports), and close ${workstreamId} in this turn if it is done: when this wake names other orders too, only closing it with your reply marks it answered. If an earlier reply already gave it, close ${workstreamId} now with a short line saying so. Until then your state lists it as owed.`;
 
 /** The lead state's line for an order still owed after its ask. */
 export const owedStateLine = (workstreamId: string, throughMs: number) =>
@@ -65,13 +71,14 @@ export function settledBy(turn: OwedTurn, workstreamId: string, raisedMs: number
   return own ? "answered" : undefined;
 }
 
-/** Whether an answer owed for an order in `state` is let go with no reply: the person stopped the order (or it is gone),
- * or the lead closed it and has since taken its one ask (`askTaken`). A closed order can't be closed again, so the
- * lead's state would ask for what it can't do; the ask was its one reminder. */
-export function retired(state: string | undefined, askTaken: boolean): boolean {
-  if (state === undefined || state === "stopped") return true;
-  return state !== "open" && askTaken;
-}
+/** Whether an ask for an owed answer goes only in a wake of its own, into no turn already running: the order is closed,
+ * so no close can mark a reply as its answer, only a run bound to it alone (`settledBy`). Held back, it is asked again
+ * at the next turn's end. An open order's ask goes with anything: a reply that closes it is its answer. */
+export const askAlone = (state: string) => state !== "open";
+
+/** Whether the one ask is spent: it reached the lead (`askedMs`) no earlier than the order's last close (`closedMs`).
+ * One taken while the order was open, closed after with no reply attributed, is given back: it goes once more, alone. */
+export const askSpent = (askedMs: number | null, closedMs: number | undefined) => askedMs !== null && (closedMs === undefined || askedMs >= closedMs);
 
 /** `lead.woken`'s typed facts of a wake's triggers: the orders it was bound to, when every line was an order's own. */
 export function wakeFacts(triggers: { kind: string; line?: string; workstreamId?: string }[]): { orders?: string[] } {

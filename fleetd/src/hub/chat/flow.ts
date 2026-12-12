@@ -1077,8 +1077,9 @@ export async function landMissed(hub: Hub, machine: MachineId | undefined): Prom
     const thread = threadOf(lead);
     if ((machine !== undefined && machine !== thread.machineId) || !chat(hub).historyRead(r)) continue;
     const replies = new Map<string, string>();
+    const through = events(hub).head();
     // Ends whose replies landed only now (the machine was away) are checked for research owed as well.
-    if ((await mirror(hub, r, thread, undefined, replies)) && !leads(hub).records.handingOff(r)) owed(hub, r, thread, replies);
+    if ((await mirror(hub, r, thread, undefined, replies)) && !leads(hub).records.handingOff(r)) owed(hub, r, thread, replies, through);
   }
 }
 
@@ -1186,12 +1187,13 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
 }
 
 /** Research whose agents all finished, its answer not yet given by a run's own reply (`replies`, as the mirror that
- * read the session found them): settled, let go, or the lead asked once. Settling doesn't wait for the lead to be idle;
- * asking waits for no turn still to come: one running, or a send to the session not yet delivered. */
-function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<string, string>): void {
+ * read the session found them, for the runs that ended before the read began: `through`): settled, or the lead asked
+ * once. Settling doesn't wait for the lead to be idle; asking waits for no turn still to come: one running, or a send to
+ * the session not yet delivered. */
+function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<string, string>, through: number): void {
   try {
     const queued = hub.db.all<{ n: number }>("SELECT 1 AS n FROM queued_writes WHERE machine_id = ?1 AND thread_id = ?2 LIMIT 1", [thread.machineId, thread.threadId]).length > 0;
-    checkOwed(hub, r, thread, replies, leadWorking(hub, r) || queued);
+    checkOwed(hub, r, thread, replies, leadWorking(hub, r) || queued, through);
   } catch (error) {
     console.warn("chat: owed research not checked:", error);
   }
@@ -1200,6 +1202,8 @@ function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<s
 /** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
   const replies = new Map<string, string>();
+  // The runs ended before the read begins are the ones it has the replies of.
+  const through = events(hub).head();
   const read = await mirror(hub, r, thread, undefined, replies);
   if (!leadProject(hub, thread) || leads(hub).records.handingOff(r)) return;
   // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; not
@@ -1211,7 +1215,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
       console.warn("chat: an unanswered message not checked:", error);
     }
   }
-  if (event.type === "thread.completed" && read) owed(hub, r, thread, replies);
+  if (event.type === "thread.completed" && read) owed(hub, r, thread, replies, through);
   if (RUN_ENDS.includes(event.type)) {
     // The reply that closed an order keeps its "Done in…" stamp, whoever reads the chat later.
     try {
@@ -1230,6 +1234,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
 export async function run(hub: Hub): Promise<void> {
   const signal = hub.shutdown.signal;
   leadWiring(hub).hooks.unansweredOk = (r) => stillUnanswered(hub, r, leadWorking(hub, r));
+  leadWiring(hub).hooks.leadWorking = (r) => leadWorking(hub, r);
   // The machine stays running across back-to-back turns: there may be no thread.completed until the queue
   // drains. The follow has each run's own end, after its texts (or together in a snapshot after a relink).
   // Mirror the same stored replies, never manufacture a thread end: the lead still has work to do.

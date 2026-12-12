@@ -11,7 +11,7 @@ import { chat as chatArea } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { askExpired, checkOwed, owedOpen, resumeOwed } from "../src/hub/leads/owed.ts";
-import { isResearch, retired, settledBy, wakeFacts } from "../src/hub/leads/owed_rules.ts";
+import { askAlone, askSpent, isResearch, settledBy, wakeFacts } from "../src/hub/leads/owed_rules.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -100,7 +100,11 @@ function rig() {
   const replies = new Map<string, string>();
   let bare = 0;
   /** Chat's follower checks the owed answers at a mirror that read the session; `later`: a turn of the lead runs. */
-  const check = (later = false) => checkOwed(hub, PROJECT, thread, replies, later);
+  const check = (later = false) => checkOwed(hub, PROJECT, thread, replies, later, events(hub).head());
+  /** A mirror whose read began when the log's newest seq was `through`: no reply of a run that ended since in hand. */
+  const stale = (through: number) => checkOwed(hub, PROJECT, thread, new Map(), false, through);
+  // The lead is mid-turn while a run of it goes, as its thread says.
+  leadWiring(hub).hooks.leadWorking = () => running !== undefined;
   /**
    * The lead's run ends: its own reply is its last text, or `reply`. Checked as chat's follower does once the mirror read
    * it, unless its machine is `away` (the end is logged, nothing read until a later mirror).
@@ -134,7 +138,7 @@ function rig() {
     tick();
     run("thread.started", (running = `next-${++bare}`));
   };
-  return { ...t, sends, flush, restart, agent, ends, person, lead, endTurn, check, next, asks, order, settled, tick, close, state };
+  return { ...t, sends, flush, restart, agent, ends, person, lead, endTurn, check, stale, next, asks, order, settled, tick, close, state };
 }
 
 test("the Dec 12 gap: the last result comes in a turn answering another question, and the lead is asked once for the verdict", async () => {
@@ -376,26 +380,41 @@ test("an end checked while the next turn already runs settles by its own reply; 
   k.done();
 });
 
-test("a closed order whose ask was taken is let go; an ask an order no longer owes when it goes is dropped", async () => {
+test("a closed order's ask goes alone and never asks to close it again; its turn's reply settles it, its silence never", async () => {
   const k = rig();
   const w = k.order("Incident timing");
   const a = k.agent(w);
   k.ends(a, w);
   await k.flush();
-  // Closed in a turn that posts nothing: asked once.
+  // Closed in a turn that posts nothing: asked once, in a wake of its own, with no close asked for.
   k.close(w);
   k.endTurn();
   await k.flush();
   expect(k.asks()).toHaveLength(1);
-  // The ask's run ends quiet: a closed order can't be closed again, so it is let go, never listed on the state.
+  expect(k.asks()[0]).toContain(`${w} is closed`);
+  expect(k.asks()[0]).not.toContain(`close ${w}`);
+  // The turn is its alone: its reply, a short line pointing at an earlier answer even, is the order's answer.
+  k.lead("The incident verdict I gave at 12:58 stands.");
   k.endTurn();
-  expect(k.settled(w)).toBe("retired");
-  expect(k.state()).not.toContain("research answer owed");
+  expect(k.settled(w)).toBe("answered");
+  // Another closed quietly, its ask taken in silence: no proof it reached the person, so it stays owed, never asked again
+  // and never listed for a close the lead can't make.
+  const u = k.order("Repo evaluation");
+  k.ends(k.agent(u), u);
+  await k.flush();
+  k.close(u);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  k.endTurn();
+  expect(k.settled(u)).toBeUndefined();
   k.person("anything else?");
   await k.flush();
+  k.lead("Nothing else.");
   k.endTurn();
   await k.flush();
-  expect(k.asks()).toHaveLength(1);
+  expect(k.asks()).toHaveLength(2);
+  expect(k.state()).not.toContain("research answer owed");
   // An ask still held when the person stops the order: it never reaches the lead.
   const v = k.order("Desktop OTA");
   const b = k.agent(v);
@@ -408,7 +427,7 @@ test("a closed order whose ask was taken is let go; an ask an order no longer ow
   const before = k.sends.length;
   await k.flush();
   expect(k.sends).toHaveLength(before);
-  expect(k.asks()).toHaveLength(1);
+  expect(k.asks()).toHaveLength(2);
   k.done();
 });
 
@@ -499,36 +518,89 @@ test("a close counts only in the run that made it: an earlier run's quiet close 
   k.done();
 });
 
-test("a closed order whose ask came beside a person's message, or that was closed quietly in its ask turn, is let go, not listed for ever", async () => {
+test("a closed order's ask waits for a turn of its own: beside a person's turn or other news it is held, not spent; closed quietly after its ask, asked once more", async () => {
   const k = rig();
   const w = k.order("Desktop OTA");
   k.ends(k.agent(w), w);
   await k.flush();
   k.close(w);
   k.endTurn();
-  // The one ask goes in the same wake as a person's message; the lead answers both.
+  // The person writes as the ask is on its way: their turn goes first, and the ask is held back from it.
   k.person("hi");
   await k.flush();
-  expect(k.asks()).toHaveLength(1);
-  k.lead("Hi. Desktop OTA: compatible with the cloud.");
+  expect(k.asks()).toHaveLength(0);
+  k.lead("Hi.");
   k.endTurn();
-  expect(k.settled(w)).toBe("retired");
-  // Closed quietly in its ask turn, then the verdict given to the person's follow-up.
-  const v = k.order("Incident timing");
+  expect(k.settled(w)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.lead("Desktop OTA: compatible with the cloud.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  // Beside another order's result in one wake: held back too, and asked alone once that turn ends.
+  const x = k.order("Repo evaluation");
+  k.ends(k.agent(x), x);
+  await k.flush();
+  k.close(x);
+  k.endTurn();
+  const y = k.order("Incident timing");
+  const b = k.agent(y);
+  k.agent(y);
+  k.ends(b, y);
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.sends.at(-1)).toContain(`${b} finished`);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  expect(k.asks()[1]).toContain(`${x} is closed`);
+  k.lead("Repo evaluation: a fit.");
+  k.endTurn();
+  expect(k.settled(x)).toBe("answered");
+  // Open when asked, then closed quietly in its ask turn: asked once more, alone; silent again, never a third time.
+  const v = k.order("Incident report");
   k.ends(k.agent(v), v);
   await k.flush();
   k.endTurn();
   await k.flush();
-  expect(k.asks()).toHaveLength(2);
+  expect(k.asks()).toHaveLength(3);
+  expect(k.asks()[2]).toContain(`close ${v}`);
   k.close(v);
   k.endTurn();
-  expect(k.settled(v)).toBe("retired");
+  await k.flush();
+  expect(k.asks()).toHaveLength(4);
+  expect(k.asks()[3]).toContain(`${v} is closed`);
+  k.endTurn();
   k.person("What was the incident verdict?");
+  await k.flush();
   k.lead("The busy lead held the results.");
   k.endTurn();
   await k.flush();
+  expect(k.settled(v)).toBeUndefined();
   expect(k.state()).not.toContain("research answer owed");
-  expect(k.asks()).toHaveLength(2);
+  expect(k.asks()).toHaveLength(4);
+  k.done();
+});
+
+test("a run that ended while another end's mirror read the session is left to its own mirror, which settles it by its reply", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  // The ask's run publishes the verdict and ends while an earlier end's mirror is still reading the session.
+  const before = events(k.hub).head();
+  k.lead("Desktop OTA: ship it.");
+  k.endTurn(undefined, { away: true });
+  k.stale(before);
+  expect(k.settled(w)).toBeUndefined();
+  // Its own mirror, with its reply in hand, settles it: no second ask.
+  k.check();
+  expect(k.settled(w)).toBe("answered");
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
   k.done();
 });
 
@@ -663,11 +735,13 @@ test("the settle rule reads only typed run facts", () => {
   expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], boundTo: null }), "W1", 5)).toBeUndefined();
   expect(settledBy(turn({ wakes: [{ orders: ["W2"] }], boundTo: "W1" }), "W1", 5)).toBe("answered");
   expect(settledBy(turn({ boundTo: null, closed: ["W1"] }), "W1", 5)).toBe("closed");
-  expect(retired(undefined, false)).toBe(true);
-  expect(retired("stopped", false)).toBe(true);
-  expect(retired("done", false)).toBe(false);
-  expect(retired("done", true)).toBe(true);
-  expect(retired("open", true)).toBe(false);
+  // A closed order's ask goes alone; it is spent once it reached the lead no earlier than the order's last close.
+  expect(askAlone("open")).toBe(false);
+  expect(askAlone("done")).toBe(true);
+  expect(askSpent(null, undefined)).toBe(false);
+  expect(askSpent(5, undefined)).toBe(true);
+  expect(askSpent(5, 7)).toBe(false);
+  expect(askSpent(7, 7)).toBe(true);
   expect(wakeFacts([{ kind: "line", line: "task_result", workstreamId: "W1" }, { kind: "line", line: "research_owed", workstreamId: "W1" }])).toEqual({ orders: ["W1"] });
   expect(wakeFacts([{ kind: "line", line: "task_result", workstreamId: "W1" }, { kind: "line", line: "human" }])).toEqual({});
   expect(wakeFacts([])).toEqual({});

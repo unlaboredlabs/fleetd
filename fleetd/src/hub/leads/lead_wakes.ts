@@ -21,7 +21,7 @@ import { incidentStalls } from "./incident.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 import { OWED_LINE, wakeFacts } from "./owed_rules.ts";
-import { askTaken, stillOwed } from "./owed.ts";
+import { asksToGo, askTaken } from "./owed.ts";
 import { proofOn } from "./steps.ts";
 
 /** The trigger's kind as `lead.woken` lists it. */
@@ -330,19 +330,19 @@ export class LeadWakes {
     // The lead's first message listed every intent made before it started; a wake would say it twice.
     // An unanswered ask whose message was answered (or whose next turn is already running) before delivery is dropped.
     let unansweredChecked: boolean | undefined;
-    const triggers = all.filter((t) => {
+    const passed = all.filter((t) => {
       if (t.kind === "intent") {
         const w = this.records.workstreamGet(t.workstreamId);
         return !w || w.createdAt >= lead.startedAt;
       }
-      // An ask for research's answer that was answered, let go or stopped while it waited is dropped.
-      if (t.line === OWED_LINE && t.workstreamId !== undefined) return stillOwed(this.hub, r, t.workstreamId);
       if (t.line === "unanswered" && wiring.hooks.unansweredOk) {
         unansweredChecked ??= wiring.hooks.unansweredOk(r);
         return unansweredChecked;
       }
       return true;
     });
+    // An ask for research's answer that was answered or stopped while it waited is dropped; a closed order's goes alone.
+    const triggers = asksToGo(this.hub, r, passed, wiring.hooks.leadWorking?.(r) === true);
     if (triggers.length === 0) return;
     const thread = threadOf(lead);
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
