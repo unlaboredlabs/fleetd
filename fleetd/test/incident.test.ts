@@ -15,7 +15,7 @@ import { ChangeRecords } from "../src/hub/train/records.ts";
 import type { Brief, Change, ProjectRef, Workstream } from "../src/shared/contracts.ts";
 import { kit, project } from "./work-kit.ts";
 
-const P: ProjectRef = { machineId: "devbox", projectId: "forge" };
+const P: ProjectRef = { machineId: "devbox", projectId: "shop" };
 const at = (hms: string) => Date.parse(`2026-12-12T${hms}.000Z`);
 const iso = (ms: number) => new Date(ms).toISOString();
 const MIN = 60_000;
@@ -26,7 +26,7 @@ const incident: Brief = {
   pointers: [],
   constraints: [],
   doneWhen: ["A hosted start that was refused for disk starts"],
-  incident: { report: "Agents stuck: starts refused, computer out of disk", retry: "Start a hosted agent on Forge and see it start" },
+  incident: { report: "Agents stuck: starts refused, computer out of disk", retry: "Start a hosted agent and see it start" },
 };
 const plain: Brief = { ...incident, incident: undefined } as Brief;
 delete (plain as { incident?: unknown }).incident;
@@ -34,7 +34,7 @@ delete (plain as { incident?: unknown }).incident;
 /** A synthetic hub at the report's time, its lead's wakes recorded. */
 function setup(nowMs = at("10:55:44")) {
   const k = kit(nowMs);
-  project(k.hub, P, { title: "Forge" });
+  project(k.hub, P, { title: "Shop" });
   const wakes: Trigger[] = [];
   leadWakes(k.hub).trigger = (_r, t) => void wakes.push(t);
   const ws = workstreams(k.hub);
@@ -67,9 +67,9 @@ function setup(nowMs = at("10:55:44")) {
       updatedAt: iso(updatedMs),
       headSha: "0123456789abcdef0123456789abcdef01234567",
       prNumber: 7 + n,
-      prUrl: `https://github.com/acme/forge/pull/${7 + n}`,
+      prUrl: `https://github.com/acme/shop/pull/${7 + n}`,
       projectRef: P,
-      repo: "acme/forge",
+      repo: "acme/shop",
       reviews: [],
       state,
       workstreamId,
@@ -167,7 +167,7 @@ describe("hub facts", () => {
     const k = setup();
     const w = k.open(incident);
     const writer = k.task(w, "done", at("10:56:00"), at("10:57:00"));
-    k.hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms) VALUES (?, ?, ?)").run(writer.id, "https://github.com/acme/forge/pull/1", at("10:57:00"));
+    k.hub.db.conn.query("INSERT INTO ci_waits (task_id, url, created_ms) VALUES (?, ?, ?)").run(writer.id, "https://github.com/acme/shop/pull/1", at("10:57:00"));
     expect(k.run(at("11:30:00"))).toEqual([]);
     k.hub.db.conn.query("DELETE FROM ci_waits").run();
     k.change(w, "ci_failed", at("11:30:00"));
@@ -188,7 +188,7 @@ describe("hub facts", () => {
     const incidents = incidentStalls(k.hub.db, open, [], k.clock.ms);
     const digest = renderLeadDigest({
       projectRef: P,
-      title: "Forge",
+      title: "Shop",
       at: iso(k.clock.ms),
       workstreams: open,
       openRequests: [],
@@ -196,7 +196,7 @@ describe("hub facts", () => {
       facts: new Map(),
       stalled: [...incidents.map((s) => s.line), ...stalledLines(k.hub.db, P, [k.order(other)], [], k.clock.ms)],
     });
-    expect(digest).toContain(`urgent incident, yours until its retry succeeds: reported "Agents stuck: starts refused, computer out of disk"; retry: Start a hosted agent on Forge`);
+    expect(digest).toContain(`urgent incident, yours until its retry succeeds: reported "Agents stuck: starts refused, computer out of disk"; retry: Start a hosted agent`);
     expect(digest).toContain(`${w} urgent incident stalled (idle)`);
     expect(digest).toContain(`${other} open, nothing running since`);
     expect(digest.match(new RegExp(`${w} open, nothing running`, "g"))).toBeNull();
@@ -230,12 +230,12 @@ describe("recurrence and recovery", () => {
     k.task(w, "done", at("10:56:00"), at("11:10:00"));
     k.change(w, "merged", at("11:12:00"));
     expect(k.run(at("11:18:00")).map((x) => x.text)).toEqual([expect.stringContaining("(unverified)")]);
-    await expect(k.ws.close(P, w, "the fix merged", "lead:devbox/forge")).rejects.toThrow("close it with recovered or blocker");
+    await expect(k.ws.close(P, w, "the fix merged", "lead:devbox/shop")).rejects.toThrow("close it with recovered or blocker");
     await expect(k.ws.close(P, w, "x", "lead", { recovered: "a", blocker: "b" })).rejects.toThrow("one of them");
     k.clock.ms = at("11:25:00");
-    const closed = await k.ws.close(P, w, "hosted starts work again", "lead:devbox/forge", { recovered: "Started a hosted agent on Forge at 11:24; it ran" });
-    expect(closed.next).toContain("Tell the person what worked: Started a hosted agent on Forge at 11:24; it ran");
-    expect(k.order(w).recovery).toEqual({ at: iso(at("11:25:00")), recovered: "Started a hosted agent on Forge at 11:24; it ran" });
+    const closed = await k.ws.close(P, w, "hosted starts work again", "lead:devbox/shop", { recovered: "Started a hosted agent at 11:24; it ran" });
+    expect(closed.next).toContain("Tell the person what worked: Started a hosted agent at 11:24; it ran");
+    expect(k.order(w).recovery).toEqual({ at: iso(at("11:25:00")), recovered: "Started a hosted agent at 11:24; it ran" });
 
     const blocked = k.open(incident);
     const held = await k.ws.close(P, blocked, "needs a bigger disk", "lead", { blocker: "The disk floor needs a person's approval to change" });
@@ -247,7 +247,7 @@ describe("recurrence and recovery", () => {
 });
 
 test("the lead's calls keep incident, recurred and recovered through the contract's decode", () => {
-  const call = (c: Record<string, unknown>) => decodeFrame({ id: "c1", cwd: "/home/me/forge", call: c as never }).call as Record<string, unknown>;
+  const call = (c: Record<string, unknown>) => decodeFrame({ id: "c1", cwd: "/home/me/shop", call: c as never }).call as Record<string, unknown>;
   const brief = call({ op: "brief_create", workstreamId: "W3", recurred: true, brief: incident });
   expect(brief.recurred).toBe(true);
   expect((brief.brief as Brief).incident).toEqual(incident.incident!);

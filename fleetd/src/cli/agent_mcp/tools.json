@@ -259,7 +259,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Open an order from text (human's words) and brief, or edit workstreamId. For another bot's ask include asked so it hears when it lands. When requested, include user steps the sample bots can try. hidden: true keeps a step from agents. An urgent incident sets brief.incident; a repeat of its failure: same workstreamId, recurred: true.",
+   "description": "Open an order from text (human's words) and brief, or edit workstreamId. For another bot's ask include asked so it hears when it lands. When requested, include user steps the sample bots can try. hidden: true keeps a step from agents.",
    "inputSchema": {
     "properties": {
      "asked": {
@@ -295,23 +295,14 @@
         "type": "string"
        },
        "incident": {
-        "description": "Only for an urgent incident you judge so: the failing action as reported, and the exact action its owner retries to prove recovery.",
         "properties": {
          "report": {
-          "maxLength": 2000,
-          "minLength": 1,
           "type": "string"
          },
          "retry": {
-          "maxLength": 2000,
-          "minLength": 1,
           "type": "string"
          }
         },
-        "required": [
-         "report",
-         "retry"
-        ],
         "type": "object"
        },
        "pointers": {
@@ -353,7 +344,6 @@
       "type": "object"
      },
      "recurred": {
-      "description": "With workstreamId of an incident order: the same failure was reported again.",
       "type": "boolean"
      },
      "text": {
@@ -490,15 +480,9 @@
    "inputSchema": {
     "properties": {
      "blocker": {
-      "description": "Incident order, instead of recovered: what still blocks its retry.",
-      "maxLength": 500,
-      "minLength": 1,
       "type": "string"
      },
      "recovered": {
-      "description": "Incident order, instead of blocker: the retry run since the fix and what succeeded. A merge, deploy or reply alone isn't recovery.",
-      "maxLength": 500,
-      "minLength": 1,
       "type": "string"
      },
      "why": {
