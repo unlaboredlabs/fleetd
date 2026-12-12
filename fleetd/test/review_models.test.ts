@@ -614,7 +614,7 @@ test("reopening at the same head retires the closed Change's held reviewer so re
   p.connected.add(PROJECT.machineId);
   p.workstreamOf = () => w;
   let capable = false;
-  p.exactReview = () => capable;
+  Object.assign(p, { exactReview: () => capable });
   const t = new Tasks(hub, p);
   hub.area("tasks", () => t);
   const h = new HubHost(hub);
