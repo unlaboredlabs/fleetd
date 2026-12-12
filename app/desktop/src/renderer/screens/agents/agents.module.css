@@ -364,19 +364,29 @@
   font-weight: var(--weight-medium);
   line-height: var(--leading-sm);
 }
-/* The profile it runs on at the title line's end, as a quiet word: a long name is cut so the title keeps the line. */
+/* The model and level it runs on at the title line's end, as quiet words: a long model name is cut so the title keeps
+   the line, never its level (ModelLabel). */
 .role {
   grid-row: 1;
   grid-column: 3;
   align-self: center;
-  max-width: 16ch;
+  display: flex;
+  min-width: 0;
+  max-width: 24ch;
   overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--faint);
   font-family: var(--meta-font);
   font-size: var(--meta-size);
   line-height: var(--leading-sm);
   white-space: nowrap;
+}
+.roleName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.roleLevel {
+  flex: none;
 }
 /* A finished agent's last words, and an order's agents and PRs (Finished.tsx, OrderView.tsx), under the head. */
 .lastWords {

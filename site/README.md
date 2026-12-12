@@ -27,15 +27,9 @@ a second of load, then every 2.4 s or so, through the bots' colours, their five 
 working, needs you, done, a glance); a new colour or body pops in on the rig's own springs. It waits off screen or in a
 hidden tab, and stays still, grey and idle, with reduced motion. The bots beside the sections are still poses.
 
-Under the hero, the stage shows the desktop app on a laptop's display, under a macOS menu bar (fleetd's menus,
-status icons and clock) with the camera notch in it (drawn in `home.html`), and the phone app on a foldable phone in front
-of its corner. Both devices are drawn in `home.html` (HTML and CSS, lengths in shares of the stage). The phone is a
-titanium foldable with its cameras and side keys but no maker's marks (no island, no logos), drawn to Apple's own
-pictures of the iPhone Duo: shut it is a D, its free edge round and its hinge side square with the hinge's spine a
-sliver past it, the outer display's camera at its top right above the status column, the volume keys on the top edge
-and Touch ID's side button on the free edge; the inner display's camera is under the glass, unseen. The laptop's screen is a
-Mac's, its menu bar and notch as macOS shows them. Their screens are the apps themselves, in `hero/`: `desk-*` the
-desktop app, `duo-open-*` and `duo-closed-*` the phone app's inner and outer screens (WebP at 2x and 1x).
+Under the hero, the stage shows the desktop app on a MacBook Pro with an iPhone Duo in front of it. The screens
+are the actual apps: `hero/desk-1440.webp`, `hero/duo-open-1376.webp` and `hero/duo-closed-672.webp`. The Mac menu
+bar above the desktop app is `scripts/hero/menu.png`, from the original page. To update the captures:
 
 - The desktop app: `QA_SCALE=2 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g "showcase
   hero"` in `app/desktop` (after `pnpm fixtures && pnpm qa:build`) shoots the app's window as on a Mac (traffic lights,
@@ -52,38 +46,26 @@ desktop app, `duo-open-*` and `duo-closed-*` the phone app's inner and outer scr
   notification prompt, which the simulator's driver can't answer on the Duo). Open: storefront's chat beside Chats
   (`mac sim fold open`); shut: Chats (`mac sim fold closed`), each `mac sim screenshot`, 2853x2007 and 1398x2034.
 
-The foldable opens once, 500 ms after the whole phone is in view (on load too, when it already is), as a video:
-`hero/unfold-{wide,phone}-{dark,light}.webm` (VP9) with an `.mp4` (H.264) twin for Safari, the one for the stage's width
-and the theme, loaded only once the phone shows (never with reduced motion) and laid exactly over the phone. A turn in
-CSS perspective is rastered soft while it moves, so the unfold is rendered offline from the page itself, a frame at a
-time held still until it is drawn sharp, at 2x for a wide stage (876x662, at the page's measure, 1512 px wide and up) and a phone's (700x532), each placed on
-whole device pixels by the renderer and the page alike so a 2x screen shows its frames unresampled:
+Render the hardware and motion offline from the repo root, after replacing the captures at their original sizes.
+This needs Python 3 with NumPy, Pillow and opencv-python-headless, g++ with OpenMP (`CXX`), and FFmpeg with
+libx264 (`FFMPEG`). The site build doesn't need any of them. Inspect the result, then copy the nine files into
+`site/hero/` together:
 
 ```sh
-FOOTAGE=<frames dir> FFMPEG=<ffmpeg with libvpx-vp9 and libx264> node scripts/hero-unfold.mjs
+python3 scripts/hero/render.py "$TMPDIR/devices"
 ```
 
-Its first frame is the phone shut as the page draws it and its last the phone open, so the page hands over with
-nothing to see at either end. What it shows: the right half lies still; the left half is one leaf on the hinge, turned
-over in perspective on a spring with mass (upright at 0.36 s, flat at 0.62 s against the hinge's stop with a 1.8°
-rebound, at rest by 1.16 s), each face shaded by its angle to the light, which comes from the top left on both
-devices (the inner face comes up turned away from it, dark, and lightens as it lies down); past upright the hinge's
-barrels show at its ends, flush in the band. The leaf and the screens are drawn by the page onto a canvas (anything in
-CSS 3D is drawn soft): the leaf from 2x shots the renderer takes of the page's own phone at rest, open and shut (shut, its outer
-display with it, the page's own pixels, so the first turning frame follows the still one), and the inner display from
-its pictures, each projected column by column through the same perspective, and the leaf's thickness (5.2 mm) as its
-outline round the D's corners, swept behind the face that shows, so the edge follows the corners as it stands off; past upright both halves
-of the inner display come from one picture, cut at the hinge, so they line up at every angle. Before the frames, the
-renderer measures how far each drawing, flat, lies off the page's own phone (Chrome rounds where it puts each picture),
-and moves it by that. As the leaf stands up the inner display wakes and plays the recording of the phone
-app unfolding on the iPhone Duo simulator, the system's own transition, then fades into the still. FOOTAGE is that recording's inner
-display as `f001.png…` at 60 fps and 1376x968: on the simulator, shut on storefront's chat, `xcrun simctl io <sim>
-recordVideo --codec=h264 --display=<the inner display's port>` while `mac sim fold half-open`, then `open`, cut from its
-first blurred frame to its settled one (0.5 s; the renderer starts at its 20th frame, `FROM`, once the system's blur
-has cleared), turned upright and scaled (`ffmpeg -vf
-"transpose=1,fps=60,scale=1376:968:flags=lanczos"`). Run it again when the page's phone, its pictures or the footage
-change. With reduced motion, no script or no video, the phone is shown open. At a phone's width the stage shows the
-foldable alone.
+`back.webp` holds the laptop. The `fold-{wide,phone}-{closed,open}.webp` stills and the four
+`fold-{wide,phone}-{dark,light}.mp4` films share the same camera. The right half stays still; the other turns
+around the spine, showing its edge before the inner screen wakes. The film includes the shadow on the laptop.
+Only this crop changes: 976×752 on desktop, 1220×940 on a phone where the Duo stands alone. The 58 frames at
+60 fps are H.264 with sRGB transfer, BT.709 primaries and matrix, and limited range.
+
+The page loads only the film for the current width and theme as the devices approach. It plays once after 500 ms
+in view, measuring the phone alone if the pair won't fit vertically. **Leave the ended video in place.** Replacing
+it with the open still can flash even when the two images align: the browser composites video and stills differently.
+The open still is for no script, reduced motion, playback failure and a change of layout or theme. The layout check
+verifies that the video stays visible after ending and compares it with that fallback at 2×.
 
 There is deliberately no `index.html` at the root: Vercel serves files before applying rewrites, so an `index.html`
 would win over the user-agent rewrite at `/`. `docs/index.html` is `/docs` and fine. `cleanUrls` serves

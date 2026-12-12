@@ -177,6 +177,7 @@
     "./hub/leads/cut_off": "./fleetd/src/hub/leads/cut_off.ts",
     "./hub/leads/digest": "./fleetd/src/hub/leads/digest.ts",
     "./hub/leads/events": "./fleetd/src/hub/leads/events.ts",
+    "./hub/leads/incident_rules": "./fleetd/src/hub/leads/incident_rules.ts",
     "./hub/leads/lead_state": "./fleetd/src/hub/leads/lead_state.ts",
     "./hub/leads/prompt": "./fleetd/src/hub/leads/prompt.ts",
     "./hub/leads/recap": "./fleetd/src/hub/leads/recap.ts",

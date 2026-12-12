@@ -17,7 +17,8 @@ import type {
   SourceMs,
   SparkPoint,
 } from "../../../shared/contracts";
-import { ROUTE_FIELD, ROUTES, type Route } from "./model.ts";
+import { buckets, quantiles } from "./trend.ts";
+import { columnsOf, ROUTE_FIELD, ROUTES, type Route } from "./model.ts";
 
 export interface FixtureProject {
   readonly machineId: string;
@@ -122,16 +123,8 @@ const pick = (r: number): Route => {
   return "direct";
 };
 
-const median = (xs: readonly number[]): number | undefined => {
-  if (xs.length === 0) return undefined;
-  const s = xs.toSorted((a, b) => a - b);
-  return s[Math.floor((s.length - 1) / 2)];
-};
-const p90 = (xs: readonly number[]): number | undefined => {
-  if (xs.length === 0) return undefined;
-  const s = xs.toSorted((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.ceil(s.length * 0.9) - 1)];
-};
+const median = (xs: readonly number[]) => quantiles(xs).medianMs;
+const p90 = (xs: readonly number[]) => quantiles(xs).p90Ms;
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
 interface Period {
@@ -141,7 +134,7 @@ interface Period {
 }
 
 /** One period of days and merges, from `startMs` (UTC midnight) for `count` days, cut at `endMs`. */
-const periodOf = (o: MetricsFixtureOptions, repos: readonly Repo[], startMs: number, count: number, endMs: number, seed: number, pace = 1): Period => {
+const periodOf = (o: MetricsFixtureOptions, repos: readonly Repo[], startMs: number, count: number, endMs: number, seed: number, pace = 1, since = startMs): Period => {
   const rand = rng(seed);
   const days: MetricsDay[] = [];
   const merges: MetricsMerge[] = [];
@@ -159,14 +152,14 @@ const periodOf = (o: MetricsFixtureOptions, repos: readonly Repo[], startMs: num
       const n = o.none === true ? 0 : Math.max(0, Math.round(pace * (weekend ? 0.3 : 1) * repo.rate * (0.4 + rand() * 1.2)));
       for (let k = 0; k < n; k++) {
         const at = day0 + (8 + rand() * 10) * HOUR;
-        if (at > endMs) continue;
+        if (at < since || at >= endMs) continue;
         // A plain git host: direct pushes and outside merges can't be told apart, and both read as outside.
         let route = pick(rand());
         if (repo.host === "git" && route === "direct") route = "outside";
         merged[ROUTE_FIELD[route]] += 1;
         const fleetd = route === "train" || route === "fleetd_by_hand";
-        const toMerged = Math.round((fleetd ? 25 * MIN + rand() ** 2 * 30 * HOUR : 0) / MIN) * MIN;
-        const prOpen = Math.round((10 * MIN + rand() ** 2 * 8 * HOUR) / MIN) * MIN;
+        const toMerged = Math.round((fleetd ? 35 * MIN + rand() ** 2 * (seed === 7 ? 8 : 13) * HOUR : 0) / MIN) * MIN;
+        const prOpen = Math.min(fleetd ? toMerged - 5 * MIN : Infinity, Math.round((10 * MIN + rand() ** 2 * 2 * HOUR) / MIN) * MIN);
         const hasPr = route !== "direct" && repo.host !== "git";
         const number = hasPr ? ++pr : undefined;
         const title = o.long === true && k === 0 ? LONG_TITLE : (TITLES[Math.floor(rand() * TITLES.length)] ?? "A change");
@@ -261,6 +254,20 @@ const withPipeline = (days: MetricsDay[], merges: MetricsMerge[], seed: number) 
       firstPass: red === 0,
       slowestJob: { name: JOBS[Math.floor(rand() * 3)] ?? "e2e", ms: wall - 15_000 },
     };
+    // A queue spike to investigate, reflected in the timestamps as well as the stage rollups.
+    const stages = m.pipeline.stages;
+    if (seed === 7 && along >= 0.6 && along < 0.69) stages.queue += 6 * HOUR;
+    const at = Date.parse(m.mergedAt);
+    const afterReview = stages.queue + stages.ci + stages.merge;
+    const openMs = stages.review + stages.back + afterReview;
+    m.firstPrAt = iso(at - openMs);
+    m.reviewPassedAt = iso(at - afterReview);
+    if (m.prNumber !== undefined) {
+      m.prCreatedAt = m.firstPrAt;
+      m.prOpenToMergedMs = openMs;
+    }
+    m.orderToMergedMs = (m.orderToMergedMs ?? 0) + openMs;
+    m.requestedAt = iso(at - m.orderToMergedMs);
   }
   for (const d of days) {
     const ms = merges.filter((m) => m.pipeline !== undefined && m.mergedAt.startsWith(d.day));
@@ -369,7 +376,8 @@ export const metricsAnswer = (o: MetricsFixtureOptions): MetricsGetOutput => {
   const repos = reposOf(o);
   const cur = periodOf(o, repos, startMs, count, nowMs, 7);
   // The period before ran a little slower, so the deltas have something to say.
-  const prev = periodOf({ ...o, none: false }, repos, startMs - count * DAY, count, startMs, 3, 0.8);
+  const prevSince = startMs - (nowMs - startMs);
+  const prev = periodOf({ ...o, none: false }, repos, startMs - count * DAY, count, startMs, 3, 0.8, prevSince);
   // Today counts as the hours gone, at least one.
   const spanDays = count - 1 + Math.max(1, (nowMs - today) / HOUR) / 24;
 
@@ -384,7 +392,7 @@ export const metricsAnswer = (o: MetricsFixtureOptions): MetricsGetOutput => {
     return { n, perDay: round1(n / days), times, made, outside, outsideMs, fleetdMs: p.humanMs - outsideMs, train: routeCount(p.merges, "train") };
   };
   const now = tile(cur, spanDays);
-  const before = tile(prev, count);
+  const before = tile(prev, spanDays);
   const by = (m: readonly MetricsMerge[]): RouteCounts => ({
     train: routeCount(m, "train"),
     fleetdByHand: routeCount(m, "fleetd_by_hand"),
@@ -404,7 +412,7 @@ export const metricsAnswer = (o: MetricsFixtureOptions): MetricsGetOutput => {
     host: r.host,
     defaultBranch: r.host === "git" ? "trunk" : "main",
     lastRead: iso(nowMs - 2 * MIN),
-    knownSince: iso(startMs - 60 * DAY),
+    knownSince: iso(startMs - count * DAY),
   }));
   const staleRepo = o.stale === true ? repos[1] : undefined;
   if (staleRepo !== undefined) {
@@ -430,7 +438,7 @@ export const metricsAnswer = (o: MetricsFixtureOptions): MetricsGetOutput => {
 
   return {
     since: iso(startMs),
-    until: iso(today + DAY),
+    until: iso(nowMs),
     tiles: {
       merged: {
         perDay: now.perDay,
@@ -447,6 +455,13 @@ export const metricsAnswer = (o: MetricsFixtureOptions): MetricsGetOutput => {
         noOrder: now.n - now.times.length,
         ...opt("prOpenMedianMs", median(cur.merges.flatMap((m) => (m.prOpenToMergedMs === undefined ? [] : [m.prOpenToMergedMs])))),
         ...opt("previousMedianMs", median(before.times)),
+        ...{
+          previousN: before.times.length,
+          ...opt("previousP90Ms", p90(before.times)),
+          previousFromOpened: prev.merges.filter((m) => m.requestedBasis === "opened").length,
+          trend: buckets(columnsOf(cur.days), cur.merges, (date) => date.slice(0, 10)),
+          previousTrend: buckets(columnsOf(prev.days), prev.merges, (date) => date.slice(0, 10)),
+        },
         spark: sparkOf(startMs, endMs, cur.merges, (slice) => {
           const t = median(slice.flatMap((m) => (m.orderToMergedMs === undefined ? [] : [m.orderToMergedMs])));
           return t === undefined ? undefined : t / HOUR;
@@ -495,6 +510,6 @@ export const metricsAnswer = (o: MetricsFixtureOptions): MetricsGetOutput => {
         "Work on machines with no fleetd node, or on a phone",
       ],
     },
-    ...(o.compare === true ? { compare: { since: iso(startMs - count * DAY), until: iso(startMs), days: prev.days } } : {}),
+    ...(o.compare === true ? { compare: { since: iso(prevSince), until: iso(startMs), days: prev.days } } : {}),
   };
 };

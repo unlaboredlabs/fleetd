@@ -124,6 +124,7 @@ export const CARRIED = [
   "slot_settings",
   "slot_shares",
   "steers",
+  "task_questions",
   "task_steps",
   "task_threads",
   "tasks",

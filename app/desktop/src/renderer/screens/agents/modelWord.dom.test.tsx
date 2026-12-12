@@ -22,7 +22,7 @@ const answer = (tool: string) => {
   return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
 };
 
-const render = async (props: { role?: "reviewer"; profile?: string; modelName?: string; model?: string; effort?: string }, calls: Call[] = []) => {
+const render = async (props: { role?: "reviewer" | "lead"; profile?: string; modelName?: string; model?: string; effort?: string; threadRef?: { machineId: string; threadId: string } }, calls: Call[] = []) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
@@ -44,8 +44,8 @@ const render = async (props: { role?: "reviewer"; profile?: string; modelName?: 
 
 it("shows the model's short name, with no profiles read", async () => {
   const calls: Call[] = [];
-  await render({ profile: "high", modelName: "Opus 5.5 Fast" }, calls);
-  expect(dom.host.textContent).toBe("Opus 5.5 Fast");
+  await render({ profile: "high", modelName: "Opus 5.5 Fast", effort: "high" }, calls);
+  expect(dom.host.textContent).toBe("Opus 5.5 Fast · high");
   expect(calls.some((c) => c.tool === "profiles_list")).toBe(false);
 });
 
@@ -66,4 +66,34 @@ it("only identifies a reviewer by a recorded run", async () => {
   expect(dom.host.textContent).toBe("Model not recorded");
   await render({ role: "reviewer", model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "high" });
   expect(dom.host.textContent).toBe("Opus 5.5 · high");
+});
+
+it("shows the level beside the model on every role's row, as a reviewer's, and says when none was recorded", async () => {
+  await render({ model: "claude-opus-5-5", modelName: "Opus 5.5", effort: "medium" });
+  expect(dom.host.textContent).toBe("Opus 5.5 · medium");
+  await render({ role: "lead", model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra", effort: "xhigh" });
+  expect(dom.host.textContent).toBe("GPT-6.3 Astra · xhigh");
+  await render({ model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra" });
+  expect(dom.host.textContent).toBe("GPT-6.3 Astra · level not recorded");
+  await render({ role: "reviewer", model: "claude-opus-5-5", modelName: "Opus 5.5" });
+  expect(dom.host.textContent).toBe("Opus 5.5 · level not recorded");
+});
+
+it("shows no level for a model that takes none, and the level a model runs a missing one at", async () => {
+  await render({ model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5", effort: "high" });
+  expect(dom.host.textContent).toBe("Haiku 4.5");
+  await render({ model: "claude-sonnet-4-6", modelName: "Sonnet 4.6", effort: "xhigh" });
+  expect(dom.host.textContent).toBe("Sonnet 4.6 · high");
+  await render({ role: "reviewer", model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5" });
+  expect(dom.host.textContent).toBe("Haiku 4.5");
+});
+
+it("says a launched agent's model wasn't recorded rather than show its profile", async () => {
+  await render({ profile: "high", threadRef: { machineId: "devbox", threadId: "t1" } });
+  expect(dom.host.textContent).toBe("Model not recorded");
+});
+
+it("shows a launched agent's recorded model id and level from a hub before model names", async () => {
+  await render({ profile: "high", model: "claude-opus-5-5", effort: "medium", threadRef: { machineId: "devbox", threadId: "t1" } });
+  expect(dom.host.textContent).toBe("claude-opus-5-5 · medium");
 });

@@ -8,6 +8,7 @@ import type {
   MetricsMerge,
   MetricsRepoRow,
   MetricsTiles,
+  OrderToMergedBucket,
   ProjectRef,
   RequestedBasis,
   RouteCounts,
@@ -173,8 +174,7 @@ export function slices(ds: Day[]): Day[][] {
 const point = (since: number, value: number | undefined): SparkPoint =>
   value === undefined ? { since: ts(since) } : { since: ts(since), value: num(value) };
 
-function sliceStats(rows: MergeRow[], ds: Day[]): { slice: Day[]; stats: Stats }[] {
-  const sl = slices(ds);
+function sliceStats(rows: MergeRow[], sl: Day[][]): { slice: Day[]; stats: Stats }[] {
   const buckets: MergeRow[][] = sl.map(() => []);
   const bounds = sl.map((s) => [s[0]!.start, s[s.length - 1]!.end] as const);
   for (const r of rows) {
@@ -195,7 +195,7 @@ function sliceStats(rows: MergeRow[], ds: Day[]): { slice: Day[]; stats: Stats }
 }
 
 function spark(rows: MergeRow[], ds: Day[], value: (s: Stats, d: Day[]) => number | undefined): SparkPoint[] {
-  return sliceStats(rows, ds).map(({ slice, stats }) => point(slice[0]!.start, value(stats, slice)));
+  return sliceStats(rows, slices(ds)).map(({ slice, stats }) => point(slice[0]!.start, value(stats, slice)));
 }
 
 function perDay(s: Stats, ds: Day[]): number {
@@ -236,6 +236,27 @@ const perPr = (ms: number, prs: number) => (prs > 0 ? count(Math.trunc(ms / prs)
 
 const opt = <K extends string, V>(key: K, v: V | undefined) => (v === undefined ? {} : ({ [key]: v } as { [P in K]: V }));
 
+/** One sample per timed change, before the detail list's cap. Empty intervals have counts but no durations. */
+function orderTimes(s: Stats) {
+  return {
+    ...opt("medianMs", median(s.orderMs)),
+    ...opt("p90Ms", percentile(s.orderMs, 0.9)),
+    n: s.orderMs.length,
+    fromOpened: s.fromOpened,
+  };
+}
+
+/** Factory's columns start at the first viewer day, not the start of a calendar week. Pool rows, not day medians. */
+function orderTrend(p: Period, width: number): OrderToMergedBucket[] {
+  const groups: Day[][] = [];
+  for (let i = 0; i < p.days.length; i += width) groups.push(p.days.slice(i, i + width));
+  return sliceStats(p.rows, groups).map(({ slice, stats }) => ({
+    from: dateText(slice[0]!.date),
+    to: dateText(slice[slice.length - 1]!.date),
+    ...orderTimes(stats),
+  }));
+}
+
 /** The KPI row. `previous` is the period of the same length before, when its merges were known. */
 export function tiles(cur: Period, previous?: Period): MetricsTiles {
   const s = Stats.of(cur.rows);
@@ -243,7 +264,8 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
   const h = humanMinutes(cur);
   const prevPerPr = previous && prev ? perPr(humanMinutes(previous).fleetd.totalMs, prev.s.madeByFleetd()) : undefined;
   const prevPct = prev?.s.pct();
-  const sl = sliceStats(cur.rows, cur.days);
+  const sl = sliceStats(cur.rows, slices(cur.days));
+  const trendDays = cur.days.length > 31 ? 7 : 1;
   return {
     merged: {
       perDay: num(perDay(s, cur.days)),
@@ -253,13 +275,15 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
       spark: sl.map(({ slice, stats }) => point(slice[0]!.start, perDay(stats, slice))),
     },
     orderToMerged: {
-      ...opt("medianMs", median(s.orderMs)),
-      ...opt("p90Ms", percentile(s.orderMs, 0.9)),
-      n: count(s.orderMs.length),
-      fromOpened: count(s.fromOpened),
+      ...orderTimes(s),
+      trend: orderTrend(cur, trendDays),
       noOrder: count(s.noOrder()),
       ...opt("prOpenMedianMs", median(s.prOpenMs)),
       ...opt("previousMedianMs", prev ? median(prev.s.orderMs) : undefined),
+      ...opt("previousP90Ms", prev ? percentile(prev.s.orderMs, 0.9) : undefined),
+      ...opt("previousN", prev?.s.orderMs.length),
+      ...opt("previousFromOpened", prev?.s.fromOpened),
+      ...opt("previousTrend", previous ? orderTrend(previous, trendDays) : undefined),
       spark: sl.map(({ slice, stats }) => point(slice[0]!.start, median(stats.orderMs))),
     },
     human: {

@@ -5,6 +5,7 @@
 import type { MachineId, ThreadRef } from "../../shared/contracts.ts";
 import { CAP_BACKGROUND_UNTIL } from "../../shared/node_link.ts";
 import { runActive, type RunInfo, type ThreadEventFrame, type ThreadItem, type ThreadMessage } from "../../shared/sessions.ts";
+import { turnInputs } from "../../shared/turn_inputs.ts";
 import { clip } from "../api/refusals.ts";
 import { link } from "../link/server.ts";
 import { store } from "../store/hub_store.ts";
@@ -423,6 +424,18 @@ export class Views {
     const w = this.watches.get(keyOf(r));
     if (w) w.pinned = true;
     return w !== undefined;
+  }
+
+  /** Older nodes: verify contributors from the current follow, never a previous link's cache.
+   * Without the complete run list there is no way to exclude a superseded input. */
+  legacyTurnInputs(r: ThreadRef, model: string, active: string, latest: string): string[] {
+    const view = this.watches.get(keyOf(r))?.view;
+    if (!view?.ready || !view.runs.has(latest)) return [];
+    const runs = [...view.runs.values()].sort((a, b) => a.ordinal - b.ordinal);
+    if (runs.some((run, i) => run.ordinal !== i + 1)) return [];
+    const current = view.runs.get(active);
+    if (current?.status !== "running" && current?.status !== "waiting") return [];
+    return turnInputs(model, runs);
   }
 
   /** Run `runId`'s status as the followed session's view holds it: undefined when not followed, or not known yet. */

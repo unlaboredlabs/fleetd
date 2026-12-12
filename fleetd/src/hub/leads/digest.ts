@@ -95,7 +95,9 @@ function workstreamLines(w: Workstream, facts: WorkstreamFacts | undefined): str
   const head = `- ${w.workstreamId} ${stateText(w.state)}: ${oneLine(w.title, 120)}`;
   if (!w.brief) return `${head}\n  no brief yet: register it with \`brief\` {workstreamId: "${w.workstreamId}"}`;
   const steers = facts?.steers === undefined ? "" : `\n  steers: ${facts.steers}`;
-  return `${head}\n  done when: ${doneWhenText(w.brief.doneWhen, 120)}${steers}`;
+  const incident = w.brief.incident;
+  const owner = incident === undefined ? "" : `\n  urgent incident, yours until its retry succeeds: reported "${oneLine(incident.report, 200)}"; retry: ${oneLine(incident.retry, 200)}`;
+  return `${head}${owner}\n  done when: ${doneWhenText(w.brief.doneWhen, 120)}${steers}`;
 }
 
 function requestLine(r: HumanRequest): string {

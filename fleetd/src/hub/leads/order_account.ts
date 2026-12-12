@@ -1,6 +1,6 @@
 // An order's agents keep the starter's accounts and memory, even when the caller can operate the bot.
 // Check the source of a new instruction before handing off to the scheduler or writing a pending steer.
-import type { Change, ProjectRef, Task } from "../../shared/contracts.ts";
+import type { Change, PersonRef, ProjectRef, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isHuman } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
@@ -33,24 +33,43 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
   // Shared work has no personal allocation. Routine continuations of a personal order are scoped to that order.
   if (!w.startedBy) return;
   const starter = w.startedBy.personId;
+  let other: PersonRef | undefined;
   if (source.kind === "lead") {
     const origin = bound ?? leadOrigin(hub, r);
     if (origin.kind === "order" && origin.workstreamId === order) return;
     if (origin.kind === "background" && origin.continuations?.includes(order)) return;
-    if ("person" in origin && origin.person.personId === starter) {
-      const person = getOn(hub.db.conn, starter);
-      if (person && !person.removedAt) return;
-    }
+    // The starter's own message, typed or relayed from their Share sheet or Shortcuts, runs on their account.
+    if ("person" in origin && origin.person.personId === starter && active(hub, starter)) return;
+    if ("person" in origin && origin.person.personId !== starter) other = origin.person;
+    // A turn without the starter's own message (a notice, a reminder, a digest line) only lacks this order's
+    // scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
+    else throw new ToolError("forbidden",
+      "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
+    continues(hub, starter, "Never ask anyone to resend it, type a set phrase or start a new order. If its starter has a real choice to make, say what is waiting and ask that in your own words."));
   } else if (source.kind === "human" && isHuman(source.caller) && source.caller.person?.personId === starter) {
-    const person = getOn(hub.db.conn, starter);
-    if (person && !person.removedAt) return;
+    if (active(hub, starter)) return;
   } else if (source.kind === "agent") {
     const from = readWorkstream(hub.db.conn, source.from.workstreamId);
     if (from?.projectRef.machineId === r.machineId && from.projectRef.projectId === r.projectId && from.startedBy?.personId === starter) return;
+  }
+  if (other) {
+    throw new ToolError("forbidden", "This turn is another person's, not the order's starter's, so it can't use the starter's personal account.",
+      continues(hub, starter, "Never ask anyone to resend it or type a set phrase. Work this person wants on their own account goes in an order they start themselves; never duplicate or reassign this one."));
   }
   throw new ToolError(
     "forbidden",
     "This order's agents run on the account of the person who started it.",
     "Ask the starter to continue it, or send a separate request in chat for a new order under your own account.",
   );
+}
+
+function active(hub: Hub, personId: string): boolean {
+  const person = getOn(hub.db.conn, personId);
+  return !!person && !person.removedAt;
+}
+
+/** What a lead's refused turn tells it: where the order really continues, never a resend or a duplicate order. */
+function continues(hub: Hub, starter: string, then: string): string {
+  if (!active(hub, starter)) return "Its starter is no longer on this workspace, so nothing continues it on their account: tell an admin it waits.";
+  return `The order and its approved work stay as they are. It continues in a turn its starter's own message or the order's own update starts. ${then}`;
 }

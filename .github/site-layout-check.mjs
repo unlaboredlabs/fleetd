@@ -27,7 +27,7 @@ const PAGES = ["home.html", "pricing.html", "404.html", "terms.html", "privacy.h
 /** The policy pages the phone app opens with ?app=1: those legal.js keeps the flag on, as <name>.html. */
 const POLICIES = fs.readFileSync(path.join(SITE, "legal.js"), "utf8").match(/var POLICIES = \/\^\\\/\(([a-z|]+)\)\$\//u)?.[1].split("|");
 if (!POLICIES) throw new Error("site/legal.js: no POLICIES list of the policy pages");
-const TYPES = { ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".webm": "video/webm", ".json": "application/json" };
+const TYPES = { ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".webm": "video/webm", ".mp4": "video/mp4", ".webp": "image/webp", ".json": "application/json" };
 
 function chromePath() {
   if (process.env.CHROME) return process.env.CHROME;
@@ -156,24 +156,33 @@ function decodePng(buf) {
   return { width, height, px: out };
 }
 
-/** The stage once the foldable has opened (or straight away with no animation): its geometry, in CSS px. */
+/** Wait for the real playback surface, not just the fallback image underneath it. */
 const STAGE = `(async () => {
-  const duo = document.getElementById("duo");
-  const until = performance.now() + 25000;
-  while (duo.dataset.fold !== undefined && duo.dataset.fold !== "open" && performance.now() < until) await new Promise((r) => setTimeout(r, 100));
+  const video = document.querySelector(".unfold");
+  const image = document.querySelector(".exposure");
+  const until = performance.now() + 10000;
+  while (video?.isConnected && !video.ended && performance.now() < until) await new Promise((r) => setTimeout(r, 50));
+  await image.decode();
+  const held = () => video?.isConnected && video.ended && video.readyState >= 2 && getComputedStyle(video).visibility === "visible";
+  if (!held()) throw new Error("the foldable didn't hold its last video frame");
   await new Promise((r) => setTimeout(r, 300));
-  const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
-  const lap = document.querySelector(".lap .lid");
-  // In the page's own coordinates, as a screenshot's clip takes them.
-  const floor = box(document.querySelector(".floor"));
-  return { fold: duo.dataset.fold ?? "still", floor: { ...floor, x: floor.x + scrollX, y: floor.y + scrollY }, at: [scrollX, scrollY], body: box(duo.querySelector(".whole")), lap: lap.offsetWidth ? box(lap) : null };
+  if (!held()) throw new Error("the video was replaced after opening");
+  if (!image.currentSrc.endsWith("-open.webp")) throw new Error("the open fallback isn't ready");
+  const floor = document.querySelector(".floor").getBoundingClientRect();
+  const lap = document.querySelector(".lap");
+  const wide = lap.offsetWidth > 0;
+  if (wide) await lap.decode();
+  // The actual silhouettes inside the two studio renders, excluding their soft shadows.
+  const rect = (r, x, y, w, h, scale) => ({ x: r.left + x * scale, y: r.top + y * scale, w: w * scale, h: h * scale });
+  const film = video.getBoundingClientRect();
+  return {
+    floor: { x: floor.left + scrollX, y: floor.top + scrollY, w: floor.width, h: floor.height }, at: [scrollX, scrollY],
+    body: rect(film, 84, wide ? 103 : 87, 808, 578, film.width / 976),
+    lap: wide ? rect(floor, 66, 76, 1690, 1052, floor.width / 2304) : null,
+  };
 })()`;
 
-/**
- * Stray pixels on the stage at `width`, with the foldable open: what the phone draws besides its body and its soft
- * shadow (must be nothing), what the body draws past its rim, thin lines on the floor outside both devices, and either
- * device past the stage's edge. Pictures with parts hidden are compared, at 2x.
- */
+/** Compare the settled film with the open still, then check for stray lines or clipped devices at 2x. */
 async function stray(width, resize = width === STAGE_WIDTHS[0]) {
   const S = 2;
   const metrics = (w) => send("Emulation.setDeviceMetricsOverride", { width: w, height: 800, deviceScaleFactor: S, mobile: false });
@@ -196,47 +205,31 @@ async function stray(width, resize = width === STAGE_WIDTHS[0]) {
   const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: STAGE, awaitPromise: true, returnByValue: true });
   if (exceptionDetails) throw new Error(`the stage at ${width}px: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
   const g = result.value;
-  if (g.fold !== "open" && g.fold !== "still") return [`the foldable never opened (${g.fold})`];
   const shot = async (css) => {
     await send("Runtime.evaluate", { expression: `(() => { let s = document.getElementById("stray-check"); if (!s) { s = document.createElement("style"); s.id = "stray-check"; document.head.append(s); } s.textContent = ${JSON.stringify(css)}; })()` });
     await new Promise((r) => setTimeout(r, 150));
     const { data } = await send("Page.captureScreenshot", { format: "png", clip: { x: g.floor.x, y: g.floor.y, width: g.floor.w, height: g.floor.h, scale: 1 } });
     return decodePng(Buffer.from(data, "base64"));
   };
-  // Its shadows (the soft cast one and the contact one under its edge) are meant to be beside it.
-  const NO_SHADE = "#duo :is(.shade,.contact){visibility:hidden!important}";
-  const all = await shot(NO_SHADE);
-  const body = await shot(`${NO_SHADE} #duo > :not(.whole){visibility:hidden!important}`);
-  const none = await shot(`${NO_SHADE} #duo > *{visibility:hidden!important}`);
   const full = await shot("");
-  await shot("");
+  const still = await shot(".unfold{visibility:hidden!important}");
   const { width: W, height: H } = full;
   // The devices' boxes are the window's coordinates, the floor's the page's.
   const fx = g.floor.x - g.at[0], fy = g.floor.y - g.at[1];
   const box = (r, m) => [Math.round((r.x - fx) * S) - m, Math.round((r.y - fy) * S) - m, Math.round((r.x - fx + r.w) * S) + m, Math.round((r.y - fy + r.h) * S) + m];
   const inside = ([x0, y0, x1, y1], x, y) => x >= x0 && x < x1 && y >= y0 && y < y1;
-  const differ = (a, b, i) => Math.max(Math.abs(a.px[i] - b.px[i]), Math.abs(a.px[i + 1] - b.px[i + 1]), Math.abs(a.px[i + 2] - b.px[i + 2])) > 6;
+  // The fallback is lossless RGB, the film YUV. A moved rim or a missing control leaves a
+  // coherent edge, unlike small codec differences scattered over the screenshot.
   const found = [];
-  // A stray mark is a line: 20 or more of the points in one column or row. A few scattered points are a re-raster of
-  // an antialiased edge as layers are hidden, which headless Chrome without a GPU does a hair differently.
-  const report = (what, pts) => {
-    const per = (k) => { const m = new Map(); for (const p of pts) m.set(p[k], (m.get(p[k]) ?? 0) + 1); return Math.max(0, ...m.values()); };
-    if (per(0) < 20 && per(1) < 20) return;
-    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-    found.push(`${what}: ${pts.length} px at x ${Math.min(...xs)}-${Math.max(...xs)}, y ${Math.min(...ys)}-${Math.max(...ys)} (2x, from the stage's corner)`);
-  };
-  // Beside the body, near it: all its other parts can reach (hiding layers re-rasters far corners and the body's own
-  // screen a hair), from 1 device px past its box (a hairline beside it sits that close); the body's own rim takes up
-  // to 3 device px past its box.
-  const near = box(g.body, 80), rim = box(g.body, 3), edge = box(g.body, 1);
-  const extra = [], past = [];
+  const xs = new Map(), ys = new Map();
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = (y * W + x) * 3;
-    if (inside(near, x, y) && !inside(edge, x, y) && differ(all, body, i)) extra.push([x, y]);
-    if (inside(near, x, y) && !inside(rim, x, y) && differ(body, none, i)) past.push([x, y]);
+    if (Math.abs(full.px[i + 1] - still.px[i + 1]) > 75) {
+      xs.set(x, (xs.get(x) ?? 0) + 1);
+      ys.set(y, (ys.get(y) ?? 0) + 1);
+    }
   }
-  report("the foldable draws beside its body", extra);
-  report("the foldable's body draws past its rim", past);
+  if ([...xs.values(), ...ys.values()].some((n) => n >= 20)) found.push("the open still doesn't line up with the held frame");
   // Thin lines on the floor: a pixel unlike both neighbours 3 px away, 30 or more of them in one column or row.
   const lum = (x, y) => { const i = (y * W + x) * 3; return (full.px[i] + full.px[i + 1] + full.px[i + 2]) / 3; };
   // (Each device's box and a little more: the phone's side keys stand up to 6 device px above its top edge.)

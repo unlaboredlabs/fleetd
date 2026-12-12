@@ -152,6 +152,59 @@ describe("board", () => {
     expect(k.grants).toEqual(["T2", "T3"]);
   });
 
+  test("only remote checkouts can spill past local disk room; a node making its own boxes still needs disk", () => {
+    const r = project_("pa");
+    const board = (remote: boolean, cap = 1) => {
+      const b = new Board(undefined, [], [{ ...machine(r.machineId, cap, 9), sandboxes: ["boat"] }], []);
+      b.setHosted([{ provider: "boat", max: 100 }]);
+      if (remote) b.setRemoteCheckouts(true);
+      return b;
+    };
+    for (const remote of [false, true]) {
+      const b = board(remote);
+      for (let i = 0; i < 16; i++) expect(b.acquire(`T${i}`, r, "work", true).granted).toBe(remote || i < 9);
+      expect(b.placeOf("T0")).toBe(LOCAL);
+      expect(b.hostedState()[0]?.running).toBe(remote ? 15 : 8);
+      expect(b.state().perMachine[0]?.diskRoom).toBe(remote ? 8 : 0);
+      expect(b.room(r)).toBe(remote ? 85 : 0);
+    }
+    const b = board(true, 16);
+    for (let i = 0; i < 9; i++) expect(b.acquire(`T${i}`, r, "work", true)).toEqual(GRANTED);
+    expect(b.acquire("local", r, "work", false)).toMatchObject({ granted: false, reason: expect.stringMatching(/^disk:/) });
+    expect(b.acquire("spill", r, "work", true)).toEqual(GRANTED);
+    expect(b.placeOf("spill")).toBe("boat");
+    expect(b.room(r)).toBe(99);
+    b.setHosted([{ provider: "boat", max: 1 }]);
+    expect(b.room(r)).toBe(0);
+    expect(b.acquire("queued", r, "work", true).granted).toBe(false);
+    b.release("spill");
+    b.evaluate();
+    expect(b.placeOf("local")).toBeUndefined();
+    expect(b.placeOf("queued")).toBe("boat");
+  });
+
+  test("disk spill respects the Linux pick, the bot's computer, fleet and project limits", () => {
+    const r = project_("pa");
+    const b = new Board(undefined, [], [{ ...machine(r.machineId, 8, 0), sandboxes: ["boat"] }], []);
+    b.setRemoteCheckouts(true);
+    const limits = [{ provider: "boat" as const, max: 2 }];
+    b.setHosted(limits, "ours_only");
+    expect(b.acquire("T1", r, "work", true).granted).toBe(false);
+    b.setHosted(limits, "boat");
+    expect(b.acquire("T1", r, "work", true)).toEqual(GRANTED);
+    b.setHosted(limits);
+    b.setComputer(r, { kind: "boat", cpu: 2, memGb: 4 });
+    b.setCap(1);
+    expect(b.acquire("T2", r, "work", true)).toEqual(queued("fleet cap: 1 of 1 running"));
+    b.setCap(3, { projectRef: r, maxAgents: 1 });
+    expect(b.acquire("T2", r, "work", true)).toEqual(queued("Max agents: 1 of 1 running"));
+    b.setCap(3, { projectRef: r, maxAgents: 2 });
+    b.evaluate();
+    expect(b.placeOf("T2")).toBe("boat");
+    expect(b.sizeOf("T2")).toEqual({ cpu: 2, memGb: 4 });
+    expect(b.state().perMachine[0]?.diskRoom).toBe(0);
+  });
+
   test("hosted: own slots first, then each provider in order up to its limit across machines, then the queue", () => {
     const [air, big] = [project_("pa", "air"), project_("pb", "big")];
     const k = Kit.on(undefined, [{ ...machine("air", 2), sandboxes: ["boat", "acme"] }, { ...machine("big", 1), sandboxes: ["boat"] }]);
@@ -208,6 +261,45 @@ describe("board", () => {
     expect(k.board.observeMachine("air", "air-box", auto, undefined, ["boat"], {})).toBe(true);
     k.board.evaluate();
     expect(k.board.placeOf("T4")).toBe("boat");
+  });
+
+  test("fresh eligibility: a new agent starts only where it suits, competing or queued; a bound one keeps its place", () => {
+    const air = project_("pa", "air");
+    const k = Kit.on(undefined, [{ ...machine("air", 1), sandboxes: ["boat"] }]);
+    k.board.setHosted([{ provider: "boat", max: 1 }]);
+    // Reviews (R*) can't run on the machine's own slots; every other agent may run anywhere.
+    k.board.setFreshEligibility((holder, place) => !(holder.startsWith("R") && place === LOCAL));
+    const acquire = (h: string, p: SlotPriority = "work") => k.board.acquire(h, air, p, true);
+    // Its own slot is free but doesn't suit R1: it goes to the provider, and leaves the slot to W1.
+    expect(acquire("R1", "review")).toEqual(GRANTED);
+    expect(k.board.placeOf("R1")).toBe("boat");
+    expect(acquire("W1")).toEqual(GRANTED);
+    expect(k.board.placeOf("W1")).toBe(LOCAL);
+    k.release("W1");
+    // Competing: with only the machine's slot free, R2 waits, saying why, and W2 behind it takes the slot.
+    expect(acquire("R2", "review")).toEqual(
+      queued("machine cap: 0 of 1 running on air-box (memory 18 GB), and hosted sandboxes are full: fleetd's computers 1 of 1; a slot on air-box is free but doesn't suit this task"),
+    );
+    expect(acquire("W2")).toEqual(GRANTED);
+    expect(k.board.placeOf("W2")).toBe(LOCAL);
+    k.release("W2");
+    k.board.evaluate();
+    expect(k.board.placeOf("R2")).toBeUndefined();
+    // Queued: once the provider frees, re-evaluation places R2 there, never on the machine.
+    k.release("R1");
+    expect(k.board.placeOf("R2")).toBe("boat");
+    // A bound claim isn't new: back from idle with only the machine's slot free, it runs there.
+    k.board.bind("R2", "air", "th2");
+    k.board.observe("air", "th2", false);
+    k.board.observeMachine("air", "air-box", { cap: 1, why: "memory 18 GB" }, undefined, ["boat"], { th9: "boat" });
+    expect(acquire("R2", "review")).toEqual(GRANTED);
+    expect(k.board.placeOf("R2")).toBe(LOCAL);
+    // Back to the default: anywhere.
+    k.release("R2");
+    k.board.observeMachine("air", "air-box", { cap: 1, why: "memory 18 GB" }, undefined, ["boat"], {});
+    k.board.setFreshEligibility(undefined);
+    expect(acquire("R3", "review")).toEqual(GRANTED);
+    expect(k.board.placeOf("R3")).toBe(LOCAL);
   });
 });
 

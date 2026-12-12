@@ -77,9 +77,9 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
   switch (call.op) {
     case "ask_lead": {
       if (agent.kind !== "task") return refusedFor(agent, "ask_lead");
-      const task = t.askLead(agent.taskId, String(c.question));
+      const ask = t.askLead(agent.taskId, String(c.question));
       return {
-        taskId: task.taskId,
+        ...ask,
         next: "Asked. Carry on with what you can; your lead's answer arrives as a message. If you can't go on without it, end your turn with what you have: the answer continues this thread.",
       };
     }
@@ -138,7 +138,8 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
           const next = parts.length > 0 ? parts.join(" ") : undefined;
           // Its whole result, when the tail cuts it: only this per-task read carries it.
           const fullResult = t.fullResult(task.taskId);
-          return { tasks: [task], ...(fullResult !== undefined ? { fullResult } : {}), ...(next !== undefined ? { next } : {}) };
+          const pendingQuestions = agent.kind === "lead" ? t.questions(task.taskId) : [];
+          return { tasks: [task], ...(pendingQuestions.length ? { pendingQuestions } : {}), ...(fullResult !== undefined ? { fullResult } : {}), ...(next !== undefined ? { next } : {}) };
         }
         const listed = t.list({
           projectRef: r,
@@ -164,9 +165,9 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       const target = t.get(String(c.taskId));
       if (!target || !sameProject(r, target.projectRef)) throw new ToolError("not_found", `No task ${String(c.taskId)} in this bot.`, "Call `agents`.");
       requireOrderAccount(hub, r, target.workstreamId, agent);
+      // This fallback has no steer receipt and cannot settle an ask.
+      if (c.answerTo !== undefined) throw new ToolError("failed", "Answer delivery is unavailable until steering starts.");
       const task = await t.message(lead, String(c.taskId), String(c.message));
-      // Its reply is the lead's answer: the turn it ends wakes the lead even while the task still waits.
-      t.answered(task.taskId);
       return frame(task);
     }
     case "task_cancel": {

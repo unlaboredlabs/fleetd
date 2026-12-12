@@ -2,7 +2,7 @@
 // the work is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { reviewModel } from "../../../shared/finished";
+import { reviewModel, runModel } from "../../../shared/finished";
 import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
 import { steerNext } from "../live/Steer";
@@ -36,11 +36,18 @@ type ModelProps = {
   model?: string | undefined;
   modelName?: string | undefined;
   effort?: string | undefined;
+  threadRef?: unknown;
 };
 
+/** What an agent thinks with: its model's short name and reasoning level (withLevel), the same on every role's row;
+ * from a hub before model names, the profile it runs on. */
 export function modelWord(row: ModelProps): string | undefined {
   if (row.role === "reviewer" || row.role === "qa") return reviewModel(row);
-  return row.modelName ?? (row.profile === undefined ? undefined : profileWord(row.profile));
+  // A hub before model names sends only the id, shown as a reviewer's is. Launched with neither: said so, never its
+  // profile's name (the hub sends none from today's profile).
+  const name = row.modelName || row.model || "";
+  if (name !== "" || row.threadRef !== undefined) return runModel(row, name);
+  return row.profile === undefined ? undefined : profileWord(row.profile);
 }
 
 /** The recorded model in its role's tint. */

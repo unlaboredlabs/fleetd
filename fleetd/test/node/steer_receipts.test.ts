@@ -211,6 +211,26 @@ test("adoption during retry backoff credits the actual in-flight turn and settle
   }
 });
 
+test("recovery attributes the queued input together with the new run through adoption", async () => {
+  const s = await taggedSession("ask: test");
+  try {
+    await until("the tool approval", () => s.row().summary.status === "waiting");
+    await s.send("queued", "earlier");
+    await s.restart(true);
+    await until("host loss", () => !s.row().summary.activeRunId);
+    await s.send("recover", "ask: follow-up");
+    await until("recovered turn", () => s.row().summary.pendingPermission);
+    expect(s.row().summary.turnRunIds).toEqual(["queued", "recover"]);
+    await s.restart();
+    expect(s.row().summary.turnRunIds).toEqual(["queued", "recover"]);
+    await s.answer();
+    await s.status("recover", "completed");
+    expect(s.replies()).toEqual([["recover", "ok: earlier\n\nask: follow-up"]]);
+  } finally {
+    await s.stop();
+  }
+}, 30_000);
+
 test("host loss keeps queued steer and rider receipts with the text until recovery runs", async () => {
   const s = await taggedSession("ask: test");
   try {

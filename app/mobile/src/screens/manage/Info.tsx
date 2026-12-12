@@ -28,7 +28,7 @@ import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
 import { recentlyEnded } from "../agent/model";
-import { agentLines, checklist, deleteBlocked, deleteWords, machineName, subtitle, type DeleteWords, type Tone } from "./model";
+import { agentLines, agentModel, checklist, endedDetail, deleteBlocked, deleteWords, machineName, subtitle, type DeleteWords, type Tone } from "./model";
 import { errorWords, Problem, useBotLocked } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
@@ -266,7 +266,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
               detail={a.model === "" ? undefined : a.model}
               value={a.status}
               valueColor={toneColor(t, a.tone)}
-              {...(a.title === "Lead" ? {} : { onPress: () => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title }) })}
+              onPress={() => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title })}
             />
           ))
         )}
@@ -274,7 +274,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           <ListRow
             key={a.laneId}
             title={a.title}
-            detail={a.endedAt === undefined ? undefined : `Ended ${listTime(a.endedAt, now)}`}
+            detail={endedDetail(agentModel(a), a.endedAt === undefined ? undefined : listTime(a.endedAt, now))}
             value={a.status === "done" ? "Finished" : a.status === "failed" ? "Failed" : "Stopped"}
             valueColor={a.status === "failed" ? t.danger : t.secondary}
             onPress={() => navigation.navigate("Agent", { key, laneId: a.laneId, taskId: a.taskId, title: a.title })}

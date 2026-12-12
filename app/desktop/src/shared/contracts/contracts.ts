@@ -535,11 +535,11 @@ export type AgentMessageAgent = {
 export type AgentMessageId = string;
 
 /** Where an agent message stands for one recipient. */
-export type AgentMessageOutcome = "delivered" | "held" | "woke" | "not_woken" | "refused";
+export type AgentMessageOutcome = "queued" | "delivered" | "held" | "woke" | "not_woken" | "refused";
 
 /** One recipient of an agent message and where the message stands for it. */
 export type AgentMessageRecipient = {
-  /** When the outcome last changed: delivered once its claude took it in, held or woke when sent. */
+  /** Absent while queued. Delivery records a run receipt, not a read; held or woke records the wake decision. */
   at?: Timestamp;
   /** Plain words on it: "T12 has finished and isn't waiting on T9", "it answers what T12 asked", why it was refused. */
   detail?: string;
@@ -1742,6 +1742,12 @@ export type Brief = {
   /** At least one. */
   doneWhen: string[];
   goal: string;
+  /**
+   * The lead judged it an urgent incident: its one owner (the order's lead) carries the original report through a
+   * proven recovery. Set, its order closes only with `recovered` or `blocker`, and a step stalled 5 minutes, or one the
+   * same failure recurred on, wakes the lead.
+   */
+  incident?: Incident;
   pointers: string[];
   /**
    * What a user will try on screens before its PR merges, in the person's words: 3 to 6, at most 2 hidden. Only for an
@@ -1749,6 +1755,21 @@ export type Brief = {
    */
   steps?: UserStep[];
   why: string;
+};
+
+/** An urgent incident's original report and the action that proves it recovered. */
+export type Incident = {
+  /** The failing action as it was reported, in the reporter's words. */
+  report: string;
+  /** The concrete action its owner retries to prove recovery: the reported action itself, never a merge or a deploy. */
+  retry: string;
+};
+
+/** How an incident order ended: what its retry showed succeeding, or what still blocks it. Exactly one of the two. */
+export type IncidentRecovery = {
+  at: Timestamp;
+  blocker?: string;
+  recovered?: string;
 };
 
 /**
@@ -7170,7 +7191,19 @@ export type OrderPhase =
   | "planning"
   | "idle";
 
-/** Time from order to merged, over the landed changes that belong to an order (`train` and `fleetd_by_hand`). */
+/** Timed changes by merge date, inclusive in the viewer's zone. Both durations are absent when `n` is zero. */
+export type OrderToMergedBucket = {
+  from: LocalDate;
+  /** Of `n`, those timed from order opening instead of the request. */
+  fromOpened: number;
+  medianMs?: number;
+  n: number;
+  /** Nearest rank over the changes, not the days. */
+  p90Ms?: number;
+  to: LocalDate;
+};
+
+/** Time from request (or order opening) to merge. Each timed train or fleetd-by-hand change counts, even on the same order. */
 export type OrderToMergedTile = {
   /** Of `n`, those timed from when the lead opened the order rather than when the person asked. */
   fromOpened: number;
@@ -7182,8 +7215,16 @@ export type OrderToMergedTile = {
   p90Ms?: number;
   /** PR opened to merged over every PR of every route, for a like-for-like comparison. */
   prOpenMedianMs?: number;
+  previousFromOpened?: number;
   previousMedianMs?: number;
+  /** Absent when the previous period isn't known or on older hubs; zero when known but no changes were timed. */
+  previousN?: number;
+  previousP90Ms?: number;
+  /** When known, the preceding period at the same bucket width, starting on its own first day. */
+  previousTrend?: OrderToMergedBucket[];
   spark: SparkPoint[];
+  /** All observations before the merge list cap, daily through 31 days, then in groups of seven days from the first. */
+  trend?: OrderToMergedBucket[];
 };
 
 export type OrdersBoardInput = {
@@ -11016,6 +11057,8 @@ export type SteerId = string;
 export type SteerMode = "queue" | "now";
 
 export type SteerSendInput = {
+  /** The questionId from ask_lead when answering that question. Omit for an ordinary message. */
+  answerTo?: string;
   attachments?: AttachmentId[];
   clientRequestId: string;
   mode?: SteerMode;
@@ -11149,7 +11192,7 @@ export type TailMessage = {
 export type TailRole = "user" | "assistant" | "system";
 
 export type Task = {
-  /** Recorded review execution, when known on task_get. Not the current profile. */
+  /** The recorded execution, when known on task_get. Not the current profile. */
   model?: string;
   modelName?: string;
   effort?: string;
@@ -13021,6 +13064,10 @@ export type Workstream = {
   headline?: string;
   headlineAt?: Timestamp;
   projectRef: ProjectRef;
+  /** An incident order's close: what its retry showed, or what still blocks it. */
+  recovery?: IncidentRecovery;
+  /** An incident order: when its lead last said the same failure was reported again. */
+  recurredAt?: Timestamp;
   source: WorkstreamSource;
   /**
    * The person whose message started it: the writer of the first human message in the lead's turn that opened the

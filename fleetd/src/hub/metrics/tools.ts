@@ -64,7 +64,7 @@ type Fresh = { view(source: string, nowMs: number): FreshView | undefined };
 const line200 = (s: string) => compute.line(compute.headUtf16(s, 200), 200);
 
 /** What each repo's figures were read from, and the repos whose reads are failing. */
-function coverage(hub: Hub, repos: string[], stored: store.RepoRow[], knownSince: number | undefined, now: number, tz: string): MetricsCoverage {
+function coverage(hub: Hub, repos: string[], stored: store.RepoRow[], knownSince: number | undefined, retainedFrom: number, now: number, tz: string): MetricsCoverage {
   const fresh = hub.peek<Fresh>("status_fresh");
   const covered: RepoCoverage[] = [];
   const stale: RepoStale[] = [];
@@ -100,7 +100,7 @@ function coverage(hub: Hub, repos: string[], stored: store.RepoRow[], knownSince
       host,
       ...(branch === undefined ? {} : { defaultBranch: branch }),
       ...(lastRead === undefined ? {} : { lastRead: isoMs(lastRead) }),
-      ...(known === undefined ? {} : { knownSince: isoMs(known) }),
+      ...(known === undefined ? {} : { knownSince: isoMs(Math.max(known, retainedFrom)) }),
       ...(row?.partlyRead ? { partlyRead: true } : {}),
       ...(fromGit ? { unknown: GIT_UNKNOWN.flatMap((l) => line200(l) ?? []) } : {}),
     });
@@ -248,9 +248,10 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
   const prevDays = compute.days(prevSince, since, tz);
   const curPeriod: compute.Period = { rows: cur, touches, days };
   const prevPeriod: compute.Period = { rows: prevRows, touches, days: prevDays };
-  // The previous period counts only when every repo's merges were known that far back.
+  // The original backfill may reach farther back than the merges still kept after pruning.
+  const retainedFrom = now - store.retentionDays(c) * store.DAY_MS;
   const byRepo = new Map(stored.map((s) => [s.repo, s]));
-  let knownFrom: number | undefined = Number.MIN_SAFE_INTEGER;
+  let knownFrom: number | undefined = retainedFrom;
   for (const r of repos) {
     const k = byRepo.get(r)?.backfilledMs ?? knownSince;
     if (k === undefined) {
@@ -284,7 +285,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     mergesTotal: items.length,
     ...(p ? {} : { repos: compute.repoRows(curPeriod, projects).slice(0, MAX_REPOS) }),
     ...(reviews ? { reviews } : {}),
-    coverage: coverage(hub, repos, stored, knownSince, now, tz),
+    coverage: coverage(hub, repos, stored, knownSince, retainedFrom, now, tz),
     ...(input.compare
       ? { compare: { since: isoMs(prevSince), until: isoMs(since), days: withPipeline(compute.dayList(prevPeriod), prevDays, pipeOf(prevRows)) } }
       : {}),

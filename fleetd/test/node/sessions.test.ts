@@ -80,6 +80,25 @@ test("a launch runs its first message through the host, and the thread streams i
   expect(streamed).toContain("run");
 });
 
+test("a fresh worker handoff reports receipts for the first prompt and its riders once", async () => {
+  const launch = {
+    sessionId: "fresh-worker", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, role: "worker",
+    prompt: "handoff and pending messages", runId: "fresh-run", steer: { id: "S2", riders: ["S1"] },
+  };
+  await ok("launch", launch);
+  await until("the handoff to complete", () => summary("fresh-worker")?.latestRun?.status === "completed");
+  await ok("launch", launch);
+  const receipts = frames.flatMap((f) => {
+    if (f.t !== "machine_event") return [];
+    const e = f.event as { type: string; sessionId: string; runId: string; steerId: string; stage: string } | undefined;
+    return e?.type === "steer" && e.sessionId === "fresh-worker" ? [[e.runId, e.steerId, e.stage]] : [];
+  });
+  expect(receipts).toEqual([
+    ["fresh-run", "S1", "delivered"], ["fresh-run", "S2", "delivered"],
+    ["fresh-run", "S1", "acknowledged"], ["fresh-run", "S2", "acknowledged"],
+  ]);
+});
+
 test("a prompt under full access is answered by the node; one under approval waits for the hub's answer", async () => {
   await ok("send", { sessionId: "s1", runId: "r3", text: "ask: may I" });
   await until("the auto-answered run", () => summary("s1")?.latestRun?.id === "r3" && summary("s1")?.latestRun?.status === "completed");

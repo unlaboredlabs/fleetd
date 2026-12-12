@@ -1,6 +1,7 @@
 // The `steers` table: one row per steer, `n` its S<n>, `data` the Steer with
 // its receipt.
 import type { Database } from "bun:sqlite";
+import { ToolError } from "../../shared/errors.ts";
 import type { Steer } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
 
@@ -8,6 +9,7 @@ import type { HubDb } from "../store/db.ts";
 export type NewSteer = {
   steer: Steer;
   taskId?: string;
+  answerTo?: string;
   /** `key:<id>` for a person, `lead` for a lead, `agent:T<n>` for another agent. */
   by: string;
   /** `steer:<by>:<clientRequestId>`: a resent request returns this steer, whatever its stage. */
@@ -47,35 +49,46 @@ export function insert(db: HubDb, n: NewSteer): { steer: Steer; created: boolean
   // One transaction: a hub that dies between the row and its data must not leave a steer with no data (`{}`), which
   // a retried request would return and every sweep would trip on.
   return db.transaction((c) => {
-    const existing = c.query<{ data: string }, [string]>("SELECT data FROM steers WHERE request = ?").get(n.request);
+    const existing = c.query<{ data: string; answer_to: string | null }, [string]>("SELECT data, answer_to FROM steers WHERE request = ?").get(n.request);
+    if (existing && (existing.answer_to ?? undefined) !== n.answerTo) {
+      throw new ToolError("invalid", "This request id was used for a different message.");
+    }
     // Rows stored before requests were: their run id is still the one the request derives.
     const found = existing ? decode(existing.data) : byRun(c, n.steer.runId);
     if (found) return { steer: found, created: false };
     const s = n.steer;
+    if (n.answerTo !== undefined) {
+      if (!n.taskId || s.by.kind === "agent" || !c.query("SELECT 1 FROM task_questions WHERE task_id = ? AND question_id = ?").get(n.taskId, n.answerTo)) {
+        throw new ToolError("invalid", "That question is not open for this agent.", "Check the questionId with agents before answering.");
+      }
+      if (c.query("SELECT 1 FROM steers WHERE task_id = ? AND answer_to = ? AND stage IN ('queued', 'delivered')").get(n.taskId, n.answerTo)) {
+        throw new ToolError("invalid", "An answer to that question is already on its way.");
+      }
+    }
     const row = c
       .query(
-        `INSERT INTO steers (workstream_id, task_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, request, data)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')`,
+        `INSERT INTO steers (workstream_id, task_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, request, answer_to, data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')`,
       )
-      .run(s.workstreamId, n.taskId ?? null, s.thread.machineId, s.thread.threadId, s.runId, n.by, s.mode, s.stage, n.queuedMs, n.request);
+      .run(s.workstreamId, n.taskId ?? null, s.thread.machineId, s.thread.threadId, s.runId, n.by, s.mode, s.stage, n.queuedMs, n.request, n.answerTo ?? null);
     const steer: Steer = { ...s, id: `S${Number(row.lastInsertRowid)}` };
     c.query("UPDATE steers SET data = ? WHERE n = ?").run(encode(steer), Number(row.lastInsertRowid));
     return { steer, created: true };
   });
 }
 
-export function get(db: HubDb, id: string): { steer: Steer; by: string } | undefined {
+export function get(db: HubDb, id: string): { steer: Steer; by: string; answerTo?: string } | undefined {
   const n = steerN(id);
   if (n === undefined) return undefined;
-  const row = db.all<{ data: string; by: string }>("SELECT data, by FROM steers WHERE n = ?", [n])[0];
-  return row ? { steer: decode(row.data), by: row.by } : undefined;
+  const row = db.all<{ data: string; by: string; answer_to: string | null }>("SELECT data, by, answer_to FROM steers WHERE n = ?", [n])[0];
+  return row ? { steer: decode(row.data), by: row.by, ...(row.answer_to !== null ? { answerTo: row.answer_to } : {}) } : undefined;
 }
 
 export function put(db: HubDb, steer: Steer, deliveredMs?: number, ackedMs?: number): void {
   const n = steerN(steer.id);
   if (n === undefined) return;
   db.conn
-    .query("UPDATE steers SET stage = ?, delivered_ms = COALESCE(?, delivered_ms), acked_ms = COALESCE(?, acked_ms), data = ? WHERE n = ?")
+    .query("UPDATE steers SET stage = ?, pending_ack = CASE WHEN ?1 = 'queued' THEN pending_ack END, delivered_ms = COALESCE(?, delivered_ms), acked_ms = COALESCE(?, acked_ms), data = ? WHERE n = ?")
     .run(steer.stage, deliveredMs ?? null, ackedMs ?? null, encode(steer), n);
 }
 
@@ -93,7 +106,7 @@ export const open = (db: HubDb): { steer: Steer; at: number }[] =>
 
 /** Holds a steer for its task's next run; `message` is the text it added to the task's pending message. */
 export function hold(db: HubDb, id: string, message?: string): void {
-  db.conn.query("UPDATE steers SET held = 1, rides_with = NULL, message = COALESCE(?, message) WHERE n = ?").run(message ?? null, steerN(id) ?? 0);
+  db.conn.query("UPDATE steers SET held = 1, rides_with = NULL, pending_ack = NULL, message = COALESCE(?, message) WHERE n = ?").run(message ?? null, steerN(id) ?? 0);
 }
 
 /** The message a steer went out as, so it can go again if its run never ran. */
@@ -123,8 +136,8 @@ export const riders = (db: HubDb, leader: string): Steer[] =>
 
 export function ride(db: HubDb, rider: Steer, leader: string): void {
   db.conn
-    .query("UPDATE steers SET held = 0, rides_with = ?, run_id = ?, data = ? WHERE n = ?")
-    .run(steerN(leader) ?? 0, rider.runId, encode(rider), steerN(rider.id) ?? 0);
+    .query("UPDATE steers SET held = 0, rides_with = ?, machine_id = ?, thread_id = ?, run_id = ?, data = ? WHERE n = ?")
+    .run(steerN(leader) ?? 0, rider.thread.machineId, rider.thread.threadId, rider.runId, encode(rider), steerN(rider.id) ?? 0);
 }
 
 /** The held steers of a task, oldest first: the order they were added to its pending message. */

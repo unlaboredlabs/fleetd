@@ -86,7 +86,7 @@ export const glyphOf = (m: Pick<AgentMessage, "to">): DmGlyph => {
   const all = m.to.map((r) => r.outcome);
   if (all.includes("refused")) return "refused";
   if (all.includes("not_woken")) return "notWoken";
-  if (all.includes("held")) return "held";
+  if (all.includes("held") || all.includes("queued")) return "held";
   if (all.includes("woke")) return "woke";
   return "delivered";
 };
