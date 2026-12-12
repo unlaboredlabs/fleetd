@@ -492,6 +492,63 @@ test("an @bot mention still held before it reaches the lead doesn't stop a final
   expect(c.answered(PROJECT, b)).toBe(false);
 });
 
+test("fifty sends still held after the reply don't hide a message the turn took in past them, the machine clock behind", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  // Fifty sends the lead's machine refused stay held; the next one steers into the turn, whose final answers it.
+  for (let i = 0; i < 50; i++) {
+    clock.ms += 1_000;
+    c.add(PROJECT, { held: true, delivery: "queued", author: "human", text: `Note ${i}`, person: ada });
+  }
+  clock.ms = start + 52_000;
+  const b = c.add(PROJECT, { author: "human", text: "Keep the weekly digest too?", person: ada }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const next = sendRunId(lead1, `chat:${b.messageId}`);
+  const at = (ms: number) => new Date(start + ms - 60_000).toISOString();
+  const messages: ThreadMessage[] = [{ id: "m9", runId: next, role: "assistant", text: "Yes.", createdAt: at(54_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "interrupted", startedAt: at(-10_000), endedAt: at(53_000), supersededBy: next },
+    { id: next, ordinal: 2, status: "completed", startedAt: at(53_000), endedAt: at(55_000) },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 4_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")?.text).toBe("Yes.");
+});
+
+test("fifty sends still held after the reply don't stop a final repeating the reply from being skipped", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms - 2_000).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.", [a.messageId]), addressed: [a.messageId] });
+  for (let i = 0; i < 50; i++) {
+    clock.ms += 1_000;
+    c.add(PROJECT, { held: true, delivery: "queued", author: "human", text: `Note ${i}`, person: ada });
+  }
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "Yes.", createdAt: at(54_000) }];
+  const runs: RunInfo[] = [{ id: "run-1", ordinal: 1, status: "completed", startedAt: at(-10_000), endedAt: at(55_000) }];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms = start + 60_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+});
+
 test("a final naming a message the turn's reply didn't answer posts in the same words: [A] Yes. after [B] Yes.", async () => {
   const t = testHub();
   done = t.done;
