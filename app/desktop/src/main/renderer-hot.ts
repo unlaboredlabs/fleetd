@@ -75,6 +75,24 @@ export const pathOf = (url: string): string | null => {
   return path === "" ? "index.html" : path;
 };
 
+/**
+ * The hot-update lab's certificate file (perf/hot-lab.ts), or undefined. Only a test build (`test`) trusts one, and only
+ * run as the lab runs it, alone: over a fixture (no real hub), on a fleetd home and a profile of its own (no person's
+ * state: `ownProfile`, its --user-data-dir), and with its feed on loopback (FLEETD_BASE_URL http://127.0.0.1:<port>).
+ * Any other run of a test build, and every release build, refuses it.
+ */
+export const labCertificate = (test: boolean, env: Readonly<Record<string, string | undefined>>, ownProfile: boolean): string | undefined => {
+  const cert = env["FLEETD_HOT_LAB_CERT"];
+  if (!test || cert === undefined || cert === "" || env["FLEETD_FIXTURE"] === undefined || env["FLEETD_HOME"] === undefined || !ownProfile) return undefined;
+  let feed: URL;
+  try {
+    feed = new URL(env["FLEETD_BASE_URL"] ?? "");
+  } catch {
+    return undefined;
+  }
+  return feed.protocol === "http:" && feed.hostname === "127.0.0.1" ? cert : undefined;
+};
+
 export class RendererHot {
   readonly #deps: HotDeps;
   #active: Bundle | null;

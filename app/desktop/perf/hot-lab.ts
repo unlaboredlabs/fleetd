@@ -96,9 +96,18 @@ const offline = async () => {
   feed = null;
 };
 
+/**
+ * What a window must show, with text in it, to be usable: the chat's app (#root), or a session window's live or
+ * replayed screen (SessionView.tsx), not the empty placeholder (aria-busy) it shows while that loads.
+ */
+const CHAT = "#root";
+const SESSION_SCREEN = '[data-screen="sessions.live"], [data-screen="sessions.replay"]';
+
 interface Window {
   readonly name: string;
   readonly page: Page;
+  /** What it must show to be usable (CHAT, SESSION_SCREEN). */
+  readonly shows: string;
   /** The document's performance.timeOrigin when first seen: a reload starts a new document, with another. */
   readonly origin: number;
 }
@@ -121,24 +130,51 @@ const stop = async (app: Launched, browser?: Browser) => {
   await app.stop();
 };
 
-/** A window a person can use: drawn, with text they can read (not only a frame or an empty shell). */
-const usable = () => (document.getElementById("root")?.childElementCount ?? 0) > 0 && document.body.innerText.trim() !== "";
-/** Waits for the page to be usable; how many times it navigated before it did (a launch's own), which the table shows. */
-const drawn = async (page: Page): Promise<number> => {
-  for (let navigations = 0; ; navigations++) {
+/** Whether the window shows `shows` (CHAT, SESSION_SCREEN) with text a person can read: not a frame or an empty shell. */
+const usable = (shows: string) => {
+  const shown = document.querySelector(shows);
+  return shown instanceof HTMLElement && shown.childElementCount > 0 && shown.innerText.trim() !== "";
+};
+/** The document a window shows: its timeOrigin, and whether it came of a reload (its navigation's type). */
+const documentNow = () => ({
+  origin: performance.timeOrigin,
+  reload: performance.getEntriesByType("navigation").some((n) => (n as PerformanceNavigationTiming).type === "reload"),
+});
+const destroyed = (error: unknown) => /Execution context was destroyed|navigat/u.test(String(error));
+/**
+ * Follows a new window from its first document on the app's origin until it is usable. Each new document it starts in
+ * the meantime (a reload, or another load: a waitForFunction would follow it quietly) and a document that came of a
+ * reload fail the lab: a window opens once (but for one on a broken page, which the app may move off at once).
+ */
+const watch = async (name: string, page: Page, shows: string, opensOnce = true): Promise<Window> => {
+  await page.waitForURL(/^app:\/\/fleetd\//u, { waitUntil: "commit" });
+  let first: ReturnType<typeof documentNow> | null = null;
+  let documents = 0;
+  for (let tries = 0; first === null; tries++) {
     try {
-      await page.waitForFunction(usable, undefined, { timeout: 30_000 });
-      return navigations;
+      first = await page.evaluate(documentNow);
     } catch (error) {
-      if (navigations > 3 || !String(error).includes("Execution context was destroyed")) throw error;
+      if (tries > 3 || !destroyed(error)) throw error;
+      documents++;
       await page.waitForLoadState("domcontentloaded");
     }
   }
-};
-const watch = async (name: string, page: Page): Promise<Window> => {
-  const early = await drawn(page);
-  if (early > 0) rows.push({ step: "(opening)", window: name, navigatedBeforeDrawn: early });
-  return { name, page, origin: await page.evaluate(() => performance.timeOrigin) };
+  for (let tries = 0; ; tries++) {
+    try {
+      await page.waitForFunction(usable, shows, { timeout: 30_000 });
+      break;
+    } catch (error) {
+      if (tries > 3 || !destroyed(error)) throw error;
+      await page.waitForLoadState("domcontentloaded");
+    }
+  }
+  const now = await page.evaluate(documentNow);
+  if (now.origin !== first.origin) documents++;
+  if (opensOnce && (documents > 0 || first.reload || now.reload)) {
+    rows.push({ step: "(opening)", window: name, newDocuments: documents, reload: first.reload || now.reload });
+    failures.push(`${name} loaded again before it was usable (${String(documents)} more document(s)${first.reload || now.reload ? ", a reload" : ""})`);
+  }
+  return { name, page, shows, origin: now.origin };
 };
 
 const mainPage = async (browser: Browser): Promise<Page> => {
@@ -154,22 +190,34 @@ const appLog = path.join(state, "fleetd", "logs", "app.log");
 const logged = (pattern: RegExp, timeoutMs: number) => until(appLog, (text) => pattern.test(text), `log line ${String(pattern)}`, timeoutMs);
 const stored = (test: (s: StoreState) => boolean, what: string, timeoutMs: number) => storedIn(store, test, what, timeoutMs);
 
-/** What the window shows: what it painted by both marks, whether it is blank, and the text a person sees in it. */
+/**
+ * What the window shows: what it painted by both marks, whether it is blank (what it must show, CHAT or SESSION_SCREEN,
+ * is missing or empty: a loading placeholder is blank), and the text a person sees in that.
+ */
 const seen = async (w: Window) => {
   const shown = await w.page.evaluate(
-    (mark) => ({
-      meta: document.querySelector(`meta[name="${mark}"]`)?.getAttribute("content") ?? null,
-      css: getComputedStyle(document.documentElement).getPropertyValue("--fleetd-lab-page"),
-      blank: (document.getElementById("root")?.childElementCount ?? 0) === 0,
-      text: document.body.innerText.trim(),
-      origin: performance.timeOrigin,
-    }),
-    MARK,
+    ({ mark, shows }) => {
+      const what = document.querySelector(shows);
+      return {
+        meta: document.querySelector(`meta[name="${mark}"]`)?.getAttribute("content") ?? null,
+        css: getComputedStyle(document.documentElement).getPropertyValue("--fleetd-lab-page"),
+        blank: !(what instanceof HTMLElement) || what.childElementCount === 0,
+        text: what instanceof HTMLElement ? what.innerText.trim() : "",
+        origin: performance.timeOrigin,
+      };
+    },
+    { mark: MARK, shows: w.shows },
   );
   return { painted: paintedOf(shown.meta, shown.css), reloaded: shown.origin !== w.origin, blank: shown.blank, text: shown.text };
 };
 /** Whether the person still has the screen they took over, on screen (SessionView: "you’re in control", and Hand back). */
 const inControl = async (page: Page) => (await page.getByText("you’re in control").isVisible()) && (await page.getByRole("button", { name: "Hand back" }).isVisible());
+/** Fails the lab at `step` when the person no longer has the screen they took over; whether they have it. */
+const expectControl = async (step: string, page: Page): Promise<boolean> => {
+  const control = await inControl(page);
+  if (!control) failures.push(`${step}: the taken-over screen is no longer in the person's control`);
+  return control;
+};
 
 const record = async (step: string, windows: ReadonlyArray<Window>, expected: string, extra: Record<string, string | number | boolean> = {}) => {
   for (const w of windows) {
@@ -198,13 +246,12 @@ const openSession = async (page: Page, browser: Browser, session: string): Promi
   await page.evaluate((r) => (globalThis as unknown as App).fleetd.app.sessionWindow(r), { ...STOREFRONT, session });
   const window = await opened;
   if (window === undefined) throw new Error("no window opened");
-  await window.waitForFunction(usable);
   return window;
 };
-/** Opens a new session window and times it to a usable page. */
+/** Opens a new session window and times it to its session's screen, shown with text (not its loading placeholder). */
 const newWindow = async (name: string, page: Page, browser: Browser, session: string) => {
   const asked = performance.now();
-  const w = await watch(name, await openSession(page, browser, session));
+  const w = await watch(name, await openSession(page, browser, session), SESSION_SCREEN);
   return { w, ms: Math.round(performance.now() - asked) };
 };
 
@@ -223,11 +270,11 @@ const journey = async () => {
   await online();
   let { app, browser } = await start();
   let at: number;
-  const chat = await watch("chat", await mainPage(browser));
+  const chat = await watch("chat", await mainPage(browser), CHAT);
   const { composer } = await openChat(chat.page);
   await composer.click();
   await chat.page.keyboard.type(DRAFT);
-  const screen = await watch("screen", await openSession(chat.page, browser, SESSION.checkout));
+  const screen = await watch("screen", await openSession(chat.page, browser, SESSION.checkout), SESSION_SCREEN);
   await screen.page.getByRole("button", { name: "Take over", exact: true }).click();
   await screen.page.getByRole("button", { name: "Hand back" }).waitFor();
   await record("1 before any update", [chat, screen], APP_OWN);
@@ -238,22 +285,20 @@ const journey = async () => {
   await logged(pageIn(A.version), 60_000);
   const bytes = feed?.served() ?? 0;
   await new Promise((resolve) => setTimeout(resolve, READ_MS));
-  const control = await inControl(screen.page);
-  if (!control) failures.push("2: the taken-over screen is no longer in the person's control");
-  await record("2 A arrived, read on", [chat, screen], APP_OWN, { draft: await expectDraft("2", chat.page), inControl: control, feedBytes: bytes });
+  await record("2 A arrived, read on", [chat, screen], APP_OWN, { draft: await expectDraft("2", chat.page), inControl: await expectControl("2", screen.page), feedBytes: bytes });
 
   // 3. A new window paints A; the app confirms A once that window stays up.
   const three = await newWindow("new window", chat.page, browser, SESSION.payouts);
-  await record("3 new window", [three.w], A.version, { usableMs: three.ms });
+  await record("3 new window", [three.w], A.version, { usableMs: three.ms, inControl: await expectControl("3 new window", screen.page) });
   await stored((s) => keyed(s, A) && s.confirmed, `A confirmed`, CONFIRM_MS);
-  await record("3 A confirmed", [chat, screen], APP_OWN, { draft: await expectDraft("3", chat.page), inControl: await inControl(screen.page) });
+  await record("3 A confirmed", [chat, screen], APP_OWN, { draft: await expectDraft("3", chat.page), inControl: await expectControl("3 A confirmed", screen.page) });
   await record("3 A confirmed", [three.w], A.version);
 
   // 4. Quit, and reopen offline: A, with the draft.
   await stop(app, browser);
   await offline();
   ({ app, browser, at } = await start());
-  const four = await watch("main", await mainPage(browser));
+  const four = await watch("main", await mainPage(browser), CHAT);
   await openChat(four.page);
   await record("4 reopened offline", [four], A.version, { usableMs: Math.round(performance.now() - at), draft: await expectDraft("4", four.page) });
   await stop(app, browser);
@@ -263,7 +308,7 @@ const journey = async () => {
   cpSync(store, kept, { recursive: true });
   for (const dir of readdirSync(store)) if (dir !== "state.json") writeFileSync(path.join(store, dir, "files", "index.html"), "<html>tampered</html>");
   ({ app, browser, at } = await start());
-  const five = await watch("main", await mainPage(browser));
+  const five = await watch("main", await mainPage(browser), CHAT);
   await openChat(five.page);
   await record("5 A tampered, offline", [five], APP_OWN, { usableMs: Math.round(performance.now() - at) });
   await stop(app, browser);
@@ -273,7 +318,7 @@ const journey = async () => {
   // 6. Online: B comes in, A is withdrawn while B is on trial, and B fails in a new window: back to the app's own, not A.
   await online();
   ({ app, browser } = await start());
-  const six = await watch("main", await mainPage(browser));
+  const six = await watch("main", await mainPage(browser), CHAT);
   await openChat(six.page);
   await record("6 relaunched online", [six], A.version);
   publish(B, feedDir);
@@ -283,7 +328,7 @@ const journey = async () => {
   app.child.kill("SIGUSR2");
   await stored((s) => s.revoked.includes(A.sha256), "A's withdrawal", 60_000);
   await stored((s) => keyed(s, B), "B still the page new windows load", 1_000);
-  const broken = await watch("new window on B", await openSession(six.page, browser, SESSION.share));
+  const broken = await watch("new window on B", await openSession(six.page, browser, SESSION.share), SESSION_SCREEN, false);
   await logged(failedBackToOwn(B.version), 60_000);
   rows.push({ step: "6 B failed", window: broken.name, painted: (await seen(broken)).painted });
   const after = await newWindow("next new window", six.page, browser, SESSION.pricing);
@@ -293,7 +338,7 @@ const journey = async () => {
   // 7. Quit, and reopen offline: the app's own page, not A, with the draft; A's files are gone from the store.
   await offline();
   ({ app, browser, at } = await start());
-  const seven = await watch("main", await mainPage(browser));
+  const seven = await watch("main", await mainPage(browser), CHAT);
   await openChat(seven.page);
   const aOnDisk = readdirSync(store).some((d) => isPage(d, A));
   if (aOnDisk) failures.push("7: A's files are still in the store");

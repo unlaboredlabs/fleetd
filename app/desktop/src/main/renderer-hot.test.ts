@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { pack, sha256, signManifest, signWithdrawn, type Manifest, type Payload } from "./renderer-bundle";
 import { RELOAD_WAIT } from "./in-use";
-import { HELD_QUESTION, heldBy, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
+import { HELD_QUESTION, heldBy, labCertificate, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
 import { keyOf, RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -230,6 +230,22 @@ describe("renderer hot updates", () => {
     t.feed.rollout = { builds: [{ appVersion: b.payload.version, pulledAt: "2026-12-09T16:30:00Z" }] };
     await hot.check();
     expect(hot.version()).toBeNull();
+  });
+});
+
+describe("the hot-update lab's certificate", () => {
+  const lab = { FLEETD_HOT_LAB_CERT: "/tmp/lab/cert.pem", FLEETD_FIXTURE: "sessions-preview", FLEETD_HOME: "/tmp/lab/fleetd", FLEETD_BASE_URL: "http://127.0.0.1:4321" };
+  it("is trusted by a test build run as the lab runs it, alone", () => {
+    expect(labCertificate(true, lab, true)).toBe(lab.FLEETD_HOT_LAB_CERT);
+  });
+
+  it("is refused by a release build, and by a test build on real state, a real hub or a feed off loopback", () => {
+    expect(labCertificate(false, lab, true)).toBeUndefined();
+    expect(labCertificate(true, lab, false)).toBeUndefined();
+    for (const name of ["FLEETD_HOT_LAB_CERT", "FLEETD_FIXTURE", "FLEETD_HOME", "FLEETD_BASE_URL"]) expect(labCertificate(true, { ...lab, [name]: undefined }, true)).toBeUndefined();
+    for (const feed of ["https://127.0.0.1:4321", "http://localhost:4321", "http://127.0.0.1.example.com", "http://10.0.0.1:4321", "https://fleetd.example.com", "not a url"]) {
+      expect(labCertificate(true, { ...lab, FLEETD_BASE_URL: feed }, true)).toBeUndefined();
+    }
   });
 });
 
