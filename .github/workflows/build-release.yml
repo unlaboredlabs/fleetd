@@ -320,7 +320,12 @@ jobs:
         working-directory: app/desktop
         run: |
           pnpm install --frozen-lockfile
+          # The native package's source inputs, inlined in main as the page's build inlines them (desktop-renderer.yml):
+          # a page applies only over the shell whose inputs it was built with (.github/release/desktop-shell.mts).
+          MAIN_VITE_FLEETD_SHELL_INPUTS="$(node ../../.github/release/desktop-shell.mts inputs .)"
+          export MAIN_VITE_FLEETD_SHELL_INPUTS
           pnpm build
+          node ../../.github/release/desktop-shell.mts fingerprint . "$RELEASE_SHA" "$FLEETD_VERSION" > "$RUNNER_TEMP/desktop-shell-macos.json"
       - name: Signing secrets
         id: secrets
         env:
@@ -376,6 +381,11 @@ jobs:
           .github/release/desktop-fuses-check.sh dist/fleetd.app dist/fleetd.app/Contents/MacOS/fleetd
           # The keyring module (it reads the GPUI app's keychain item once) loads only from outside the asar.
           find dist/fleetd.app/Contents/Resources/app.asar.unpacked -name '*.node' -exec lipo -archs {} \; -print
+      - name: The shell it holds (shadow)
+        run: |
+          .github/release/desktop-shell.sh packaged "$RUNNER_TEMP/desktop-shell-macos.json" dist/fleetd.app/Contents/Resources/app.asar \
+            dist/fleetd.app/Contents/Resources native-macos
+          .github/release/desktop-shell.sh shadow "$RUNNER_TEMP/desktop-shell-macos.json" native-macos
       - name: Notarize and staple
         id: notarize
         if: steps.secrets.outputs.sign == 'true' && steps.secrets.outputs.notarize == 'true'
@@ -492,6 +502,8 @@ jobs:
       - name: Stage
         run: |
           rm -rf dist/fleetd.app
+          # For the publish job's Mac and Linux comparison; publish.sh uploads only fleetd-* files.
+          cp "$RUNNER_TEMP/desktop-shell-macos.json" dist/desktop-shell-macos.json
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:
@@ -570,12 +582,24 @@ jobs:
         working-directory: app/desktop
         run: |
           pnpm install --frozen-lockfile
+          # As the Mac's (desktop-macos) and the page's (desktop-renderer.yml) builds.
+          MAIN_VITE_FLEETD_SHELL_INPUTS="$(node ../../.github/release/desktop-shell.mts inputs .)"
+          export MAIN_VITE_FLEETD_SHELL_INPUTS
           pnpm build
           "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec electron-builder --linux --publish never -c.extraMetadata.version="$FLEETD_VERSION"
           mkdir -p ../../dist
+          # The shell this native package holds. Published beside it (publish.sh uploads every fleetd-* file), it is what
+          # the next builds compare with, while the feeds offer this package: a failed check of what this job or the
+          # Mac's packed (desktop-shell.sh packaged, same) publishes a marker in its place, which no build counts.
+          node ../../.github/release/desktop-shell.mts fingerprint . "$RELEASE_SHA" "$FLEETD_VERSION" > ../../dist/fleetd-desktop-shell.json
           ../../.github/release/desktop-fuses-check.sh dist/linux-unpacked/fleetd-desktop dist/linux-unpacked/fleetd-desktop --no-sandbox --ozone-platform=headless
           mv dist/fleetd-desktop-linux-x86_64.AppImage dist/fleetd-desktop-linux-amd64.deb ../../dist/
           dpkg-deb -I ../../dist/fleetd-desktop-linux-amd64.deb | grep -E '^ (Package|Version|Depends):'
+      - name: The shell it holds (shadow)
+        run: |
+          .github/release/desktop-shell.sh packaged dist/fleetd-desktop-shell.json app/desktop/dist/linux-unpacked/resources/app.asar \
+            app/desktop/dist/linux-unpacked/resources native-linux
+          .github/release/desktop-shell.sh shadow dist/fleetd-desktop-shell.json native-linux
       - name: The app under the GPUI app's name, for pre-Electron CLIs
         # A `fleetd update` from before the Electron app knows only fleetd-app-linux-x64.tar.gz and unpacks it over
         # ~/.local/share/fleetd/app, whose menu entry runs `fleetd-app`. So this ships the AppImage with a `fleetd-app`
@@ -671,6 +695,11 @@ jobs:
             echo "edge already holds a newer commit; not publishing"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: One desktop shell on Mac and Linux (shadow)
+        if: hashFiles('dist/fleetd-desktop-shell.json') != ''
+        run: |
+          .github/release/desktop-shell.sh same dist/fleetd-desktop-shell.json dist/desktop-shell-macos.json macos-linux
+          rm -f dist/desktop-shell-macos.json
       - uses: oven-sh/setup-bun@v2
         if: steps.newer.outputs.skip != 'true'
         with:
