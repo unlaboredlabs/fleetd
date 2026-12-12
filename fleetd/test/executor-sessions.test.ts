@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { answer, found, interrupt, latestRun, launch, send, startedRun, withdraw } from "../src/hub/executor/sessions.ts";
 import { link } from "../src/hub/link/index.ts";
-import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
+import { CAP_CODEX, CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
+import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -163,6 +164,28 @@ test("helperModel follows the session's own Claude model, never the hidden defau
 
 
 
+test("a node whose release lacks Codex: the tasks port names the update the executor's refusal needs, for a launch and its thread", async () => {
+  const { hub, calls } = await node();
+  profiles(hub).create({ name: "astra-high", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  const ports = hubTaskPorts(hub);
+  const thread = { machineId: "devbox", threadId: "th-astra" };
+  store(hub).threadUpsert({
+    thread: { machineId: "devbox", projectId: "p1", threadId: thread.threadId, title: "t", status: "idle", headline: "", latestMessageTail: "", stale: false, asOf: AT, lastProgressAt: AT, model: "gpt-6.3-astra" } as never,
+  });
+  // An earlier release, linked: the same answer from the port and the launch, and nothing reaches the node.
+  link(hub).lacks = (_m, cap) => cap === CAP_CODEX;
+  expect(ports.missingRuntime?.("devbox", "astra-high")).toBe("Codex");
+  expect(ports.missingRuntime?.("devbox", "medium")).toBeUndefined();
+  // A thread goes on on its own model, whatever its profile now says.
+  expect(ports.missingRuntime?.("devbox", "medium", thread)).toBe("Codex");
+  await expect(launch(hub, "devbox", { ...input("old-release"), profile: "astra-high" })).rejects.toThrow("needs a fleetd update to run OpenAI models on Codex");
+  await expect(send(hub, thread, "go on", "old-release-send")).rejects.toThrow("needs a fleetd update to run OpenAI models on Codex");
+  expect(calls.some((c) => c.call.op === "launch" || c.call.op === "send")).toBe(false);
+  // Updated, or not linked to say: no wait.
+  link(hub).lacks = () => false;
+  expect(ports.missingRuntime?.("devbox", "astra-high", thread)).toBeUndefined();
+});
+
 test("assigned reviews require a capable node and confirmation of the exact tuple", async () => {
   const { hub, calls, reply, next } = await node();
   const options = { exactReview: true as const, model: ["claude-opus-5-5", "high"] as [string, "high"] };
@@ -176,6 +199,22 @@ test("assigned reviews require a capable node and confirmation of the exact tupl
   await expect(attempt).rejects.toThrow("did not confirm");
 });
 
+
+test("a node relinked to a release without Codex while a launch is prepared: refused before the launch goes out", async () => {
+  const { hub, calls } = await node();
+  profiles(hub).create({ name: "astra-high", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  const original = found.beforeLaunch;
+  let rolledBack = false;
+  try {
+    link(hub).can = (_m, cap) => cap === CAP_EXACT_REVIEW;
+    link(hub).lacks = (_m, cap) => rolledBack && cap === CAP_CODEX;
+    found.beforeLaunch = async () => { rolledBack = true; };
+    await expect(launch(hub, "devbox", { ...input("rolled-back"), profile: "astra-high" }, {
+      exactReview: true, model: ["gpt-6.3-astra", "high"],
+    })).rejects.toThrow("needs a fleetd update to run OpenAI models on Codex");
+    expect(calls.some(c => c.call.op === "launch")).toBe(false);
+  } finally { found.beforeLaunch = original; }
+});
 
 test("a review node disconnecting before launch remains a retryable transport failure", async () => {
   const { hub, ex, calls } = await node();

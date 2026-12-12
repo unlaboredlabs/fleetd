@@ -70,7 +70,7 @@ export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
   return offClaude(threadModel(hub, r));
 }
 
-function threadModel(hub: Hub, r: ThreadRef): string | undefined {
+export function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   const tracked = executors(hub).tracked(r)?.summary.model;
   if (tracked !== undefined) return tracked;
   const stored = hub.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM threads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);
@@ -83,9 +83,15 @@ function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   return launched?.model ?? undefined;
 }
 
+/** The runtime `model` needs that the node linked on `m` runs a release without ("Codex"), or undefined: it has it, the
+ * model needs none, or no node is linked to say. The same check refuses the launch or send below. */
+export function missingRuntime(hub: Hub, m: MachineId, model: string | undefined): string | undefined {
+  return model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX) ? "Codex" : undefined;
+}
+
 /** A linked node that predates the migration may finish its runs but must not start another legacy runner. */
 function requireCodex(hub: Hub, m: MachineId, op: "launch" | "send", model: string | undefined): void {
-  if (model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX))
+  if (missingRuntime(hub, m, model) !== undefined)
     throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run OpenAI models on Codex.", "Update fleetd on the machine, then try again.");
 }
 
@@ -222,6 +228,8 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
   }
+  // Again on the link the call goes out on: the node may have relinked older while the launch was prepared.
+  requireCodex(hub, m, "launch", model);
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);
   if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
@@ -341,11 +349,12 @@ async function sendWithin(
   const ex = executors(hub);
   // A machine just linked has its orders' GitHub tokens renewed first: no agent is resumed or woken on an ended one.
   await ex.settled(r.machineId);
-  if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   // A chat message and a wake can race. Only wait if another send is carrying an update to this thread.
   const s = sent(hub);
   const key = threadKey(r);
   while (s.updating.has(key)) await s.updating.get(key);
+  // Checked on the link the send goes out on, after every wait above.
+  if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   // Context recovery sends this literal command. A chat template can start with a path instead.
   const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
   const sending = (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
