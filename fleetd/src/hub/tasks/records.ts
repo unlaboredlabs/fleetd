@@ -273,7 +273,7 @@ export const TaskRecords = {
 
   /** What the sweep found of an ended task's worktree: `removed`, `flagged` or `given_up`. */
   setWorktree(db: Database, taskId: TaskId, seen: string): void {
-    db.query("UPDATE tasks SET worktree = ? WHERE n = ? AND state IN ('done', 'failed', 'cancelled')").run(seen, numberOf(taskId));
+    db.query("UPDATE tasks SET worktree = ?1 WHERE n = ?2 AND (state IN ('done', 'failed', 'cancelled') OR (state = 'queued' AND ?1 = 'removed'))").run(seen, numberOf(taskId));
   },
 
   /** Counts a failed try at removing an ended task's worktree; returns the tries so far. */

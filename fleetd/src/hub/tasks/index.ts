@@ -260,6 +260,7 @@ export class Tasks {
   private readonly waitContinues = new Map<TaskId, number>();
   /** Tasks a run's end ended whose claude the node is still stopping. */
   private readonly stopping = new Set<TaskId>();
+  private readonly removing = new Set<TaskId>();
   /** Projects whose repo and base a spawn is reading from their root. */
   private readonly binding = new Set<string>();
   /** Running tasks whose lead was told their machine is away: the machine and the start of that spell. */
@@ -769,6 +770,7 @@ export class Tasks {
     // Its start in flight goes on; another adds nothing to it.
     if (this.starting.has(stored.task.taskId)) return { now: stored.task };
     const task = stored.task;
+    if (this.removing.has(task.taskId)) return { now: this.queue(stored, "stopping", "its worktree removal is still in progress") };
     const r = task.projectRef;
     const machine = this.runsOn(task);
     // Checked before the slot: taking and releasing one would run the queue again at once.
@@ -2665,25 +2667,32 @@ export class Tasks {
 
   /** Has the node stop a task's agent and delete its worktree, off the lock; one it can't is left for the nightly sweep. */
   private removeWorktree(task: Task): void {
-    const thread = task.threadRef;
-    if (!thread) return;
     spawnInBackground(
       "a worktree removal",
-      (async () => {
-        try {
-          await this.ports.removeWorktree(thread);
-        } catch (error) {
-          console.warn(`worktree not removed (${task.taskId}):`, error);
-          return;
-        }
-        // The nightly sweep has nothing left to do for it.
-        try {
-          TaskRecords.setWorktree(this.db, task.taskId, "removed");
-        } catch (error) {
-          console.warn(`worktree removal not recorded (${task.taskId}):`, error);
-        }
-      })(),
+      this.removeEndedWorktree(task).catch((error) => console.warn(`worktree not removed (${task.taskId}):`, error)),
     );
+  }
+
+  async removeEndedWorktree(task: Task): Promise<boolean> {
+    const { taskId } = task;
+    if (this.starting.has(taskId) || this.removing.has(taskId)) return false;
+    const current = this.get(taskId);
+    if (!current?.threadRef || !["done", "failed", "cancelled"].includes(current.state)) return false;
+    if (current.state !== task.state || current.attempt !== task.attempt || current.endedAt !== task.endedAt) return false;
+    this.removing.add(taskId);
+    try {
+      slots(this.hub).release(taskId);
+      await this.ports.removeWorktree(current.threadRef);
+      try {
+        TaskRecords.setWorktree(this.db, taskId, "removed");
+      } catch (error) {
+        console.warn(`worktree removal not recorded (${taskId}):`, error);
+      }
+      return true;
+    } finally {
+      this.removing.delete(taskId);
+      if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
+    }
   }
 
   get(taskId: TaskId): Task | undefined {
