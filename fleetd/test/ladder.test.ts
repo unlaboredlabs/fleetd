@@ -1,11 +1,12 @@
 // The routine ladder (tasks/ladder.ts), behind a bot's cheap-helpers switch: a routine job starts on Sonnet only while
-// the switch is on, and a run of it that fails there restarts once, fresh, on the bot's Agents pick.
+// the switch is on, and a run of it that fails there restarts once, fresh, on Opus, whatever the bot's Agents pick.
 import { afterEach, expect, test } from "bun:test";
 import { Registry } from "../src/hub/api/registry.ts";
 import { switches } from "../src/hub/projects/models.ts";
+import { picks } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
-import { HELPER_MODEL, LADDER_MODEL } from "../src/hub/tasks/cheap_rules.ts";
+import { CLIMB_MODEL, HELPER_MODEL, LADDER_MODEL } from "../src/hub/tasks/cheap_rules.ts";
 import { ledRoutine } from "../src/hub/tasks/ladder.ts";
 import { hubTaskPorts, spawnProfile } from "../src/hub/tasks/ports.ts";
 import type { Task } from "../src/shared/contracts.ts";
@@ -51,8 +52,19 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   expect(modelOf({ kind: "write", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "review", routine: true })).toBe(LADDER_MODEL);
   expect(modelOf({ kind: "write" })).toBe(pick);
-  // On, a run that fails on Sonnet moves up to the pick.
-  expect(profiles(t.hub).chosen(ports.climbProfile!(PROJECT, onSonnet)!).model).toBe(pick);
+  // On, a run that fails on Sonnet moves up to Opus: from the shipped pick, and from a pick of Haiku (bare or routed)
+  // or Sonnet, which would be a step down or none.
+  const climb = () => profiles(t.hub).chosen(ports.climbProfile!(PROJECT, onSonnet)!).model;
+  expect(climb()).toBe(CLIMB_MODEL);
+  for (const model of [HELPER_MODEL, "proxy/claude-haiku-5-5", LADDER_MODEL]) {
+    picks(t.hub).set(PROJECT, "agents", { model, reasoning: "high" });
+    expect([model, climb()]).toEqual([model, CLIMB_MODEL]);
+  }
+  picks(t.hub).set(PROJECT, "agents", undefined);
+  // Opus switched off: no step up, and the job ends failed as any task's does.
+  switches(t.hub).set(CLIMB_MODEL, false);
+  expect(ports.climbProfile?.(PROJECT, onSonnet)).toBeUndefined();
+  switches(t.hub).set(CLIMB_MODEL, true);
   // A lead that names a model gets it.
   expect(modelOf({ kind: "write", routine: true, model: "claude-opus-5-5" })).toBe("claude-opus-5-5");
   // Sonnet switched off later: the job runs on the pick, not refused.
@@ -63,7 +75,7 @@ test("a routine job runs on Sonnet only while its bot's cheap-helpers switch is 
   expect(modelOf({ kind: "write", routine: true })).toBe(pick);
 });
 
-test("a routine job whose run fails on Sonnet restarts fresh on the Agents pick, once; failing there, it ends failed", async () => {
+test("a routine job whose run fails on Sonnet restarts fresh on Opus, once; failing there, it ends failed", async () => {
   const k = tasksKit();
   k.ports.spawnProfile = (_r, ask) => (ask.routine === true ? "sonnet" : "opus");
   k.ports.climbProfile = (_r, profile) => (profile === "sonnet" ? "opus" : undefined);
@@ -78,7 +90,7 @@ test("a routine job whose run fails on Sonnet restarts fresh on the Agents pick,
   expect(k.ports.launches.at(-1)?.request.profile).toBe("opus");
   expect([climbed.state, climbed.profile, climbed.routine, climbed.recovery?.mode, climbed.recovery?.count]).toEqual(["running", "opus", true, "fresh", 0]);
   expect(climbed.recovery?.lastCauseText).toContain("moved up to opus");
-  // On the pick it is any task: the same death ends it failed.
+  // On Opus it is any task: the same death ends it failed.
   const thread = climbed.threadRef!.threadId;
   k.ports.runs.set(thread, "r2");
   k.thread("thread.failed", thread, { runId: "r2", endCause: "failed", error: { class: "invalid_request", message: "the rebase went wrong" } });
