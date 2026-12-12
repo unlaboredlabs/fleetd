@@ -186,6 +186,23 @@ test("fx replacement keeps the first question ahead of waiting wakes and later s
   expect(service.store.newestMessages(id, 50)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(order);
 });
 
+test("a waiting wake still gets its turn after three passes across repeated fx replacements", async () => {
+  const id = "replace-fair";
+  const gate = join(home.dir, "replace-fair-gate");
+  const runs = () => service.store.runs(id);
+  await launch(id, { role: "lead", prompt: `until ${gate}`, modelAccount: { provider: "openai", account: { kind: "hub" } } });
+  await until("the first turn", () => summary(id)?.latestRun?.status === "running");
+  for (const runId of ["wake1", "wake2", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]) {
+    const mode = runId.startsWith("p") ? "boundary" : "plain";
+    const text = runId === "p2" || runId === "p5" ? "sneak" : "hi";
+    expect((await call("send", { sessionId: id, runId, mode, text })).result).toMatchObject({ ok: { queued: true } });
+  }
+  writeFileSync(gate, "");
+  await until("every queued turn", () => runs().every((r) => r.status === "completed" || r.status === "failed"));
+  expect(runs().filter((r) => r.status === "failed").map((r) => r.id)).toEqual(["p2", "p5"]);
+  expect(runs().map((r) => r.id)).toEqual(["r1", "p1", "p2", "p3", "wake1", "p4", "p5", "p6", "wake2", "p7"]);
+});
+
 test("messages sent while fx ran its own subagent go to a new fx at once, and run as sent, never failed", async () => {
   const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
   expect((await launch("q1", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });

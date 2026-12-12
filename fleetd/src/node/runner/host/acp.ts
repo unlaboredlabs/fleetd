@@ -400,8 +400,10 @@ export class AcpDriver {
     readonly sessionId = "acp",
     readonly lastPromptSha?: string,
     readonly keepPromptSha: (sha: string) => void = () => {},
+    readonly passes?: { previous: number; keep: (count: number) => void },
   ) {
     this.#fx = spec.agent === "fx";
+    this.#passed = passes?.previous ?? 0;
     this.#name = this.#fx ? "fx" : "Antigravity";
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
     this.#spans = new SpanBuilder(sessionId);
@@ -543,7 +545,8 @@ export class AcpDriver {
     const out: AcpOut = { events: [], replies: [] };
     // A replacement process takes the first resend as its initial prompt. Hand it the same turn we
     // would have started here; the rest retain their arrival order and can still be withdrawn.
-    const first = this.#closed && !this.#stopping ? this.#takeNext()?.runId : undefined;
+    const first = this.#fx && this.#closed && !this.#stopping ? this.#takeNext()?.runId : undefined;
+    if (first !== undefined && this.#passed) this.passes?.keep(this.#passed);
     const open = first === undefined ? [...this.#open] : [first, ...this.#open.filter((r) => r !== first)];
     for (const runId of open) {
       const outcome: RunOutcome =
@@ -726,7 +729,8 @@ export class AcpDriver {
       const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.text === COMPACT || /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(w.text));
       if (first > 0) next = first;
     }
-    this.#passed = next > 0 ? this.#passed + 1 : 0;
+    // A replacement's initial prompt was already selected and counted by the outgoing host.
+    if (this.#started) this.#passed = next > 0 ? this.#passed + 1 : 0;
     return this.#waiting.splice(next, 1)[0];
   }
 
