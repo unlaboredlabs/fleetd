@@ -34,6 +34,8 @@ export type LaunchInput = {
 };
 
 export type LaunchOptions = {
+  /** A lead launch takes its model and speed from the same snapshot as its prompt, even across a profile edit. */
+  leadChoice?: Chosen;
   /** Default: the project root. */
   workspace?: SessionWorkspace;
   role?: SessionRole;

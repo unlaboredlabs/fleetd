@@ -204,7 +204,7 @@ export function register(tools: Registry): void {
       return {
         ref: saved.ref,
         warnings: saved.warnings,
-        next: "New sessions get it now; a running lead gets it at its next fresh lead_start, a task at its next attempt.",
+        next: e.kind === "instructions" ? "Running leads and agents use these instructions from their next turn." : "New sessions get it now; a running lead gets it at its next fresh lead_start, a task at its next attempt.",
       };
     }),
   );

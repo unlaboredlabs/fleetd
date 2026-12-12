@@ -44,6 +44,12 @@ async function standIn() {
   const machineEvent = (event: MachineEvent) => ex.handleFrame("devbox", { t: "machine_event", seq: ++seq, at: at(), event });
   const thread = (sessionId: string, event: ThreadEvent) => ex.handleFrame("devbox", { t: "thread_event", sessionId, at: at(), event });
   const answer = (f: HubToNodeSession) => {
+    if (f.call.op === "launch") {
+      const { sessionId, projectId, model, effort, runtimeMode } = f.call;
+      const summary: SessionSummary = { sessionId, projectId, model: model!, effort: effort!, runtimeMode, title: "Lead", status: "idle", createdAt: at(), updatedAt: at() };
+      ex.handleFrame("devbox", { t: "session_reply", id: f.id, result: { ok: { kind: "launched", summary } } });
+      return;
+    }
     ex.handleFrame("devbox", { t: "session_reply", id: f.id, result: { ok: { kind: "done" } } });
     if (f.call.op !== "follow") return;
     const s = sessions.get(f.call.sessionId)!;

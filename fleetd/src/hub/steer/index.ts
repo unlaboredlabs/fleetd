@@ -343,6 +343,7 @@ export function holdUnrun(hub: Hub, taskId: string, runId: string): string[] {
   const out: string[] = [];
   for (const { steer, message: m } of steers.ofRun(hub.db, taskId, runId)) {
     if (steer.held || steer.deliveredAt !== undefined || (steer.stage !== "queued" && steer.stage !== "failed")) continue;
+    prompts(hub.db).withdrawn(steer.thread.threadId, runId);
     const text = m ?? steer.text;
     const again: Steer = { ...steer, stage: "queued", held: true, detail: `its run never began; it goes again with ${taskId}'s resumed run` };
     try {

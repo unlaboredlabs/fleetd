@@ -440,7 +440,13 @@ export type SessionError = { code: SessionErrorCode; message: string; fix?: stri
 /** claude's answer to a `send_now` interrupt. */
 export type SendNow = "stopped" | "delivering" | "nothing_waiting";
 
-export type SendAccepted = { runId: string; queued: boolean; sendNow?: SendNow };
+export type SendAccepted = {
+  runId: string;
+  queued: boolean;
+  sendNow?: SendNow;
+  /** A retry of a known run with different text: the node kept the original, not this send's instructions. */
+  differentText?: true;
+};
 
 export type SessionChanges = { branch?: string; worktreePath?: string; paths: string[] };
 
@@ -723,6 +729,8 @@ export type SessionSummary = {
   model: string;
   effort: Effort;
   modelRefused?: string;
+  /** The lead's model after runner initialization, not the model requested at launch. */
+  leadModel?: string;
   /** The session moved from a person's own plan to the workspace's key when the plan hit its usage limit
    * (SessionLaunch.keyFallback): the provider (`claude`, `google`, `openai`), whose plan it was, and when. It runs on
    * the key from then on. */

@@ -99,7 +99,7 @@ export function directoryOver(db: HubDb): Directory {
       );
       if (tidy) return { agent: { kind: "memory_refresh", person: tidy.person_id }, projectRef: { machineId, projectId: tidy.host_project } };
       const lead = one<{ machine_id: string; project_id: string }>(
-        "SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? ORDER BY machine_id, project_id LIMIT 1",
+        "SELECT machine_id, project_id FROM leads WHERE switch_due != 3 AND coalesce(thread_machine, machine_id) = ? AND thread_id = ? ORDER BY machine_id, project_id LIMIT 1",
         machineId,
         threadId,
       );

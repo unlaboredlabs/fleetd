@@ -148,6 +148,7 @@ export const LEAD_CALLS = [
   "gated_run",
   "gated_task_run",
   "ask_lead",
+  "monitor_wake",
   "brief_read",
   "review_read",
   "review_plan",

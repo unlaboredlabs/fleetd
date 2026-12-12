@@ -433,7 +433,7 @@ export const ENTRIES: RegistryEntry[] = [
     group: "instructions",
     audience: "none",
     title: "Custom instructions",
-    sentWhen: "appended to every lead and task first message, global then bot",
+    sentWhen: "at the start and on the next turn after a change, workspace then bot",
     default: instructions,
     placeholders: "",
     rules: [],

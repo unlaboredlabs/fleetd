@@ -119,7 +119,7 @@ export class LeadRecords {
   }
 
   /** The project's lead's mark: 1 while its profile switch is due, 2 when a person asked it to start again (whatever its
-   * profile), 0 for neither. A new session's row clears it. */
+   * profile), 3 while a model change fences the previous session, 0 for none. A new session's row clears it. */
   private switchMark(r: ProjectRef): number {
     return (
       this.db.all<{ switch_due: number }>("SELECT switch_due FROM leads WHERE machine_id = ? AND project_id = ?", [r.machineId, r.projectId])[0]
@@ -127,7 +127,12 @@ export class LeadRecords {
     );
   }
 
-  /** Whether the project's lead starts again on its current profile once it is idle. */
+  /** During a model handoff the old session may no longer act, even when its replacement cannot start yet. */
+  handingOff(r: ProjectRef): boolean {
+    return this.switchMark(r) === 3;
+  }
+
+  /** Whether the project's lead needs a new session. */
   leadSwitchDue(r: ProjectRef): boolean {
     return this.switchMark(r) !== 0;
   }
@@ -137,8 +142,8 @@ export class LeadRecords {
     return this.switchMark(r) === 2;
   }
 
-  leadSwitchSet(r: ProjectRef, due: boolean | "asked"): void {
-    this.db.conn.query("UPDATE leads SET switch_due = ? WHERE machine_id = ? AND project_id = ?").run(due === "asked" ? 2 : due ? 1 : 0, r.machineId, r.projectId);
+  leadSwitchSet(r: ProjectRef, due: boolean | "asked" | "model"): void {
+    this.db.conn.query("UPDATE leads SET switch_due = ? WHERE machine_id = ? AND project_id = ?").run(due === "model" ? 3 : due === "asked" ? 2 : due ? 1 : 0, r.machineId, r.projectId);
   }
 
   /** The projects whose lead waits to start again on its current profile. */
