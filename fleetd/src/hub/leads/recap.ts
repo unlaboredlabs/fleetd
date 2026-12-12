@@ -94,7 +94,7 @@ function whoOf(m: ChatMessage): string | undefined {
 }
 
 /** The message's line, its words cut to its kind's share; undefined when it says nothing. */
-function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>): string | undefined {
+function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>, whole = false): string | undefined {
   if (personalMemory(m)) return undefined;
   const who = whoOf(m);
   if (who === undefined) return undefined;
@@ -105,7 +105,7 @@ function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>): string |
       ? itemLine(m.item)
       : m.author === "system"
         ? oneLine(m.text, LINE_CHARS)
-        : clip(blocksSummed(m.text.trim()), m.author === "agent" ? AGENT_CHARS : WHOLE_CHARS);
+        : whole ? m.text.trim() : clip(blocksSummed(m.text.trim()), m.author === "agent" ? AGENT_CHARS : WHOLE_CHARS);
   const said = [body, files.length === 0 ? "" : `[attached: ${files.join(", ")}]`].filter(Boolean).join(" ");
   if (!said) return undefined;
   const ms = Date.parse(m.createdAt);
@@ -119,17 +119,20 @@ function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>): string |
  * RECAP_LINES lines within RECAP_CHARS, oldest first. `unanswered` (`unanswered()`) marks the person's messages still
  * waiting for an answer. Undefined when nothing was said.
  */
-export function recap(messages: readonly ChatMessage[], zone: Zone, opts: { unanswered?: ReadonlySet<string> } = {}): string | undefined {
+export function recap(messages: readonly ChatMessage[], zone: Zone, opts: { unanswered?: ReadonlySet<string>; keepOpen?: boolean } = {}): string | undefined {
   const open = opts.unanswered ?? new Set<string>();
   const lines: string[] = [];
   let left = RECAP_CHARS;
   for (const m of messages) {
-    if (lines.length >= RECAP_LINES) break;
-    const line = lineOf(m, zone, open);
+    // During a handoff, unanswered human messages are live input, not disposable context.
+    const required = opts.keepOpen && open.has(m.messageId);
+    if (!required && (lines.length >= RECAP_LINES || left <= 0)) continue;
+    const line = lineOf(m, zone, open, required);
     if (line === undefined) continue;
-    if (line.length > left) {
+    if (!required && line.length > left) {
       if (left >= CUT_MIN) lines.push(clip(line, left));
-      break;
+      left = 0;
+      continue;
     }
     lines.push(line);
     left -= line.length + 1;

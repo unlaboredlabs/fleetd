@@ -502,6 +502,20 @@ export class Approvals {
     });
   }
 
+  /** Same transaction as the lead fence. Only the interrupted invocation's native prompts expire. The hub's
+   * gated commands, purchases, secure inputs and other durable requests don't belong to the runner. */
+  expirePrompts(projectRef: ProjectRef, threadId: string): void {
+    for (const r of this.list({ projectRef, kind: "approval", states: ["open"], limit: Number.MAX_SAFE_INTEGER })) {
+      if (r.permission?.threadId !== threadId) continue;
+      this.changeFrom(r.requestId, "open", (request) => {
+        request.state = "denied";
+        request.answeredBy = "hub";
+        request.answeredAt = this.now();
+        request.evidence = "expired: the lead changed models and the tool invocation stopped";
+      });
+    }
+  }
+
   /**
    * `approval_answer`: a person approves or denies an open approval. A command runs on the project's node; a tool
    * prompt's answer goes to the waiting run.
@@ -517,6 +531,9 @@ export class Approvals {
       throw refuse("forbidden", `This device's key can't act on ${machine}: it has no Operate access there.`, "Use a device whose key has Operate on that machine.");
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to answer: it is settled.");
+    if (r.permission && this.deps.hub.promptCurrent?.(r.projectRef, r.permission.threadId) === false) {
+      throw refuse("invalid", "This tool request has expired.", "Only answer a fresh request from the current lead.");
+    }
     const by = `human:${caller.name}`;
     const at = this.now();
     const reason = !approve && message !== undefined && message.trim() !== "" ? message : undefined;

@@ -73,7 +73,13 @@ function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   const tracked = executors(hub).tracked(r)?.summary.model;
   if (tracked !== undefined) return tracked;
   const stored = hub.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM threads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);
-  return stored ? fromThread(JSON.parse(stored.data)).model : undefined;
+  if (stored) return fromThread(JSON.parse(stored.data)).model;
+  // The launch ack may precede the session stream. An ahead lead's activation must not start waiting for Claude
+  // on a computer that runs only its other provider. Use the acknowledged thread, never the editable pick.
+  const launched = hub.db.conn.query<{ model: string | null }, [string, string]>(
+    `SELECT json_extract(profile_launched, '$.model') AS model FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ?`,
+  ).get(r.machineId, r.threadId);
+  return launched?.model ?? undefined;
 }
 
 /** A linked node that predates the migration may finish its runs but must not start another legacy runner. */
@@ -152,7 +158,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   let chosen: Chosen | undefined;
   try {
-    chosen = profiles(hub).chosen(input.profile);
+    chosen = options.leadChoice ?? profiles(hub).chosen(input.profile);
   } catch {
     console.warn(`the profiles were not read; the runner's own runs (${input.profile})`);
   }
@@ -219,6 +225,11 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
   }
+  if (options.leadChoice && (out.kind !== "launched" || out.summary.sessionId !== sessionId || out.summary.model !== model || out.summary.effort !== chosen?.effort)) {
+    // Retire only the id we minted, never a different session named by an invalid reply.
+    await ex.call(m, "stop", { op: "stop", sessionId, superseded: true }, READ_TIMEOUT_MS).catch(() => {});
+    throw ExecutorError.failed(m, "launch", "The computer did not start the selected lead model.", "Update fleetd on the computer and try again.");
+  }
   const key = `${m}/${sessionId}`;
   const s = sent(hub);
   if (mcp !== undefined) s.mcp.set(key, [input.projectId, digest(mcp)]);
@@ -272,13 +283,14 @@ function changedSkills(hub: Hub, r: ThreadRef): [SkillBundle[] | undefined, [str
 }
 
 /** Why the lead of an archived project takes no turn (repos/mod.rs `archived_lead`, `archived_note`). */
-function archivedLead(hub: Hub, r: ThreadRef): [string, string] | undefined {
+function leadRefusal(hub: Hub, r: ThreadRef): [string, string] | undefined {
   const lead = hub.db.conn
-    .query<{ machine_id: string; project_id: string }, [string, string]>(
-      "SELECT machine_id, project_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ?",
+    .query<{ machine_id: string; project_id: string; switch_due: number }, [string, string]>(
+      "SELECT machine_id, project_id, switch_due FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ?",
     )
     .get(r.machineId, r.threadId);
   if (!lead) return undefined;
+  if (lead.switch_due === 3) return ["This lead is switching models.", "The new lead takes the next turn."];
   const held = repos.holders(hub.db.conn, { machineId: lead.machine_id, projectId: lead.project_id })[0];
   if (!held) return undefined;
   return [
@@ -308,8 +320,8 @@ async function sendWithin(
   patient: boolean,
 ): Promise<SendOutcome> {
   // Every turn of every lead goes through here: an archived project's lead takes none (W79).
-  const archived = archivedLead(hub, r);
-  if (archived) throw ExecutorError.failed(r.machineId, "send", archived[0], archived[1]);
+  const refused = leadRefusal(hub, r);
+  if (refused) throw ExecutorError.failed(r.machineId, "send", refused[0], refused[1]);
   const runId = sendRunId(r, clientRequestId);
   if (message === "") throw ExecutorError.failed(r.machineId, "send", "the message is empty");
   const [mcp, mcpSent] = changedMcp(hub, r);

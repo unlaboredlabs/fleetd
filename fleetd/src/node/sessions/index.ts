@@ -1852,6 +1852,7 @@ export class SessionService {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
     const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
+    if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     live.lastActive = Date.now();
     if (alias) {
       live.aliases.set(alias[0], alias[1]);
@@ -1898,6 +1899,7 @@ export class SessionService {
 
   /** `ahead`: started with no send (`SessionLaunch.ahead`), so its note waits with the launch's prompt for the first. */
   async #spawn(id: string, stages: Stages, ahead = false): Promise<[Live, string | undefined]> {
+    if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const current = this.#live.get(id);
     if (current && !current.closing) return [current, undefined];
     if (current) {
@@ -2012,6 +2014,11 @@ export class SessionService {
     stages.done("session host");
     // A send may have queued during startup. Commit only this spawn's fields onto the current row.
     const latest = this.#session(id);
+    // A replacement may have retired this thread while its program installed or its box started.
+    if (latest.local.superseded) {
+      link.send(shutdown(0));
+      throw invalid(`session ${id} was superseded by a newer thread`);
+    }
     latest.local.started = true;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
@@ -2453,6 +2460,17 @@ export class SessionService {
             live.link.applied++;
             live.markExited();
             return;
+          case "Init": {
+            const { local, summary } = this.#session(id);
+            if (local.role !== "lead" && local.role !== "assistant") break;
+            const model = summary.model;
+            const expected = antigravity.agyModel(model) ?? codex.codexModel(model) ?? model;
+            // ACP speaks bare model ids. Keep the provider prefix from the session when they match.
+            if (body.model) this.update(id, (c) => {
+              c.row.summary.leadModel = body.model === expected ? model : body.model;
+            });
+            break;
+          }
           case "RunStarted": {
             const started = this.#resolve(live, body.run_id);
             runId = started;
@@ -2603,7 +2621,7 @@ export class SessionService {
             break;
           }
           default:
-            // Init, Queued: nothing to apply.
+            // Queued: nothing to apply.
             break;
         }
       } catch (error) {
@@ -2617,6 +2635,7 @@ export class SessionService {
   }
 
   #permission(id: string, live: Live, requestId: string, toolName: string, input: unknown, summary: string, runId: string | undefined): void {
+    if (this.#session(id).local.superseded) return;
     const decision = this.update(id, (c) => {
       const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input);
       this.#putItem(c, {
@@ -3276,7 +3295,7 @@ export class SessionService {
    * new process, and says so (`modelRefused`). */
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
-    if (!row) return false;
+    if (!row || row.local.role === "lead" || row.local.role === "assistant") return false;
     if (codex.codexModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     if (!refused || !row.local.profile || row.local.exactReview) return false;
@@ -3546,6 +3565,7 @@ export class SessionService {
     if (superseded && !row.local.superseded) {
       this.update(id, (c) => {
         c.row.local.superseded = true;
+        this.#cancelPending(c);
       });
     }
     const live = this.#live.get(id);
@@ -3603,7 +3623,7 @@ export class SessionService {
 
   async #answer(id: string, requestId: string, decision: unknown, by: string | undefined): Promise<SessionOutput> {
     const row = this.#session(id);
-    if (row.summary.pendingPermission?.requestId !== requestId) throw notFound(`no permission request ${requestId} is waiting in session ${id}`);
+    if (row.local.superseded || row.summary.pendingPermission?.requestId !== requestId) throw notFound(`no permission request ${requestId} is waiting in session ${id}`);
     const live = this.#live.get(id);
     if (!live || !live.link.send({ Answer: { request_id: requestId, decision, by: by ?? null } })) throw notFound("the run that asked has ended");
     this.update(id, (c) => {

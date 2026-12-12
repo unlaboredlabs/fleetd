@@ -60,11 +60,12 @@ export function register(tools: Registry): void {
     // An app from before Settings › AI still sends what a bot allows: every model may run now, so it changes nothing.
     const allowed = area.allowedProfiles(r);
     if (input.leadProfile !== undefined || input.leadDefault === true) {
-      const lead = area.setLeadProfile(r, project.title, input.leadDefault === true ? undefined : input.leadProfile);
-      // Without a Restart asked too, it switches by itself at its next idle moment (leads.bot-model-pick-switches-at-idle),
-      // in the background: the picker answers at once, not once the new session started.
-      if (input.leadRestart !== true) void area.switchAtIdle(r);
-      said.push(`Its lead runs on ${runsOnLabel(lead)}${input.leadRestart === true ? "" : " from its next idle moment, keeping its chat, memory and orders; leadRestart: true stops a turn under way and switches now"}.`);
+      const lead = hub.db.transaction(() => {
+        const selected = area.setLeadProfile(r, project.title, input.leadDefault === true ? undefined : input.leadProfile);
+        area.selectionChanged(r);
+        return selected;
+      });
+      said.push(`Selected ${runsOnLabel(lead)}. Its lead switches automatically, keeping its chat, memory and orders.`);
     }
     if (input.leadRestart === true) {
       const due = await area.switchSoon(r);
