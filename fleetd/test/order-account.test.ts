@@ -6,6 +6,8 @@ import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { profiles } from "../src/hub/projects/profiles.ts";
 import { registerLeadCalls as approvalCalls } from "../src/hub/approvals/lead_calls.ts";
 import { storeHub } from "../src/hub/approvals/wire.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
@@ -76,6 +78,109 @@ async function setup() {
 }
 
 const refused = { error: { code: "forbidden" } };
+
+const held = { sealedOn: [{ machineId: bot.machineId, fingerprint: "ab12cd34" }], updatedAt: AT, updatedBy: ada };
+
+async function sharedOrder() {
+  const k = await setup();
+  const shared = workstream(k.hub, bot, "Shared").workstreamId;
+  const accounts = new ClaudeAccountStore(k.hub.db);
+  turnFor(k.hub, bot, bo);
+  k.hub.db.conn.query("UPDATE people SET role = 'member' WHERE person_id = ?").run(bo.personId);
+  accounts.setSettings({ membersUseHubApi: false });
+  const scheduled = () => {
+    bindInput(k.hub, bot, thread, "scheduled", { kind: "order", workstreamId: shared });
+    nodeTurn(k.hub, thread, ["scheduled"]);
+  };
+  return { ...k, shared, accounts, scheduled };
+}
+
+test("shared tasks respect the resolved provider and keep scheduled work and reads available", async () => {
+  const k = await sharedOrder();
+  k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+  const profile = profiles(k.hub).create({ name: "reports", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+  k.ports.spawnProfile = () => profile.name;
+  expect(await k.spawn(k.shared)).toMatchObject(refused);
+  expect(await k.callLead({ op: "task_list", workstreamId: k.shared })).toHaveProperty("result");
+  nodeTurn(k.hub, thread, ["unknown"]);
+  expect(await k.spawn(k.shared)).toMatchObject(refused);
+  expect(k.ports.launches).toHaveLength(2);
+  k.scheduled();
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+  turnFor(k.hub, bot, ada);
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+  turnFor(k.hub, bot, bo);
+  k.accounts.setSettings({ membersUseHubApi: true });
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+  expect(readWorkstream(k.hub.db.conn, k.shared)?.startedBy).toBeUndefined();
+});
+
+test("shared tasks cannot use the owner's fallback for another person, including direct sends to that thread", async () => {
+  const k = await sharedOrder();
+  k.accounts.putSubscription(ada.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  k.accounts.putSubscription(bo.personId, { sealedOn: held.sealedOn, connectedAt: AT });
+  expect(await k.spawn(k.shared)).toMatchObject(refused);
+  turnFor(k.hub, bot, ada);
+  const response = await k.spawn(k.shared);
+  if ("error" in response) throw new Error(response.error.message);
+  const task = response.result.task as Task;
+  k.accounts.setThreadAccount(bot.machineId, task.threadRef!.threadId, { kind: "person", personId: ada.personId });
+  k.accounts.putHubApi(held);
+  k.accounts.setSettings({ membersUseHubApi: true });
+  turnFor(k.hub, bot, bo);
+  expect(await k.callLead({ ...k.message, taskId: task.taskId })).toMatchObject(refused);
+  expect(await k.refused(device(bo), "steer_send", { ...k.direct, target: { taskId: task.taskId } })).toBe("forbidden");
+  expect(await k.refused(device(bo), "wake_set", { target: task.threadRef, schedule: { kind: "every", everySec: 60 }, message: "Check the report", clientRequestId: "later" })).toBe("forbidden");
+  expect(k.sent).toEqual([]);
+  k.scheduled();
+  expect(await k.callLead({ ...k.message, taskId: task.taskId })).toHaveProperty("result");
+});
+
+test("a delayed shared task rechecks its requester after restart, not the current lead turn", async () => {
+  const k = await sharedOrder();
+  k.accounts.putHubApi(held);
+  k.accounts.setSettings({ membersUseHubApi: true });
+  k.ports.pausedWhy = "Paused new agents";
+  const response = await k.spawn(k.shared);
+  if ("error" in response) throw new Error(response.error.message);
+  const task = response.result.task as Task;
+  expect(task.state).toBe("queued");
+  k.scheduled();
+  expect(await k.spawn(k.shared)).toMatchObject({ result: { task: { state: "queued" } } });
+  k.accounts.setSettings({ membersUseHubApi: false });
+  turnFor(k.hub, bot, ada);
+  k.ports.pausedWhy = undefined;
+  const restarted = new Tasks(k.hub, k.ports);
+  await restarted["retryQueue"]();
+  await restarted.startsRecorded();
+  expect(restarted.get(task.taskId)?.state).toBe("failed");
+  expect(k.ports.launches).toHaveLength(2);
+});
+
+test("a delayed shared task message cannot borrow an earlier sender's access", async () => {
+  const k = await sharedOrder();
+  k.accounts.putHubApi(held);
+  k.accounts.setSettings({ membersUseHubApi: true });
+  k.scheduled();
+  const response = await k.spawn(k.shared);
+  if ("error" in response) throw new Error(response.error.message);
+  const task = response.result.task as Task;
+  k.accounts.setThreadAccount(bot.machineId, task.threadRef!.threadId, { kind: "hub" });
+  TaskRecords.put(k.hub.db.conn, { task: { ...task, state: "done" } });
+  k.ports.usagePaused = "Paused";
+  for (const sender of [ada, bo]) {
+    turnFor(k.hub, bot, sender);
+    await leadCall(k.hub, k.tasks, k.lead, { ...k.message, taskId: task.taskId });
+    expect(k.tasks.get(task.taskId)?.state).toBe("queued");
+  }
+  k.accounts.setSettings({ membersUseHubApi: false });
+  k.ports.usagePaused = undefined;
+  await k.tasks["retryQueue"]();
+  await k.tasks.startsRecorded();
+  expect(k.ports.sends).toHaveLength(0);
+  expect(k.tasks.get(task.taskId)?.state).toBe("failed");
+});
 
 test("a new request cannot launch, rebrief, or steer another person's agents; reads and a fresh order still work", async () => {
   const k = await setup();

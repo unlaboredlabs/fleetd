@@ -7,6 +7,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import type { CallerAgent, LeadCaller } from "../lead_calls/types.ts";
 import { getOn } from "../people/store.ts";
+import { type Funding, requireSharedThread } from "../tasks/funding.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { leadOrigin, type LeadOrigin } from "./inputs.ts";
 import { readWorkstream } from "./records.ts";
@@ -25,19 +26,25 @@ export function reviewAccountGuard(hub: Hub, caller: LeadCaller) {
   };
 }
 
-export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, source: Source, bound?: LeadOrigin): void {
+export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, source: Source, bound?: LeadOrigin, target?: Task | "spawn"): Funding | undefined {
   const w = readWorkstream(hub.db.conn, order);
   if (!w || w.workstreamId !== order || w.projectRef.machineId !== r.machineId || w.projectRef.projectId !== r.projectId) {
     throw new ToolError("not_found", `No workstream ${order} in this bot.`, "Use a workstream id from your digest.");
   }
-  // Shared work has no personal allocation. Routine continuations of a personal order are scoped to that order.
-  if (!w.startedBy) return;
+  if (!w.startedBy && !target) return;
+  const origin = source.kind === "lead" ? bound ?? leadOrigin(hub, r) : undefined;
+  if (origin?.kind === "order" && origin.workstreamId === order) return;
+  if (origin?.kind === "background" && origin.continuations?.includes(order)) return;
+  if (!w.startedBy) {
+    if (source.kind !== "lead" && source.kind !== "human") return;
+    const person = source.kind === "human" && isHuman(source.caller) ? source.caller.person : origin && "person" in origin ? origin.person : undefined;
+    const funding = [person?.personId ?? null];
+    if (target && target !== "spawn") requireSharedThread(hub, funding, target);
+    return funding;
+  }
   const starter = w.startedBy.personId;
   let other: PersonRef | undefined;
-  if (source.kind === "lead") {
-    const origin = bound ?? leadOrigin(hub, r);
-    if (origin.kind === "order" && origin.workstreamId === order) return;
-    if (origin.kind === "background" && origin.continuations?.includes(order)) return;
+  if (origin) {
     // The starter's own message, typed or relayed from their Share sheet or Shortcuts, runs on their account.
     if ("person" in origin && origin.person.personId === starter && active(hub, starter)) return;
     if ("person" in origin && origin.person.personId !== starter) other = origin.person;

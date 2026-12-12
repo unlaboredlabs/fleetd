@@ -1,0 +1,64 @@
+import type { ClaudeAccount, Task } from "../../shared/contracts.ts";
+import { ToolError } from "../../shared/errors.ts";
+import type { Hub } from "../api/hub.ts";
+import { accountKey, ClaudeAccountStore, type Setup } from "../claude_accounts/index.ts";
+import { ModelAccountStore, providerFor, providerOf, type Provider } from "../model_accounts/index.ts";
+import { profiles } from "../projects/profiles.ts";
+import { numberOf } from "./records.ts";
+
+export type Funding = (string | null)[];
+
+function refused(): never {
+  throw new ToolError("forbidden", "This request can't use the account that runs this shared work.",
+    "Keep the shared work as it is. New work can run in the requester's own order.");
+}
+
+function setup(hub: Hub, provider?: Provider): Setup {
+  return provider ? new ModelAccountStore(hub.db, provider).setup() : new ClaudeAccountStore(hub.db).setup();
+}
+
+function check(accounts: Setup, funding: Funding, key: string | undefined) {
+  for (const person of funding) {
+    if (person !== null && !accounts.roles.has(person)) refused();
+    if (key === undefined) {
+      if (accounts.configured()) refused();
+    } else if (key === "hub") {
+      if (!person || !accounts.mayUseHubApi(person)) refused();
+    } else if (key !== person || !accounts.subscriptions.has(person)) refused();
+  }
+}
+
+export function requireSharedProfile(hub: Hub, funding: Funding, profile: string, machine: string) {
+  const accounts = setup(hub, providerOf(profiles(hub).chosen(profile).model));
+  const on = accounts.runsOn({ hub: true }, machine);
+  if (on.kind === "refused") refused();
+  check(accounts, funding, on.kind === "account" ? accountKey(on.account) : undefined);
+}
+
+export function requireSharedThread(hub: Hub, funding: Funding, task: Task) {
+  const thread = task.threadRef;
+  if (!thread) return;
+  const key = new ClaudeAccountStore(hub.db).threadAccountKey(thread.machineId, thread.threadId);
+  if (key === undefined) {
+    check(setup(hub, providerOf(profiles(hub).chosen(task.profile ?? "high").model)), funding, undefined);
+    return;
+  }
+  const split = key.indexOf(":");
+  const provider = split === -1 ? undefined : providerFor(key.slice(0, split));
+  if (split !== -1 && !provider) refused();
+  check(setup(hub, provider), funding, key.slice(split + 1));
+}
+
+export function requireSharedLaunch(hub: Hub, funding: Funding, model: string | undefined, account: ClaudeAccount | undefined) {
+  check(setup(hub, providerOf(model)), funding, account && accountKey(account));
+}
+
+export function pendingFunding(hub: Hub, taskId: string): Funding | undefined {
+  const row = hub.db.conn.query<{ funding_requesters: string | null }, [number]>("SELECT funding_requesters FROM tasks WHERE n = ?").get(numberOf(taskId));
+  return row?.funding_requesters == null ? undefined : JSON.parse(row.funding_requesters);
+}
+
+export function bindFunding(hub: Hub, taskId: string, funding: Funding) {
+  const people = new Set([...(pendingFunding(hub, taskId) ?? []), ...funding]);
+  hub.db.conn.query("UPDATE tasks SET funding_requesters = ? WHERE n = ?").run(JSON.stringify([...people]), numberOf(taskId));
+}

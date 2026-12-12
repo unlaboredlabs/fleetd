@@ -13,6 +13,7 @@ import type {
   SkillBundle,
 } from "../../shared/sessions.ts";
 import type { Chosen } from "../projects/chosen.ts";
+import type { Funding } from "../tasks/funding.ts";
 import { uuidFrom } from "./ids.ts";
 
 export type LaunchInput = {
@@ -34,6 +35,7 @@ export type LaunchInput = {
 };
 
 export type LaunchOptions = {
+  funding?: Funding;
   /** A lead launch takes its model and speed from the same snapshot as its prompt, even across a profile edit. */
   leadChoice?: Chosen;
   /** The receipt tag for held messages in a fresh worker's prompt. */
