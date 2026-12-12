@@ -146,6 +146,8 @@ export const CAP_OPENAI_KEY_TEST = "openai_key_test";
 export const CAP_CODEX = "codex";
 /** Assigned review sessions refuse an unavailable model or effort rather than substituting another. */
 export const CAP_EXACT_REVIEW = "exact_review";
+/** Lead and assistant sessions fail rather than substituting a different model. */
+export const CAP_EXACT_LEAD = "exact_lead";
 export const CAP_PROFILE_NAMES = "profile_names";
 export const CAP_SYSTEM_PROMPT = "system_prompt";
 export const CAP_PROJECT_ERASE = "project_erase";
