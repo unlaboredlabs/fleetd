@@ -41,7 +41,7 @@ export type Event =
     }
   | { kind: "agent_unreachable"; task: string; title: string; place: string; machine: string; minutes: number }
   | { kind: "message_not_sent"; task: string; title: string; why: string; text: string }
-  | { kind: "agent_waiting"; task: string; title: string; question: string }
+  | { kind: "agent_waiting"; task: string; title: string; question: string; questionId?: string }
   | { kind: "agent_pr"; task: string; prUrl: string }
   | { kind: "agent_pr_skipped"; task: string; why: string }
   | { kind: "agent_steered"; task: string; steerKind: string; steer: string; text: string }
@@ -122,7 +122,7 @@ export function renderEvent(e: Event): string {
           body(e.text),
         ];
       case "agent_waiting":
-        return [`- ${e.task} waiting for an answer: ${oneLine(e.title, 80)}`, body(e.question)];
+        return [`- ${e.task} waiting for an answer${e.questionId ? ` (message_agent with answerTo: "${e.questionId}")` : ""}: ${oneLine(e.title, 80)}`, body(e.question)];
       case "agent_pr":
         return [`- ${e.task}'s PR: ${e.prUrl}`, []];
       case "agent_pr_skipped":

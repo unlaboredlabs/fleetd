@@ -6,12 +6,13 @@ import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { events } from "../store/events.ts";
 import { taskHooks } from "../tasks/ports.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { writeQueue } from "../queue/index.ts";
 import type { Task } from "../../shared/contracts.ts";
 import { list, sendMessage } from "./dm.ts";
-import { expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld, waitingOn } from "./index.ts";
+import { checkPendingAcks, expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld, waitingOn } from "./index.ts";
 
 export function start(hub: Hub): void {
   // One agent's message to another, as a steer by it.
@@ -19,11 +20,17 @@ export function start(hub: Hub): void {
     send(hub, { kind: "agent", from: sender, message }, { target: { taskId }, text: body, mode: "queue", refs: [], attached: [], clientRequestId: crid });
   steersSince(hub);
   executors(hub).sinks.steer = (machineId, receipt) => onReceipt(hub, machineId, receipt);
+  const off = events(hub).subscribe((e) => {
+    if (!["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"].includes(e.type)) return;
+    const run = (e.data as { runId?: string } | undefined)?.runId;
+    if (run) checkPendingAcks(hub, run);
+  });
+  hub.shutdown.signal.addEventListener("abort", off, { once: true });
   // A task's next run takes the steers held for it; one that never went out, or a cut run's unrun ones, are held again.
   // Set here, whichever area starts first: tasks read the hook at each call.
   taskHooks(hub).steer = {
     takeHeld: (taskId, thread, clientRequestId) => takeHeld(hub, taskId, thread, clientRequestId),
-    rehold: (id) => rehold(hub, id),
+    rehold: (id, failure) => rehold(hub, id, failure),
     holdUnrun: (taskId, runId) => holdUnrun(hub, taskId, runId),
     tell: async (from, to, text) => void (await sendMessage(hub, deliver, (id) => steerTasks(hub).askedAt(id), from, [to], text)),
   };
@@ -33,12 +40,13 @@ export function start(hub: Hub): void {
   writeQueue(hub).onSteerWaiting((id, machineId) => waitingOn(hub, id, machineId));
   // `fleetd task message T88 "<text>" [--now]`: the lead steers its own task, with the same modes and receipts.
   leadCalls(hub).register("task_message", async (caller, call) => {
-    const { taskId, message, now } = call as { taskId?: unknown; message?: unknown; now?: unknown };
+    const { taskId, message, now, answerTo } = call;
     if (typeof taskId !== "string" || typeof message !== "string" || !message) throw new ToolError("invalid", "Not a task message.");
     const crid = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
     const steer = await send(hub, { kind: "lead", project: caller.projectRef, agent: caller.agent }, {
       target: { taskId },
       text: message,
+      ...(typeof answerTo === "string" ? { answerTo } : {}),
       mode: now === true ? "now" : "queue",
       refs: [],
       attached: [],
@@ -50,7 +58,7 @@ export function start(hub: Hub): void {
     const { taskId: id, title, kind, state, branch, workstreamId } = task;
     const prUrl = task.result?.prUrl;
     const slim = { taskId: id, title, kind, state, workstreamId, ...(branch !== undefined ? { branch } : {}), ...(prUrl !== undefined ? { prUrl } : {}) };
-    return { task: slim, next: `${steer.id} ${steer.detail ?? "sent"}: its next reply acknowledges it.`, steerId: steer.id };
+    return { task: slim, next: `${steer.id} ${steer.stage}${steer.detail ? `: ${steer.detail}` : ""}.`, steerId: steer.id };
   });
   // A task's agent writes to others of its project; a lead reads what they wrote.
   leadCalls(hub).register("agent_message", async (caller, call) => {

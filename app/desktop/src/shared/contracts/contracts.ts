@@ -535,11 +535,11 @@ export type AgentMessageAgent = {
 export type AgentMessageId = string;
 
 /** Where an agent message stands for one recipient. */
-export type AgentMessageOutcome = "delivered" | "held" | "woke" | "not_woken" | "refused";
+export type AgentMessageOutcome = "queued" | "delivered" | "held" | "woke" | "not_woken" | "refused";
 
 /** One recipient of an agent message and where the message stands for it. */
 export type AgentMessageRecipient = {
-  /** When the outcome last changed: delivered once its claude took it in, held or woke when sent. */
+  /** Absent while queued. Delivery records a run receipt, not a read; held or woke records the wake decision. */
   at?: Timestamp;
   /** Plain words on it: "T12 has finished and isn't waiting on T9", "it answers what T12 asked", why it was refused. */
   detail?: string;
@@ -11016,6 +11016,8 @@ export type SteerId = string;
 export type SteerMode = "queue" | "now";
 
 export type SteerSendInput = {
+  /** The questionId from ask_lead when answering that question. Omit for an ordinary message. */
+  answerTo?: string;
   attachments?: AttachmentId[];
   clientRequestId: string;
   mode?: SteerMode;

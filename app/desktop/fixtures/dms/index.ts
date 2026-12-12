@@ -1,6 +1,6 @@
 // Agents' DMs to each other (W533), on the many-agents hub that serves them: storefront's T1 heard from T5 that #214
 // moves the date helper, asked back and ended its turn, and T5's answer was the one wake allowed; T1 then told three
-// agents its finding (two read it, the finished T13 has it held); and T3's question to T13 was a wake the guard
+// agents its finding (one received it, one queued, the finished T13 has it held); and T3's question to T13 was a wake the guard
 // refused. T1's work shows them as cards among its steps, Activity › DMs lists them, Activity › All folds them per
 // pair and hour, and the lead chat's strip counts them.
 import { Fixture } from "../kit/fixture.ts";
@@ -42,7 +42,7 @@ const dms = (base: Fixture): Fixture => {
       "T1",
       "Receipt dates now print in the store's time zone. Check that de-DE prints 19.10.2026 in your snapshots: the old one still expects the server's zone, so it fails until you take the new fixture order.",
       4 * min,
-      [to("T2", "delivered", 4 * min - 20_000), to("T3", "delivered", 3 * min), to("T13", "held", undefined, "T13 has finished; it reads this if it runs again")],
+      [to("T2", "delivered", 4 * min - 20_000), to("T3", "queued", undefined), to("T13", "held", undefined, "T13 has finished; it reads this if it runs again")],
     ),
     dm(4, "T5", "Yes: #214 re-exports formatDate from receipt/format.ts until the email templates move. Nothing else changes on your side.", 7 * min, [
       to("T1", "woke", 7 * min, "it answers what T1 asked"),
