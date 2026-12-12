@@ -3,6 +3,7 @@ import { CodexDriver, type CodexOptions } from "../../src/node/runner/host/codex
 import type { AcpOut } from "../../src/node/runner/host/acp.ts";
 import { actionsOf, applyThreadEvent, newView, toAction } from "../../src/hub/executor/thread_view.ts";
 import { actionLabel } from "../../../app/desktop/src/shared/steps.ts";
+import { estimateReviewCostUsd } from "../../src/hub/workspace_usage/read.ts";
 import { systemNow } from "../../src/node/runner/host/mapper.ts";
 
 type Wire = Record<string, any>;
@@ -63,6 +64,21 @@ test("resume supplies the current instructions and effort, never replays text or
   expect(s.ends()).toEqual([{ run_id: "one", outcome: { Completed: { text: "answer" } }, usage: { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 150, cacheCreationInputTokens: 4 }, tool_calls: 0 }]);
   const spans = s.events.flatMap((e) => e.Spans ?? []);
   expect(spans.flatMap((span) => span.extra?.thinkingTokens ?? [])).toEqual([6, 6]);
+});
+
+test("a routed OpenAI model keeps its provider in review usage, not in the endpoint request", () => {
+  const s = session({ model: "cyber/gpt-7" });
+  s.take(s.driver.start());
+  s.send("one");
+  s.line({ id: 1, result: {} });
+  expect(s.requests[2]?.params.model).toBe("cyber/gpt-7");
+  s.line({ id: 2, result: { ...opened, model: "cyber/gpt-7" } });
+  s.line({ id: 3, result: { turn: { id: "turn" } } });
+  s.event("thread/tokenUsage/updated", threadUsage(1));
+  s.finish("completed", [final]);
+  const run = s.events.flatMap((e) => e.Spans ?? []).find((span) => span.kind === "run").extra;
+  expect(estimateReviewCostUsd(run.model, { ...run, outputTokens: run.runOutputTokens }).totalInputTokens).toBe(usage.inputTokens);
+  expect(run.model).toBe("openai/cyber/gpt-7");
 });
 
 test("a steer delivered at a boundary takes over the running turn; a rejected steer is sent once as a new turn", () => {

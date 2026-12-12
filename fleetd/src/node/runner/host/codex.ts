@@ -470,7 +470,10 @@ export class CodexDriver {
     }
     const status = outcome === "Interrupted" || "Superseded" in outcome ? "cancelled" : "Failed" in outcome ? "failed" : "ok";
     const usage = turn?.usage.usage;
-    const spans = this.#spans.runEnded(runId, status, [undefined, undefined], now.ms, usage, this.#model);
+    // A routed/custom id only identifies OpenAI with its fleetd prefix. Without it the usage
+    // readers count the cached prefix twice, treating this as a Claude run.
+    const model = this.#model.startsWith("gpt-") ? this.#model : `openai/${this.#model}`;
+    const spans = this.#spans.runEnded(runId, status, [undefined, undefined], now.ms, usage, model);
     if (spans.length) out.events.push({ Spans: spans });
     out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null, tool_calls: turn?.tools.calls ?? 0 } });
   }
