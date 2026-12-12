@@ -13,6 +13,8 @@ import { jsTake } from "../chat/index.ts";
 import { uuidFrom } from "../executor/index.ts";
 import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
+import type { CallerAgent } from "../lead_calls/types.ts";
+import { requireOrderAccount } from "../leads/order_account.ts";
 import { bindInput } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
@@ -34,7 +36,7 @@ export const RECEIPT_GRACE_MS = 120_000;
 
 /** Who sends a steer: a person's key, a lead for a task of its own project, or a task's agent for another agent of its
  * project (one recipient of its agent message, `dm.ts`). */
-export type By = { kind: "human"; caller: Caller } | { kind: "lead"; project: ProjectRef } | { kind: "agent"; from: Task; message: string };
+export type By = { kind: "human"; caller: Caller } | { kind: "lead"; project: ProjectRef; agent: CallerAgent } | { kind: "agent"; from: Task; message: string };
 
 const stored = (by: By) => (by.kind === "human" ? `key:${by.caller.keyId}` : by.kind === "lead" ? "lead" : `agent:${by.from.taskId}`);
 const steerBy = (by: By): SteerBy =>
@@ -99,7 +101,7 @@ const notFound = (what: string) => new ToolError("not_found", `No ${what}.`, "Ca
 
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
-function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
+export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
   const records = leads(hub).records;
   if ("workstreamId" in target) {
     const w = records.workstreamGet(target.workstreamId);
@@ -135,6 +137,7 @@ function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
   } else if (by.from.taskId === target.taskId) {
     throw invalid(`${target.taskId} is you.`, "Call `agents` to find the agent you mean, or ask your lead with ask_lead.");
   }
+  requireOrderAccount(hub, r, task.workstreamId, by.kind === "lead" ? by.agent : by);
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
   return { projectRef: r, workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef };
@@ -196,7 +199,7 @@ function cut(hub: Hub, steer: Steer, crid: string): boolean {
  * same key and clientRequestId) returns the stored steer and sends nothing.
  */
 export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> {
-  const to = resolve(hub, by, req.target);
+  const to = resolveSteer(hub, by, req.target);
   // An ended task of a closed order never runs again, so nothing would ever carry this to it.
   const closed = to.task && (to.task.state === "done" || to.task.state === "failed") ? steerTasks(hub).closedOrder(to.task.taskId) : undefined;
   if (closed) throw invalid(...closed);
