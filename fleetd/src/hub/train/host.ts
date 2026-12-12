@@ -149,7 +149,7 @@ export interface TrainHost {
    * which has no web app): the PR's line says where in fleetd the clip is instead (screens_rules.ts clipPart). */
   clipLink?(taskId: string): string | undefined;
   /** A review decision may need a bot's first lead; ordinary train events never start one. */
-  wakeLead(projectRef: ProjectRef, line: string, startIfAbsent?: "review"): Promise<void>;
+  wakeLead(projectRef: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string): Promise<void>;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
   tellPerson?(projectRef: ProjectRef, text: string): void;
   /** The project's branch prefix (its policy's `branchPrefix`, default `fleetd/`); undefined when unreadable now. */

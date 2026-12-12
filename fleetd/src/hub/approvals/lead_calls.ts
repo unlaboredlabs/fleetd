@@ -4,11 +4,12 @@ import type { HumanRequest, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { type LeadCaller, leadCalls } from "../lead_calls/index.ts";
+import { requireOrderAccount } from "../leads/order_account.ts";
 import { store } from "../store/hub_store.ts";
 import { vault } from "../vault/index.ts";
 import { holders, holdersHint } from "../vault/share.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
-import { secretEnvName } from "./sink.ts";
+import { parseSecretSink, secretEnvName } from "./sink.ts";
 
 const resultOf = (r: HumanRequest, next: string) => ({ requestId: r.requestId, state: r.state, next });
 
@@ -31,6 +32,7 @@ function checkWorkstream(hub: Hub, caller: LeadCaller, workstreamId: string | un
       "Use a workstream id from the digest at the top of your last wake.",
     );
   }
+  requireOrderAccount(hub, caller.projectRef, workstreamId, caller.agent);
 }
 
 /** The `gated_run` lead call: opens the approval holding exactly the lead's command. */
@@ -70,7 +72,7 @@ export function registerLeadCalls(hub: Hub): void {
     return gatedRunCall(hub, caller, call);
   });
   calls.register("request_secret", async (caller, call) => {
-    checkWorkstream(hub, caller, str(call.workstreamId));
+    checkWorkstream(hub, caller, str(call.workstreamId) ?? parseSecretSink(str(call.sink) ?? "")?.order);
     const secret: RequestSecretCall = {
       key: str(call.key) ?? "",
       sink: str(call.sink) ?? "",

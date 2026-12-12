@@ -353,6 +353,12 @@ export class LeadWakes {
     } else if (triggers.some((t) => t.kind === "line" && (t.line === "unanswered" || t.line === "cut_off"))) {
       // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either.
       input = { kind: "unknown" };
+    } else {
+      // A routine line riding along never adds an order to the active work. Only the producer's
+      // typed reference on an actionable trigger can carry its own order through a batch.
+      const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
+        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
+      if (continuations.length) input = { kind: "background", continuations };
     }
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
