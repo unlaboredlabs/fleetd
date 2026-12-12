@@ -235,16 +235,26 @@ describe("renderer hot updates", () => {
 
 describe("the hot-update lab's certificate", () => {
   const lab = { FLEETD_HOT_LAB_CERT: "/tmp/lab/cert.pem", FLEETD_FIXTURE: "sessions-preview", FLEETD_HOME: "/tmp/lab/fleetd", FLEETD_BASE_URL: "http://127.0.0.1:4321" };
+  const profile = "/tmp/lab/chromium";
+  const trusted = (env: Record<string, string | undefined>, at = profile) => labCertificate(true, env, at, "/home/person");
   it("is trusted by a test build run as the lab runs it, alone", () => {
-    expect(labCertificate(true, lab, true)).toBe(lab.FLEETD_HOT_LAB_CERT);
+    expect(trusted(lab)).toBe(lab.FLEETD_HOT_LAB_CERT);
   });
 
   it("is refused by a release build, and by a test build on real state, a real hub or a feed off loopback", () => {
-    expect(labCertificate(false, lab, true)).toBeUndefined();
-    expect(labCertificate(true, lab, false)).toBeUndefined();
-    for (const name of ["FLEETD_HOT_LAB_CERT", "FLEETD_FIXTURE", "FLEETD_HOME", "FLEETD_BASE_URL"]) expect(labCertificate(true, { ...lab, [name]: undefined }, true)).toBeUndefined();
+    expect(labCertificate(false, lab, profile, "/home/person")).toBeUndefined();
+    for (const name of ["FLEETD_HOT_LAB_CERT", "FLEETD_FIXTURE", "FLEETD_HOME", "FLEETD_BASE_URL"]) {
+      expect(trusted({ ...lab, [name]: undefined })).toBeUndefined();
+      // Set but empty is not set: an empty fixture is the real hub, an empty home the person's.
+      expect(trusted({ ...lab, [name]: "" })).toBeUndefined();
+    }
+    // No profile of its own, or a home and profile that aren't the lab's one folder: a person's state may be in reach.
+    for (const at of ["", "chromium", "/tmp/elsewhere/chromium", "/tmp/lab/fleetd"]) expect(trusted(lab, at)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "fleetd" })).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/home/person/.fleetd" }, "/home/person/chromium")).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/fleetd" }, "/chromium")).toBeUndefined();
     for (const feed of ["https://127.0.0.1:4321", "http://localhost:4321", "http://127.0.0.1.example.com", "http://10.0.0.1:4321", "https://fleetd.example.com", "not a url"]) {
-      expect(labCertificate(true, { ...lab, FLEETD_BASE_URL: feed }, true)).toBeUndefined();
+      expect(trusted({ ...lab, FLEETD_BASE_URL: feed })).toBeUndefined();
     }
   });
 });

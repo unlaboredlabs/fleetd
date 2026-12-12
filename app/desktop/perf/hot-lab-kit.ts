@@ -159,6 +159,13 @@ export const failedBackToOwn = (version: string) => new RegExp(`The window page 
 export const rollbacks = (log: string, version: string): Array<string> =>
   log.split("\n").filter((line) => new RegExp(`page ${escape(version)} .*won't be taken again`, "u").test(line));
 
+/**
+ * The app's log lines (recovery.ts) where it loaded a window again on its own: its page died, didn't load or hung. One
+ * can come before the lab first sees the window, whose next document then looks like its first.
+ */
+export const recoveries = (log: string): Array<string> =>
+  log.split("\n").filter((line) => /The window's page (died|didn't load|stopped responding)/u.test(line));
+
 /** The page store's state.json (renderer-store.ts), as far as the lab reads it. */
 export interface StoreState {
   readonly active: string | null;

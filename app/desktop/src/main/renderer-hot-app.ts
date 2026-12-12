@@ -60,7 +60,7 @@ export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
   // The hot-update lab (perf/hot-lab.ts) runs a test build over a fixture, on state of its own, with its own certificate
   // (a PEM file) and a loopback feed (FLEETD_BASE_URL), and checks when sent SIGUSR2; any other run refuses the
   // certificate (labCertificate). TEST_BUILD is fixed at build time: a release never reads it.
-  const lab = labCertificate(TEST_BUILD, process.env, app.commandLine.hasSwitch("user-data-dir"));
+  const lab = labCertificate(TEST_BUILD, process.env, app.commandLine.getSwitchValue("user-data-dir"));
   const certificate = lab === undefined ? (import.meta.env.MAIN_VITE_FLEETD_RENDERER_CERT ?? "") : readFileSync(lab, "utf8");
   if (lab === undefined && (!RELEASE_BUILD || !app.isPackaged || certificate.trim() === "" || process.env["FLEETD_FIXTURE"] !== undefined)) return null;
   const write = (what: string, error?: unknown) => log.write({ source: "main", what, ...(error === undefined ? {} : { error: asError(error) }) });

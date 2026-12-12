@@ -15,6 +15,9 @@
 // bundle that went TRIAL_LAUNCHES launches without coming up. The rollout's pull (rollout.json) and the feed's signed
 // withdrawal list (renderer-withdrawn.json) send the windows back too, without blaming the page. A sequenced page
 // (renderer-bundle.ts) applies only past the highest generation this app took, so stale metadata never goes back.
+import { homedir } from "node:os";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fixtureRequest } from "./hub/fixture";
 import { notInUse, RELOAD_WAIT } from "./in-use";
 import { assetType, APP_ORIGIN, originOf } from "./origin";
 import { pulled } from "./update-stage";
@@ -77,13 +80,23 @@ export const pathOf = (url: string): string | null => {
 
 /**
  * The hot-update lab's certificate file (perf/hot-lab.ts), or undefined. Only a test build (`test`) trusts one, and only
- * run as the lab runs it, alone: over a fixture (no real hub), on a fleetd home and a profile of its own (no person's
- * state: `ownProfile`, its --user-data-dir), and with its feed on loopback (FLEETD_BASE_URL http://127.0.0.1:<port>).
+ * run as the lab runs it, alone: over a fixture the app resolves (no real hub: fixtureRequest), on a fleetd home
+ * (FLEETD_HOME) and a profile (`profile`, its --user-data-dir) side by side in one folder of the lab's own, not the
+ * person's home `personal` (no person's state), and with its feed on loopback (FLEETD_BASE_URL http://127.0.0.1:<port>).
  * Any other run of a test build, and every release build, refuses it.
  */
-export const labCertificate = (test: boolean, env: Readonly<Record<string, string | undefined>>, ownProfile: boolean): string | undefined => {
+export const labCertificate = (
+  test: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+  profile: string,
+  personal: string = homedir(),
+): string | undefined => {
   const cert = env["FLEETD_HOT_LAB_CERT"];
-  if (!test || cert === undefined || cert === "" || env["FLEETD_FIXTURE"] === undefined || env["FLEETD_HOME"] === undefined || !ownProfile) return undefined;
+  if (!test || cert === undefined || cert.trim() === "" || fixtureRequest(env, false).kind !== "fixture") return undefined;
+  const home = env["FLEETD_HOME"] ?? "";
+  if (!isAbsolute(home) || !isAbsolute(profile)) return undefined;
+  const lab = dirname(resolve(home));
+  if (lab !== dirname(resolve(profile)) || resolve(home) === resolve(profile) || lab === resolve(personal) || lab === dirname(lab)) return undefined;
   let feed: URL;
   try {
     feed = new URL(env["FLEETD_BASE_URL"] ?? "");

@@ -14,6 +14,7 @@ import {
   pageIn,
   paintedOf,
   publish,
+  recoveries,
   rollbacks,
   serveFeed,
   signerEnv,
@@ -177,6 +178,16 @@ describe("what the lab reads of the app", () => {
     const log = ["t1 x: " + inLine, "t2 x: " + back(B.version), "t3 x: " + back(A.version)].join("\n");
     expect(rollbacks(log, A.version)).toEqual(["t3 x: " + back(A.version)]);
     expect(rollbacks(log, "0.0.1")).toEqual([]);
+  });
+
+  it("reads every window the app loaded again on its own, and nothing else", () => {
+    // recovery.ts's own words.
+    const died = "The window's page died (crashed, exit code 133); reloading it";
+    const failed = "The window's page didn't load (ERR_FAILED, -2); reloading it";
+    const hung = "The window's page stopped responding";
+    const log = ["t1 x: " + died, "t2 x: The window page 1.0.0 is in", "t3 x: " + failed, "t4 x: " + hung, "t5 x: The window's page finished"].join("\n");
+    expect(recoveries(log)).toEqual(["t1 x: " + died, "t3 x: " + failed, "t4 x: " + hung]);
+    expect(recoveries("")).toEqual([]);
   });
 
   it("waits on the store's state.json, woken by its writes", async () => {

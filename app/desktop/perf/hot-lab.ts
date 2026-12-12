@@ -50,6 +50,7 @@ import {
   pageIn,
   paintedOf,
   publish,
+  recoveries,
   rollbacks,
   serveFeed,
   stage,
@@ -364,6 +365,9 @@ try {
   for (const line of log.split("\n").filter((l) => /window page|Windows load|window keeps|window.s page|didn.t load/u.test(l))) console.log(line.replace(/^\S+ /u, ""));
   // A is sound: sent back for a death, a failed load or an error on trial, it is a false alarm to fix.
   for (const line of rollbacks(log, A.version)) failures.push(`A was rolled back: ${line.replace(/^.*?: /u, "")}`);
+  // No window loads again on its own: the app's recovery reloading a page that died or didn't load is a disruption,
+  // even one before the lab first saw the window (its next document would look like its first).
+  for (const line of recoveries(log)) failures.push(`the app loaded a window again: ${line.replace(/^.*?: /u, "")}`);
   await offline();
   if (process.env["HOT_LAB_KEEP"] === undefined) rmSync(work, { recursive: true, force: true });
   else console.log(`kept ${work}`);
