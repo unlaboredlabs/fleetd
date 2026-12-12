@@ -1,6 +1,7 @@
 // Codex app-server v2 tool items and server-initiated requests. Only fleetd decides approvals;
 // never accept a session-wide grant, an execpolicy amendment, or an arbitrary MCP form.
 import type { ItemKind, PermissionDecision, ThreadItem } from "../../../shared/sessions.ts";
+import { plainCommands } from "../../../hub/project_lead/site_visit.ts";
 import { headUtf16 } from "../../util.ts";
 import { GATEWAY } from "../antigravity_spec.ts";
 import { matchesRule, type AcpOut } from "./acp.ts";
@@ -37,6 +38,21 @@ function command(raw: string): string {
 // As with the nested Claude rules, refuse direct invocations of a second harness, including a
 // path-qualified CLI, a package runner or a later part of a compound command. This is not a shell sandbox.
 const nested = /(?:^|[;&|\n])\s*(?:(?:exec|env|npx|bunx)\s+)*(?:[^\s]*\/)?codex(?:\s|$)/u;
+
+// A single request can contain several commands. Deny/ask on any matching part, but never
+// extend an allow for the first command to the rest of the script. Keep the original for the hub.
+function shellDecision(cmd: string, policy: Policy) {
+  const plain = plainCommands(cmd);
+  // When shell expansion or redirection prevents a plain parse, still check possible command
+  // boundaries for denies. Only unconditional Bash permission can auto-allow such a script.
+  const parts = plain?.map((words) => words.join(" ")) ?? cmd.split(/[;&|\n()`]/u).map((part) => part.trim()).filter(Boolean);
+  const matches = (rules: string[]) => (part: string) => matchesRule(rules, "Bash", part);
+  const any = (rules: string[]) => matches(rules)(cmd) || parts.some(matches(rules));
+  if (!parts.length || nested.test(cmd) || any(policy.deny)) return "decline";
+  const allowed = plain ? parts.every(matches(policy.allow)) : policy.allow.includes("Bash");
+  if (policy.allowedOnly && !allowed) return "decline";
+  return any(policy.ask) || (policy.approval && !allowed) ? "ask" : "accept";
+}
 
 function files(item: Wire): Call[] {
   const calls: Call[] = [];
@@ -122,12 +138,13 @@ export class CodexTools {
   request(id: number | string, method: string, p: Wire, now: Now, out: AcpOut): void {
     let itemId = p.itemId;
     let calls: Call[] = [];
+    let shell: ReturnType<typeof shellDecision> | undefined;
     let result: Ask["result"] = (allow) => ({ decision: allow ? "accept" : "decline" });
     switch (method) {
       case "item/commandExecution/requestApproval": {
         if (typeof p.command === "string" && !p.additionalPermissions && !p.networkApprovalContext && (!p.kind || p.kind === "command")) {
           const cmd = command(p.command);
-          if (nested.test(cmd)) break;
+          shell = shellDecision(cmd, this.policy);
           calls = [{ toolName: "Bash", target: cmd, input: { command: cmd, cwd: p.cwd }, summary: cmd }];
         }
         break;
@@ -157,14 +174,21 @@ export class CodexTools {
         out.replies.push({ id, error: { code: -32601, message: "Unsupported Codex server request" } });
         return;
     }
-    const matches = (rules: string[]) => (c: Call) => matchesRule(rules, c.toolName, c.target);
-    if (!calls.length || calls.some(matches(this.policy.deny)) || (this.policy.allowedOnly && !calls.every(matches(this.policy.allow)))) {
-      out.replies.push({ id, result: result(false) });
-      return;
-    }
-    if (!calls.some(matches(this.policy.ask)) && (!this.policy.approval || calls.every(matches(this.policy.allow)))) {
-      out.replies.push({ id, result: result(true) });
-      return;
+    if (shell !== undefined) {
+      if (shell !== "ask") {
+        out.replies.push({ id, result: result(shell === "accept") });
+        return;
+      }
+    } else {
+      const matches = (rules: string[]) => (c: Call) => matchesRule(rules, c.toolName, c.target);
+      if (!calls.length || calls.some(matches(this.policy.deny)) || (this.policy.allowedOnly && !calls.every(matches(this.policy.allow)))) {
+        out.replies.push({ id, result: result(false) });
+        return;
+      }
+      if (!calls.some(matches(this.policy.ask)) && (!this.policy.approval || calls.every(matches(this.policy.allow)))) {
+        out.replies.push({ id, result: result(true) });
+        return;
+      }
     }
     const call = calls[0]!;
     if (calls.length > 1) {

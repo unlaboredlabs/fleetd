@@ -121,6 +121,25 @@ test("now interrupts exactly once; a stop before turn/start and a process exit s
   expect(s.driver.hasOpenRun()).toBeFalse();
 });
 
+test("Codex checks each command in a chain and asks for the complete original input", () => {
+  const request = (cmd: string, policy: Partial<CodexOptions>) => {
+    const s = session(policy);
+    s.start();
+    const out = s.event("item/commandExecution/requestApproval", { itemId: "cmd", command: cmd }, 0)!;
+    return (out.replies[0] as Wire)?.result.decision ?? (out.events[0] as Wire).PermissionRequest.input.command;
+  };
+  for (const join of [" && ", " || ", "; ", " | ", "\n"]) {
+    expect(request(`pwd${join}git push origin --no-verify`, { approval: false })).toBe("decline");
+    const cmd = `agent-device --help${join}echo extra`;
+    expect(request(cmd, { allow: ["Bash(agent-device *)"] })).toBe(cmd);
+    expect(request(cmd, { allow: ["Bash(agent-device *)"], allowedOnly: true })).toBe("decline");
+    expect(request(cmd, { allow: ["Bash"], ask: ["Bash(echo extra)"] })).toBe(cmd);
+  }
+  expect(request("agent-device 'one && two' && agent-device --help", { allow: ["Bash(agent-device *)"] })).toBe("accept");
+  expect(request("agent-device $(echo extra)", { allowedOnly: true, allow: ["Bash(agent-device *)"] })).toBe("decline");
+  expect(request("echo $PWD && echo deny", { approval: false, deny: ["Bash(echo deny)"] })).toBe("decline");
+});
+
 test("command and each patch path are fenced, including shell quoting, with no persistent permissions", () => {
   const s = session();
   s.start();
