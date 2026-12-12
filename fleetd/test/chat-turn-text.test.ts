@@ -7,6 +7,7 @@ import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { mirror } from "../src/hub/chat/flow.ts";
 import { completedRuns, leadMessages, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { asksQuestion } from "../src/hub/chat/rules.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -112,6 +113,39 @@ test("the lead's intent stays with its own bubble through storage, replay and a 
     done();
   }
 });
+
+const changes = "- Added the trend chart\n- Moved details into the drilldown";
+for (const [posted, waiting] of [
+  ["I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**\n\nI’ll show each answer in its own chart.", false],
+  ["The report answers this question: Are we shipping today?", false],
+  ["Dashboard launch: Are we shipping today?\n\nReply yes or no before noon.", true],
+  ["Dashboard launch: Are we shipping today?", true],
+  ["I’ll wait for an answer to this question: Which format works best?\n\n- Short summary\n- Full changelog", true],
+  ["What format?\n\n- A short summary\n- A full changelog", true],
+  ["What size do you want?\n\n- Short summary with highlights.\n- Full report and charts.", true],
+  ["The dashboard answers: Are we shipping faster? Can you approve this?", true],
+  [`What has changed?\n\n${changes}`, false],
+  [`What changed?\n\n${changes}`, false],
+  [`Which change should ship?\n\n${changes}`, true],
+] as const) {
+  test(`stored legacy reply ${waiting ? "asks" : "explains"}: ${posted.replaceAll("\n", " ")}`, () => {
+    const { hub, done } = testHub();
+    try {
+      const store = chat(hub);
+      store.add(PROJECT, { author: "lead", text: posted });
+      const message = store.page(PROJECT, undefined, undefined, 10).messages[0]!;
+      const event = events(hub).page(0, ["chat.message"]).events[0]!;
+      const push = switchOf(event, { kind: "message", project: PROJECT }, message);
+      expect([store.state(PROJECT, false).needsYou, push]).toEqual(waiting ? [true, "needsMe"] : [false, "finished"]);
+      expect(asksQuestion(posted)).toBe(waiting);
+      expect(questionParts(message.text, message.parts)).toEqual(waiting ? [{ part: 0, count: 1 }] : []);
+      store.add(PROJECT, { author: "human", text: "Thanks" });
+      expect(store.state(PROJECT, false).needsYou).toBe(false);
+    } finally {
+      done();
+    }
+  });
+}
 
 const loose = "1. Are we shipping faster?\n\n2. How much are we shipping?\n\n3. What’s slowing us down?";
 const bullets = "- Are we shipping faster? Yes.\n\n- How much? Twelve.";

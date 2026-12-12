@@ -6,32 +6,24 @@ type Question = { part: number; count: number };
 const endsInQuestion = (line: string) => line.replace(/[\s*_`)"]+$/u, "").endsWith("?");
 const questionMark = /\?[*_`)"]*(?:\s|$)/;
 const example = /^(?:```|~~~|>|\|)/;
-const addressed = /\b(?:you|your|please)\b/i;
-const personal = /\b(?:I|me|my)\b/i;
 const listItem = /^\s*(?:\d{1,2}[.)]|[-*+])\s+/;
-const report = /\b(?:dashboard|charts?)\b/i;
-const decision = /\b(?:should|would|could|need|needed|open)\b/i;
+const request = /\b(?:please|can|should|would|could|need|needed)\b/i;
 
 function introducedTopics(intro: string, body: string, next: string): boolean {
-  if (!intro.endsWith(":") || addressed.test(intro + body) || personal.test(body) || decision.test(intro + body)) return false;
-  if (!listItem.test(next) && !questionMark.test(next) && (addressed.test(next) || personal.test(next))) return false;
-  const subject = intro.replace(/(?:^|\s+)\S+\s+questions?:$/i, "");
-  const ongoing = /\b(?:are|is|['’]s)\s+(?:\w+\s+)?\w+ing\b/i.test(body);
-  if (subject === intro) return report.test(intro) && (ongoing || report.test(next));
-  if (!subject.includes(" ")) return false;
-  if (report.test(subject.substring(0, subject.lastIndexOf(" ")))) return true;
-  if (report.test(next)) return true;
-  return /(?:['’](?:ll|ve)|\bwill)\s+/i.test(subject) && (ongoing || listItem.test(next));
+  if (!intro.endsWith(":") || request.test(intro + body) || (!questionMark.test(next) && request.test(next))) return false;
+  if (/\sanswers:$/i.test(intro) || /\b(?:around|answers|(?:to|will) answer)\s+(?:\S+\s+)?questions?:$/i.test(intro)) return true;
+  return /^\S+\s+\S+\s+.+:$/i.test(intro) && /^each\s+/i.test(next) && !questionMark.test(next);
 }
 
 function answeredByList(heading: string, words: string, after: string): boolean {
-  if (after || questionMark.test(words) || addressed.test(words) || decision.test(heading)) return false;
+  if (after || questionMark.test(words) || request.test(heading + words)) return false;
   const lines = words.split("\n").filter((line) => line.trim());
   if (!lines.length || !lines.every((line) => listItem.test(line))) return false;
-  if (report.test(heading) && /\bdoes\b/i.test(heading)) return true;
+  if (/^(?:which|what)\b.+\bdoes\b.+\bshow\?$/i.test(heading)) return true;
   const statements = lines.map((line) => line.replace(listItem, ""));
-  if (/^\S+\s+\w{3,}ed\b/i.test(heading) && statements.some((line) => /\b\w{3,}ed\b/i.test(line) && line.includes(" "))) return true;
-  return /^why\s+does\b/i.test(heading) && statements.every((line) => /^\S+\s+\S+\s+\S+/.test(line));
+  if (/^what (?:has )?changed\?$/i.test(heading)) return statements.every((line) => line.includes(" "));
+  if (!/^(?:what|why)\s+/i.test(heading) || /\bdo\b/i.test(heading)) return false;
+  return statements.every((line) => /^\S+\s+\S+\s+.+\.$/.test(line));
 }
 
 /** An ask block identifies the decision, not its surrounding prose. Otherwise each bubble's own reply
@@ -69,7 +61,7 @@ export function questionParts(text: string, parts?: readonly ChatPart[]): Questi
     const intro = split ? end.slice(0, split) : lines[last - 1] ?? previous;
     const body = end.slice(split);
     if (introducedTopics(intro, body, next)) return [];
-    if (!addressed.test(end) && !personal.test(end) && (answeredByList(end, following, after) || /^(?:yes|no)[.!](?:\s|$)/i.test(following))) return [];
+    if (answeredByList(end, following, after) || /^(?:yes|no)[.!](?:\s|$)/i.test(following)) return [];
     return [{ part, count: 1 }];
   });
 }
