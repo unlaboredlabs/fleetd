@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { pack, sha256, signManifest, signWithdrawn, type Manifest, type Payload } from "./renderer-bundle";
 import { RELOAD_WAIT } from "./in-use";
-import { HELD_QUESTION, heldBy, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
+import { HELD_QUESTION, heldBy, labCertificate, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
 import { keyOf, RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -230,6 +230,42 @@ describe("renderer hot updates", () => {
     t.feed.rollout = { builds: [{ appVersion: b.payload.version, pulledAt: "2026-12-09T16:30:00Z" }] };
     await hot.check();
     expect(hot.version()).toBeNull();
+  });
+});
+
+describe("the hot-update lab's certificate", () => {
+  const run = "/tmp/fleetd-hot-lab-AbC123";
+  const lab = { FLEETD_HOT_LAB_CERT: `${run}/cert.pem`, FLEETD_FIXTURE: "sessions-preview", FLEETD_HOME: `${run}/state/fleetd`, FLEETD_BASE_URL: "http://127.0.0.1:4321" };
+  const profile = `${run}/state/chromium`;
+  const trusted = (env: Record<string, string | undefined>, at = profile) => labCertificate(true, env, at, "/tmp");
+  it("is trusted by the lab's own build run as the lab runs it, alone", () => {
+    expect(trusted(lab)).toBe(lab.FLEETD_HOT_LAB_CERT);
+  });
+
+  it("is refused by any other build, and by the lab's build on real state, a real hub or a feed off loopback", () => {
+    // A release, and any other test build (`pnpm build:test`, `pnpm qa:build`), whatever it is run with.
+    expect(labCertificate(false, lab, profile, "/tmp")).toBeUndefined();
+    for (const name of ["FLEETD_HOT_LAB_CERT", "FLEETD_FIXTURE", "FLEETD_HOME", "FLEETD_BASE_URL"]) {
+      expect(trusted({ ...lab, [name]: undefined })).toBeUndefined();
+      // Set but empty is not set: an empty fixture is the real hub, an empty home the person's.
+      expect(trusted({ ...lab, [name]: "" })).toBeUndefined();
+    }
+    // No profile of its own, or a home and profile that aren't the lab's one folder: a person's state may be in reach.
+    for (const at of ["", "chromium", `${run}/elsewhere/chromium`, `${run}/state/fleetd`]) expect(trusted(lab, at)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "fleetd" })).toBeUndefined();
+    // Side by side, but not in a run folder the lab made in the temp folder: a person's own fleetd folders, say.
+    const config = "/home/person/.config/fleetd";
+    expect(trusted({ ...lab, FLEETD_HOME: `${config}/test` }, `${config}/desktop`)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOT_LAB_CERT: `${config}/cert.pem`, FLEETD_HOME: `${config}/test` }, `${config}/desktop`)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/tmp/state/fleetd" }, "/tmp/state/chromium")).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/tmp/other/state/fleetd" }, "/tmp/other/state/chromium")).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: `/var${run}/state/fleetd` }, `/var${run}/state/chromium`)).toBeUndefined();
+    expect(trusted({ ...lab, FLEETD_HOME: "/fleetd" }, "/chromium")).toBeUndefined();
+    // The certificate from outside the run folder, or named relative to wherever the app runs.
+    for (const cert of ["/tmp/cert.pem", `${run}/state/cert.pem`, "cert.pem"]) expect(trusted({ ...lab, FLEETD_HOT_LAB_CERT: cert })).toBeUndefined();
+    for (const feed of ["https://127.0.0.1:4321", "http://localhost:4321", "http://127.0.0.1.example.com", "http://10.0.0.1:4321", "https://fleetd.example.com", "not a url"]) {
+      expect(trusted({ ...lab, FLEETD_BASE_URL: feed })).toBeUndefined();
+    }
   });
 });
 
@@ -530,6 +566,30 @@ describe("a withdrawal", () => {
     await again.hot.check();
     expect(again.hot.version()).toBeNull();
     expect(await text(await again.hot.serve("app://fleetd/index.html"))).not.toBe("<html>B</html>");
+  });
+
+  it("keeps a once-good page it withdrew from being the way back when a later page fails, offline too", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    const next = bundle("0.9.234+20261212.bbbbbbb", "broken", CONTRACT, { generation: 2 });
+    t.publish(next);
+    await hot.check();
+    // The good page is withdrawn while the next one is on trial: the windows stay on the next one.
+    withdraw(t, [good.payload.sha256]);
+    await hot.check();
+    expect(hot.version()).toBe(next.payload.version);
+    hot.pageStarted(2);
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    expect(store.state.good).toEqual([]);
+    // Reopened offline: still the app's own page, not the withdrawn one still on disk.
+    t.feed.online = false;
+    const again = t.open();
+    await again.hot.check();
+    expect(again.hot.version()).toBeNull();
+    expect(await again.hot.serve("app://fleetd/index.html")).toBeNull();
   });
 
   it("raises the generation a page must pass to its floor", async () => {

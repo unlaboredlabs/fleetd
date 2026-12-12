@@ -15,6 +15,9 @@
 // bundle that went TRIAL_LAUNCHES launches without coming up. The rollout's pull (rollout.json) and the feed's signed
 // withdrawal list (renderer-withdrawn.json) send the windows back too, without blaming the page. A sequenced page
 // (renderer-bundle.ts) applies only past the highest generation this app took, so stale metadata never goes back.
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { fixtureRequest } from "./hub/fixture";
 import { notInUse, RELOAD_WAIT } from "./in-use";
 import { assetType, APP_ORIGIN, originOf } from "./origin";
 import { pulled } from "./update-stage";
@@ -73,6 +76,40 @@ export const pathOf = (url: string): string | null => {
   }
   const path = pathname.replace(/^\/+/u, "");
   return path === "" ? "index.html" : path;
+};
+
+/** The folder the hot-update lab makes for each run in the temp folder starts so (perf/hot-lab.ts). */
+export const HOT_LAB_RUN = "fleetd-hot-lab-";
+
+/**
+ * The hot-update lab's certificate file (perf/hot-lab.ts), or undefined. Only the lab's own build (`labBuild`:
+ * HOT_LAB_BUILD) trusts one, and only run as the lab runs it, alone: over a fixture the app resolves (no real hub:
+ * fixtureRequest), on a fleetd home (FLEETD_HOME) and a profile (`profile`, its --user-data-dir) side by side in one
+ * folder inside the run folder the lab made in the temp folder `temp` (HOT_LAB_RUN*, which holds the certificate too:
+ * never a person's state), and with its feed on loopback (FLEETD_BASE_URL http://127.0.0.1:<port>). Any other run of
+ * it, every other test build and every release build refuse it.
+ */
+export const labCertificate = (
+  labBuild: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+  profile: string,
+  temp: string = tmpdir(),
+): string | undefined => {
+  const cert = env["FLEETD_HOT_LAB_CERT"];
+  if (!labBuild || cert === undefined || cert.trim() === "" || fixtureRequest(env, false).kind !== "fixture") return undefined;
+  const home = env["FLEETD_HOME"] ?? "";
+  if (!isAbsolute(home) || !isAbsolute(profile) || !isAbsolute(cert) || !isAbsolute(temp)) return undefined;
+  const lab = dirname(resolve(home));
+  const run = dirname(lab);
+  if (lab !== dirname(resolve(profile)) || resolve(home) === resolve(profile)) return undefined;
+  if (dirname(run) !== resolve(temp) || !basename(run).startsWith(HOT_LAB_RUN) || dirname(resolve(cert)) !== run) return undefined;
+  let feed: URL;
+  try {
+    feed = new URL(env["FLEETD_BASE_URL"] ?? "");
+  } catch {
+    return undefined;
+  }
+  return feed.protocol === "http:" && feed.hostname === "127.0.0.1" ? cert : undefined;
 };
 
 export class RendererHot {

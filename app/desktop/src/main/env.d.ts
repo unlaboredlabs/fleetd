@@ -6,6 +6,8 @@ interface ImportMetaEnv {
    * at build time, so a release build has no way to turn it on.
    */
   readonly MAIN_VITE_FLEETD_TEST_BUILD?: string;
+  /** "1" only in the hot-update lab's own test build (`pnpm build:hot-lab`); inlined at build time (build.ts). */
+  readonly MAIN_VITE_FLEETD_HOT_LAB?: string;
   /** fleetd cloud's accounts origin (src/main/cloud/config.ts), inlined at build time; unset in releases. */
   readonly MAIN_VITE_FLEETD_ACCOUNTS_URL?: string;
   /** The WorkOS client id the cloud's sign-in page is opened with, inlined at build time; unset in releases. */
