@@ -9,6 +9,7 @@ import { HubDb } from "../src/hub/store/db.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { MachineId, ProjectRef } from "../src/shared/contracts.ts";
+import { RUNNER_ID } from "../src/shared/sandbox.ts";
 import { key, kit, project } from "./work-kit.ts";
 
 
@@ -137,6 +138,44 @@ describe("board", () => {
     expect(b.room(r)).toBe(3);
   });
 
+  test("a skewed node recovers raw disk room but cannot settle reservations early", () => {
+    const ref = project_("pa");
+    const board = new Board(undefined, [], [], []);
+    const beat = (now: number, room: number) => {
+      board.tick(now);
+      if (board.observeMachine(ref.machineId, "devbox", { cap: 8, why: "memory" }, room, [], { session: LOCAL }, [], now - 120_000)) board.evaluate();
+    };
+    beat(1_000_000, 0);
+    expect(board.acquire("agent", ref, "work").granted).toBe(false);
+    beat(1_030_000, 5);
+    expect(board.placeOf("agent")).toBe(LOCAL);
+    board.bind("agent", ref.machineId, "session");
+    beat(1_200_000, 5);
+    beat(1_215_000, 5);
+    expect(board.room(ref)).toBe(4);
+    beat(5_000_000, 5);
+    expect(board.room(ref)).toBe(5);
+  });
+
+  test("a new or renewed live place wakes a disk-blocked continuation once", () => {
+    for (const renewed of [false, true]) {
+      const ref = project_("pa");
+      const board = new Board(undefined, [], [], []);
+      const beat = (now: number, places: Record<string, string>) => {
+        board.tick(now);
+        const wake = board.observeMachine(ref.machineId, "devbox", { cap: 4, why: "memory" }, 0, [], places, [], now);
+        if (wake) board.evaluate();
+        return wake;
+      };
+      beat(0, renewed ? { session: LOCAL } : {});
+      board.tick(60_000);
+      expect(board.acquire("again", ref, "work", false, undefined, "session").granted).toBe(false);
+      expect(beat(75_000, { session: LOCAL })).toBe(true);
+      expect(board.placeOf("again")).toBe(LOCAL);
+      expect(beat(90_000, { session: LOCAL })).toBe(false);
+    }
+  });
+
   test("a queued continuation waits for its own slot and rechecks liveness when it frees", () => {
     const r = project_("pa");
     for (const live of [true, false]) {
@@ -262,6 +301,25 @@ describe("board", () => {
     b.evaluate();
     expect(b.placeOf("local")).toBeUndefined();
     expect(b.placeOf("queued")).toBe("boat");
+  });
+
+  test("at 14 of 100 a remote-only continuation and fresh grant leave local disk room unchanged", () => {
+    const ref = project_("pa");
+    const places = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`box${index}`, "boat"]));
+    for (const room of [0, 1]) {
+      const board = new Board(undefined, [], [
+        { ...machine(ref.machineId, 1, room), sandboxes: ["boat"] },
+        { ...machine(RUNNER_ID, 0), sandboxes: ["boat"], places, placesAt: 1000 },
+      ], []);
+      board.tick(1000);
+      board.setHosted([{ provider: "boat", max: 100 }], "boat");
+      board.setRemoteCheckouts(true);
+      expect(board.hostedState()[0]?.running).toBe(14);
+      expect(board.acquire("again", ref, "work", true, undefined, "prior")).toEqual(GRANTED);
+      expect(board.acquire("new", ref, "work", true)).toEqual(GRANTED);
+      expect(board.hostedState()[0]?.running).toBe(16);
+      expect(board.state().perMachine.find((entry) => entry.machineId === ref.machineId)?.diskRoom).toBe(room);
+    }
   });
 
   test("disk spill respects the Linux pick, the bot's computer, fleet and project limits", () => {

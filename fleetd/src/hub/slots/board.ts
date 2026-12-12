@@ -523,10 +523,15 @@ export class Board {
     // A replay cannot supersede a newer report. Clock skew must not discard a machine's CPU, box or provider
     // facts, but stale readings can only tighten a known disk limit. Untimed older nodes keep the old timeout.
     const timely = nodeAt !== undefined && this.freshReport(nodeAt);
-    if (m?.reportedAt !== undefined && ((nodeAt !== undefined && nodeAt <= m.reportedAt) || (!timely && this.freshReport(m.reportedAt)))) return false;
+    if (m?.reportedAt !== undefined && this.freshReport(m.reportedAt) && (!timely || nodeAt <= m.reportedAt)) return false;
     if (diskRoom !== undefined && !Number.isSafeInteger(diskRoom)) diskRoom = undefined;
     if (timely && diskRoom !== undefined) this.settle(machineId, places, nodeAt);
-    else if (nodeAt !== undefined && diskRoom !== undefined && m?.diskRoom !== undefined) diskRoom = Math.min(diskRoom, m.diskRoom);
+    else if (m?.reportedAt !== undefined && nodeAt !== undefined && diskRoom !== undefined && m.diskRoom !== undefined) diskRoom = Math.min(diskRoom, m.diskRoom);
+    const reusable = timely && this.claims_.some((claim) => {
+      if (claim.state !== "queued" || claimMachine(claim) !== machineId) return false;
+      const thread = this.continuing.get(claim);
+      return thread !== undefined && places[thread] !== undefined && this.candidate(claim).threadId === undefined;
+    });
     let freed = false;
     if (!m) {
       const machine: Machine = { machineId, name, auto: { ...auto } };
@@ -542,6 +547,7 @@ export class Board {
       // A failed statfs must not turn a known limit into unlimited room.
       if (diskRoom !== undefined) m.diskRoom = diskRoom;
       if (timely) m.reportedAt = nodeAt;
+      else delete m.reportedAt;
       if (sandboxes.length) m.sandboxes = [...sandboxes];
       else delete m.sandboxes;
       // A box destroyed or a claude ended since frees room, for this machine's queue or any machine's for a provider.
@@ -563,7 +569,7 @@ export class Board {
     // the last heartbeat said: a thread the board placed on the machine that its node now says runs in a box.
     const lessUsed = this.localHeld(machineId) < localBefore || this.hosted_.some((l, i) => this.hostedUse(l.provider) < useBefore[i]!);
     const moreRoom = this.ownCap(machineId) > ownBefore || this.hostedCap(machineId) > hostedBefore || (this.diskRoom(machineId) ?? Infinity) > roomBefore;
-    return freed || lessUsed || moreRoom;
+    return reusable || freed || lessUsed || moreRoom;
   }
 
   claims(): readonly Claim[] {
