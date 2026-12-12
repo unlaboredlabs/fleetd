@@ -121,6 +121,17 @@ const PLANS: Record<AuditedTool, Plan> = {
     target: "Memory",
     summary: input.keep === true ? "Kept a memory line held for an admin" : "Didn't keep a memory line held for an admin",
   }),
+  pr_priority: (hub, input) => {
+    const repo = str(input.repo);
+    const num = typeof input.number === "number" ? input.number : undefined;
+    const pr = repo !== undefined && num !== undefined ? `${repo}#${num}` : "a PR";
+    return {
+      kind: "bot.settings",
+      bot: repo !== undefined ? botOf(hub, ownerOf(hub, repo)) : undefined,
+      target: pr,
+      summary: input.urgent === true ? `Marked ${pr} urgent` : `Returned ${pr} to normal priority`,
+    };
+  },
   review_choose: (hub, input) => {
     const repo = str(input.repo);
     const num = typeof input.number === "number" ? input.number : undefined;

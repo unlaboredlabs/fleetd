@@ -3,7 +3,7 @@
 // and what it waits on, the description, checks, reviews and their findings, and its way to main so far. No tabs of
 // its own: Changes is one switch on the top line, and pressing it again is back to the PR.
 import { ChevronLeft, ExternalLink } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectLiveAgents } from "../../src/data/selectors";
 import type { PrCheck, PrGetOutput, PrReviewEntry, PrRow, ProjectRef } from "../../../shared/contracts";
@@ -14,8 +14,13 @@ import { CheckIcon, ChecksMark } from "./Bits";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
 import { councilOf } from "./councilWords";
+import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import {
+  MARK_URGENT_HINT,
+  UNMARK_URGENT_HINT,
+  URGENT_HINT,
   authorWords,
+  canPrioritize,
   checkTook,
   checkWord,
   checksDetail,
@@ -115,6 +120,7 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
   return (
     <div className={s.pr} data-screen={data !== undefined ? "prs.detail" : query.isError ? "prs.detail.error" : "prs.detail.loading"}>
       <PrTop onBack={onBack}>
+        {canPrioritize(pr) ? <Priority repo={pr.repo} number={pr.number} urgent={pr.urgent === true} /> : null}
         <Tooltip content={changes ? "Back to the pull request" : "The files it changes, and their diff"}>
           <Button variant={changes ? "secondary" : "quiet"} size="sm" aria-pressed={changes} data-changes="" onClick={() => onTab(changes ? "overview" : "changes")}>
             Changes
@@ -133,6 +139,15 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
         </Truncate>
         <div className={s.prMeta}>
           <StatusChip tone={state.tone}>{state.word}</StatusChip>
+          {pr.urgent === true && isOpen(pr) ? (
+            <Tooltip content={URGENT_HINT}>
+              <span className={s.urgent} tabIndex={0} data-urgent="">
+                <Text size="xs" tone="inherit">
+                  Urgent
+                </Text>
+              </span>
+            </Tooltip>
+          ) : null}
           {/* Its repo and branch are its number's hover: the line says where it stands. */}
           <Tooltip content={<span data-text="code">{where}</span>}>
             <span className={s.prRef} tabIndex={0}>
@@ -175,6 +190,38 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * A person's priority on one PR (`pr_priority`): Mark urgent moves it ahead of other work, Remove priority puts it back
+ * in its normal place. Only the order changes; the workspace refuses anyone but a person, and says so here.
+ */
+function Priority({ repo, number, urgent }: { repo: string; number: number; urgent: boolean }) {
+  const live = useLive();
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const [pending, setPending] = useState(false);
+  const set = useCallback(() => {
+    const next = !urgent;
+    setPending(true);
+    hubCall("pr_priority", { repo, number, urgent: next }).then(
+      () => {
+        setPending(false);
+        refetch(["pr_get", "pr_list"]);
+      },
+      (e: unknown) => {
+        setPending(false);
+        toast({ title: next ? `Couldn’t mark #${String(number)} urgent` : `Couldn’t remove #${String(number)}’s priority`, description: errorText(e), tone: "danger" });
+      },
+    );
+  }, [hubCall, refetch, repo, number, urgent]);
+  return (
+    <Tooltip content={urgent ? UNMARK_URGENT_HINT : MARK_URGENT_HINT}>
+      <Button variant="quiet" size="sm" data-priority={urgent ? "urgent" : "normal"} disabled={!live || pending} aria-busy={pending || undefined} onClick={set}>
+        {urgent ? "Remove priority" : "Mark urgent"}
+      </Button>
+    </Tooltip>
   );
 }
 

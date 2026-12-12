@@ -262,6 +262,7 @@ export const TOOLS = {
   pr_get: { scope: "read", module: "src/hub/prs" },
   pr_files: { scope: "read", module: "src/hub/prs" },
   pr_diff: { scope: "read", module: "src/hub/prs" },
+  pr_priority: { scope: "operate", module: "src/hub/prs" },
   review_choose: { scope: "operate", module: "src/hub/prs" },
   chat_stop: { scope: "operate", module: "src/hub/chat" },
   chat_start_now: { scope: "operate", module: "src/hub/chat" },
