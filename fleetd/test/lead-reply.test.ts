@@ -600,6 +600,49 @@ test("a final naming only what the turn's reply answered, in its words, is skipp
   expect([...unanswered(recent)]).toEqual([b.messageId]);
 });
 
+test("a final repeating the turn's reply to A after its reply to a steered-in B is skipped", async () => {
+  const { hub, say, reply, leadBubbles, clock } = setup();
+  const a = await say("Which queue?");
+  steered(hub, [a.run]);
+  const text = `[${a.message.messageId}] Managed queue.`;
+  await reply(text);
+  clock.ms += 500;
+  const b = await say("What is blocked?");
+  steered(hub, [a.run, b.run]);
+  await reply(`[${b.message.messageId}] Nothing.`);
+  clock.ms += 500;
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed" },
+  ];
+  const messages: ThreadMessage[] = [{ id: "last", runId: b.run, role: "assistant", text, createdAt: new Date(clock.now()).toISOString() }];
+  Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+  await mirror(hub, bot, thread);
+  await mirror(hub, bot, thread);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId], [b.message.messageId]]);
+});
+
+test("a final repeating the turn's reply that names A past its first paragraph is skipped after B steers in", async () => {
+  const { hub, say, reply, leadBubbles, open, clock } = setup();
+  const a = await say("Which queue?");
+  steered(hub, [a.run]);
+  const text = `Use the managed queue.\n\n[${a.message.messageId}] Less maintenance.`;
+  await reply(text);
+  clock.ms += 500;
+  const b = await say("What is blocked?");
+  steered(hub, [a.run, b.run]);
+  clock.ms += 500;
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed" },
+  ];
+  const messages: ThreadMessage[] = [{ id: "last", runId: b.run, role: "assistant", text, createdAt: new Date(clock.now()).toISOString() }];
+  Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+  await mirror(hub, bot, thread);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId]]);
+  expect([...open()]).toEqual([b.message.messageId]);
+});
+
 test("a turn a fresh session's launch began, joined by B: after a reply for A, an unmarked final about A leaves B open", async () => {
   const { hub, say, reply, open, leadBubbles, clock } = setup();
   const at = () => new Date((clock.ms += 1000)).toISOString();

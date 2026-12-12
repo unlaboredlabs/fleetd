@@ -58,14 +58,14 @@ import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
-import { unshown as unshownBlocks } from "./parts.ts";
+import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
 import type { Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { dueAsk, interruptedLeft, interrupting, unanswered, unansweredLater } from "./unanswered.ts";
-import { answerMarker, answerQuote } from "./answers.ts";
+import { addressedIds, answerQuote } from "./answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
@@ -1070,18 +1070,21 @@ export async function mirror(
       // person's message the turn took in after it, came before its final however far behind that machine's clock runs.
       // Found by the turn, not by what came since, so a later turn's reply leaves the decision as it was.
       const firsts = runId === undefined ? [] : [runId, ...runs.filter((x) => x.id !== runId && sameTurn(runs, x.id, runId)).map((x) => x.id)];
-      const own = c.newestWith(r, firsts.map((id) => `${leadSource(thread.threadId, "reply:")}${id}:`));
-      const took = own === undefined ? [] : c.peopleAfter(r, own.createdMs).filter((p) => reach(p.message) === "in").map((p) => p.createdMs);
-      const cutoff = Math.max(m.createdMs ?? 0, own?.createdMs ?? 0, ...took);
+      const prefixes = firsts.map((id) => `${leadSource(thread.threadId, "reply:")}${id}:`);
+      const own = c.newestWith(r, prefixes);
+      const took = own === undefined ? [] : c.peopleAfter(r, own).filter((p) => reach(p.message) === "in").map((p) => p.createdMs);
+      const cutoff = Math.max(m.createdMs ?? 0, own ?? 0, ...took);
       const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), cutoff, (p) => reach(p) === "waiting");
-      const ids = answerMarker(leadText(m.text ?? ""))?.messageIds ?? [];
+      // Every bubble's opening ids, as the chat records them, so one named past the first paragraph counts too.
+      const words = leadText(m.text ?? "");
+      const ids = addressedIds({ text: words, parts: partsOf(words) } as ChatMessage) ?? [];
       const repeats = (source: string) =>
         source.endsWith(`:${replyHash(m.text ?? "")}`) && ids.every((id) => replyIds(source, thread.threadId).includes(id));
       const echo = isReplyOf(before, thread.threadId) && repeats(before!);
       if (echo && sameTurn(runs, replyTurn(before!, thread.threadId), runId)) continue;
-      // A final naming only messages its turn's own reply answered, in that reply's words, is the reply again even after
-      // a person wrote since: it doesn't answer the newer message, which stays waiting for its own answer.
-      if (own !== undefined && ids.length > 0 && repeats(own.source)) continue;
+      // A final naming only messages one of its turn's replies answered, in that reply's words, is the reply again even
+      // after a person wrote or the turn replied since: it doesn't answer the newer message, which waits for its own answer.
+      if (ids.length > 0 && c.sourcesWith(r, prefixes).some(repeats)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });

@@ -770,19 +770,30 @@ export class Chat {
     return undefined;
   }
 
-  /** The newest message whose source opens with one of `prefixes`: its source and when the hub wrote it. */
-  newestWith(r: ProjectRef, prefixes: string[]): { source: string; createdMs: number } | undefined {
-    let newest: { source: string; createdMs: number } | undefined;
+  /** When the hub wrote the newest message whose source opens with one of `prefixes`. */
+  newestWith(r: ProjectRef, prefixes: string[]): number | undefined {
+    let newest: number | undefined;
     for (const prefix of prefixes) {
       const row = this.db.conn
-        .query<{ source: string; created_ms: number }, [string, string, string]>(
-          `SELECT source, created_ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
-           ORDER BY created_ms DESC, seq DESC LIMIT 1`,
+        .query<{ at: number | null }, [string, string, string]>(
+          "SELECT MAX(created_ms) AS at FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
         )
         .get(r.machineId, r.projectId, prefix);
-      if (row && (newest === undefined || row.created_ms > newest.createdMs)) newest = { source: row.source, createdMs: row.created_ms };
+      if (row?.at != null && (newest === undefined || row.at > newest)) newest = row.at;
     }
     return newest;
+  }
+
+  /** The sources of every message whose source opens with one of `prefixes`. */
+  sourcesWith(r: ProjectRef, prefixes: string[]): string[] {
+    return prefixes.flatMap((prefix) =>
+      this.db.conn
+        .query<{ source: string }, [string, string, string]>(
+          "SELECT source FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
+        )
+        .all(r.machineId, r.projectId, prefix)
+        .map((row) => row.source),
+    );
   }
 
   /** People's messages the hub wrote after `atMs` and sent to the lead (none still held), oldest first, with when it wrote each. */
