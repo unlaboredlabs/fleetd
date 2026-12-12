@@ -136,3 +136,11 @@ it("cuts an open wait at a past range's end, as the hub does, not at when it ans
   expect(listed()).toContain("10s");
   expect(listed()).toContain("still waiting");
 });
+
+it("runs an open wait only to when the hub answered while the range's end is still to come", async () => {
+  const show = mount();
+  const ahead = queryOf({ range: "custom", compare: false, custom: { since: MINUTE - 60_000, until: MINUTE + 3_600_000 } }, undefined, MINUTE);
+  await show(ahead, queue(MINUTE + 43_000));
+  expect(listed()).toContain("12s");
+  expect(listed()).not.toContain("59m");
+});

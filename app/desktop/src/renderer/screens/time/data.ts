@@ -89,6 +89,23 @@ export interface TimeData {
 
 const noSpans: readonly Span[] = [];
 
+/** Spans read after an order's pages, with the query they belong to and when they were last read whole. */
+export interface Newer {
+  readonly key: string;
+  readonly spans: readonly Span[];
+  readonly readMs?: number;
+}
+
+/**
+ * A top-up merged into the spans read before it. Its read time moves on only when every page came: a failed or cut
+ * short read says nothing of the open spans it missed, which may have closed since.
+ */
+export const topUp = (prev: Newer, key: string, got: readonly Span[], whole: boolean, readMs: number): Newer => {
+  const same = prev.key === key;
+  const at = whole ? readMs : same ? prev.readMs : undefined;
+  return { key, spans: mergeSpans(same ? prev.spans : noSpans, got), ...(at === undefined ? {} : { readMs: at }) };
+};
+
 /** The breakdown, the insights and (for an order) every span, page by page. */
 export const useTimeData = (query: TimeQuery): TimeData => {
   const layer = useDataLayer();
@@ -127,7 +144,7 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   // Keyed on the connection too: when the link drops the pages reset, and spans topped up over the dead link must
   // not be drawn on their own; a snapshot (a new generation) starts over as well.
   const key = `${JSON.stringify(base)}#${generation}#${String(fresh)}`;
-  const [newer, setNewer] = useState<{ readonly key: string; readonly spans: readonly Span[]; readonly readMs?: number }>({ key, spans: noSpans });
+  const [newer, setNewer] = useState<Newer>({ key, spans: noSpans });
   const extra = newer.key === key ? newer.spans : noSpans;
   const toppedUp = newer.key === key ? newer.readMs : undefined;
   const spans = useMemo(() => (extra.length === 0 ? loaded : mergeSpans(loaded, extra)), [loaded, extra]);
@@ -156,15 +173,19 @@ export const useTimeData = (query: TimeQuery): TimeData => {
         flags.again = false;
         let after = resumeAfter(latest.current);
         let got: Span[] = [];
+        let whole = false;
         for (;;) {
           const outcome = await layer.call("time_spans", after === undefined ? base : { ...base, afterId: after });
           if (!outcome.ok) break;
           got = mergeSpans(got, outcome.output.spans);
-          if (outcome.output.nextAfterId === undefined) break;
+          if (outcome.output.nextAfterId === undefined) {
+            whole = true;
+            break;
+          }
           after = outcome.output.nextAfterId;
         }
         const readMs = Date.now();
-        setNewer((prev) => ({ key, spans: mergeSpans(prev.key === key ? prev.spans : noSpans, got), readMs }));
+        setNewer((prev) => topUp(prev, key, got, whole, readMs));
       } while (askedAgain());
       flags.running = false;
     })();
@@ -206,11 +227,14 @@ export const litSpans = (spans: readonly Span[], ids: ReadonlySet<number>): Span
   spans.filter((s) => ids.has(s.id)).sort((a, b) => a.startMs - b.startMs || a.id - b.id);
 
 /**
- * What a list's open spans run to, as the hub counted them: the period's end when it has one (the hub cuts open spans
- * there), else when the answer came (the hub's now then), never before the screen's own minute.
+ * What a list's open spans run to: when the answer came (the hub's now then), never before the screen's own minute,
+ * and cut at the period's end when that came first (the hub cuts open spans there). A period ending later has not
+ * reached its end: its waits have run only until now.
  */
-export const openSpansTo = (query: TimeQuery, readMs: number | undefined, nowMs: number): number =>
-  query.breakdown.until !== undefined ? Date.parse(query.breakdown.until) : Math.max(nowMs, readMs ?? nowMs);
+export const openSpansTo = (query: TimeQuery, readMs: number | undefined, nowMs: number): number => {
+  const live = Math.max(nowMs, readMs ?? nowMs);
+  return query.breakdown.until === undefined ? live : Math.min(Date.parse(query.breakdown.until), live);
+};
 
 /** Whether a hub answer was read since the list opened; none read before can say a wait is still going on. */
 export const readSinceOpen = (readMs: number, openedMs: number | undefined): boolean => openedMs === undefined || readMs >= openedMs;
