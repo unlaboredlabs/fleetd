@@ -283,7 +283,7 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
       hub.db.conn.query("UPDATE research_owed SET checked_seq = ?2 WHERE workstream_id = ?1").run(id, newest.seq);
     }
     // Its result line, or the ask, still on its way: the turn that takes it decides.
-    if (leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.workstreamId === id && (t.line === "task_result" || t.line === OWED_LINE))) continue;
+    if (leads(hub).wakes.onItsWay(r, (t) => t.kind === "line" && t.workstreamId === id && (t.line === "task_result" || t.line === OWED_LINE))) continue;
     // One ask per newest result, once a turn that took it ended and none is still to come; still owed after it, an open
     // order's lead state lists it, with no ask again. One taken before a silent close goes once more, alone.
     const asked = row.asked_ms;

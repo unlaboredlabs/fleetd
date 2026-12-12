@@ -752,6 +752,31 @@ test("an ask whose send failed, or expired undelivered, isn't spent: it goes aga
   k.done();
 });
 
+test("a turn that ends while the ask's wake is still being sent doesn't ask again: the ask is on its way", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.endTurn();
+  // The person's run takes the ask as it goes; that run ends, and its end is checked, before the send settles.
+  k.person("status?");
+  const wiring = leadWiring(k.hub);
+  const send = wiring.ports.send;
+  wiring.ports.send = async (thread, message, id) => {
+    const queued = await send(thread, message, id);
+    k.lead("Fine.");
+    k.endTurn();
+    return queued;
+  };
+  await k.flush();
+  wiring.ports.send = send;
+  expect(k.asks()).toHaveLength(1);
+  expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeDefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
 test("research at work again (a follow-up reader, one waiting on a Monitor) is neither asked for nor listed as owed", async () => {
   const k = rig();
   const w = k.order("Desktop OTA");

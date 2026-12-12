@@ -159,6 +159,8 @@ export class LeadWakes {
   readonly debouncer: Debouncer<Trigger>;
   /** One flush at a time. */
   private flushing: Promise<void> = Promise.resolve();
+  /** The triggers of the wake being sent now, by project: on their way still, though no longer queued. */
+  private sending = new Map<string, Trigger[]>();
   /** When the pending wake's first trigger came, per project: `lead.woken.firstTriggerAt`. */
   private readonly first = new Map<string, string>();
   /** Quiet lines that came while no wake was on its way, per project: they go first in the next one. */
@@ -214,6 +216,11 @@ export class LeadWakes {
   /** Whether a wake for the project's lead is already on its way (with a trigger matching `match`, when given). */
   pending(r: ProjectRef, match?: (t: Trigger) => boolean): boolean {
     return this.debouncer.hasPending(keyOf(r), match);
+  }
+
+  /** Whether a trigger matching `match` is queued for the lead's next wake, or in the wake being sent now. */
+  onItsWay(r: ProjectRef, match: (t: Trigger) => boolean): boolean {
+    return this.pending(r, match) || (this.sending.get(keyOf(r)) ?? []).some(match);
   }
 
   /** The quiet lines held for the project's next wake. */
@@ -310,6 +317,8 @@ export class LeadWakes {
         await this.flushInner(r, [...held, ...triggers]);
       } catch (error) {
         console.warn(`lead wake of ${key} failed:`, error);
+      } finally {
+        this.sending.delete(key);
       }
     });
     this.flushing = run;
@@ -375,6 +384,8 @@ export class LeadWakes {
         (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident", OWED_LINE].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
       if (continuations.length) input = { kind: "background", continuations };
     }
+    // Until the send settles, these are on their way (`onItsWay`): a turn's end checking what is owed doesn't ask again.
+    this.sending.set(key, triggers);
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
     try {
