@@ -128,8 +128,10 @@ export class Workstreams {
     const w = this.own(caller, workstreamId);
     const id = w.workstreamId;
     if (isClosed(w.state)) throw new ToolError("invalid", `${id} is ${w.state}; its brief can no longer change.`);
+    // An incident stays one until it closes: an edit that leaves `incident` out (an older caller's) keeps the stored one.
+    const kept = given.incident === undefined && w.brief?.incident !== undefined ? { ...given, incident: w.brief.incident } : given;
     // Steps only while the bot checks changes on screens: off, they are dropped, and the lead hears so.
-    const { brief, dropped } = briefSteps(given, proofOn(this.hub, w.projectRef));
+    const { brief, dropped } = briefSteps(kept, proofOn(this.hub, w.projectRef));
     const running = `${dropped ? "Steps dropped: this bot doesn't check changes on screens. " : ""}Spawn its agents with \`spawn_agent\` for ${id}.`;
     if (folded !== undefined) this.event(w, "workstream.state", `${id} takes ask ${folded}`, { workstreamId: id, state: w.state, asked: folded });
     if (w.brief !== undefined && JSON.stringify(w.brief) === JSON.stringify(brief)) return { workstreamId: id, state: w.state, next: `Unchanged. ${running}` };
@@ -154,7 +156,7 @@ export class Workstreams {
     const w = this.own(caller, workstreamId);
     const id = w.workstreamId;
     if (isClosed(w.state)) throw new ToolError("invalid", `${id} is ${w.state}.`, "Open a new order with `brief`, with brief.incident, for the failure that came back.");
-    if (w.brief?.incident === undefined || given.incident === undefined) {
+    if (w.brief?.incident === undefined) {
       throw new ToolError("invalid", `${id} is no incident order.`, "Set brief.incident (the report and the retry that proves recovery) to make it one; recurred is for an incident's repeat.");
     }
     const edited = this.briefCreate(caller, id, given, folded);

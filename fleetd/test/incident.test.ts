@@ -219,6 +219,11 @@ describe("recurrence and recovery", () => {
     // The lead heard it in the answer: the check doesn't wake it for the same again.
     expect(k.run(at("11:02:00"))).toEqual([]);
     expect(k.wakes).toEqual([]);
+    // An edit that leaves `incident` out keeps it, and so does a recurrence without it.
+    k.ws.briefCreate(P, w, plain);
+    expect(k.order(w).brief?.incident).toEqual(incident.incident!);
+    expect(k.ws.briefCreate(P, w, plain, undefined, true).next).toContain("Recorded the recurrence");
+    expect(k.order(w).brief?.incident).toEqual(incident.incident!);
     // Recurrence is for an incident order only.
     const other = k.open(plain);
     expect(() => k.ws.briefCreate(P, other, plain, undefined, true)).toThrow("is no incident order");
