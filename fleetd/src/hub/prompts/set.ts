@@ -9,6 +9,25 @@ export type Resolved = { ref: string; scope: PromptScope; text: string };
 
 export const defaultOf = (e: RegistryEntry): Resolved => ({ ref: refOf(e.id, e.default), scope: "default", text: e.default });
 
+const instructionText = (instructions: Resolved[]) => instructions.map((r) => r.text.trim()).join("\n\n");
+const version = (refs: Pick<Resolved, "scope" | "ref">[]) => refs.map((r) => `${r.scope}:${r.ref}`).join(",");
+
+/** A session starts on its pinned refs. Later turns replace just the human's instructions, never the built-in prompts.
+ * Keep the run id so withdrawing a queued steer can put its update back. */
+export function instructionUpdate(refs: string, last: string | null, current: Resolved[], runId: string) {
+  const turn = last === null ? undefined : JSON.parse(last) as { runId?: string; version?: string };
+  // Retrying a run the node already took must not consume a newer edit.
+  if (turn?.runId === runId) return undefined;
+  const previous = turn ? turn.version : version((JSON.parse(refs) as SessionPromptRef[]).filter((r) => r.id === INSTRUCTIONS));
+  const next = version(current);
+  if (previous === next) return undefined;
+  const text = instructionText(current) || "No custom instructions remain.";
+  return {
+    prefix: `## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\n${text}\n\n## Current message\n`,
+    turn: JSON.stringify({ runId, version: next }),
+  };
+}
+
 /** The texts one message is rendered from: a session's pinned ones, or the current ones for a project. */
 export class PromptSet {
   constructor(
@@ -35,7 +54,7 @@ export class PromptSet {
   /** A first message (lead or task) with the human's custom instructions appended. */
   withInstructions(first: string): string {
     if (this.instructions.length === 0) return first;
-    return `${first}\n\n## Custom instructions from the human\n${this.instructions.map((r) => r.text.trim()).join("\n\n")}`;
+    return `${first}\n\n## Custom instructions from the human\n${instructionText(this.instructions)}`;
   }
 
   /** What a session of `audience` pins: every entry it may receive, and the instructions. */

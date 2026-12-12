@@ -19,6 +19,7 @@ export const WORKER_OPS: readonly string[] = [
   "ask_lead",
   "task_list",
   "agent_message",
+  "monitor_wake",
   "brief_read",
   "decisions_search",
   "review_read",

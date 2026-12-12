@@ -26,6 +26,8 @@ export interface Factory {
   readonly project: Project;
   readonly ref: { readonly machineId: string; readonly projectId: string };
   readonly callTool: ReturnType<typeof callToolWith>;
+  /** A person's device, for Settings and chat. Created only by scenarios that use it. */
+  readonly person: ReturnType<typeof callToolWith>;
   readonly waitEvent: ReturnType<typeof waitEventWith>;
   readonly cursor: () => Promise<number>;
   readonly until: typeof until;
@@ -205,6 +207,7 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
   fs.mkdirSync(hubUser, { recursive: true });
 
   let client: Client | undefined;
+  let person: Client | undefined;
   let own: Awaited<ReturnType<typeof startHub>> | undefined;
   try {
     if (opts.hub === undefined) own = await startHub(dir, opts.host);
@@ -267,6 +270,14 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
       project,
       ref,
       callTool,
+      person: async (name, args) => {
+        if (!person) {
+          const token = await hub.key({ name: "factory-person", role: "admin", human: true });
+          person = new Client({ name: "fleetd-factory-person", version: "0" });
+          await person.connect(new StreamableHTTPClientTransport(new URL(`${hubUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }) as Transport);
+        }
+        return callToolWith(() => person!)(name, args);
+      },
       waitEvent,
       cursor,
       until,
@@ -378,6 +389,7 @@ export async function withFactory(dir: string, body: (f: Factory) => Promise<voi
     };
     await body(factory);
   } finally {
+    await person?.close().catch(() => undefined);
     await client?.close().catch(() => undefined);
     const nodePid = live(`node-${machine}`)?.child.pid;
     if (nodePid !== undefined) sessions.push(...descendants(nodePid));

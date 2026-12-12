@@ -3,6 +3,7 @@
 import type { ComputerImage, EnvVarName, EnvVarSet, MachineId, ProjectId, ProjectWorktrees, SecretFingerprint, WorkstreamId, WorktreeSetup } from "../../shared/contracts.ts";
 import type { EnvSecretSaved } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
+import { prompts } from "../prompts/store.ts";
 import { ExecutorError, executors, READ_TIMEOUT_MS, REMOVE_TIMEOUT_MS, STOP_TIMEOUT_MS } from "./index.ts";
 
 
@@ -79,6 +80,7 @@ export async function projectWorktrees(hub: Hub, m: MachineId, projectId: Projec
 /** A person's Stop: interrupts whatever run the thread has now. */
 export async function interruptNow(hub: Hub, r: { machineId: MachineId; threadId: string }): Promise<void> {
   await executors(hub).call(r.machineId, "interrupt", { op: "interrupt", sessionId: r.threadId, reason: "stopped by the person" }, READ_TIMEOUT_MS);
+  prompts(hub.db).refreshInstructions(r.threadId);
 }
 
 /** Ends the thread's claude process; `removeWorktree` then deletes its worktree. */

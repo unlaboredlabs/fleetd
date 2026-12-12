@@ -72,6 +72,9 @@ test("a launch runs its first message through the host, and the thread streams i
   expect(snap.event.messages.map((m: { text: string }) => m.text)).toEqual(["hello there", "ok: hello there"]);
   await ok("send", { sessionId: "s1", runId: "r2", text: "again" });
   await until("the second run", () => summary("s1")?.latestRun?.id === "r2" && summary("s1")?.latestRun?.status === "completed");
+  // A retry can carry newer instructions, but the node already recorded this run with the old text.
+  expect(await ok("send", { sessionId: "s1", runId: "r2", text: "changed after the link dropped" })).toMatchObject({ kind: "sent", differentText: true });
+  expect(service.store.message("s1", "r2")?.text).toBe("again");
   const streamed = frames.filter((f) => f.t === "thread_event").map((f) => (f.event as { type: string }).type);
   expect(streamed).toContain("message");
   expect(streamed).toContain("run");
