@@ -3,6 +3,7 @@
 // block, and the lead's next wake names the rule.
 import { expect, test } from "bun:test";
 import { block, parts, unshown } from "../src/hub/chat/parts.ts";
+import { asksQuestion } from "../src/hub/chat/rules.ts";
 
 const CORNER = {
   v: 1,
@@ -31,4 +32,13 @@ test("a table breaking another rule isn't a block, and the lead hears the rule",
   const text = fence(short);
   expect(parts(text)?.[1]?.block).toBeUndefined();
   expect(unshown(text)).toContain("block 1 didn't show: each row has one cell per column");
+});
+
+test("the text-only waiting list and a split message agree on questions beside blocks", () => {
+  const table = fence(CORNER).slice("Results:\n\n".length);
+  for (const text of [`${table}\n\nKeep these columns?`, `Keep these columns?\n\n${table}`]) {
+    expect(asksQuestion(text)).toBe(true);
+    expect(asksQuestion(text, parts(text))).toBe(true);
+  }
+  expect(asksQuestion("Examples:\n\n```text\n1. Keep these columns?\n```")).toBe(false);
 });
