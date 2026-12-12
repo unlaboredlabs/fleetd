@@ -600,6 +600,22 @@ export class Chat {
     return message;
   }
 
+  /** The failed turn's run that held `message` (`ChatMessage.turnFailed`), or none, in place. */
+  setTurnFailed(message: ChatMessage, runId: string | undefined): ChatMessage {
+    if (message.turnFailed === runId) return message;
+    if (runId === undefined) delete message.turnFailed;
+    else message.turnFailed = runId;
+    message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
+    this.put(message);
+    this.announce(message);
+    return message;
+  }
+
+  /** The runs other than their sends that each of the person's messages `ids` went in by (`boundRuns`). */
+  runsBound(r: ProjectRef, ids: string[]): Map<string, string[]> {
+    return this.boundRuns(this.db.conn, r, ids);
+  }
+
   /** A "Memory refreshed" line's changes, in place, as Undo marks them. */
   setMemoryRefreshed(message: ChatMessage, refreshed: MemoryRefreshed): ChatMessage {
     message.memoryRefreshed = refreshed;

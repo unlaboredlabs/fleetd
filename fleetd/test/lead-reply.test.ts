@@ -2,7 +2,7 @@
 // that entered the running turn (the node's run list and dispatch's bindings, never the text) and that no lead
 // message answers yet (recap's `unanswered`), and always names them, so a newer message stays waiting.
 import { afterEach, expect, test } from "bun:test";
-import { mirror, reachOf, send } from "../src/hub/chat/flow.ts";
+import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
@@ -687,4 +687,24 @@ test("a replacement's first turn took in recovered A, joined by B: after a reply
   chat(hub).add(bot, { author: "lead", text, source: "lead:lead:final", reach: reachOf(thread, runs, { id: "final", role: "assistant", text, createdAt: at(), runId: b.run }) });
   expect(leadBubbles().map((m) => m.addressed ?? null)).toEqual([[a.messageId], []]);
   expect([...open()]).toEqual([b.message.messageId]);
+});
+
+test("a failed turn's message sent again in the same words is the same one, waiting on the lead again; in new words it is a new one", async () => {
+  const { hub, say, open } = setup();
+  const f1 = await say("Why is sign-in down?");
+  // The turn fails before it replies: the chat's line says so and asks for the message again.
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: `lead_failed:${f1.run}` });
+  await failedHeld(hub, bot, thread, f1.run);
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBe(f1.run);
+  expect([...open()]).toEqual([]);
+  const again = await say("Why is sign-in down?");
+  expect(again.message.messageId).toBe(f1.message.messageId);
+  expect(chat(hub).byId(f1.message.messageId)?.turnFailed).toBeUndefined();
+  expect([...open()]).toEqual([f1.message.messageId]);
+  // It fails again; the person asks in other words: that is a new message, and the failed one stays with the failure.
+  chat(hub).activity(bot, { kind: "lead", tone: "danger", label: "The lead couldn’t answer. Send your message again.", endsWait: true, source: "lead_failed:again" });
+  await failedHeld(hub, bot, thread, again.run);
+  const f2 = await say("Sign-in is still down, why?");
+  expect(f2.message.messageId).not.toBe(f1.message.messageId);
+  expect([...open()]).toEqual([f2.message.messageId]);
 });

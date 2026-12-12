@@ -91,3 +91,62 @@ test("a failed turn's line says the model and where it was chosen", () => {
     "The lead couldn’t answer: GPT-6.2 Sol (pinned in Settings › AI) failed before it replied (“ModelError”). Send your message again; if it fails the same way, pick another model in Settings › AI › Models.",
   );
 });
+
+// A failed turn's line tells the person to send their message again, so the message it held waits on that, not on the
+// lead: in a replay of 2026-12-12 the lead, woken after the person's next turn, was told its turn "ended with (quiet)"
+// for the failed message and answered it a second time, after the person had sent it again in new words.
+test("a failed turn's message waits on the person sending it again: no wake says it ended quietly, no restart carries it", async () => {
+  const { hub, wakes, failed, done, clock } = await rig();
+  try {
+    const { unanswered } = await import("../src/hub/chat/unanswered.ts");
+    const { unanswered: recovered } = await import("../src/hub/leads/recap.ts");
+    const { sendRunId } = await import("../src/hub/executor/sessions.ts");
+    const thread = { machineId: PROJECT.machineId, threadId: THREAD };
+    const c = chat(hub);
+    const before = c.add(PROJECT, { author: "human", text: "Which queue?", delivery: "turn" }).message;
+    clock.ms += 1000;
+    const f1 = c.add(PROJECT, { author: "human", text: "Why is sign-in down?", delivery: "turn" }).message;
+    await failed({ endCause: "failed", runId: sendRunId(thread, `chat:${f1.messageId}`), error: { class: "other", message: "stream disconnected" } });
+    expect(c.byId(f1.messageId)?.turnFailed).toBe(sendRunId(thread, `chat:${f1.messageId}`));
+    // The earlier message, whose own turn ended before, is no part of the failed one: it stays open.
+    expect(c.byId(before.messageId)?.turnFailed).toBeUndefined();
+    expect(c.open(PROJECT).map((m) => m.messageId)).toEqual([before.messageId]);
+    // The person's next turn ends: the lead is asked for nothing the failed turn held.
+    clock.ms += 1000;
+    const end = events(hub).append({ at: new Date(clock.ms).toISOString(), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "done" });
+    unanswered(hub, PROJECT, thread, end.seq);
+    const asked = wakes.map((w) => ("text" in w ? String(w.text) : "")).join("\n");
+    expect(asked).toContain(before.messageId);
+    expect(asked).not.toContain(f1.messageId);
+    // A restart or a replacement reads the same chat: it carries the failed message no more.
+    const rows = c.page(PROJECT, undefined, undefined, 50).messages.slice().reverse();
+    expect(recovered(rows).has(f1.messageId)).toBe(false);
+  } finally {
+    done();
+  }
+});
+
+test("a failed turn a steer carried on: each message whose run's chain reaches the failed run waits on a resend", async () => {
+  const { hub, failed, done, clock } = await rig();
+  try {
+    const { executors } = await import("../src/hub/executor/index.ts");
+    const { sendRunId } = await import("../src/hub/executor/sessions.ts");
+    const thread = { machineId: PROJECT.machineId, threadId: THREAD };
+    const c = chat(hub);
+    const a = c.add(PROJECT, { author: "human", text: "Which model?", delivery: "turn" }).message;
+    clock.ms += 1000;
+    const b = c.add(PROJECT, { author: "human", text: "Why is sign-in down?", delivery: "turn" }).message;
+    const [ra, rb] = [a, b].map((m) => sendRunId(thread, `chat:${m.messageId}`)) as [string, string];
+    Object.assign(executors(hub).views, {
+      runs: async () => [
+        { id: ra, ordinal: 1, status: "interrupted", supersededBy: rb },
+        { id: rb, ordinal: 2, status: "failed" },
+      ],
+    });
+    await failed({ endCause: "failed", runId: rb, error: { class: "other", message: "stream disconnected" } });
+    expect([a, b].map((m) => c.byId(m.messageId)?.turnFailed)).toEqual([rb, rb]);
+    expect(c.open(PROJECT)).toEqual([]);
+  } finally {
+    done();
+  }
+});

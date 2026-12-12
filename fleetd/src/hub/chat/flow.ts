@@ -299,6 +299,26 @@ export function sameTurn(runs: RunInfo[], first: string, run: string | undefined
   return false;
 }
 
+/**
+ * The person's open messages the lead's turn held when it failed before it replied (`runId`, the run that failed), each
+ * marked with that run (`turnFailed`): the chat's line told the person to send it again, so nothing asks the lead for it
+ * after, and no restart or replacement carries it. A message is held by its send in this session, a run its dispatch
+ * was bound to (a fresh session's launch, a replacement's recovery), or a run a chain of steers carried on into the
+ * failed one, as a Codex turn closes each run when it takes a steer. Read from the node's runs alone; with none read,
+ * only a message the failed run itself took in.
+ */
+export async function failedHeld(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string): Promise<void> {
+  const runs = await executors(hub).views.runs(thread).catch((): RunInfo[] => []);
+  if (hub.shutdown.signal.aborted) return;
+  const c = chat(hub);
+  const open = c.open(r);
+  const bound = c.runsBound(r, open.map((m) => m.messageId));
+  for (const m of open) {
+    const ids = [sendRunId(thread, `chat:${m.messageId}`), ...(bound.get(m.messageId) ?? [])];
+    if (ids.some((id) => sameTurn(runs, id, runId))) c.setTurnFailed(m, runId);
+  }
+}
+
 /** Reads the project's past into its chat, once. */
 export const ensure = (hub: Hub, r: ProjectRef) => chat(hub).readHistory(r, () => past(hub, r));
 
@@ -443,6 +463,8 @@ function resent(hub: Hub, r: ProjectRef, input: ChatSendInput, person: string | 
  */
 async function sendAgain(hub: Hub, r: ProjectRef, message: ChatMessage, request: string): Promise<ChatSendOutput> {
   let out: Gone = { message };
+  // Sent again as the failure's line asked: it waits on the lead once more.
+  chat(hub).setTurnFailed(message, undefined);
   if (!chatState(hub, r).leadWorking) {
     askedAgain(hub).set(projectKey(r), message.messageId);
     chat(hub).hold(message);

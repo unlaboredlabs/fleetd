@@ -120,7 +120,8 @@ export function openIds(messages: readonly ChatMessage[]): Set<string> {
   let past = false;
   for (const m of messages) {
     if (m.author === "human") {
-      if (!named.has(m.messageId) && (!past || aside.has(m.messageId))) out.add(m.messageId);
+      // One a failed turn held waits on the person sending it again, as the chat's line told them (`turnFailed`).
+      if (!named.has(m.messageId) && m.turnFailed === undefined && (!past || aside.has(m.messageId))) out.add(m.messageId);
       for (const id of m.interrupted ?? []) aside.add(id);
       // One the chat said no reply named (`interruptedLeft`) waits no more, as one a reply names.
       for (const id of m.interruptedSaid ?? []) named.add(id);

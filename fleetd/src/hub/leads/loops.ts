@@ -11,7 +11,7 @@ import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
 import { registerLeadCalls as checklistCalls } from "../checklist/calls.ts";
 import { chat } from "../chat/index.ts";
-import { state as chatStateUpdate } from "../chat/flow.ts";
+import { failedHeld, state as chatStateUpdate } from "../chat/flow.ts";
 import { mcpDownWake } from "../chat/lead_text.ts";
 import { latestRun } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
@@ -316,6 +316,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         source: `lead_failed:${failed.runId ?? e.seq}`,
       });
       chatStateUpdate(hub, failed.project);
+      // What the turn held waits on the person sending it again, as that line says, not on a wake or a restart.
+      if (storedLead && failed.runId !== undefined) void failedHeld(hub, failed.project, threadOf(storedLead), failed.runId).catch((error) => console.warn("failed turn's messages not marked:", error));
       return;
     }
     const key = `${found.project.machineId}/${found.project.projectId}`;
