@@ -93,6 +93,32 @@ test("a removal the node refuses for unsaved work keeps the worktree and takes t
   }
 });
 
+test("a removal reports an active run to the hub for retry without disturbing it or its files", async () => {
+  const k = await nodeKit();
+  const { call, scratch, done } = k;
+  try {
+    await call("launch", {
+      sessionId: "t1", projectId: "p1", runtimeMode: "approval-required", role: "worker",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature" },
+      prompt: "ask: may I", runId: "r1",
+    });
+    const pending = await until("the prompt", () => k.service.store.session("t1")?.summary.pendingPermission);
+    const path = k.service.store.session("t1")!.summary.worktreePath!;
+    writeFileSync(join(scratch("t1"), "draft"), "work");
+    const remove = () => call("stop", { sessionId: "t1", removeWorktree: true });
+    expect((await remove()).result).toMatchObject({ err: { code: "invalid", message: expect.stringContaining("active run") } });
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(join(scratch("t1"), "draft"), "utf8")).toBe("work");
+    await call("answer", { sessionId: "t1", requestId: pending.requestId, decision: { behavior: "allow" } });
+    await until("the answered run", done("t1", "r1"));
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    await k.service.stopAll();
+    k.home.done();
+  }
+});
+
 // A Monitor of its own may still continue the task: a merge's removal of its worktree waits, as for a wait_ci.
 test("a removal while a Monitor of the session may still fire is refused, keeping the worktree and the scratch dir", async () => {
   const k = await nodeKit();
