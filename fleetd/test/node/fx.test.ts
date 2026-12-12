@@ -310,7 +310,7 @@ test("a busy fx takes people before old wakes without starving them or repeating
 
   driver.send("busy", "busy", "plain", t(500_000));
   driver.send("wake", "routine", "plain", t(501_000));
-  driver.send("update", "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nNew rules\n\n## Current message\nother wake", "plain", t(502_000));
+  driver.send("update", "Unsent context\n\n## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nNew rules\n\n## Current message\nother wake", "plain", t(502_000));
   driver.send("person", "question", "boundary", t(503_000));
   const order = [11, 12, 13, 14].flatMap((id) => of(answer(id, { stopReason: "end_turn" }, id * 60_000).events, "RunEnded").map((e) => e.RunEnded.run_id));
   expect(order).toEqual(["busy", "update", "person", "wake"]);

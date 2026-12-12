@@ -720,7 +720,8 @@ export class AcpDriver {
     // changed instructions or a compact command has to precede later steers just as another steer does.
     let next = 0;
     if (this.#fx && this.#started && (this.#passed < 3 || this.#waiting.some((w) => w.mode === "now"))) {
-      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.text.startsWith("## Custom instructions from the human") || w.text === COMPACT);
+      // The node can prepend unsent context to the instruction update. This marker only affects order.
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.text === COMPACT || /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(w.text));
       if (first > 0) next = first;
     }
     this.#passed = next > 0 ? this.#passed + 1 : 0;
