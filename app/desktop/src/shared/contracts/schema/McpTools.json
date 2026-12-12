@@ -1002,13 +1002,21 @@
         },
         "leadRestart": {
           "const": true,
-          "description": "With a bot: its lead runs on another model than its Leads pick now (the apps offer Restart lead).",
+          "description": "With a bot: the lead's current session differs from its pick (older apps).",
           "type": "boolean"
         },
         "leadRestarting": {
           "const": true,
-          "description": "With a bot: its lead was asked to restart and waits on its turn or its machine (Restarts after its turn).",
+          "description": "With a bot: its lead is switching sessions.",
           "type": "boolean"
+        },
+        "leadRunning": {
+          "$ref": "#/$defs/AiModelRef",
+          "description": "With a bot: the running session’s model, as reported by its machine."
+        },
+        "leadSwitchError": {
+          "description": "With a bot: why its lead could not switch and what to do next.",
+          "type": "string"
         },
         "leads": {
           "$ref": "#/$defs/AiPick",

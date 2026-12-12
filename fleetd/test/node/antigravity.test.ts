@@ -86,6 +86,32 @@ class Run {
 
 const of = <K extends string>(events: RunnerEvent[], key: K) => events.filter((e): e is Extract<RunnerEvent, Record<K, unknown>> => typeof e === "object" && key in e);
 
+test("a lead never sends a prompt to the account default when its chosen model isn't offered", async () => {
+  const run = await Run.fresh({ model: "gemini-4-unavailable", exactModel: true });
+  try {
+    const ended = await run.turn("r1", "hi");
+    expect(ended.outcome).toMatchObject({ Failed: { message: expect.stringContaining("gemini-4-unavailable") } });
+    expect(run.requests().some((m) => m.method === "session/prompt")).toBe(false);
+    expect(of(run.events, "Init")).toEqual([]);
+  } finally {
+    await run.end();
+  }
+});
+
+test("a lead waits for ACP to confirm its model before sending the prompt", async () => {
+  for (const ignore of [true, false]) {
+    const run = await Run.fresh({ exactModel: true }, { AGY_IGNORE_CONFIG: ignore ? "1" : "" });
+    try {
+      const ended = await run.turn("r1", "hi");
+      expect(run.requests().some((m) => m.method === "session/prompt")).toBe(!ignore);
+      if (ignore) expect(ended.outcome).toHaveProperty("Failed");
+      else expect(of(run.events, "Init").map((e) => e.Init.model)).toEqual(["gemini-4-argon"]);
+    } finally {
+      await run.end();
+    }
+  }
+});
+
 test("a turn streams and ends with its reply; MCP servers, the system prompt, model and thinking level reach the agent", async () => {
   const run = await Run.fresh();
   const ended = await run.turn("r1", "hi");

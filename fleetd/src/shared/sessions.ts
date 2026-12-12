@@ -715,6 +715,8 @@ export type SessionSummary = {
   model: string;
   effort: Effort;
   modelRefused?: string;
+  /** The lead's model after runner initialization, not the model requested at launch. */
+  leadModel?: string;
   /** The session moved from a person's own plan to the workspace's key when the plan hit its usage limit
    * (SessionLaunch.keyFallback): the provider (`claude`, `google`, `openai`), whose plan it was, and when. It runs on
    * the key from then on. */

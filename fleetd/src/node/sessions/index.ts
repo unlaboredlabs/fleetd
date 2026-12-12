@@ -1790,6 +1790,7 @@ export class SessionService {
 
   async #dispatch(id: string, command: SessionCommand, alias?: [uuid: string, runId: string]): Promise<void> {
     const [live, note] = await this.#ensureLive(id);
+    if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     live.lastActive = Date.now();
     if (alias) live.aliases.set(alias[0], alias[1]);
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
@@ -1823,6 +1824,7 @@ export class SessionService {
 
   /** `ahead`: started with no send (`SessionLaunch.ahead`), so its note waits with the launch's prompt for the first. */
   async #spawn(id: string, stages: Stages, ahead = false): Promise<[Live, string | undefined]> {
+    if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const current = this.#live.get(id);
     if (current && !current.closing) return [current, undefined];
     if (current) {
@@ -1938,6 +1940,12 @@ export class SessionService {
       throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`);
     }
     stages.done("session host");
+    // A replacement may have retired this thread while its program installed or its box started. Never write the
+    // pre-stop row back over the tombstone or send the waiting prompt to that late process.
+    if (this.#session(id).local.superseded) {
+      link.send(shutdown(0));
+      throw invalid(`session ${id} was superseded by a newer thread`);
+    }
     row.local.started = true;
     row.local.pid = link.pid;
     const start = startOf(link.pid);
@@ -2118,6 +2126,7 @@ export class SessionService {
       apiKey: auth.kind === "key",
     });
     // fx starts a stdio MCP server only from an absolute path.
+    if (row.local.role === "lead" || row.local.role === "assistant") acpSpec.exactModel = true;
     acpSpec.mcpServers = acpSpec.mcpServers.map((s) => {
       const server = s as { command?: string };
       if (typeof server.command !== "string" || isAbsolute(server.command)) return s;
@@ -2380,6 +2389,17 @@ export class SessionService {
             live.link.applied++;
             live.markExited();
             return;
+          case "Init": {
+            const { local, summary } = this.#session(id);
+            if (local.role !== "lead" && local.role !== "assistant") break;
+            const model = summary.model;
+            const expected = antigravity.agyModel(model) ?? fx.fxModel(model) ?? model;
+            // ACP speaks bare model ids. Keep the provider prefix from the session when they match.
+            if (body.model) this.update(id, (c) => {
+              c.row.summary.leadModel = body.model === expected ? model : body.model;
+            });
+            break;
+          }
           case "RunStarted": {
             const started = this.#resolve(live, body.run_id);
             runId = started;
@@ -2519,7 +2539,7 @@ export class SessionService {
             break;
           }
           default:
-            // Init, Queued: nothing to apply.
+            // Queued: nothing to apply.
             break;
         }
       } catch (error) {
@@ -3184,7 +3204,7 @@ export class SessionService {
    * new process, and says so (`modelRefused`). */
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
-    if (!row) return false;
+    if (!row || row.local.role === "lead" || row.local.role === "assistant") return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     if (!refused || !row.local.profile) return false;
     const own = claude.profileModel(row.local.profile);

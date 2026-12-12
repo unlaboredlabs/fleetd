@@ -144,6 +144,8 @@ export const CAP_OPENAI_KEY = "openai_key";
 export const CAP_OPENAI_KEY_TEST = "openai_key_test";
 /** `fx`: the node runs OpenAI's models through fx.sh (`fx acp`), installing fx when the machine has none. */
 export const CAP_FX = "fx";
+/** Lead and assistant sessions fail rather than substituting a different model. */
+export const CAP_EXACT_LEAD = "exact_lead";
 export const CAP_PROFILE_NAMES = "profile_names";
 export const CAP_SYSTEM_PROMPT = "system_prompt";
 export const CAP_PROJECT_ERASE = "project_erase";

@@ -312,6 +312,7 @@ test("a run queued behind a waiting permission is preserved when the session die
       effort: "high",
     });
     await until("waiting permission on q-die", () => summary("q-die")?.status === "waiting" && summary("q-die")?.pendingPermission?.requestId);
+    expect(summary("q-die")?.leadModel).toBe("gemini-4-neon");
     const sent2 = await ok("send", { sessionId: "q-die", runId: "r2", text: "sign in again is broken" });
     expect(sent2).toMatchObject({ kind: "sent", queued: true });
     const pid = service.store.session("q-die")?.local.pid;

@@ -21,6 +21,8 @@ export type AcpSpec = {
   /** Appended to the agent's own system prompt. */
   systemPrompt?: string;
   model: string;
+  /** Refuse a missing or unconfirmed model instead of accepting the account default. */
+  exactModel?: true;
   /** The thinking level option's value (`low` … `max`). */
   effort: string;
   /** The `authenticate` method (`gemini-api-key`); none runs on the sign-in agy already has. */
@@ -171,6 +173,7 @@ export function spec(o: {
     mcpServers: mcpServers(o.mcpConfig),
     ...(o.systemPrompt ? { systemPrompt: o.systemPrompt } : {}),
     model: agyModel(o.model) ?? o.model,
+    ...(o.role === "lead" || o.role === "assistant" ? { exactModel: true } : {}),
     effort: thinking(o.model, o.effort),
     ...(o.auth.kind === "key" ? { authMethod: "gemini-api-key" } : {}),
     approval: o.approval,

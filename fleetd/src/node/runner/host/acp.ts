@@ -622,6 +622,13 @@ export class AcpDriver {
         this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
+        if (this.spec.exactModel) {
+          const options = Array.isArray(result?.configOptions) ? result.configOptions : [];
+          const model = options.find((o: any) => o?.id === "model") ?? options.find((o: any) => o?.category === "model");
+          if (failed || model?.currentValue !== this.spec.model) {
+            return this.#startFailed(`${this.#name} didn't confirm ${this.spec.model}: ${failed ?? "check the account's models"}`, now, out);
+          }
+        }
         if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
         this.#nextSetting(out);
         return this.#next(now, out);
@@ -658,6 +665,9 @@ export class AcpDriver {
     // By the option's own id: fx's thinking level is `effort`, of the category `thought_level`.
     const set = (o: Record<string, any>, value: string) => this.#settings.push({ configId: (str(o.id) ?? str(o.category))!, value });
     const model = option("model");
+    if (this.spec.exactModel && (!model || (model.currentValue !== this.spec.model && !values(model).includes(this.spec.model)))) {
+      return this.#startFailed(`${this.#name} doesn't offer ${this.spec.model} on this account. Check the account or choose another model.`, now, out);
+    }
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
       if (values(model).includes(this.spec.model)) set(model, this.spec.model);
       else {
@@ -686,7 +696,7 @@ export class AcpDriver {
     if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
     const resolvedModel = this.spec.model || str(model?.currentValue) || "";
     if (resolvedModel) this.#model = resolvedModel;
-    out.events.push({ Init: { version: this.#version, model: resolvedModel, cwd: this.spec.cwd, agent_tools: null } });
+    if (!this.spec.exactModel) out.events.push({ Init: { version: this.#version, model: resolvedModel, cwd: this.spec.cwd, agent_tools: null } });
     this.#nextSetting(out);
     this.#next(now, out);
   }
@@ -695,6 +705,7 @@ export class AcpDriver {
   #nextSetting(out: AcpOut): void {
     const next = this.#settings.shift();
     this.#setting = next !== undefined;
+    if (!next && this.spec.exactModel) out.events.push({ Init: { version: this.#version, model: this.spec.model, cwd: this.spec.cwd, agent_tools: null } });
     if (next) out.replies.push(this.#request("session/set_config_option", { what: "config" }, { sessionId: this.#sessionId, ...next }));
   }
 

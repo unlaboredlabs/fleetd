@@ -803,10 +803,14 @@ export type AiPicksGetOutput = {
   autoLead?: AiModelRef;
   /** With a bot: its own picks. */
   bot?: AiBotPicks;
-  /** With a bot: its lead runs on another model than its Leads pick now (the apps offer Restart lead). */
+  /** With a bot: the lead's current session differs from its pick (older apps). */
   leadRestart?: true;
-  /** With a bot: its lead was asked to restart and waits on its turn or its machine (Restarts after its turn). */
+  /** With a bot: its lead is switching sessions. */
   leadRestarting?: true;
+  /** With a bot: the running session’s model, as reported by its machine. */
+  leadRunning?: AiModelRef;
+  /** With a bot: why its lead could not switch and what to do next. */
+  leadSwitchError?: string;
   /** The workspace's Leads pick. */
   leads: AiPick;
   /** What a pick may name: connected companies' models switched on, then any switched off that a pick still names (`off`). */

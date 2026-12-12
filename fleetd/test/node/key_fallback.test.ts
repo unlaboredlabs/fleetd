@@ -39,6 +39,15 @@ afterAll(async () => {
   home.done();
 });
 
+test("a refused lead model fails instead of retrying the same turn on the profile default", async () => {
+  const model = "claude-sonnet-5-5";
+  await launch("s-exact", "p1", { role: "lead", profile: "custom", model, prompt: "refuse-model: hi" });
+  const run = await ended("s-exact");
+  expect(run.status).toBe("failed");
+  expect(run.failure?.model).toBe(model);
+  expect(summary("s-exact")?.model).toBe(model);
+});
+
 test("a turn on a person's plan that hits its limit goes on on the workspace's key, and says so", async () => {
   await launch("s-falls", "p1", { keyFallback: true });
   const run = await ended("s-falls");
