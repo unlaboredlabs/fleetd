@@ -69,6 +69,8 @@ export type LeadHooks = {
   elsewhere?(r: ProjectRef): string[] | undefined;
   /** A queued `unanswered` wake's text at delivery, for the messages it asks for still unanswered, or none (chat/unanswered.ts). */
   unansweredAsk?(r: ProjectRef): string | undefined;
+  /** Whether the project's lead is mid-turn, as its thread last said (chat/flow.ts). */
+  leadWorking?(r: ProjectRef): boolean;
 };
 
 const unwired = (what: string) => new ToolError("failed", `${what} is not wired in this workspace yet.`);

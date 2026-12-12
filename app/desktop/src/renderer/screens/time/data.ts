@@ -83,9 +83,28 @@ export interface TimeData {
   readonly spansError?: string | undefined;
   /** What the hub knows is missing from those spans. */
   readonly spansCoverage?: Coverage | undefined;
+  /** When those spans were last read, pages or a later top-up: their open ones run to the hub's now then. */
+  readonly spansReadMs?: number | undefined;
 }
 
 const noSpans: readonly Span[] = [];
+
+/** Spans read after an order's pages, with the query they belong to and when they were last read whole. */
+export interface Newer {
+  readonly key: string;
+  readonly spans: readonly Span[];
+  readonly readMs?: number;
+}
+
+/**
+ * A top-up merged into the spans read before it. Its read time moves on only when every page came: a failed or cut
+ * short read says nothing of the open spans it missed, which may have closed since.
+ */
+export const topUp = (prev: Newer, key: string, got: readonly Span[], whole: boolean, readMs: number): Newer => {
+  const same = prev.key === key;
+  const at = whole ? readMs : same ? prev.readMs : undefined;
+  return { key, spans: mergeSpans(same ? prev.spans : noSpans, got), ...(at === undefined ? {} : { readMs: at }) };
+};
 
 /** The breakdown, the insights and (for an order) every span, page by page. */
 export const useTimeData = (query: TimeQuery): TimeData => {
@@ -125,8 +144,9 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   // Keyed on the connection too: when the link drops the pages reset, and spans topped up over the dead link must
   // not be drawn on their own; a snapshot (a new generation) starts over as well.
   const key = `${JSON.stringify(base)}#${generation}#${String(fresh)}`;
-  const [newer, setNewer] = useState<{ readonly key: string; readonly spans: readonly Span[] }>({ key, spans: noSpans });
+  const [newer, setNewer] = useState<Newer>({ key, spans: noSpans });
   const extra = newer.key === key ? newer.spans : noSpans;
+  const toppedUp = newer.key === key ? newer.readMs : undefined;
   const spans = useMemo(() => (extra.length === 0 ? loaded : mergeSpans(loaded, extra)), [loaded, extra]);
   const events = useData(order === undefined ? noOrderEvents : selectOrderEvents(order));
   const seen = useRef<{ key: string; event: HubEvent | undefined }>({ key, event: events.at(-1) });
@@ -153,14 +173,19 @@ export const useTimeData = (query: TimeQuery): TimeData => {
         flags.again = false;
         let after = resumeAfter(latest.current);
         let got: Span[] = [];
+        let whole = false;
         for (;;) {
           const outcome = await layer.call("time_spans", after === undefined ? base : { ...base, afterId: after });
           if (!outcome.ok) break;
           got = mergeSpans(got, outcome.output.spans);
-          if (outcome.output.nextAfterId === undefined) break;
+          if (outcome.output.nextAfterId === undefined) {
+            whole = true;
+            break;
+          }
           after = outcome.output.nextAfterId;
         }
-        setNewer((prev) => ({ key, spans: mergeSpans(prev.key === key ? prev.spans : noSpans, got) }));
+        const readMs = Date.now();
+        setNewer((prev) => topUp(prev, key, got, whole, readMs));
       } while (askedAgain());
       flags.running = false;
     })();
@@ -175,6 +200,7 @@ export const useTimeData = (query: TimeQuery): TimeData => {
     spansDone: isError || done,
     spansError: isError ? (failure(pages.error) as { error: string }).error : undefined,
     spansCoverage: data?.pages.at(-1)?.coverage,
+    spansReadMs: data === undefined ? undefined : Math.max(pages.dataUpdatedAt, toppedUp ?? 0),
   };
 };
 
@@ -187,6 +213,8 @@ export interface Linked {
   readonly check?: string;
   /** Spans already lit on the timeline: listed from here, never asked again by rule or kind. */
   readonly ids?: ReadonlySet<number>;
+  /** When the list was opened: a hub answer read before then may describe a wait that has since ended. */
+  readonly openedMs?: number;
 }
 
 export const linkedKeeps = (l: Linked, s: Span): boolean =>
@@ -198,18 +226,54 @@ export const linkedKeeps = (l: Linked, s: Span): boolean =>
 export const litSpans = (spans: readonly Span[], ids: ReadonlySet<number>): Span[] =>
   spans.filter((s) => ids.has(s.id)).sort((a, b) => a.startMs - b.startMs || a.id - b.id);
 
-/** The linked spans' list: the lit ones from `local`, else the hub's first page (500) for the rule or kinds. */
-export const useLinked = (query: TimeQuery, linked: Linked | undefined, local: readonly Span[]): Answer<Span[]> | undefined => {
+/**
+ * What a list's open spans run to: when the answer came (the hub's now then), never before the screen's own minute,
+ * and cut at the period's end when that came first (the hub cuts open spans there). A period ending later has not
+ * reached its end: its waits have run only until now.
+ */
+export const openSpansTo = (query: TimeQuery, readMs: number | undefined, nowMs: number): number => {
+  const live = Math.max(nowMs, readMs ?? nowMs);
+  return query.breakdown.until === undefined ? live : Math.min(Date.parse(query.breakdown.until), live);
+};
+
+/** Whether a hub answer was read since the list opened; none read before can say a wait is still going on. */
+export const readSinceOpen = (readMs: number, openedMs: number | undefined): boolean => openedMs === undefined || readMs >= openedMs;
+
+/**
+ * The linked spans' list: the lit ones from `local` (read at `localReadMs`), else the hub's first page (500) for the
+ * rule or kinds, read again when an earlier answer predates the list's opening. `readMs` is when the listed spans were
+ * read, which their open ones run to.
+ */
+export const useLinked = (
+  query: TimeQuery,
+  linked: Linked | undefined,
+  local: readonly Span[],
+  localReadMs: number | undefined,
+): { readonly answer: Answer<Span[]> | undefined; readonly readMs: number | undefined } => {
+  const layer = useDataLayer();
   const input = {
     ...spansInput(query, undefined),
     ...(linked?.rule === undefined ? {} : { rule: linked.rule }),
     ...(linked?.kinds === undefined || linked.kinds.length === 0 ? {} : { kinds: [...linked.kinds] }),
   };
-  const hub = useToolQuery("time_spans", input, { enabled: linked !== undefined && linked.ids === undefined });
-  if (linked === undefined) return undefined;
-  if (linked.ids !== undefined) return { ok: true, value: litSpans(local, linked.ids) };
-  const a = answerOf(hub);
-  return a?.ok === true ? { ok: true, value: a.value.spans.filter((s) => linkedKeeps(linked, s)) } : a;
+  const asks = linked !== undefined && linked.ids === undefined;
+  const hub = useToolQuery("time_spans", input, { enabled: asks });
+  // The query keeps its answer while the sheet is closed, and no task event marks it stale: reopened, it is read again.
+  const read = Math.max(hub.dataUpdatedAt, hub.errorUpdatedAt);
+  const current = !asks || read === 0 || readSinceOpen(read, linked.openedMs);
+  const inputKey = JSON.stringify(input);
+  useEffect(() => {
+    if (!current) void layer.queryClient.invalidateQueries({ queryKey: layer.toolQuery("time_spans", input).queryKey, exact: true });
+    // `input` is in `inputKey`; one read per opening (or input) that an older answer would otherwise stand for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, inputKey, linked?.openedMs, layer]);
+  if (linked === undefined) return { answer: undefined, readMs: undefined };
+  if (linked.ids !== undefined) return { answer: { ok: true, value: litSpans(local, linked.ids) }, readMs: localReadMs };
+  const a = current ? answerOf(hub) : undefined;
+  return {
+    answer: a?.ok === true ? { ok: true, value: a.value.spans.filter((s) => linkedKeeps(linked, s)) } : a,
+    readMs: a?.ok === true ? hub.dataUpdatedAt : undefined,
+  };
 };
 
 /** The transcript around one span's item; undefined while asked, or when no span is open. */
