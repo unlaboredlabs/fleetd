@@ -59,6 +59,7 @@ import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
+import type { Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
@@ -251,20 +252,24 @@ async function turnsOf(
 }
 
 /**
- * Whether the person's message hadn't reached the lead's turn when it wrote `text`: the message's send in this session
- * (`chat:<id>`) is a run of its own, not the text's, that the node hadn't yet started or joined to the turn then (its
- * own stamps, in the order it took them). A send this session has no run for (another session's, a message from
- * before) is no evidence: the reply answers it as before.
+ * Where the person's message stood when the lead's turn wrote `text`, from its send in this session (`chat:<id>`), a
+ * run of the node's own stamps in the order it took them: `waiting` when that run, not the text's, hadn't yet started
+ * or joined the turn then; `earlier` when it had already ended (a steer's predecessor goes on in its successor, so it
+ * hasn't). A send this session has no run for (another session's, a message from before) is no evidence: undefined,
+ * as for one in the turn.
  */
-export function waitedFor(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage) => boolean {
+export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage) => Reach {
   const written = text ? parseMs(text.createdAt) : undefined;
   return (person) => {
-    if (written === undefined || person.author !== "human") return false;
+    if (written === undefined || person.author !== "human") return undefined;
     const id = sendRunId(thread, `chat:${person.messageId}`);
     const run = runs.find((r) => r.id === id);
-    if (!run || run.id === text?.runId) return false;
+    if (!run || run.id === text?.runId) return undefined;
     const started = run.startedAt === undefined ? undefined : parseMs(run.startedAt);
-    return started === undefined || started >= written;
+    if (started === undefined || started >= written) return "waiting";
+    const ended = run.endedAt === undefined ? undefined : parseMs(run.endedAt);
+    const steered = run.supersededBy !== undefined && run.supersededByStop !== true;
+    return ended !== undefined && ended < written && !steered ? "earlier" : undefined;
   };
 }
 
@@ -1008,8 +1013,8 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
       }
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
-      const waited = waitedFor(thread, read?.runs ?? [], texts.get(m.source ?? ""));
-      const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, waited });
+      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
+      const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;
         unshown(hub, r, added.message.text);

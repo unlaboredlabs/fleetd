@@ -53,6 +53,7 @@ import {
   nudgeWaiting,
   PENDING_MS,
   personalMemory,
+  type Reach,
   serialize,
   textOf,
   visibleChatSql,
@@ -329,7 +330,7 @@ export class Chat {
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
-      this.answers(c, message, n.source, n.waited);
+      this.answers(c, message, n.source, n.reach);
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
@@ -340,21 +341,23 @@ export class Chat {
    * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
    * check-in offer the hub posts in the lead's name answers nobody.
    */
-  private answers(c: Database, m: ChatMessage, source?: string, waited?: (person: ChatMessage) => boolean): void {
+  private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage) => Reach): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
-    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, waited));
+    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
   }
 
   /**
    * What a reply naming no message answers, read from the person's messages since the lead's last reply that answered
-   * any. Those that hadn't reached the turn that wrote it (held, or still waiting behind it: `waited`) it never answers.
-   * Of those that had, one alone is what it answers: undefined when that is the newest (the reply answers it, as any
-   * reply naming none), else its id. Several that had leave it ambiguous, so it answers none of them (`[]`) and each
-   * stays open for an answer that names it: which one it meant is never read from its words.
+   * any, and where each stood when its turn wrote it (`reach`, from the lead's runs). Those that hadn't reached that turn
+   * (held, or still waiting behind it) it never answers. Of those in the turn, one alone is what it answers: undefined
+   * when that is the newest (the reply answers it, as any reply naming none), else its id. Several in the turn leave it
+   * ambiguous, so it answers none of them (`[]`) and each stays open for an answer that names it: which one it meant is
+   * never read from its words. One that ran in an earlier turn isn't the turn's: a turn with none of the person's (a
+   * wake's, the ask for them) answers what they last said, as before.
    */
-  private reached(c: Database, m: ChatMessage, waited?: (person: ChatMessage) => boolean): string[] | undefined {
+  private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage) => Reach): string[] | undefined {
     const rows = c
       .query<{ data: string; held: number }, [string, string, number]>(
         `SELECT data, held FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
@@ -362,17 +365,16 @@ export class Chat {
          ORDER BY seq DESC LIMIT 50`,
       )
       .all(m.projectRef.machineId, m.projectRef.projectId, m.seq);
-    const since: { person: ChatMessage; held: boolean }[] = [];
+    const since: { person: ChatMessage; stood: Reach | "held" }[] = [];
     for (const row of rows) {
       const prior = readStored(c, row.data);
-      if (prior.author === "human") since.push({ person: prior, held: row.held !== 0 });
+      if (prior.author === "human") since.push({ person: prior, stood: row.held !== 0 ? "held" : reach?.(prior) });
       else if (answering(prior) && prior.addressed?.length !== 0) break;
     }
-    if (since.length === 0) return undefined;
-    const first = since.findIndex((p) => !p.held && !waited?.(p.person));
-    const reached = first < 0 ? [] : since.slice(first);
-    if (reached.length > 1) return [];
-    return first === 0 ? undefined : reached.map((p) => p.person.messageId);
+    const inTurn = since.filter((p) => p.stood === undefined);
+    if (inTurn.length > 1) return [];
+    const newest = since[0]?.stood;
+    return newest === "held" || newest === "waiting" ? inTurn.map((p) => p.person.messageId) : undefined;
   }
 
   /**

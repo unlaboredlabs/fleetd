@@ -293,6 +293,23 @@ test("a reply its turn wrote before the person's next message reached the sessio
   await ends();
   expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([c.messageId, d.messageId]);
   expect(wakes).toHaveLength(2);
+  // The same again, the asked turn answering without ids: none of the person's messages ran in it (their runs ended
+  // in the turn before), so its reply answers what they last said, as before, and no "no reply" line follows.
+  const f = person("and the footer?");
+  const runF = sent(f, true);
+  const g = person("also the header");
+  const runG = sent(g, true);
+  lead("The footer is fixed.", runF.id);
+  runF.status = runG.status = "completed";
+  runF.endedAt = runG.endedAt = at();
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toEqual([]);
+  expect(wakes).toHaveLength(3);
+  lead("Footer and header are both fixed.");
+  await ends();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)!.addressed).toBeUndefined();
+  expect(events(hub).page(0).events.filter((e) => e.type === "chat.activity")).toEqual([]);
+  expect(wakes).toHaveLength(3);
 
   // A message still held for the lead hadn't reached any turn: a reply landing meanwhile answers the one before it.
   const e = person("and the readme?");
