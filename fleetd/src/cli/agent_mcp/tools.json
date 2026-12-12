@@ -139,9 +139,14 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Steer at next tool boundary (now interrupts), answer a waiting task or continue a done or failed one. Stopped tasks cannot resume.",
+   "description": "Steer or resume (now interrupts). For ask_lead, set answerTo to its questionId.",
    "inputSchema": {
     "properties": {
+     "answerTo": {
+      "minLength": 1,
+      "maxLength": 100,
+      "type": "string"
+     },
      "message": {
       "maxLength": 8000,
       "minLength": 1,
@@ -3102,6 +3107,9 @@
    }
   },
   "message_agent": {
+   "/answerTo": {
+    "expected": "a string"
+   },
    "/message": {
     "expected": "a string"
    },

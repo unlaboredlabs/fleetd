@@ -3,6 +3,7 @@
 // next tool boundary as its own turn; `now` stops its current step. Every steer has a receipt the node decides from
 // claude's own frames, stored here and emitted as `steer.*` events.
 import type { HubEventType, ProjectRef, Steer, SteerBy, SteerMode, SteerStage, SteerTarget, Task, ThreadRef } from "../../shared/contracts.ts";
+import { companyOf } from "../../shared/ai_models.ts";
 import type { SteerReceipt } from "../../shared/sessions.ts";
 import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/index.ts";
@@ -23,7 +24,7 @@ import { leadWakes } from "../leads/seams.ts";
 import { prompts } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
 import * as repos from "../repos/store.ts";
-import { events } from "../store/events.ts";
+import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -43,6 +44,7 @@ const steerBy = (by: By): SteerBy =>
   by.kind === "human" ? { kind: "human", keyName: by.caller.name } : by.kind === "lead" ? { kind: "lead" } : { kind: "agent", taskId: by.from.taskId, messageId: by.message };
 
 export type SteerRequest = {
+  answerTo?: string;
   target: SteerTarget;
   text: string;
   mode: SteerMode;
@@ -55,15 +57,15 @@ export type SteerRequest = {
 /** What the tasks area does for a steer to a task that isn't running (hub/tasks `message`, `take_back`). */
 export type SteerTasks = {
   /** Adds `text` to the task's next run (a queued task's start, an ended one's continuation). */
-  message(caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string): Promise<void>;
+  message(caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string, hold?: () => void): Promise<void>;
   /** Takes `message` back out of the task's pending message; false once it went out. */
   takeBack(taskId: string, message: string): Promise<boolean>;
   /** Keeps another agent's message for a task's next run without starting one (tasks `holdMessage`). */
-  holdMessage(taskId: string, text: string): Promise<void>;
+  holdMessage(taskId: string, text: string, hold?: () => void): Promise<void>;
   /** When the task asked the `ask_lead` question no message has answered yet. */
   askedAt(taskId: string): number | undefined;
-  /** Its lead or a person wrote to it: that answers its question. */
-  answered(taskId: string): void;
+  /** Only the explicitly named question can be settled by a receipt. */
+  answered(taskId: string, answerTo?: string): void;
   /** A done task of an open order is woken by other agents' messages, batched: a wake is due for it (if one isn't
    * yet), and this says what it still waits on, if anything (its wait_ci, a Monitor), and in how many ms the wake goes.
    * Undefined: it isn't woken: it failed, or is a review that waits on nothing (tasks `wakeForMessage`). */
@@ -168,7 +170,7 @@ function message(hub: Hub, steer: Steer, to: Resolved, by: By, req: SteerRequest
     .render("steer.message", {
       id: steer.id,
       who: by.kind === "human" ? "the human" : "your lead",
-      scope,
+      scope: req.answerTo ? `${scope}, answer to ${req.answerTo}` : scope,
       text: oneLine(req.text, STEER_TEXT_MAX),
       references: references(req.refs, req.attached),
     });
@@ -220,20 +222,23 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     queuedAt: isoMs(now),
     ...(to.task && to.task.state !== "running" ? { held: true } : {}),
   };
-  const ins = steers.insert(hub.db, { steer: draft, ...(to.task ? { taskId: to.task.taskId } : {}), by: stored(by), queuedMs: now, request: crid });
+  const ins = steers.insert(hub.db, {
+    steer: draft, by: stored(by), queuedMs: now, request: crid,
+    ...(req.answerTo !== undefined ? { answerTo: req.answerTo } : {}),
+    ...(to.task ? { taskId: to.task.taskId } : {}),
+  });
   let steer = ins.steer;
   if (!ins.created && !cut(hub, steer, crid)) return steer;
   if (ins.created) {
-    // A lead's or a person's words answer a question the task asked, even mid-run: from then on another agent's message
-    // is held for it like any other.
-    if (by.kind !== "agent" && to.task) steerTasks(hub).answered(to.task.taskId);
     emit(hub, steer, "steer.queued");
     if (by.kind === "human" && to.task) tellLead(hub, steer, to.task);
   }
   const body = message(hub, steer, to, by, req);
   steers.keepMessage(hub.db, steer.id, body);
-  // Another agent's message to one that has ended is held for its next run. One that waits for an answer, which this may
-  // be (its ask_lead question, or what it asked this agent), is continued with it at once. A done one of an open order
+  // Only make this steer eligible for takeHeld under the task lock, alongside its text: a concurrent
+  // continuation must not collect its receipt tag without the message.
+  const hold = () => steers.hold(hub.db, steer.id, body);
+  // A peer can continue a task waiting on its lead, without answering its question. A done task of an open order
   // is woken with it, together with whatever else agents send it within the wake's batch, at most one wake per gap, and
   // so is a reply to one that still waits (a wait_ci or Monitor of its own): that wake keeps its wait armed, and wakes
   // it once, not twice. A failed one, or a review that waits on nothing, keeps it for a run its lead starts.
@@ -241,8 +246,9 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   const answers = (id: string) => by.kind === "agent" && askAnswered(hub.db, id, by.from.taskId, by.message) !== undefined && seam.waitingOn(id) === undefined;
   if (by.kind === "agent" && to.task && ["done", "failed", "idle"].includes(to.task.state) && seam.askedAt(to.task.taskId) === undefined && !answers(to.task.taskId)) {
     const id = to.task.taskId;
-    steers.hold(hub.db, steer.id, body);
-    await seam.holdMessage(id, body);
+    await seam.holdMessage(id, body, hold);
+    const current = steers.get(hub.db, steer.id)?.steer;
+    if (current && (!current.held || current.stage !== "queued")) return current;
     const wake = seam.wakeForMessage(id);
     const within = wake && `this wakes it within ${Math.ceil(wake.inMs / 1000)} s, together with what else is sent to it by then`;
     steer = {
@@ -261,12 +267,13 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   if (to.task && to.task.state !== "running") {
     steer = { ...steer, detail: `queued until ${to.task.taskId} starts; it gets this with its next run` };
     steers.put(hub.db, steer);
-    steers.hold(hub.db, steer.id, body);
     try {
-      await steerTasks(hub).message({ projectRef: to.task.projectRef, by: stored(by) }, to.task.taskId, body);
+      await seam.message({ projectRef: to.task.projectRef, by: stored(by) }, to.task.taskId, body, hold);
       return steers.get(hub.db, steer.id)?.steer ?? steer;
     } catch (error) {
-      fail(hub, steer, (error as Error).message);
+      const current = steers.get(hub.db, steer.id)?.steer ?? steer;
+      if (current.stage !== "queued") return current;
+      fail(hub, current, (error as Error).message);
       throw error;
     }
   }
@@ -275,16 +282,17 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
       bindInput(hub, to.projectRef, to.thread, steer.runId, { kind: "steer", personId: by.caller.person.personId });
     }
     const sent = await writeQueue(hub).send(to.thread, body, crid, undefined, { mode: req.mode === "now" ? "now" : "boundary", steer: steer.id, riders: [] });
-    if (sent.queued) {
-      // As it stands now: a send that got no answer in time may have reached the node, whose receipts came meanwhile.
-      const now = steers.get(hub.db, steer.id)?.steer ?? steer;
-      if (now.stage !== "queued") return now;
-      steer = { ...now, detail: `waiting for ${to.thread.machineId} (until ${sent.queuedUntil ? hhmm(sent.queuedUntil) : ""})` };
+    // A receipt can race the transport response (including a timeout).
+    steer = steers.get(hub.db, steer.id)?.steer ?? steer;
+    if (sent.queued && steer.stage === "queued") {
+      steer = { ...steer, detail: `waiting for ${to.thread.machineId} (until ${sent.queuedUntil ? hhmm(sent.queuedUntil) : ""})` };
       steers.put(hub.db, steer);
     }
     return steer;
   } catch (error) {
     const why = (error as Error).message;
+    const current = steers.get(hub.db, steer.id)?.steer;
+    if (current && current.stage !== "queued") return current;
     fail(hub, steer, why);
     throw new ToolError("failed", why);
   }
@@ -315,11 +323,11 @@ export function digestLine(hub: Hub, workstreamId: string): string | undefined {
  * The tasks area is about to send a task's next run, whose message carries every held steer in the order they came.
  * All become that run's: the newest is the tag and the older ones its riders.
  */
-export function takeHeld(hub: Hub, taskId: string, thread: ThreadRef, clientRequestId: string): { id: string; riders: string[] } | undefined {
+export function takeHeld(hub: Hub, taskId: string, thread: ThreadRef, clientRequestId: string | { runId: string }): { id: string; riders: string[] } | undefined {
   const held = steers.heldForTask(hub.db, taskId);
   const last = held.pop();
   if (!last) return undefined;
-  const runId = sendRunId(thread, clientRequestId);
+  const runId = typeof clientRequestId === "string" ? sendRunId(thread, clientRequestId) : clientRequestId.runId;
   const leader: Steer = { ...last, runId, thread };
   delete leader.detail;
   delete leader.held;
@@ -357,11 +365,15 @@ export function holdUnrun(hub: Hub, taskId: string, runId: string): string[] {
   return out;
 }
 
-/** The run it was bound to never went out (the machine was away): it and its riders are held again. */
-export function rehold(hub: Hub, id: string): void {
+/** A continuation never went out. Rehold the tags only when the task keeps the corresponding text. */
+export function rehold(hub: Hub, id: string, failure?: string): void {
   for (const one of [id, ...steers.riders(hub.db, id).map((r) => r.id)]) {
     const got = steers.get(hub.db, one);
-    if (!got || !("taskId" in got.steer.target)) continue;
+    if (!got || got.steer.stage !== "queued" || !("taskId" in got.steer.target)) continue;
+    if (failure !== undefined) {
+      fail(hub, got.steer, failure);
+      continue;
+    }
     const steer: Steer = { ...got.steer, held: true, detail: `queued until ${got.steer.target.taskId} starts; it gets this with its next run` };
     try {
       steers.put(hub.db, steer);
@@ -410,6 +422,33 @@ function fail(hub: Hub, steer: Steer, why: string): void {
 const rankOf = (stage: SteerStage) => (stage === "queued" ? 0 : stage === "delivered" ? 1 : 2);
 const isFinal = (stage: SteerStage) => !["queued", "delivered"].includes(stage);
 
+/** Legacy OpenAI nodes emit a run receipt before the prompt RPC succeeds, and even an HTTP refusal
+ * can be streamed as assistant text. Correlate that ACK with the exact successful end, in either order.
+ * No text matching; a Seen receipt already carries stronger evidence and need not wait for an end. */
+function confirmed(hub: Hub, steer: Steer, r: SteerReceipt): SteerReceipt | undefined {
+  if (r.seenAt || steer.seenAt || !("taskId" in steer.target) || (r.stage !== "delivered" && r.stage !== "acknowledged")) return r;
+  const stored = store(hub).threadGet(steer.thread);
+  if (companyOf(stored?.thread.model ?? "") !== "openai") return r;
+  if (r.stage === "delivered") return undefined;
+  const end = hub.db.conn.query<{ type: string }, [string, string, string]>(
+    `SELECT type FROM events WHERE ${THREAD_END_TYPES_SQL} AND machine_id = ? AND json_extract(data, '$.threadId') = ?
+       AND json_extract(data, '$.data.runId') = ? ORDER BY seq DESC LIMIT 1`,
+  ).get(steer.thread.machineId, r.sessionId, r.runId);
+  if (end?.type === "thread.completed" || (!end && stored?.lastRunId === r.runId && stored.lastRunStatus === "completed")) return r;
+  if (end) return { ...r, stage: "failed", reason: "the run ended without confirming the input" };
+  hub.db.conn.query("UPDATE steers SET pending_ack = ? WHERE n = ?").run(JSON.stringify(r), steers.steerN(steer.id)!);
+  return undefined;
+}
+
+/** A delayed run end (or a restart) can now confirm or reject a pending receipt. Never send the input again. */
+export function checkPendingAcks(hub: Hub, runId?: string): void {
+  const rows = hub.db.all<{ machine_id: string; pending_ack: string }>(
+    `SELECT machine_id, pending_ack FROM steers WHERE pending_ack IS NOT NULL${runId === undefined ? "" : " AND run_id = ?"}`,
+    runId === undefined ? [] : [runId],
+  );
+  for (const row of rows) onReceipt(hub, row.machine_id, JSON.parse(row.pending_ack) as SteerReceipt);
+}
+
 /** A node's receipt. Receipts replay after a link drop, so one that does not move the steer forward is ignored. */
 export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   const got = steers.get(hub.db, r.steerId);
@@ -425,6 +464,10 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
     return;
   }
   if (rankOf(r.stage) <= rankOf(steer.stage)) return;
+  // Recovery-capable nodes acknowledge the original run id, not the carrier that completed.
+  const receipt = steer.held && r.stage === "acknowledged" ? r : confirmed(hub, steer, r);
+  if (!receipt) return;
+  r = receipt;
   delete steer.held;
   // When the hub heard it, so the sweep's grace runs on the hub's own clock.
   const at = nowMs(hub.clock);
@@ -448,10 +491,18 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
     if (r.reason !== undefined) steer.detail = jsTake(r.reason, 400);
     else delete steer.detail;
   }
-  // An acknowledgement that skipped `delivered` still says when.
-  if (steer.deliveredAt === undefined && (r.stage === "acknowledged" || r.stage === "unacknowledged")) steer.deliveredAt = r.at;
+  // A reply (or an observed model request) can arrive before `delivered`. A bare end cannot prove delivery.
+  const observed = r.stage === "acknowledged" || (r.seenAt !== undefined && (r.stage === "delivered" || r.stage === "unacknowledged"));
+  if (observed) steer.deliveredAt ??= r.at;
   try {
-    steers.put(hub.db, steer, delivered, acked);
+    hub.db.transaction(() => {
+      steers.put(hub.db, steer, delivered, acked);
+      // A run can start and be interrupted before its first model request. The answer needs evidence
+      // from that request or a reply, not the queue, dispatch, or a peer's message on the same run.
+      if (observed && !got.steer.seenAt && steer.by.kind !== "agent" && "taskId" in steer.target) {
+        steerTasks(hub).answered(steer.target.taskId, got.answerTo);
+      }
+    });
   } catch (error) {
     return void console.error("steer receipt not stored:", error);
   }
@@ -574,6 +625,7 @@ export async function withdraw(hub: Hub, caller: Caller, id: string): Promise<St
  * one. A steer still in the hub's offline queue is left to the queue's own expiry. Returns how many it closed.
  */
 export function sweep(hub: Hub): number {
+  checkPendingAcks(hub);
   const now = nowMs(hub.clock);
   let closed = 0;
   let list: { steer: Steer; at: number }[];

@@ -29,7 +29,7 @@ export class FakePorts implements TaskPorts {
   removed: ThreadRef[] = [];
   /** Ended tasks' agents the node was asked to close when idle. */
   idleStops: ThreadRef[] = [];
-  wakes: { r: ProjectRef; kind: WakeKind; text: string; fold?: string }[] = [];
+  wakes: { r: ProjectRef; kind: WakeKind; text: string; fold?: string; ask?: { taskId: string; questionId: string } }[] = [];
   commands: { machineId: string; cwd: string; argv: string[] }[] = [];
   /** Throws instead of launching, once each. */
   launchErrors: PortError[] = [];
@@ -125,8 +125,8 @@ export class FakePorts implements TaskPorts {
     ask.kind === "review" ? (ask.reviewProfile ?? "high") : ask.model !== undefined ? `${ask.model}-${ask.reasoning ?? "high"}` : (ask.profile ?? (ask.reasoning ?? "high"));
   /** No ladder unless a test sets one. */
   climbProfile?: (r: ProjectRef, profile: string | undefined) => string | undefined;
-  wake = (r: ProjectRef, kind: WakeKind, text: string, fold?: string) => {
-    this.wakes.push({ r, kind, text, ...(fold !== undefined ? { fold } : {}) });
+  wake = (r: ProjectRef, kind: WakeKind, text: string, fold?: string, _workstreamId?: string, ask?: { taskId: string; questionId: string }) => {
+    this.wakes.push({ r, kind, text, ...(ask ? { ask } : {}), ...(fold !== undefined ? { fold } : {}) });
   };
   /** Helpers' answers to their writers. */
   tells: { from: string; to: string; text: string }[] = [];

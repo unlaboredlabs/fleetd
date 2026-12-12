@@ -1629,11 +1629,12 @@ export class SessionService {
           .finally(() => this.#ahead.delete(id));
       }
       stages.done("ahead");
-    } else if (plan) {
+    } else if (plan && !launch.steer) {
       if (this.#recordRun(id, launch.runId, prompt)) this.#setUpThenSend(id, launch.runId, prompt, "plain", plan);
       stages.done("setup queued");
     } else {
-      await this.#beginRun(id, launch.runId, prompt, "plain");
+      // A tagged handoff goes through the normal receipt path, including any setup still due.
+      await this.#beginRun(id, launch.runId, prompt, "plain", launch.steer);
       stages.done("run");
     }
     stages.end();

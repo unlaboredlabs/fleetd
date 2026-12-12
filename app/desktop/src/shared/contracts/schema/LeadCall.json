@@ -4126,6 +4126,12 @@
     "TaskMessageCall": {
       "description": "`fleetd task message T1 \"<text>\" [--now]`. A steer from the lead: a running task takes it in at its next tool\nboundary (`--now`: stops its current step), a queued one gets it with its prompt, and an ended one continues in\nits thread, which re-takes a slot.",
       "properties": {
+        "answerTo": {
+          "description": "The questionId from ask_lead when answering that question. Omit for an ordinary message.",
+          "minLength": 1,
+          "maxLength": 100,
+          "type": "string"
+        },
         "message": {
           "maxLength": 8000,
           "minLength": 1,

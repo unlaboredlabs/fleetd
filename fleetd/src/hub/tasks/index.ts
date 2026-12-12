@@ -29,6 +29,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
+import { launchIds } from "../executor/launch_call.ts";
 import { sendRunId } from "../executor/sessions.ts";
 import { checkFanOut } from "../lead_calls/policy.ts";
 import { type Injection, Memory, youForTask } from "../memory/index.ts";
@@ -240,11 +241,8 @@ export class Tasks {
   private held: HubEvent[] = [];
   /** Machines a queued task waits on; one waiter each. */
   private readonly awaiting = new Set<MachineId>();
-  /** Tasks whose `ask_lead` question their lead hasn't answered yet. */
+  /** The current turn's pause guard. A continuation can release it without answering the durable ask. */
   private readonly asking = new Set<TaskId>();
-  /** Tasks whose `ask_lead` question no message has answered yet, with when they asked. Unlike `asking` it outlives the
-   * run's end: a finished agent that waits on an answer is the one another agent's message may continue. */
-  private readonly asked = new Map<TaskId, number>();
   /** How long other agents' messages to an ended agent that still waits gather before one wake carries them all, and
    * the least time between two such wakes of one agent: a chatty peer can't spin it. */
   wakeBatchMs = 15_000;
@@ -471,7 +469,7 @@ export class Tasks {
    * The task's new thread, its branch, and where the branch started. `handoff`: a fresh restart, which takes over the
    * task's thread and its worktree, and whose agent gets the handoff after its brief.
    */
-  private async launch(task: Task, handoff: string | undefined): Promise<Launched> {
+  private async launch(task: Task, handoff: string | undefined, steer?: HeldSteer): Promise<Launched> {
     const r = task.projectRef;
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout (on the bot's active machine).
     const repo = this.repoOf(task);
@@ -540,6 +538,7 @@ export class Tasks {
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
       projectId: checkout.projectId,
       projectRef: r,
+      ...(steer ? { steer } : {}),
       ...(task.repoId !== undefined ? { repoId: task.repoId } : {}),
       prompt,
       ...(rendered.system !== "" ? { systemPrompt: rendered.system } : {}),
@@ -918,35 +917,41 @@ export class Tasks {
     // What the recovery says goes first, then anything sent into the gap.
     const pending = (text: string | undefined) => withPending(text, stored.pendingMessage);
     let started: Launched | StartError;
+    let steer: HeldSteer | undefined;
     try {
       // Before launching a fresh/moved replacement thread, stop the previous thread immediately if its machine is connected
       // so two live threads never run or push on the same branch.
       if (start.fresh && task.threadRef && this.ports.isConnected(task.threadRef.machineId)) {
         await this.stopSupersededThread(task.threadRef);
       }
-      if (start.handoff !== undefined) started = await this.launch(task, pending(start.handoff));
-      else if (start.continuing) {
+      const id = requestId(task, [String(task.attempt)]);
+      if (start.handoff !== undefined) {
+        if (stored.pendingMessage !== undefined) {
+          const { machineId } = this.checkoutOf(task);
+          const { sessionId, runId } = launchIds(machineId, id);
+          steer = this.ports.takeHeld(task.taskId, { machineId, threadId: sessionId }, { runId });
+        }
+        started = await this.launch(task, pending(start.handoff), steer);
+      } else if (start.continuing) {
         const thread = task.threadRef as ThreadRef;
         if (task.kind === "review" && !task.screens) this.ports.checkReviewResume?.(task, thread);
         // A full context compacts first; the note and anything sent meanwhile follow once that run completed.
         const message = start.compact
           ? COMPACT
           : pending(start.recovering && task.recovery ? this.recoverNote(thread, task.recovery, doing) : undefined);
-        const id = requestId(task, [String(task.attempt)]);
-        const steer = this.ports.takeHeld(task.taskId, thread, id);
-        try {
-          if (steer) await this.ports.sendSteer(thread, message, id, steer);
-          else await this.ports.send(thread, message, id);
-        } catch (error) {
-          if (steer) this.ports.rehold(steer.id);
-          throw error;
-        }
+        if (!start.compact) steer = this.ports.takeHeld(task.taskId, thread, id);
+        if (steer) await this.ports.sendSteer(thread, message, id, steer);
+        else await this.ports.send(thread, message, id);
         // The node runs a send under the run id its request id gives.
         this.continuing.set(task.taskId, [sendRunId(thread, id), this.now()]);
         started = { thread };
       } else started = await this.launch(task, undefined);
     } catch (error) {
       started = StartError.of(error);
+      if (steer) {
+        const kept = started.offline || (start.continuing && started.message.includes(RESUME_REFUSED)) || signedOutRefusal(started.message);
+        this.ports.rehold(steer.id, kept ? undefined : started.message);
+      }
     }
     return { started, doing, ...(rebuiltBefore ? { rebuiltBefore } : {}) };
   }
@@ -1542,8 +1547,8 @@ export class Tasks {
       if (steer) await this.ports.sendSteer(thread, text, id, steer);
       else await this.ports.send(thread, text, id);
     } catch (error) {
-      if (steer) this.ports.rehold(steer.id);
       const e = portError(error);
+      if (steer) this.ports.rehold(steer.id, e.message);
       const why = e.offline ? `${thread.machineId} is offline` : e.message;
       console.warn(`held message not delivered (${task.taskId}): ${why}`);
       this.ports.wake(task.projectRef, "task_result", taskMessageNotSentLines(task, why, text), undefined, task.workstreamId);
@@ -1909,7 +1914,7 @@ export class Tasks {
       kind: task.kind,
       toolCalls,
       closedOrder: this.closedOrder(task) !== undefined,
-      hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId),
+      hasQuestion: this.askedAt(task.taskId) !== undefined,
       hasArmedWait,
       hasPrOrBranchChange,
     });
@@ -1922,7 +1927,7 @@ export class Tasks {
     const watchingUntil = thread?.watchingUntil;
     const hasArmedWait =
       Boolean(openCiWaits(this.db).get(task.taskId)?.length) || (watchingUntil !== undefined && watchingUntil > this.nowIso()) || this.openHelpers(task).length > 0;
-    const base = { text, closedOrder: this.closedOrder(task) !== undefined, hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId), hasArmedWait };
+    const base = { text, closedOrder: this.closedOrder(task) !== undefined, hasQuestion: this.askedAt(task.taskId) !== undefined, hasArmedWait };
     // The thread's steps are read only for a turn that says it waits with nothing else armed.
     if (!isUnarmedWait({ ...base, backgroundRunning: false })) return false;
     const backgroundRunning = this.ports.backgroundRunning ? await this.bounded(this.ports.backgroundRunning(threadRef, this.now())) : undefined;
@@ -2304,14 +2309,13 @@ export class Tasks {
   }
 
   /** Steers a running task; continues an ended one in the same thread, which re-takes its slot. */
-  async message(caller: TaskCaller, taskId: TaskId, text: string): Promise<Task> {
+  async message(caller: TaskCaller, taskId: TaskId, text: string, hold?: () => void): Promise<Task> {
     const release = await this.lockTask(taskId);
     let handedOver = false;
     try {
       const stored = this.owned(caller, taskId);
       const task = stored.task;
-      // Any message answers its question.
-      this.asked.delete(taskId);
+      hold?.();
       switch (task.state) {
         case "cancelled":
           throw leadError("invalid", `${taskId} was cancelled.`, "Spawn a new task for the remaining work.");
@@ -2349,11 +2353,15 @@ export class Tasks {
         case "running": {
           this.asking.delete(taskId);
           const thread = task.threadRef as ThreadRef;
+          // It started while the steer waited on the lock. Bind its receipt to this send, not the previous start.
+          const id = requestId(task, ["msg", crypto.randomUUID()]);
+          const steer = hold ? this.ports.takeHeld(taskId, thread, id) : undefined;
           // A busy node may take a while to take it (the executor's `callPatient`): other tasks' calls go on.
           handedOver = true;
           release();
           try {
-            await this.ports.send(thread, text, requestId(task, ["msg", crypto.randomUUID()]));
+            if (steer) await this.ports.sendSteer(thread, text, id, steer);
+            else await this.ports.send(thread, text, id);
           } catch (error) {
             throw portError(error).toToolError(thread.machineId);
           }
@@ -2380,25 +2388,36 @@ export class Tasks {
     }
   }
 
-  /** When the task asked the `ask_lead` question no message has answered yet, if one hasn't been. */
+  /** The newest open ask's time is for display and wait guards only, never for choosing an answer. */
   askedAt(taskId: TaskId): number | undefined {
-    return this.asked.get(taskId);
+    return this.db.query<{ at: number | null }, [string]>("SELECT MAX(asked_ms) AS at FROM task_questions WHERE task_id = ?").get(taskId)?.at ?? undefined;
   }
 
-  /** Its lead or a person wrote to it (a steer, whatever its state): that answers its question. */
-  answered(taskId: TaskId): void {
-    this.asked.delete(taskId);
+  /** A lead can recover the question and its id even if the wake was interrupted. */
+  questions(taskId: TaskId) {
+    return this.db.query<{ questionId: string; question: string }, [string]>(
+      "SELECT question_id AS questionId, question FROM task_questions WHERE task_id = ? ORDER BY asked_ms, rowid",
+    ).all(taskId);
+  }
+
+  /** A lead or human steer reached the agent. Only an explicit answer settles a question. */
+  answered(taskId: TaskId, answerTo?: string): void {
+    if (answerTo !== undefined) {
+      this.db.query("DELETE FROM task_questions WHERE task_id = ? AND question_id = ?").run(taskId, answerTo);
+      if (this.askedAt(taskId) === undefined) this.asking.delete(taskId);
+    }
     this.reportsBack.add(taskId);
   }
 
   /** Keeps another agent's message for a task that isn't running, without starting it: its next run carries it,
    * whatever starts that run (a Monitor of its own, its wait_ci, its lead). One running again by now takes it at once. */
-  async holdMessage(taskId: TaskId, text: string): Promise<void> {
+  async holdMessage(taskId: TaskId, text: string, hold?: () => void): Promise<void> {
     const release = await this.lockTask(taskId);
     let released = false;
     try {
       const stored = TaskRecords.get(this.db, taskId);
       if (!stored) return;
+      hold?.();
       if (stored.task.state === "running" && stored.task.threadRef) {
         released = true;
         release();
@@ -2543,7 +2562,6 @@ export class Tasks {
     let next: Task;
     try {
       task = this.owned(caller, taskId).task;
-      this.asked.delete(taskId);
       if (task.state === "cancelled") return { task };
       if (task.state === "done" || task.state === "failed") {
         const monitor = task.state === "done" && task.threadRef ? this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso())) : undefined;
@@ -2624,7 +2642,7 @@ export class Tasks {
     if (typeof taskId !== "string" || !/^T[1-9][0-9]*$/.test(taskId)) return;
     const task = this.get(taskId);
     if (!task || task.kind !== "write" || (task.state !== "done" && task.state !== "failed")) return;
-    if (this.asked.has(taskId) || openCiWaits(this.db).has(taskId)) return;
+    if (this.askedAt(taskId) !== undefined || openCiWaits(this.db).has(taskId)) return;
     this.removeWorktree(task);
   }
 
@@ -2677,7 +2695,7 @@ export class Tasks {
   }
 
   /** A task's agent asks its lead (`ask_lead`): the lead is woken with the question; `message_agent` answers. */
-  askLead(taskId: TaskId, question: string): Task {
+  askLead(taskId: TaskId, question: string): { taskId: TaskId; questionId: string } {
     let task: Task | undefined;
     try {
       task = this.get(taskId);
@@ -2685,10 +2703,11 @@ export class Tasks {
       throw storeError(error);
     }
     if (!task) throw leadError("not_found", `No task ${taskId}.`);
+    const questionId = crypto.randomUUID();
+    this.db.query("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, ?, ?, ?)").run(taskId, questionId, this.now(), question);
     this.asking.add(taskId);
-    this.asked.set(taskId, this.now());
-    this.ports.wake(task.projectRef, "task_waiting", taskWaitingLines(taskId, task.title, question), undefined, task.workstreamId);
-    return task;
+    this.ports.wake(task.projectRef, "task_waiting", taskWaitingLines(taskId, task.title, question, questionId), undefined, task.workstreamId, { taskId, questionId });
+    return { taskId, questionId };
   }
 
   /** A task's agent reads its workstream's brief (`brief_read`), whole. */
