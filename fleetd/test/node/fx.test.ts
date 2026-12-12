@@ -67,7 +67,8 @@ class Run {
   }
   requests(): Record<string, any>[] {
     const file = join(this.dir, "log.jsonl");
-    return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+    // A steer test can read the file between creation and the stand-in's first write. Only parse complete lines.
+    return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)) : [];
   }
   ended(runId: string): Ended | undefined {
     const e = this.events.find((e) => typeof e === "object" && "RunEnded" in e && e.RunEnded.run_id === runId);
