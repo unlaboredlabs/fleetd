@@ -784,6 +784,18 @@ export class Chat {
     return newest;
   }
 
+  /** The sources of every message whose source opens with one of `prefixes`. */
+  sourcesWith(r: ProjectRef, prefixes: string[]): string[] {
+    return prefixes.flatMap((prefix) =>
+      this.db.conn
+        .query<{ source: string }, [string, string, string]>(
+          "SELECT source FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3",
+        )
+        .all(r.machineId, r.projectId, prefix)
+        .map((row) => row.source),
+    );
+  }
+
   /** People's messages the hub wrote after `atMs` and sent to the lead (none still held), oldest first, with when it wrote each. */
   peopleAfter(r: ProjectRef, atMs: number): { message: ChatMessage; createdMs: number }[] {
     return this.db.conn

@@ -569,6 +569,80 @@ test("a final naming a message the turn's reply didn't answer posts in the same 
   expect(c.answered(PROJECT, a)).toBe(true);
 });
 
+test("a final naming only what the turn's reply answered, in its words, is skipped after a message the turn took in since", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const a = c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada }).message;
+  const forA = `[${a.messageId}] Yes.`;
+  c.add(PROJECT, { author: "lead", text: forA, source: replySource("lead-1", "run-1", forA, [a.messageId]), addressed: [a.messageId] });
+  clock.ms = start + 500;
+  // B steers into the turn after the reply; the turn's final names only A, in the reply's words: B's answer is still owed.
+  const b = c.add(PROJECT, { author: "human", text: "Can you check the weekly digest?", person: ada }).message;
+  const lead1 = { machineId: PROJECT.machineId, threadId: "lead-1" };
+  const next = sendRunId(lead1, `chat:${b.messageId}`);
+  const messages: ThreadMessage[] = [{ id: "m9", runId: next, role: "assistant", text: forA, createdAt: at(1_000) }];
+  const runs: RunInfo[] = [
+    { id: "run-1", ordinal: 1, status: "interrupted", startedAt: at(-3_000), endedAt: at(600), supersededBy: next },
+    { id: next, ordinal: 2, status: "completed", startedAt: at(600), endedAt: at(1_100) },
+  ];
+  Object.assign(executors(hub).views, { messages: async () => messages, runs: async () => runs });
+  clock.ms += 1_000;
+  await mirror(hub, PROJECT, lead1);
+  expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
+  const recent = hub.db.all<{ data: string }>("SELECT data FROM chat_messages ORDER BY seq DESC").map((row) => JSON.parse(row.data) as ChatMessage);
+  expect([...unanswered(recent)]).toEqual([b.messageId]);
+});
+
+test("a final repeating the turn's reply to A after its reply to a steered-in B is skipped", async () => {
+  const { hub, say, reply, leadBubbles, clock } = setup();
+  const a = await say("Which queue?");
+  steered(hub, [a.run]);
+  const text = `[${a.message.messageId}] Managed queue.`;
+  await reply(text);
+  clock.ms += 500;
+  const b = await say("What is blocked?");
+  steered(hub, [a.run, b.run]);
+  await reply(`[${b.message.messageId}] Nothing.`);
+  clock.ms += 500;
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed" },
+  ];
+  const messages: ThreadMessage[] = [{ id: "last", runId: b.run, role: "assistant", text, createdAt: new Date(clock.now()).toISOString() }];
+  Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+  await mirror(hub, bot, thread);
+  await mirror(hub, bot, thread);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId], [b.message.messageId]]);
+});
+
+test("a final repeating the turn's reply that names A past its first paragraph is skipped after B steers in", async () => {
+  const { hub, say, reply, leadBubbles, open, clock } = setup();
+  const a = await say("Which queue?");
+  steered(hub, [a.run]);
+  const text = `Use the managed queue.\n\n[${a.message.messageId}] Less maintenance.`;
+  await reply(text);
+  clock.ms += 500;
+  const b = await say("What is blocked?");
+  steered(hub, [a.run, b.run]);
+  clock.ms += 500;
+  const runs: RunInfo[] = [
+    { id: a.run, ordinal: 1, status: "interrupted", supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed" },
+  ];
+  const messages: ThreadMessage[] = [{ id: "last", runId: b.run, role: "assistant", text, createdAt: new Date(clock.now()).toISOString() }];
+  Object.assign(executors(hub).views, { runs: async () => runs, messages: async () => messages });
+  await mirror(hub, bot, thread);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId]]);
+  expect([...open()]).toEqual([b.message.messageId]);
+});
+
 test("a turn a fresh session's launch began, joined by B: after a reply for A, an unmarked final about A leaves B open", async () => {
   const { hub, say, reply, open, leadBubbles, clock } = setup();
   const at = () => new Date((clock.ms += 1000)).toISOString();
