@@ -18,7 +18,10 @@ import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
 import { assignedReviewer } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
-import { tasksKit, until } from "./tasks-kit.ts";
+import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
+import { project, workstream } from "./work-kit.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -598,5 +601,65 @@ test("a node update holds only managed review starts and resumes the same task o
     expect(k.t.get(bound.taskId)).toMatchObject({ profile: "assigned-high", attempt: 1 });
     expect(k.ports.launches.map(l => l.request.profile)).toEqual(["high", "assigned-high"]);
     expect(k.ports.wakes).toHaveLength(0);
+  } finally { k.hub.shutdown.abort(); await loop; }
+});
+
+test("reopening at the same head retires the closed Change's held reviewer so reconnect starts one session per slot", async () => {
+  const k = new Kit();
+  const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+  project(hub, PROJECT);
+  const w = workstream(hub, PROJECT, "Review");
+  slots(hub).observeMachine(PROJECT.machineId, PROJECT.machineId, { cpus: 16, load1: 0.1, memTotalBytes: 32 * 2 ** 30 });
+  const p = new FakePorts();
+  p.connected.add(PROJECT.machineId);
+  p.workstreamOf = () => w;
+  let capable = false;
+  p.exactReview = () => capable;
+  const t = new Tasks(hub, p);
+  hub.area("tasks", () => t);
+  const h = new HubHost(hub);
+  k.host.assignedReviewers = () => [{ ...k.host.picked[0]!, mandate: "exact" }];
+  k.host.spawnReview = x => h.spawnReview(x);
+  k.host.cancelTask = (...args) => h.cancelTask(...args);
+  k.host.task = id => h.task(id) ?? k.host.tasks.get(id);
+  const loop = t.run();
+  try {
+    withReviews(k.train, k.host);
+    k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 1;\n" });
+    await k.enqueue(32);
+    const pr = k.gh.pulls.get(32)!;
+    pr.state = "closed";
+    await k.train.refresh(REPO);
+    pr.state = "open";
+    await k.enqueue(32);
+    const active = () => k.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM tasks WHERE state IN ('queued', 'running')").get()!.n;
+    expect(active()).toBe(1);
+    capable = true;
+    t.retrySoon();
+    await t.startsRecorded();
+    expect(p.launches).toHaveLength(1);
+  } finally { hub.shutdown.abort(); await loop; k.done(); }
+});
+
+test("entering the update hold gives back a queued slot claim so other work can run", async () => {
+  const k = tasksKit();
+  const s = slots(k.hub);
+  s.setCap({ cap: 1 });
+  let capable = true;
+  Object.assign(k.ports, { exactReview: () => capable });
+  const loop = k.t.run();
+  try {
+    const first = await k.spawn("First", "read");
+    const review = await k.spawn("Review", "review", { pr: `https://github.com/${REPO}/pull/42`, onReviewCreated: (id: string) => {
+      k.hub.db.conn.query("INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?, 'X1', 'reviewer', 'p')").run(id);
+    } });
+    expect(review.state).toBe("queued");
+    capable = false;
+    await k.t.cancel(k.lead, first.taskId, "done");
+    await k.t.startsRecorded();
+    expect(k.t.get(review.taskId)?.queuedReason).toContain("update");
+    expect(s.placeOf(review.taskId)).toBeUndefined();
+    const other = await k.spawn("Other", "read");
+    expect(other.state).toBe("running");
   } finally { k.hub.shutdown.abort(); await loop; }
 });

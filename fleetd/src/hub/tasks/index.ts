@@ -759,6 +759,8 @@ export class Tasks {
     const { task } = stored;
     if (task.kind !== "review" || task.screens || this.ports.exactReview?.(machine) !== false) return;
     if (!this.db.query("SELECT 1 FROM review_tasks WHERE task_id = ? AND role = 'reviewer'").get(task.taskId)) return;
+    // A claim queued or granted earlier would otherwise hold the slot until the update.
+    slots(this.hub).release(task.taskId);
     return this.queue(stored, "update", `Waiting for a node update on ${machine} to run the assigned reviewer. Run fleetd update there; review resumes automatically.`);
   }
 
@@ -964,10 +966,7 @@ export class Tasks {
       }
       // The node might have been replaced by an older one during launch preparation.
       const waiting = this.waitForReviewUpdate(stored, machine);
-      if (waiting) {
-        slots(this.hub).release(task.taskId);
-        return waiting;
-      }
+      if (waiting) return waiting;
       // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over.
       if (continuing && started.message.includes(RESUME_REFUSED)) return this.refused(stored, started.message, fromQueue);
       // Its person's sign-in was removed and the workspace's key isn't its to go on on, or the workspace's key isn't on

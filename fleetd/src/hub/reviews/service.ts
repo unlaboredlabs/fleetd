@@ -363,10 +363,12 @@ export class Reviews implements ReviewGate {
     const slots = roster(replacement ?? previous?.slots ?? mandated ?? this.host.assignedReviewers?.(change) ?? []);
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
-    const old = this.db.query<{task_id:string},[string]>(
-      "SELECT task_id FROM review_tasks WHERE change_id = ? AND role NOT IN ('resolved','superseded')").all(change.changeId);
+    // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
+    const retired = reopened ? [change.changeId, reopened] : [change.changeId];
+    const old = retired.flatMap(id => this.db.query<{task_id:string},[string]>(
+      "SELECT task_id FROM review_tasks WHERE change_id = ? AND role NOT IN ('resolved','superseded')").all(id));
     this.db.transaction(() => {
-      this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND role != 'resolved'").run(change.changeId);
+      for (const id of retired) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND role != 'resolved'").run(id);
       this.save(change, run);
       if (reopened && earlier.length) {
         // Keep the unresolved review's round numbers and active hold. Never copy a merge
