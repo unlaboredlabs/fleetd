@@ -139,8 +139,8 @@ test("agents can collaborate within an account and on shared work without steeri
   turnFor(k.hub, bot, bo);
   const distinct = await another(k.open());
   const dm = (from: Task, to: Task) => k.callLead({ op: "agent_message", to: [to.taskId], text: "Review the report" }, from.threadRef!.threadId);
-  expect(await dm(peer, k.task)).toMatchObject({ result: { to: [{ outcome: "delivered" }] } });
-  expect(await dm(distinct, shared)).toMatchObject({ result: { to: [{ outcome: "delivered" }] } });
+  expect(await dm(peer, k.task)).toMatchObject({ result: { to: [{ outcome: "queued" }] } });
+  expect(await dm(distinct, shared)).toMatchObject({ result: { to: [{ outcome: "queued" }] } });
   expect(await dm(distinct, k.task)).toMatchObject({ result: { to: [{ outcome: "refused" }] } });
   expect(k.sent).toEqual([k.task.threadRef!.threadId, shared.threadRef!.threadId]);
 });

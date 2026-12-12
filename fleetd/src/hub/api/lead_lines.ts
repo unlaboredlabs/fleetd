@@ -36,7 +36,7 @@ export type Trigger =
   | { kind: "intent"; workstreamId: WorkstreamId; text: string }
   /** `fold`: lines with the same fold say one thing's newest state (a task's turn end or result), so a later one
    * replaces any still held or pending for the lead. */
-  | { kind: "line"; line: LineKind; text: string; fold?: string; workstreamId?: WorkstreamId; verifiedRequest?: true };
+  | { kind: "line"; line: LineKind; text: string; fold?: string; workstreamId?: WorkstreamId; verifiedRequest?: true; ask?: { taskId: string; questionId: string } };
 
 export type LeadWakes = {
   /** Wakes the project's lead with `trigger` (a quiet one rides along with the next wake). */

@@ -116,6 +116,8 @@ export class MacSims {
   screens: SimScreens | undefined;
   /** How many at once the machine's screens settings say, as the hub's last `mac_call` carried it. */
   cap: number | undefined;
+  /** Whether the agents' Mac has disk space for speculative boots. An admitted start still gets its clone. */
+  diskRoom: () => boolean = () => true;
   /** The agents whose start took its turn and is getting them a simulator, not yet held: each counts in the Mac's at
    * once, since one made from nothing (`--device`) boots for a minute or two before it is held. */
   private readonly starting = new Set<string>();
@@ -136,8 +138,8 @@ export class MacSims {
   ) {
     this.helpers = new Helpers(home);
     // The warm clones are of the Mac's simulators at once: they boot only while there is room for them beside those
-    // held and those being lent, and none boots ahead of a start while the Mac is short of memory.
-    simulators.room = (pooled, ahead) => this.inUse() + pooled <= this.budget() && (!ahead || this.pressure() < PRESSURE_SHED);
+    // held and those being lent, and none boots ahead of a start while the Mac is short of memory or disk.
+    simulators.room = (pooled, ahead) => this.inUse() + pooled <= this.budget() && (!ahead || (this.diskRoom() && this.pressure() < PRESSURE_SHED));
   }
 
   /** The Mac's simulators agents have: held, or being lent now. */
@@ -316,8 +318,8 @@ export class MacSims {
 
   /**
    * Holds the Mac to its budget, at every sweep: warm clones (or boots under way) go, the one wanted least first, while
-   * those held and being lent fill the budget (the cap lowered, a person's simulator ahead of agents), every one of
-   * them while macOS says its memory is under pressure (PRESSURE_SHED), and a simulator booted in the node's
+   * those held and being lent fill the budget (the cap lowered, a person's simulator ahead of agents). Under memory
+   * or disk pressure only clones a start waits for stay in the pool. A simulator booted in the node's
    * set, or one of the node's clones booted in the default set, that is none of fleetd's now (a clone whose delete
    * failed, one an ended task's node left, one another process booted in the node's set) is shut down and deleted once
    * two sweeps in a row found it. A simulator an agent holds is never touched, nor one in the default set that isn't
@@ -329,7 +331,7 @@ export class MacSims {
       await this.simulators.shed();
       if (this.simulators.pooled() >= n) break;
     }
-    // Then those beyond the pool's plan: under memory pressure every one no start waits for.
+    // Then those beyond the pool's plan: under memory or disk pressure every one no start waits for.
     for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
     const sets = new Map<string, Simctl>();
     try {

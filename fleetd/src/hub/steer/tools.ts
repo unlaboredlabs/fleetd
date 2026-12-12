@@ -51,6 +51,7 @@ export function register(tools: Registry): void {
     }
     const steer = await send(hub, { kind: "human", caller }, {
       target: input.target,
+      ...(input.answerTo !== undefined ? { answerTo: input.answerTo } : {}),
       text: input.text,
       mode: input.mode ?? "queue",
       refs,

@@ -14,6 +14,7 @@ import { events } from "../store/events.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { steerTasks } from "./index.ts";
+import * as steers from "./store.ts";
 
 /** The most recipients one agent's messages reach in a minute: room for any real exchange, a stop for a loop. */
 export const PER_MINUTE = 20;
@@ -83,7 +84,6 @@ export async function sendMessage(hub: Hub, deliver: Send, askedAt: AskedAt, fro
       next: `${id} is up as a note to the bot: its agents (reviews aside) see it at the top of \`agents\` while you are live, a day at most. It wakes nobody: write to an agent by id when it must act on it. Carry on.`,
     };
   }
-  const recipients: AgentMessageRecipient[] = [];
   for (const [pos, taskId] of ids.entries()) {
     const found = TaskRecords.get(c, taskId)?.task;
     const before = found && sameRef(found.projectRef, r) ? found : undefined;
@@ -93,24 +93,24 @@ export async function sendMessage(hub: Hub, deliver: Send, askedAt: AskedAt, fro
     let detail: string | undefined;
     let at: number | undefined = now;
     try {
-      const steer = await deliver(from, id, taskId, text, `${id}:${taskId}`);
+      const sent = await deliver(from, id, taskId, text, `${id}:${taskId}`);
+      // A receipt can precede this recipient row. Read its persisted stage after the last await.
+      const steer = steers.get(hub.db, sent.id)?.steer ?? sent;
       steerN = Number(steer.id.slice(1));
-      if (steer.held === true) {
+      const receipt = receiptOf(steer, now);
+      if (receipt?.outcome === "refused") {
+        outcome = receipt.outcome;
+        detail = receipt.detail;
+      } else if (steer.held === true) {
         // Done in an open order, it is woken with this soon, batched; one that failed is not.
         outcome = before?.state === "queued" ? "held" : steerTasks(hub).wakeDue(taskId) ? "woke" : "not_woken";
         detail = steer.detail;
       } else if (before !== undefined && before.state !== "running") {
         outcome = "woke";
-        const ask = asked === undefined ? askAnswered(hub.db, taskId, from.taskId, id) : undefined;
-        detail =
-          asked !== undefined
-            ? `it answers what ${taskId} asked at ${hhmm(asked)}`
-            : ask !== undefined
-              ? `it answers what ${taskId} asked you in M${ask}`
-              : `it answers what ${taskId} asked`;
+        detail = asked !== undefined ? `${taskId} continued while waiting for its lead` : `${taskId} continued with your message`;
       } else {
-        outcome = "delivered";
-        at = undefined;
+        outcome = receipt?.outcome ?? "queued";
+        at = receipt?.at;
       }
     } catch (error) {
       outcome = "refused";
@@ -119,14 +119,9 @@ export async function sendMessage(hub: Hub, deliver: Send, askedAt: AskedAt, fro
     c.query(
       `INSERT INTO agent_message_to (message_n, pos, task_id, title, steer_n, outcome, at_ms, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(n, pos, taskId, before?.title ?? null, steerN ?? null, outcome, at ?? null, detail ?? null);
-    recipients.push({
-      taskId,
-      ...(before !== undefined ? { title: before.title } : {}),
-      outcome,
-      ...(at !== undefined ? { at: isoMs(at) } : {}),
-      ...(detail !== undefined ? { detail } : {}),
-    });
   }
+  // An earlier recipient may have received it while we were sending to a later one.
+  const recipients = get(hub.db, n)!.message.to;
   emit(hub, "agent.messaged", r, id, from.taskId, recipients, text);
   tellLead(hub, r, id, from.taskId, recipients, text);
   return { messageId: id, to: recipients, next: next(id, recipients) };
@@ -200,19 +195,21 @@ function next(id: string, to: AgentMessageRecipient[]): string {
   const lines = to.map((r) => {
     const t = r.taskId;
     switch (r.outcome) {
+      case "queued":
+        return `${t}: queued, awaiting a delivery receipt.`;
       case "delivered":
-        return `${t} takes it at its next tool boundary.`;
+        return `${t}'s run received it. This does not confirm it was read.`;
       case "held":
         return `${t} hasn't started yet, and gets it when it does.`;
       case "woke":
-        return r.detail === undefined || r.detail.startsWith("it answers") ? `${t} was waiting for an answer, and this continues it.` : `${r.detail}.`;
+        return `${r.detail ?? `${t} continued with your message`}.`;
       case "not_woken":
         return `${r.detail ?? `${t} has ended and isn't woken by agents`}. If you need ${t} now, ask your lead with ask_lead.`;
       default:
         return `${t} didn't get it: ${r.detail ?? "refused"}`;
     }
   });
-  return `${id} sent. ${lines.join(" ")} Replies, if any, arrive as messages: carry on.`;
+  return `${id}: ${lines.join(" ")} Replies, if any, arrive as messages: carry on.`;
 }
 
 /** The lead's quiet copy, with its next wake. */
@@ -238,6 +235,23 @@ function emit(hub: Hub, type: HubEventType, r: ProjectRef, id: string, from: str
   }
 }
 
+/** A delivery receipt belongs to a run. It does not imply the model read the message. */
+function receiptOf(steer: Steer, now: number): { outcome: "delivered" | "refused"; at: number; detail?: string } | undefined {
+  switch (steer.stage) {
+    case "delivered":
+    case "acknowledged":
+    case "unacknowledged":
+      if (steer.deliveredAt === undefined || (steer.stage === "unacknowledged" && !steer.seenAt)) {
+        return { outcome: "refused", at: now, detail: "the run ended without confirming delivery" };
+      }
+      return { outcome: "delivered", at: parseMs(steer.deliveredAt) ?? now };
+    case "failed":
+    case "expired":
+    case "withdrawn":
+      return { outcome: "refused", at: now, detail: steer.detail ?? steer.stage };
+  }
+}
+
 /** A recipient's steer moved: taken in, it is delivered (a woken one stays woke); one that failed or expired was never
  * sent. A change is an `agent.message_updated` with every recipient as it stands. */
 export function onSteer(hub: Hub, steer: Steer): void {
@@ -249,29 +263,9 @@ export function onSteer(hub: Hub, steer: Steer): void {
     )
     .get(steerN);
   if (!row) return;
-  const now = nowMs(hub.clock);
-  let outcome: AgentMessageOutcome;
-  let detail: string | null = null;
-  let at: number;
-  switch (steer.stage) {
-    case "delivered":
-    case "acknowledged":
-    case "unacknowledged":
-      if (row.outcome === "woke" || (row.outcome === "delivered" && row.at_ms !== null)) return;
-      outcome = "delivered";
-      at = (steer.deliveredAt !== undefined ? parseMs(steer.deliveredAt) : undefined) ?? now;
-      break;
-    case "failed":
-    case "expired":
-    case "withdrawn":
-      if (row.outcome === "refused") return;
-      outcome = "refused";
-      detail = steer.detail ?? steer.stage;
-      at = now;
-      break;
-    default:
-      return;
-  }
+  const receipt = receiptOf(steer, nowMs(hub.clock));
+  if (!receipt || (receipt.outcome === "delivered" && row.outcome === "woke") || (row.outcome === receipt.outcome && row.at_ms !== null)) return;
+  const { outcome, at, detail = null } = receipt;
   try {
     c.query("UPDATE agent_message_to SET outcome = ?, at_ms = ?, detail = ? WHERE message_n = ? AND pos = ?").run(outcome, at, detail, row.message_n, row.pos);
   } catch (error) {

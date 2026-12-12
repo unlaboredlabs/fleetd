@@ -11,6 +11,9 @@ test("a launch's call names its session and run from the request, so a retry is 
   expect(call.runId).toBe(uuidFrom("run\nm1\nr1"));
   expect(call).toMatchObject({ projectId: "p", title: "Do it", runner: "claude", profile: "high", workspace: { type: "root" }, role: "plain" });
   expect(call.exactReview).toBeUndefined();
+  expect(call.steer).toBeUndefined();
+  const steer = { id: "S2", riders: ["S1"] };
+  expect(launchCall("m1", input, { steer }, got)).toMatchObject({ sessionId: call.sessionId, runId: call.runId, steer });
   expect(launchCall("m1", input, { exactReview: true, model: ["chosen", "high"] }, got)).toMatchObject({ exactReview: true, model: "chosen", effort: "high" });
   expect(call.allowedTools).toEqual(["Bash"]);
   expect(call.disallowedTools).toEqual(["WebFetch"]);

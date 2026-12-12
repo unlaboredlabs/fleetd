@@ -301,8 +301,8 @@ export const taskPrSkippedLines = (taskId: string, why: string) => renderEvent({
 export const taskPrLines = (taskId: string, prUrl: string) => renderEvent({ kind: "agent_pr", task: taskId, prUrl });
 
 /** The lead's event line for a task waiting on input: its question, inline. */
-export const taskWaitingLines = (taskId: string, title: string, question: string) =>
-  renderEvent({ kind: "agent_waiting", task: taskId, title, question });
+export const taskWaitingLines = (taskId: string, title: string, question: string, questionId?: string) =>
+  renderEvent({ kind: "agent_waiting", task: taskId, title, question, ...(questionId ? { questionId } : {}) });
 
 /** A done task's armed Monitors, off its thread: their descriptions (none from an older node) and the latest deadline. */
 export type MonitorWait = { watching: string[]; until: string };

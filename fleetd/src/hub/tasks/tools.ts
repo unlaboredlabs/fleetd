@@ -16,6 +16,7 @@ import { nowMs } from "../store/time.ts";
 import type { Task, TodoItem } from "../../shared/contracts.ts";
 import { tasks } from "./index.ts";
 import { TaskRecords } from "./records.ts";
+import { effortOf, levelOn } from "../orders/cards.ts";
 
 /** How long a stopped agent ran: "40s", "1m 12s", "2h 5m". */
 export function ranFor(ms: number): string {
@@ -63,15 +64,18 @@ export function register(tools: Registry): void {
     const next = task.threadRef
       ? `Read its transcript with thread_tail (machineId ${task.threadRef.machineId}, threadId ${task.threadRef.threadId}).`
       : `${task.taskId} has not started${task.queuedReason !== undefined ? `: ${task.queuedReason}` : ""}.`;
-    if (task.kind === "review" && task.threadRef) {
-      // A retry can leave several threads and reports. Only this execution identifies the final run;
-      // old verdicts sometimes stored the configured profile's model rather than the runner's.
+    if (task.threadRef) {
+      // What the agent ran with is its execution's, never today's profile. A review's retry can leave several threads
+      // and reports: only this execution identifies the final run; old verdicts sometimes stored the configured
+      // profile's model rather than the runner's.
       const thread = store(hub).threadGet(task.threadRef)?.thread;
       if (thread?.model) {
         task.model = thread.model;
         task.modelName = shortName(thread.model);
       }
-      if (thread?.effort) task.effort = thread.effort;
+      // The level it thought at on that model, as its lane shows it (levelOn).
+      const level = levelOn(thread?.model || undefined, effortOf(thread?.effort));
+      if (level !== undefined) task.effort = level;
     }
     return { task, next };
   });

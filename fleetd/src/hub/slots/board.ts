@@ -180,6 +180,7 @@ export class Board {
   private hosted_: Limit[] = [];
   /** What runs where's Linux machine: `ours_first`, `ours_only`, or a provider's id (that provider only). */
   private linux_ = "ours_first";
+  private remoteCheckouts = false;
   /** Each bot's pick of its agents' computer; a bot with none is placed as above. */
   private computers: [ProjectRef, ComputerPick][] = [];
 
@@ -257,6 +258,16 @@ export class Board {
     this.hosted_ = limits.map((l) => ({ ...l }));
     this.linux_ = linux;
     return JSON.stringify([this.hosted_, this.linux_]) !== before;
+  }
+
+  /** Set on a cloud board before evaluation when provider jobs check out on a separate runner. By default the
+   * node makes a worktree even for a hosted box, so both places need space on the machine. */
+  setRemoteCheckouts(on: boolean): void {
+    this.remoteCheckouts = on;
+  }
+
+  private needsDisk(place: string): boolean {
+    return place === LOCAL || !this.remoteCheckouts;
   }
 
   /** The providers the Linux machine places agents in, in order: every connected one for `ours_first`, none for
@@ -425,8 +436,10 @@ export class Board {
     // Else where the Linux machine says: where it ran last while that has room, the machine's own slots, the providers.
     const picked = this.picked();
     if (c.place && c.place !== LOCAL && picked.some((l) => l.provider === c.place) && hostedFree(c.place)) return c.place;
-    if (localFree && this.oursPicked()) return LOCAL;
-    return picked.find((l) => hostedFree(l.provider))?.provider;
+    const own = localFree && this.oursPicked();
+    if (own && (!this.remoteCheckouts || c.threadId !== undefined || this.diskRoom(m) !== 0)) return LOCAL;
+    // If no separate runner fits, keep the local candidate so block() reports disk, not a full machine.
+    return picked.find((l) => hostedFree(l.provider))?.provider ?? (own ? LOCAL : undefined);
   }
 
   /** The claim's place (LOCAL or a provider), or undefined while it holds no slot. */
@@ -594,8 +607,9 @@ export class Board {
     const [used, , running] = this.held(r, m);
     if (this.cap_ !== undefined && used >= this.cap_) return "fleet";
     if (!this.runsAgents(m)) return "no_agents";
-    if (this.freePlace({ ...c, projectRef: r }, m) === undefined) return "machine";
-    if (fresh && this.diskRoom(m) === 0) return "disk";
+    const place = this.freePlace({ ...c, projectRef: r }, m);
+    if (place === undefined) return "machine";
+    if (fresh && this.needsDisk(place) && this.diskRoom(m) === 0) return "disk";
     if (running >= this.maxOn(r, m)) return "project";
     return undefined;
   }
@@ -658,10 +672,13 @@ export class Board {
   }
 
   /** The narrowest limit the project's tasks on machine `m` wait behind now. */
-  private limit(r: ProjectRef, m: MachineId): Wait | undefined {
+  private limit(c: Claim): Wait | undefined {
+    const r = c.projectRef;
+    const m = claimMachine(c);
     const [used, , running] = this.held(r, m);
     if (running >= this.maxOn(r, m)) return "project";
-    if (this.freePlace({ hostable: true, projectRef: r }, m) === undefined || this.diskRoom(m) === 0) return "machine";
+    const place = this.freePlace(c, m);
+    if (place === undefined || (c.threadId === undefined && this.needsDisk(place) && this.diskRoom(m) === 0)) return "machine";
     if (this.cap_ !== undefined && used >= this.cap_) return "fleet";
     return undefined;
   }
@@ -669,17 +686,23 @@ export class Board {
   /** How many more of the project's tasks could start now on its own machine. */
   room(r: ProjectRef): number {
     const m = r.machineId;
-    const [used, onMachine, running] = this.held(r, m);
+    const [used, , running] = this.held(r, m);
     const fleet = this.cap_ === undefined ? Infinity : this.cap_ - used;
     const disk = this.diskRoom(m) ?? Infinity;
-    return Math.max(Math.min(fleet, this.machineCap(m) - onMachine, disk, this.maxOn(r, m) - running), 0);
+    const pick = this.computerOf(r);
+    const own = !pick && this.oursPicked() ? Math.max(this.ownCap(m) - this.localHeld(m), 0) : 0;
+    const providers = pick ? this.hosted_.filter((l) => l.provider === pick.kind) : this.picked();
+    const hosted = providers.filter((l) => this.canHost(m, l.provider))
+      .reduce((n, l) => n + Math.max(l.max - this.hostedUse(l.provider), 0), 0);
+    const available = this.remoteCheckouts ? Math.min(own, disk) + hosted : Math.min(own + hosted, disk);
+    return Math.max(Math.min(fleet, available, this.maxOn(r, m) - running), 0);
   }
 
   /** The queued holder's place in line, from 1, among the claims it shares its narrowest limit with. */
   position(holder: string): number | undefined {
     const c = this.claims_[this.idx(holder)];
     if (!c || c.state !== "queued") return undefined;
-    const limit = this.limit(c.projectRef, claimMachine(c));
+    const limit = this.limit(c);
     const before = (x: Claim) => rank(x.priority) < rank(c.priority) || (x.priority === c.priority && x.order < c.order);
     const ahead = this.claims_.filter((x) => {
       if (x.state !== "queued" || !before(x)) return false;
@@ -719,7 +742,7 @@ export class Board {
     c.place = this.freePlace(c, claimMachine(c)) ?? LOCAL;
     c.state = "held";
     this.stamp(c);
-    if (c.threadId === undefined) this.starts.push([c.holder, claimMachine(c), this.nowMs]);
+    if (c.threadId === undefined && this.needsDisk(c.place)) this.starts.push([c.holder, claimMachine(c), this.nowMs]);
     this.save(i);
   }
 

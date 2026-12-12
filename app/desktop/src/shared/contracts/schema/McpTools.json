@@ -303,8 +303,13 @@
       "description": "Where an agent message stands for one recipient.",
       "oneOf": [
         {
+          "const": "queued",
+          "description": "Awaiting a receipt from the recipient's run; no `at` yet.",
+          "type": "string"
+        },
+        {
           "const": "delivered",
-          "description": "Sent to a running agent, which takes it at its next tool boundary; `at` once its claude took it in.",
+          "description": "The recipient's run reported delivery. This is not a read receipt.",
           "type": "string"
         },
         {
@@ -334,7 +339,7 @@
       "properties": {
         "at": {
           "$ref": "defs.json#/$defs/Timestamp",
-          "description": "When the outcome last changed: delivered once its claude took it in, held or woke when sent."
+          "description": "Absent while queued. Delivery records a run receipt, not a read; held or woke records the wake decision."
         },
         "detail": {
           "description": "Plain words on it: \"T12 has finished and isn't waiting on T9\", \"it answers what T12 asked\", why it was refused.",
@@ -22615,6 +22620,12 @@
     },
     "SteerSendInput": {
       "properties": {
+        "answerTo": {
+          "description": "The questionId from ask_lead when answering that question. Omit for an ordinary message.",
+          "minLength": 1,
+          "maxLength": 100,
+          "type": "string"
+        },
         "attachments": {
           "items": {
             "$ref": "defs.json#/$defs/AttachmentId"
