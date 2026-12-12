@@ -3,7 +3,7 @@
 // a budget, system and approval lines one short line each, a fleetd-block as its kind and caption), which of the
 // person's messages no answer follows, and the last line of a session started again with no wake behind it.
 import type { ChatItem, ChatMessage } from "../../shared/contracts.ts";
-import { answering } from "../chat/answers.ts";
+import { openIds } from "../chat/answers.ts";
 import { blockWords } from "../chat/find_rules.ts";
 import { personalMemory } from "../chat/rules.ts";
 import { clip, oneLine } from "./text.ts";
@@ -34,29 +34,8 @@ export const STARTED_AGAIN =
 export const STARTED_AGAIN_UNANSWERED =
   "This is your session starting again, and the one before it stopped before it answered the person: their messages marked unanswered above still wait for your answer, so answer them now. The other chat messages above were already seen and handled. The state and any orders waiting above still stand: act on them, and never write a message for the person.";
 
-/**
- * The ids of the person's messages no lead answer covers, of `messages` newest first. A lead message lands only from a
- * completed turn (a stopped or failed one posts none), so these are what the person wrote since the lead last answered.
- * A reply that names the messages it answers (`addressed`, `[m12]`) answers those and what came before the newest of
- * them, never a message the person wrote after: a reply to an earlier question doesn't close a newer one, however
- * many replies in a row name only the earlier one. The walk stops at the newest message a reply named, or at a reply
- * with no ids at all (it answers all before it); one that names none (`[]`, a check-in offer) is passed over. An older
- * message the lead already answered doesn't come back as new.
- */
-export function unanswered(messages: readonly ChatMessage[]): Set<string> {
-  const out = new Set<string>();
-  const named = new Set<string>();
-  for (const m of messages) {
-    if (m.author === "human") {
-      if (named.has(m.messageId)) break;
-      out.add(m.messageId);
-    } else if (answering(m)) {
-      if (m.addressed === undefined) break;
-      for (const id of m.addressed) named.add(id);
-    }
-  }
-  return out;
-}
+/** The ids of the person's messages no lead answer covers, of `messages` newest first (answers.ts `openIds`). */
+export const unanswered = (messages: readonly ChatMessage[]): Set<string> => openIds(messages);
 
 /** A fleetd-block as the recap says it: `[kind: caption]`, an ask with its options. */
 function blockLine(json: string): string {

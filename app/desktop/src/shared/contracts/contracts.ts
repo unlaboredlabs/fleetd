@@ -2721,8 +2721,8 @@ export type ChatMessage = {
   /**
    * The person's messages a final lead message answers: the ids (`[m12]`) its bubbles of words open with, each once, in
    * order; empty for one that names none (blocks alone, a check-in offer). It answers these alone. One naming none
-   * written before the person's newest messages reached its turn (held, or waiting behind it) answers the newest one
-   * that had, or none. Absent, it answers what the person last said before it.
+   * answers, of the person's messages since the lead's last answer, the one that had reached its turn (not held or
+   * waiting behind it); when several had, none of them. Absent, it answers what the person last said before it.
    */
   addressed?: string[];
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
