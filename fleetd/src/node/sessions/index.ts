@@ -500,6 +500,7 @@ type Change = {
   row: SessionRow;
   runs: RunInfo[];
   events: ThreadEvent[];
+  steers: Steers;
   at: string;
   announce: boolean;
 };
@@ -549,15 +550,15 @@ export class SessionService {
   #settingUp = new Map<string, Promise<boolean>>();
   /** Ends a session's running setup (its command killed), and the run it is for: only that run's interrupt ends it. */
   #setupCancel = new Map<string, { runId: string; abort: AbortController }>();
-  /** Node retries done per run; a run in here outlives an exit nobody asked for. */
+  /** Node retries done per run. */
   #retries = new Map<string, number>();
+  /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
+  #dispatching = new Set<string>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
    * standing rules at the head of the message it starts with instead. */
   #noPromptFile = false;
-  /** Tagged sends (steers), until their receipt is final; each receipt goes on the machine stream. */
-  readonly #steers = new Steers((receipt) => this.#machine(this.store.appendEvent({ type: "steer", ...receipt })));
   /** Mode-`now` sends waiting on claude's answer to their stop, by run id. */
   #sendNowWaiters = new Map<string, (outcome: string) => void>();
   /** Withdraws waiting on claude's answer, by run id. */
@@ -681,7 +682,13 @@ export class SessionService {
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
-    void this.#pump(id, live, row.summary.activeRunId);
+    // A previous run may still be in backoff. It is active in the summary, but it does not own
+    // the host's next text. Resume each delayed retry only if it hasn't been dispatched yet.
+    for (const wait of row.local.retryWaits ?? []) {
+      this.#retries.set(wait.runId, wait.attempt);
+      this.#resend(id, wait.runId, Math.max(0, wait.atMs - Date.now()), wait.unread);
+    }
+    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId);
     this.update(id, () => {});
   }
 
@@ -701,10 +708,19 @@ export class SessionService {
     return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set() };
   }
 
+  /** The original user message stays unchanged for deduplication. A known-unread retry also
+   * needs every input the node attached to it, with the original tags still bound to that run. */
+  #unreadInput(id: string, runId: string): string | undefined {
+    return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
+  }
+
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
-    const text = this.store.message(id, run.id)?.text;
-    if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+    const text = this.#unreadInput(id, run.id);
+    if (text) {
+      c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+      c.steers.hold(run.id);
+    }
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -900,11 +916,14 @@ export class SessionService {
   update<R>(id: string, f: (c: Change) => R): R {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
+    const receipts: MachineEventFrame[] = [];
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
       const runs = this.store.runs(id);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
-      const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
+      // The receipt log and the pending tags advance together. An adopting node sees both or neither.
+      const steers = new Steers((r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), row.local.steerTracks);
+      const c: Change = { row, runs, events: [], steers, at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
       // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
@@ -928,8 +947,20 @@ export class SessionService {
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
-      if (changed.length && (row.local.queuedSteers || row.local.retryAliases)) {
+      for (const r of changed) if (!isActive(r.status)) steers.ended(r.id, r.status === "completed", r.failure?.message);
+      if (steers.tracks.length) row.local.steerTracks = steers.tracks;
+      else delete row.local.steerTracks;
+      if (changed.length && row.local.carriedInputs) {
+        row.local.carriedInputs = row.local.carriedInputs.filter((input) => !changed.some((r) => r.id === input.runId && r.status !== "queued" && r.status !== "starting"));
+        if (!row.local.carriedInputs.length) delete row.local.carriedInputs;
+      }
+      if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        if (row.local.pumpRunId && !active.has(row.local.pumpRunId)) delete row.local.pumpRunId;
+        if (row.local.retryWaits) row.local.retryWaits = row.local.retryWaits.filter((w) => active.has(w.runId));
+        if (!row.local.retryWaits?.length) delete row.local.retryWaits;
+        const stop = row.local.stoppedFor;
+        if (stop && (!active.has(stop.run) || !active.has(stop.next))) delete row.local.stoppedFor;
         if (row.local.queuedSteers) row.local.queuedSteers = row.local.queuedSteers.filter((id) => active.has(id));
         if (row.local.retryAliases) row.local.retryAliases = row.local.retryAliases.filter(([, id]) => active.has(id));
         if (!row.local.queuedSteers?.length) delete row.local.queuedSteers;
@@ -943,6 +974,7 @@ export class SessionService {
       const held = progress && !quiet && Date.now() - (this.#announced.get(id) ?? 0) < PROGRESS_EVERY_MS;
       return { c, out, changed, frame: this.store.commit(c.row, changed, !quiet && !held) };
     });
+    for (const receipt of receipts) this.#machine(receipt);
     for (const e of c.events) this.#thread(id, e);
     for (const r of changed) this.#thread(id, { type: "run", ...r });
     if (frame) this.#machine(frame);
@@ -1634,6 +1666,7 @@ export class SessionService {
       const queued = c.runs.some((r) => isActive(r.status));
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
+      if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       return { queued };
     });
@@ -1644,7 +1677,6 @@ export class SessionService {
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
-    if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) this.#steers.track(id, runId, steerId, recorded.queued);
     // The worktree is still being set up: the message goes once that has ended and the brief has gone.
     const settingUp = this.#settingUp.get(id);
     if (settingUp) {
@@ -1653,7 +1685,6 @@ export class SessionService {
         else {
           const why = "the session did not start: its worktree setup failed or was stopped";
           this.#failRun(id, runId, "other", why);
-          this.#steers.failed(runId, why);
         }
       });
       return recorded.queued;
@@ -1675,7 +1706,6 @@ export class SessionService {
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
         this.#failRun(id, runId, failureOf(error), message);
-        this.#steers.failed(runId, message);
         throw error;
       }
     };
@@ -1798,7 +1828,7 @@ export class SessionService {
   /** `unsent`: what a `sandbox` failure kept for claude's next start, else the run's own message. */
   #failRun(id: string, runId: string, cls: FailureClass, message: string, unsent?: string): void {
     try {
-      const text = cls === "sandbox" ? (unsent ?? this.store.message(id, runId)?.text) : undefined;
+      const text = cls === "sandbox" ? (unsent ?? this.#unreadInput(id, runId)) : undefined;
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
@@ -1809,26 +1839,41 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls !== "sandbox") return;
-        if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+        if (text) {
+          c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+          c.steers.hold(run.id);
+        }
         if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
   }
 
-  async #dispatch(id: string, command: SessionCommand, alias?: [uuid: string, runId: string]): Promise<void> {
-    const [live, note] = await this.#ensureLive(id);
+  async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string]): Promise<void> {
+    const runId = alias?.[1] ?? command.Send.run_id;
+    this.#dispatching.add(runId);
+    const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
     live.lastActive = Date.now();
     if (alias) {
       live.aliases.set(alias[0], alias[1]);
-      this.update(id, (c) => void (c.row.local.retryAliases ??= []).push(alias));
+      this.update(id, (c) => {
+        (c.row.local.retryAliases ??= []).push(alias);
+        if (c.row.local.retryWaits) c.row.local.retryWaits = c.row.local.retryWaits.filter((w) => w.runId !== alias[1]);
+      });
     }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
-    const unsent = typeof command === "object" && "Send" in command ? (this.store.session(id)?.local.unsent ?? []) : [];
+    const unsent = this.store.session(id)?.local.unsent ?? [];
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
-    const sent = ahead.length && typeof command === "object" && "Send" in command ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
+    const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
-    if (unsent.length) this.update(id, (c) => void delete c.row.local.unsent);
+    if (unsent.length) {
+      this.update(id, (c) => {
+        c.steers.carry(runId);
+        const text = [...unsent, command.Send.text].join("\n\n");
+        c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
+        delete c.row.local.unsent;
+      });
+    }
   }
 
   /** The fleetd run id of claude's user-message uuid. */
@@ -1880,10 +1925,7 @@ export class SessionService {
     }
     // A worktree that is gone (a crash, a stop that removed it, a person) comes back first, at the same path.
     const [recreated, rebuilt] = await this.#restoreWorktree(id, row);
-    if (recreated) {
-      const frame = this.store.commit(row, [], true);
-      if (frame) this.#machine(frame);
-    }
+    if (recreated) this.#saveWorktree(row);
     stages.done("worktree");
     if (!existsSync(row.local.cwd)) throw invalid(`the session's workspace ${row.local.cwd} is missing`);
     // A GitHub repo added after this machine joined without gh: the agent's gh (order_token.ts) needs one to run, so its
@@ -1968,12 +2010,19 @@ export class SessionService {
       throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`);
     }
     stages.done("session host");
-    row.local.started = true;
-    row.local.pid = link.pid;
+    // A send may have queued during startup. Commit only this spawn's fields onto the current row.
+    const latest = this.#session(id);
+    latest.local.started = true;
+    latest.local.pid = link.pid;
     const start = startOf(link.pid);
-    if (start !== undefined) row.local.pidStart = String(start);
-    this.store.commit(row, [], false);
-    const live = this.#newLive(link, this.#secrets(row));
+    if (start !== undefined) latest.local.pidStart = String(start);
+    else delete latest.local.pidStart;
+    for (const key of ["mcpSkipped", "mcpChange", "mcpSkippedAt"] as const) {
+      if (row.summary[key] === undefined) delete latest.summary[key];
+      else Object.assign(latest.summary, { [key]: row.summary[key] });
+    }
+    this.store.commit(latest, [], false);
+    const live = this.#newLive(link, this.#secrets(latest));
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
@@ -2410,8 +2459,9 @@ export class SessionService {
             secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
             live.ending = undefined;
-            this.#steers.delivered(started, false);
             this.update(id, (c) => {
+              c.row.local.pumpRunId = started;
+              c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
               // A turn claude started by itself (a Monitor's notice): a run of the session's from here.
               if (!run) {
@@ -2437,19 +2487,19 @@ export class SessionService {
           case "Joined":
             this.update(id, (c) => {
               const joined = this.#resolve(live, body.run_id);
+              c.steers.started(joined, runId ?? joined, false);
               const run = c.runs.find((r) => r.id === joined);
               if (run && (run.status === "queued" || run.status === "starting")) {
                 run.status = "running";
                 run.startedAt ??= c.at;
               }
             });
-            this.#steers.delivered(this.#resolve(live, body.run_id), true);
             break;
           case "AssistantText":
             if (delta?.messageId === body.message_id) delta = undefined;
-            this.#steers.text(id, body.message_id, body.text);
             this.update(id, (c) => {
               const prior = this.store.message(id, body.message_id);
+              if (!prior || prior.runId === runId) c.steers.text(runId, body.message_id, body.text);
               const message: ThreadMessage = prior
                 ? { ...prior, text: `${prior.text}\n\n${body.text}` }
                 : { id: body.message_id, ...(runId ? { runId } : {}), role: "assistant", text: body.text, createdAt: c.at };
@@ -2505,19 +2555,21 @@ export class SessionService {
             // A call cut off with its run never reports its end.
             live.tools.clear();
             this.#runEnded(id, live, ended, body.outcome, body.usage, body.untold_watches ?? [], body.tool_calls);
-            // A run the node retries stays active: its steers wait for the retry.
-            if (!this.store.runs(id).some((r) => r.id === ended && isActive(r.status)))
-              this.#steers.ended(ended, typeof body.outcome === "object" && "Failed" in body.outcome ? body.outcome.Failed.message : undefined);
             break;
           }
           case "Seen":
-            this.#steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r)));
+            if (this.store.session(id)?.local.steerTracks) this.update(id, (c) => c.steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r))));
             break;
           case "SendNow": {
             const run = this.#resolve(live, body.run_id);
+            // Commit before acknowledging the receipt: a replacement node may see only RunEnded.
+            if (body.outcome === "stopped" && runId) {
+              const stop = { run: runId, next: run };
+              this.update(id, (c) => void (c.row.local.stoppedFor = stop));
+            }
             this.#sendNowWaiters.get(run)?.(body.outcome);
             this.#sendNowWaiters.delete(run);
-            this.#steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined);
+            this.update(id, (c) => c.steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined));
             break;
           }
           case "Usage":
@@ -2547,7 +2599,7 @@ export class SessionService {
             if (body.cancelled && !body.by_stop) live.withdrawn.add(run);
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
-            this.#steers.withdrawn(run, !!body.cancelled, !!body.by_stop);
+            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, !!body.by_stop));
             break;
           }
           default:
@@ -2696,7 +2748,9 @@ export class SessionService {
           if (cause) run.failure = state.endedBy(state.causeMessage(cause));
         } else if (typeof outcome === "object" && "Superseded" in outcome) {
           run.status = "interrupted";
-          run.supersededBy = outcome.Superseded.by;
+          run.supersededBy = this.#resolve(live, outcome.Superseded.by);
+          const stop = c.row.local.stoppedFor;
+          if (stop?.run === run.id && stop.next === run.supersededBy) run.supersededByStop = true;
         } else {
           run.status = "failed";
           run.failure = { ...(outcome as { Failed: NonNullable<RunInfo["failure"]> }).Failed, retries };
@@ -2725,7 +2779,6 @@ export class SessionService {
     this.#scrubTranscript(id, this.screens?.filledSince(id, 0) ?? []);
     // Its agent-browser and its tools went with the process: so do its screens, here or elsewhere.
     this.launch?.ended(id);
-    this.#steers.exited(id, exit.code, (run) => this.#retries.has(run) || !!live.between);
     const cause: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
     // A run the node is retrying outlives an exit nobody asked for: the retry resumes the session.
     const requested = state.asked(cause);
@@ -2747,10 +2800,12 @@ export class SessionService {
           if (lost.length) c.row.local.monitors = lost.map((m) => ({ ...m, ended: true as const }));
           else delete c.row.local.monitors;
         }
-        const retried = c.runs.some((r) => isActive(r.status) && this.#retries.has(r.id));
-        if (!live.between && (requested || !retried)) {
-          this.#preserveQueuedRuns(id, c, cause, live.withdrawn);
-          closed = state.closeOut(c.runs, cause, c.at).map((i) => c.runs[i]!.id);
+        if (!live.between) {
+          // A pending retry or send outlives the host. A different turn still working in the dead
+          // process has no timer to bring it back, even if it had previously retried itself.
+          const lostRuns = requested ? c.runs : c.runs.filter((r) => !this.#retryWaits.has(r.id) && !this.#dispatching.has(r.id));
+          this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
+          closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
         this.#cancelPending(c);
         if (c.row.local.pid === live.pid) {
@@ -3060,6 +3115,16 @@ export class SessionService {
     return [recreated, note];
   }
 
+  /** A worktree restore can run concurrently with incoming sends, just like a host start. */
+  #saveWorktree(row: SessionRow): void {
+    this.update(row.summary.sessionId, (c) => {
+      const { worktreePath, recreatedFrom, recreatedAt, branch } = row.summary;
+      Object.assign(c.row.summary, { worktreePath, recreatedFrom, recreatedAt, branch });
+      if (row.local.setupPending) c.row.local.setupPending = true;
+      c.announce = true;
+    });
+  }
+
   /** Ends the session's running setup (only `runId`'s, when given); what to wait on for it to have ended. */
   #cancelSetup(id: string, runId?: string): Promise<boolean> | undefined {
     const running = this.#setupCancel.get(id);
@@ -3101,8 +3166,7 @@ export class SessionService {
     try {
       const [recreated, note] = await this.#restoreWorktree(id, row);
       if (recreated) {
-        const frame = this.store.commit(row, [], true);
-        if (frame) this.#machine(frame);
+        this.#saveWorktree(row);
         rebuilt = note;
       }
     } catch (error) {
@@ -3336,7 +3400,9 @@ export class SessionService {
 
   /** The run stays active while the node waits, with a `node_retry` item saying why it is slow. */
   #scheduleRetry(id: string, runId: string, attempt: number, delayMs: number, failure: NonNullable<RunInfo["failure"]>, unread: boolean): void {
-    this.update(id, (c) =>
+    this.update(id, (c) => {
+      const atMs = Date.parse(c.at) + delayMs;
+      (c.row.local.retryWaits ??= []).push({ runId, atMs, attempt, unread });
       this.#putItem(c, {
         id: `node-retry-${runId}-${attempt}`,
         runId,
@@ -3345,9 +3411,9 @@ export class SessionService {
         startedAt: c.at,
         completedAt: c.at,
         updatedAt: c.at,
-        kind: { type: "node_retry", attempt, of: this.#retrySchedule.length, delayMs, retryAt: new Date(Date.parse(c.at) + delayMs).toISOString(), reason: failure },
-      }),
-    );
+        kind: { type: "node_retry", attempt, of: this.#retrySchedule.length, delayMs, retryAt: new Date(atMs).toISOString(), reason: failure },
+      });
+    });
     this.#resend(id, runId, delayMs, unread);
   }
 
@@ -3356,13 +3422,13 @@ export class SessionService {
   #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
-      if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) {
-        if (unread) this.#steers.failed(runId, "the run ended before claude took it in");
-        return;
-      }
-      const text = instead ?? (unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE);
+      if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
+      const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
+        // A continuation is not the original input. Neither its Seen nor its answer can confirm
+        // that input; leave already-observed delivery intact, and do not replay uncertain work.
+        if (!unread && instead === undefined) this.update(id, (c) => c.steers.ended(runId, false));
         const uuid = crypto.randomUUID();
         // Unstarted sends from a closed host keep their place against new steers. Never replay a stop.
         const steer = uncounted && this.store.session(id)?.local.queuedSteers?.includes(runId);
@@ -3372,7 +3438,6 @@ export class SessionService {
       } catch (error) {
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
-        if (unread) this.#steers.failed(runId, (error as Error).message);
       }
     };
     this.#retryWaits.set(runId, { sessionId: id, timer: setTimeout(() => void fire(), delayMs), fire: () => void fire() });

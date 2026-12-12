@@ -9,11 +9,10 @@ import * as attachments from "../intake/attachments.ts";
 import { leads } from "../leads/index.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { oneLine } from "../leads/text.ts";
-import { TaskRecords } from "../tasks/records.ts";
 import { ChangeRecords, parsePrUrl } from "../train/records.ts";
 import { unknownProject } from "../api/refusals.ts";
 import { list } from "./dm.ts";
-import { send, withdraw } from "./index.ts";
+import { resolveSteer, send, withdraw } from "./index.ts";
 
 const unknownOrder = (id: string) => new ToolError("not_found", `No order ${id}.`, "Call orders_board to see open orders.");
 
@@ -46,18 +45,9 @@ export function register(tools: Registry): void {
     let attached: string[] = [];
     if (ids.length > 0) {
       // The files go to the agent's machine, under the order's folder.
-      const target = input.target;
-      const workstreamId =
-        "workstreamId" in target
-          ? target.workstreamId
-          : (() => {
-              const task = TaskRecords.get(hub.db.conn, target.taskId)?.task;
-              if (!task) throw new ToolError("not_found", `No task ${target.taskId}.`);
-              return task.workstreamId;
-            })();
-      const w = leads(hub).records.workstreamGet(workstreamId);
-      if (!w) throw unknownOrder(workstreamId);
-      attached = await attachments.deliver(hub, caller, ids, w.projectRef, workstreamId, workstreamId);
+      // Check the destination before placing files. send rechecks after the asynchronous delivery.
+      const to = resolveSteer(hub, { kind: "human", caller }, input.target);
+      attached = await attachments.deliver(hub, caller, ids, to.projectRef, to.workstreamId, to.workstreamId);
     }
     const steer = await send(hub, { kind: "human", caller }, {
       target: input.target,

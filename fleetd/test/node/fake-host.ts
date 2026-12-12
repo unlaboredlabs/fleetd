@@ -55,6 +55,8 @@ const emit = (event: unknown) => {
 };
 let waiting: { run: string; text: string; command?: string } | undefined;
 const queued: { run: string; text: string }[] = [];
+// A confirmed stop whose cancelled turn ends only after the next node adopts this host.
+let stopOnAdoption: string | undefined;
 // A turn the model declined (`declined:`): this claude holds the refused request, so it is refused again on every later
 // turn, as claude is, until it exits.
 let declined = false;
@@ -98,6 +100,12 @@ Bun.listen({
     open(s) {
       conn = s;
       for (const [, line] of kept) s.write(`${line}\n`);
+      if (stopOnAdoption && waiting) {
+        emit({ RunEnded: { run_id: waiting.run, outcome: { Superseded: { by: stopOnAdoption } }, usage: null } });
+        emit({ RunStarted: { run_id: stopOnAdoption } });
+        waiting = { run: stopOnAdoption, text: "fresh" };
+        stopOnAdoption = undefined;
+      }
     },
     data(_s, chunk) {
       buf += decoder.decode(chunk, { stream: true });
@@ -119,6 +127,9 @@ Bun.listen({
           if (at >= 0) queued.splice(at, 1);
           emit({ Withdrawn: { run_id: cmd.Withdraw.run_id, cancelled: at >= 0, by_stop: false } });
           if (at >= 0) emit({ RunEnded: { run_id: cmd.Withdraw.run_id, outcome: "Interrupted", usage: null } });
+        } else if (cmd?.Send?.mode === "now" && waiting?.text.includes("ask: stop on adoption")) {
+          stopOnAdoption = cmd.Send.run_id;
+          emit({ SendNow: { run_id: stopOnAdoption, outcome: "stopped", stopped_tool: null } });
         } else if (cmd?.Send && waiting) {
           queued.push({ run: cmd.Send.run_id, text: cmd.Send.text });
         } else if (cmd?.Send) {

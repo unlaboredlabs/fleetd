@@ -125,6 +125,8 @@ export type TrackedThread = {
   /** The session's latest run: undefined is unknown (after a hub restart), null is the node saying it has none. */
   runId: string | null | undefined;
   activeRunId?: string;
+  /** Inputs the node reports as running together, never a queued or completed run. */
+  turnRunIds?: string[];
   /** The active run is still queued or starting, so a message sent now is queued behind it. */
   activeRunStarting: boolean;
   /** The permission prompt the run waits on. */
@@ -399,6 +401,10 @@ class Applier {
       runId: currentRun ?? null,
       ...(activeRunId !== undefined ? { activeRunId } : {}),
       activeRunStarting: starting,
+      // Older nodes can't distinguish queued from joined inputs. Trust only a lone running input there.
+      ...(activeRunId && (activeStatus === "running" || activeStatus === "waiting")
+        ? { turnRunIds: session.turnRunIds ?? (latestRun === activeRunId ? [activeRunId] : []) }
+        : {}),
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),

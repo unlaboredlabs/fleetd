@@ -61,6 +61,8 @@ export type SteerReceipt = {
   runId: string;
   steerId: SteerId;
   stage: SteerStage;
+  /** Still queued on the node after host loss, to be carried by a recovery turn. Not a delivery. */
+  heldForRecovery?: true;
   at: Timestamp;
   how?: DeliveredHow;
   stoppedTool?: string;
@@ -690,6 +692,8 @@ export type RunInfo = {
   failure?: RunFailure;
   usage?: RunUsage;
   supersededBy?: string;
+  /** The successor stopped this turn rather than steering within it. */
+  supersededByStop?: true;
   end?: RunEnd;
   endedBy?: string;
   /** Number of tool calls made during this run, when reported by the runner. */
@@ -728,6 +732,8 @@ export type SessionSummary = {
   activeRunId?: string;
   /** The active run's own status when `activeRunId` differs from `latestRun.id` (e.g. another run is queued behind it). */
   activeRunStatus?: RunStatus;
+  /** Inputs delivered into the current turn, including same-turn steers but excluding anything still queued. */
+  turnRunIds?: string[];
   pendingPermission?: PendingPermission;
   /** The last assistant text, cut to its last 2000 characters, the first of them "…" when cut. */
   latestAssistantTail?: string;

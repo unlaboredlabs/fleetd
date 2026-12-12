@@ -48,7 +48,8 @@ import { prompts } from "../prompts/store.ts";
 import { writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
 import { Skills } from "../skills/index.ts";
-import { latestRun } from "../executor/sessions.ts";
+import { bindInput, chatInput } from "../leads/inputs.ts";
+import { latestRun, sendRunId } from "../executor/sessions.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
@@ -560,10 +561,10 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
         first = forLead(prompts(hub.db).current(r), message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
       }
     }
-    if (first !== undefined && (await area.freshIfDue(r, first).catch(() => undefined))) {
+    if (first !== undefined && (await area.freshIfDue(r, first, chatInput(message)).catch(() => undefined))) {
       return { message: sent(hub, message, "turn") };
     }
-    const started = await area.autoStart(r, first);
+    const started = await area.autoStart(r, first, first === undefined ? undefined : chatInput(message));
     if (started.kind === "held") return { message, waiting: waitingReason(started.error) };
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
     const lead = started.lead;
@@ -699,15 +700,14 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   // runners a boundary can supersede the turn, so keep their ordinary chat sends plain.
   const steer = message.author === "human" && providerOf(store(hub).threadGet(thread)?.thread.model)?.name === "openai";
   const mode = steer ? "boundary" : "plain";
-  if (again !== undefined) {
-    // A resend after a failed turn (resend.ts): the session has the message, so the lead reads only that it's asked again.
-    const out = await writeQueue(hub).send(thread, againLine(message), `chat:${message.messageId}:again:${again}`, undefined, { mode });
-    return out.queued;
-  }
+  const id = `chat:${message.messageId}` + (again === undefined ? "" : `:again:${again}`);
+  // A resend has its own run, but answers the same authenticated input.
+  bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message));
+  if (again !== undefined) return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
-  const out = await writeQueue(hub).send(thread, text, `chat:${message.messageId}`, undefined, { mode: now ? "now" : mode });
+  const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
   return out.queued;
 }
 

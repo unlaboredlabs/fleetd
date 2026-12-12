@@ -1,6 +1,7 @@
 // `project_setup`'s approvals, merges and mergeMode (D786, call 9): a lead makes its bot's approvals or merges stricter
 // when a person asks in the chat, never looser, and only for an owner or admin as a person's own change is
 // (bot_admin.ts). The order each setting goes by is pure (tighten_rules.ts), so the cloud holds a lead to the same.
+import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
@@ -30,19 +31,7 @@ function setup() {
   setApprovals(c, PROJECT, "yolo");
   setMerges(c, PROJECT, "fleetd");
   setMergeMode(c, PROJECT, "verify_after");
-  /** A message from `person`: the lead's turn now acts for them. A turn before it ended first. */
-  const say = (person: typeof BEA) => {
-    t.clock.ms += 10;
-    events(t.hub).append({ at: new Date(t.clock.ms).toISOString(), type: "thread.completed", machineId: PROJECT.machineId, summary: "done", threadId: "th-lead" });
-    t.clock.ms += 10;
-    c.run("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, held, data) VALUES (?1, ?2, ?3, ?4, 0, ?5)", [
-      PROJECT.machineId,
-      PROJECT.projectId,
-      t.clock.ms,
-      t.clock.ms - 1,
-      JSON.stringify({ author: "human", text: "ask me before every send", person, delivery: "queue" }),
-    ]);
-  };
+  const say = (person: typeof BEA) => chatTurn(t.hub, PROJECT, person);
   registerLeadCalls(t.hub);
   c.run(`INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (4, ?1, ?2, 'W1', 'running', 'th-task', ?3)`, [
     PROJECT.machineId,

@@ -2,7 +2,7 @@
 // prompt plus the digest. A project with no repo's lead does its own work, from `assistant.start` in the assistant
 // role; no lead starts while its project is archived. `leads(hub)` is the area other areas read: `get` (a Lead with
 // its state off its thread), `list`, and `leadProfile`.
-import type { ChatMessage, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked } from "../../shared/contracts.ts";
+import type { ChatMessage, Lead, MachineId, Profile, ProjectRef, ProjectSummary, ThreadRef, UsageParked, Workstream } from "../../shared/contracts.ts";
 import { speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
@@ -12,6 +12,7 @@ import { brokenConnectionWake, forLead } from "../chat/lead_text.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
 import { leadMoved as modelLeadMoved } from "../model_accounts/index.ts";
+import { launchRunId } from "../executor/launch_call.ts";
 import { threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
@@ -29,6 +30,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { archivedNote, LeadWakes, triggerLines } from "./lead_wakes.ts";
+import { bindInput, chatInput, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
 import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
@@ -89,7 +91,7 @@ export class Leads {
   constructor(private readonly hub: Hub) {
     this.records = new LeadRecords(hub.db);
     this.wakes = new LeadWakes(hub);
-    this.wakes.freshIfDue = async (r, first) => (await this.freshIfDue(r, first)) !== undefined;
+    this.wakes.freshIfDue = async (r, first, input) => (await this.freshIfDue(r, first, input)) !== undefined;
   }
 
   private async locked<T>(f: () => Promise<T>): Promise<T> {
@@ -240,14 +242,14 @@ export class Leads {
     });
   }
 
-  private startWith(r: ProjectRef, first?: string): Promise<{ lead: Lead; launched: boolean }> {
+  private startWith(r: ProjectRef, first?: string, input?: LeadInput): Promise<{ lead: Lead; launched: boolean }> {
     return this.locked(async () => {
       this.refuseArchived(r);
       const held = this.archived(r);
       if (held) throw held;
       const existing = this.records.leadGet(r);
       if (existing) return { lead: this.withState(existing), launched: false };
-      return { lead: await this.launch(r, this.projectOf(r), 0, first), launched: true };
+      return { lead: await this.launch(r, this.projectOf(r), 0, first, false, { input }), launched: true };
     });
   }
 
@@ -268,14 +270,14 @@ export class Leads {
   }
 
   /** Starts the project's lead for its waiting orders; `first`, the chat message that starts it, ends its first message. */
-  async autoStart(r: ProjectRef, first?: string): Promise<AutoStart> {
+  async autoStart(r: ProjectRef, first?: string, input?: LeadInput): Promise<AutoStart> {
     try {
       this.refuseArchived(r);
       const held = this.archived(r);
       if (held) return heldBy(held);
       const lead = this.get(r);
       if (lead) return { kind: "running", lead };
-      const out = await this.startWith(r, first);
+      const out = await this.startWith(r, first, input);
       return out.launched ? { kind: "started", lead: out.lead } : { kind: "running", lead: out.lead };
     } catch (error) {
       // Every refusal holds the message, as Rust's `LeadError`: an executor's or store's too.
@@ -289,8 +291,9 @@ export class Leads {
       const r = { machineId: project.machineId, projectId: project.projectId };
       if (this.records.leadGet(r)) continue;
       const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 });
-      if (open.every((w) => w.brief !== undefined)) continue;
-      const out = await this.autoStart(r);
+      const drafts = open.filter((w) => w.brief === undefined);
+      if (!drafts.length) continue;
+      const out = await this.autoStart(r, undefined, drafts.length === 1 ? { kind: "order", workstreamId: drafts[0]!.workstreamId } : undefined);
       if (out.kind === "held") console.info(`waiting orders: the lead of ${project.title} still not started: ${out.error.message}`);
     }
   }
@@ -374,6 +377,7 @@ export class Leads {
           return forLead(prompts(this.hub.db).current(r), msg, undefined, files, writerName(this.hub.db, msg.person), whenStr);
         };
         let firstText: string | undefined;
+        let recovered = false;
         if (held.length > 0) {
           const parts: string[] = [];
           for (const msg of held) parts.push(await formatMsg(msg));
@@ -385,6 +389,7 @@ export class Leads {
           const openIds = unanswered(recent);
           if (openIds.size > 0) {
             const pending = recent.filter((m) => openIds.has(m.messageId)).reverse();
+            recovered = true;
             const parts: string[] = [];
             for (const msg of pending) parts.push(await formatMsg(msg));
             firstText = parts.join("\n\n");
@@ -411,6 +416,7 @@ export class Leads {
         await this.launch(r, project, existing.sessionGeneration + 1, firstText, quiet, {
           targetMachine,
           move: true,
+          input: recovered ? { kind: "unknown" } : held.length ? chatInput(...held) : undefined,
           noRepo,
         });
 
@@ -723,7 +729,7 @@ export class Leads {
   }
 
   /** When fresh is due: a fresh lead session instead, from the digest (and memory), then the chat's tail and `first`. */
-  freshIfDue(r: ProjectRef, first: string): Promise<Lead | undefined> {
+  freshIfDue(r: ProjectRef, first: string, input?: LeadInput): Promise<Lead | undefined> {
     return this.locked(async () => {
       const changed = this.mcpChanged(r);
       const existing = this.records.leadGet(r);
@@ -732,7 +738,7 @@ export class Leads {
       // The old session's last wake stays until the new one is launched: a failed start leaves the lead as it was.
       const chatTail = this.recentChat(r);
       const text = chatTail === undefined ? first.trim() : `${chatTail}\n\n${first.trim()}`;
-      const lead = await this.launch(r, project, existing.sessionGeneration + 1, text);
+      const lead = await this.launch(r, project, existing.sessionGeneration + 1, text, false, { input });
       if (changed) {
         const names = newSince(changed.now, changed.before);
         // Working connections pass as a transient status + Activity; broken ones also wake the lead with the facts.
@@ -814,11 +820,10 @@ export class Leads {
   }
 
   /** The drafts waiting for this lead whose order says more than its title, oldest first, as a wake says a new order. */
-  private waitingOrders(r: ProjectRef): string | undefined {
-    const open = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 });
-    const triggers = open
+  private waitingOrders(drafts: Workstream[]): string | undefined {
+    const triggers = drafts
       .reverse()
-      .filter((w) => w.brief === undefined && w.source.text.trim() !== w.title.trim())
+      .filter((w) => w.source.text.trim() !== w.title.trim())
       .map((w) => ({ kind: "intent" as const, workstreamId: w.workstreamId, text: w.source.text }));
     return triggers.length === 0 ? undefined : `Orders waiting for you:\n${triggerLines(triggers).join("\n")}`;
   }
@@ -891,7 +896,7 @@ export class Leads {
     sessionGeneration: number,
     first?: string,
     ahead = false,
-    opts: { targetMachine?: MachineId; move?: boolean; noRepo?: boolean } = {},
+    opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean } = {},
   ): Promise<Lead> {
     const earlyRefusal = this.refusal(r, "started", undefined, false);
     if (earlyRefusal) throw earlyRefusal;
@@ -953,6 +958,7 @@ export class Leads {
       });
     }
 
+    let input: LeadInput = opts.input ?? { kind: "background" };
     let prompt: string;
     if (restored) {
       const moveNote = leadMovedPrompt({ noRepo });
@@ -961,7 +967,12 @@ export class Leads {
       prompt = start.first;
       const repoLines = reposBlock(r, project.repos ?? []);
       if (repoLines !== undefined) prompt = `${prompt.trimEnd()}\n\n${repoLines}`;
-      const waiting = this.waitingOrders(r);
+      const drafts = this.records.workstreamsList({ projectRef: r, state: "open", limit: 100 }).filter((w) => w.brief === undefined);
+      // A first turn may carry several pending intents. No single one speaks for the others.
+      if (drafts.length && input.kind !== "background" && (input.kind !== "order" || drafts.length !== 1 || drafts[0]!.workstreamId !== input.workstreamId)) {
+        input = input.kind === "order" ? { kind: "background", continuations: [input.workstreamId] } : { kind: "unknown" };
+      }
+      const waiting = this.waitingOrders(drafts);
       if (waiting !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting}`;
       if (opts.move === true) {
         const tail = this.recentChat(r);
@@ -1007,6 +1018,9 @@ export class Leads {
     }
     const lead: StoredLead = { projectRef: r, threadId, threadMachine: runMachine, startedAt: at, sessionGeneration };
     this.records.leadPut(lead);
+    if (!ahead) {
+      bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
+    }
     // Its lane names the profile this session runs on, not a later pick.
     this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
     // A new model is recorded as transient status + Activity; a fresh session on the same one is not.

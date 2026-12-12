@@ -379,8 +379,8 @@ export class Train {
     this.host.appendEvent(projectRef, type, summary, data);
   }
 
-  wakeLead(projectRef: ProjectRef, line: string): Promise<void> {
-    return this.host.wakeLead(projectRef, line);
+  wakeLead(projectRef: ProjectRef, line: string, workstreamId?: string): Promise<void> {
+    return this.host.wakeLead(projectRef, line, undefined, workstreamId);
   }
 
   /** Whether people merge the Change's bot's PRs (its Who merges); false when that can't be read. */
@@ -635,7 +635,7 @@ export class Train {
       if (why === undefined) return;
       this.warnHourly([`train: author ${change.taskId} of ${change.changeId} not messaged`], why, `train: author ${change.taskId} of ${change.changeId} not messaged: ${why}`);
     }
-    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
   }
 
   /** The prompt texts for a message about `change`: its author's pinned ones, else the project's. */
@@ -739,7 +739,7 @@ export class Train {
 
   async abandon(change: Change, why: string): Promise<void> {
     const done = this.update(change.changeId, [change.state], (c) => ({ ...c, state: "abandoned", lastError: why }));
-    if (done) await this.wakeLead(change.projectRef, prLeft(change.changeId, change.prUrl, why));
+    if (done) await this.wakeLead(change.projectRef, prLeft(change.changeId, change.prUrl, why), change.workstreamId);
   }
 
   /**
@@ -818,7 +818,7 @@ export class Train {
     if (hand) Object.assign(data, hand);
     const note = landed ? ` in batch #${landed.prNumber}` : "";
     this.emit(merged.projectRef, "pr.merged", `${merged.changeId} merged: ${merged.repo}#${merged.prNumber}${asSha}${note}`, data);
-    await this.wakeLead(merged.projectRef, prMerged(merged.changeId, merged.prUrl, asSha, merged.taskId));
+    await this.wakeLead(merged.projectRef, prMerged(merged.changeId, merged.prUrl, asSha, merged.taskId), merged.workstreamId);
     // The PRs held for this one may go now, in whichever repo they are.
     for (const repo of this.records.afterRepos(merged.prUrl)) this.kick(repo);
   }
@@ -904,7 +904,7 @@ export class Train {
     this.emit(change.projectRef, "change.ci_failed", `${change.changeId} ${why}`, data);
     if (stall?.kind === "queued" || stall?.kind === "running") {
       // Its checks are still coming, and a push would only start them again: the lead hears of it, and the author is left to work.
-      await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${why}; ${CI_WATCHED}`));
+      await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${why}; ${CI_WATCHED}`), change.workstreamId);
       return;
     }
     // Checks that never ran or never reported start only on a push, and a removed job needs its tree changed: either
@@ -913,7 +913,7 @@ export class Train {
     await this.tellAuthor(parked, `the merge train did not merge it: ${why}${again}`);
     // A misnamed check in the bot's train settings, or a rule only a repo admin changes: its lead hears too.
     if (stall?.kind === "never_ran" || stall?.kind === "removed") {
-      await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${why}; its author was told too`));
+      await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${why}; its author was told too`), change.workstreamId);
     }
   }
 
@@ -1103,7 +1103,7 @@ export class Train {
             `CI didn't start for the labelled PR: ${names.join(", ")} skipped, and ${why}. The train keeps waiting ` +
             "and won't merge it on a skipped check; check the repo's label workflow.";
           console.warn(`train: label run missing for ${change.changeId}: ${text}`);
-          await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+          await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
         }
       } else if (judged.kind === "green") {
         const required = (await this.ciConfigOk(repo, base))?.requiredChecks;
@@ -1785,7 +1785,7 @@ export class Train {
       // The note keeps its end however long GitHub's words are: an enqueue reads it (`enqueueFrom`).
       const rule = `${[...why].slice(0, 1800).join("")}${RULE_HELD}`;
       this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ci_failed", lastError: errorText(rule) }));
-      await this.wakeLead(inCi.projectRef, prNote(inCi.changeId, inCi.prUrl, `not merged: ${rule}. The train won't try again by itself; once the rule or the PR has changed, call \`change_enqueue\` for it again`));
+      await this.wakeLead(inCi.projectRef, prNote(inCi.changeId, inCi.prUrl, `not merged: ${rule}. The train won't try again by itself; once the rule or the PR has changed, call \`change_enqueue\` for it again`), inCi.workstreamId);
       return;
     }
     if (repoVerifying(this, repo, inCi.projectRef) && behind(message)) {
@@ -1803,7 +1803,7 @@ export class Train {
     }
     this.mergeRefusals.delete(inCi.changeId);
     this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ci_failed", lastError: errorText(`${why}; gave up after ${refusals} tries`) }));
-    await this.wakeLead(inCi.projectRef, prGaveUp(inCi.changeId, inCi.prUrl, why, refusals));
+    await this.wakeLead(inCi.projectRef, prGaveUp(inCi.changeId, inCi.prUrl, why, refusals), inCi.workstreamId);
   }
 
   /**
@@ -1927,7 +1927,7 @@ export class Train {
     const text =
       `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you dispute them, ` +
       "call `change_enqueue` for an independent recheck of all open findings. Otherwise check on its writer.";
-    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
   }
 
   /** A Change in line whose head has no check `checksStartWait` after the train first saw it (D191). */
@@ -1969,7 +1969,7 @@ export class Train {
         this.warnHourly([`train: author ${change.taskId} of ${change.changeId} not messaged`], (error as Error).message, `train: author ${change.taskId} of ${change.changeId} not messaged: ${(error as Error).message}`);
       }
     }
-    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+    await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
   }
 
   /**
@@ -2039,7 +2039,7 @@ export class Train {
     // Nothing reports because the repo has no CI at all (it timed out before the train knew): back in the queue,
     // where it merges on its review alone (D642).
     if (runs.length === 0 && (await this.withoutCi(change, base, true))) {
-      if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, NO_CI_REQUEUED));
+      if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, NO_CI_REQUEUED), change.workstreamId);
       return;
     }
     const fast = await this.fast(change.repo, base);
@@ -2050,7 +2050,7 @@ export class Train {
       judged = (await this.requiredReported(change.repo, change.headSha, runs, mustReport(fast, required)))[0];
     }
     if (judged.kind === "green") {
-      if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, CI_FINISHED_LATE));
+      if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, CI_FINISHED_LATE), change.workstreamId);
     } else if (judged.kind === "red" && allCancelled(judged.runs)) await this.lateCancelled(change, judged.runs, runs);
     else if (judged.kind === "red") await this.ciFailed(change, judged.runs);
   }
@@ -2077,7 +2077,7 @@ export class Train {
       } catch (error) {
         const e = error as TrainError;
         if (e.code === "unavailable" || e.code === MERGED) continue;
-        await this.wakeLead(projectRef, prRefused(prUrl, input.taskId ?? "the lead", e.message, e.fix));
+        await this.wakeLead(projectRef, prRefused(prUrl, input.taskId ?? "the lead", e.message, e.fix), input.workstreamId ?? (input.taskId ? this.host.task(input.taskId)?.workstreamId : undefined));
       }
     }
   }
@@ -2128,7 +2128,7 @@ export class Train {
           this.readyHeads.delete(key);
           continue;
         }
-        await this.wakeLead(writer[0], prRefused(prUrl, writer[1], e.message, e.fix));
+        await this.wakeLead(writer[0], prRefused(prUrl, writer[1], e.message, e.fix), this.host.task(writer[1])?.workstreamId);
       }
     }
   }
@@ -2539,6 +2539,7 @@ export class Train {
           if (!sameRef(existing0.projectRef, projectRef)) {
             throw err("invalid", `${prUrl} is already on the merge train for another bot.`, "leave it to that bot's lead; enqueue a PR of your own bot's work");
           }
+          input.authorizeExisting?.(existing0);
           if (HEAD_STATES.includes(existing0.state) && after.some((u) => !(existing0.after ?? []).includes(u))) {
             releasePr();
             held = false;
@@ -2716,7 +2717,7 @@ export class Train {
         console.info(`train: ${prUrl} of ${task.taskId} is read on a later pass: ${e.message}`);
         return;
       }
-      await this.wakeLead(task.projectRef, prRefused(prUrl, task.taskId, e.message, e.fix));
+      await this.wakeLead(task.projectRef, prRefused(prUrl, task.taskId, e.message, e.fix), task.workstreamId);
     }
   }
 
@@ -2741,7 +2742,7 @@ export class Train {
 }
 
 /** `change_enqueue`'s call (contracts `ChangeEnqueueCall`). */
-export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[] };
+export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[]; authorizeExisting?: (change: Change) => void };
 
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 const sameReview = (a: ChangeReview, b: ChangeReview) =>

@@ -1,0 +1,82 @@
+// What actually entered the lead's current turn. Dispatch supplies the references, the node says which runs
+// started together. Neither the model's calls nor chat's recipient hints can select a person or an order here.
+import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { Hub } from "../api/hub.ts";
+import { chat } from "../chat/index.ts";
+import { executors } from "../executor/index.ts";
+import { getOn, refOf } from "../people/store.ts";
+import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
+
+// An internal follow-up can continue specific existing orders without acting as their starters or
+// carrying a confirmed automation's standing instructions.
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[] } | { kind: "unknown" };
+export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
+export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
+
+export const chatInput = (...messages: ChatMessage[]): LeadInput => ({ kind: "chat", messageIds: messages.map((m) => m.messageId) });
+
+/** A retry of the same dispatch keeps its input. Conflicting references never transfer authority. */
+export function bindInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: string, input: LeadInput): void {
+  hub.db.conn.query(`INSERT INTO lead_run_inputs (machine_id, project_id, thread_machine, thread_id, run_id, input)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET input = '{"kind":"unknown"}' WHERE input <> excluded.input`)
+    .run(r.machineId, r.projectId, thread.machineId, thread.threadId, runId, JSON.stringify(input));
+}
+
+const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+
+export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
+  const w = readWorkstream(hub.db.conn, id);
+  return w?.workstreamId === id && same(w.projectRef, r);
+}
+
+/** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
+export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
+  const unknown = { kind: "unknown" } as const;
+  const lead = new LeadRecords(hub.db).leadGet(r);
+  if (!lead || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
+  const thread = threadOf(lead);
+  const active = executors(hub).synchronizedThread(thread);
+  const runs = active?.turnRunIds;
+  if (!active?.activeRunId || !runs?.length || !runs.includes(active.activeRunId)) return unknown;
+  const inputs: LeadInput[] = [];
+  for (const id of runs) {
+    const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+      WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+      [r.machineId, r.projectId, thread.machineId, thread.threadId, id])[0];
+    if (!row) return unknown;
+    inputs.push(JSON.parse(row.input) as LeadInput);
+  }
+  const first = inputs[0]!;
+  if (first.kind === "order" && inputs.every((i) => i.kind === "order" && i.workstreamId === first.workstreamId)) {
+    return localOrder(hub, r, first.workstreamId) ? first : unknown;
+  }
+  if (inputs.every((i) => i.kind === "background" || i.kind === "order")) {
+    const orders = new Set(inputs.flatMap((i) => i.kind === "order" ? [i.workstreamId] : (i.continuations ?? [])));
+    const continuations = [...orders].filter((id) => localOrder(hub, r, id));
+    return continuations.length ? { kind: "background", continuations } : { kind: "background" };
+  }
+  const messages: ChatMessage[] = [];
+  for (const input of inputs) {
+    if (input.kind === "steer") continue;
+    if (input.kind !== "chat" || !input.messageIds.length) return unknown;
+    for (const id of input.messageIds) {
+      const m = chat(hub).byId(id);
+      if (!m || m.messageId !== id || !same(m.projectRef, r) || m.history || chat(hub).isHeld(m)) return unknown;
+      messages.push(m);
+    }
+  }
+  if (inputs.every((i) => i.kind === "chat") && messages.every((m) => m.author === "agent")) return { kind: "background" };
+  const person = first.kind === "steer" ? first.personId : messages[0]?.person?.personId;
+  if (inputs.some((i) => i.kind === "steer" && i.personId !== person)) return unknown;
+  if (!person || !messages.every((m) => m.author === "human" && m.person?.personId === person)) return unknown;
+  const p = getOn(hub.db.conn, person);
+  if (!p || p.removedAt) return unknown;
+  // Relays still run on the sender's own account, but don't count as their personal go-ahead.
+  if (messages.some((m) => m.client === "share" || m.client === "shortcuts")) return { kind: "relayed", person: refOf(p) };
+  return { kind: "person", person: refOf(p), messages };
+}
+
+export function requester(hub: Hub, r: ProjectRef): PersonRef | undefined {
+  const origin = leadOrigin(hub, r);
+  return origin.kind === "person" ? origin.person : undefined;
+}

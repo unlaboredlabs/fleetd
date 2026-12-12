@@ -13,6 +13,7 @@ import { isHuman, requireRole, whoOf } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
+import { reviewAccountGuard } from "../leads/order_account.ts";
 import { trainArea } from "../train/index.ts";
 import { positive, repo as repoInput } from "../train/input.ts";
 
@@ -54,12 +55,14 @@ export async function leadReviewChoose(hub: Hub, caller: LeadCaller, call: LeadC
   if (choice === "merge" && !isPerson) {
     throw new ToolError("forbidden", MERGE_PERSON_ONLY, MERGE_PERSON_ONLY_FIX);
   }
+  const guard = reviewAccountGuard(hub, caller);
   const council = await trainArea(hub).reviews.choose(repo, number, choice, {
     by: caller.by, isPerson,
-    authorize: project => {
+    authorize: (project, change) => {
       if (project.machineId !== caller.projectRef.machineId || project.projectId !== caller.projectRef.projectId) {
         throw new ToolError("forbidden", `${repo}#${number} is not one of this bot's PRs.`, "Only choose on PRs of your own bot.");
       }
+      if (choice === "round") guard(change);
     },
   });
   return { choice, council, next: nextLine(choice, repo, number) };

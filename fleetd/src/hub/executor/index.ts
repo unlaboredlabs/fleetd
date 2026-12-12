@@ -746,6 +746,16 @@ export class Executors {
     return this.machines.get(r.machineId)?.shell.threads.get(r.threadId);
   }
 
+  /** Unlike a display read, a requester lookup must not see the shell retained from the previous link,
+   * or a session summary we already know is about to be replaced. */
+  synchronizedThread(r: ThreadRef): TrackedThread | undefined {
+    if (!this.caughtUp(r.machineId)) return undefined;
+    const pending = this.machines.get(r.machineId)?.inbox.some(({ event }) =>
+      event.type === "snapshot" || (event.type === "session_updated" && event.sessionId === r.threadId),
+    );
+    return pending ? undefined : this.tracked(r);
+  }
+
   /** Threads running now on every live machine, by the machine stream. */
   running(): { thread: ThreadRef; projectId: string; runId?: string }[] {
     const out: { thread: ThreadRef; projectId: string; runId?: string }[] = [];

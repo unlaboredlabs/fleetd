@@ -189,10 +189,10 @@ export class LeadRecords {
         if (existing) return { workstream: JSON.parse(existing.data) as Workstream, created: false };
       }
       const { n } = c
-        .query<{ n: number }, [string, string, string | null]>(
-          "INSERT INTO workstreams (machine_id, project_id, client_request_id, state, data) VALUES (?, ?, ?, 'open', '') RETURNING n",
+        .query<{ n: number }, [string, string, string | null, string | null]>(
+          "INSERT INTO workstreams (machine_id, project_id, client_request_id, automation_revision, state, data) VALUES (?, ?, ?, ?, 'open', '') RETURNING n",
         )
-        .get(r.machineId, r.projectId, input.clientRequestId ?? null) as { n: number };
+        .get(r.machineId, r.projectId, input.clientRequestId ?? null, input.automationRevision ?? null) as { n: number };
       const workstream: Workstream = {
         workstreamId: `W${n}`,
         projectRef: r,
@@ -201,6 +201,7 @@ export class LeadRecords {
         state: "open",
         createdAt: input.at,
         updatedAt: input.at,
+        ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       };
       c.query("UPDATE workstreams SET state = ?, data = ? WHERE n = ?").run(workstream.state, encodeWorkstream(workstream), n);
       return { workstream, created: true };

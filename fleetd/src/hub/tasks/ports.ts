@@ -41,14 +41,14 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { servedWithCustom, unservedReason } from "../../shared/ai_models.ts";
+import { defaultEffortOf, pinned, servedWithCustom, unservedReason } from "../../shared/ai_models.ts";
 import { switches } from "../projects/models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
 import { routineProfile } from "./ladder.ts";
-import { HELPER_TOOLS, LADDER_MODEL } from "./cheap_rules.ts";
+import { CLIMB_MODEL, climbOff, HELPER_TOOLS, LADDER_MODEL } from "./cheap_rules.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
@@ -131,6 +131,8 @@ export const taskHooks = (hub: Hub): TaskHooks => hub.area<TaskHooks>("task_hook
 
 export interface TaskPorts {
   isConnected(machineId: MachineId): boolean;
+  /** Whether a connected node can guarantee an assigned review's model, effort and checkout. */
+  exactReview?(machineId: MachineId): boolean;
   /** Resolves once the machine has a live node link. */
   awaitLive(machineId: MachineId, signal: AbortSignal): Promise<void>;
   /** When the machine's current node link went live, in ms; undefined while it has none. */
@@ -197,7 +199,7 @@ export interface TaskPorts {
    */
   climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
-  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
+  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string, workstreamId?: WorkstreamId): void;
   /** A helper's answer to its writer, as a message from it (tasks/helpers.ts); absent, the lead is woken with it. */
   tellWriter?(helper: Task, writer: TaskId, text: string): Promise<void>;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
@@ -272,6 +274,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
   };
   return {
     isConnected: (m) => ex().isConnected(m),
+    exactReview: (m) => link(hub).can(m, CAP_EXACT_REVIEW),
     awaitLive: (m, signal) => ex().awaitLive(m, signal),
     liveSince: (m) => ex().liveSince(m),
     caughtUp: (m) => ex().caughtUp(m),
@@ -475,9 +478,14 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     climbProfile: (r, profile) => {
       // Off, a bot's tasks end as they always have, whatever model a lead named.
       if (!cheapHelpersOn(hub.db.conn, r) || modelOf(hub, r, profile) !== LADDER_MODEL) return undefined;
+      // Up to Opus, never to the Agents pick: a pick of Haiku (bare or routed) or Sonnet is no step up.
+      const off = climbOff(offered(hub));
+      if (off !== undefined) {
+        console.warn(`tasks: ${r.projectId}'s routine job ends failed: ${off}`);
+        return undefined;
+      }
       try {
-        const up = profileFor(hub.db.conn, runsOn(hub, r, "agents"), isoMs(hub.clock.now()));
-        return modelOf(hub, r, up) === LADDER_MODEL ? undefined : up;
+        return profileFor(hub.db.conn, pinned({ model: CLIMB_MODEL, reasoning: defaultEffortOf(CLIMB_MODEL) }), isoMs(hub.clock.now()));
       } catch (error) {
         console.warn(`tasks: the ladder's next step not read (${r.projectId}):`, error);
         return undefined;
@@ -488,7 +496,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       if (steer === undefined) throw new Error("the steer area isn't started");
       await steer.tell(helper, writer, text);
     },
-    wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
+    wake: (r, kind, text, fold, workstreamId) =>
+      leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}), ...(workstreamId ? { workstreamId } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
       const model = modelOf(hub, r, profile);

@@ -312,7 +312,7 @@ async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: R
   await landFirst(t, projectRef, change, opened.url, culprit, check, w);
   const writer = change?.taskId;
   if (change && writer !== undefined) await tellWriter(t, change, writerText(culprit, check, w.base, opened.url));
-  await t.wakeLead(projectRef, leadLine(change?.changeId ?? short(sha), culprit, check, w, opened.url, writer));
+  await t.wakeLead(projectRef, leadLine(change?.changeId ?? short(sha), culprit, check, w, opened.url, writer), change?.workstreamId);
   return "taken";
 }
 
