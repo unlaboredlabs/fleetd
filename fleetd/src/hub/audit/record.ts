@@ -129,7 +129,7 @@ const PLANS: Record<AuditedTool, Plan> = {
     const pr = repo !== undefined && num !== undefined ? `${repo}#${num}` : "a PR";
     return {
       kind: "bot.settings",
-      bot: repo !== undefined ? botOf(hub, ownerOf(hub, repo)) : undefined,
+      bot: repo !== undefined && num !== undefined ? botOf(hub, ownerOf(hub, repo, num)) : undefined,
       target: pr,
       summary: `Chose "${label}" on ${pr}`,
     };

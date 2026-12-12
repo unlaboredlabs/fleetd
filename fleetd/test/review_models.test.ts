@@ -265,15 +265,16 @@ test("three blocked rounds hold for a decision; only a person can accept the ope
   }
   expect(getCouncil(l.k.db.conn, l.change().changeId)?.needsYou).toBeDefined();
   expect(await l.reviews.resolved(l.change())).toBeUndefined();
-  await expect(l.reviews.choose(REPO, 32, "merge", { by: "lead", isPerson: false })).rejects.toThrow("Only a person");
-  await l.reviews.choose(REPO, 32, "round", { by: "lead", isPerson: false });
+  const authorize = (project: typeof PROJECT) => expect(project).toEqual(PROJECT);
+  await expect(l.reviews.choose(REPO, 32, "merge", { authorize, by: "lead", isPerson: false })).rejects.toThrow("Only a person");
+  await l.reviews.choose(REPO, 32, "round", { authorize, by: "lead", isPerson: false });
   expect(l.reviews.gateReady(l.change())).toBe(false);
   const before = l.change();
   l.k.train.records.put({ ...before, headSha: "e".repeat(40) });
-  await expect(l.reviews.choose(REPO, 32, "merge", { by: "person", isPerson: true })).rejects.toThrow("complete review");
+  await expect(l.reviews.choose(REPO, 32, "merge", { authorize, by: "person", isPerson: true })).rejects.toThrow("complete review");
   expect(l.reviews.gateReady(l.change())).toBe(false);
   l.k.train.records.put(before);
-  await l.reviews.choose(REPO, 32, "merge", { by: "person", isPerson: true });
+  await l.reviews.choose(REPO, 32, "merge", { authorize, by: "person", isPerson: true });
   expect(l.reviews.gateReady(l.change())).toBe(true);
 });
 

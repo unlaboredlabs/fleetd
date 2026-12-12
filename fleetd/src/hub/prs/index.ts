@@ -51,9 +51,10 @@ export function projectRepos(hub: Hub, project: ProjectRef, changes: Change[]): 
   return out;
 }
 
-/** The project a repo's PRs belong to: the one owning its merge queue, else the newest Change's. */
-export function ownerOf(hub: Hub, repo: string): ProjectRef | undefined {
+/** A named open PR belongs to its Change's bot. The shared repo's queue can belong to another. */
+export function ownerOf(hub: Hub, repo: string, number?: number): ProjectRef | undefined {
   const records = new ChangeRecords(hub.db);
+  if (number !== undefined) return records.openFor(repo, number)?.projectRef;
   return records.train(repo)?.projectRef ?? records.list({ repo, limit: 1 })[0]?.projectRef;
 }
 

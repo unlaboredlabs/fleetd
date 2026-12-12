@@ -723,7 +723,7 @@ export class Reviews implements ReviewGate {
     repo: string,
     prNumber: number,
     choice: "round" | "merge",
-    actor: { by: string; isPerson: boolean },
+    actor: { by: string; isPerson: boolean; authorize: (project: ProjectRef) => void },
   ): Promise<PrCouncil> {
     return this.lock.run(async () => {
       if (choice === "merge" && !actor.isPerson) {
@@ -733,6 +733,8 @@ export class Reviews implements ReviewGate {
       if (!change) {
         throw new ToolError("not_found", `No open PR ${repo}#${prNumber} on the merge train.`, "pr_list shows the bot's open PRs.");
       }
+      // A repo can have several bots. Check this live Change, not the bot running the shared train.
+      actor.authorize(change.projectRef);
       const rec = getCouncil(this.db, change.changeId);
       const isOverride = rec?.needsYou === undefined && actor.isPerson && rec?.choice !== undefined && !rec.choice.isPerson;
       if (rec?.needsYou === undefined && !isOverride) {

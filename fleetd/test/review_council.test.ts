@@ -179,8 +179,19 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
     leadHandler({ projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "lead" } }, { op: "review_choose", repo: REPO, number: 7, choice: "merge" }),
   ).rejects.toThrow("Only a person may choose Merge as is.");
 
+  // The PR belongs to this project even when a different bot runs the shared repo's train.
+  const owner = { machineId: "devbox", projectId: "queue-owner" };
+  records.rebindTrain(REPO, owner);
+  const round = { op: "review_choose", repo: REPO, number: 7, choice: "round" } as const;
+  await expect(leadHandler({ projectRef: owner, by: "lead:devbox/queue-owner", agent: { kind: "lead" } }, round))
+    .rejects.toMatchObject({ code: "forbidden" });
+  const queueKey = { ...caller("operate", true), grants: [{ role: "operate" as const, machines: [owner.machineId] }] };
+  const denied = await tools.call(hub, queueKey, "review_choose", { repo: REPO, number: 7, choice: "round" });
+  expect(denied).toMatchObject({ error: { kind: "tool", error: { code: "forbidden" } } });
+  const ownKey = { ...caller("operate", true), grants: [{ role: "operate" as const, machines: [PROJECT.machineId] }] };
+
   // Seeded needs-you PR (no review_rounds or review_tasks rows): choosing "round" reads as "reviewing", NEVER "approved"!
-  const humanRound = (await tools.call(hub, caller("operate", true), "review_choose", { repo: REPO, number: 7, choice: "round" })) as {
+  const humanRound = (await tools.call(hub, ownKey, "review_choose", { repo: REPO, number: 7, choice: "round" })) as {
     output?: { choice: string; council: typeof seeded; next?: string };
     error?: unknown;
   };
