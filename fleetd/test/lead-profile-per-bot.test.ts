@@ -529,3 +529,36 @@ test("a new lead starts on a computer whose release runs its model, and waits fo
   await expect(leads(t.hub).start(other)).rejects.toThrow(`The computer ${PROJECT.machineId} runs a fleetd release that can't run Codex`);
   expect(machines).toEqual([newer]);
 });
+
+test("a lead's failover and a message's move skip a computer whose release can't run its model", async () => {
+  const t = hubWithTools();
+  switches(t.hub).set("gpt-6.3-astra", true);
+  const at = isoMs(t.clock.now());
+  const [a, old, c] = ["lab-a", "lab-b", "lab-c"];
+  const status = (machineId: string, s: "online" | "offline") => store(t.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: s, lastSeenAt: at });
+  for (const m of [a, old, c]) status(m, "online");
+  leadWiring(t.hub).ports.isOnline = (m) => store(t.hub).machineGet(m)?.status === "online";
+  const machines: string[] = [];
+  const launch = leadWiring(t.hub).ports.launch;
+  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
+    machines.push(machineId);
+    return launch(machineId, ...rest);
+  };
+  await set(t, "gpt-6.3-astra");
+  link(t.hub).lacks = (m, cap) => m === old && cap === CAP_CODEX;
+  const area = leads(t.hub);
+  await area.start(PROJECT);
+  expect(machines).toEqual([a]);
+  // Its computer stays offline past the grace: it moves to the next that runs its model, never the old one.
+  status(a, "offline");
+  area.noteMachineOffline(a, -1e12);
+  expect(await area.checkFailover()).toBe(1);
+  expect(machines).toEqual([a, c]);
+  // That one goes too, leaving only the old one: a message waits for its update, and nothing is tried there.
+  status(c, "offline");
+  area.noteMachineOffline(c, -1e12);
+  expect(await area.checkFailover()).toBe(0);
+  const { leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "still there?", clientRequestId: "only-old" });
+  expect(leadWaiting).toContain(`The computer ${old} runs a fleetd release that can't run Codex`);
+  expect(machines).toEqual([a, c]);
+});

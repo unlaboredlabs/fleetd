@@ -524,7 +524,8 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     // before delivering (holding the sending lock ensures the message gets answered exactly once).
     const existingLead = area.records.leadGet(r);
     if (existingLead) {
-      const machines = area.machines();
+      // Never onto a computer whose release can't run the lead's model (leads/index.ts placementFor).
+      const machines = area.placementFor(r).list;
       if (machines.length > 0) {
         const curMachine = threadMachineOf(existingLead);
         const decision = placeLead(machines, curMachine, {
@@ -532,7 +533,10 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
           nowMs: nowMs(hub.clock),
           moveAfterMs: area.moveAfterMs,
         });
-        if (decision.kind === "wait" && decision.reason === "no_machine") return { message, waiting: noMachineWaiting(hub) };
+        if (decision.kind === "wait" && decision.reason === "no_machine") {
+          const update = area.runtimeBlock(r);
+          return { message, waiting: update ? waitingReason(update) : noMachineWaiting(hub) };
+        }
         if (decision.kind === "move" && !triedMove) {
           // Release sending lock briefly so moveLead can acquire it and deliver this held message atomically.
           release();

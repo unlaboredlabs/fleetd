@@ -169,16 +169,29 @@ export class Leads {
     return parseMs(m.lastSeenAt);
   }
 
-  /** Picks the execution machine for launching `r`'s lead under sticky deterministic placement. */
-  private pickRunMachine(r: ProjectRef, existing?: StoredLead): MachineId {
+  /**
+   * The machines as placement sees them for `r`'s lead: a computer whose fleetd release can't run the lead's model
+   * (Codex on a node from before it) takes no lead there, for a new lead, a failover or a move alike. `old`: those.
+   * A lead already running on one stays (sticky); its switch waits instead.
+   */
+  placementFor(r: ProjectRef): { list: LeadMachine[]; old: LeadMachine[] } {
     const all = this.machines();
-    // Unit tests with fake ports and no seeded machines keep using the project's machineId.
-    if (all.length === 0) return existing ? threadMachineOf(existing) : r.machineId;
-    // A computer whose fleetd release can't run the lead's model (Codex on a node from before it) takes no lead there:
-    // one that can does, else it waits for that update. A lead running there stays (sticky); its switch waits instead.
     const model = leadProfileOf(this.hub, r).model;
     const old = all.filter((m) => m.online && m.agents && m.ready !== false && missingRuntime(this.hub, m.machineId, model) !== undefined);
-    const list = all.map((m) => (old.includes(m) ? { ...m, ready: false } : m));
+    return { list: all.map((m) => (old.includes(m) ? { ...m, ready: false } : m)), old };
+  }
+
+  /** Why no computer can take `r`'s lead now when only ones whose release can't run its model are online. */
+  runtimeBlock(r: ProjectRef): ToolError | undefined {
+    const { list, old } = this.placementFor(r);
+    return old[0] !== undefined && eligibleLeadMachines(list).length === 0 ? this.runtimeRefusal(r, old[0].machineId) : undefined;
+  }
+
+  /** Picks the execution machine for launching `r`'s lead under sticky deterministic placement. */
+  private pickRunMachine(r: ProjectRef, existing?: StoredLead): MachineId {
+    // Unit tests with fake ports and no seeded machines keep using the project's machineId.
+    if (this.machines().length === 0) return existing ? threadMachineOf(existing) : r.machineId;
+    const { list, old } = this.placementFor(r);
     const current = existing ? threadMachineOf(existing) : undefined;
     const decision = placeLead(list, current, {
       offlineSinceMs: current !== undefined ? this.offlineSinceOf(current) : undefined,
@@ -336,7 +349,7 @@ export class Leads {
       const project = store(this.hub).projectGet(lead.projectRef);
       if (!project || project.archivedAt !== undefined) continue;
       const current = threadMachineOf(lead);
-      const decision = placeLead(list, current, {
+      const decision = placeLead(this.placementFor(lead.projectRef).list, current, {
         offlineSinceMs: this.offlineSinceOf(current),
         nowMs: now,
         moveAfterMs: this.moveAfterMs,
