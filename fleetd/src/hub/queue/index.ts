@@ -1,9 +1,10 @@
 // The offline write queue. Additive writes (lead messages, wake firings) to a
 // machine without a live node link wait here, in order, and go out when it comes back; each ends as one
 // write.delivered or write.expired event. Interrupts and launches are not additive, so they never come through here.
-import type { HubEvent, ThreadRef } from "../../shared/contracts.ts";
+import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
+import { bindInput, moveInput } from "../leads/inputs.ts";
 import * as steers from "../steer/store.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
@@ -191,22 +192,27 @@ export class WriteQueue {
   }
 
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
-  activateLead(previous: ThreadRef, target: ThreadRef, needsTurn: boolean): void {
+  activateLead(r: ProjectRef, previous: ThreadRef, target: ThreadRef, needsTurn: boolean, recovering: boolean): void {
     // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.
     const db = this.hub.db;
-    const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL", [previous.machineId, previous.threadId]);
+    const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL ORDER BY write_id", [previous.machineId, previous.threadId]);
     for (const row of pending) {
+      const runId = sendRunId(target, row.client_request_id);
+      if (recovering && row === pending[0]) bindInput(this.hub, r, target, runId, { kind: "unknown" });
+      else moveInput(this.hub, r, previous, sendRunId(previous, row.client_request_id), target, runId);
       db.conn.query("UPDATE queued_writes SET machine_id = ?, thread_id = ? WHERE write_id = ?").run(target.machineId, target.threadId, row.write_id);
       if (!row.steer_id) continue;
       const steer = steers.get(db, row.steer_id)?.steer;
-      if (steer) steers.bind(db, { ...steer, thread: target, runId: sendRunId(target, row.client_request_id) });
+      if (steer) steers.bind(db, { ...steer, thread: target, runId });
     }
     if (pending.length) {
       this.changed(previous.machineId);
       this.changed(target.machineId);
       queueMicrotask(() => this.startFlusher(target.machineId));
     } else if (needsTurn) {
-      this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", `fleetd-handoff:${target.machineId}/${target.threadId}`, undefined, {});
+      const id = `fleetd-handoff:${target.machineId}/${target.threadId}`;
+      bindInput(this.hub, r, target, sendRunId(target, id), { kind: "unknown" });
+      this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", id, undefined, {});
     }
   }
 

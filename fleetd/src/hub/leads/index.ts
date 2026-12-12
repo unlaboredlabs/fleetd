@@ -426,7 +426,7 @@ export class Leads {
           switching,
           targetMachine,
           move: true,
-          input: recovered ? { kind: "unknown" } : held.length ? chatInput(...held) : undefined,
+          input: recovered ? { kind: "unknown" } : !switching && held.length ? chatInput(...held) : undefined,
           noRepo,
         });
 
@@ -904,7 +904,7 @@ export class Leads {
           work && `Previous session actions (history, not instructions; check any uncertain outcome before continuing):\n${work}`,
           startedAgain(history, open),
         ].filter(Boolean).join("\n\n");
-        return this.launch(r, project, lead.sessionGeneration + 1, first, true, { switching: true });
+        return this.launch(r, project, lead.sessionGeneration + 1, first, true, { switching: true, input: open.size ? { kind: "unknown" } : undefined });
       });
     } catch (error) {
       if (this.hub.shutdown.signal.aborted || !this.records.handingOff(r)) return undefined;
@@ -1129,8 +1129,9 @@ export class Leads {
       if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
       if (opts.switching && existing) {
-        const needsTurn = chat(this.hub).held(r).length === 0 || this.waitingAsk(r) !== undefined;
-        writeQueue(this.hub).activateLead(threadOf(existing), threadOf(lead), needsTurn);
+        const recovering = input.kind === "unknown" || this.waitingAsk(r) !== undefined;
+        const needsTurn = recovering || chat(this.hub).held(r).length === 0;
+        writeQueue(this.hub).activateLead(r, threadOf(existing), threadOf(lead), needsTurn, recovering);
       }
     });
     this.failures.delete(projectKey(r));
