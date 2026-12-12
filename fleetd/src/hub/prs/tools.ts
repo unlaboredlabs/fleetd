@@ -106,7 +106,7 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   fillCtx(hub, ctx, repos);
   fillCouncils(hub, ctx, changes);
   fillHolds(hub, ctx, changes);
-  const page = await listPage(prsGithub(hub), repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, project, pulls));
+  const page = await listPage(prsGithub(hub), repos, changes, closedSince, ctx, after, (pulls) => pageLandings(hub, pulls));
   const last = page.rows.at(-1);
   return {
     prs: page.rows,

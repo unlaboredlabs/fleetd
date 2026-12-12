@@ -356,3 +356,27 @@ test("a second assigned reviewer can report while a failure is with the lead", a
   expect(pr.council.lanes[1].verdict).toBe("reported");
   expect(pr.council.current).toBeUndefined();
 });
+
+test("the queue owner sees a writer bot's landing after a train move, without its private details", async () => {
+  const l = toolLab();
+  const writer = l.made.projectRef;
+  const owner = { machineId: "devbox", projectId: "queue-owner" };
+  l.hub.db.conn.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, ?, ?, ?)")
+    .run(owner.machineId, owner.projectId, owner.projectId, AT, JSON.stringify({ ...owner, title: owner.projectId, workspaceRoot: "/w" }));
+  l.records.put({ ...l.made, state: "merged", mergedSha: "a".repeat(40), mergeRule: "Writer-only rule" });
+  l.records.rebindTrain(l.made.repo, owner);
+  l.gh.state = "CLOSED";
+  const pull = (await new PrsGitHub(l.gh, l.hub.clock).detail(l.made.repo, 7)).value!.pull;
+  l.gh.listed = [pull];
+  const detail = await call(l, "pr_get", { repo: l.made.repo, number: 7 });
+  expect(detail.pr.state).toBe("merged");
+  for (const projectRef of [writer, owner]) {
+    const [pr] = (await call(l, "pr_list", { projectRef })).prs;
+    expect(pr).toMatchObject({ number: 7, state: "merged", mergedAt: detail.pr.mergedAt, queue: { state: "merged" } });
+    if (projectRef === owner) {
+      expect(pr.workstreamId).toBeUndefined();
+      expect(pr.author.taskId).toBeUndefined();
+      expect(pr.queue.mergeRule).toBeUndefined();
+    }
+  }
+});

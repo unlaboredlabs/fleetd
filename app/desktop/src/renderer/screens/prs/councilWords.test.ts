@@ -144,3 +144,12 @@ it("does not repeat a legacy placeholder count or guessed model and approval", (
   expect(shown?.lanes).toEqual([]);
   expect(shown?.line).not.toContain("Approved");
 });
+
+it("clears profile-derived finding credits from old councils without losing the evidence", () => {
+  const evidence = { bucket: "note", claim: "Typo", path: "receipt.ts", proof: { kind: "test" as const, command: "bun test" } };
+  for (const model of ["Opus 5.5", "GPT-6.3 Astra"]) {
+    const legacy = council({ lanes: [{ company: "", model, verdict: "approved" }], findings: [{ ...evidence, by: model }] });
+    expect(councilOf({ council: legacy })?.findings).toEqual([{ ...evidence, by: "" }]);
+    expect(councilOf({ council: { ...legacy, current: true } })?.findings[0]?.by).toBe(model);
+  }
+});

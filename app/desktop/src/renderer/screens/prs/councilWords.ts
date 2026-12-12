@@ -87,7 +87,8 @@ export const councilOf = (pr: ReviewRow | undefined): PrCouncil | undefined => {
   }
   // A legacy hub can invent both the lane names and its votes from profiles and new-finding counts.
   if ((c.verdict === "approved" || c.verdict === "fixing") && !c.current && !c.lanes.some((l) => l.taskId)) {
-    return { ...c, lanes: [], verdict: "unknown", short: "Review not confirmed", line: "Review outcome not confirmed." };
+    const findings = c.findings.map((finding) => ({ ...finding, by: "" }));
+    return { ...c, findings, lanes: [], verdict: "unknown", short: "Review not confirmed", line: "Review outcome not confirmed." };
   }
   if (c.verdict === "approved" && (!c.current || !c.lanes.length || c.lanes.some((l) => l.verdict !== "approved") ||
     pr.review?.blocking || c.findings.some((f) => f.bucket === "must" && f.state !== "fixed"))) {

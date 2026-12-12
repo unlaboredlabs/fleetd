@@ -13,7 +13,7 @@ import { ChangeRecords } from "../train/records.ts";
 import { clip, isoMs, tasks } from "../train/seams.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
 import { type GhPull, type GhReview, PrsGitHub } from "./github.ts";
-import { agentOf, councilFor, normalizeIso, roleOf, type RowCtx } from "./join.ts";
+import { agentOf, councilFor, normalizeIso, roleOf, type PageLanding, type RowCtx } from "./join.ts";
 
 /** Tasks read per project to name PR writers and reviewers. */
 const PROJECT_TASKS = 500;
@@ -67,15 +67,18 @@ export function projectChanges(hub: Hub, project: ProjectRef): Change[] {
   return records.positioned(records.list({ projectRef: project, limit: PROJECT_CHANGES }));
 }
 
-/** GitHub orders by last update, not by enqueue time. A page may include much older batch members. */
-export function pageLandings(hub: Hub, project: ProjectRef, pulls: [string, GhPull][]): Change[] {
+/** A page can include older batch members and PRs landed by another bot on the same repo. Only
+ * read landing evidence for the exact revisions GitHub returned, not the other bot's task or order. */
+export function pageLandings(hub: Hub, pulls: [string, GhPull][]): PageLanding[] {
   const keys = pulls.map(([repo, p]) => [repo.toLowerCase(), p.number, p.headRefOid]);
-  return hub.db.conn.query<{ data: string }, [string, string, string]>(
-    `SELECT c.data FROM json_each(?) p JOIN changes c
-       ON c.repo = json_extract(p.value, '$[0]') AND c.pr_number = json_extract(p.value, '$[1]')
-     WHERE c.machine_id = ? AND c.project_id = ? AND c.state = 'merged'
-       AND json_extract(c.data, '$.headSha') = json_extract(p.value, '$[2]') ORDER BY c.n DESC`,
-  ).all(JSON.stringify(keys), project.machineId, project.projectId).map((r) => JSON.parse(r.data) as Change);
+  return hub.db.conn.query<PageLanding, [string]>(
+    `SELECT c.repo, c.pr_number AS prNumber, json_extract(c.data, '$.headSha') AS headSha,
+            json_extract(c.data, '$.changeId') AS changeId, json_extract(c.data, '$.updatedAt') AS updatedAt
+       FROM json_each(?) p JOIN changes c
+         ON c.repo = json_extract(p.value, '$[0]') AND c.pr_number = json_extract(p.value, '$[1]')
+      WHERE c.state = 'merged' AND json_extract(c.data, '$.headSha') = json_extract(p.value, '$[2]')
+      ORDER BY c.n DESC`,
+  ).all(JSON.stringify(keys));
 }
 
 /** The hub's side of the join: how many wait in each repo's line, those left for a person not among them. */

@@ -41,7 +41,7 @@ export async function listPage(
   closedSince: string,
   ctx: join.RowCtx,
   after: join.RowKey | undefined,
-  landings?: (pulls: [string, GhPull][]) => Change[] | Promise<Change[]>,
+  landings?: (pulls: [string, GhPull][]) => join.PageLanding[] | Promise<join.PageLanding[]>,
 ): Promise<{ rows: PrRow[]; more: boolean; error?: string }> {
   let error: string | undefined;
   const reads = await Promise.all(
@@ -55,8 +55,7 @@ export async function listPage(
   }
   const maxPages = after !== undefined ? MAX_PAGES : 0;
   let pages = 0;
-  const known = new Set(changes.map((c) => c.changeId));
-  const joined = [...changes];
+  const landed = new Map<string, join.PageLanding>();
   const pulls: [string, GhPull][] = [];
   let added = sources.flatMap((s) => s.pulls.map((p): [string, GhPull] => [s.repo, p]));
   for (;;) {
@@ -68,12 +67,12 @@ export async function listPage(
     pulls.push(...added);
     if (landings && added.length) {
       for (const c of await landings(added)) {
-        if (!known.has(c.changeId)) joined.push(c);
-        known.add(c.changeId);
+        const key = `${c.repo.toLowerCase()}#${c.prNumber}@${c.headSha}`;
+        if (!landed.has(key)) landed.set(key, c);
       }
     }
     added = [];
-    const all = join.rows(pulls, joined, closedSince, ctx, Number.MAX_SAFE_INTEGER).rows;
+    const all = join.rows(pulls, changes, closedSince, ctx, Number.MAX_SAFE_INTEGER, landed).rows;
     const afterCursor = all.filter((r) => after === undefined || join.compareKeys(join.rowKey(r), after) < 0);
     // The source whose unread PRs could sort first: the greatest frontier (the last one of equals, as max_by_key).
     let blocking: Source | undefined;

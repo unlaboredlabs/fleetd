@@ -317,12 +317,17 @@ export function compareKeys(a: RowKey, b: RowKey): number {
   return 0;
 }
 
+export type PageLanding = Pick<Change, "repo" | "prNumber" | "headSha" | "changeId" | "updatedAt">;
+
 /**
  * A project's rows: GitHub's open PRs and those closed since `closedSince` on its repos, joined with fleetd's Changes
  * (newest first), plus Changes GitHub's lists didn't carry that are still open or recently ended. Open first, then
  * most recently updated; at most `max`.
  */
-export function rows(pulls: [string, GhPull][], changes: Change[], closedSince: string, ctx: RowCtx, max: number): { rows: PrRow[]; truncated: boolean } {
+export function rows(
+  pulls: [string, GhPull][], changes: Change[], closedSince: string, ctx: RowCtx, max: number,
+  landed?: ReadonlyMap<string, PageLanding>,
+): { rows: PrRow[]; truncated: boolean } {
   const byPr = new Map<string, Change[]>();
   for (const c of changes) {
     const k = `${c.repo.toLowerCase()}#${c.prNumber}`;
@@ -338,8 +343,17 @@ export function rows(pulls: [string, GhPull][], changes: Change[], closedSince: 
     seen.add(k);
     const ended = pull.mergedAt ?? pull.closedAt ?? pull.updatedAt;
     if (!isOpen(ghState(pull)) && normalizeIso(ended) < closedSince) continue;
-    const r = row(repo, pull, changeFor(pull, byPr.get(k) ?? []), ctx);
-    if (r) out.push(r);
+    const change = changeFor(pull, byPr.get(k) ?? []);
+    const landing = landed?.get(`${k}@${pull.headRefOid}`);
+    const outside = landing && change?.state !== "merged";
+    const r = row(repo, pull, outside ? undefined : change, ctx);
+    if (!r) continue;
+    if (outside) {
+      r.state = "merged";
+      r.mergedAt ??= landing.updatedAt;
+      r.queue = { changeId: landing.changeId, state: "merged", length: ctx.queues.get(repo.toLowerCase()) ?? 0 };
+    }
+    out.push(r);
   }
   for (const [k, group] of byPr) {
     if (seen.has(k)) continue;
