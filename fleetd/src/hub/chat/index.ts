@@ -99,6 +99,8 @@ function compactHiddenStub(m: ChatMessage): ChatMessage {
 
 /** How many of the latest lead and people's messages a question for one person may still wait in. */
 const WAIT_WINDOW = 100;
+/** How far back lastSourceBefore looks past a person's messages its `skip` passes over. */
+const SOURCE_ROWS = 50;
 
 export {
   AGENT_PER_MINUTE,
@@ -331,6 +333,8 @@ export class Chat {
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
       this.answers(c, message, n.source, n.reach);
+      // A `reply` always names what it answers, even when a later bubble of its words opens with no id.
+      if (author === "lead" && message.addressed === undefined && n.addressed?.length) message.addressed = [...n.addressed];
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
@@ -371,7 +375,9 @@ export class Chat {
       if (prior.author === "human") since.push({ person: prior, stood: row.held !== 0 ? "held" : reach?.(prior) });
       else if (answering(prior) && prior.addressed?.length !== 0) break;
     }
-    const inTurn = since.filter((p) => p.stood === undefined);
+    // One a Send Now among them pushed aside isn't what the turn answers: the lead was told to name it (`interrupted`).
+    const aside = new Set(since.flatMap((p) => p.person.interrupted ?? []));
+    const inTurn = since.filter((p) => p.stood === undefined && !aside.has(p.person.messageId));
     if (inTurn.length > 1) return [];
     const newest = since[0]?.stood;
     return newest === "held" || newest === "waiting" ? inTurn.map((p) => p.person.messageId) : undefined;
@@ -543,6 +549,21 @@ export class Chat {
     return out;
   }
 
+  /**
+   * The person's earlier messages a Send Now message's turn may have stopped on (`ChatMessage.interrupted`), or none,
+   * in place: the caller's copy carries them on to its later writes (its delivery).
+   */
+  setInterrupted(message: ChatMessage, ids: readonly string[]): ChatMessage {
+    const same = (message.interrupted ?? []).join(" ") === ids.join(" ");
+    if (same) return message;
+    if (ids.length > 0) message.interrupted = [...ids];
+    else delete message.interrupted;
+    message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
+    this.put(message);
+    this.announce(message);
+    return message;
+  }
+
   /** A "Memory refreshed" line's changes, in place, as Undo marks them. */
   setMemoryRefreshed(message: ChatMessage, refreshed: MemoryRefreshed): ChatMessage {
     message.memoryRefreshed = refreshed;
@@ -690,6 +711,26 @@ export class Chat {
 
   private bySourceAnywhere(source: string): ChatMessage | undefined {
     return this.one("SELECT data FROM chat_messages WHERE source = ?1 ORDER BY n DESC LIMIT 1", source);
+  }
+
+  /**
+   * The source of the newest message, written at or before `atMs`, that is either one whose source opens with `prefix`
+   * or a person's (whose source is none): so a person's message after a lead's shows it no longer the latest. A person's
+   * message `skip` passes is passed over, as if not yet written.
+   */
+  lastSourceBefore(r: ProjectRef, prefix: string, atMs: number, skip?: (m: ChatMessage) => boolean): string | undefined {
+    const rows = this.db.conn
+      .query<{ source: string | null; data: string }, [string, string, string, number]>(
+        `SELECT source, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms <= ?4
+         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL))
+         ORDER BY created_ms DESC, seq DESC LIMIT ${SOURCE_ROWS}`,
+      )
+      .all(r.machineId, r.projectId, prefix, atMs);
+    for (const row of rows) {
+      if (row.source === null && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
+      return row.source ?? undefined;
+    }
+    return undefined;
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {
@@ -1378,7 +1419,9 @@ export class Chat {
     const now = this.now();
     let waited: string | undefined;
     // A lead's message (`lead:<thread>:<message>`) takes its own nudge, else its turn's, waiting on its thread.
-    const turn = source?.startsWith("lead:") ? source.slice(0, source.indexOf(":", 5) + 1) : undefined;
+    // A `reply` posted mid-turn never takes the turn's nudge: that flags the message the turn ends with.
+    const prefix = source?.startsWith("lead:") ? source.slice(0, source.indexOf(":", 5) + 1) : undefined;
+    const turn = prefix !== undefined && !source!.startsWith(`${prefix}reply:`) ? prefix : undefined;
     for (const key of [source, turn]) {
       if (key === undefined || waited !== undefined) continue;
       const pending = this.pendingNudges.get(key);

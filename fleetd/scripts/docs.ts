@@ -350,6 +350,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["decide", "Record a decision, so it's never asked twice."],
       ["decisions_search", "Search the bot's decisions."],
       ["nudge", "Flag its last message for you to look at."],
+      ["reply", "Answer your message while it keeps working."],
     ],
   ],
   [

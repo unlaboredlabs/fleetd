@@ -107,18 +107,24 @@ export const replyAnswers = (reply: ChatMessage, m: Pick<ChatMessage, "messageId
  * The ids of the person's messages no lead answer covers, of `messages` newest first. A lead message lands only from a
  * completed turn (a stopped or failed one posts none), so these are what the person wrote that the lead hasn't answered.
  * A reply that names the messages it answers (`addressed`, `[m12]`) answers those alone: a reply to an earlier or a
- * later question doesn't close another, however many replies in a row name only that one. The walk stops at a reply
- * with no ids at all (it answers all before it); one that names none (`[]`, a check-in offer) is passed over.
+ * later question doesn't close another, however many replies in a row name only that one. A reply with no ids at all
+ * answers all before it, except a message a Send Now pushed aside, which only a reply naming it closes (the chat says
+ * so once and lets it go if none does: unanswered.ts `interruptedLeft`); one that names none (`[]`, a check-in offer)
+ * is passed over.
  */
 export function openIds(messages: readonly ChatMessage[]): Set<string> {
   const out = new Set<string>();
   const named = new Set<string>();
+  // A message a newer Send Now pushed aside (`interrupted`) stays open past a reply with no ids, until one names it.
+  const aside = new Set<string>();
+  let past = false;
   for (const m of messages) {
     if (m.author === "human") {
-      if (!named.has(m.messageId)) out.add(m.messageId);
+      if (!named.has(m.messageId) && (!past || aside.has(m.messageId))) out.add(m.messageId);
+      for (const id of m.interrupted ?? []) aside.add(id);
     } else if (answering(m)) {
-      if (m.addressed === undefined) break;
-      for (const id of m.addressed) named.add(id);
+      if (m.addressed === undefined) past = true;
+      else for (const id of m.addressed) named.add(id);
     }
   }
   return out;

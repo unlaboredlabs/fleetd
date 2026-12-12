@@ -56,15 +56,16 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
-import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
+import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, replyIds, replyTurn, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
 import type { Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
-import { forLead, stopLine } from "./lead_text.ts";
+import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
+import { interruptedLeft, interrupting, stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
+import { answerMarker, answerQuote } from "./answers.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -271,6 +272,20 @@ export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage 
     const steered = run.supersededBy !== undefined && run.supersededByStop !== true;
     return ended !== undefined && ended < written && !steered ? "earlier" : undefined;
   };
+}
+
+/**
+ * Whether the run `run` wrote in the turn that `first` began: it is that run, or one a chain of steers (never a Stop)
+ * carried `first` on into, as a Codex turn closes each run when it takes a steer and goes on in the next.
+ */
+export function sameTurn(runs: RunInfo[], first: string, run: string | undefined): boolean {
+  let id: string | undefined = first;
+  for (let i = 0; id !== undefined && i <= runs.length; i++) {
+    if (id === run) return true;
+    const at = runs.find((x) => x.id === id);
+    id = at?.supersededByStop === true ? undefined : at?.supersededBy;
+  }
+  return false;
 }
 
 /** Reads the project's past into its chat, once. */
@@ -742,7 +757,15 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
-  const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
+  const writer = writerName(hub.db, message.person);
+  // Send Now may stop the turn on the person's earlier asks: kept open, and the lead told which, to say what becomes of each.
+  const cut = now ? interrupting(hub, r, thread, message) : [];
+  const aside = cut.map((m) => {
+    const by = writerName(hub.db, m.person);
+    return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };
+  });
+  const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside, message.messageId)}` : files;
+  const text = forLead(set, message, replied(hub, message), told, writer, when(hub, message));
   const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
   return out.queued;
 }
@@ -1011,9 +1034,19 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
         if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? "").text);
         continue;
       }
+      // A turn's final text that only repeats the `reply` it posted last, to the same messages, with no message of the
+      // person's since that the turn took in, says nothing new: the person has it already. After a newer message of
+      // theirs the same words answer that one; one still queued behind the turn the final never saw. A final naming a
+      // message the reply didn't answer is that one's answer, and a later turn's same words (a wake's news) are news.
+      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
+      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0, (p) => reach(p) === "waiting");
+      const echo =
+        isReplyOf(before, thread.threadId) &&
+        before!.endsWith(`:${replyHash(m.text ?? "")}`) &&
+        (answerMarker(leadText(m.text ?? ""))?.messageIds ?? []).every((id) => replyIds(before!, thread.threadId).includes(id));
+      if (echo && sameTurn(read?.runs ?? [], replyTurn(before!, thread.threadId), texts.get(m.source ?? "")?.runId)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
-      const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;
@@ -1210,6 +1243,11 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
       else if (unanswered(hub, r, thread, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
+    }
+    try {
+      interruptedLeft(hub, r);
+    } catch (error) {
+      console.warn("chat: a message Send Now pushed aside not checked:", error);
     }
   }
   if (RUN_ENDS.includes(event.type)) {
