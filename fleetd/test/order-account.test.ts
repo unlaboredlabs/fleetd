@@ -299,7 +299,7 @@ test("a refused continuation keeps the approved order pending for its starter in
   // The incident's wake: another bot's merge notice beside the idle reminder, neither carrying this order.
   await flush({ kind: "line", line: "train", text: "Merged in another bot" });
   const notice = await fix(await k.spawn(k.order));
-  expect(notice?.message).toContain("no person");
+  expect(notice?.message).toContain("wasn't started by the order's starter");
   expect(notice?.fix).toContain("stay as they are");
   expect(notice?.fix).not.toContain("Ask the starter");
   // A relay is refused as not the starter's own go-ahead, a different person as theirs; neither is told to recreate it.

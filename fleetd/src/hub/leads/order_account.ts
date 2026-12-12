@@ -44,7 +44,7 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
     // order's scope: the order is still approved and pending, so the refusal must not read as a request to resend it.
     else throw new ToolError("forbidden", origin.kind === "relayed"
       ? "A relayed message isn't its starter's own go-ahead, so this turn can't use their personal account."
-      : "This turn came from no person and not from this order's own update, so it can't use its starter's personal account.",
+      : "This turn wasn't started by the order's starter or by its own update alone, so it can't use the starter's personal account.",
     continues(hub, starter, "Never ask anyone to resend it, type a set phrase or start a new order. If its starter has a real choice to make, say what is waiting and ask that in your own words."));
   } else if (source.kind === "human" && isHuman(source.caller) && source.caller.person?.personId === starter) {
     if (active(hub, starter)) return;
