@@ -1,10 +1,11 @@
 // Renderer hot updates' wiring to Electron (renderer-hot.ts says what they do): which builds take them, the checks,
 // each window's page, and moving open windows off a page the windows went back from at a quiet moment.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, BrowserWindow, type WebContents } from "electron";
 import { asError } from "../shared/scrub";
 import type { AppLog } from "./applog";
-import { RELEASE_BUILD, SHELL_INPUTS } from "./build";
+import { RELEASE_BUILD, SHELL_INPUTS, TEST_BUILD } from "./build";
 import { contractOf } from "./renderer-bundle";
 import { HELD_QUESTION, heldBy, quietNow, RendererHot } from "./renderer-hot";
 import { RendererStore, type Running } from "./renderer-store";
@@ -56,8 +57,12 @@ export interface InUse {
  * fleetd is in use, which a shown window's reload waits on.
  */
 export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
-  const certificate = import.meta.env.MAIN_VITE_FLEETD_RENDERER_CERT ?? "";
-  if (!RELEASE_BUILD || !app.isPackaged || certificate.trim() === "" || process.env["FLEETD_FIXTURE"] !== undefined) return null;
+  // The hot-update lab (perf/hot-lab.ts) runs a test build over a fixture, with its own certificate (a PEM file) and a
+  // loopback feed (FLEETD_BASE_URL), and checks when sent SIGUSR2. TEST_BUILD is fixed at build time: a release never
+  // reads it.
+  const lab = TEST_BUILD ? process.env["FLEETD_HOT_LAB_CERT"] : undefined;
+  const certificate = lab === undefined ? (import.meta.env.MAIN_VITE_FLEETD_RENDERER_CERT ?? "") : readFileSync(lab, "utf8");
+  if (lab === undefined && (!RELEASE_BUILD || !app.isPackaged || certificate.trim() === "" || process.env["FLEETD_FIXTURE"] !== undefined)) return null;
   const write = (what: string, error?: unknown) => log.write({ source: "main", what, ...(error === undefined ? {} : { error: asError(error) }) });
   let running: Running | null = null;
   const runningNow = (): Running =>
@@ -162,6 +167,7 @@ export const rendererHot = (log: AppLog, use: () => InUse): HotApp | null => {
     hot,
     start: () => {
       check();
+      if (lab !== undefined) process.on("SIGUSR2", check);
       setInterval(() => {
         if (Date.now() - checkedAt >= CHECK_EVERY_MS) check();
       }, TICK_MS).unref();

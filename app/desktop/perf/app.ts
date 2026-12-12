@@ -47,10 +47,12 @@ export interface LaunchOptions {
   readonly debug?: boolean;
   /** Runs Electron on this app instead of ours (perf/reference). */
   readonly entry?: string;
+  /** The app's state directory, kept when it stops (a relaunch on the same state); a fresh one, removed, when absent. */
+  readonly dir?: string;
 }
 
 export const launch = (options: LaunchOptions = {}): Launched => {
-  const dir = mkdtempSync(path.join(tmpdir(), "fleetd-perf-"));
+  const dir = options.dir ?? mkdtempSync(path.join(tmpdir(), "fleetd-perf-"));
   const env: Record<string, string> = {
     FLEETD_HOME: path.join(dir, "fleetd"),
     FLEETD_PERF: "1",
@@ -121,7 +123,7 @@ export const launch = (options: LaunchOptions = {}): Launched => {
         await exited;
         clearTimeout(timer);
       }
-      rmSync(dir, { recursive: true, force: true });
+      if (options.dir === undefined) rmSync(dir, { recursive: true, force: true });
     },
   };
 };
