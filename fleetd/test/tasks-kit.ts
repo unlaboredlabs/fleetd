@@ -2,6 +2,7 @@
 // node link and leads (the Rust tests' fake `Node`). Never the live hub.
 import type { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -108,6 +109,7 @@ export class FakePorts implements TaskPorts {
   latest: string | undefined;
   /** When set, how `latestText` reads a thread instead: a slow or silent node. */
   latestRead: ((thread: ThreadRef) => Promise<string | undefined>) | undefined;
+  runInput = async (thread: ThreadRef, runId: string) => this.sends.find((s) => s.thread.threadId === thread.threadId && sendRunId(s.thread, s.id) === runId)?.message;
   latestText = async (thread: ThreadRef) => (this.latestRead ? this.latestRead(thread) : this.latest);
   /** Whether a command the agent runs in the background may still be running; undefined: the node couldn't say. */
   background: boolean | undefined = false;

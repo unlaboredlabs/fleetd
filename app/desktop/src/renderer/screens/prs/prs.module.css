@@ -122,6 +122,10 @@
   color: var(--danger);
   font-weight: 500;
 }
+.stateWord[data-urgent] {
+  color: var(--text);
+  font-weight: 500;
+}
 .stateWord[data-tone="needs-you"] {
   color: var(--warning);
   font-weight: 500;
@@ -230,6 +234,12 @@
 }
 .prRef {
   border-radius: var(--radius-sm);
+}
+/* A person's priority: plain and quiet, by the state's chip; its hover says the reviews and checks still apply. */
+.urgent {
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-weight: 500;
 }
 .prMeta {
   display: flex;

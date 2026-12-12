@@ -43,17 +43,18 @@ import { WhoMergesSetting } from "./WhoMerges";
 import { mergeModeOf } from "./mergeModeModel";
 import { mergesOf } from "./whoMergesModel";
 import {
+  chooseKind,
   countAfter,
   ENV_MAX,
+  keptChoices,
   nameProblem,
-  parseDotEnv,
+  pastedVars,
   shownValue,
   totalProblem,
   unsavedWorktrees,
   valueProblem,
-  withKind,
   type EnvKind,
-  type PastedVar,
+  type KindChoices,
 } from "./projectModel";
 import { RepoSection } from "./RepoSetting";
 import { isOwn } from "./repoModel";
@@ -698,12 +699,9 @@ function EnvEditor(props: {
 
 function PasteEnv(props: { env: ReadonlyArray<ProjectEnvVar>; onClose: () => void; onSave: (vars: ProjectEnvRequest["set"]) => Promise<void> }) {
   const [text, setText] = useState("");
-  const [kinds, setKinds] = useState<Readonly<Record<string, EnvKind>>>({});
+  const [kinds, setKinds] = useState<KindChoices>(() => new Map());
   const { busy, error, attempt } = useAttempt();
-  const vars: PastedVar[] = parseDotEnv(text).map((v) => {
-    const kind = kinds[v.name];
-    return kind === undefined ? v : withKind(v, kind);
-  });
+  const vars = pastedVars(text, kinds);
   const good = vars.filter((v) => v.problem === null);
   const over = countAfter(props.env, good.map((v) => v.name)) > ENV_MAX;
   const total = totalProblem(props.env, good);
@@ -714,7 +712,7 @@ function PasteEnv(props: { env: ReadonlyArray<ProjectEnvVar>; onClose: () => voi
       wide
       onOpenChange={(open) => !open && !busy && props.onClose()}
       title="Paste a .env"
-      description="Names that look like credentials start as secrets. A variable already set is replaced."
+      description="Each variable starts as a secret. A variable already set is replaced."
       footer={
         <>
           <Button onClick={props.onClose} disabled={busy}>
@@ -731,7 +729,19 @@ function PasteEnv(props: { env: ReadonlyArray<ProjectEnvVar>; onClose: () => voi
       }
     >
       <div className={s.stack}>
-        <Textarea mono aria-label=".env contents" value={text} minRows={6} maxRows={16} placeholder={"DATABASE_URL=postgres://localhost/app\nSTRIPE_KEY=sk_test_…"} onChange={(e) => setText(e.target.value)} />
+        <Textarea
+          mono
+          aria-label=".env contents"
+          value={text}
+          minRows={6}
+          maxRows={16}
+          placeholder={"DATABASE_URL=postgres://localhost/app\nSTRIPE_KEY=sk_test_…"}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            setKinds((was) => keptChoices(was, next));
+          }}
+        />
         {vars.length > 0 ? (
           <div role="list" aria-label="Variables to add" className={s.stack}>
             {vars.map((v) => (
@@ -743,7 +753,7 @@ function PasteEnv(props: { env: ReadonlyArray<ProjectEnvVar>; onClose: () => voi
                   label="Secret"
                   checked={v.kind === "secret"}
                   disabled={busy}
-                  onCheckedChange={(on) => setKinds({ ...kinds, [v.name]: on ? "secret" : "plain" })}
+                  onCheckedChange={(on) => setKinds((was) => chooseKind(was, v, on ? "secret" : "plain"))}
                 />
                 {v.problem ? (
                   <Text size="xs" tone="danger">

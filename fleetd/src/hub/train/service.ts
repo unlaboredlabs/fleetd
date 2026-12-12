@@ -75,6 +75,7 @@ import {
   CI_SUPERSEDED,
   CI_TIMED_OUT,
   CI_WATCHED,
+  CLOSED,
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
   BASE_MOVED,
@@ -202,8 +203,6 @@ const MERGED = "merged";
  * then verify", or a repo with no CI): never a sha. */
 const MOVED = "moved";
 const NOT_CHECKED = "";
-/** The `lastError` of a Change whose PR was closed on GitHub. */
-const CLOSED = "was closed";
 const CI_FIRST_WAIT_MS = 2000;
 const MERGE_RETRY_FIRST_MS = 15_000;
 const MERGE_RETRY_MAX_MS = 5 * 60_000;
@@ -212,7 +211,7 @@ const REBASE_FIRST_WAIT_MS = 1000;
 /** How the wait for a re-review alongside CI ended. */
 export type ReviewWait = { kind: "clean"; reviews: ChangeReview[] } | { kind: "blocked" } | { kind: "waiting" };
 
-export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true };
+export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true } | { kind: "preempted" };
 
 /** What a wait on CI does between its reads of the checks. */
 export type Between = () => Promise<void>;
@@ -1191,9 +1190,39 @@ export class Train {
           this.warnHourly([`train: ready pass of ${repo} in CI failed`], String(error), `train: ready pass of ${repo} in CI failed: ${error}`);
         }
       }
+      if (change.urgent !== true && (await this.hasUrgentWaiting(repo))) return { kind: "preempted" };
       if (between) await between();
       await this.options.sleep(this.busyWait(start, CI_FIRST_WAIT_MS));
     }
+  }
+
+  /** Sets or clears a person's urgent priority on an open PR in the merge train. */
+  setUrgent(repo: string, prNumber: number, urgent: boolean): Change {
+    const key = repo.toLowerCase();
+    const current = this.records.openFor(key, prNumber);
+    if (!current) {
+      throw err("not_found", `${repo}#${prNumber} is not open on the merge train.`, "Only an open PR in the merge train can be marked urgent.");
+    }
+    const updated = this.update(current.changeId, [current.state], (c) => {
+      if (urgent) return { ...c, urgent: true };
+      const { urgent: _u, ...rest } = c;
+      return rest;
+    });
+    const out = updated ?? current;
+    this.kick(key);
+    return out;
+  }
+
+  /** Whether a runnable urgent PR is waiting in `repo` (only in serialized batch mode, using the real candidate eligibility check). */
+  async hasUrgentWaiting(repo: string): Promise<boolean> {
+    const train = this.records.train(repo);
+    if (train && verifying(this, this.trainProject(repo, train.projectRef))) return false;
+    const urgent = this.records
+      .inTrain(repo, ["reviewing", "ready"])
+      .filter((c) => c.urgent === true && (c.state === "ready" || batch.rereviewing(this, c) || batch.urgentReviewing(this, c)));
+    if (urgent.length === 0) return false;
+    const [cands] = await batch.candidates(this, repo, urgent);
+    return cands.length > 0;
   }
 
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
@@ -1639,8 +1668,8 @@ export class Train {
     const noted = [inCi.changeId];
     const started = this.nowMs();
     const chain: batch.Stage[] = [{ pr: inCi.prNumber, sha: headSha, title: rebased.title, members: [{ change: inCi, pull: rebased }], added: 1, lone: true }];
-    // No batch stacks behind it where each PR merges as itself.
-    const stack = (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
+    // No batch stacks behind it where each PR merges as itself, or when it is urgent.
+    const stack = inCi.urgent !== true && (await this.oneAtATime(repo, base)) === undefined && !repoVerifying(this, repo, inCi.projectRef) ? batch.stacker(this, repo, base, chain) : undefined;
     // A repo with no CI at all goes on its review alone. One whose checks exist but haven't started waits for them, its
     // author and the lead told after `checksStartWaitMs` (`unstartedChecks`).
     const noCi = await this.withoutCi(inCi, base, true);
@@ -1655,6 +1684,11 @@ export class Train {
           : outcome.kind === "timeout"
             ? "didn't pass: its CI timed out"
             : "was pushed to during its CI";
+    if (outcome.kind === "preempted") {
+      batch.dropBehind(this, chain, "yielded to an urgent PR", base);
+      this.update(inCi.changeId, ["ci"], (c) => ({ ...c, state: batch.reviewed(c) ? "ready" : "reviewing", lastError: "yielded to an urgent PR" }));
+      return;
+    }
     if (failed) batch.dropBehind(this, chain, failed, base);
     if (outcome.kind === "red") return this.ciFailed(inCi, outcome.runs, undefined, outcome.own);
     if (outcome.kind === "timeout") return this.ciFailed(inCi, [], outcome.stall);
@@ -1971,19 +2005,34 @@ export class Train {
   }
 
   /**
-   * A queued Change enqueued again: its PR read from GitHub now, not what the train last saw. Still a draft, it waits
-   * at its new head; marked ready, or no draft, it goes on to review as a new one does. Merged or closed, it is the
-   * next pass's (refresh) to take off. Orvo's #202 sat as a draft at its first head after it was marked ready.
+   * A queued PR read before the next sweep. A close by a person takes it off now. Leave a closing keyword to the
+   * sweep (which may reopen it): reading the queue or closing an order must never write to GitHub. On a failed
+   * read it still counts against its order.
    */
-  private async rereadQueued(change: Change): Promise<void> {
-    let pull: Pull;
+  private async readQueued(change: Change): Promise<Pull | undefined> {
+    if (this.host.moved?.() !== undefined) return;
     try {
-      pull = await this.github.pull(change.repo, change.prNumber);
+      const pull = await this.github.pull(change.repo, change.prNumber);
+      if (pull.merged) return;
+      if (pull.state === "open") return pull;
+      if (pull.state === "closed" && (await this.github.closedBy(change.repo, change.prNumber)) === undefined) {
+        await this.abandon(change, CLOSED);
+      }
     } catch (error) {
-      return this.warnHourly([`train: reread of ${change.changeId} failed`], ghMessage(error), `train: reread of ${change.changeId} failed: ${ghMessage(error)}`);
+      this.warnHourly([`train: reread of ${change.changeId} failed`], ghMessage(error), `train: reread of ${change.changeId} failed: ${ghMessage(error)}`);
     }
+  }
+
+  /** Only reconcile closures: an order close must not admit or start reviews on the PRs it reads. */
+  async reconcileQueued(changes: Change[]): Promise<void> {
+    for (const change of changes) if (change.state === "queued") await this.readQueued(change);
+  }
+
+  /** Enqueued again: still a draft, it waits at its new head; marked ready, it goes on to review. */
+  private async rereadQueued(change: Change): Promise<void> {
+    const pull = await this.readQueued(change);
     const now = this.records.get(change.changeId);
-    if (now?.state !== "queued" || pull.merged || pull.state !== "open") return;
+    if (!pull || now?.state !== "queued") return;
     if (pull.draft) return this.holdDraft(now, pull);
     try {
       await this.admit(now, pull);

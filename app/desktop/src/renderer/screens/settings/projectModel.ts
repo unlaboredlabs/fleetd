@@ -41,11 +41,6 @@ export function totalProblem(env: readonly ProjectEnvVar[], set: ReadonlyArray<{
   return total > ENV_TOTAL_MAX_BYTES ? `A bot's variables take at most 512 KiB together; these would take ${Math.ceil(total / 1024)} KiB.` : null;
 }
 
-/** Names that usually hold a credential: a pasted one starts as a secret. */
-const SECRETISH = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PRIVATE|CREDENTIAL|AUTH|DSN|COOKIE|SESSION)/u;
-
-export const guessKind = (name: string): EnvKind => (SECRETISH.test(name.toUpperCase()) ? "secret" : "plain");
-
 export interface PastedVar {
   readonly name: string;
   readonly value: string;
@@ -63,7 +58,8 @@ const unescape = (v: string) => v.replace(/\\([nrt"\\])/gu, (_, c: string) => ({
  * A pasted .env: `NAME=value` lines, `export ` allowed, blank lines and `#` comments skipped. A value may be quoted,
  * over as many lines as it needs (a certificate, a key, JSON): '…' as is, "…" with \n-style escapes. An unquoted one
  * ends at the line's end or at ` #`. A quote never closed is that variable's problem, naming its line, and reading
- * goes on with the next line. A later line for the same name wins.
+ * goes on with the next line. A later line for the same name wins. Each starts as a secret, whatever its name: a URL
+ * or any other value may hold a password, so only the person makes one plain (pastedVars).
  */
 export function parseDotEnv(text: string): PastedVar[] {
   const out = new Map<string, PastedVar>();
@@ -123,7 +119,7 @@ export function parseDotEnv(text: string): PastedVar[] {
       if (comment >= 0) value = value.slice(0, comment).trimEnd();
       at = end + 1;
     }
-    const kind = guessKind(name);
+    const kind: EnvKind = "secret";
     out.delete(name);
     out.set(name, { name, value, kind, syntax, problem: syntax ?? nameProblem(name) ?? valueProblem(value, kind) });
   }
@@ -136,6 +132,29 @@ export const withKind = (v: PastedVar, kind: EnvKind): PastedVar => ({
   kind,
   problem: v.syntax ?? nameProblem(v.name) ?? valueProblem(v.value, kind),
 });
+
+/** The kinds the person chose in a paste, by name, each with the value it was chosen for. */
+export type KindChoices = ReadonlyMap<string, { readonly value: string; readonly kind: EnvKind }>;
+
+/**
+ * A pasted .env with the person's choices: a choice holds only for the value it was made for, so a variable whose
+ * value changed since (the paste replaced or edited) starts as a secret again.
+ */
+export const pastedVars = (text: string, choices: KindChoices): PastedVar[] =>
+  parseDotEnv(text).map((v) => {
+    const c = choices.get(v.name);
+    return c === undefined || c.value !== v.value || c.kind === v.kind ? v : withKind(v, c.kind);
+  });
+
+/** The choices with `v` made `kind`, for its value as it is now. */
+export const chooseKind = (choices: KindChoices, v: PastedVar, kind: EnvKind): KindChoices => new Map(choices).set(v.name, { value: v.value, kind });
+
+/** The choices still meant for a changed paste: those whose variable still has the value they were made for. */
+export function keptChoices(choices: KindChoices, text: string): KindChoices {
+  const now = new Map(parseDotEnv(text).map((v) => [v.name, v.value]));
+  const kept = new Map([...choices].filter(([name, c]) => now.get(name) === c.value));
+  return kept.size === choices.size ? choices : kept;
+}
 
 /** What a variable shows in the list: a plain one's value, a secret's fingerprint, never a secret's value. */
 export const shownValue = (v: ProjectEnvVar): string => (v.kind === "secret" ? `secret · ${v.fingerprint ?? "saved"}` : v.value ?? "");

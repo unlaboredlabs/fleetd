@@ -3,6 +3,7 @@ import type { HubFrame } from "../../shared/hub";
 import {
   DEFLATE_UP_BYTES,
   HubClient,
+  MAX_CALLS_IN_FLIGHT,
   MAX_FRAME_BYTES,
   PING_EVERY_MS,
   PONG_WAIT_MS,
@@ -234,6 +235,49 @@ describe("HubClient", () => {
     const inFlight = client.call({ tool: "x", input: {} });
     hub.close(1006);
     await expect(inFlight).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
+  });
+
+  it("sends at most as many calls at once as the hub runs, and each waiting one in order as one is answered", async () => {
+    // A bot's settings with 18 more repos: a quick and a full read for the bot and for each, 38 at once.
+    const { hub, client } = setup();
+    client.start();
+    hub.ready();
+    const calls = Array.from({ length: 38 }, (_, i) => client.call({ tool: "project_settings_get", input: { machineId: "m1", projectId: "bot", repo: `r${i}` } }));
+    const sent = () => hub.sent.filter((m) => m["t"] === "call").map((m) => m["id"] as string);
+    expect(sent()).toHaveLength(MAX_CALLS_IN_FLIGHT);
+    // An answer, a refusal too, frees a place; the hub's answer to a call never made frees none.
+    hub.frame({ t: "result", id: "c1", output: {} });
+    hub.frame({ t: "error", id: "c2", code: "not_found", message: "No such repo." });
+    hub.frame({ t: "result", id: "c999", output: {} });
+    expect(sent().slice(MAX_CALLS_IN_FLIGHT)).toEqual(["c33", "c34"]);
+    for (const id of sent().slice(2)) hub.frame({ t: "result", id, output: {} });
+    for (const id of sent().slice(MAX_CALLS_IN_FLIGHT + 2)) hub.frame({ t: "result", id, output: {} });
+    expect(sent()).toHaveLength(38);
+    expect((await Promise.all(calls)).filter((c) => !c.ok)).toHaveLength(1);
+  });
+
+  it("keeps a timed-out call's place until the hub answers it, and starts a new link with none in flight", async () => {
+    const { hub, client } = setup();
+    client.start();
+    hub.ready();
+    const first = client.call({ tool: "x", input: {}, timeoutMs: 1000 });
+    for (let i = 1; i < MAX_CALLS_IN_FLIGHT; i++) void client.call({ tool: "x", input: {} });
+    vi.advanceTimersByTime(1000);
+    await expect(first).resolves.toMatchObject({ ok: false, error: { code: "timeout" } });
+    // The hub still runs c1, so the next call waits for its answer rather than being refused.
+    const next = client.call({ tool: "x", input: {} });
+    expect(hub.sent.filter((m) => m["t"] === "call")).toHaveLength(MAX_CALLS_IN_FLIGHT);
+    hub.frame({ t: "result", id: "c1", output: {} });
+    expect(hub.sent.filter((m) => m["t"] === "call").at(-1)?.["id"]).toBe(`c${MAX_CALLS_IN_FLIGHT + 1}`);
+    // A waiting call fails with the link, and the next link sends at once.
+    const waiting = client.call({ tool: "x", input: {} });
+    hub.close(1006);
+    await expect(waiting).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
+    await expect(next).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
+    vi.runOnlyPendingTimers();
+    hub.ready();
+    void client.call({ tool: "x", input: {} });
+    expect(hub.sent.filter((m) => m["t"] === "call")).toHaveLength(1);
   });
 
   it("reconnects with backoff, and resyncs on every new connection", () => {
