@@ -752,7 +752,8 @@ var fleetdMedia={};
   {
     const floor = document.getElementById("devices");
     const subject = document.getElementById("duo");
-    const image = floor.querySelector(".exposure");
+    // image is the exposure we want; placed is the one in the stage, which can lag it while a new size decodes.
+    let image = floor.querySelector(".exposure"), placed = image;
     const narrow = matchMedia("(max-width:680px)");
     // Chrome rounds an image's two edges and a video layer's origin and size independently.
     // Put the common crop on whole physical pixels so both paths produce the same rectangle.
@@ -787,10 +788,30 @@ var fleetdMedia={};
       old.load();
     };
     const photo = (pose) => `${plate()}-${pose}.webp`;
+    // Within one size, a new pose replaces the old only once decoded. Across sizes the old exposure
+    // has the wrong geometry: never stretch it into the other layout, and show the new one whole.
+    const show = (pose) => {
+      const src = photo(pose);
+      if (image.getAttribute("src") === src) return;
+      if (image.getAttribute("src").startsWith(`${plate()}-`)) { image.src = src; return; }
+      const next = new Image();
+      next.alt = "";
+      next.className = "exposure";
+      next.addEventListener("load", check);
+      next.src = src;
+      image = next;
+      placed.style.visibility = "hidden";
+      const place = () => {
+        if (image !== next) return;
+        placed.replaceWith(next);
+        placed = next;
+      };
+      next.decode().then(place, place);
+    };
     // Only a failure, a change of scene or reduced motion needs the separate photograph.
     const fallback = () => {
       done = true;
-      image.src = photo("open");
+      show("open");
       stop();
     };
     const load = () => {
@@ -800,7 +821,7 @@ var fleetdMedia={};
       video.className = "unfold";
       video.muted = video.playsInline = video.disablePictureInPicture = true;
       video.tabIndex = -1;
-      image.parentNode.append(video);
+      crop.append(video);
       const fail = () => { if (movie === video) fallback(); };
       const guard = (ms) => { clearTimeout(watchdog); watchdog = setTimeout(fail, ms); };
       video.onplaying = () => {
@@ -809,7 +830,7 @@ var fleetdMedia={};
         video.classList.add("on");
         // Prepare the fallback *under* the opaque film, not as a handoff at the end.
         const prepare = () => {
-          if (movie === video && !done) image.src = photo("open");
+          if (movie === video && !done) show("open");
         };
         if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(prepare);
         else requestAnimationFrame(prepare);
@@ -858,7 +879,7 @@ var fleetdMedia={};
         if (started || calm.matches || done) fallback();
         else {
           stop();
-          image.src = photo("closed");
+          show("closed");
         }
       }
       check();
