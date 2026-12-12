@@ -16,6 +16,7 @@ import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
 import type { CallerAgent } from "../lead_calls/types.ts";
 import { requireOrderAccount } from "../leads/order_account.ts";
+import type { Funding } from "../tasks/funding.ts";
 import { bindInput } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
@@ -57,7 +58,7 @@ export type SteerRequest = {
 /** What the tasks area does for a steer to a task that isn't running (hub/tasks `message`, `take_back`). */
 export type SteerTasks = {
   /** Adds `text` to the task's next run (a queued task's start, an ended one's continuation). */
-  message(caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string, hold?: () => void): Promise<void>;
+  message(caller: { projectRef: ProjectRef; by: string; funding?: Funding }, taskId: string, text: string, hold?: () => void): Promise<void>;
   /** Takes `message` back out of the task's pending message; false once it went out. */
   takeBack(taskId: string, message: string): Promise<boolean>;
   /** Keeps another agent's message for a task's next run without starting one (tasks `holdMessage`). */
@@ -96,7 +97,7 @@ export const steerTasks = (hub: Hub) =>
     closedOrder: () => undefined,
   }));
 
-type Resolved = { projectRef: ProjectRef; workstreamId: string; title: string; task?: Task; thread: ThreadRef };
+type Resolved = { projectRef: ProjectRef; workstreamId: string; title: string; task?: Task; thread: ThreadRef; funding?: Funding };
 
 const invalid = (message: string, fix?: string) => new ToolError("invalid", message, fix);
 const notFound = (what: string) => new ToolError("not_found", `No ${what}.`, "Call orders_board to see open orders and their agents.");
@@ -139,10 +140,10 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
   } else if (by.from.taskId === target.taskId) {
     throw invalid(`${target.taskId} is you.`, "Call `agents` to find the agent you mean, or ask your lead with ask_lead.");
   }
-  requireOrderAccount(hub, r, task.workstreamId, by.kind === "lead" ? by.agent : by);
+  const funding = requireOrderAccount(hub, r, task.workstreamId, by.kind === "lead" ? by.agent : by, undefined, task);
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
-  return { projectRef: r, workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef };
+  return { projectRef: r, workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef, funding };
 }
 
 function oneLine(text: string, max: number): string {
@@ -223,6 +224,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     ...(to.task && to.task.state !== "running" ? { held: true } : {}),
   };
   const ins = steers.insert(hub.db, {
+    funding: to.funding,
     steer: draft, by: stored(by), queuedMs: now, request: crid,
     ...(req.answerTo !== undefined ? { answerTo: req.answerTo } : {}),
     ...(to.task ? { taskId: to.task.taskId } : {}),
@@ -231,7 +233,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   if (!ins.created && !cut(hub, steer, crid)) return steer;
   if (ins.created) {
     emit(hub, steer, "steer.queued");
-    if (by.kind === "human" && to.task) tellLead(hub, steer, to.task);
+    if (by.kind === "human" && to.task) tellLead(hub, steer, to.task, to.funding ?? [by.caller.person?.personId ?? null]);
   }
   const body = message(hub, steer, to, by, req);
   steers.keepMessage(hub.db, steer.id, body);
@@ -268,7 +270,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     steer = { ...steer, detail: `queued until ${to.task.taskId} starts; it gets this with its next run` };
     steers.put(hub.db, steer);
     try {
-      await seam.message({ projectRef: to.task.projectRef, by: stored(by) }, to.task.taskId, body, hold);
+      await seam.message({ projectRef: to.task.projectRef, by: stored(by), funding: to.funding }, to.task.taskId, body, hold);
       return steers.get(hub.db, steer.id)?.steer ?? steer;
     } catch (error) {
       const current = steers.get(hub.db, steer.id)?.steer ?? steer;
@@ -299,9 +301,9 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
 }
 
 /** A person steered a task directly: its lead hears it at its next wake, so its plan doesn't fork from it. */
-function tellLead(hub: Hub, steer: Steer, task: Task): void {
+function tellLead(hub: Hub, steer: Steer, task: Task, funding: Funding): void {
   const line = renderEvent({ kind: "agent_steered", task: task.taskId, steerKind: task.kind, steer: steer.id, text: steer.text });
-  leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", workstreamId: task.workstreamId, text: line });
+  leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", workstreamId: task.workstreamId, text: line, funding });
 }
 
 /** The lead digest's line under an order: the human's latest direct steers to its tasks, and how each landed. */

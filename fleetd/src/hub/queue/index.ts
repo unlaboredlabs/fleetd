@@ -6,6 +6,7 @@ import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { bindInput, moveInput } from "../leads/inputs.ts";
 import * as steers from "../steer/store.ts";
+import { requireDeferredFunding } from "../tasks/funding.ts";
 import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
@@ -390,6 +391,14 @@ export class WriteQueue {
         }
         // Withdrawn between the read and now: nothing to send.
         if (!this.stillQueued(row.write_id)) continue;
+        if (row.sent_ms === null) {
+          try {
+            requireDeferredFunding(this.hub, { machineId, threadId: row.thread_id }, row.wake_id ?? undefined, row.steer_id ?? undefined);
+          } catch {
+            this.expired(row, "refused");
+            continue;
+          }
+        }
         // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
         this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ? WHERE write_id = ?").run(this.now(), row.write_id);
         this.inFlight.add(row.write_id);
