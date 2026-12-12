@@ -36,8 +36,8 @@ export function requireOrderAccount(hub: Hub, r: ProjectRef, order: string, sour
   const origin = source.kind === "lead" ? bound ?? leadOrigin(hub, r) : undefined;
   if (origin?.kind === "order" && origin.workstreamId === order) return;
   const continuation = origin?.kind === "background" && origin.continuations?.includes(order);
-  const carried = continuation ? origin.funding?.[order] : undefined;
-  if (continuation && !carried) return;
+  const carried = continuation ? origin.funding ?? [null] : undefined;
+  if (continuation && (w.startedBy || !carried?.length)) return;
   if (!w.startedBy) {
     if (source.kind !== "lead" && source.kind !== "human" && source.kind !== "person") return;
     const person = source.kind === "human" && isHuman(source.caller) ? source.caller.person : origin && "person" in origin ? origin.person : undefined;

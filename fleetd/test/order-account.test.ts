@@ -122,7 +122,7 @@ test("shared machine-login tasks remain available to an administrator when a mem
   expect(k.sent).toEqual([k.thread.threadId]);
 });
 
-test("upgrade marks unverifiable pending shared work, not personal orders or automatic resumptions", () => {
+function beforeFunding() {
   const db = new Database(":memory:");
   const index = MIGRATIONS.findIndex(m => m.name.endsWith("_task_funding"));
   migrate(db, MIGRATIONS.slice(0, index));
@@ -133,9 +133,31 @@ test("upgrade marks unverifiable pending shared work, not personal orders or aut
     ('devbox','shop','W2','queued',NULL,NULL,'{}'),('devbox','shop','W1','queued','th2',NULL,'{}'),
     ('devbox','shop','W1','queued',NULL,NULL,'{"kind":"review"}')`);
   db.run("INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES ('T5','change','reviewer','patch')");
+  return db;
+}
+
+test("upgrade marks pending shared starts including reviewers, not personal orders or automatic resumptions", () => {
+  const db = beforeFunding();
   migrate(db, MIGRATIONS);
   expect(db.query<{ funding_requesters: string | null }, []>("SELECT funding_requesters FROM tasks ORDER BY n").all().map(row => row.funding_requesters))
-    .toEqual(["[null]", "[null]", null, null, null]);
+    .toEqual(["[null]", "[null]", null, null, "[null]"]);
+  db.close();
+});
+
+test("upgrade recovers human wake owners and checks unsent one-shot writes even after the schedule ended", () => {
+  const db = beforeFunding();
+  db.run("INSERT INTO task_threads (machine_id,thread_id,n) VALUES ('devbox','th1',2)");
+  db.run(`INSERT INTO people (person_id,name,role,created_ms) VALUES ('p-ada','Ada','admin',0)`);
+  db.run(`INSERT INTO agent_keys (key_id,hash,prefix,name,grants,created_ms,kind,person_id)
+    VALUES ('device','fixture','','devbox','[]',0,'human','p-ada')`);
+  db.run(`INSERT INTO wakes (wake_id,created_by,client_request_id,machine_id,thread_id,state,data) VALUES
+    ('repeat','device','repeat','devbox','th1','active','{"once":false}'),
+    ('once','unknown','once','devbox','th2','done','{}'), ('past','unknown','past','devbox','th1','done','{}')`);
+  db.run(`INSERT INTO queued_writes (machine_id,thread_id,client_request_id,message,wake_id,queued_ms,expires_ms)
+    VALUES ('devbox','th2','queued','Check','once',0,1000)`);
+  migrate(db, MIGRATIONS);
+  expect(db.query<{ funding_requesters: string | null }, []>("SELECT funding_requesters FROM wakes ORDER BY wake_id").all().map(row => row.funding_requesters))
+    .toEqual(["[null]", null, JSON.stringify([ada.personId])]);
   db.close();
 });
 
@@ -151,6 +173,41 @@ test("a shared steer carries its funding restriction, not personal authority, in
   expect(await k.spawn(k.shared)).toMatchObject(refused);
   await k.ok(device(ada), "steer_send", k.direct);
   await flush();
+  expect(await k.spawn(k.shared)).toHaveProperty("result");
+});
+
+for (const mix of ["member first", "member last", "other result"]) {
+  test(`a mixed shared turn checks every sender whichever order is selected: ${mix}`, async () => {
+    const k = await sharedTask();
+    const other = workstream(k.hub, bot, "Other").workstreamId;
+    const response = await k.spawn(other);
+    if ("error" in response) throw new Error(response.error.message);
+    const task = response.result.task as Task;
+    k.accounts.putOpenaiKey({ ...held, endpoint: "https://devbox.test/v1" });
+    const profile = profiles(k.hub).create({ name: "reports", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+    k.ports.spawnProfile = () => profile.name;
+    const { flush } = dispatch(k);
+    const admin = () => k.ok(device(ada), "steer_send", { ...k.direct, target: { taskId: task.taskId } });
+    if (mix === "member last") await admin();
+    await k.ok(device(bo), "steer_send", k.direct);
+    if (mix === "member first") await admin();
+    const result = { kind: "line", line: "task_result", workstreamId: other, text: "Report" } as const;
+    if (mix === "other result") await flush(result);
+    else await flush();
+    expect(await k.spawn(k.shared)).toMatchObject(refused);
+    expect(await k.spawn(other)).toMatchObject(refused);
+    await flush(result, { ...result, workstreamId: k.shared });
+    expect(await k.spawn(other)).toHaveProperty("result");
+  });
+}
+
+test("legacy shared background continuations cannot stand in for identified automatic work", async () => {
+  const k = await sharedTask();
+  k.accounts.putHubApi(held);
+  bindInput(k.hub, bot, thread, "legacy", { kind: "background", continuations: [k.shared] });
+  nodeTurn(k.hub, thread, ["legacy"]);
+  expect(await k.spawn(k.shared)).toMatchObject(refused);
+  k.scheduled();
   expect(await k.spawn(k.shared)).toHaveProperty("result");
 });
 

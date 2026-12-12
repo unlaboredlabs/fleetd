@@ -366,8 +366,12 @@ export class Reviews implements ReviewGate {
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
     // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
-    const slots: Slot[] = roster(replacement ?? previous?.slots ?? mandated ?? this.host.assignedReviewers?.(change) ?? []);
-    if (funding) for (const slot of slots) slot.funding = funding;
+    const inherited = replacement ? undefined : previous?.slots ?? mandated;
+    const slots: Slot[] = roster(replacement ?? inherited ?? this.host.assignedReviewers?.(change) ?? []);
+    for (const [index, slot] of slots.entries()) {
+      const requesters = funding ?? inherited?.[index]?.funding;
+      if (requesters) slot.funding = requesters;
+    }
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
@@ -426,7 +430,6 @@ export class Reviews implements ReviewGate {
         this.db.query(`INSERT INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model, head_sha)
           VALUES (?, ?, 'reviewer', ?, 'reviewer', ?, ?, ?)`).run(id, change.changeId, run.patchId, company, slot.model, run.headSha);
         slot.taskId = id;
-        delete slot.funding;
         this.save(change, run);
       };
       try {
@@ -474,6 +477,7 @@ export class Reviews implements ReviewGate {
       return;
     }
     slot.reportId = row.n;
+    delete slot.funding;
     this.db.query(`INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking)
       VALUES (?, ?, ?, ?, ?)`).run(taskId, run.headSha, run.patchId, v.findings.filter(f => f.severity === "blocking" && !f.outOfScope).length, v.nonBlocking);
     return verdict;
@@ -560,10 +564,14 @@ export class Reviews implements ReviewGate {
         const reported = failed.some(id => this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ? AND sha = ? AND blocking > 0").get(id, run.headSha));
         if ((action === "plan" && run.slots.length) || reported) {
           // Preserve any claims submitted before a crash, including when a new team must reassess them.
-          next = await this.begin(change, run, undefined, reviewers, funding);
+          next = await this.begin(change, run, undefined, action === "retry" ? undefined : reviewers, funding);
         } else {
           stopped.push(...failed);
-          next.slots = roster(reviewers).map((pick, i) => action === "retry" && !run.slots[i]?.failure && !run.slots[i]?.waiting ? run.slots[i]! : { ...pick, funding });
+          next.slots = roster(reviewers).map((pick, i) => {
+            const prior = action === "retry" ? run.slots[i] : undefined;
+            if (prior && !prior.failure && !prior.waiting) return prior;
+            return { ...pick, funding: funding ?? prior?.funding };
+          });
         }
       }
       this.notified.delete(change.changeId);

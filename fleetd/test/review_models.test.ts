@@ -231,6 +231,13 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   expect(l.run().pending?.kind).toBe("failure");
   await decide(l.decide("retry"));
   expect(ports.launches).toHaveLength(0);
+  l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
+  await l.k.train.step(REPO);
+  expect(l.change().headSha).not.toBe(change.headSha);
+  expect(ports.launches).toHaveLength(0);
+  expect(l.run().pending?.kind).toBe("failure");
+  await l.reviews.decide(PROJECT, l.decide("retry"));
+  expect(ports.launches).toHaveLength(0);
   turnFor(hub, PROJECT, { personId: "p-ada", name: "Ada" });
   await decide(l.decide("retry"));
   expect(ports.launches).toHaveLength(1);

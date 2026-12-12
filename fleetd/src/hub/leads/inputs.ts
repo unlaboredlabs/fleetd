@@ -10,7 +10,7 @@ import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Record<string, Funding> } | { kind: "unknown"; unanswered?: string[] };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[]; funding?: Funding } | { kind: "unknown"; unanswered?: string[] };
 export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
@@ -90,12 +90,9 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   if (inputs.every((i) => i.kind === "background" || i.kind === "order")) {
     const orders = new Set(inputs.flatMap((i) => i.kind === "order" ? [i.workstreamId] : (i.continuations ?? [])));
     const continuations = [...orders].filter((id) => localOrder(hub, r, id));
-    const funding: Record<string, Funding> = {};
-    for (const id of continuations) {
-      const people = inputs.flatMap(i => i.kind === "background" ? i.funding?.[id] ?? [] : []);
-      if (people.length) funding[id] = [...new Set(people)];
-    }
-    return continuations.length ? { kind: "background", continuations, ...(Object.keys(funding).length ? { funding } : {}) } : { kind: "background" };
+    const people = inputs.flatMap(input => input.kind === "background" && input.continuations?.length
+      ? input.funding ?? [null] : []);
+    return continuations.length ? { kind: "background", continuations, funding: [...new Set(people)] } : { kind: "background" };
   }
   const messages: ChatMessage[] = [];
   for (const input of inputs) {

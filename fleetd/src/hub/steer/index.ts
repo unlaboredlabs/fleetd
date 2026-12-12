@@ -233,7 +233,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   if (!ins.created && !cut(hub, steer, crid)) return steer;
   if (ins.created) {
     emit(hub, steer, "steer.queued");
-    if (by.kind === "human" && to.task) tellLead(hub, steer, to.task, to.funding);
+    if (by.kind === "human" && to.task) tellLead(hub, steer, to.task, to.funding ?? [by.caller.person?.personId ?? null]);
   }
   const body = message(hub, steer, to, by, req);
   steers.keepMessage(hub.db, steer.id, body);
@@ -301,7 +301,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
 }
 
 /** A person steered a task directly: its lead hears it at its next wake, so its plan doesn't fork from it. */
-function tellLead(hub: Hub, steer: Steer, task: Task, funding?: Funding): void {
+function tellLead(hub: Hub, steer: Steer, task: Task, funding: Funding): void {
   const line = renderEvent({ kind: "agent_steered", task: task.taskId, steerKind: task.kind, steer: steer.id, text: steer.text });
   leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", workstreamId: task.workstreamId, text: line, funding });
 }

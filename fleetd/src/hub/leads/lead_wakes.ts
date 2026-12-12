@@ -371,12 +371,9 @@ export class LeadWakes {
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
         (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
       if (continuations.length) {
-        input = { kind: "background", continuations };
-        for (const trigger of triggers) {
-          if (trigger.kind !== "line" || !trigger.funding || !trigger.workstreamId || !continuations.includes(trigger.workstreamId)) continue;
-          input.funding ??= {};
-          (input.funding[trigger.workstreamId] ??= []).push(...trigger.funding);
-        }
+        const funding = triggers.flatMap(trigger => trigger.kind === "line" && trigger.line === "human" && trigger.workstreamId
+          ? trigger.funding ?? [null] : []);
+        input = { kind: "background", continuations, funding: [...new Set(funding)] };
       }
     }
     // A lead due a fresh session gets its events in the first message of a fresh session.
