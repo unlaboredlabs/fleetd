@@ -36,8 +36,6 @@ paths=(
   app/desktop/src/shared/reportBlocks
   # The reasoning levels each model takes, which the hub lists, agy's spec clamps to and the apps' picker offers.
   app/desktop/src/shared/efforts.ts
-  # Codex activity tests check the labels shown in the desktop and phone apps.
-  app/desktop/src/shared/steps.ts
   # The desktop app's check whether a build or a renderer hot update was pulled, which the rollout's tests read
   # rollout.json with as the app does.
   app/desktop/src/main/update-stage.ts
