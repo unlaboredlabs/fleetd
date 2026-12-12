@@ -150,7 +150,13 @@ export class CodexDriver {
   // overtake a brief or an instruction change, or pass the oldest wake more than three times.
   #takeNext() {
     let next = 0;
-    if (this.#started && (this.#passed < MAX_PASSES || this.#waiting.some((w) => w.mode === "now"))) {
+    const interrupt = this.#waiting.findIndex((w) => w.mode === "now");
+    if (this.#started && interrupt >= 0) {
+      // Only an earlier instruction change or compact may precede the interrupt. Older steers
+      // keep their own turns in order; don't inject them into the update or the replacement.
+      next = this.#waiting.findIndex((w) => w.instructions || w.mode === "now");
+      for (let i = 0; i < interrupt; i++) this.#waiting[i]!.steer = false;
+    } else if (this.#started && this.#passed < MAX_PASSES) {
       const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.instructions);
       if (first > 0) next = first;
     }
@@ -416,7 +422,9 @@ export class CodexDriver {
     if (!item?.id || turn.done.has(item.id)) return;
     if (done) turn.done.add(item.id);
     if (item.type === "userMessage") {
-      if (!done || turn.cancelled) return;
+      if (!done) return;
+      const index = this.#waiting.findIndex((w) => w.sent && w.runId === item.clientId);
+      if (turn.cancelled && index < 0) return;
       // A lead can be prewarmed and then shut down without a single message. Codex does not
       // persist that empty thread. Keep an id only after it accepts the first user input.
       if (!this.resumeId && !this.#saved && this.#thread) {
@@ -424,10 +432,17 @@ export class CodexDriver {
         this.#saved = true;
       }
       if (item.clientId === turn.runId) this.#history = undefined;
-      const index = this.#waiting.findIndex((w) => w.sent && w.runId === item.clientId);
       if (index !== -1) {
         if (index > 0) this.#passed++;
         const [w] = this.#waiting.splice(index, 1);
+        if (turn.cancelled) {
+          // Codex consumed this steer before the interrupt reached it, with its receipt still
+          // buffered on stdout. It joined the cancelled turn, not the replacement. Don't change
+          // which turn Send Now stopped or send this input a second time after the interruption.
+          out.events.push({ Joined: { run_id: w!.runId } }, { Seen: { run_ids: [w!.runId] } });
+          this.#ended(w!.runId, "Interrupted", now, out);
+          return;
+        }
         // Codex delivered the steer at a model boundary. Close the previous run's usage and
         // tools there; the thread and turn id remain the same for interrupts and later steers.
         this.#ended(turn.runId, { Superseded: { by: w!.runId } }, now, out, turn);
