@@ -126,7 +126,16 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     const pick = locked ? (
       <Text tone="quiet">{own === undefined ? `Workspace's · ${pickWords(v, part, v[part])}` : pickWords(v, part, own)}</Text>
     ) : (
-      <PickMenu view={v} part={part} value={own} workspace={v[part]} unconnected={unconnected} disabled={!live} onChange={(p) => set(part, p)} />
+      <PickMenu
+        view={v}
+        part={part}
+        value={own}
+        workspace={v[part]}
+        unconnected={unconnected}
+        disabled={!live}
+        again={part === "leads" && v.leadSwitchError !== undefined && !choosing}
+        onChange={(p) => set(part, p)}
+      />
     );
     return {
       title: part === "leads" ? "Lead" : "Agents",
@@ -235,6 +244,7 @@ function PickMenu(props: {
   workspace?: AiPick | undefined;
   unconnected: ReadonlySet<AiCompany>;
   disabled: boolean;
+  again?: boolean;
   onChange: (p: AiPick | null) => void;
 }) {
   const { view, part } = props;
@@ -247,6 +257,7 @@ function PickMenu(props: {
       value={props.value}
       {...(props.workspace === undefined ? {} : { workspace: pickWords(view, part, props.workspace) })}
       disabled={props.disabled}
+      again={props.again}
       onChange={props.onChange}
     />
   );
