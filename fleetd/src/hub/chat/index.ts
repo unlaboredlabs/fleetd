@@ -552,13 +552,17 @@ export class Chat {
 
   /**
    * The person's earlier messages a Send Now message's turn may have stopped on (`ChatMessage.interrupted`), or none,
-   * in place: the caller's copy carries them on to its later writes (its delivery).
+   * in place: the caller's copy carries them on to its later writes (its delivery). `said`: those the chat said no reply
+   * named, kept (`interruptedSaid`) so none waits on the lead again.
    */
-  setInterrupted(message: ChatMessage, ids: readonly string[]): ChatMessage {
-    const same = (message.interrupted ?? []).join(" ") === ids.join(" ");
+  setInterrupted(message: ChatMessage, ids: readonly string[], said: readonly string[] = []): ChatMessage {
+    const was = message.interruptedSaid ?? [];
+    const saidNow = [...was, ...said.filter((id) => !was.includes(id))];
+    const same = (message.interrupted ?? []).join(" ") === ids.join(" ") && saidNow.length === was.length;
     if (same) return message;
     if (ids.length > 0) message.interrupted = [...ids];
     else delete message.interrupted;
+    if (saidNow.length > 0) message.interruptedSaid = saidNow;
     message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
     this.put(message);
     this.announce(message);

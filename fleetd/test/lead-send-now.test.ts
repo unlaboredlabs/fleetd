@@ -14,6 +14,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { unanswered } from "../src/hub/leads/recap.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -146,6 +147,31 @@ test("a Send Now whose answer never names A says so once in the chat, and A is l
   expect(notices()).toHaveLength(1);
 });
 
+test("a Send Now answered by its marker, then a quiet finish: A is said once and never handed to a restart as a new ask", async () => {
+  const { hub, say, reply, open, byId, notices, busy, idle } = setup();
+  const a = await say("Run the report", false, bo);
+  busy([a.run]);
+  const b = await say("Which model?", true);
+  busy([b.run]);
+  expect(await reply(`[${b.message.messageId}] Astra.`)).toMatchObject({ result: { op: "reply" } });
+  expect([...open()]).toEqual([a.message.messageId]);
+
+  idle();
+  turnEnded(hub, bot, thread, 20);
+  expect(interruptedLeft(hub, bot)).toBe(true);
+  expect(notices()).toEqual([interruptedNotice("Run the report", "Which model?", "Bo")]);
+  // Said, A waits no more, in the stored chat a restart's recap reads: nothing to hand the lead as a new ask.
+  expect(byId(b.message.messageId)).toMatchObject({ interruptedSaid: [a.message.messageId] });
+  expect(byId(b.message.messageId).interrupted).toBeUndefined();
+  expect(open().size).toBe(0);
+  expect(leads(hub).waitingAsk(bot)).toBeUndefined();
+  // And the person's next message is the one that waits, alone.
+  const c = await say("Anything else?");
+  expect([...open()]).toEqual([c.message.messageId]);
+  expect(interruptedLeft(hub, bot)).toBe(false);
+  expect(notices()).toHaveLength(1);
+});
+
 test("back-to-back Send Nows that no reply names are said in the order they were pushed aside", async () => {
   const { hub, say, final, open, byId, notices, busy } = setup();
   const a = await say("Research the queue options");
@@ -234,6 +260,24 @@ test("another person's A stays their ask: the lead is told whose it is", async (
   busy([a.run]);
   await say("What's blocked?", true, ada);
   expect(sent.at(-1)!.text).toContain(`[${a.message.messageId}] "Research the queue options" (Bo's ask: act on it only as Bo asked)`);
+});
+
+test("a Send Now carrying another person's ask gives its turn no single requester: no order opens on the sender's authority", async () => {
+  const { hub, say, busy } = setup();
+  const a = await say("Run the report", false, bo);
+  busy([a.run]);
+  const b = await say("Which model?", true, ada);
+  busy([b.run]);
+  const open = () => workstreams(hub).open({ projectRef: bot, text: "Run the report", channel: "lead", by: "lead", clientRequestId: crypto.randomUUID() });
+  expect(open).toThrow("This turn has no clear requester for a new order.");
+
+  // Her own earlier ask it carries is still hers: an order opened in that turn is started by her.
+  const c = await say("Draft the release notes", false, ada);
+  busy([c.run]);
+  const d = await say("Which model?", true, ada);
+  busy([d.run]);
+  const { workstreamId } = open();
+  expect(leads(hub).records.workstreamGet(workstreamId)!.startedBy).toMatchObject({ personId: "ada" });
 });
 
 test("A pushed aside, B answered mid-turn, then C sent and answered: C's answer alone leaves A open, the end of C's turn says so once without asking the lead, and the line stays after reopen", async () => {

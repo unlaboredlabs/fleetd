@@ -119,6 +119,27 @@ test("a message still queued for the model is never claimed, by name or by defau
   expect(open().size).toBe(0);
 });
 
+test("a later paragraph never names a message still queued for the model: every bubble's ids are checked", async () => {
+  const { hub, say, reply, open, leadBubbles } = setup();
+  const a = await say("Which model?");
+  const b = await say("Sign-in broken?");
+  steered(hub, [a.run], [b.run]);
+  const A = a.message.messageId;
+  const B = b.message.messageId;
+
+  // B hasn't reached the model: naming it in a second paragraph is refused like naming it first, marked or not.
+  expect(await reply(`[${A}] Astra.\n\n[${B}] The build finished.`)).toMatchObject({ error: { reason: "not_waiting" } });
+  expect(await reply(`Astra.\n\n[${B}] The build finished.`)).toMatchObject({ error: { reason: "not_waiting" } });
+  expect(leadBubbles()).toHaveLength(0);
+  expect([...open()].sort()).toEqual([A, B].sort());
+
+  // Once B is in the turn, one reply may name both, a paragraph each, and is keyed on both.
+  steered(hub, [a.run, b.run]);
+  expect(await reply(`[${A}] Astra.\n\n[${B}] Sign-in works again.`)).toMatchObject({ result: { messageId: expect.any(String) } });
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[A, B]]);
+  expect(open().size).toBe(0);
+});
+
 test("the same unmarked words again after C arrived are neither posted for C nor read as posted: the lead names which", async () => {
   const { hub, say, reply, open, leadBubbles } = setup();
   const a = await say("Recommendation on the queue?");

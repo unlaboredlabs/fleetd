@@ -10,9 +10,10 @@ import { parseMs } from "../store/time.ts";
 import { leadThread } from "./flow.ts";
 import { unanswered } from "../leads/recap.ts";
 import { turnMessages } from "../leads/inputs.ts";
-import { answerMarker } from "./answers.ts";
+import { addressedIds, answerMarker } from "./answers.ts";
 import { leadSource, leadText, replyHash, replySource, replyWords } from "./history.ts";
 import { chat } from "./index.ts";
+import { parts as partsOf } from "./parts.ts";
 
 /** Hits `chat_search` returns per page, newest first. */
 export const CHAT_SEARCH_PAGE = 20;
@@ -76,9 +77,11 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   const turn = turnMessages(hub, r, thread);
   if (!turn) throw notWaiting("No turn of yours is running with a person's message in it.");
   const c = chat(hub);
-  const named = answerMarker(text)?.messageIds;
+  // Every bubble's opening ids, as the chat records them (addressedIds), so a later paragraph never names one unchecked.
+  const marked = (words: string) => addressedIds({ text: words, parts: partsOf(words) } as ChatMessage);
+  const named = answerMarker(text) && marked(text);
   // The same call again (its resend is answered by callId first) is the bubble it posted.
-  const posted = named && c.bySource(r, replySource(thread.threadId, turn.turn, text));
+  const posted = named && c.bySource(r, replySource(thread.threadId, turn.turn, text, named));
   if (posted) return { messageId: posted.messageId, next: REPLY_NEXT };
   const recent = hub.db
     .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
@@ -114,12 +117,12 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   const list = waiting.map((m) => `[${m.messageId}]`).join(" ");
   // Unmarked words answer one waiting message; with more, the lead names which, so a reply for A never answers B.
   if (!named && waiting.length > 1) throw new ToolError("invalid", `${waiting.length} of the person's messages wait on you: ${list}.`, "Open with the [mN] of each one this answers.");
-  const ids = named ?? waiting.map((m) => m.messageId);
+  const words = named ? text : `[${waiting[0]!.messageId}] ${text}`;
+  const ids = marked(words) ?? [waiting[0]!.messageId];
   const stray = ids.filter((id) => !waiting.some((m) => m.messageId === id));
   if (stray.length > 0) {
     throw notWaiting(`${stray.map((id) => `[${id}]`).join(" ")}: not a message of the person's in this turn that still waits on you. Waiting: ${list}.`);
   }
-  const words = named ? text : `${ids.map((id) => `[${id}]`).join(" ")} ${text}`;
   // Keyed on the messages it answers, so the same words for a newer message are a reply of their own.
   const { message } = c.add(r, { author: "lead", text: words, source: replySource(thread.threadId, turn.turn, text, ids), addressed: ids });
   return { messageId: message.messageId, next: REPLY_NEXT };

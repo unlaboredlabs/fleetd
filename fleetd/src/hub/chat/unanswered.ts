@@ -200,15 +200,18 @@ export function interruptedLeft(hub: Hub, r: ProjectRef): boolean {
   // Oldest first, so a burst of lines reads in the order the Send Nows went in.
   for (const m of [...recent].reverse()) {
     if (m.author !== "human" || !m.interrupted?.length) continue;
+    const saidHere: string[] = [];
     for (const id of m.interrupted.filter((x) => open.has(x) && !told.has(x))) {
       told.add(id);
       const aside = recent.find((x) => x.messageId === id);
       if (!aside) continue;
       const by = aside.person?.personId === m.person?.personId ? undefined : writer(hub.db, aside.person);
       c.activity(r, { kind: "lead", tone: "warning", label: interruptedNotice(answerQuote(aside), answerQuote(m), by), source: `interrupted:${id}` });
+      saidHere.push(id);
       said = true;
     }
-    c.setInterrupted(m, []);
+    // Said, it waits no more: a restart's recap never hands it to the lead as a new ask, a marked reply to the Send Now or not.
+    c.setInterrupted(m, [], saidHere);
   }
   return said;
 }

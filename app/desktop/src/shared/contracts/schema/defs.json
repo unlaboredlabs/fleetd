@@ -1482,6 +1482,13 @@
           },
           "type": "array"
         },
+        "interruptedSaid": {
+          "description": "Of the messages a Send Now pushed aside (`interrupted`), those no reply named, which the chat's activity said once when it took them off: none of them waits on the lead any more.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "item": {
           "$ref": "#/$defs/ChatItem"
         },

@@ -752,14 +752,22 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const mode = steer ? "boundary" : "plain";
   const id = `chat:${message.messageId}` + (again === undefined ? "" : `:again:${again}`);
   // A resend has its own run, but answers the same authenticated input.
-  bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message));
-  if (again !== undefined) return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
+  if (again !== undefined) {
+    // What its Send Now carried of another person's still goes in with it.
+    const carried = (message.interrupted ?? []).flatMap((x) => chat(hub).byId(x) ?? []);
+    bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message, ...carried.filter((m) => m.person?.personId !== message.person?.personId)));
+    return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
+  }
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
-  const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
-  const writer = writerName(hub.db, message.person);
   // Send Now may stop the turn on the person's earlier asks: kept open, and the lead told which, to say what becomes of each.
   const cut = now ? interrupting(hub, r, thread, message) : [];
+  // Another person's ask it carries goes in with it, so the turn has no single requester (leadOrigin): the lead never
+  // acts on that ask with this sender's authority.
+  const others = cut.filter((m) => m.person?.personId !== message.person?.personId);
+  bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message, ...others));
+  const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
+  const writer = writerName(hub.db, message.person);
   const aside = cut.map((m) => {
     const by = writerName(hub.db, m.person);
     return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };

@@ -109,7 +109,7 @@ export const replyAnswers = (reply: ChatMessage, m: Pick<ChatMessage, "messageId
  * A reply that names the messages it answers (`addressed`, `[m12]`) answers those alone: a reply to an earlier or a
  * later question doesn't close another, however many replies in a row name only that one. A reply with no ids at all
  * answers all before it, except a message a Send Now pushed aside, which only a reply naming it closes (the chat says
- * so once and lets it go if none does: unanswered.ts `interruptedLeft`); one that names none (`[]`, a check-in offer)
+ * so once and lets it go if none does, for good: unanswered.ts `interruptedLeft`); one that names none (`[]`, a check-in offer)
  * is passed over.
  */
 export function openIds(messages: readonly ChatMessage[]): Set<string> {
@@ -122,6 +122,8 @@ export function openIds(messages: readonly ChatMessage[]): Set<string> {
     if (m.author === "human") {
       if (!named.has(m.messageId) && (!past || aside.has(m.messageId))) out.add(m.messageId);
       for (const id of m.interrupted ?? []) aside.add(id);
+      // One the chat said no reply named (`interruptedLeft`) waits no more, as one a reply names.
+      for (const id of m.interruptedSaid ?? []) named.add(id);
     } else if (answering(m)) {
       if (m.addressed === undefined) past = true;
       else for (const id of m.addressed) named.add(id);

@@ -2785,6 +2785,11 @@ export type ChatMessage = {
    * names when a later turn ends with the person answered is said once in the chat's activity and taken off.
    */
   interrupted?: string[];
+  /**
+   * Of the messages a Send Now pushed aside (`interrupted`), those no reply named, which the chat's activity said once
+   * when it took them off: none of them waits on the lead any more.
+   */
+  interruptedSaid?: string[];
   item?: ChatItem;
   /** An agent message one bot's lead texted another's (`project_message`): never the person's word. */
   lead?: LeadText;
