@@ -201,7 +201,7 @@ test("missing plan survives absent lead and restart; only the owning lead can an
   expect(l.run().pending).toBeUndefined();
 });
 
-test("a shared review plan and its retry use the deciding turn's funding", async () => {
+async function sharedReview() {
   const l = lab();
   l.k.host.assignedReviewers = () => undefined;
   const change = await l.start();
@@ -226,6 +226,11 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   const decide = (decision: ReviewDecision) => leadCalls(hub).handler("review_plan")!(lead, decodeLeadCall(callOf("lead", "review_plan", decision)) as never);
   turnFor(hub, PROJECT, { personId: "p-bo", name: "Bo" });
   hub.db.conn.query("UPDATE people SET role = 'member' WHERE person_id = 'p-bo'").run();
+  return { l, change, hub, ports, decide, accounts };
+}
+
+test("a shared review plan and its retry use the deciding turn's funding", async () => {
+  const { l, change, hub, ports, decide } = await sharedReview();
   await decide(l.decide("plan", { reviewers: [pair[0]!] }));
   expect(ports.launches).toHaveLength(0);
   expect(l.run().pending?.kind).toBe("failure");
@@ -243,6 +248,37 @@ test("a shared review plan and its retry use the deciding turn's funding", async
   expect(ports.launches).toHaveLength(1);
   hub.shutdown.abort();
 });
+
+for (const replacement of ["head change", "unattended retry"]) {
+  test(`a queued legacy shared reviewer keeps its migrated funding on ${replacement}`, async () => {
+    const { l, change, hub, ports, decide, accounts } = await sharedReview();
+    ports.usagePaused = "Paused";
+    accounts.setSettings({ membersUseHubApi: true });
+    await l.reviews.decide(PROJECT, l.decide("plan", { reviewers: [pair[0]!] }));
+    const slot = l.run().slots[0]!;
+    expect(slot.funding).toBeUndefined();
+    expect(slot.taskId).toBeDefined();
+    const migrated = hub.db.conn.query(`UPDATE tasks SET funding_requesters = '[null]'
+      WHERE 'T' || n = ? AND state = 'queued' AND thread_id IS NULL`).run(slot.taskId!);
+    expect(migrated.changes).toBe(1);
+    accounts.setSettings({ membersUseHubApi: false });
+    ports.usagePaused = undefined;
+    if (replacement === "head change") {
+      l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
+      await l.k.train.step(REPO);
+      expect(l.change().headSha).not.toBe(change.headSha);
+    } else {
+      await l.reviews.decide(PROJECT, l.decide("retry"));
+    }
+    expect(ports.launches).toHaveLength(0);
+    expect(l.run().slots[0]?.funding).toEqual([null]);
+    expect(l.run().pending?.kind).toBe("failure");
+    turnFor(hub, PROJECT, { personId: "p-ada", name: "Ada" });
+    await decide(l.decide("retry"));
+    expect(ports.launches).toHaveLength(1);
+    hub.shutdown.abort();
+  });
+}
 
 for (const state of ["failed", "done", "cancelled"]) {
   test(`when a review ends without a verdict (${state}), no finding is refuted; only the missing slot retries`, async () => {

@@ -10,6 +10,7 @@ import type { Pull, TrainGitHub } from "../train/github.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
+import { numberOf } from "../train/seams.ts";
 import { reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
@@ -356,6 +357,13 @@ export class Reviews implements ReviewGate {
     return assignMustFixIds([...earlier, ...fresh], rounds);
   }
 
+  private inheritedFunding(slot?: Slot): Slot["funding"] {
+    if (slot?.funding || !slot?.taskId || slot.reportId !== undefined) return slot?.funding;
+    const task = this.db.query<{ funding_requesters: string | null }, [number]>(
+      "SELECT funding_requesters FROM tasks WHERE n = ? AND thread_id IS NULL").get(numberOf(slot.taskId));
+    return task?.funding_requesters ? JSON.parse(task.funding_requesters) : undefined;
+  }
+
   private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[], funding?: Slot["funding"]): Promise<Run> {
     this.notified.delete(change.changeId);
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Starting a fresh review.");
@@ -369,7 +377,7 @@ export class Reviews implements ReviewGate {
     const inherited = replacement ? undefined : previous?.slots ?? mandated;
     const slots: Slot[] = roster(replacement ?? inherited ?? this.host.assignedReviewers?.(change) ?? []);
     for (const [index, slot] of slots.entries()) {
-      const requesters = funding ?? inherited?.[index]?.funding;
+      const requesters = funding ?? this.inheritedFunding(inherited?.[index]);
       if (requesters) slot.funding = requesters;
     }
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
@@ -570,7 +578,7 @@ export class Reviews implements ReviewGate {
           next.slots = roster(reviewers).map((pick, i) => {
             const prior = action === "retry" ? run.slots[i] : undefined;
             if (prior && !prior.failure && !prior.waiting) return prior;
-            return { ...pick, funding: funding ?? prior?.funding };
+            return { ...pick, funding: funding ?? this.inheritedFunding(prior) };
           });
         }
       }
