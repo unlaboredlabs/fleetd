@@ -928,8 +928,10 @@ export class SessionService {
       state.settle(c.row.summary, c.runs, c.at);
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
-      if (changed.length && (row.local.queuedSteers || row.local.retryAliases)) {
+      if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        const stop = row.local.stoppedFor;
+        if (stop && (!active.has(stop.run) || !active.has(stop.next))) delete row.local.stoppedFor;
         if (row.local.queuedSteers) row.local.queuedSteers = row.local.queuedSteers.filter((id) => active.has(id));
         if (row.local.retryAliases) row.local.retryAliases = row.local.retryAliases.filter(([, id]) => active.has(id));
         if (!row.local.queuedSteers?.length) delete row.local.queuedSteers;
@@ -2515,6 +2517,11 @@ export class SessionService {
             break;
           case "SendNow": {
             const run = this.#resolve(live, body.run_id);
+            // Commit before acknowledging the receipt: a replacement node may see only RunEnded.
+            if (body.outcome === "stopped" && runId) {
+              const stop = { run: runId, next: run };
+              this.update(id, (c) => void (c.row.local.stoppedFor = stop));
+            }
             this.#sendNowWaiters.get(run)?.(body.outcome);
             this.#sendNowWaiters.delete(run);
             this.#steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined);
@@ -2696,7 +2703,9 @@ export class SessionService {
           if (cause) run.failure = state.endedBy(state.causeMessage(cause));
         } else if (typeof outcome === "object" && "Superseded" in outcome) {
           run.status = "interrupted";
-          run.supersededBy = outcome.Superseded.by;
+          run.supersededBy = this.#resolve(live, outcome.Superseded.by);
+          const stop = c.row.local.stoppedFor;
+          if (stop?.run === run.id && stop.next === run.supersededBy) run.supersededByStop = true;
         } else {
           run.status = "failed";
           run.failure = { ...(outcome as { Failed: NonNullable<RunInfo["failure"]> }).Failed, retries };

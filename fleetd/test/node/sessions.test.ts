@@ -150,6 +150,26 @@ test("a session whose host ran on through a node restart is re-adopted and keeps
   expect(messages.filter((m) => m.text === "ok: hello there")).toHaveLength(1);
 });
 
+test("an acknowledged stop still separates the next turn after node adoption", async () => {
+  const sessionId = "devbox-stop";
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("launch", {
+    sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" },
+    prompt: "ask: stop on adoption", runId: "first", role: "lead",
+  });
+  await until("the first turn", () => summary(sessionId)?.pendingPermission);
+  expect(await ok("send", { sessionId, runId: "second", text: "fresh", mode: "now" })).toMatchObject({ sendNow: "stopped" });
+  const pid = service.store.session(sessionId)?.local.pid;
+  await service.shutdown();
+  service = await SessionService.start(config());
+  service.attach((f) => frames.push(f));
+  expect(service.store.session(sessionId)?.local.pid).toBe(pid);
+  await until("the second turn", () => summary(sessionId)?.activeRunId === "second" && summary(sessionId)?.latestRun?.status === "running");
+  expect(service.store.runs(sessionId)[0]).toMatchObject({ supersededBy: "second", supersededByStop: true });
+  expect(service.store.session(sessionId)?.local.stoppedFor).toBeUndefined();
+  await ok("stop", { sessionId });
+});
+
 test("a lead's launch tells the screens, and what its browsers filled is masked in what it reports", async () => {
   const launched: string[] = [];
   const filled: [string, string][] = [];
