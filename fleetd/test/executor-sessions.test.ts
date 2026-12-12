@@ -200,6 +200,22 @@ test("assigned reviews require a capable node and confirmation of the exact tupl
 });
 
 
+test("a node relinked to a release without Codex while a launch is prepared: refused before the launch goes out", async () => {
+  const { hub, calls } = await node();
+  profiles(hub).create({ name: "astra-high", model: "gpt-6.3-astra", effort: "high", default: false }, AT);
+  const original = found.beforeLaunch;
+  let rolledBack = false;
+  try {
+    link(hub).can = (_m, cap) => cap === CAP_EXACT_REVIEW;
+    link(hub).lacks = (_m, cap) => rolledBack && cap === CAP_CODEX;
+    found.beforeLaunch = async () => { rolledBack = true; };
+    await expect(launch(hub, "devbox", { ...input("rolled-back"), profile: "astra-high" }, {
+      exactReview: true, model: ["gpt-6.3-astra", "high"],
+    })).rejects.toThrow("needs a fleetd update to run OpenAI models on Codex");
+    expect(calls.some(c => c.call.op === "launch")).toBe(false);
+  } finally { found.beforeLaunch = original; }
+});
+
 test("a review node disconnecting before launch remains a retryable transport failure", async () => {
   const { hub, ex, calls } = await node();
   const original = found.beforeLaunch;

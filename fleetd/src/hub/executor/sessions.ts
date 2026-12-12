@@ -228,6 +228,8 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
   }
+  // Again on the link the call goes out on: the node may have relinked older while the launch was prepared.
+  requireCodex(hub, m, "launch", model);
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);
   if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
@@ -347,11 +349,12 @@ async function sendWithin(
   const ex = executors(hub);
   // A machine just linked has its orders' GitHub tokens renewed first: no agent is resumed or woken on an ended one.
   await ex.settled(r.machineId);
-  if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   // A chat message and a wake can race. Only wait if another send is carrying an update to this thread.
   const s = sent(hub);
   const key = threadKey(r);
   while (s.updating.has(key)) await s.updating.get(key);
+  // Checked on the link the send goes out on, after every wait above.
+  if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   // Context recovery sends this literal command. A chat template can start with a path instead.
   const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
   const sending = (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(

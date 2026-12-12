@@ -756,11 +756,16 @@ export class Tasks {
   /** A connected but older node cannot take an assigned review, or run the task's model's runtime. The persisted task
    * stays queued without a slot until the executor retries the queue on reconnect (tasks/loops.ts). */
   private waitForNodeUpdate(stored: StoredTask, machine: MachineId): Task | undefined {
-    const why = this.reviewUpdate(stored.task, machine) ?? this.runtimeUpdate(stored.task, machine);
+    const why = this.nodeUpdate(stored, machine);
     if (why === undefined) return;
     // A claim queued or granted earlier would otherwise hold the slot until the update.
     slots(this.hub).release(stored.task.taskId);
     return this.queue(stored, "update", why);
+  }
+
+  /** Why the task waits for its node's update, if it does. */
+  private nodeUpdate(stored: StoredTask, machine: MachineId): string | undefined {
+    return this.reviewUpdate(stored.task, machine) ?? this.runtimeUpdate(stored, machine);
   }
 
   /** An assigned reviewer on a node that can't guarantee its model and effort. */
@@ -772,8 +777,13 @@ export class Tasks {
 
   /** Any task whose model needs a runtime the node's release lacks (Codex): the launch or send would be refused, every
    * time, until the node updates, so it waits for that, holding no slot, rather than fail or try again. */
-  private runtimeUpdate(task: Task, machine: MachineId): string | undefined {
-    const thread = task.threadRef?.machineId === machine ? task.threadRef : undefined;
+  private runtimeUpdate(stored: StoredTask, machine: MachineId): string | undefined {
+    const task = stored.task;
+    // Its thread's model only where the start goes on in that thread (as `reserve` decides); a fresh one launches its profile.
+    const recovering = task.recovery?.nextAt !== undefined;
+    const fresh = recovering && task.recovery?.mode === "fresh";
+    const continuing = !fresh && (stored.pendingMessage !== undefined || recovering);
+    const thread = continuing && task.threadRef?.machineId === machine ? task.threadRef : undefined;
     const runtime = this.ports.missingRuntime?.(machine, task.profile ?? "high", thread);
     if (runtime === undefined) return;
     return `Waiting for a fleetd update on ${machine}: its node's release can't run ${runtime}, which this task's model needs. Run fleetd update there; the task starts by itself once it reconnects updated.`;
@@ -967,7 +977,9 @@ export class Tasks {
     } catch (error) {
       started = StartError.of(error);
       if (steer) {
-        const kept = started.offline || (start.continuing && started.message.includes(RESUME_REFUSED)) || signedOutRefusal(started.message);
+        // A start that waits for its node's update (recordStart) keeps the message for then, as the task does.
+        const kept = started.offline || (start.continuing && started.message.includes(RESUME_REFUSED)) || signedOutRefusal(started.message) ||
+          this.nodeUpdate(stored, this.runsOn(task)) !== undefined;
         this.ports.rehold(steer.id, kept ? undefined : started.message);
       }
     } finally {
