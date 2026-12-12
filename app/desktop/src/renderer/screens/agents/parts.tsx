@@ -43,8 +43,10 @@ type ModelProps = {
  * from a hub before model names, the profile it runs on. */
 export function modelWord(row: ModelProps): string | undefined {
   if (row.role === "reviewer" || row.role === "qa") return reviewModel(row);
-  // Launched without a reported model: said so, never its profile's name (the hub sends none from today's profile).
-  if ((row.modelName !== undefined && row.modelName !== "") || row.threadRef !== undefined) return runModel(row, row.modelName ?? "");
+  // A hub before model names sends only the id, shown as a reviewer's is. Launched with neither: said so, never its
+  // profile's name (the hub sends none from today's profile).
+  const name = row.modelName || row.model || "";
+  if (name !== "" || row.threadRef !== undefined) return runModel(row, name);
   return row.profile === undefined ? undefined : profileWord(row.profile);
 }
 

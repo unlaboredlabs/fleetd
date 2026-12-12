@@ -92,3 +92,8 @@ it("says a launched agent's model wasn't recorded rather than show its profile",
   await render({ profile: "high", threadRef: { machineId: "devbox", threadId: "t1" } });
   expect(dom.host.textContent).toBe("Model not recorded");
 });
+
+it("shows a launched agent's recorded model id and level from a hub before model names", async () => {
+  await render({ profile: "high", model: "claude-opus-5-5", effort: "medium", threadRef: { machineId: "devbox", threadId: "t1" } });
+  expect(dom.host.textContent).toBe("claude-opus-5-5 · medium");
+});
