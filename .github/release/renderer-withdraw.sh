@@ -12,8 +12,10 @@
 #
 # The list is never pruned, and nothing else writes it. A held list that doesn't verify, or that edge doesn't answer
 # for, stops here: replacing it would bring back every archive on it. So does a list at the app's limit
-# (renderer-withdraw.mts MAX_WITHDRAWN). After the upload it reads the list back from edge and fails unless it holds
-# the archive (another withdrawal at the same moment): run it again.
+# (renderer-withdraw.mts MAX_WITHDRAWN). Before replacing the list it puts the held one up as renderer-withdrawn-kept.json: an upload that
+# fails deletes the list it replaces (gh's --clobber deletes first), and the run after starts from that copy when edge
+# holds no list. After the upload it reads the list back from edge and fails unless it holds the archive (another
+# withdrawal at the same moment): run it again.
 #
 # Prints hashes, generations and counts only: these logs are public. Env: GITHUB_REPOSITORY, GH_TOKEN (contents:
 # write), UPDATES_PRIVATE_KEY_PEM, UPDATES_CERT_PEM; ROLLOUT_DRY_RUN=1 says what it would write and writes nothing.
@@ -29,6 +31,7 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 tool=(node "$here/renderer-withdraw.mts")
+kept=renderer-withdrawn-kept.json
 
 # fetch <name>: edge's <name> into $work/<name>; prints 200 or 404, and stops on anything else.
 fetch() {
@@ -46,7 +49,17 @@ fetch() {
 
 held=""
 code="$(fetch renderer-withdrawn.json)"
-if [ "$code" = 200 ]; then held="$work/renderer-withdrawn.json"; fi
+if [ "$code" = 200 ]; then
+  held="$work/renderer-withdrawn.json"
+else
+  # No list: none yet, or an upload that failed after deleting it, whose copy put up before it holds every archive it
+  # did. A copy edge doesn't answer for stops here, as the list does.
+  code="$(fetch "$kept")"
+  if [ "$code" = 200 ]; then
+    held="$work/$kept"
+    echo "edge holds no renderer-withdrawn.json but the copy kept before its last replacement: starting from that"
+  fi
+fi
 floor=0
 code="$(fetch renderer.json)"
 if [ "$code" = 200 ]; then
@@ -70,6 +83,12 @@ fi
 mkdir -p "$work/out"
 node "$root/app/desktop/scripts/renderer-bundle.ts" sign-withdrawn "$work/list.json" "$work/out/renderer-withdrawn.json"
 "${tool[@]}" check "$work/out/renderer-withdrawn.json" "$work/list.json"
+if [ -n "$held" ]; then
+  # The held list (verified by merge above), kept before the upload deletes it.
+  mkdir -p "$work/keep"
+  cp "$held" "$work/keep/$kept"
+  gh release upload edge -R "$GITHUB_REPOSITORY" "$work/keep/$kept" --clobber
+fi
 gh release upload edge -R "$GITHUB_REPOSITORY" "$work/out/renderer-withdrawn.json" --clobber
 code="$(fetch renderer-withdrawn.json)"
 if [ "$code" != 200 ] || ! "${tool[@]}" check "$work/renderer-withdrawn.json" "$work/list.json" "$archive"; then

@@ -78,14 +78,17 @@ jobs:
   page-withdraw:
     # A desktop page's withdrawal: edge's renderer-withdrawn.json with its archive added, signed with the update key.
     # Its own job, apart from the flag's: the key is never beside the cloud's credentials, and nothing of npm's runs
-    # (renderer-bundle.ts and renderer-withdraw.mts need only Node's own modules). One at a time; one that waited and
-    # lost its place shows as cancelled, and one that lost a race to another fails once it reads the list back.
-    if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && inputs.action == 'page-withdraw'
+    # (renderer-bundle.ts and renderer-withdraw.mts need only Node's own modules). Main's scripts only, as the key's
+    # other job (desktop-renderer.yml's publish). One at a time, every one waiting in turn (`queue: max`: the default
+    # keeps one waiting and cancels it for the next, its archive never withdrawn); one that lost a race to another
+    # fails once it reads the list back.
+    if: github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'page-withdraw'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
       group: desktop-page-withdraw
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v7
         with:

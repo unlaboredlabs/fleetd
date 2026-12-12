@@ -34,12 +34,19 @@ let runs = 0;
 /**
  * renderer-withdraw.sh for `archive` against an edge directory holding `edge` (name: text): curl answers its files
  * (404 for one it lacks, or `codes`' code), gh's upload puts the file there (or, `lose`, another withdrawal's list in its
- * place). Its tool runs under Bun through a `node` on PATH, or (`node`) under Node, as the workflow runs it. Its status,
+ * place; or, for the name `broken`, deletes edge's copy and fails, as --clobber does when the upload fails). Its tool runs under Bun through a `node` on PATH, or (`node`) under Node, as the workflow runs it. Its status,
  * output and what edge holds after it.
  */
 const withdraw = (
   archive: string,
-  { edge = {}, codes = {}, lose = false, dry = false, node = false }: { edge?: Record<string, string>; codes?: Record<string, string>; lose?: boolean; dry?: boolean; node?: boolean } = {},
+  {
+    edge = {},
+    codes = {},
+    lose = false,
+    dry = false,
+    node = false,
+    broken = "",
+  }: { edge?: Record<string, string>; codes?: Record<string, string>; lose?: boolean; dry?: boolean; node?: boolean; broken?: string } = {},
 ) => {
   const dir = join(TMP, `run-${String(runs++)}`);
   const [bin, served] = [join(dir, "bin"), join(dir, "edge")];
@@ -59,6 +66,7 @@ const withdraw = (
   writeFileSync(
     join(bin, "gh"),
     `#!/bin/sh\n[ "$1 $2 $3" = "release upload edge" ] || exit 1\nfor a in "$@"; do case "$a" in *.json) f="$a";; esac; done\n` +
+      `if [ "$(basename "$f")" = "${broken}" ]; then rm -f "${served}/${broken}"; echo "HTTP 502: upload failed" >&2; exit 1; fi\n` +
       (lose ? `cp "${dir}/lost.json" "${served}/$(basename "$f")"\n` : `cp "$f" "${served}/$(basename "$f")"\n`) +
       `echo "$*" >> "${dir}/uploads"\n`,
     { mode: 0o755 },
@@ -127,6 +135,29 @@ test("a later withdrawal keeps every archive and the floor; another page's withd
   expect([dry.status, dry.uploads, dry.out]).toEqual([0, [], expect.stringContaining("dry run: would sign and upload renderer-withdrawn.json with 2 archives, floor 7")]);
 });
 
+test("an upload that fails after deleting the list loses no withdrawal: the next run starts from the copy kept before it", () => {
+  const [a, b, c] = [sha("a"), sha("b"), sha("c")];
+  const first = withdraw(a);
+  expect([first.status, first.list]).toEqual([0, { withdrawn: [a], floor: 0 }]);
+  const served = join(TMP, `run-${String(runs - 1)}`, "edge");
+  const edge = { "renderer-withdrawn.json": readFileSync(join(served, "renderer-withdrawn.json"), "utf8") };
+  // The replacement fails once --clobber deleted the list: edge holds none, and the copy with a.
+  const failed = withdraw(b, { edge, broken: "renderer-withdrawn.json" });
+  expect([failed.status, failed.raw]).toEqual([1, null]);
+  const left = join(TMP, `run-${String(runs - 1)}`, "edge", "renderer-withdrawn-kept.json");
+  expect(verifyWithdrawn(JSON.parse(readFileSync(left, "utf8")), KEY.cert)).toEqual({ withdrawn: [a], floor: 0 });
+  // Run again against what edge holds then: a stays listed.
+  const again = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") } });
+  expect(again.out).toContain("starting from that");
+  expect([again.status, again.list]).toEqual([0, { withdrawn: [a, b], floor: 0 }]);
+  // A copy edge doesn't answer for, with no list, stops as the list does; one that doesn't verify too.
+  expect(withdraw(c, { codes: { "renderer-withdrawn-kept.json": "503" } })).toMatchObject({ status: 1, uploads: [] });
+  expect(withdraw(c, { edge: { "renderer-withdrawn-kept.json": signed({ withdrawn: [a], floor: 0 }, OTHER.key) } })).toMatchObject({ status: 1, uploads: [] });
+  // The copy fails to go up: the list is never touched.
+  const keptFails = withdraw(c, { edge, broken: "renderer-withdrawn-kept.json" });
+  expect([keptFails.status, keptFails.list]).toEqual([1, { withdrawn: [a], floor: 0 }]);
+});
+
 test("a list or page it can't read, or the app's limit, stops before anything is written", () => {
   const [a, b] = [sha("a"), sha("b")];
   const held = signed({ withdrawn: [a], floor: 7 });
@@ -147,15 +178,18 @@ test("a list or page it can't read, or the app's limit, stops before anything is
   stopped(withdraw(b, { edge: { "renderer-withdrawn.json": signed({ withdrawn: full, floor: 0 }) } }), "one more and apps ignore every withdrawal on it");
   // Another withdrawal's list landed over this one: it fails, to run again.
   const raced = withdraw(b, { edge: { "renderer-withdrawn.json": held }, lose: true });
-  expect([raced.status, raced.uploads.length, raced.out]).toEqual([1, 1, expect.stringContaining(`doesn't list ${b.slice(0, 16)} after the upload`)]);
+  expect([raced.status, raced.uploads.length, raced.out]).toEqual([1, 2, expect.stringContaining(`doesn't list ${b.slice(0, 16)} after the upload`)]);
 });
 
 test("rollout.yml withdraws a page in a job of its own, the key beside nothing else, and no cleanup ever prunes the list", () => {
   const w = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/rollout.yml"), "utf8")) as Record<string, any>;
   expect(w.on.workflow_dispatch.inputs.action.options).toContain("page-withdraw");
   const job = w.jobs["page-withdraw"];
-  expect(job.if).toBe("github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && inputs.action == 'page-withdraw'");
-  expect(job.concurrency).toEqual({ group: "desktop-page-withdraw", "cancel-in-progress": false });
+  // Main's scripts only, as the key's other job: a dispatch on another branch never runs its scripts with the key.
+  expect(job.if).toBe("github.repository == 'unlaboredlabs/fleetd' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'page-withdraw'");
+  expect((Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/desktop-renderer.yml"), "utf8")) as Record<string, any>).jobs.publish.if).toContain("github.ref == 'refs/heads/main'");
+  // Every withdrawal waiting runs in turn: the default queue cancels a waiting one for the next, its archive never listed.
+  expect(job.concurrency).toEqual({ group: "desktop-page-withdraw", "cancel-in-progress": false, queue: "max" });
   const steps = job.steps as Array<{ uses?: string; run?: string; env?: Record<string, string> }>;
   expect(JSON.stringify(steps)).not.toMatch(/pnpm|npm |bun /u);
   expect(steps.at(-1)?.run).toBe('.github/release/renderer-withdraw.sh "$ARCHIVE"');
@@ -171,7 +205,7 @@ test("rollout.yml withdraws a page in a job of its own, the key beside nothing e
   const publish = readFileSync(join(ROOT, ".github/release/publish.sh"), "utf8");
   expect(renderer).toContain('"$name" =~ ^renderer-.+\\.bin$');
   expect(publish).toContain('"$name" =~ ^fleetd-.+-[0-9a-f]{16}(\\.zip|\\.zip\\.blockmap|\\.AppImage)?$');
-  for (const pattern of [/^renderer-.+\.bin$/u, /^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$/u]) expect(pattern.test("renderer-withdrawn.json")).toBe(false);
+  for (const pattern of [/^renderer-.+\.bin$/u, /^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$/u]) for (const name of ["renderer-withdrawn.json", "renderer-withdrawn-kept.json"]) expect(pattern.test(name)).toBe(false);
   expect([...renderer.matchAll(/delete-asset/gu)].length + [...publish.matchAll(/delete-asset/gu)].length).toBe(3);
 });
 
