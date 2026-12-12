@@ -10,16 +10,15 @@ const addressed = /\b(?:you|your|please)\b/i;
 const personal = /\b(?:I|me|my)\b/i;
 const listItem = /^\s*(?:\d{1,2}[.)]|[-*+])\s+/;
 
-function introducedTopics(intro: string, body: string, next: string): boolean {
+function introducedTopics(intro: string, body: string): boolean {
   if (!intro.endsWith(":") || addressed.test(intro) || addressed.test(body) || personal.test(body)) return false;
-  const labeled = /\bquestions?:$/i.test(intro);
-  const collective = /\b(?:we|us|our)\b/i.test(body);
-  const elaborated = /[.!]$/.test(next) && !example.test(next) && !addressed.test(next) && !personal.test(next);
-  return (labeled && collective) || (elaborated && (labeled || collective));
+  if (/\baround\b/i.test(intro) && /\bquestions?:$/i.test(intro)) return true;
+  return !personal.test(intro) && /\s(?:answers?|shows?)\b/i.test(intro);
 }
 
-function statementList(words: string): boolean {
-  return listItem.test(words) && words.split("\n").every((line) => !line.trim() || (listItem.test(line) && /[.!][*_`)"]*\s*$/.test(line)));
+function answeredByList(heading: string, words: string, after: string): boolean {
+  if (!listItem.test(words) || questionMark.test(words) || addressed.test(words) || addressed.test(after)) return false;
+  return /^(?:what|why|how)\b/i.test(heading) && !/\bshould\b/i.test(heading);
 }
 
 /** An explicit ask identifies the questions, not the prose or list of options beside it. For plain text,
@@ -40,21 +39,23 @@ export function questionParts(text: string, parts?: readonly ChatPart[]): Questi
     const lines = words.split("\n").map((line) => line.trim());
     const previous = paragraphs[index - 1]?.words ?? "";
     const next = paragraphs[index + 1]?.words ?? "";
-    const numbered = lines.filter((line) => /^\s*\d{1,2}[.)]/.test(line) && questionMark.test(line));
-    if (numbered.length) {
+    const questions = lines.filter((line) => listItem.test(line) && questionMark.test(line));
+    if (questions.length) {
       const intro = lines[0]?.endsWith(":") ? lines[0] : previous;
-      if (introducedTopics(intro, numbered.join("\n"), next) && numbered.every(endsInQuestion)) return [];
-      return [{ part, count: numbered.length }];
+      if (introducedTopics(intro, questions.join("\n")) && questions.every(endsInQuestion)) return [];
+      return [{ part, count: questions.length }];
     }
     const last = lines.findLastIndex((line) => !listItem.test(line));
     const end = lines.at(last) ?? "";
     if (!endsInQuestion(end) || end.startsWith(">")) return [];
-    const following = last >= 0 && last < lines.length - 1 ? lines.slice(last + 1).join("\n") : next;
+    const attached = last >= 0 && last < lines.length - 1;
+    const following = attached ? lines.slice(last + 1).join("\n") : next;
+    const after = attached ? next : paragraphs[index + 2]?.words ?? "";
     const split = end.indexOf(":") + 1;
     const intro = split ? end.slice(0, split) : lines[last - 1] ?? previous;
     const body = end.slice(split);
-    if (introducedTopics(intro, body, following)) return [];
-    if (!addressed.test(end) && !personal.test(end) && (statementList(following) || /^(?:yes|no)[.!](?:\s|$)/i.test(following))) return [];
+    if (introducedTopics(intro, body)) return [];
+    if (!addressed.test(end) && !personal.test(end) && (answeredByList(end, following, after) || /^(?:yes|no)[.!](?:\s|$)/i.test(following))) return [];
     return [{ part, count: 1 }];
   });
 }

@@ -66,6 +66,18 @@ const dashboard = ["I’ll redesign Factory around three questions:", "The dashb
 
 for (const [text, waiting] of [
   ...dashboard,
+  ["Quick questions:\n\n1. Do we support Safari?\n2. Do we need dark mode?", true],
+  ["Open questions:\n\n1. Should we keep the old API?\n2. Do we ship Friday?", true],
+  ["I need answers to two questions:\n\n1. Public or private?\n2. Should we ship now?", true],
+  ["Decisions:\n\n1. Should we keep the old API?\n2. Should we ship today?\n\nBoth block the release.", true],
+  ["Quick question: should we ship today?", true],
+  ["Two questions:\n\n1. Public or private?\n2. Should we ship now?", true],
+  ["The dashboard answers these questions:\n\n1. How many releases shipped?\n2. Which builds failed?", false],
+  ["Which rollout should we use?\n\n1. Release to everyone today.\n2. Start with a pilot.\n\nPlease pick one before I publish.", true],
+  ["What rollout works best?\n\n1. Release to everyone today.\n2. Start with a pilot.\nPlease pick one before I publish.", true],
+  ["What changed?\n\n1. Added the trend chart\n2. Moved details into the drilldown", false],
+  ["Before I publish:\n- Which domain do you want?", true],
+  ["I need your decision:\n- Should we ship now?\n- Should we wait until Monday?", true],
   [`> ${topics.join(" ")}`, false],
   [`I’ll redesign Factory around three questions: ${topics.join(" ")}\n\n- Order-to-merge trend.\n- Throughput.\n- Time in review.`, false],
   [`**The dashboard will answer three questions:** ${topics.join(" ")}`, false],
