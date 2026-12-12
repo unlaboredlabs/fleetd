@@ -2,9 +2,10 @@
 // secret first (the lead can't go on without it), loaded or not, and a bot memory line held for your OK as an admin, else the questions of its newest message since you last wrote that
 // asks any; nothing when it asks nothing. Below all of that, what there is to look at: the messages the lead nudged
 // you about (a showcase, something to try, a risk), until seen. Pure.
+import { questionParts } from "../../../shared/chatQuestions";
 import type { ChatOpenItem, ChatOpenNudge } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
-import { bubblesOf, countQuestions } from "./bubbles";
+import { bubblesOf } from "./bubbles";
 import { plural, shortClock } from "./format";
 import { dayLabel, isMine } from "./model";
 
@@ -33,8 +34,6 @@ export interface Unloaded {
 }
 
 const openItem = (i: ChatItem): boolean => (i.kind === "secret" || i.kind === "gated") && i.message?.item?.state === "open";
-
-export { countQuestions } from "./bubbles";
 
 const when = (iso: string, nowMs: number, timeZone?: string): string => {
   const clock = shortClock(iso, timeZone);
@@ -83,16 +82,11 @@ export function waitingOn(items: readonly ChatItem[], { older, open: away = [] }
   const since = items.findLastIndex((i) => isMine(i, me) && i.kind === "message") + 1;
   for (const ask of items.slice(since).reverse()) {
     if (ask.author !== "lead" || ask.kind !== "message" || !mine(ask.message?.for?.personId)) continue;
-    // Each bubble that asks: an ask block, or words with a question in them. Beside an ask block, a list with no "?" is
-    // what the block asks about, not questions of its own (a new bot's first message: three tasks, then "Start on one?").
-    const bubbles = bubblesOf(ask);
-    const block = bubbles.some((b) => b.kind === "block" && b.block.kind === "ask");
-    const asking = bubbles
-      .map((b) => ({ key: b.key, n: b.kind === "block" ? (b.block.kind === "ask" ? 1 : 0) : block && !b.text.includes("?") ? 0 : countQuestions(b.text) }))
-      .filter((b) => b.n > 0);
+    if (ask.state === "streaming") continue;
+    const asking = questionParts(ask.text, ask.message?.parts);
     if (asking.length === 0) continue;
-    const n = asking.length > 1 || block ? asking.reduce((sum, b) => sum + b.n, 0) : Math.max(countQuestions(ask.text), 1);
-    return { what: `${plural(n, "question")}, asked ${when(ask.at, nowMs, timeZone)}`, targets: asking.map((b) => ({ id: ask.id, part: b.key })), question: ask.id };
+    const n = asking.reduce((sum, b) => sum + b.count, 0);
+    return { what: `${plural(n, "question")}, asked ${when(ask.at, nowMs, timeZone)}`, targets: asking.map((b) => ({ id: ask.id, part: String(b.part) })), question: ask.id };
   }
   // A plain status line asks nothing; only a page not loaded can hold the wait, and only if you haven't written since.
   return older && since === 0 ? { what: "a reply", targets: [] } : undefined;

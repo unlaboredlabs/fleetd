@@ -9,6 +9,8 @@ import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
+import { switchOf } from "../src/hub/push/payload.ts";
+import { events } from "../src/hub/store/events.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const AT = "2026-11-22T16:30:00Z";
@@ -44,6 +46,39 @@ async function lead(messages: ThreadMessage[]) {
   const texts = () => chat(t.hub).page(PROJECT, undefined, undefined, 50).messages.filter((m) => m.author === "lead").map((m) => m.text);
   return { ...t, thread, runIs, nudge, texts };
 }
+
+test("questions the dashboard answers don't ask the person, even on replay", async () => {
+  const update = [
+    "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**",
+    "- Order-to-merge trend with median and slowest 10% (p90).\n- Throughput and comparisons against the previous period.\n- Time spent in review, fixes, queues and CI.\n- Click any spike to see the individual changes behind it.",
+    "One prominent trend chart, restrained supporting visuals and deeper details on demand. No overwhelming wall of metrics.",
+  ];
+  const messages = [text("a", "r1", update.join("\n\n"))];
+  const { hub, thread, runIs, done } = await lead(messages);
+  try {
+    runIs("r1", "completed");
+    await mirror(hub, PROJECT, thread);
+    await mirror(hub, PROJECT, thread);
+    const c = chat(hub);
+    const page = c.page(PROJECT, undefined, undefined, 10);
+    expect(page.messages).toHaveLength(1);
+    const reply = page.messages[0]!;
+    expect(reply.parts?.map((p) => reply.text.slice(p.start, p.end))).toEqual(update);
+    const event = events(hub).page(0, ["chat.message"]).events[0]!;
+    const push = (message: typeof reply) => switchOf(event, { kind: "message", project: PROJECT }, message);
+    expect({ waiting: c.state(PROJECT, false).needsYou, push: push(reply) }).toEqual({ waiting: false, push: "finished" });
+    expect(events(hub).page(0, ["chat.waiting"]).events.map((e) => e.data)).toEqual([expect.objectContaining({ needsYou: false })]);
+    const question = c.add(PROJECT, { author: "lead", text: "**Use p90 or p95?**" }).message;
+    expect(c.state(PROJECT, false).needsYou).toBe(true);
+    c.add(PROJECT, { author: "human", text: "p90", replyTo: { messageId: question.messageId, part: 0 } });
+    expect(c.state(PROJECT, false).needsYou).toBe(false);
+    const ask = c.add(PROJECT, { author: "lead", text: '```fleetd-block\n{"v":1,"kind":"ask","question":"Choose a range","options":["Week","Month"]}\n```' }).message;
+    expect(c.state(PROJECT, false).needsYou).toBe(true);
+    expect(push(ask)).toBe("needsMe");
+  } finally {
+    done();
+  }
+});
 
 test("a stopped turn's narration never posts, not when the next turn runs nor once it ends", async () => {
   const messages: ThreadMessage[] = [text("a", "r1", "Now the Antigravity order.")];
