@@ -3,7 +3,7 @@
 // request and answer. index.ts reads the database, seals and posts.
 import type { ChatMessage, HubEvent, HumanRequest, PersonId, ProjectRef, PushNotify, PushPlatform } from "../../shared/contracts.ts";
 import { shownArgv } from "../approvals/text.ts";
-import { asksInABlock, asksQuestion } from "../chat/rules.ts";
+import { asksQuestion } from "../chat/rules.ts";
 
 /** The longest body before the payload is cut to PUSH_PAYLOAD_MAX. */
 const BODY_MAX = 1000;
@@ -142,7 +142,7 @@ const MACHINE_TYPES = ["machine.", "doctor.", "usage."];
  */
 export function switchOf(event: HubEvent, shape: NoticeShape, message: ChatMessage | undefined): PushSwitch {
   if (shape.kind === "mention") return "needsMe";
-  if (shape.kind === "message") return message !== undefined && (asksQuestion(message.text) || asksInABlock(message)) ? "needsMe" : "finished";
+  if (shape.kind === "message") return message !== undefined && asksQuestion(message.text, message.parts) ? "needsMe" : "finished";
   if (shape.kind === "order") return "finished";
   if (shape.kind === "alert" && MACHINE_TYPES.some((p) => event.type.startsWith(p))) return "machineOffline";
   return "needsMe";

@@ -25,9 +25,32 @@ const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
 
 describe("what the lead waits on", () => {
+  it("targets a direct question before supporting context, not a later list of examples", () => {
+    const question = "Can you confirm which domain to use?";
+    const text = `${question}\n\nI need your answer before I can publish.`;
+    const parts = [{ start: 0, end: question.length }, { start: question.length + 2, end: text.length }];
+    const decision = item("q", "lead", text, undefined, { message: { parts } as ChatMessage });
+    const update = item("u", "lead", "The dashboard answers these questions:\n\n1. Are we shipping faster?\n2. How much are we shipping?\n\nThe chart shows both.");
+    expect(waitingOn([decision, update], LOADED, NOW, "UTC")).toEqual({
+      what: "1 question, asked at 09:02", targets: [{ id: "q", part: "0" }], question: "q",
+    });
+  });
+
+  it("doesn't target an update's examples, even when an earlier question is still open", () => {
+    const intro = "I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**";
+    const text = `${intro}\n\n- Order-to-merge trend.\n\nOne prominent trend chart.`;
+    const end = text.indexOf("One prominent");
+    const parts = [{ start: 0, end: intro.length }, { start: intro.length + 2, end: end - 2 }, { start: end, end: text.length }];
+    const update = item("u", "lead", text, undefined, { message: { parts } as ChatMessage });
+    expect(waitingOn([update], LOADED, NOW)).toBeUndefined();
+    expect(waitingOn([item("q", "lead", QUESTIONS), update], LOADED, NOW, "UTC")).toEqual({
+      what: "2 questions, asked at 09:02", targets: [{ id: "q", part: "0" }], question: "q",
+    });
+  });
+
   it("counts a new bot's first message, three tasks then one ask, as one question", () => {
     const first =
-      "ledger is bookkeeping in Go.\n\n1. Lay out the module. Medium.\n2. Add CI. Small.\n3. Write the quick start. Small.\n\n" +
+      "What’s next?\n\n1. Lay out the module. Medium.\n2. Add CI. Small.\n3. Write the quick start. Small.\n\n" +
       '```fleetd-block\n{"v":1,"kind":"ask","question":"Start on one?","options":["Do #1","Do #2","Do #3"]}\n```';
     // As the hub splits it: its words, the list, the block.
     const list = first.indexOf("1."), fence = first.indexOf("```");

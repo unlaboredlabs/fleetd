@@ -4,7 +4,7 @@
 #
 #   scripts/screen-check.sh start   on the desktop that runs it (`desktop launch`): a window that says how the start goes,
 #                                   while it builds this checkout's app and fleetd, starts a throwaway hub with sample
-#                                   data (tests/lab/phoneLab.ts: four bots, their chats, an order waiting on an approval,
+#                                   data (tests/lab/phoneLab.ts: sample chats, an open question, an order waiting on an approval,
 #                                   agents that wait) and opens the app signed in to it; it stays until the desktop
 #                                   session ends
 #   scripts/screen-check.sh build   only the build (a few seconds with warm caches): the check's setup runs it before
@@ -75,7 +75,7 @@ run() {
   say "Starting a throwaway hub with sample data (2 of 3)..."
   # Its own process group, so the session's end can't kill it outright: the watchdog below stops it by SIGTERM.
   env ${FAKETIME_ENV[@]+"${FAKETIME_ENV[@]}"} FLEETD_BIN="$REPO/fleetd/dist/fleetd" FLEETD_LAB="$DIR/lab-root" \
-    setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR/lab" 127.0.0.1 >>"$LOG" 2>&1 </dev/null &
+    setsid node "$REPO/tests/lab/phoneLab.ts" "$DIR/lab" 127.0.0.1 --screen-check >>"$LOG" 2>&1 </dev/null &
   local lab=$!
   echo "$lab" >"$DIR/lab.pid"
   watchdog "$lab" "$$"

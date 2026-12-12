@@ -1,0 +1,39 @@
+// What a lead is asking the person, shared by the hub, push and the desktop's “Show” button.
+import type { ChatPart } from "./contracts/contracts";
+
+type Question = { part: number; count: number };
+
+const endsInQuestion = (line: string) => line.replace(/[\s*_`)"]+$/u, "").endsWith("?");
+const questionMark = /\?[*_`)"]*(?:\s|$)/;
+const example = /^(?:```|~~~|>|\|)/;
+
+/** An explicit ask identifies the questions, not the prose or list of options beside it. For plain text,
+ * keep standalone questions even before context, but not a heading over a list or an introduced group
+ * of examples. Numbered decisions can include a recommendation after each question. */
+export function questionParts(text: string, parts?: readonly ChatPart[]): Question[] {
+  const bubbles = parts?.length ? parts : [{ start: 0, end: text.length }];
+  const asks = bubbles.flatMap((p, part) => p.block?.kind === "ask" ? [{ part, count: 1 }] : []);
+  if (asks.length) return asks;
+
+  if (!text.includes("?")) return [];
+  const paragraphs = parts?.length
+    ? parts.map((bubble, part) => ({ part, words: bubble.block ? "" : text.slice(bubble.start, bubble.end).trim() }))
+    : text.split(/\r?\n[ \t]*\r?\n/).map((words) => ({ part: 0, words: words.trim() }));
+  return paragraphs.flatMap(({ part, words }, index) => {
+    if (!words.includes("?") || example.test(words)) return [];
+    const lines = words.split("\n");
+    const next = paragraphs[index + 1]?.words;
+    const numbered = lines.filter((line) => /^\s*\d{1,2}[.)]/.test(line) && questionMark.test(line));
+    if (numbered.length) {
+      const introduced = paragraphs[index - 1]?.words.endsWith(":");
+      if (introduced && next && !example.test(next) && numbered.length > 1 && numbered.every(endsInQuestion)) return [];
+      return [{ part, count: numbered.length }];
+    }
+    const end = lines.at(-1)?.trim() ?? "";
+    if (!endsInQuestion(end) || end.startsWith(">")) return [];
+    if (next && /^(?:\d{1,2}[.)]|[-*+])\s/.test(next)) return [];
+    const first = end.search(questionMark);
+    if (first < end.lastIndexOf("?") && end.slice(0, first).includes(": ")) return [];
+    return [{ part, count: 1 }];
+  });
+}
