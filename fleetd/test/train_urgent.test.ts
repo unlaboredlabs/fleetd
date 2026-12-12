@@ -31,13 +31,16 @@ test("an urgent PR jumps ahead of queued PRs and merges alone first, and clearin
   await k.enqueue(12);
   await k.enqueue(13);
 
-  // Mark #13 urgent, then clear it, then mark #13 urgent again.
+  // Mark #13 urgent (moves to position 0), then clear it (restores position 2), then mark #13 urgent again.
   k.train.setUrgent(REPO, 13, true);
   expect(k.change(13).urgent).toBe(true);
+  expect(k.train.records.positioned([k.change(13)])[0]!.position).toBe(0);
   k.train.setUrgent(REPO, 13, false);
   expect(k.change(13).urgent).toBeUndefined();
+  expect(k.train.records.positioned([k.change(13)])[0]!.position).toBe(2);
   k.train.setUrgent(REPO, 13, true);
   expect(k.change(13).urgent).toBe(true);
+  expect(k.train.records.positioned([k.change(13)])[0]!.position).toBe(0);
 
   // First step must merge #13 alone, before the #11/#12 batch.
   await k.train.step(REPO);
