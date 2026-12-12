@@ -98,6 +98,7 @@ function write(db: Database, stored: StoredTask): void {
   // A task that runs again may have its worktree back: the sweep looks at it afresh once it ends again.
   db.query(
     `UPDATE tasks SET state = ?1, thread_id = ?2, ended_at = ?3, pending_message = ?4, data = ?5,
+               funding_requesters = CASE WHEN ?2 IS NOT NULL AND ?4 IS NULL THEN NULL ELSE funding_requesters END,
                worktree = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') OR (?1 = 'queued' AND worktree = 'removed') THEN worktree END,
                worktree_tries = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') THEN worktree_tries ELSE 0 END
              WHERE n = ?6`,
