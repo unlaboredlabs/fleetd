@@ -87,11 +87,15 @@ export class RendererHot {
   #back = false;
   /** The bundles the windows went back from (failed, pulled or withdrawn), by key: open pages on them move off. */
   readonly #left = new Set<string>();
+  /** The bundles out of their trial (their page came up and stayed up), by key: an error card doesn't fail one. */
+  readonly #trusted: Set<string>;
 
   constructor(deps: HotDeps, launched: Bundle | null) {
     this.#deps = deps;
     this.#active = launched;
     this.#kept = launched === null ? [] : [launched];
+    const { state } = deps.store;
+    this.#trusted = new Set(state.confirmed && state.active !== null ? [...state.good, state.active] : state.good);
   }
 
   /** The version of the page new windows load, or null for the built-in page. */
@@ -121,6 +125,8 @@ export class RendererHot {
     this.#active = to;
     this.#back = back;
     if (to !== null && !this.#kept.some((b) => b.key === to.key)) this.#kept.unshift(to);
+    // Going back is to a good bundle, out of its trial; a bundle just taken is on trial.
+    if (to !== null && this.#deps.store.state.confirmed) this.#trusted.add(to.key);
     for (const listener of this.#switched) listener();
   }
 
@@ -250,8 +256,9 @@ export class RendererHot {
       // A page on an older bundle of this run died or didn't load: that bundle failed too, and is never gone back to or
       // taken again. The page new windows load stays; the other open pages on the failed one move off at a quiet moment.
       const failed = this.#kept.find((b) => b.key === key);
-      // One the windows already left (failed, pulled or withdrawn) is moving off already.
-      if (onlyOnTrial || failed === undefined || this.#left.has(key)) return;
+      // One the windows already left (failed, pulled or withdrawn) is moving off already. An error card fails one only
+      // while it is on trial: a newer page came in before it stayed up long enough.
+      if (failed === undefined || this.#left.has(key) || (onlyOnTrial && this.#trusted.has(key))) return;
       store.fail(failed.payload, this.#deps.running);
       this.#deps.log(`The window page ${failed.payload.version} ${what}; its windows move to ${this.version() ?? "the app's own page"}, and it won't be taken again`);
       this.#left.add(key);
@@ -270,7 +277,9 @@ export class RendererHot {
     const key = this.#pages.get(id) ?? null;
     if (key === null || key !== this.key() || this.#deps.store.state.confirmed) return;
     this.#deps.later(TRIAL_STABLE_MS, () => {
-      if (this.#pages.get(id) === key && this.key() === key) this.#deps.store.confirm(key);
+      if (this.#pages.get(id) !== key || this.key() !== key) return;
+      this.#deps.store.confirm(key);
+      this.#trusted.add(key);
     });
   }
 }

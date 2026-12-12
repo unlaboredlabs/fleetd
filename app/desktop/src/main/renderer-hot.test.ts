@@ -637,6 +637,36 @@ describe("open windows", () => {
     expect(t.open().hot.version()).toBeNull();
   });
 
+  it("move every window off an older page still on trial when one of them shows an error card on it", async () => {
+    const t = setup();
+    const first = t.open();
+    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
+    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
+    t.publish(older);
+    await first.hot.check();
+    // The app launches on the older page, downloaded but never up long enough, and takes the newer one at once.
+    const { hot, store } = t.open();
+    hot.pageStarted(1);
+    hot.pageReady(1);
+    expect(store.state.confirmed).toBe(false);
+    hot.pageStarted(2);
+    t.publish(newer);
+    await hot.check();
+    for (const run of t.timers.splice(0)) run();
+    expect([hot.version(), store.state.confirmed, store.state.good]).toEqual([newer.payload.version, false, []]);
+    let heard = 0;
+    hot.onSwitch(() => heard++);
+    hot.pageError(1);
+    expect(hot.version()).toBe(newer.payload.version);
+    expect([hot.leaving(1), hot.leaving(2), heard]).toEqual([true, true, 1]);
+    // It is never the way back either: the newer page failing goes to the built-in page.
+    hot.pageStarted(3);
+    hot.pageFailed(3, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    t.feed.online = false;
+    expect(t.open().hot.version()).toBeNull();
+  });
+
   it("never take an older page signed again when one of its windows dies on it while it downloads", async () => {
     const t = setup();
     const { hot, store } = t.open();
