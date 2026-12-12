@@ -14,6 +14,7 @@ import { askAlone, askOutcome, askSpent, isResearch, OWED_LINE, type OwedTurn, o
 import { isClosed, readWorkstream, threadOf } from "./records.ts";
 import { runWindow } from "./requested.ts";
 import { sendRunId } from "../executor/sessions.ts";
+import { leadSource } from "../chat/history.ts";
 
 type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; ask_request: string | null; checked_seq: number | null };
 
@@ -165,11 +166,12 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
          AND json_extract(data, '$.data.runId') = ?3 LIMIT 1`,
       [thread.machineId, thread.threadId, runId],
     ).length > 0;
-  // A person's message joined this run unless its own send started a run of its own, another one (chat/flow.ts deliver).
+  // A person's message joined this run unless its own send started a run of its own, another one (chat/flow.ts deliver),
+  // or the hub still holds it: never sent, in no run yet.
   const human = hub.db
     .all<{ n: number }>(
       `SELECT n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4
-         AND json_extract(data, '$.history') IS NULL AND json_extract(data, '$.author') = 'human'`,
+         AND held = 0 AND json_extract(data, '$.history') IS NULL AND json_extract(data, '$.author') = 'human'`,
       [r.machineId, r.projectId, floor, since],
     )
     .some((m) => {
@@ -199,13 +201,21 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
   )[0];
   const took = input === undefined ? undefined : (JSON.parse(input.input) as { kind: string; workstreamId?: string });
   // Its own reply, by source, never by when it landed: `(quiet)` lands nothing, and another run's late reply isn't its.
+  // A bubble its `reply` call posted mid-turn is its own too, by the run its source names (chat/calls.ts).
   const source = replies.get(end.run);
   const landed = source === undefined ? undefined : chat(hub).bySource(r, source);
+  const prefix = `${leadSource(thread.threadId, "reply:")}${end.run}:`;
+  const called =
+    hub.db.all<{ n: number }>(
+      `SELECT 1 AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
+         AND json_extract(data, '$.author') = 'lead' LIMIT 1`,
+      [r.machineId, r.projectId, prefix],
+    ).length > 0;
   return {
     wakes,
     human,
     closed,
-    replied: landed !== undefined && landed.author === "lead" && landed.state === "final",
+    replied: (landed !== undefined && landed.author === "lead" && landed.state === "final") || called,
     ...(beganMs === undefined ? {} : { beganMs, joined: woken.filter((x) => x.at >= beganMs).map((x) => x.wake) }),
     ...(took === undefined ? {} : { boundTo: took.kind === "order" && took.workstreamId !== undefined ? took.workstreamId : null }),
   };
@@ -331,7 +341,9 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
       }
       hub.db.conn.query("UPDATE research_owed SET asked_ms = NULL, ask_request = NULL WHERE workstream_id = ?1").run(id);
     }
-    if (later || newest === undefined || agentsOf(hub, r, id).live) continue;
+    // Asked once a turn that took the result ended (`checked_seq`): an ask whose send failed goes at the next check, a
+    // reconnect's too, with no new end.
+    if (later || (newest === undefined && row.checked_seq === null) || agentsOf(hub, r, id).live) continue;
     ask(hub, r, id, w.title, w.state);
   }
 }
@@ -377,6 +389,13 @@ function inFlight(hub: Hub): void {
  */
 export function resumeOwed(hub: Hub): void {
   inFlight(hub);
+  // An ask whose queued send expired while the follower was behind (its write.expired never read) never reached the lead.
+  hub.db.conn
+    .query(
+      `UPDATE research_owed SET asked_ms = NULL, ask_request = NULL WHERE settled_ms IS NULL AND ask_request IS NOT NULL
+         AND EXISTS (SELECT 1 FROM events WHERE type = 'write.expired' AND json_extract(data, '$.data.clientRequestId') = research_owed.ask_request)`,
+    )
+    .run();
   const rows = hub.db.all<Row & { machine_id: string; project_id: string }>(
     "SELECT workstream_id, machine_id, project_id, through_ms, raised_ms, asked_ms, checked_seq FROM research_owed WHERE settled_ms IS NULL",
   );

@@ -8,6 +8,9 @@ import type { Trigger } from "../src/hub/api/lead_lines.ts";
 import { leadSource } from "../src/hub/chat/history.ts";
 import { isChatVisible } from "../src/hub/chat/rules.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { reply } from "../src/hub/chat/calls.ts";
+import { bindInput } from "../src/hub/leads/inputs.ts";
+import { nodeTurn } from "./lead-input.ts";
 import { chat as chatArea } from "../src/hub/chat/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
@@ -855,6 +858,89 @@ test("an ask whose send failed, or expired undelivered, isn't spent: it goes aga
   k.endTurn();
   await k.flush();
   expect(k.asks()).toHaveLength(2);
+  k.done();
+});
+
+test("an ask the node refused goes at the next reconnect with the lead idle; one whose expiry a restart missed is given back at the start", async () => {
+  for (const queued of [false, true]) {
+    const k = rig();
+    const w = k.order("Desktop OTA");
+    k.ends(k.agent(w), w);
+    await k.flush();
+    k.endTurn();
+    const ports = leadWiring(k.hub).ports;
+    const send = ports.send;
+    let request = "";
+    ports.send = async (_t, _m, id) => {
+      request = id;
+      if (queued) return true;
+      throw new Error("refused");
+    };
+    await k.flush();
+    ports.send = send;
+    if (queued) {
+      // Taken by the offline queue, then expired, and the hub restarted before its follower read the expiry.
+      expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeDefined();
+      k.tick();
+      events(k.hub).append({ at: new Date(k.clock.ms).toISOString(), type: "write.expired", machineId: PROJECT.machineId, threadId: THREAD, summary: "expired", data: { clientRequestId: request, reason: "ttl" } } as never);
+      k.restart();
+    }
+    // The machine is back: its mirror reads no new end.
+    k.check();
+    if (queued) resumeOwed(k.hub);
+    await k.flush();
+    expect(k.asks()).toHaveLength(1);
+    expect(owedOpen(k.hub, PROJECT)[0]?.askedAt).toBeDefined();
+    // Delivered now: neither a later check nor a later start asks again.
+    k.check();
+    resumeOwed(k.hub);
+    await k.flush();
+    expect(k.asks()).toHaveLength(1);
+    k.done();
+  }
+});
+
+test("a person's message the hub still holds never joined the closed order's ask run: its reply settles it", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.tick();
+  const m = chatArea(k.hub).add(PROJECT, { author: "human", text: "What is the other project's status?", delivery: "queued", held: true }).message;
+  k.lead("Yes, Desktop OTA is compatible.");
+  k.endTurn();
+  await k.flush();
+  expect(chatArea(k.hub).isHeld(m)).toBe(true);
+  expect(k.settled(w)).toBe("answered");
+  expect(k.asks()).toHaveLength(1);
+  expect(k.notices(w)).toHaveLength(0);
+  k.done();
+});
+
+test("a verdict posted with the reply tool in the run that closed the order settles it, though the run ends quiet", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  const m = k.person("Is Desktop OTA compatible?");
+  const thread = { machineId: PROJECT.machineId, threadId: THREAD };
+  const id = sendRunId(thread, `chat:${m.messageId}`);
+  bindInput(k.hub, PROJECT, thread, id, { kind: "chat", messageIds: [m.messageId] });
+  nodeTurn(k.hub, thread, [id]);
+  await k.flush();
+  const posted = reply(k.hub, { projectRef: PROJECT, agent: { kind: "lead" }, threadId: THREAD } as never, { text: "Yes, Desktop OTA is compatible." });
+  expect(chatArea(k.hub).byId(posted.messageId)?.text).toContain("compatible");
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  k.endTurn();
+  await k.flush();
+  expect(k.settled(w)).toBe("closed");
+  expect(k.asks()).toHaveLength(0);
+  expect(k.notices(w)).toHaveLength(0);
   k.done();
 });
 

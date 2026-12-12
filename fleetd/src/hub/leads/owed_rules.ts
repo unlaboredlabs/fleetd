@@ -56,7 +56,7 @@ export type OwedTurn = {
   /** A person's message came into the turn: one that joined it, not one that started a run of its own after it. */
   human: boolean;
   /** The run itself published a reply: its own last text landed in the chat (not `(quiet)`, not one that failed to
-   * land), matched by the run's id. */
+   * land), or its `reply` call posted a bubble, matched by the run's id. */
   replied: boolean;
   /** The orders the turn closed. */
   closed: string[];
