@@ -71,3 +71,31 @@ test("a lead restarted fresh starts on the chat it carries on, not on the digest
   done();
 });
 
+
+test("a lead restarted after a reply marked only for an earlier message carries the newer one as unanswered, and no older one", async () => {
+  const { hub, done } = testHub();
+  start(hub);
+  const prompts: string[] = [];
+  Object.assign(leadWiring(hub).ports, {
+    launch: async (_machineId: string, input: { prompt: string }) => {
+      prompts.push(input.prompt);
+      return `lead-${prompts.length}`;
+    },
+    send: async () => false,
+  });
+  await leads(hub).start(PROJECT);
+  const c = chat(hub);
+  const older = c.add(PROJECT, { author: "human", text: "please add timings" }).message;
+  c.add(PROJECT, { author: "lead", text: `[${older.messageId}] Timings added.` });
+  const a = c.add(PROJECT, { author: "human", text: "is option one worth it?" }).message;
+  c.add(PROJECT, { author: "human", text: "separate problem: the docs build is red" });
+  const reply = c.add(PROJECT, { author: "lead", text: `[${a.messageId}] Option one is worth it.` }).message;
+  expect(reply.addressed).toEqual([a.messageId]);
+  expect(reply.text).toBe("Option one is worth it.");
+  await leads(hub).restart(PROJECT);
+  const open = prompts[1]!.split("\n").filter((l) => l.includes("; unanswered)"));
+  expect(open).toEqual([expect.stringMatching(/: separate problem: the docs build is red$/)]);
+  expect(prompts[1]!.trimEnd().endsWith(STARTED_AGAIN_UNANSWERED)).toBe(true);
+  hub.shutdown.abort();
+  done();
+});

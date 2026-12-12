@@ -37,14 +37,23 @@ export const STARTED_AGAIN_UNANSWERED =
 const answers = (m: ChatMessage) => m.author === "lead" && m.item === undefined && m.state !== "streaming" && m.text.trim() !== "";
 
 /**
- * The ids of the person's messages no lead answer follows, of `messages` newest first. A lead message lands only from a
+ * The ids of the person's messages no lead answer covers, of `messages` newest first. A lead message lands only from a
  * completed turn (a stopped or failed one posts none), so these are what the person wrote since the lead last answered.
+ * A reply that names the messages it answers (`addressed`, `[m12]`) answers those and what came before the newest of
+ * them, never a message the person wrote after: a reply to an earlier question doesn't close a newer one. Never past
+ * the answer before it: an older message the lead was already asked about doesn't come back as new.
  */
 export function unanswered(messages: readonly ChatMessage[]): Set<string> {
   const out = new Set<string>();
+  let named: ReadonlySet<string> | undefined;
   for (const m of messages) {
-    if (answers(m)) break;
-    if (m.author === "human") out.add(m.messageId);
+    if (m.author === "human") {
+      if (named?.has(m.messageId)) break;
+      out.add(m.messageId);
+    } else if (answers(m)) {
+      if (named !== undefined || m.addressed === undefined) break;
+      named = new Set(m.addressed);
+    }
   }
   return out;
 }

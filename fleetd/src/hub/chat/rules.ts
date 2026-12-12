@@ -123,6 +123,7 @@ export function serialize(m: ChatMessage): string {
     "history",
     "parts",
     "answers",
+    "addressed",
     "remembered",
     "endsWait",
     "memoryRefreshed",

@@ -32,7 +32,7 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { markAnswers } from "./answers.ts";
+import { addressedIds, markAnswers, replyAnswers } from "./answers.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
@@ -338,7 +338,9 @@ export class Chat {
   /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
   private answers(c: Database, m: ChatMessage): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
+    const addressed = addressedIds(m);
     markAnswers(m, answerFinder(c, m));
+    if (addressed !== undefined) m.addressed = addressed;
   }
 
   /**
@@ -1182,6 +1184,11 @@ export class Chat {
       r.projectId,
       after,
     );
+  }
+
+  /** Whether a lead message after the person's last message `m` answers it (answers.ts `replyAnswers`). */
+  answered(r: ProjectRef, m: ChatMessage): boolean {
+    return this.sinceHuman(r).some((reply) => replyAnswers(reply, m));
   }
 
   /** The human's last message written in the chat; history left out. */

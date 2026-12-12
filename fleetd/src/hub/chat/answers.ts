@@ -66,6 +66,32 @@ export function answerFor(reply: ChatMessage, answered: ChatMessage | undefined,
   return { ...(by === undefined ? {} : { by }), messageId: answered.messageId, quote: answerQuote(answered) };
 }
 
+/**
+ * The person's messages a final lead message names as the ones it answers, when every bubble of words opens with ids
+ * (`[m12] …`, `[m12] [m14] …`): each id once, in order. Undefined when a bubble of words opens with none, so the reply
+ * answers what the person last said (the chat's rule before ids). Read before `markAnswers` strips the ids.
+ */
+export function addressedIds(m: ChatMessage): string[] | undefined {
+  const ids: string[] = [];
+  let words = false;
+  for (const p of m.parts ?? [{ start: 0, end: m.text.length }]) {
+    if (p.block !== undefined) continue;
+    words = true;
+    const found = answerMarker(m.text.slice(p.start, p.end));
+    if (!found) return undefined;
+    for (const id of found.messageIds) if (!ids.includes(id)) ids.push(id);
+  }
+  return words ? ids : undefined;
+}
+
+/**
+ * Whether lead message `reply`, posted after the person's message `m`, answers it: a reply that names the messages it
+ * answers (`addressed`) answers those alone, so a reply to an earlier question never counts for a newer one; one that
+ * names none answers what the person last said. Never read from the reply's words.
+ */
+export const replyAnswers = (reply: Pick<ChatMessage, "addressed">, m: Pick<ChatMessage, "messageId">): boolean =>
+  reply.addressed === undefined || reply.addressed.includes(m.messageId);
+
 /** The ids `m`'s bubbles open with, in order: what a store reads before `markAnswers`, where its reads are async. */
 export function answerIds(m: ChatMessage): string[] {
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
