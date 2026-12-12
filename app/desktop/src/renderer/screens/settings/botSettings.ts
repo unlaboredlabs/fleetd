@@ -7,7 +7,7 @@ import type { ProjectSettingsGetOutput, ProjectSettings, RepoName } from "../../
 import { useData, useToolQuery } from "../../src/data/react";
 
 /** The workspace answers project_settings_get with `machine: false` at once. */
-export const QUICK_SETTINGS = "settings_quick";
+const QUICK_SETTINGS = "settings_quick";
 
 /** The quick read's settings with what only the full read has: the machine's answer. */
 function withMachine(quick: ProjectSettings, full: ProjectSettings): ProjectSettings {

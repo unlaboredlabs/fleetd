@@ -2,29 +2,27 @@
 // bot's Agents page its own: Leads and Agents, each Auto (fleetd runs leads on the strongest model switched on, and a
 // lead picks each agent's model per task) or one model pinned at a reasoning level, both picked in one menu
 // (ModelMenu.tsx) that lists the models switched on in Settings › AI. A pin on a model switched off since keeps running
-// on it, and its row says so, quietly. A bot's picks start
-// at Workspace's, which follows the workspace's, and its Lead has Restart lead. Owners and admins change them; anyone
-// else reads them in words.
+// on it, and its row says so, quietly. A bot's picks start at Workspace's, which follows the workspace's. Choosing a
+// bot's Lead is all it takes: its running lead hands its chat to the new model at once, and the row says it is
+// switching, what still runs, or why it couldn't. Owners and admins change them; anyone else reads them in words.
 // Reads `ai_picks_get`, writes `ai_picks_set`.
-import { useMemo, useState, type ReactNode } from "react";
-import type { AiCompany, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
-import { useData, useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
-import { Button, Text } from "../../ui";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { AiCompany, AiModelRef, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
+import { useDataLayer, useSectionShown, useToolQuery } from "../../src/data/react";
+import { Text } from "../../ui";
 import { useAdministers } from "../admin/role";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
-import { QUICK_SETTINGS } from "./botSettings";
 import { errorText, useHubCall, useLive } from "./hub";
 import { ModelMenu } from "./ModelMenu";
-import { autoWords, modelOf, offWords, pickWords, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
+import { autoWords, modelOf, offWords, pickWords, pinWords, speedOf, speedsOf, ULTRAFAST_AS_FAST } from "./modelsModel";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
-import s from "./settings.module.css";
 
 const noInput = {};
 
 const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   leads: {
-    workspace: "What every bot's lead thinks with. Auto runs them on the strongest model switched on below. A running lead switches the next time it's idle and keeps its chat.",
-    bot: "What this bot's lead thinks with. Workspace's follows Leads in Settings › AI. A running lead switches the next time it's idle and keeps its chat.",
+    workspace: "What every bot's lead thinks with. Auto runs them on the strongest model switched on below. A running lead switches at once and keeps its chat.",
+    bot: "What this bot's lead thinks with. Workspace's follows Leads in Settings › AI. A running lead switches at once and keeps its chat.",
   },
   agents: {
     workspace:
@@ -33,27 +31,38 @@ const HINT: Record<AiPickPart, { workspace: string; bot: string }> = {
   },
 };
 
-/** A pick changed here shows at once, until the hub's answer comes back; a refusal says why on the row. */
+/**
+ * A pick changed here shows at once, until the hub's answer comes back; a refusal says why on the row. Picks made in
+ * quick succession go to the hub in order, and only the newest one's answer settles the row, so an earlier one's
+ * doesn't flick the picker back.
+ */
 function usePickSet(projectRef: ProjectRef | undefined) {
   const call = useHubCall();
   const layer = useDataLayer();
   const [shown, setShown] = useState<Partial<Record<AiPickPart, AiPick | null>>>({});
   const [problem, setProblem] = useState<Partial<Record<AiPickPart, string>>>({});
+  const newest = useRef<Partial<Record<AiPickPart, number>>>({});
   const set = (part: AiPickPart, pick: AiPick | null) => {
+    const n = (newest.current[part] ?? 0) + 1;
+    newest.current[part] = n;
+    const latest = () => newest.current[part] === n;
     setShown((s) => ({ ...s, [part]: pick }));
     setProblem((p) => ({ ...p, [part]: undefined }));
     call("ai_picks_set", { ...(projectRef ?? {}), part, pick })
       // Held until the reads have the hub's own word on it, so the picker doesn't flick back.
       .then(
-        () => layer.queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "call" && q.queryKey[1] === "ai_picks_get" }),
-        (e: unknown) => setProblem((p) => ({ ...p, [part]: errorText(e) })),
+        () => (latest() ? layer.queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "call" && q.queryKey[1] === "ai_picks_get" }) : undefined),
+        (e: unknown) => {
+          if (latest()) setProblem((p) => ({ ...p, [part]: errorText(e) }));
+        },
       )
-      .finally(() =>
+      .finally(() => {
+        if (!latest()) return;
         setShown((s) => {
           const { [part]: _done, ...rest } = s;
           return rest;
-        }),
-      );
+        });
+      });
   };
   return { shown, problem, set };
 }
@@ -98,8 +107,8 @@ const PICKS_READ = ["ai_picks_get"] as const;
 
 /**
  * A bot's models (its Bot page, AI): Lead and Agents, each Workspace's until the bot pins its own, then `children` (how
- * many agents at once). Restart lead before the Lead's picker switches it now rather than at its next idle moment, and
- * restarts a stuck one on the same model.
+ * many agents at once). Choosing the Lead switches its running lead at once; the row's line says how that goes
+ * (`leadLine`), read again while it switches.
  */
 export function BotModels({ projectRef, title = "Models", children }: { projectRef: ProjectRef; title?: string; children?: ReactNode }) {
   const live = useLive();
@@ -109,10 +118,11 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   const unconnected = useUnconnected();
   const { shown, problem, set } = usePickSet(projectRef);
   const view = read.data;
-  const restart = useRestart(projectRef, view);
+  const choosing = "leads" in shown;
+  useWhileSwitching(projectRef, live && view?.leadRestarting === true && view.leadSwitchError === undefined);
   const row = (v: AiPicksGetOutput, part: AiPickPart) => {
     const own = part in shown ? (shown[part] ?? undefined) : v.bot?.[part];
-    const said = problem[part] ?? (part === "leads" ? restart.problem : undefined);
+    const said = problem[part];
     const pick = locked ? (
       <Text tone="quiet">{own === undefined ? `Workspace's · ${pickWords(v, part, v[part])}` : pickWords(v, part, own)}</Text>
     ) : (
@@ -121,25 +131,9 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
     return {
       title: part === "leads" ? "Lead" : "Agents",
       hint: `${HINT[part].bot}${locked ? ` ${BOT_ADMIN_ONLY}` : ""}`,
-      ...rowLine(v, own, said, unconnected),
+      ...(part === "leads" ? leadLine(v, own, said, choosing, unconnected) : rowLine(v, own, said, unconnected)),
       data: { "data-pick": part },
-      control:
-        part === "agents" ? (
-          pick
-        ) : (
-          <span className={s.leadControl}>
-            {restart.waiting ? (
-              <Text size="sm" tone="quiet">
-                Restarts after its turn
-              </Text>
-            ) : (
-              <Button size="sm" variant="ghost" disabled={!live || restart.busy} onClick={restart.go}>
-                Restart lead
-              </Button>
-            )}
-            {pick}
-          </span>
-        ),
+      control: pick,
     };
   };
   return (
@@ -156,34 +150,55 @@ export function BotModels({ projectRef, title = "Models", children }: { projectR
   );
 }
 
-/**
- * Restart lead (project_set leadRestart), and whether the bot's lead still waits on its turn to restart: ai_picks_get
- * says so for the bot (`leadRestarting`), read again as its lead starts (data/effects.ts). An older hub says it in
- * profiles_list's answer instead.
- */
-function useRestart(projectRef: ProjectRef, view: AiPicksGetOutput | undefined) {
-  const live = useLive();
-  const call = useHubCall();
+/** While the bot's lead switches, its picks are read again every few seconds, besides on the hub's events. */
+function useWhileSwitching(projectRef: ProjectRef, switching: boolean) {
   const layer = useDataLayer();
-  // Neither said: an older hub, or a lead with no restart ahead; profiles_list answers right in both. A workspace that
-  // serves settings_quick is newer than ai_picks_get saying it, so it isn't asked again there.
-  const sayRestarts = useData((d) => d.features.includes(QUICK_SETTINGS));
-  const older = view !== undefined && !sayRestarts && view.leadRestarting === undefined && view.leadRestart === undefined;
-  const oldWaiting = useToolQuery("profiles_list", { projectRef }, { enabled: live && older }).data?.leadRestarting === true;
-  const waiting = view?.leadRestarting === true || (older && oldWaiting);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | undefined>(undefined);
-  const go = () => {
-    setBusy(true);
-    setProblem(undefined);
-    call("project_set", { ...projectRef, leadRestart: true })
-      .then(
-        () => layer.queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "call" && (q.queryKey[1] === "ai_picks_get" || q.queryKey[1] === "profiles_list") }),
-        (e: unknown) => setProblem(errorText(e)),
-      )
-      .finally(() => setBusy(false));
-  };
-  return { waiting, busy, problem, go };
+  const { machineId, projectId } = projectRef;
+  useEffect(() => {
+    if (!switching) return;
+    const again = setInterval(() => {
+      void layer.queryClient.invalidateQueries({
+        predicate: (q) => q.queryKey[0] === "call" && q.queryKey[1] === "ai_picks_get" && (q.queryKey[2] as Partial<ProjectRef> | undefined)?.projectId === projectId && (q.queryKey[2] as Partial<ProjectRef> | undefined)?.machineId === machineId,
+      });
+    }, SWITCH_READ_MS);
+    return () => clearInterval(again);
+  }, [layer, machineId, projectId, switching]);
+}
+
+const SWITCH_READ_MS = 3000;
+
+/** The model a bot's Lead pick resolves to: its own, else the workspace's; Auto as what Auto runs leads on now. */
+function leadTarget(view: AiPicksGetOutput, own: AiPick | undefined): AiModelRef | undefined {
+  const pick = own ?? view.leads;
+  return "model" in pick ? pick : view.autoLead;
+}
+
+const sameModel = (a: AiModelRef, b: AiModelRef): boolean => a.model === b.model && speedOf(a) === speedOf(b);
+
+/**
+ * A bot's Lead row's line, the first that holds: the pick the hub refused, in the danger's tone; why its lead couldn't
+ * switch (`leadSwitchError`), in the danger's tone, the pick kept as chosen; that it is switching, from the model still
+ * answering to the chosen one (also while the pick is on its way to the hub); the model its lead runs on, where that
+ * isn't the pick's; else the pick's own line (rowLine).
+ */
+function leadLine(
+  view: AiPicksGetOutput,
+  own: AiPick | undefined,
+  problem: string | undefined,
+  choosing: boolean,
+  unconnected: ReadonlySet<AiCompany>,
+): { line?: string; lineTone?: "danger" } {
+  if (problem !== undefined) return { line: `Not changed: ${problem}`, lineTone: "danger" };
+  const target = leadTarget(view, own);
+  const running = view.leadRunning;
+  const to = target === undefined ? "" : ` to ${pinWords(view.models, target)}`;
+  if (!choosing && view.leadSwitchError !== undefined) return { line: `Couldn't switch${to}: ${view.leadSwitchError}`, lineTone: "danger" };
+  if (choosing || view.leadRestarting === true) {
+    const from = running === undefined || (target !== undefined && sameModel(running, target)) ? "" : ` · ${pinWords(view.models, running)} answers until then`;
+    return { line: `Switching${to}…${from}` };
+  }
+  if (running !== undefined && target !== undefined && !sameModel(running, target)) return { line: `Runs on ${pinWords(view.models, running)}` };
+  return rowLine(view, own, undefined, unconnected);
 }
 
 /**

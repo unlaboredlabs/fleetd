@@ -5,7 +5,7 @@
 // its own menu only, and one on a company no longer connected says that.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { AiBotPicks, AiModel, AiPick, AiPicksGetOutput } from "../../../shared/contracts";
+import type { AiBotPicks, AiModel, AiModelRef, AiPick, AiPicksGetOutput } from "../../../shared/contracts";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
@@ -36,11 +36,12 @@ let unconnected: string[];
 let role: "owner" | "member";
 let workspace: { leads: AiPick; agents: AiPick };
 let bot: AiBotPicks;
-let restarting: boolean;
-/** The bot's lead runs on its pick: ai_picks_get says no restart. */
-let noRestart: boolean;
-/** The hub's app features. */
-let features: string[];
+/** The bot's lead as its machine says it runs: the model its session serves, switching, or why it couldn't. */
+let lead: { running?: AiModelRef; switching?: true; error?: string };
+/** Whether choosing the bot's Lead starts a switch, as the hub does where the pick's model isn't the running one. */
+let switchOnPick: boolean;
+/** ai_picks_set's answers, held until the test lets them go (`release`), when set. */
+let held: (() => void)[] | undefined;
 
 const dom = domRoot({
   before: () => {
@@ -49,15 +50,22 @@ const dom = domRoot({
     unconnected = [];
     workspace = { leads: { auto: true }, agents: { auto: true } };
     bot = {};
-    restarting = false;
-    noRestart = false;
-    features = [];
+    lead = { running: { model: "claude-opus-5-5" } };
+    switchOnPick = true;
+    held = undefined;
   },
 });
 
 const view = (withBot: boolean): AiPicksGetOutput => ({
   ...workspace,
-  ...(withBot ? { bot, ...(noRestart ? {} : restarting ? { leadRestarting: true as const } : { leadRestart: true as const }) } : {}),
+  ...(withBot
+    ? {
+        bot,
+        ...(lead.running === undefined ? {} : { leadRunning: lead.running }),
+        ...(lead.switching === undefined ? {} : { leadRestarting: true as const }),
+        ...(lead.error === undefined ? {} : { leadSwitchError: lead.error }),
+      }
+    : {}),
   autoLead: { model: "claude-opus-5-5" },
   models: [...models, ...[OFF, GONE].filter((m) => [workspace.leads, workspace.agents].some((p) => "model" in p && p.model === m.id))],
 });
@@ -78,14 +86,12 @@ const answer = (tool: string, input: unknown) => {
         const { [i.part]: _gone, ...rest } = bot;
         bot = rest;
       } else bot = { ...bot, [i.part]: i.pick };
-      return ok({ ...view(i.projectId !== undefined), next: "ok" });
+      if (i.projectId !== undefined && i.part === "leads" && switchOnPick) lead = { ...(lead.running === undefined ? {} : { running: lead.running }), switching: true };
+      const out = { ...view(i.projectId !== undefined), next: "ok" };
+      if (held === undefined) return ok(out);
+      const wait = held;
+      return new Promise<{ ok: true; output: unknown }>((r) => wait.push(() => r({ ok: true, output: out })));
     }
-    case "profiles_list":
-      // An older hub said the restart here; this one says it on ai_picks_get.
-      return ok({ profiles: [], models: [] });
-    case "project_set":
-      restarting = (input as { leadRestart?: boolean }).leadRestart === true;
-      return ok({});
     default:
       return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
   }
@@ -102,11 +108,12 @@ const render = async (node: React.ReactNode, calls: Call[] = []) => {
     await Promise.resolve();
   });
   await act(async () => {
-    fake.push(features.length > 0 ? { t: "state", state: { ...(LIVE as { state: object }).state, features } } as never : LIVE);
+    fake.push(LIVE);
     fake.push({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } } as never);
     await Promise.resolve();
   });
   for (let i = 0; i < 4; i++) await settle();
+  return fake;
 };
 
 const picker = (label: string): HTMLElement | null => dom.host.querySelector<HTMLElement>(`[data-model-menu][aria-label="${label}"]`);
@@ -281,24 +288,111 @@ it("gives a bot Workspace's first, its own pin, and back to the workspace's", as
   expect(sets(calls).at(-1)).toEqual({ ...BOT, part: "agents", pick: null });
   expect(picker("Agents think with")?.textContent).toBe("Workspace's");
 });
-it("restarts a bot's lead now from its Lead row, then says it waits on its turn", async () => {
-  const calls: Call[] = [];
-  await render(<BotModels projectRef={BOT} />, calls);
-  const restart = [...dom.host.querySelectorAll<HTMLButtonElement>("[data-pick='leads'] button")].find((b) => b.textContent === "Restart lead");
-  if (restart === undefined) throw new Error("no Restart lead");
-  await click(restart);
+/** The hub says the bot's lead started (lead.started), as it does once a switch lands, and the app reads its picks again. */
+const started = async (fake: { push: (f: never) => void }, seq: number) => {
+  await act(async () => {
+    fake.push({ t: "event", event: { seq, at: AT, type: "lead.started", summary: "", data: { ...BOT } } } as never);
+    await Promise.resolve();
+  });
+  // The app reads again a moment after the hub's events, a burst at once (data/queries.ts).
+  await act(() => new Promise((r) => setTimeout(r, 150)));
   for (let i = 0; i < 3; i++) await settle();
-  expect(calls.find((c) => c.tool === "project_set")?.input).toEqual({ ...BOT, leadRestart: true });
-  expect(row("leads")).toContain("Restarts after its turn");
+};
+
+it("choosing a bot's Lead is the whole switch: no Restart lead, it says it is switching, then nothing once the new model runs", async () => {
+  const calls: Call[] = [];
+  const fake = await render(<BotModels projectRef={BOT} />, calls);
+  expect([...dom.host.querySelectorAll("[data-pick='leads'] button")].map((b) => b.textContent)).not.toContain("Restart lead");
+  expect(row("leads")).toBe("LeadWorkspace's");
+  await choose("Leads think with", "Gemini 4 Argon");
+  expect(sets(calls)).toEqual([{ ...BOT, part: "leads", pick: { model: "gemini-4-argon", reasoning: "high" } }]);
+  expect(calls.map((c) => c.tool)).not.toContain("project_set");
+  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · high");
+  expect(row("leads")).toContain("Switching to Gemini 4 Argon… · Opus 5.5 answers until then");
+  // The machine says the new session serves the chat.
+  lead = { running: { model: "gemini-4-argon" } };
+  await started(fake, 2);
+  expect(row("leads")).toBe("LeadGemini 4 Argon · high");
 });
-it("a bot whose lead has no restart ahead reads its picks alone, without profiles_list", async () => {
-  noRestart = true;
-  features = ["settings_quick"];
+it("says the switch is under way from the moment the pick is chosen, with no gap while the hub answers", async () => {
+  held = [];
+  await render(<BotModels projectRef={BOT} />);
+  await choose("Leads think with", "Gemini 4 Argon");
+  expect(row("leads")).toContain("Switching to Gemini 4 Argon…");
+  for (const go of held.splice(0)) go();
+  for (let i = 0; i < 3; i++) await settle();
+  expect(row("leads")).toContain("Switching to Gemini 4 Argon…");
+});
+it("keeps the chosen Lead when its lead couldn't switch, and says why and what to do in the row", async () => {
+  const fake = await render(<BotModels projectRef={BOT} />);
+  await choose("Leads think with", "Gemini 4 Argon");
+  lead = { running: { model: "claude-opus-5-5" }, switching: true, error: "Google Antigravity isn't signed in on devbox. Sign in under Settings › AI, then choose it again." };
+  await started(fake, 2);
+  expect(picker("Leads think with")?.textContent).toBe("Gemini 4 Argon · high");
+  expect(row("leads")).toContain("Couldn't switch to Gemini 4 Argon: Google Antigravity isn't signed in on devbox. Sign in under Settings › AI, then choose it again.");
+  expect(row("leads")).not.toContain("Switching");
+});
+it("says the model a bot's lead runs on where it isn't its pick's, and nothing where it is", async () => {
+  switchOnPick = false;
+  bot = { leads: { model: "gemini-4-argon", reasoning: "high" } };
+  const fake = await render(<BotModels projectRef={BOT} />);
+  expect(row("leads")).toContain("Runs on Opus 5.5");
+  lead = { running: { model: "gemini-4-argon" } };
+  await started(fake, 2);
+  expect(row("leads")).not.toContain("Runs on");
+  // Workspace's on Auto: the model Auto runs leads on now.
+  bot = {};
+  lead = { running: { model: "claude-opus-5-5" } };
+  await started(fake, 3);
+  expect(row("leads")).toBe("LeadWorkspace's");
+});
+it("picks in quick succession go in order, and only the last one shows and is switched to", async () => {
+  held = [];
   const calls: Call[] = [];
   await render(<BotModels projectRef={BOT} />, calls);
-  expect(row("leads")).not.toContain("Restarts after its turn");
-  // A hub from before ai_picks_get said restarts says them only in profiles_list: a bigger, slower read.
-  expect(calls.map((c) => c.tool)).not.toContain("profiles_list");
+  await choose("Leads think with", "Gemini 4 Argon");
+  await choose("Leads think with", "GPT-6.2 Luna");
+  await choose("Leads think with", "Opus 5.5 Fast");
+  expect(sets(calls).map((i) => (i as { pick: AiPick }).pick)).toEqual([
+    { model: "gemini-4-argon", reasoning: "high" },
+    { model: "gpt-6.2-luna", reasoning: "high" },
+    { model: "claude-opus-5-5", reasoning: "high", fast: true },
+  ]);
+  // The first two answers come back while the last is still on its way: the picker stays on the last.
+  const [a, b, c] = held.splice(0);
+  a?.();
+  b?.();
+  for (let i = 0; i < 3; i++) await settle();
+  expect(picker("Leads think with")?.textContent).toBe("Opus 5.5 Fast · high");
+  expect(row("leads")).toContain("Switching to Opus 5.5 Fast…");
+  c?.();
+  for (let i = 0; i < 3; i++) await settle();
+  expect(picker("Leads think with")?.textContent).toBe("Opus 5.5 Fast · high");
+  expect(row("leads")).toContain("Switching to Opus 5.5 Fast… · Opus 5.5 answers until then");
+});
+it("reads a switching lead's picks again every few seconds until it switched", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    lead = { running: { model: "claude-opus-5-5" }, switching: true };
+    bot = { leads: { model: "gemini-4-argon", reasoning: "high" } };
+    const calls: Call[] = [];
+    await render(<BotModels projectRef={BOT} />, calls);
+    const reads = () => calls.filter((c) => c.tool === "ai_picks_get" && (c.input as { projectId?: string }).projectId === BOT.projectId).length;
+    const before = reads();
+    lead = { running: { model: "gemini-4-argon" } };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    for (let i = 0; i < 3; i++) await settle();
+    expect(reads()).toBe(before + 1);
+    expect(row("leads")).not.toContain("Switching");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(reads()).toBe(before + 1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /** As a hub with speeds lists them: one row per model, its faster speeds on it. */

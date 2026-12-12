@@ -152,8 +152,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // Only the open panel's project has its checklist mounted.
   if (type === "checklist.changed") out.push(forProject("checklist_get"));
   if (type === "skills.changed") out.push(forProject("skills_list"));
-  // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's Restart lead goes once its lead
-  // started again (ai_picks_get's leadRestarting). Older apps' profile lists follow the same changes.
+  // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's lead switching to its pick ends
+  // once its lead started again (ai_picks_get's leadRestarting, leadRunning). Older apps' profile lists follow the same changes.
   if (type === "ai_picks.changed" || type === "lead.started") out.push({ tool: "ai_picks_get" });
   // A model switched on or off, or a model ID added, in Settings › AI: its lists, and the menus that offer them.
   if (type === "ai_models.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_picks_get" });
