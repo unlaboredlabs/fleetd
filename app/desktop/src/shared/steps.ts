@@ -758,6 +758,7 @@ const FLEETD: Readonly<Record<string, Said>> = {
   forget: ["Forgetting a note", "Forgot a note"],
   memory_read: ["Reading its memory", "Read its memory"],
   nudge: ["Setting a reminder", "Set a reminder"],
+  reply: ["Replying", "Replied"],
   automation_create: ["Setting up an automation", "Set up an automation"],
   automation_update: ["Changing an automation", "Changed an automation"],
   automation_delete: ["Deleting an automation", "Deleted an automation"],

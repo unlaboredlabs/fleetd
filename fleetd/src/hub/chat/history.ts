@@ -2,7 +2,9 @@
 // questions the retired questions tool asked and their answers, and the lead's own messages, read once into the chat
 // in time order. Each message names its record (`source`), so reading again adds nothing. Texts carry no internal ids.
 import type { ChatAuthor, ChatHistorySource, Workstream } from "../../shared/contracts.ts";
+import { createHash } from "node:crypto";
 import { parseMs } from "../store/time.ts";
+import { answerMarker } from "./answers.ts";
 import type { NewMessage } from "./rules.ts";
 
 const entry = (author: ChatAuthor, history: ChatHistorySource, source: string, text: string, atMs: number): NewMessage => ({
@@ -62,6 +64,36 @@ export function question(data: Json): NewMessage[] {
 
 /** The key of a lead message read off its thread, shared by the live mirror and the history read. */
 export const leadSource = (threadId: string, messageId: string) => `lead:${threadId}:${messageId}`;
+
+/** A reply's words as two posts of it compare: what leadText leaves, without the `[m12]`s it opens with. */
+export function replyWords(text: string): string {
+  const t = leadText(text);
+  return t.slice(answerMarker(t)?.cut ?? 0).trim();
+}
+
+/**
+ * The source of a `reply` bubble: the lead's thread, the first run of the turn it was posted in, the ids it answers (by
+ * default those it opens with), and its words. The same call in the same turn is the same bubble, however often it is retried and whatever the person
+ * wrote since; the same words for another message (`[mA] Yes.`, then `[mB] Yes.`) are a reply of their own. Its `reply:`
+ * part is never a transcript message id, so the turn's mirror never posts it again.
+ */
+export const replySource = (threadId: string, turn: string, text: string, ids = answerMarker(leadText(text))?.messageIds) =>
+  `${leadSource(threadId, "reply:")}${turn}:${ids ? `${ids.join("+")}:` : ""}${replyHash(text)}`;
+
+/** The part of a reply's source its words give: two texts with the same words have the same. */
+export const replyHash = (text: string) => createHash("sha256").update(replyWords(text)).digest("hex").slice(0, 16);
+
+/** Whether `source` is a `reply` bubble's of the lead thread `threadId`. */
+export const isReplyOf = (source: string | undefined, threadId: string) => source?.startsWith(leadSource(threadId, "reply:")) === true;
+
+/** The run a `reply` bubble's source names: the first run of the turn it was posted in. */
+export const replyTurn = (source: string, threadId: string) => source.slice(leadSource(threadId, "reply:").length).split(":")[0]!;
+
+/** The messages a `reply` bubble's source names it answers; none for one keyed on its words alone. */
+export const replyIds = (source: string, threadId: string): string[] => {
+  const parts = source.slice(leadSource(threadId, "reply:").length).split(":");
+  return parts.length === 3 ? parts[1]!.split("+") : [];
+};
 
 /** A lead reply that says nothing to the person: a wake with no news ends with exactly this. */
 export const QUIET = "(quiet)";

@@ -32,7 +32,9 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { markAnswers } from "./answers.ts";
+import { addressedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { askWaits } from "./asks.ts";
+import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
@@ -52,6 +54,7 @@ import {
   nudgeWaiting,
   PENDING_MS,
   personalMemory,
+  type Reach,
   serialize,
   textOf,
   visibleChatSql,
@@ -97,6 +100,8 @@ function compactHiddenStub(m: ChatMessage): ChatMessage {
 
 /** How many of the latest lead and people's messages a question for one person may still wait in. */
 const WAIT_WINDOW = 100;
+/** How far back lastSourceBefore looks past a person's messages its `skip` passes over. */
+const SOURCE_ROWS = 50;
 
 export {
   AGENT_PER_MINUTE,
@@ -328,17 +333,102 @@ export class Chat {
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
-      this.answers(c, message);
+      this.answers(c, message, n.source, n.reach);
+      // A `reply` always names what it answers, even when a later bubble of its words opens with no id.
+      if (author === "lead" && message.addressed === undefined && n.addressed?.length) message.addressed = [...n.addressed];
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
     }
   }
 
-  /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
-  private answers(c: Database, m: ChatMessage): void {
+  /**
+   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
+   * check-in offer the hub posts in the lead's name answers nobody.
+   */
+  private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
+    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
+    if (addressed !== undefined) m.addressed = addressed;
+  }
+
+  /**
+   * What a reply naming no message answers, read from the person's messages no lead answer covers yet (`openIds`), and
+   * where each stood when its turn wrote it (`reach`, from the lead's runs, a send's or the launch its dispatch was bound
+   * to; one waiting for an ask stood earlier). Those that hadn't reached that turn (held, or still waiting behind it)
+   * it never answers. Of those in the turn, one alone is what it answers: undefined when no
+   * other waits (the reply answers it, as any reply naming none), else its id, so one from an earlier turn stays open.
+   * Several the turn took in leave it ambiguous, even when a reply already named one of them, so it answers none (`[]`)
+   * and each open one stays open for an answer that names it: which one it meant is never read from its words. A turn
+   * with none of the person's (a wake's, the ask for them) answers what they last said, as before, unless one waits for
+   * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
+   * One a Send Now pushed aside is left to a reply naming it (`interrupted`).
+   */
+  private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage, bound?: string[]) => Reach): string[] | undefined {
+    const rows = c
+      .query<{ data: string; held: number }, [string, string, number]>(
+        `SELECT data, held FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+         AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
+         ORDER BY seq DESC LIMIT 50`,
+      )
+      .all(m.projectRef.machineId, m.projectRef.projectId, m.seq)
+      .map((row) => ({ prior: readStored(c, row.data), held: row.held !== 0 }));
+    const open = openIds(rows.map((p) => p.prior));
+    const aside = new Set(rows.flatMap((p) => (p.prior.author === "human" ? (p.prior.interrupted ?? []) : [])));
+    const people = rows.filter((p) => p.prior.author === "human" && !aside.has(p.prior.messageId));
+    const bound = reach ? this.boundRuns(c, m.projectRef, people.map((p) => p.prior.messageId)) : new Map<string, string[]>();
+    const stood = (p: (typeof rows)[number]) => reach?.(p.prior, bound.get(p.prior.messageId));
+    // A message waiting for an ask (queued or deferred) is one whose turn already ended, unless its run says it's in
+    // this one (its own turn, after it was steered into one that ended).
+    const waiting = people
+      .filter((p) => open.has(p.prior.messageId))
+      .map((p) => {
+        const waits = askWaits(this.hub, m.projectRef, p.prior.messageId);
+        const at = p.held ? ("held" as const) : stood(p);
+        return { person: p.prior, waits, stood: waits && reach && at !== "in" && at !== "held" ? ("earlier" as const) : at };
+      });
+    const inTurn = waiting.filter((p) => p.stood === undefined || p.stood === "in");
+    const took = people.filter((p) => !p.held && stood(p) === "in");
+    if (inTurn.length > 1 || (inTurn.length === 1 && took.some((p) => p.prior.messageId !== inTurn[0]!.person.messageId))) return [];
+    if (inTurn.length === 1) return waiting.length === 1 ? undefined : [inTurn[0]!.person.messageId];
+    const unasked = waiting.some((p) => p.stood !== "earlier" || p.waits);
+    return unasked ? [] : undefined;
+  }
+
+  /**
+   * The runs other than their sends that each of the person's messages `ids` went in by: a fresh session's launch, or a
+   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority).
+   */
+  private boundRuns(c: Database, r: ProjectRef, ids: string[]): Map<string, string[]> {
+    const bound = new Map<string, string[]>();
+    if (ids.length === 0) return bound;
+    const rows = c
+      .query<{ run_id: string; id: string }, [string, string, string]>(
+        `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
+         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', '$.unanswered')) j
+         WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
+         AND j.value IN (SELECT value FROM json_each(?3))`,
+      )
+      .all(r.machineId, r.projectId, JSON.stringify(ids));
+    for (const row of rows) bound.set(row.id, [...(bound.get(row.id) ?? []), row.run_id]);
+    return bound;
+  }
+
+  /**
+   * The person's messages in the session that no lead answer covers (answers.ts `openIds`), oldest first, of the
+   * project's recent chat. Held ones aren't in the session yet; history isn't the person's.
+   */
+  open(r: ProjectRef): ChatMessage[] {
+    const recent = this.many(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0
+       AND json_extract(data, '$.author') IN ('human', 'lead') AND json_extract(data, '$.history') IS NULL
+       ORDER BY seq DESC LIMIT 100`,
+      r.machineId,
+      r.projectId,
+    );
+    const ids = openIds(recent);
+    return recent.filter((m) => m.author === "human" && ids.has(m.messageId)).reverse();
   }
 
   /**
@@ -491,6 +581,25 @@ export class Chat {
     return out;
   }
 
+  /**
+   * The person's earlier messages a Send Now message's turn may have stopped on (`ChatMessage.interrupted`), or none,
+   * in place: the caller's copy carries them on to its later writes (its delivery). `said`: those the chat said no reply
+   * named, kept (`interruptedSaid`) so none waits on the lead again.
+   */
+  setInterrupted(message: ChatMessage, ids: readonly string[], said: readonly string[] = []): ChatMessage {
+    const was = message.interruptedSaid ?? [];
+    const saidNow = [...was, ...said.filter((id) => !was.includes(id))];
+    const same = (message.interrupted ?? []).join(" ") === ids.join(" ") && saidNow.length === was.length;
+    if (same) return message;
+    if (ids.length > 0) message.interrupted = [...ids];
+    else delete message.interrupted;
+    if (saidNow.length > 0) message.interruptedSaid = saidNow;
+    message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
+    this.put(message);
+    this.announce(message);
+    return message;
+  }
+
   /** A "Memory refreshed" line's changes, in place, as Undo marks them. */
   setMemoryRefreshed(message: ChatMessage, refreshed: MemoryRefreshed): ChatMessage {
     message.memoryRefreshed = refreshed;
@@ -638,6 +747,26 @@ export class Chat {
 
   private bySourceAnywhere(source: string): ChatMessage | undefined {
     return this.one("SELECT data FROM chat_messages WHERE source = ?1 ORDER BY n DESC LIMIT 1", source);
+  }
+
+  /**
+   * The source of the newest message, written at or before `atMs`, that is either one whose source opens with `prefix`
+   * or a person's (whose source is none): so a person's message after a lead's shows it no longer the latest. A person's
+   * message `skip` passes is passed over, as if not yet written.
+   */
+  lastSourceBefore(r: ProjectRef, prefix: string, atMs: number, skip?: (m: ChatMessage) => boolean): string | undefined {
+    const rows = this.db.conn
+      .query<{ source: string | null; data: string }, [string, string, string, number]>(
+        `SELECT source, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms <= ?4
+         AND (substr(source, 1, length(?3)) = ?3 OR (json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL))
+         ORDER BY created_ms DESC, seq DESC LIMIT ${SOURCE_ROWS}`,
+      )
+      .all(r.machineId, r.projectId, prefix, atMs);
+    for (const row of rows) {
+      if (row.source === null && skip?.(JSON.parse(row.data) as ChatMessage)) continue;
+      return row.source ?? undefined;
+    }
+    return undefined;
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {
@@ -1184,6 +1313,11 @@ export class Chat {
     );
   }
 
+  /** Whether a lead message after the person's last message `m` answers it (answers.ts `replyAnswers`). */
+  answered(r: ProjectRef, m: ChatMessage): boolean {
+    return this.sinceHuman(r).some((reply) => replyAnswers(reply, m));
+  }
+
   /** The human's last message written in the chat; history left out. */
   lastHuman(r: ProjectRef): ChatMessage | undefined {
     return this.many(
@@ -1321,7 +1455,9 @@ export class Chat {
     const now = this.now();
     let waited: string | undefined;
     // A lead's message (`lead:<thread>:<message>`) takes its own nudge, else its turn's, waiting on its thread.
-    const turn = source?.startsWith("lead:") ? source.slice(0, source.indexOf(":", 5) + 1) : undefined;
+    // A `reply` posted mid-turn never takes the turn's nudge: that flags the message the turn ends with.
+    const prefix = source?.startsWith("lead:") ? source.slice(0, source.indexOf(":", 5) + 1) : undefined;
+    const turn = prefix !== undefined && !source!.startsWith(`${prefix}reply:`) ? prefix : undefined;
     for (const key of [source, turn]) {
       if (key === undefined || waited !== undefined) continue;
       const pending = this.pendingNudges.get(key);

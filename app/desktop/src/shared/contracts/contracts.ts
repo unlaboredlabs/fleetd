@@ -2739,6 +2739,13 @@ export type ChatMentionEventData = {
 };
 
 export type ChatMessage = {
+  /**
+   * The person's messages a final lead message answers: the ids (`[m12]`) its bubbles of words open with, each once, in
+   * order; empty for one that names none (blocks alone, a check-in offer). It answers these alone. One naming none
+   * answers, of the person's messages since the lead's last answer, the one its turn took in (not held, waiting behind
+   * it or from an earlier turn); when it took several, none of them. Absent, it answers what the person last said.
+   */
+  addressed?: string[];
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   /**
@@ -2772,6 +2779,17 @@ export type ChatMessage = {
   for?: PersonRef;
   /** From before the chat: where this history message came from. */
   history?: ChatHistorySource;
+  /**
+   * A person's message sent with Send Now while the lead worked: their earlier messages the lead's running turn held
+   * that no reply had answered yet, which that turn may have stopped on. Only a reply naming one answers it; one no reply
+   * names when a later turn ends with the person answered is said once in the chat's activity and taken off.
+   */
+  interrupted?: string[];
+  /**
+   * Of the messages a Send Now pushed aside (`interrupted`), those no reply named, which the chat's activity said once
+   * when it took them off: none of them waits on the lead any more.
+   */
+  interruptedSaid?: string[];
   item?: ChatItem;
   /** An agent message one bot's lead texted another's (`project_message`): never the person's word. */
   lead?: LeadText;
