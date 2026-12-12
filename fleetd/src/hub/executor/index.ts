@@ -753,7 +753,10 @@ export class Executors {
     const pending = this.machines.get(r.machineId)?.inbox.some(({ event }) =>
       event.type === "snapshot" || (event.type === "session_updated" && event.sessionId === r.threadId),
     );
-    return pending ? undefined : this.tracked(r);
+    const tracked = pending ? undefined : this.tracked(r);
+    if (!tracked?.legacyLatestRunId) return tracked;
+    if (!tracked.activeRunId || !tracked.summary.model) return undefined;
+    return { ...tracked, turnRunIds: this.views.legacyTurnInputs(r, tracked.summary.model, tracked.activeRunId, tracked.legacyLatestRunId) };
   }
 
   /** Threads running now on every live machine, by the machine stream. */

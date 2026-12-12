@@ -247,7 +247,7 @@ test("a replacement link must replay its inputs before the lead can use them", a
   const session: SessionSummary = {
     sessionId: thread.threadId, projectId: bot.projectId, title: "Lead", status: "running", model: "test", effort: "low",
     runtimeMode: "full-access", createdAt: now, updatedAt: now, activeRunId: a, activeRunStatus: "running",
-    latestRun: { id: b, status: "queued", ordinal: 2 }, turnRunIds: [a],
+    latestRun: { id: b, status: "queued", ordinal: 2 }, turnRunIds: [a], turnInputsComplete: true,
   };
   connect(1);
   await ex.awaitLive(machine);
@@ -322,4 +322,75 @@ test("a provider turn retains every delivered steer even when only the last run 
   nodeRuns(hub, thread, model, [...mixed, { id: d, ordinal: 4, status: "completed" }, { id: await say(admin), ordinal: 5, status: "running" }]);
   expect(guard).not.toThrow();
   expect(personMessages(hub, bot)[0]).toEqual(["Check the report"]);
+});
+
+for (const model of ["gpt-6.3-astra", "gemini-4-neon"]) {
+  test(`${model}: incomplete linked summaries cannot certify the last input alone`, async () => {
+    const { hub, say, guard, open } = setup();
+    const a = await say(admin);
+    const b = await say(member);
+    for (const [first, last] of [[a, b], [b, a]] as const) {
+      const runs: RunInfo[] = [
+        { id: first, status: "interrupted", ordinal: 1, end: "superseded", supersededBy: last, startedAt: "2026-12-01T10:00:00Z" },
+        { id: last, status: "running", ordinal: 2 },
+      ];
+      nodeRuns(hub, thread, model, runs, true);
+      expect(guard).toThrow("admins");
+      expect(open).toThrow("no clear requester");
+      nodeRuns(hub, thread, model, runs);
+      expect(guard).toThrow("admins");
+      expect(open).toThrow("no clear requester");
+    }
+  });
+}
+
+test("legacy follow distinguishes a clean next turn from a continued steer or untracked recovery", async () => {
+  const { hub, say, guard, open } = setup();
+  const a = await say(admin);
+  const b = await say(member);
+  const ex = executors(hub);
+  ex.isConnected = () => true;
+  ex.call = async () => ({ kind: "done" });
+  const watching = ex.views.follow(thread);
+  const now = new Date(hub.clock.now()).toISOString();
+  const model = "gpt-6.3-astra";
+  const current: RunInfo = { id: a, ordinal: 2, status: "running", startedAt: now };
+  const observe = (previous: RunInfo) => {
+    const runs = [previous, current];
+    nodeRuns(hub, thread, model, runs, true);
+    ex.views.applyFrame(thread.machineId, { sessionId: thread.threadId, at: now, event: {
+      type: "snapshot", messages: [], items: [], runs, truncated: false,
+      summary: { sessionId: thread.threadId, projectId: bot.projectId, title: "Lead", status: "running", model,
+        effort: "low", runtimeMode: "full-access", createdAt: now, updatedAt: now, activeRunId: a, latestRun: current },
+    } });
+  };
+  observe({ id: b, ordinal: 1, status: "completed", startedAt: now });
+  await watching;
+  expect(guard).not.toThrow();
+  observe({ id: b, ordinal: 1, status: "interrupted", end: "superseded", supersededBy: a, startedAt: now });
+  expect(guard).toThrow("admins");
+  expect(open).toThrow("no clear requester");
+  observe({ id: b, ordinal: 1, status: "interrupted", end: "node_restarted" });
+  expect(guard).toThrow("admins");
+  expect(open).toThrow("no clear requester");
+});
+
+test("recovered messages keep their own requester or make a combined turn ambiguous", async () => {
+  const { hub, say, guard, open } = setup();
+  const a = await say(admin, "First report");
+  const b = await say(member, "Second report");
+  const c = await say(admin, "Continue");
+  for (const [first, next] of [[a, b], [b, a]] as const) {
+    nodeRuns(hub, thread, "claude", [
+      { id: first, ordinal: 1, status: "interrupted", end: "node_restarted" },
+      { id: next, ordinal: 2, status: "running", carriedRunIds: [first] },
+    ]);
+    expect(guard).toThrow("admins");
+    expect(open).toThrow("no clear requester");
+  }
+  nodeRuns(hub, thread, "claude", [{ id: c, ordinal: 1, status: "running", carriedRunIds: null }]);
+  expect(guard).toThrow("admins");
+  nodeRuns(hub, thread, "claude", [{ id: c, ordinal: 1, status: "running", carriedRunIds: [a] }]);
+  expect(guard).not.toThrow();
+  expect(personMessages(hub, bot)[0]).toEqual(["First report", "Continue"]);
 });

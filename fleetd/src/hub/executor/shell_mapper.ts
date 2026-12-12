@@ -125,8 +125,10 @@ export type TrackedThread = {
   /** The session's latest run: undefined is unknown (after a hub restart), null is the node saying it has none. */
   runId: string | null | undefined;
   activeRunId?: string;
-  /** Inputs the node reports as running together, never a queued or completed run. */
+  /** Complete contributors, or an empty list when the turn cannot be attributed. */
   turnRunIds?: string[];
+  /** Older nodes may omit inputs even when the last run appears to be the only one. */
+  legacyLatestRunId?: string;
   /** The active run is still queued or starting, so a message sent now is queued behind it. */
   activeRunStarting: boolean;
   /** The permission prompt the run waits on. */
@@ -401,9 +403,13 @@ class Applier {
       runId: currentRun ?? null,
       ...(activeRunId !== undefined ? { activeRunId } : {}),
       activeRunStarting: starting,
-      // Older nodes can't distinguish queued from joined inputs. Trust only a lone running input there.
+      // Without complete input tracking only a lone first run can stand on its summary alone.
       ...(activeRunId && (activeStatus === "running" || activeStatus === "waiting")
-        ? { turnRunIds: session.turnRunIds ?? (latestRun === activeRunId ? [activeRunId] : []) }
+        ? session.turnInputsComplete
+          ? { turnRunIds: session.turnRunIds ?? [] }
+          : latestRun === activeRunId && session.latestRun?.ordinal === 1
+            ? { turnRunIds: session.turnRunIds ?? [activeRunId] }
+            : latestRun ? { legacyLatestRunId: latestRun } : {}
         : {}),
       ...(session.pendingPermission ? { pending: session.pendingPermission } : {}),
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),

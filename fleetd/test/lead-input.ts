@@ -19,7 +19,10 @@ export function nodeRuns(hub: Hub, thread: ThreadRef, model: string, runs: RunIn
   const now = new Date(hub.clock.now()).toISOString();
   const session = { sessionId: thread.threadId, projectId: "shop", title: "Lead", model, effort: "low", runtimeMode: "full-access", createdAt: now, updatedAt: now } as SessionSummary;
   settle(session, runs, now);
-  if (legacy) delete session.turnRunIds;
+  if (legacy) {
+    delete session.turnRunIds;
+    delete session.turnInputsComplete;
+  }
   applyMachineEvent(state, 1, { type: "session_updated", ...session }, { machineId: thread.machineId, now, stored: new Map(), baseline: false });
   executors(hub).caughtUp = () => ({ atMs: hub.clock.now(), head: 1 });
   executors(hub).tracked = (r) => r.machineId === thread.machineId ? state.threads.get(r.threadId) : undefined;
