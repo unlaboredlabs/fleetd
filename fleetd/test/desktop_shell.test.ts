@@ -350,6 +350,7 @@ const node = (args: Array<string>, env: Record<string, string> = {}) => {
   return { status: ran.exitCode, out: ran.stdout.toString().trim(), err: ran.stderr.toString() };
 };
 
+// About a dozen Node runs of the release tool: about 3 s alone, near 5 s on a loaded CI runner.
 test("the workflows' commands run under Node, and the shadow record never fails a job", () => {
   const tool = ".github/release/desktop-shell.mts";
   const base = repo();
@@ -445,7 +446,7 @@ test("the workflows' commands run under Node, and the shadow record never fails 
   expect(same(a, join(TMP, "b-packaged.json")).checked).toBe(false);
   writeFileSync(join(TMP, "a-other-version.json"), JSON.stringify({ ...JSON.parse(readFileSync(a, "utf8")), version: "0.9.383" }));
   expect(same(a, join(TMP, "a-other-version.json")).checked).toBe(false);
-});
+}, 30_000);
 
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", name), "utf8")) as Record<string, any>;
 const steps = (w: Record<string, any>, job: string) => w["jobs"][job]["steps"] as Array<{ name?: string; run?: string; if?: string }>;
