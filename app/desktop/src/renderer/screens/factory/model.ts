@@ -1,6 +1,6 @@
 // The Factory's words, figures and chart geometry, pure so they are tested on their own. Every number is the hub's
 // (metrics_get); this lays them out: route and source names in their fixed order, the tiles' values and deltas, the
-// days folded into columns, stacks with their surface gaps, the log axis of order to merged, the train's stages, and
+// days folded into columns, stacks with their surface gaps, the train's stages, and
 // the merge list's sort and copy.
 import type {
   HumanSource,
@@ -70,10 +70,10 @@ export const STAGES = ["review", "back", "queue", "ci", "merge"] as const satisf
 export type Stage = (typeof STAGES)[number];
 
 export const STAGE_LABEL: Record<Stage, string> = {
-  review: "Review",
-  back: "Back with its author",
-  queue: "Waiting for the merge train",
-  ci: "CI",
+  review: "Review & revisions",
+  back: "Blocked for fixes",
+  queue: "Queue & rebases",
+  ci: "Checks",
   merge: "Merge",
 };
 
@@ -115,8 +115,20 @@ export const fmtCount = (v: number): string => {
 /** "64%". */
 export const fmtPct = (v: number): string => `${Math.round(v)}%`;
 
-/** "3h10m", "≈ 6m" for the person's minutes, which are always an estimate. */
-export const fmtMs = (ms: number): string => fmtDur(ms);
+const MIN = 60_000;
+
+/** Keep long tails legible in days, shorter durations in hours, minutes or seconds. */
+export const fmtMs = (ms: number): string => {
+  const minutes = Math.round(ms / MIN);
+  if (ms === 0) return "0s";
+  if (ms > 0 && ms < 1) return "<1 ms";
+  if (minutes < 60) return fmtDur(ms).replace(/\.0s$/u, "s").replace(/m0?(\d+)s$/u, "m $1s");
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h < 24) return `${h}h${m > 0 ? ` ${m}m` : ""}`;
+  const rounded = Math.round(ms / (60 * MIN));
+  return `${Math.floor(rounded / 24)}d${rounded % 24 > 0 ? ` ${rounded % 24}h` : ""}`;
+};
 export const fmtAbout = (ms: number): string => `≈ ${fmtDur(ms)}`;
 
 export const plural = (n: number, one: string, many = `${one}s`): string => `${fmtCount(n)} ${n === 1 ? one : many}`;
@@ -228,9 +240,11 @@ export const WEEKLY_OVER = 31;
 const zero = (): RouteCounts => ({ train: 0, fleetdByHand: 0, outside: 0, direct: 0 });
 
 /** Days as columns: one each, or one per 7 days (from the first day) on a long range. */
-export const columnsOf = (days: readonly MetricsDay[]): Column[] => {
-  const size = days.length > WEEKLY_OVER ? 7 : 1;
+export const columnsOf = (days: readonly MetricsDay[], weekly = days.length > WEEKLY_OVER): Column[] => {
+  const size = weekly ? 7 : 1;
   const out: Column[] = [];
+  const acrossYears = days[0]?.day.slice(0, 4) !== days.at(-1)?.day.slice(0, 4);
+  const label = (day: string) => acrossYears ? `${dayLabel(day)}, ${day.slice(0, 4)}` : dayLabel(day);
   for (let i = 0; i < days.length; i += size) {
     const chunk = days.slice(i, i + size);
     const first = chunk[0];
@@ -253,7 +267,7 @@ export const columnsOf = (days: readonly MetricsDay[]): Column[] => {
       from: first.day,
       to: last.day,
       days: chunk.length,
-      label: size === 1 ? dayLabel(first.day) : `${dayLabel(first.day)} to ${dayLabel(last.day)}`,
+      label: chunk.length === 1 ? label(first.day) : `${label(first.day)} to ${label(last.day)}`,
       merged,
       notCounted,
       human,
@@ -263,7 +277,7 @@ export const columnsOf = (days: readonly MetricsDay[]): Column[] => {
   return out;
 };
 
-const addPipeline = (a: PipelineDay | undefined, b: PipelineDay): PipelineDay => {
+export const addPipeline = (a: PipelineDay | undefined, b: PipelineDay): PipelineDay => {
   if (a === undefined) return { n: b.n, stages: { ...b.stages }, sentBack: { ...b.sentBack } };
   const stages = { ...a.stages };
   for (const k of STAGES) stages[k] += b.stages[k];
@@ -330,53 +344,20 @@ export const columnPath = (x: number, y: number, w: number, h: number, round: bo
   return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
 };
 
-// ---- order to merged: a log time axis -------------------------------------------------------------------------------
-
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-
-/** The log axis's named ticks; the axis shows those inside its domain. */
-export const LOG_TICKS: readonly (readonly [number, string])[] = [
-  [MIN, "1m"],
-  [10 * MIN, "10m"],
-  [HOUR, "1h"],
-  [6 * HOUR, "6h"],
-  [DAY, "1d"],
-  [7 * DAY, "1w"],
-  [28 * DAY, "4w"],
-];
-
-/** The y domain: 10 minutes to a day at least, widened to the data. */
-export const logDomain = (values: readonly number[]): [number, number] => {
-  const lo = Math.min(10 * MIN, ...values.map((v) => Math.max(MIN, v)));
-  const hi = Math.max(DAY, ...values);
-  return [lo, hi];
-};
-
-export const logScale = ([lo, hi]: [number, number], top: number, bottom: number) => {
-  const a = Math.log(lo);
-  const b = Math.log(hi);
-  return (v: number): number => bottom - ((Math.log(Math.min(hi, Math.max(lo, v))) - a) / (b - a || 1)) * (bottom - top);
-};
-
-/** A landed change's stages, from what the hub stamped: requested → PR opened → review passed → merged. */
-export const stages = (m: MetricsMerge): string[] => {
-  const at = (s: string | undefined) => (s === undefined ? undefined : Date.parse(s));
-  const points: [string, number | undefined][] = [
-    ["requested", at(m.requestedAt)],
-    ["PR opened", at(m.firstPrAt ?? m.prCreatedAt)],
-    ["review passed", at(m.reviewPassedAt)],
-    ["merged", at(m.mergedAt)],
+/** These spans are milestones, not train stages. Don't substitute zero for a missing or reversed timestamp. */
+export const stages = (m: MetricsMerge) => {
+  const opened = m.firstPrAt ?? m.prCreatedAt;
+  const between = (from?: string, to?: string) => {
+    if (!from || !to) return undefined;
+    const elapsed = Date.parse(to) - Date.parse(from);
+    return elapsed >= 0 ? elapsed : undefined;
+  };
+  return [
+    { label: "Before PR opened", ms: between(m.requestedAt, opened) },
+    { label: opened ? "PR to review pass" : "Order to review pass", ms: between(opened ?? m.requestedAt, m.reviewPassedAt) },
+    { label: "Pass to merge", ms: between(m.reviewPassedAt, m.mergedAt) },
+    { label: "PR to merge", ms: m.reviewPassedAt ? undefined : between(opened, m.mergedAt) },
   ];
-  const known = points.filter((p): p is [string, number] => p[1] !== undefined);
-  const out: string[] = [];
-  for (let i = 1; i < known.length; i++) {
-    const [from, a] = known[i - 1] ?? ["", 0];
-    const [to, b] = known[i] ?? ["", 0];
-    out.push(`${from} → ${to}: ${fmtDur(Math.max(0, b - a))}`);
-  }
-  return out;
 };
 
 // ---- the merge list -----------------------------------------------------------------------------------------------
