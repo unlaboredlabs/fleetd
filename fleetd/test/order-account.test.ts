@@ -591,3 +591,24 @@ test("a refused continuation keeps the approved order pending for its starter in
   expect(k.hub.db.all("SELECT 1 FROM workstreams")).toHaveLength(1);
 });
 
+
+// Known bug until the batching fix: the update is spent in the reminder's turn. The fix turns this into a plain test.
+test.failing("an order's own update batched with a reminder still reaches a turn of its own, once", async () => {
+  for (const reminder of ["unanswered", "cut_off"] as const) {
+    for (const updateFirst of [true, false]) {
+      const k = await setup();
+      TaskRecords.put(k.hub.db.conn, { task: { ...k.task, state: "done" } });
+      const { flush } = dispatch(k);
+      const update: Trigger = { kind: "line", line: "task_result", workstreamId: k.order, text: "QA finished" };
+      const nudge: Trigger = { kind: "line", line: reminder, text: "Answer Ada" };
+      await flush(...(updateFirst ? [update, nudge] : [nudge, update]));
+      // A turn the reminder is in never borrows the order's scope: the update waits for a turn of its own.
+      expect(await k.spawn(k.order)).toMatchObject(refused);
+      await flush();
+      expect(await k.spawn(k.order)).toMatchObject({ result: { task: { workstreamId: k.order } } });
+      const inputs = k.hub.db.all<{ input: string }>("SELECT input FROM lead_run_inputs").map((row) => JSON.parse(row.input));
+      expect(inputs.filter((i) => i.kind === "order" && i.workstreamId === k.order)).toHaveLength(1);
+      expect(k.hub.db.all("SELECT 1 FROM workstreams")).toHaveLength(1);
+    }
+  }
+});
