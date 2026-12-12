@@ -20,8 +20,8 @@ import { send as steer } from "../src/hub/steer/index.ts";
 import { WriteQueue } from "../src/hub/queue/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
-import type { SessionSummary } from "../src/shared/sessions.ts";
-import { nodeTurn } from "./lead-input.ts";
+import type { RunInfo, SessionSummary } from "../src/shared/sessions.ts";
+import { nodeRuns, nodeTurn } from "./lead-input.ts";
 
 const bot = { machineId: "devbox", projectId: "shop" };
 const otherBot = { ...bot, projectId: "another" };
@@ -291,4 +291,35 @@ test("confirmation of an edited automation is not permission for its previous ru
   expect(standing(hub, bot)).toEqual([]);
   a.update(report.automationId, { prompt: "Second report", confirmed: true }, "human");
   expect(standing(hub, bot)).toEqual([]);
+});
+
+test("a provider turn retains every delivered steer even when only the last run is active", async () => {
+  const { hub, say, guard, open } = setup();
+  const a = await say(admin, "First report");
+  const b = await say(member, "Another report");
+  const c = await say(admin, "Update the report");
+  const d = await say(admin, "Send the summary");
+  const replaced = (id: string, supersededBy: string, ordinal: number): RunInfo => ({
+    id, supersededBy, ordinal, status: "interrupted", end: "superseded", startedAt: "2026-12-01T10:00:00Z",
+  });
+  const model = "openai/gpt-6.3-astra";
+  // Each earlier input got a Superseded end before the next RunStarted, in the same provider turn.
+  const mixed = [replaced(a, b, 1), replaced(b, c, 2), replaced(c, d, 3)];
+  nodeRuns(hub, thread, model, [...mixed, { id: d, ordinal: 4, status: "running" }]);
+  expect(guard).toThrow("admins");
+  expect(open).toThrow("no clear requester");
+  expect(personMessages(hub, bot)).toEqual([[], undefined]);
+  // Only an explicit link counts; a later queued input does not, even while the lead waits for approval.
+  nodeRuns(hub, thread, model, [replaced(a, c, 1), { id: c, ordinal: 2, status: "waiting" }, { id: b, ordinal: 3, status: "queued" }]);
+  expect(guard).not.toThrow();
+  expect(personMessages(hub, bot)[0]).toEqual(["First report", "Update the report"]);
+  // A stopped step starts a new provider turn, unlike a boundary steer. Other runners keep their own semantics.
+  nodeRuns(hub, thread, model, [{ ...replaced(b, c, 1), supersededByStop: true }, { id: c, ordinal: 2, status: "running" }]);
+  expect(guard).not.toThrow();
+  nodeRuns(hub, thread, "claude", [replaced(b, c, 1), { id: c, ordinal: 2, status: "running" }]);
+  expect(guard).not.toThrow();
+  // An unrelated fresh turn after the batch does not inherit any of its inputs.
+  nodeRuns(hub, thread, model, [...mixed, { id: d, ordinal: 4, status: "completed" }, { id: await say(admin), ordinal: 5, status: "running" }]);
+  expect(guard).not.toThrow();
+  expect(personMessages(hub, bot)[0]).toEqual(["Check the report"]);
 });

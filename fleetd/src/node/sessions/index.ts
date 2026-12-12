@@ -480,6 +480,8 @@ type Live = {
   secrets: [string, string][];
   /** claude's user-message uuid → fleetd run id, for node retries sent under a fresh uuid. */
   aliases: Map<string, string>;
+  /** A SendNow receipt for the input that stopped the current provider turn. */
+  stoppedFor?: string;
   /** The run the node interrupted because claude said nothing after the machine woke: it ends as a network failure,
    * so the node's retry resumes it. */
   slept?: string;
@@ -2514,6 +2516,7 @@ export class SessionService {
             this.#steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r)));
             break;
           case "SendNow": {
+            if (body.outcome === "stopped") live.stoppedFor = body.run_id;
             const run = this.#resolve(live, body.run_id);
             this.#sendNowWaiters.get(run)?.(body.outcome);
             this.#sendNowWaiters.delete(run);
@@ -2696,7 +2699,11 @@ export class SessionService {
           if (cause) run.failure = state.endedBy(state.causeMessage(cause));
         } else if (typeof outcome === "object" && "Superseded" in outcome) {
           run.status = "interrupted";
-          run.supersededBy = outcome.Superseded.by;
+          run.supersededBy = this.#resolve(live, outcome.Superseded.by);
+          if (live.stoppedFor === outcome.Superseded.by) {
+            run.supersededByStop = true;
+            delete live.stoppedFor;
+          }
         } else {
           run.status = "failed";
           run.failure = { ...(outcome as { Failed: NonNullable<RunInfo["failure"]> }).Failed, retries };

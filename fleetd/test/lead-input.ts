@@ -10,10 +10,14 @@ import type { ChatMessage, PersonRef, ProjectRef, ThreadRef } from "../src/share
 import type { RunInfo, SessionSummary } from "../src/shared/sessions.ts";
 
 export function nodeTurn(hub: Hub, thread: ThreadRef, running: string[], queued: string[] = [], legacy = false) {
+  const runs = [...running, ...queued].map((id, i): RunInfo => ({ id, ordinal: i + 1, status: i < running.length ? "running" : "queued" }));
+  nodeRuns(hub, thread, "test", runs, legacy);
+}
+
+export function nodeRuns(hub: Hub, thread: ThreadRef, model: string, runs: RunInfo[], legacy = false) {
   const state = newShellState();
   const now = new Date(hub.clock.now()).toISOString();
-  const session = { sessionId: thread.threadId, projectId: "shop", title: "Lead", model: "test", effort: "low", runtimeMode: "full-access", createdAt: now, updatedAt: now } as SessionSummary;
-  const runs = [...running, ...queued].map((id, i): RunInfo => ({ id, ordinal: i + 1, status: i < running.length ? "running" : "queued" }));
+  const session = { sessionId: thread.threadId, projectId: "shop", title: "Lead", model, effort: "low", runtimeMode: "full-access", createdAt: now, updatedAt: now } as SessionSummary;
   settle(session, runs, now);
   if (legacy) delete session.turnRunIds;
   applyMachineEvent(state, 1, { type: "session_updated", ...session }, { machineId: thread.machineId, now, stored: new Map(), baseline: false });
