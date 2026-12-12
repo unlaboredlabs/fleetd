@@ -60,7 +60,13 @@ export const RETIRED: Retired[] = [
   { id: "judge", title: "Judge", why: "fleetd no longer checks a claim of done; the lead closes work and says why" },
   { id: "judge.research", title: "Research judge", why: "fleetd no longer checks a claim of done; the lead closes work and says why" },
   { id: "lead.profiles", title: "Task profiles", why: "profiles went: agents run on the bot's Agents pick, or the model the lead names", target: "lead.models" },
-  { id: "review.verifier", title: "Verifier", why: "each PR gets one fresh reviewer, and a risky one a breaker and a second opinion beside it (the bot's Review setting)", target: "review.breaker" },
+  { id: "review.verifier", title: "Review: verifier", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
+  { id: "review.breaker", title: "Review: breaker", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
+  { id: "review.second", title: "Review: second", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
+  { id: "review.check", title: "Review: check", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
+  { id: "review.repros", title: "Review: repros", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
+  { id: "review.conflicts", title: "Review: conflicts", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
+  { id: "review.unreported", title: "Review: unreported", why: "the assigned reviewers judge findings and fixes directly", target: "review.reviewer" },
 ];
 
 export const retired = (id: string) => RETIRED.find((r) => r.id === id);

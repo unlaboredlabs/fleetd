@@ -1,7 +1,7 @@
 // `review_read`: an author reads every finding of its PRs' latest reviews,
 // whole, and people's reviews on GitHub still open on them (people.ts), and of any other PR of its project it names (one it builds on), a reviewer those of the one PR it reviews, and
 // a lead its project's. Read-only; another project's PR is refused, and so is any PR but its own for a reviewer.
-import type { Task } from "../../shared/contracts.ts";
+import type { Change, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { redact } from "../../shared/redact.ts";
 import type { Hub } from "../api/hub.ts";
@@ -12,21 +12,32 @@ import { clip, isoMs, task as readTask } from "../train/seams.ts";
 import { openOf } from "./people.ts";
 import { prKey, type ReviewVerdict } from "./verdicts.ts";
 import { at, names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
-import { findingsText } from "./finding_text.ts";
+import { findingText, findingsText } from "./finding_text.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 import type { ReviewItem } from "./findings.ts";
-import { type CheckAnswer, type Lane, type LaneVerdict, mergeFindings, samePlace } from "./panel_rules.ts";
+import type { Lane } from "./panel_rules.ts";
+import { runOf } from "./run.ts";
+import { asFinding, openFindings, roster, type Run } from "./plan.ts";
+import { ChangeRecords, parsePrUrl } from "../train/records.ts";
+import { getCouncil } from "./council_store.ts";
+import type { StoredFinding } from "./council_view.ts";
 
 export { names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
 
 const short = (sha: string) => sha.slice(0, 12);
 
-type PrReviews = { pr: string; reviews: ReviewFindings[]; people?: PeopleFinding[] };
+type PrReviews = { pr: string; open?: StoredFinding[]; decision?: unknown; reviews: ReviewFindings[]; people?: PeopleFinding[] };
 
 export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown }): { prs: PrReviews[]; next?: string } {
   const task = caller.agent.kind === "task" ? caller.agent.taskId : undefined;
   const picked = typeof call.pr === "string" ? call.pr.trim() : undefined;
-  const { prs: mine, reviewer } = callerPrs(hub, caller, task, picked !== undefined);
+  // The PR list is paged; an old pending decision must still be readable by URL, number, or in the queue.
+  const parsed = picked && parsePrUrl(`https://${prKey(picked)}`);
+  const number = parsed ? parsed.number : picked && /^#?\d+$/.test(picked) ? Number(picked.replace("#", "")) : undefined;
+  const changes = Number.isSafeInteger(number) || (picked === undefined && !task)
+    ? new ChangeRecords(hub.db).forReview(caller.projectRef, number, parsed ? parsed.repo : undefined)
+    : projectChanges(hub, caller.projectRef);
+  const { prs: mine, reviewer } = callerPrs(hub, caller, task, picked !== undefined, changes);
   let prs = mine;
   if (picked !== undefined) {
     prs = mine.filter((pr) => names(picked, pr));
@@ -45,6 +56,18 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
       // A council reviewer on a patch must never read sibling council members' findings on the same patch
       // (and never carries notes from earlier rounds into the next round).
       const blindPatch = task !== undefined && reviewer ? patchOfReviewTask(hub.db, task) : undefined;
+      const change = changes.find(c => prKey(c.prUrl) === prKey(pr));
+      const run = change && runOf(hub.db.conn, change.changeId);
+      if (run && change) {
+        const choice = getCouncil(hub.db.conn, change.changeId)?.choice;
+        const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run.headSha && choice.patchId === run.patchId;
+        const open = reviewer ? run.earlier : waived ? [] : openFindings(run);
+        const decision = !task && run.pending && run.headSha === change.headSha ? {
+          repo: change.repo, number: change.prNumber, headSha: run.headSha, ...run.pending, reviewers: roster(run.slots),
+        } : undefined;
+        const reviews = reviewer ? [] : latest(hub.db, pr, { run });
+        return { pr, reviews, open, ...(decision ? { decision } : {}), ...(people.length ? { people } : {}) };
+      }
       return { pr, reviews: latest(hub.db, pr, blindPatch ? { excludePatchId: blindPatch, blockingOnly: true } : undefined), ...(people.length > 0 ? { people } : {}) };
     }),
   };
@@ -62,9 +85,8 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
  * project's in the merge queue. With `all`, a lead and an author get every PR the project knows too, after an author's
  * own; a reviewer still gets only the PR it reviews.
  */
-function callerPrs(hub: Hub, caller: LeadCaller, task: string | undefined, all: boolean): { prs: string[]; reviewer: boolean } {
+function callerPrs(hub: Hub, caller: LeadCaller, task: string | undefined, all: boolean, changes: Change[]): { prs: string[]; reviewer: boolean } {
   const project = caller.projectRef;
-  const changes = projectChanges(hub, project);
   const prs: string[] = [];
   if (task !== undefined) {
     const own = readTask<Task>(hub.db.conn, task);
@@ -106,7 +128,12 @@ export function openBlocking(db: HubDb, pr: string): string {
       return false;
     }
   };
-  const open = latest(db, pr)
+  const parsed = parsePrUrl(pr);
+  const change = parsed && new ChangeRecords(db).openFor(parsed.repo, parsed.number);
+  const run = change && runOf(db.conn, change.changeId);
+  const choice = change && getCouncil(db.conn, change.changeId)?.choice;
+  const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run?.headSha && choice.patchId === run?.patchId;
+  const open = run ? (waived ? [] : openFindings(run).map(f => `${f.id}: ${findingText(asFinding(f), undefined, f.by)}`)) : latest(db, pr)
     .filter((r) => r.blocking > 0 && !closed(r.taskId))
     .map((r) => `${r.taskId} at ${short(r.prHeadSha ?? "")} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${r.items ? `${findingsText(r.items)}\n\n` : ""}${r.findings}`);
   for (const f of openOf(db.conn, pr)) {
@@ -121,17 +148,24 @@ export function openBlocking(db: HubDb, pr: string): string {
 }
 
 /** The PR's latest reviews: each review task's newest verdict on the newest head reviewed, newest first. */
-export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; blockingOnly?: boolean }): ReviewFindings[] {
-  let rows: { task_id: string; sha: string; at_ms: number; data: string }[];
+export function latest(db: HubDb, pr: string, opts?: { run?: Run; excludePatchId?: string; blockingOnly?: boolean }): ReviewFindings[] {
+  let rows: { n: number; task_id: string; sha: string; at_ms: number; data: string }[];
   try {
     rows = db.conn
-      .query<{ task_id: string; sha: string; at_ms: number; data: string }, [string]>(
-        "SELECT task_id, sha, at_ms, data FROM review_verdicts WHERE pr_key = ?1 ORDER BY n DESC",
+      .query<{ n: number; task_id: string; sha: string; at_ms: number; data: string }, [string]>(
+        "SELECT n, task_id, sha, at_ms, data FROM review_verdicts WHERE pr_key = ?1 ORDER BY n DESC",
       )
       .all(prKey(pr));
   } catch (error) {
     console.warn(`review_read: verdicts not read: ${error}`);
     return [];
+  }
+  if (opts?.run) {
+    // Select the assigned reports before considering arrival order. After an unchanged rebase
+    // their original SHA may differ from the current head; the bound report ids still match.
+    const { slots, headSha } = opts.run;
+    rows = rows.filter(r => slots.some(slot => slot.taskId === r.task_id && !slot.failure &&
+      (slot.reportId !== undefined ? slot.reportId === r.n : r.sha === headSha)));
   }
   if (opts?.excludePatchId !== undefined) {
     // Only blind active same-round tasks on this patch: resolved/superseded tasks belong to a prior round whose
@@ -151,7 +185,7 @@ export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; 
   const seen = new Set<string>();
   const kept: { r: (typeof rows)[number]; v: ReviewVerdict; lane: Lane }[] = [];
   for (const r of rows) {
-    if (r.sha !== head || seen.has(r.task_id)) continue;
+    if ((!opts?.run && r.sha !== head) || seen.has(r.task_id)) continue;
     seen.add(r.task_id);
     try {
       kept.push({ r, v: JSON.parse(r.data) as ReviewVerdict, lane: laneOf(db, r.task_id) });
@@ -159,35 +193,21 @@ export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; 
       continue;
     }
   }
-  // A council's lanes on this head, merged as the gate merges them: each blocking finding says if it counts.
-  const verdicts: LaneVerdict[] = kept.map(({ r, v, lane }) => ({
-    taskId: r.task_id,
-    lane,
-    ...(v.company !== undefined ? { company: v.company } : {}),
-    ...(v.model !== undefined ? { model: v.model } : {}),
-    findings: Array.isArray(v.findings) ? v.findings : [],
-  }));
-  const merged = mergeFindings(verdicts, checksOf(db, kept.map((k) => k.r.task_id)));
   return kept.map(({ r, v, lane }) => {
     const rawFindings = Array.isArray(v.findings) ? v.findings : [];
     const filtered = opts?.blockingOnly ? rawFindings.filter((f) => f.severity === "blocking") : rawFindings;
     const items: ReviewItem[] | undefined =
       filtered.length > 0
-        ? filtered.map((f, i) => {
+        ? filtered.map((f) => {
             const item: ReviewItem = redactFinding(f);
-            const refId = `${r.task_id}#${i + 1}`;
-            const m =
-              f.severity === "blocking"
-                ? (merged.find((x) => x.id === refId || x.duplicateIds?.includes(refId)) ??
-                  merged.find((x) => x.foundBy.includes(lane) && samePlace(x.finding, f)))
-                : undefined;
-            return m ? { ...item, counts: m.counts, why: m.why } : item;
+            return f.severity === "blocking" ? { ...item, counts: !f.outOfScope, why: f.outOfScope ? "out_of_scope" : "reviewer" } : item;
           })
         : undefined;
     return {
       taskId: r.task_id,
       ...(lane !== "reviewer" ? { lane } : {}),
       ...(v.prHeadSha !== undefined ? { prHeadSha: v.prHeadSha } : {}),
+      ...(v.resolved ? { resolved: v.resolved.map(a => ({ ...a, why: a.why && redact(a.why) })) } : {}),
       blocking: v.blocking,
       nonBlocking: opts?.blockingOnly ? 0 : v.nonBlocking,
       findings: clip(redact(v.summary), 4000),
@@ -213,54 +233,6 @@ function laneOf(db: HubDb, taskId: string): Lane {
     return v === "breaker" || v === "second" || v === "check" || v === "claude" || v === "google" || v === "openai" ? v : "reviewer";
   } catch {
     return "reviewer";
-  }
-}
-
-/** The proofs' answers on these tasks' findings. */
-function checksOf(db: HubDb, tasks: string[]): CheckAnswer[] {
-  try {
-    return db.conn
-      .query<
-        {
-          task_id: string;
-          n: number;
-          kind: string | null;
-          company: string | null;
-          model: string | null;
-          outcome: string | null;
-          blocking: number | null;
-          out_of_scope: number | null;
-          duplicate_of: string | null;
-          why: string | null;
-          repro: string | null;
-        },
-        []
-      >("SELECT task_id, n, kind, company, model, outcome, blocking, out_of_scope, duplicate_of, why, repro FROM review_checks")
-      .all()
-      .filter((c) => tasks.includes(c.task_id))
-      .map((c) => {
-        let repro;
-        if (c.repro) {
-          try {
-            repro = JSON.parse(c.repro);
-          } catch {}
-        }
-        return {
-          taskId: c.task_id,
-          n: c.n,
-          ...(c.kind === "breaker" || c.kind === "check" ? { kind: c.kind } : {}),
-          ...(c.company === "claude" || c.company === "google" || c.company === "openai" ? { company: c.company } : {}),
-          ...(c.model !== null ? { model: c.model } : {}),
-          ...(c.outcome === "upheld" || c.outcome === "refuted" ? { outcome: c.outcome } : {}),
-          ...(c.blocking !== null ? { blocking: c.blocking !== 0 } : {}),
-          ...(c.out_of_scope === 1 ? { outOfScope: true } : {}),
-          ...(c.duplicate_of !== null ? { duplicateOf: c.duplicate_of } : {}),
-          ...(c.why !== null ? { why: c.why } : {}),
-          ...(repro !== undefined ? { repro } : {}),
-        };
-      });
-  } catch {
-    return [];
   }
 }
 

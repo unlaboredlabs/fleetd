@@ -83,7 +83,7 @@ function lab() {
   const verdict = async (taskId: string, sha: string, blocking: number, summary = "a.md:1 fine") => {
     k.db.conn
       .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking: 1, summary }));
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking: 1, summary, findings: [] }));
     await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking: 1 } });
   };
   /** A minute on, as the poll loop would: the repo is read again and acted on. */

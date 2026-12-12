@@ -8,6 +8,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
 import { quickWakes } from "./quick_wakes.ts";
 
 function withLead() {
@@ -86,3 +87,21 @@ test("with the real ports, a lead start reaches the executor, and autoStart hold
   t.done();
 });
 
+
+
+test("an outside PR needing a review plan starts a missing lead even when its order already has a brief", async () => {
+  const { hub, launches, done } = withLead();
+  try {
+    workstreams(hub).openBriefed({ projectRef: PROJECT, text: "Review external PR", clientRequestId: "train-label:shop#7", channel: "train", by: "train" },
+      { goal: "Review external PR", why: "Labelled for the train", pointers: [], constraints: [], doneWhen: ["Checks pass"] });
+    const host = new HubHost(hub);
+    expect(leads(hub).get(PROJECT)).toBeUndefined();
+    await host.wakeLead(PROJECT, "#7 needs review_plan", "review");
+    expect(launches).toHaveLength(1);
+    expect(launches[0]?.prompt).toContain("#7 needs review_plan");
+    expect(leads(hub).wakes.pending(PROJECT)).toBe(false);
+    await host.wakeLead(PROJECT, "#8 needs review_plan", "review");
+    expect(launches).toHaveLength(1);
+    expect(leads(hub).wakes.pending(PROJECT)).toBe(true);
+  } finally { done(); }
+});

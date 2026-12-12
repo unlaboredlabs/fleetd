@@ -521,7 +521,7 @@ export class SessionService {
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
   #ahead = new Set<string>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
-  #launching = new Map<string, Promise<SessionOutput>>();
+  #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string }>();
   #files = new Map<string, { at: number; paths: string[] }>();
   readonly #health = new Health();
   #probing: Promise<unknown> = Promise.resolve();
@@ -1407,10 +1407,15 @@ export class SessionService {
 
   #launchOnce(launch: SessionLaunch): Promise<SessionOutput> {
     const id = launch.sessionId;
+    const assignment = launch.exactReview ? JSON.stringify([launch.model, launch.effort,
+      launch.workspace.type === "detached" ? launch.workspace.head : undefined]) : undefined;
     const running = this.#launching.get(id);
-    if (running) return running;
+    if (running) {
+      if (running.assignment !== assignment) throw invalid("The review assignment changed.");
+      return running.result;
+    }
     const next = this.#launch(launch).finally(() => this.#launching.delete(id));
-    this.#launching.set(id, next);
+    this.#launching.set(id, { result: next, assignment });
     return next;
   }
 
@@ -1418,7 +1423,15 @@ export class SessionService {
     const id = launch.sessionId;
     const stages = new Stages("node launch", id);
     const existing = this.store.session(id);
+    if (launch.exactReview && (!launch.model || !launch.effort)) throw invalid("A review assignment needs a model and effort.");
+    const assignedHead = launch.workspace.type === "detached" ? launch.workspace.head : undefined;
+    if (launch.exactReview && (!assignedHead || !/^[0-9a-f]{40}$/u.test(assignedHead))) {
+      throw invalid("A review requires a detached checkout of the assigned head.");
+    }
     if (existing) {
+      if ((launch.exactReview || existing.local.exactReview) && (launch.exactReview !== existing.local.exactReview ||
+          launch.model !== existing.summary.model || launch.effort !== existing.summary.effort ||
+          assignedHead !== existing.local.baseRef)) throw invalid("The review assignment changed.");
       // A launch sent again: one that stored its session and died before it let its staged copy go lets it go now.
       if (launch.restore) dropStaged(this.home, id);
       return { kind: "launched", summary: existing.summary };
@@ -1478,8 +1491,11 @@ export class SessionService {
       await worktree.ensureFromRemoteOrBase(root, path, ws.branch, base.sha, githubToken);
       [cwd, addDirs, baseRef, branch] = [path, [root], base.baseRef, ws.branch];
     } else if (ws.type === "detached" && base) {
-      const sha = prHead ?? ((ws.head && (await worktree.knownCommit(root, ws.head))) || base.sha);
+      const fetched = prHead ?? (ws.head && (await worktree.knownCommit(root, ws.head)));
+      if (launch.exactReview && fetched !== assignedHead) throw invalid("The review could not fetch its assigned head.");
+      const sha = fetched || base.sha;
       await worktree.ensureDetached(root, path, sha);
+      if (launch.exactReview && await worktree.refSha(path, "HEAD") !== assignedHead) throw invalid("The checkout is not at the assigned head.");
       [cwd, addDirs, baseRef] = [path, [root], sha];
       // A reader's setup: its project's, time-boxed and never stopping it, else installs for the apps it touches.
       readerPlan = await warm.readerSetup(launch.setup, path, base.sha);
@@ -1492,8 +1508,8 @@ export class SessionService {
     const at = nowIso();
     const profile = launch.profile ?? claude.profileOf(launch.model ?? "", launch.effort ?? "high");
     const own = claude.profileModel(profile);
-    const model = launch.profile ? (launch.model ?? own.model) : own.model;
-    const effort = launch.profile ? (launch.effort ?? own.effort) : own.effort;
+    const model = launch.profile || launch.exactReview ? (launch.model ?? own.model) : own.model;
+    const effort = launch.profile || launch.exactReview ? (launch.effort ?? own.effort) : own.effort;
     const title = launch.title ?? [...(launch.prompt.split("\n")[0] ?? "")].slice(0, 80).join("");
     // A task's share of the machine is a standing rule like its brief's: it joins the system prompt.
     const machineNote = launch.role === "worker" ? this.#machineNote() : undefined;
@@ -1532,6 +1548,7 @@ export class SessionService {
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
+        ...(launch.exactReview ? { exactReview: true } : {}),
         ...(launch.keyFallback ? { keyFallback: true } : {}),
         ...(launch.onepassword ? { onepassword: launch.onepassword } : {}),
         ...(hostedOf(launch.place) ? { hosted: hostedOf(launch.place) } : {}),
@@ -2029,6 +2046,7 @@ export class SessionService {
     }
     const auth = antigravity.authOf(authEnv);
     const acp = antigravity.spec({
+      exactReview: row.local.exactReview,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
       mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
@@ -2116,6 +2134,7 @@ export class SessionService {
     const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
     const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
     const launch = codex.spec({
+      exactReview: row.local.exactReview,
       cwd: spec.cwd,
       addDirs: spec.addDirs,
       mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
@@ -3029,6 +3048,9 @@ export class SessionService {
       row.summary.worktreePath = row.local.cwd;
       recreated = true;
     }
+    if (row.local.exactReview && (!row.local.baseRef || await worktree.refSha(row.local.cwd, "HEAD") !== row.local.baseRef)) {
+      throw invalid("The resumed review checkout is not at the assigned head.");
+    }
     if (recreated) {
       setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
@@ -3193,7 +3215,7 @@ export class SessionService {
     if (!row) return false;
     if (codex.codexModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
-    if (!refused || !row.local.profile) return false;
+    if (!refused || !row.local.profile || row.local.exactReview) return false;
     const own = claude.profileModel(row.local.profile);
     if (row.summary.model === own.model || this.#retries.has(runId)) return false;
     this.#retries.set(runId, 0);

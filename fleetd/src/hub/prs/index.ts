@@ -10,7 +10,8 @@ import { githubApps } from "../github_app/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { readCouncilSnapshots, reviewCommentUrl } from "../reviews/council_store.ts";
 import { buildCouncil, toStoredFinding } from "../reviews/council_view.ts";
-import { type Lane, type LaneVerdict, mergeCouncil } from "../reviews/panel_rules.ts";
+import { type Lane, type LaneVerdict } from "../reviews/panel_rules.ts";
+import { evaluateRound } from "../reviews/plan.ts";
 import { openOf } from "../reviews/people.ts";
 import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
 import { ChangeRecords } from "../train/records.ts";
@@ -50,9 +51,10 @@ export function projectRepos(hub: Hub, project: ProjectRef, changes: Change[]): 
   return out;
 }
 
-/** The project a repo's PRs belong to: the one owning its merge queue, else the newest Change's. */
-export function ownerOf(hub: Hub, repo: string): ProjectRef | undefined {
+/** A named open PR belongs to its Change's bot. The shared repo's queue can belong to another. */
+export function ownerOf(hub: Hub, repo: string, number?: number): ProjectRef | undefined {
   const records = new ChangeRecords(hub.db);
+  if (number !== undefined) return records.openFor(repo, number)?.projectRef;
   return records.train(repo)?.projectRef ?? records.list({ repo, limit: 1 })[0]?.projectRef;
 }
 
@@ -136,7 +138,7 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
           model = profiles(hub).byName(t.profile)?.model;
         } catch {}
       }
-      model ??= "claude-opus-5-5";
+      model ??= "unknown";
       const company: AiCompany = v.verdict.company ?? companyOf(model);
       const lane: Lane = company === "claude" ? "claude" : company === "google" ? "google" : company === "openai" ? "openai" : "reviewer";
       const findings = Array.isArray(v.verdict.findings)
@@ -147,7 +149,7 @@ export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
       laneVerdicts.push({ taskId: v.taskId, lane, company, model, findings });
       lanes.push({ company, model, verdict: v.verdict.blocking > 0 ? "blocked" : "approved" });
     }
-    const merged = mergeCouncil(laneVerdicts, []);
+    const merged = evaluateRound(laneVerdicts, []).merged;
     const stored = merged.map(toStoredFinding);
     const commentUrl = reviewCommentUrl(hub.db.conn, c.repo, c.prNumber, prKey(c.prUrl));
     ctx.councils.set(

@@ -605,7 +605,7 @@ export function register(tools: Registry): void {
     if (input.mergeRules !== undefined) setRules(hub, caller, project, input.mergeRules);
     if (input.mergeMode !== undefined) setHowItMerges(hub, caller, project, input.mergeMode);
     if (input.upToDateOff !== undefined) await upToDateOff(hub, caller, r, input.upToDateOff);
-    // Per-bot review settings went: risky PRs get the review council automatically, and steering lives in the bot's
+    // Per-bot review settings went: the lead chooses reviewers, and steering lives in the bot's
     // instructions. Older apps sending review / reviewSecondOpinion* are ignored without erroring.
     const legacyReview =
       input.review !== undefined ||
@@ -628,7 +628,7 @@ export function register(tools: Registry): void {
     } else if (input.mergeMode !== undefined && input.setup === undefined && input.title === undefined) {
       next = mergeModeNext(input.mergeMode);
     } else if (legacyReview && input.setup === undefined && input.title === undefined && input.mergeRules === undefined) {
-      next = "The bot's review settings are gone: fleetd runs a review council on risky PRs automatically, and you can steer it in the bot's instructions.";
+      next = "The bot's review settings are gone: the lead chooses reviewers following the bot's instructions.";
     } else if (input.profileGuide !== undefined && input.setup === undefined && input.title === undefined) {
       next = "Which profile for what is gone: say which model fits what in the bot's Instructions, under \"Models\", or pick its models on its Models.";
     } else if (input.mergeRules !== undefined && input.setup === undefined && input.title === undefined) {

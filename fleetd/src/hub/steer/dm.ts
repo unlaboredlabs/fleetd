@@ -45,6 +45,11 @@ export async function sendMessage(hub: Hub, deliver: Send, askedAt: AskedAt, fro
   if (toBot) noteRule(from, ids, text);
   const now = nowMs(hub.clock);
   const c = hub.db.conn;
+  // Train reviewers must neither send nor receive another agent's view of the current review.
+  const assigned = c.query("SELECT 1 FROM review_tasks WHERE task_id = ?");
+  if (assigned.get(from.taskId) || ids.some(id => assigned.get(id))) {
+    throw new ToolError("forbidden", "Train reviewers work independently. Send findings through report.");
+  }
   // A note counts as one recipient.
   const sent =
     c

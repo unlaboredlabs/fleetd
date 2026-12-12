@@ -699,16 +699,13 @@ export class Train {
     const [headSha, patchId] = await this.seen(change, pull);
     const stacked = await next.stack(this, change, pull);
     const samePatch = stacked.patchId === patchId && stacked.state !== "queued";
-    // A PR blocked by findings starts a fresh review on any head move (e.g. main merged in carrying the fix), even
-    // when its own patch id is unchanged; approved and in-flight PRs keep patch-id dedupe.
-    const blockedMoved =
-      samePatch && stacked.state === "reviewing" && stacked.headSha !== headSha && this.gate.blocked?.(stacked) === true;
-    if (samePatch && !blockedMoved) {
+    // Stable patch ids discard whitespace. Only the gate can prove an approval covers another revision.
+    if (samePatch && stacked.headSha === headSha) {
       const moved = this.update(stacked.changeId, [stacked.state], (c) => ({ ...c, headSha }));
       if (moved && moved.state !== "reviewing" && moved.state !== "ready") this.setReady(moved, []);
       return;
     }
-    if (blockedMoved) this.records.endWait(stacked.changeId, WAIT_BLOCKED);
+    if (stacked.headSha !== headSha) this.records.endWait(stacked.changeId, WAIT_BLOCKED);
     const reviewing = this.update(stacked.changeId, [stacked.state], (c) => {
       if (heldFor(c) === "review") return { ...c, headSha, patchId, state: "reviewing" };
       const { lastError: _, ...rest } = c;
@@ -1542,11 +1539,11 @@ export class Train {
     await this.refresh(change.repo);
   }
 
-  /** The head of a ready Change moved: the same patch stays ready, a new one goes back to review. */
+  /** The head of a ready Change moved: only verified unchanged rebases may carry an approval. */
   async readyMoved(change: Change, pull: Pull): Promise<void> {
     const [headSha, patchId] = await this.seen(change, pull);
     const stacked = await next.stack(this, change, pull);
-    if (stacked.patchId === patchId) {
+    if (stacked.patchId === patchId && stacked.headSha === headSha) {
       this.update(stacked.changeId, ["ready"], (c) => ({ ...c, headSha }));
       return;
     }
@@ -1621,13 +1618,13 @@ export class Train {
       [headSha, patchId] = await this.seen(change, rebased);
       this.pushed.set(change.changeId, [headSha, this.nowMs()]);
     }
-    // Reviews are bound to the patch id: a rebase that changed it is reviewed again, alongside its CI.
-    const moved = patchId !== rebasing.patchId;
+    // The gate checks whether the approved diff survived the rebase unchanged, alongside CI.
+    const moved = patchId !== rebasing.patchId || headSha !== rebasing.headSha;
     let inCi = this.update(change.changeId, ["rebasing"], (c) => {
       const out: Change = { ...c, headSha, state: "ci" };
       if (moved) {
         if (patchId !== undefined) out.patchId = patchId;
-        out.lastError = `the rebase onto ${base} changed the patch id; its re-review runs alongside CI`;
+        out.lastError = `the rebase onto ${base} changed the head; its re-review runs alongside CI`;
       }
       return out;
     });
@@ -1928,9 +1925,8 @@ export class Train {
     if (!wait || wait.state !== WAITING || now - wait.sinceMs < BLOCKED_WAKE_MS) return;
     this.records.setWait(change.changeId, WAIT_BLOCKED, head, "told");
     const text =
-      `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you resolved them ` +
-      "without a patch (by narrowing the brief, say), call `change_enqueue` for it again: a fresh full review of " +
-      "it starts. Otherwise check on its writer.";
+      `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you dispute them, ` +
+      "call `change_enqueue` for an independent recheck of all open findings. Otherwise check on its writer.";
     await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
   }
 

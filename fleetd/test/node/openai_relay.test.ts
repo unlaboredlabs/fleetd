@@ -94,3 +94,27 @@ test("hosted subscription uses its own relay capability, no on-box credentials o
     box.stop(true);
   }
 });
+
+test("an exact review never reaches the provider on a different model or effort", async () => {
+  const received: string[] = [];
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      received.push(await request.text());
+      return new Response("ok");
+    },
+  });
+  const relay = openaiRelay({ ...launch(provider.url.href), exactReview: true }, { [AUTH_ENV]: "fixture-key" });
+  const ask = (model: string, effort?: string) => fetch(`${relay.url}/responses`, { method: "POST", body: JSON.stringify({ model, reasoning: { effort } }) });
+  try {
+    expect((await ask("other", "high")).status).toBe(400);
+    expect((await ask(model)).status).toBe(400);
+    expect((await ask(model, "low")).status).toBe(400);
+    expect(received).toHaveLength(0);
+    expect((await ask(model, "high")).status).toBe(200);
+    expect(received).toHaveLength(1);
+  } finally {
+    relay.stop();
+    provider.stop(true);
+  }
+});

@@ -44,6 +44,8 @@ export function portError(error: unknown): PortError {
 
 /** A task's thread launch (runtime mode full-access). */
 export type LaunchRequest = {
+  /** Train reviewers are checked against their exact assignment again after queuing. */
+  reviewTask?: string;
   /** The node checkout it runs in: the project's own directory, or its repo's (W79). */
   projectId: string;
   /** The task's project and repo, whose setup commands a new worktree runs. */

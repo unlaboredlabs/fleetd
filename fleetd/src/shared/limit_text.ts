@@ -1,6 +1,5 @@
 // The text rules for a usage, rate or pool limit in claude's or a gateway's words, and the reset they name. Pure: the
-// node classes a failed run with them (node/runner/host/failure.ts), and the hub reads a task's recorded error with
-// them (hub/reviews/endings.ts).
+// node classes a failed run with them (node/runner/host/failure.ts).
 import type { FailureClass } from "./sessions.ts";
 
 // CLIProxyAPI: a model no enabled credential offers, or every credential signed out.

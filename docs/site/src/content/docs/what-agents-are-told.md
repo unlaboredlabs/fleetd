@@ -170,15 +170,10 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 
 | Id | Sent |
 |---|---|
-| `review.reviewer` | once per PR patch, fresh, to each review council member (or single reviewer on low-risk PRs) |
+| `review.reviewer` | to each independent reviewer the lead assigned, for each round |
 | `review.delta` | after Reviewer, when an earlier round reviewed another head of the PR (answers earlier must-fixes by id) |
 | `review.unsure` | after Reviewer, when the PR's description has an \`Unsure:\` line that names a doubt |
-| `review.revert` | after Reviewer and each council prompt, when the PR is a revert the merge train opened of a merge that turned a check red |
-| `review.repros` | after Reviewer, when an earlier review round proved a blocking bug with a failing test or command |
-| `review.breaker` | on risky PRs when only one company is connected, or to prove a single-company blocker with a failing test |
-| `review.second` | unused on new reviews (council members run Reviewer directly) |
-| `review.check` | once per review round for single-company blocking findings with no failing test, run on another connected company's model |
-| `review.conflicts` | instead of Reviewer when a rebase of an approved PR changed its own lines only where the base changed them too |
+| `review.revert` | after Reviewer, when the PR is a revert the merge train opened of a merge that turned a check red |
 
 ### Messages
 
@@ -186,7 +181,6 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 |---|---|
 | `steer.message` | per steer (steer\_send, task message), straight to the agent, at its next tool boundary or now |
 | `agent.message` | per agent\_message, from another agent of the bot, at the agent's next tool boundary or with its next run |
-| `review.unreported` | to a train reviewer whose turn ended without a verdict, once, before a new reviewer starts |
 | `pr.fix` | to a PR's author when the train can't rebase it, its CI is red, or a review finds blocking findings |
 | `task.pause` | to each running agent above a lowered max agents, when a person pauses the extras |
 | `task.resume` | to a paused agent once a slot frees for it |

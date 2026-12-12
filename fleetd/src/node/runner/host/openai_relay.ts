@@ -84,6 +84,10 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       } catch {
         return Response.json({ error: { message: "Unexpected Codex model or request format" } }, { status: 400 });
       }
+      // A reviewer must never run with a substituted effort, even if the client silently clamped it.
+      if (spec?.exactReview && (body.reasoning as { effort?: unknown } | undefined)?.effort !== spec.effort) {
+        return Response.json({ error: { message: `Codex did not select the assigned review effort (${spec.effort}).` } }, { status: 400 });
+      }
       // A custom provider doesn't inherit the account catalog's service tiers. Preserve the workspace's pick.
       if (spec?.serviceTier) body.service_tier = spec.serviceTier;
       if (credentials.account || spec?.apiKey === false) body.store = false;

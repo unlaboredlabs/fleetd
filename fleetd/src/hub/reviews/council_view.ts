@@ -45,6 +45,7 @@ export type StoredFinding = {
   endLine?: number;
   by: string;
   why: string;
+  evidence?: string;
   repro?: Repro;
   proofKind?: "test" | "check";
 };
@@ -85,7 +86,7 @@ export type BuildCouncilInput = {
   rounds: readonly StoredRound[];
   /** Current round's live merged findings (when not yet stored in `rounds`, or overriding the latest round). */
   currentFindings?: readonly StoredFinding[];
-  /** Whether the current round has settled (all lanes reported and proofs answered). */
+  /** Whether the current round has settled (all assigned reviewers reported). */
   settled: boolean;
   /** Whether a person chose "Merge as is" (turns open must-fixes into follow-ups and clears the round-limit hold). */
   mergedAsIs?: boolean;
@@ -98,10 +99,10 @@ export type BuildCouncilInput = {
   headSha?: string;
 };
 
-/** Converts a live `Merged` finding from `mergeCouncil` into a `StoredFinding`. */
+/** Converts a live `Merged` finding from the assigned reviewers into a `StoredFinding`. */
 export function toStoredFinding(m: Merged): StoredFinding {
-  const repro = m.proof?.repro ?? m.finding.repro;
-  const proofKind = m.why === "repro" ? "test" : m.why === "upheld" ? "check" : undefined;
+  const repro = m.finding.repro;
+  const proofKind = m.why === "repro" ? "test" : undefined;
   return {
     ...(m.mustFixId !== undefined ? { id: m.mustFixId } : {}),
     bucket: m.bucket,
@@ -110,6 +111,7 @@ export function toStoredFinding(m: Merged): StoredFinding {
     ...(m.finding.line !== undefined ? { line: m.finding.line } : {}),
     ...(m.finding.endLine !== undefined ? { endLine: m.finding.endLine } : {}),
     by: attributionOf(m),
+    ...(m.finding.evidence ? { evidence: redact(m.finding.evidence) } : {}),
     why: m.why,
     ...(repro !== undefined ? { repro: { command: redact(repro.command), output: redact(repro.output), ...(repro.test !== undefined ? { test: redact(repro.test) } : {}) } } : {}),
     ...(proofKind !== undefined ? { proofKind } : {}),
@@ -118,7 +120,7 @@ export function toStoredFinding(m: Merged): StoredFinding {
 
 /**
  * Assigns stable sequential ids (`M1`, `M2`, ...) to every `must` finding in `findings`, preserving ids already set
- * by `mergeCouncil` (or matching an unused prior round's id when a legacy caller didn't answer by id).
+ * by the reviewers (or matching an unused prior round's id when a legacy caller didn't answer by id).
  */
 export function assignMustFixIds(findings: readonly StoredFinding[], priorRounds: readonly StoredRound[]): StoredFinding[] {
   let maxN = 0;
@@ -332,6 +334,11 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     line = copy.line;
     short = copy.short;
     ask = copy.ask;
+    // Reopening retains the review budget, not the prior approval. An incomplete review
+    // or a different head can only be granted another round.
+    if (!input.settled || !openMust || input.headSha !== input.needsYou.headSha || !lanes.length || lanes.some(l => l.verdict === "reviewing")) {
+      ask.choices = ask.choices.filter(c => c.id === "round");
+    }
   } else if ((!input.settled || lanes.length === 0 || lanes.some((l) => l.verdict === "reviewing")) && !input.mergedAsIs) {
     verdict = "reviewing";
     line = `Reviewing round ${round} of ${roundsLimit}.`;
@@ -342,12 +349,13 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     short = `${openMust} must-fix`;
   } else {
     verdict = "approved";
-    if (lanes.length === 3) line = "Approved by all three.";
+    if (input.mergedAsIs) line = "A person chose Merge as is.";
+    else if (lanes.length === 3) line = "Approved by all three.";
     else if (lanes.length > 3) line = `Approved by all ${lanes.length}.`;
     else if (lanes.length === 2) line = `Approved by ${lanes[0]!.model} and ${lanes[1]!.model}.`;
     else if (lanes.length === 1) line = `Approved by ${lanes[0]!.model}.`;
     else line = "Approved.";
-    const baseShort = lanes.length > 1 ? `Approved by ${lanes.length}` : "Approved";
+    const baseShort = input.mergedAsIs ? "Merge as is" : lanes.length > 1 ? `Approved by ${lanes.length}` : "Approved";
     short = followupCount > 0 ? `${baseShort} · ${followupCount} follow-up${followupCount === 1 ? "" : "s"}` : baseShort;
   }
 

@@ -1,24 +1,6 @@
-// The readiness gate and the text reviewers and authors get. Pure; the gate
-// feeds them the Change and what its review tasks recorded.
+// The text reviewers and authors get.
 import type { Change } from "../../shared/contracts.ts";
 import { fixYourPr, type PromptSetLike } from "../train/prompts.ts";
-
-/** A recorded verdict of one of the Change's review tasks. */
-export type BoundReview = { taskId: string; patchId: string; blocking: number };
-
-export type Gate = { ready: boolean; waitingForHead: boolean; why: string };
-
-/** Ready once a clean verdict is bound to exactly `patchId`; any blocking verdict on it holds it until a new head. */
-export function gate(patchId: string, reviews: BoundReview[]): Gate {
-  const current = reviews.filter((r) => r.patchId === patchId);
-  const blocked = current.filter((r) => r.blocking > 0).map((r) => `${r.taskId} (${r.blocking})`);
-  const short = patchId.slice(0, 12);
-  if (blocked.length > 0) return { ready: false, waitingForHead: true, why: `blocking findings from ${blocked.join(", ")}; waiting for a new head` };
-  const clean = current[0];
-  return clean
-    ? { ready: true, waitingForHead: false, why: `${clean.taskId} reviewed patch ${short} clean` }
-    : { ready: false, waitingForHead: false, why: `waiting for a clean review of patch ${short}` };
-}
 
 /** What a revert the merge train opened reverts (`ChangeRecords.revertIn`): its reviewers judge it by that. */
 export type RevertOf = { culpritSha: string; check: string; redSha: string };
@@ -52,7 +34,7 @@ export function reviewPrompt(
   const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha })];
   parts.push(...revertBar(set, revert));
   if (revert === undefined && opts?.goal !== undefined && opts.goal.trim() !== "") {
-    parts.push(`The brief's goal (judge scope against this; real bugs outside it are follow-ups with outOfScope: true, not blockers):\n${opts.goal.trim()}`);
+    parts.push(`The brief's goal (judge scope against this; real bugs outside it are notes with outOfScope: true, not blockers):\n${opts.goal.trim()}`);
   }
   if (revert === undefined) parts.push(...stepsPart(opts?.steps));
   const unsure = unsureLine(body);
@@ -84,58 +66,6 @@ export function unsureLine(body: string | null | undefined): string | undefined 
     return NO_DOUBT.test(said) ? undefined : said;
   }
   return undefined;
-}
-
-/** The follow-up to a reviewer whose turn ended without a verdict: finish in this turn and report. */
-export const unreportedMessage = (set: PromptSetLike, change: Change, headSha: string) =>
-  set.render("review.unreported", { prUrl: change.prUrl, headSha });
-
-/** A rebase's conflict resolution to review. */
-export type Conflicts = { reviewedSha: string; reviewedBase: string; base: string; files: string[] };
-
-/** The short reviewer's prompt for a rebase that only resolved conflicts with the base. */
-export function conflictsPrompt(set: PromptSetLike, change: Change, c: Conflicts): string {
-  return set.render("review.conflicts", {
-    prUrl: change.prUrl,
-    headSha: change.headSha,
-    reviewedSha: c.reviewedSha,
-    reviewedBase: c.reviewedBase,
-    base: c.base,
-    files: c.files.map((f) => `\`${f}\``).join(", "),
-  });
-}
-
-/** The start of a Change's `lastError` while its reviewer's fleetd tools failed. */
-export const TOOLS_FAILED = "review tools failed";
-
-const TOOLS = ["mcp", "fleetd tool", "fleetd's tool", "tools server", "tool server", "report tool", "verdict tool", "`report`", "mcp__fleetd"];
-const FAILING = [
-  "fail",
-  "error",
-  "unavailable",
-  "not available",
-  "isn't available",
-  "aren't available",
-  "not found",
-  "no such",
-  "missing",
-  "not connected",
-  "could not connect",
-  "couldn't connect",
-  "can't connect",
-  "cannot connect",
-  "could not reach",
-  "couldn't reach",
-  "can't reach",
-  "cannot reach",
-];
-const UNRECORDED = ["could not record", "couldn't record", "can't record", "cannot record", "unable to record", "failed to record", "no way to record", "not able to record"];
-
-/** Whether a reviewer that ended without a verdict did so because it couldn't use fleetd's tools, by its final text. */
-export function toolsFailed(tail: string): boolean {
-  const t = tail.toLowerCase();
-  const has = (words: string[]) => words.some((w) => t.includes(w));
-  return t.includes("enoent") || (has(TOOLS) && has(FAILING)) || has(UNRECORDED);
 }
 
 export type FindingsVerdict = { taskId: string; prHeadSha: string; blocking: number; nonBlocking: number; summary: string };

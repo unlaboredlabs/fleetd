@@ -254,7 +254,7 @@ test("an app from before Settings › AI shows the profiles leads and agents run
   expect((await marked()).default).toBe("main");
 });
 
-test("the lead's Models text: under Auto each connected model and what it is for, under a pin only that model", () => {
+test("the lead's Models text: under Auto each connected model and what it is for, under a pin separate reviewer choices", () => {
   const offered = listModels(["claude"]);
   const auto = modelsText({ auto: true }, autoModel(["claude"]), offered);
   expect(auto).toContain("This bot's agents are on Auto");
@@ -264,7 +264,8 @@ test("the lead's Models text: under Auto each connected model and what it is for
   expect(auto).not.toContain("gemini");
   const pin = modelsText({ model: "claude-sonnet-5-5", reasoning: "medium" }, { model: "claude-sonnet-5-5", fast: false, effort: "medium" }, offered);
   expect(pin).toStartWith("A person pinned this bot's agents to Sonnet 5.5, medium reasoning");
-  expect(pin).not.toContain("claude-opus-5-5");
+  expect(pin).toContain("Available review choices:");
+  expect(pin).toContain("claude-opus-5-5");
 });
 
 test("Which profile for what moves to Instructions under Models, once, after what was there; the shipped one doesn't", () => {

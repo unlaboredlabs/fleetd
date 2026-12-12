@@ -21,7 +21,7 @@ Each tool below says when only one of them gets it.
 
 ### Working with agents
 
-- <span id="spawn_agent"></span>`spawn_agent`: Start an agent. Lead only.
+- <span id="spawn_agent"></span>`spawn_agent`: Start an agent and assign reviewers for a writer’s pull requests. Lead only.
 - <span id="message_agent"></span>`message_agent`: Send an agent a message, while it runs or after it ended. Lead only.
 - <span id="stop_agent"></span>`stop_agent`: Stop an agent. Lead only.
 - <span id="agents"></span>`agents`: List the bot's agents, with each one's state, branch and PR.
@@ -34,6 +34,7 @@ Each tool below says when only one of them gets it.
 - <span id="start_helper"></span>`start_helper`: Hand a question to a cheap helper agent that looks and reports back. Agents only.
 - <span id="monitor"></span>`monitor`: Run a background command and wake on output, exit, or timeout.
 - <span id="review_read"></span>`review_read`: Read the review findings on its PRs.
+- <span id="review_plan"></span>`review_plan`: Choose missing reviewers, retry a failed review, group findings or request a recheck. Lead only.
 - <span id="review_choose"></span>`review_choose`: Grant one more round when a PR's review stops at the round limit. Lead only.
 - <span id="change_enqueue"></span>`change_enqueue`: Put a PR on the merge train. Lead only.
 

@@ -88,6 +88,9 @@ import {
   taskUnreachableLines,
   taskWaitingLines,
 } from "./render.ts";
+import { type Reviewer, reviewerError } from "../reviews/plan.ts";
+import { offered } from "../projects/picks.ts";
+import { orderRefusal } from "../model_accounts/index.ts";
 import type { SpawnAsk } from "./resolve.ts";
 import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
 import { requestId, StartError, withPending } from "./launch.ts";
@@ -107,8 +110,11 @@ export type SpawnInput = {
   reasoning?: Effort;
   /** From a lead started before Settings › AI: a profile's name, taken when the workspace still has it. */
   profile?: string;
-  /** The review gate's pick of a review's profile (a panel's second opinion); never from a lead's call. */
+  /** The review gate's exact reviewer profile; never from a lead's call. */
   reviewProfile?: string;
+  reviewers?: Reviewer[];
+  /** Internal: bind the gate's slot in the transaction that creates its task, before launch. */
+  onReviewCreated?: (taskId: string) => void;
   /** A routine job (tasks/ladder.ts): it starts on Sonnet while its bot's cheap-helpers switch is on. */
   routine?: boolean;
   /** A helper's writer (tasks/helpers.ts); never from a lead's call. */
@@ -405,6 +411,8 @@ export class Tasks {
    * lead knew of before this turn, which a PR found for it now is new against.
    */
   private wakeResult(task: Task, result: TaskResult, escalated: boolean, prBefore?: string, filling?: Promise<void>): void {
+    // The gate owns these completions, including missing verdicts. A manual review still reports to its caller.
+    if (task.kind === "review" && this.db.query("SELECT 1 FROM review_tasks WHERE task_id = ?").get(task.taskId)) return;
     // A helper answers its writer, not the lead (tasks/helpers.ts).
     if (task.helperOf !== undefined && this.ports.tellWriter !== undefined) {
       this.answerWriter(task, result, filling);
@@ -536,6 +544,7 @@ export class Tasks {
       prompt,
       ...(rendered.system !== "" ? { systemPrompt: rendered.system } : {}),
       profile: task.profile ?? "high",
+      ...(task.kind === "review" && !task.screens ? { reviewTask: task.taskId } : {}),
       title: jsPrefix(`${task.taskId}: ${task.title}`, 80),
       // The node's launch is idempotent on the request id, so a retried launch returns the same thread.
       clientRequestId: requestId(task, [String(task.attempt)]),
@@ -905,6 +914,7 @@ export class Tasks {
       if (start.handoff !== undefined) started = await this.launch(task, pending(start.handoff));
       else if (start.continuing) {
         const thread = task.threadRef as ThreadRef;
+        if (task.kind === "review" && !task.screens) this.ports.checkReviewResume?.(task, thread);
         // A full context compacts first; the note and anything sent meanwhile follow once that run completed.
         const message = start.compact
           ? COMPACT
@@ -1831,7 +1841,8 @@ export class Tasks {
         }
         this.announceContinues.delete(task.taskId);
         // It says it waits on a job that nothing armed will wake it for: it is told so at once, never left still.
-        if (await this.isUnarmedWaitTurn(task, threadRef)) {
+        // An assigned reviewer owes a structured verdict, never an inferred continuation from prose.
+        if (task.kind !== "review" && await this.isUnarmedWaitTurn(task, threadRef)) {
           const decision = decideUnarmedWait(this.waitContinues.get(task.taskId) ?? 0);
           if (decision.action === "continue") {
             this.waitContinues.set(task.taskId, decision.count);
@@ -2016,6 +2027,12 @@ export class Tasks {
       // A writer whose PRs would open as a person who hasn't connected GitHub (D187).
       const github = this.ports.githubRefusal(r, input.workstreamId, input.kind, repo?.repoId);
       if (github) throw leadError("invalid", github[0], github[1]);
+      if (input.reviewers !== undefined) {
+        if (input.kind !== "write") throw leadError("invalid", "Set reviewers on a writer, not a reader or reviewer.");
+        const models = offered(this.hub).filter(m => orderRefusal(this.hub.db, m.id, input.workstreamId) === undefined);
+        const problem = reviewerError(input.reviewers, models);
+        if (problem) throw leadError("invalid", problem, "Use available models and effort levels. Ask the person if a required reviewer can't run.");
+      }
       let profile: string;
       try {
         profile = this.ports.spawnProfile(r, {
@@ -2071,7 +2088,12 @@ export class Tasks {
       };
       let task: Task;
       try {
-        task = TaskRecords.create(this.db, draft);
+        task = this.db.transaction(() => {
+          const created = TaskRecords.create(this.db, draft);
+          if (input.reviewers) this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(input.reviewers), Number(created.taskId.slice(1)));
+          input.onReviewCreated?.(created.taskId);
+          return created;
+        })();
       } catch (error) {
         throw storeError(error);
       }

@@ -26,9 +26,9 @@ export const CI_PR_LEFT = "its PR was closed or merged on GitHub while the train
 export const CI_SUPERSEDED = "a push to the PR replaced the head its CI ran on; the train takes the new head";
 export const CI_CANCELLED = "its CI timed out, then was cancelled, and re-running it didn't finish it";
 export const RESOLVED =
-  "enqueued again while its review's findings blocked it: they count no more, and a fresh full review of its patch runs";
+  "enqueued again while its review's findings blocked it: the reviewers recheck all open claims";
 export const RESTARTED =
-  "enqueued again after its reviewers ended without a verdict: they count no more, and a fresh full review of its patch runs";
+  "enqueued again after its reviewers ended without a verdict: the reviewers recheck all open claims";
 export const CI_FINISHED_LATE = "CI finished after the timeout; back in the queue";
 /** A head whose CI timed out, found to be in a repo with no CI (D642): nothing was ever going to report. */
 export const NO_CI_REQUEUED = "its repo has no CI, so nothing was ever going to report: back in the queue, it merges on its review alone";
@@ -44,6 +44,7 @@ export const timedOut = (change: Change) => change.state === "ci_failed" && (cha
  * from before the bot switched to fleetd merges is never read as people merging still.
  */
 export function changeNext(change: Change, peopleMerge?: boolean): string {
+  if (change.state === "reviewing" && change.lastError?.startsWith(NEEDS_YOU_PREFIX)) return `${change.lastError} Read review_read and answer with review_plan.`;
   switch (change.state) {
     case "merged":
       return "nothing; it is merged.";

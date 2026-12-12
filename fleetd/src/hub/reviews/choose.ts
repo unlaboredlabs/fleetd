@@ -13,7 +13,6 @@ import { isHuman, requireRole, whoOf } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/index.ts";
-import { ownerOf } from "../prs/index.ts";
 import { trainArea } from "../train/index.ts";
 import { positive, repo as repoInput } from "../train/input.ts";
 
@@ -35,16 +34,14 @@ export async function hubReviewChoose(hub: Hub, caller: Caller, input: Record<st
   const repo = repoInput(input, "repo");
   const number = positive(input, "number");
   const choice = parseChoice(input.choice);
-  const project = ownerOf(hub, repo);
-  if (!project) {
-    throw new ToolError("not_found", `No bot of this workspace lands PRs on ${repo}.`, "pr_list shows a bot's PRs.");
-  }
-  requireRole(caller, "operate", project.machineId);
   const person = isHuman(caller);
   if (choice === "merge" && !person) {
     throw new ToolError("forbidden", MERGE_PERSON_ONLY, MERGE_PERSON_ONLY_FIX);
   }
-  const council = await trainArea(hub).reviews.choose(repo, number, choice, { by: whoOf(caller), isPerson: person });
+  const council = await trainArea(hub).reviews.choose(repo, number, choice, {
+    by: whoOf(caller), isPerson: person,
+    authorize: project => requireRole(caller, "operate", project.machineId),
+  });
   return { choice, council, next: nextLine(choice, repo, number) };
 }
 
@@ -57,10 +54,13 @@ export async function leadReviewChoose(hub: Hub, caller: LeadCaller, call: LeadC
   if (choice === "merge" && !isPerson) {
     throw new ToolError("forbidden", MERGE_PERSON_ONLY, MERGE_PERSON_ONLY_FIX);
   }
-  const project = ownerOf(hub, repo);
-  if (!project || project.machineId !== caller.projectRef.machineId || project.projectId !== caller.projectRef.projectId) {
-    throw new ToolError("forbidden", `${repo}#${number} is not one of this bot's PRs.`, "Only choose on PRs of your own bot.");
-  }
-  const council = await trainArea(hub).reviews.choose(repo, number, choice, { by: caller.by, isPerson });
+  const council = await trainArea(hub).reviews.choose(repo, number, choice, {
+    by: caller.by, isPerson,
+    authorize: project => {
+      if (project.machineId !== caller.projectRef.machineId || project.projectId !== caller.projectRef.projectId) {
+        throw new ToolError("forbidden", `${repo}#${number} is not one of this bot's PRs.`, "Only choose on PRs of your own bot.");
+      }
+    },
+  });
   return { choice, council, next: nextLine(choice, repo, number) };
 }

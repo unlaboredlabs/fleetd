@@ -1,8 +1,9 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { AiCompany, AiModel, Brief, Effort, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, Brief, Change, Effort, Merger, MergeMode, ProjectRef, RiskRules, TaskScreens, UserStep } from "../../shared/contracts.ts";
 import type { RunsOn } from "../../shared/ai_models.ts";
+import type { Reviewer } from "../reviews/plan.ts";
 import type { Lane } from "../reviews/panel_rules.ts";
 
 /** The parts of a Task the train and reviews read. */
@@ -24,6 +25,8 @@ export type TaskView = {
   profile?: string;
   /** Resolved model id it runs on (e.g. "claude-opus-5-5"). */
   model?: string;
+  /** Actual thread value, not a coerced level. */
+  effort?: string;
   /** Resolved AI company ("claude" | "google" | "openai"). */
   company?: AiCompany;
 };
@@ -44,7 +47,7 @@ export type WorkstreamView = {
 
 export type EventView = { seq: number; eventType: string; data: unknown };
 
-/** A review task as Tasks.spawn takes it; `profile` or `model`+`reasoning` pins the lane's model, else the strongest connected. */
+/** A review task as Tasks.spawn takes it; `profile` or `model`+`reasoning` pins an assigned reviewer to its exact profile. */
 export type ReviewSpawn = {
   projectRef: ProjectRef;
   by: string;
@@ -57,6 +60,7 @@ export type ReviewSpawn = {
   reasoning?: Effort;
   company?: AiCompany;
   lane?: Lane;
+  onReviewCreated?: (taskId: string) => void;
   /** A check on screens (reviews/screens.ts): a QA review that tries the order's user steps on the PR's app. */
   screens?: TaskScreens;
   /** A routine job (tasks/ladder.ts): on Sonnet while its bot's cheap-helpers switch is on. */
@@ -126,22 +130,13 @@ export interface TrainHost {
   whoMerges?(projectRef: ProjectRef): { merges: Merger; rules: RiskRules };
   /** How the train merges the project's PRs (verify.ts, lanes.ts): absent, test, then merge. */
   mergeMode?(projectRef: ProjectRef): MergeMode;
-  /** How deeply its PRs are reviewed (deprecated: council runs by risk only). */
-  reviewLevel?(projectRef: ProjectRef): ReviewLevel;
-  /** Legacy second opinion lookup (deprecated: council picks one per connected company). */
-  secondOpinion?(projectRef: ProjectRef): { profile?: string; line: string };
   /** The profile the bot's Agents pick runs on. */
   defaultProfile?(r: ProjectRef): string | undefined;
   /** The models the workspace offers (filtered to accounts usable for `workstreamId` when given). */
   offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
-  /** The models the person picked that the bot's reviews may run on, in order: its Agents pick, then its Leads pick,
-   * each as it runs now, of a company connected in Settings › AI (filtered to those usable for `workstreamId` when
-   * given). Absent or empty: no review starts. */
-  reviewModels?(r: ProjectRef, workstreamId?: string): RunsOn[];
+  assignedReviewers?(change: Change): Reviewer[] | undefined;
   /** Profile name for a resolved model + reasoning run (`projects/picks.ts` `profileFor`). */
   profileFor?(on: RunsOn): string;
-  /** Custom instructions (global + bot) for checking council steering lines. */
-  instructions?(projectRef: ProjectRef): string[];
   /** The workstream brief's goal text (passed to reviewers without the PR description). */
   workstreamGoal?(workstreamId: string): string | undefined;
   /** The brief's visible user steps (passed to reviewers like the goal); never its hidden ones. */
@@ -153,8 +148,8 @@ export interface TrainHost {
    * cloud's web app's route to the session. Undefined while the task has no desktop session. Absent (a hub on its own,
    * which has no web app): the PR's line says where in fleetd the clip is instead (screens_rules.ts clipPart). */
   clipLink?(taskId: string): string | undefined;
-  /** LeadWakes.trigger(ref, { kind: "train", line }). */
-  wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
+  /** A review decision may need a bot's first lead; ordinary train events never start one. */
+  wakeLead(projectRef: ProjectRef, line: string, startIfAbsent?: "review"): Promise<void>;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
   tellPerson?(projectRef: ProjectRef, text: string): void;
   /** The project's branch prefix (its policy's `branchPrefix`, default `fleetd/`); undefined when unreadable now. */

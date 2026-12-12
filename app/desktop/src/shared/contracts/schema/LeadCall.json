@@ -1793,6 +1793,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ReviewPlanCall",
+          "properties": {
+            "op": {
+              "const": "review_plan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ReviewChooseCall",
           "properties": {
             "op": {
@@ -3655,7 +3668,7 @@
           "items": {
             "$ref": "#/$defs/ReviewResolution"
           },
-          "maxItems": 50,
+          "maxItems": 5000,
           "type": "array"
         },
         "summary": {
@@ -4200,6 +4213,35 @@
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId"
+        },
+        "reviewers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "effort": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "model",
+              "effort"
+            ]
+          }
         }
       },
       "required": [
@@ -4659,6 +4701,99 @@
       },
       "required": [
         "port"
+      ],
+      "type": "object"
+    },
+    "ReviewPlanCall": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        },
+        "headSha": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "request": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "retry",
+            "fix",
+            "recheck"
+          ]
+        },
+        "reviewers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "effort": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "model",
+              "effort"
+            ]
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ids": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                }
+              }
+            },
+            "required": [
+              "ids"
+            ]
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "headSha",
+        "request",
+        "action"
       ],
       "type": "object"
     }

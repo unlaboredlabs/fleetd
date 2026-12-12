@@ -75,6 +75,7 @@ const disabled = ["multi_agent", "multi_agent_v2", "guardian_approval", "apps", 
 export const args = (): string[] => ["app-server", "--stdio", ...disabled.flatMap((name) => ["--disable", name])];
 
 export type CodexSpec = {
+  exactReview?: true;
   cwd: string;
   addDirs: string[];
   model: string;

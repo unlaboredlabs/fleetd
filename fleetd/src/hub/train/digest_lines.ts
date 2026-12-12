@@ -2,10 +2,9 @@
 // records for them): each train's head and queue, what merged since the lead's last wake, and what is parked with its
 // author.
 import type { Change, TrainState } from "../../shared/contracts.ts";
-import { TOOLS_FAILED } from "../reviews/rules.ts";
 import { parseMs } from "../store/time.ts";
 import { WAITING_FOR_RUNNERS } from "./next_rules.ts";
-import { APPROVAL, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, timedOut } from "./notes.ts";
+import { APPROVAL, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, timedOut } from "./notes.ts";
 import { DRAFT, isDraft } from "./states.ts";
 
 export type TrainFacts = {
@@ -57,8 +56,6 @@ function stateOf(changes: Change[], train: TrainState): string {
     if (c.state === "ready" && c.lastError === HELD) return `${id} held by its \`hold\` label`;
     // A ready PR the batch left out says why.
     if (c.state === "ready" && c.lastError?.startsWith(LEFT_OUT)) return `${id} ready (${oneLine(c.lastError, 100)})`;
-    // A review whose reviewer's tools failed says so.
-    if (c.state === "reviewing" && c.lastError?.startsWith(TOOLS_FAILED)) return `${id} reviewing (${oneLine(c.lastError, 100)})`;
     return `${id} ${c.state}`;
   });
   const parts: string[] = [];
@@ -99,6 +96,11 @@ export function leadTrainLines(facts: TrainFacts, since?: string): string[] {
       ? "No push needed; the train puts it back in the queue once its checks finish green"
       : "Back with its author; the train retries its next push";
     lines.push(`- ${c.changeId} ${c.state}: ${pr(c)}${by(c)}; ${oneLine(c.lastError ?? "", 160)}. ${then}${timedOut(c) ? "" : idle(facts, c)}`);
+  }
+  // These holds are out of the queue. Surface them even when the wake was interrupted by a restart.
+  for (const c of facts.changes.filter(c => c.state === "reviewing")) {
+    if (c.lastError?.startsWith(NEEDS_YOU_PREFIX)) lines.push(`- ${pr(c)}: use review_read and answer review_plan. ${oneLine(c.lastError, 200)}`);
+    if (c.lastError?.startsWith(ROUND_LIMIT_PREFIX)) lines.push(`- ${pr(c)}: review_choose can grant one more round. ${oneLine(c.lastError, 200)}`);
   }
   // Held by its review's blocking findings, its queue entry says only "reviewing": one left with no push says more.
   for (const c of facts.changes.filter((c) => c.state === "reviewing" && c.lastError?.startsWith(BLOCKED_PREFIX))) {
