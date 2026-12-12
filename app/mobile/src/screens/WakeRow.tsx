@@ -8,19 +8,17 @@
 // tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
 // message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
 // (WakeSlot; its timing, shared/wakeHold.ts).
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import {
   activityLabel,
   askedAt,
   atWork,
-  mergeSteps,
   plainStep,
   restartNote,
   resumeNote,
   RUNNER_ID,
-  stepLabel,
   STIR_MS,
   tryAgainLabel,
   tryAgainNow,
@@ -31,7 +29,6 @@ import {
   wakePose,
   wakeWords,
   workingLine,
-  type StepLabel,
   type TransientStatus,
   type Wake,
 } from "../desktop";
@@ -43,6 +40,7 @@ import { Avatar, type Pictured } from "../ui/Avatar";
 import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
 import { SWAP_LEAVE_MS, swapInAfter, swapLeave, useReduceMotion } from "../ui/motion";
+import { readTurnSteps, TurnStepsReader, type TurnStepsView } from "../turnSteps";
 import { restartLead } from "./manage/api";
 
 /** The bot's size in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
@@ -265,48 +263,49 @@ function Runs({ text }: { text: string }) {
   );
 }
 
-/** The most steps the line opens: the turn's last few. */
-const RECENT = 6;
-
 /**
  * The turn's last few steps under the row, oldest first, each in plain words with its time into the turn, the one it
- * is on now last and in full voice: read when opened (agent_work on the lead's thread, from agents_list's lead row),
- * and again as its step moves on.
+ * is on now last and in full voice: read when opened (turnSteps.ts, one read at a time), again as its step moves on and
+ * when the link is back. A read that failed says why, with Try again; one that comes back empty shows what it does now.
  */
 function TurnSteps({ chatKey, since, now, doing }: { chatKey: Key; since: number | undefined; now: number; doing: string | undefined }) {
   const t = useTheme();
   const session = useSession();
-  const [steps, setSteps] = useState<readonly (StepLabel & { readonly at: number })[]>();
+  const live = useHubSelect((s) => s.hub.phase === "live") === true;
+  const [view, setView] = useState<TurnStepsView>({ t: "reading" });
+  const [reader, setReader] = useState<TurnStepsReader>();
+  // One reader per turn while the list is open: a new turn starts at "Reading its steps…", never on the last turn's.
   useEffect(() => {
-    let gone = false;
-    void (async () => {
-      const agents = await session.call("agents_list", { projectRef: refOf(chatKey) });
-      const thread = agents.ok ? agents.output.agents.find((a) => a.role === "lead")?.threadRef : undefined;
-      if (thread === undefined) return;
-      const work = await session.call("agent_work", { machineId: thread.machineId, threadId: thread.threadId, limit: 40 });
-      if (gone || !work.ok) return;
-      const labelled = work.output.steps.flatMap((step) => {
-        const at = Date.parse(step.at);
-        if (step.kind !== "action" || (since !== undefined && at < since)) return [];
-        const label = stepLabel(step);
-        return label === undefined || label.prose === true ? [] : [{ ...label, at }];
-      });
-      // In the order they happened; the one running now, which the hub stamps with its start, last.
-      const ordered = labelled
-        .map((step, i) => ({ step, i }))
-        .sort((a, b) => Number(a.step.running === true) - Number(b.step.running === true) || a.step.at - b.step.at || a.i - b.i)
-        .map(({ step }) => step);
-      setSteps(mergeSteps(ordered).slice(-RECENT) as (StepLabel & { readonly at: number })[]);
-    })();
-    return () => {
-      gone = true;
-    };
-  }, [session, chatKey, since, doing]);
-  const shown = useMemo(() => steps ?? [], [steps]);
+    const r = new TurnStepsReader(() => readTurnSteps(session, refOf(chatKey), since), setView);
+    setView(r.view);
+    setReader(r);
+    return () => r.stop();
+  }, [session, chatKey, since]);
+  // Read on opening, as its step moves on, and when the link comes back.
+  useEffect(() => {
+    if (live) reader?.want();
+  }, [reader, live, doing]);
+  const shown = view.t === "read" ? view.steps : [];
   return (
     <Animated.View entering={FadeIn.duration(200)} style={styles.steps}>
-      {steps === undefined ? (
+      {view.t === "reading" ? (
         <Text style={[type.footnote, { color: t.secondary }]}>Reading its steps…</Text>
+      ) : view.t === "failed" ? (
+        <View style={styles.step}>
+          <Text style={[type.footnote, styles.stepText, { color: t.secondary }]} accessibilityLiveRegion="polite">
+            {view.why}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={space.sm}
+            onPress={() => {
+              haptics.tap();
+              reader?.retry();
+            }}
+          >
+            <Text style={[type.footnote, styles.act, { color: t.label }]}>Try again</Text>
+          </Pressable>
+        </View>
       ) : shown.length === 0 ? (
         <Text style={[type.footnote, { color: t.secondary }]}>{doing ?? "Thinking"}</Text>
       ) : (
