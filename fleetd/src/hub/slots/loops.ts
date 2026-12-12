@@ -24,7 +24,7 @@ export function start(hub: Hub): void {
       name = store(hub).machineGet(machineId)?.name ?? machineId;
     } catch {}
     try {
-      board.observeMachine(machineId, name, load);
+      board.observeMachine(machineId, name, load, typeof frame.at === "string" ? Date.parse(frame.at) : undefined);
     } catch (error) {
       console.warn("node link: machine facts not applied to the slot board:", error);
     }

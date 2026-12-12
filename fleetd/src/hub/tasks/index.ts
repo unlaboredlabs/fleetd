@@ -821,6 +821,7 @@ export class Tasks {
       projectRef: r,
       ...(machine !== r.machineId ? { machineId: machine } : {}),
       priority: priorityOf(task.kind),
+      ...(continuing && task.threadRef ? { continuingThread: task.threadRef.threadId } : {}),
       hostable: account !== undefined && !account.includes(":"),
     };
     // A machine at its agent limit queues the task until a slot frees.

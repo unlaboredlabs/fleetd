@@ -298,6 +298,27 @@ test("a new writer whose first start was refused as signed out keeps its thread 
   k.hub.shutdown.abort();
 });
 
+test("a released claim resumes once in its existing thread even when disk blocks a fresh start", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  try {
+    await k.spawn("Work", "read");
+    k.thread("thread.completed", "s1", { runId: "r1" });
+    await until(() => k.t.get("T1")?.state === "done");
+    const board = slots(k.hub);
+    expect(board.placeOf("T1")).toBeUndefined();
+    board.observeMachine(P.machineId, "lab", { cpus: 16, load1: 0, places: { s1: "local" }, disk: { totalBytes: 200e9, freeBytes: 21e9, minFreeBytes: 20e9 } }, k.clock.ms);
+    expect((await k.spawn("New", "read")).state).toBe("queued");
+    const continued = await k.t.message(k.lead, "T1", "one more thing");
+    expect(continued.state).toBe("running");
+    expect(continued.threadRef?.threadId).toBe("s1");
+    expect(k.ports.sends.map((s) => s.message)).toEqual(["one more thing"]);
+    expect(k.t.get("T2")?.state).toBe("queued");
+  } finally {
+    k.hub.shutdown.abort();
+  }
+});
+
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();
