@@ -112,6 +112,31 @@ test("personal changes and Undo stay with their owner on live, replay and Activi
   }
 });
 
+test("legacy refresh warnings reach live and replay readers without unlinked Undo text", async () => {
+  const { hub, connect, close, owner, agent } = fixture();
+  try {
+    const log = events(hub);
+    chat(hub).activity(projectRef, { kind: "lead", label: "Start" });
+    const live = await connect(owner);
+    await until(live, log.head());
+    const warning = "Memory refresh skipped: update devbox to let it run";
+    chat(hub).activity(projectRef, { kind: "memory", tone: "warning", label: warning });
+    chat(hub).activity(projectRef, { kind: "memory", label: `Undid: ${personal}` });
+    chat(hub).activity(projectRef, { kind: "lead", label: "End" });
+    for (const app of [live, await connect(agent)]) {
+      await until(app, log.head());
+      const history = await call(app, "events_list", { projectRef, types: ["chat.activity"] });
+      const wait = await call(app, "events_wait", { cursor: 0, timeoutSec: 0 });
+      for (const text of [stream(app), JSON.stringify(history), JSON.stringify(wait)]) {
+        expect(text).toContain(warning);
+        expect(text).not.toContain(personal);
+      }
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("legacy Activity authorizes stored links, inline and hydrated messages, not old labels", async () => {
   const { hub, connect, close, owner, other, agent } = fixture();
   try {

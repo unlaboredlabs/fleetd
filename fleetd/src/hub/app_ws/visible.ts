@@ -37,7 +37,9 @@ export function eventFor(hub: Hub, caller: Caller, event: HubEvent): HubEvent | 
     const id = data.memoryId;
     // Old unlinked partial Undos have no reliable scope. New project-only ones are explicitly marked at write.
     if (id === undefined) {
-      if (data.sharedMemory !== true) return undefined;
+      // Before sharedMemory, only a skipped nightly refresh emitted an unlinked memory warning.
+      const legacyWarning = data.kind === "memory" && data.tone === "warning" && data.undone === undefined && data.detail === undefined;
+      if (data.sharedMemory !== true && !legacyWarning) return undefined;
       const { sharedMemory, ...activity } = data;
       return { ...event, data: activity };
     }
