@@ -303,8 +303,10 @@ export class Reviews implements ReviewGate {
     return true;
   }
 
-  /** A reopened PR has a new Change. Inherit only its outstanding claims, never approvals, choices or another bot's work. */
+  /** A reopened PR has a new Change. Look only at the same bot and PR, skipping unused enqueue attempts. */
   private priorChange(change: Change): string | undefined {
+    if (this.db.query(`SELECT 1 FROM review_rounds WHERE change_id = ?1
+        UNION ALL SELECT 1 FROM review_tasks WHERE change_id = ?1 LIMIT 1`).get(change.changeId)) return undefined;
     return this.db.query<{ id: string }, [string, number, string, string, number]>(
       `SELECT 'X' || c.n AS id FROM changes c
        WHERE c.repo = ? AND c.pr_number = ? AND c.machine_id = ? AND c.project_id = ? AND c.n < ?
@@ -316,15 +318,7 @@ export class Reviews implements ReviewGate {
   }
 
   /** A reported claim survives a superseding push, even if the remaining reviewers never got to report. */
-  private prior(change: Change, run?: Run): StoredFinding[] {
-    let id = change.changeId;
-    if (!run && !this.db.query(`SELECT 1 FROM review_rounds WHERE change_id = ?1
-        UNION ALL SELECT 1 FROM review_tasks WHERE change_id = ?1 LIMIT 1`).get(id)) {
-      const previous = this.priorChange(change);
-      if (!previous) return [];
-      id = previous;
-      run = runOf(this.db, id);
-    }
+  private prior(id: string, run?: Run): StoredFinding[] {
     if (run?.settled) return openFindings(run);
     const rounds = listRounds(this.db, id);
     const last = rounds.at(-1);
@@ -352,15 +346,29 @@ export class Reviews implements ReviewGate {
   private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[]): Promise<Run> {
     this.notified.delete(change.changeId);
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Starting a fresh review.");
-    const last = listRounds(this.db, change.changeId).at(-1);
+    const reopened = previous ? undefined : this.priorChange(change);
+    const source = reopened ?? change.changeId;
+    const earlier = this.prior(source, previous ?? runOf(this.db, source));
+    const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
     const slots = roster(replacement ?? previous?.slots ?? this.host.assignedReviewers?.(change) ?? []);
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
-      earlier: this.prior(change, previous), previous: last?.headSha, reason, answered: previous?.pending?.request };
+      earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     const old = this.db.query<{task_id:string},[string]>(
       "SELECT task_id FROM review_tasks WHERE change_id = ? AND role NOT IN ('resolved','superseded')").all(change.changeId);
     this.db.transaction(() => {
       this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND role != 'resolved'").run(change.changeId);
       this.save(change, run);
+      if (reopened && earlier.length) {
+        // Keep the unresolved review's round numbers and active hold. Never copy a merge
+        // choice, task binding, approval or completed plan to a different Change.
+        this.db.query(`INSERT INTO review_rounds (change_id, round, patch_id, head_sha, diff_size, findings, at_ms)
+          SELECT ?, round, patch_id, head_sha, diff_size, findings, at_ms FROM review_rounds WHERE change_id = ?`)
+          .run(change.changeId, reopened);
+        this.db.query(`UPDATE review_councils SET (round, extra_rounds, needs_you) =
+          (SELECT round, extra_rounds, needs_you FROM review_councils WHERE change_id = ?1)
+          WHERE change_id = ?2 AND EXISTS (SELECT 1 FROM review_councils WHERE change_id = ?1)`)
+          .run(reopened, change.changeId);
+      }
       this.snapshot(change, run);
     })();
     await this.cancel(change, old.map(r => r.task_id));
@@ -589,14 +597,20 @@ export class Reviews implements ReviewGate {
     const patchId = change.patchId!;
     const id = change.changeId;
     if (!this.current(change)) return { kind: "pending" };
-    const record = getCouncil(this.db, id);
+    let run = runOf(this.db, id);
+    let record = getCouncil(this.db, id);
+    if (!run && !record?.needsYou) {
+      // Restore a reopened PR's outstanding decision before either reviews or screen checks start.
+      run = await this.begin(change);
+      if (!this.current(change)) return { kind: "pending" };
+      record = getCouncil(this.db, id);
+    }
     if (record?.needsYou) {
       this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }
     try { await this.screens.start(change, patchId); }
     catch (error) { console.warn(`reviews: screen check not started: ${error}`); return { kind: "pending" }; }
-    let run = runOf(this.db, id);
     if (run && run.headSha !== change.headSha && !this.override(change)) await this.carry(change, run);
     if (!this.current(change)) return { kind: "pending" };
     const approved = this.approved(change, run);

@@ -23,7 +23,7 @@ import { isLabelBrief } from "./label.ts";
 import { proofSteps, visibleSteps } from "../leads/steps.ts";
 import * as seams from "./seams.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
-import { TRAIN_BY } from "./service.ts";
+import { TRAIN_BY, writersBranch } from "./service.ts";
 
 /** The caller a task operation is made as: the project, and `by` on whatever it writes. */
 export type TaskCaller = { projectRef: ProjectRef; by: string };
@@ -292,11 +292,15 @@ export class HubHost implements TrainHost {
   }
 
   assignedReviewers(change: Change): Reviewer[] | undefined {
-    if (!change.taskId) return undefined;
-    const row = this.hub.db.conn.query<{ reviewers: string | null }, [number, string, string, string]>(
-      "SELECT reviewers FROM tasks WHERE n = ? AND machine_id = ? AND project_id = ? AND workstream_id = ?",
+    if (!change.taskId || !change.branch) return undefined;
+    const row = this.hub.db.conn.query<{ reviewers: string; branch: string | null }, [number, string, string, string]>(
+      `SELECT reviewers, json_extract(data, '$.branch') AS branch FROM tasks
+       WHERE n = ? AND machine_id = ? AND project_id = ? AND workstream_id = ?
+         AND reviewers IS NOT NULL AND json_extract(data, '$.kind') = 'write'`,
     ).get(Number(change.taskId.slice(1)), change.projectRef.machineId, change.projectRef.projectId, change.workstreamId);
-    return row?.reviewers ? JSON.parse(row.reviewers) : undefined;
+    // When the branch lookup is unavailable the PR URL may be only a link in the writer's result.
+    if (!row?.branch || !writersBranch(change.taskId, row.branch, change.branch)) return undefined;
+    return JSON.parse(row.reviewers);
   }
 
   profileFor(on: RunsOn): string {

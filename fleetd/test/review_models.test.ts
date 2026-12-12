@@ -77,7 +77,7 @@ test("a fresh bot with no instructions can assign its one usable model to an ind
     const { task } = await leadCall(k.hub, k.t, { ...k.lead, agent: { kind: "lead" } }, call as never) as { task: Task };
     expect(k.ports.launches[0]!.request.systemPrompt).toContain("smallest fix");
     expect(k.ports.launches[0]!.request.systemPrompt).toContain("unrelated work");
-    const assigned = new HubHost(k.hub).assignedReviewers({ projectRef, taskId: task.taskId, workstreamId: task.workstreamId } as Change)!;
+    const assigned = new HubHost(k.hub).assignedReviewers({ projectRef, taskId: task.taskId, workstreamId: task.workstreamId, branch: task.branch } as Change)!;
     expect(assigned).toEqual([pick]);
     const l = lab();
     l.k.host.picked = assigned.map(p => ({ ...p, fast: false }));
@@ -103,9 +103,12 @@ test("the lead's exact choices survive MCP, task creation and multiple PRs; neit
   await expect(k.spawn("bad", "write", { reviewers: [{ model: "not-offered", effort: "high" }] })).rejects.toThrow("Unavailable");
   const writer = await k.spawn("Tax", "write", { reviewers });
   for (const prNumber of [7, 8]) {
-    const change = { prNumber, workstreamId: k.w.workstreamId, taskId: writer.taskId, projectRef: writer.projectRef } as Change;
+    const branch = prNumber === 7 ? writer.branch : `${writer.branch}-2`;
+    const change = { prNumber, branch, workstreamId: k.w.workstreamId, taskId: writer.taskId, projectRef: writer.projectRef } as Change;
     expect(new HubHost(k.hub).assignedReviewers(change)).toEqual(reviewers);
     expect(new HubHost(k.hub).assignedReviewers({ ...change, projectRef: PROJECT })).toBeUndefined();
+    // A task result can end in a dependency URL. Its PR is not part of this writer's assignment.
+    expect(new HubHost(k.hub).assignedReviewers({ ...change, branch: "dependency" })).toBeUndefined();
   }
   k.hub.shutdown.abort();
 });
@@ -458,3 +461,37 @@ for (const missing of [true, false]) {
     expect(l.reviews.gateReady(l.change())).toBe(false);
   });
 }
+
+
+test("reopening a held PR preserves its round budget and requires a decision before another review", async () => {
+  const l = lab();
+  l.k.host.picked.length = 1;
+  await l.start();
+  await l.report("T50", [bug("retry loses data")]);
+  for (const n of [1, 2]) {
+    l.k.pr(32, "fleetd/T32-a", { "a.ts": `export const a = ${n + 2};\n` });
+    await l.k.train.refresh(REPO);
+    await l.report(`T5${n}`, [], [{ id: "M1", status: "open", why: "still lost" }]);
+  }
+  const old = l.change();
+  const pr = l.k.gh.pulls.get(32)!;
+  pr.state = "closed";
+  await l.k.train.refresh(REPO);
+  pr.state = "open";
+  const reopened = await l.k.enqueue(32);
+  expect(reopened.headSha).toBe(old.headSha);
+  expect(reopened.changeId).not.toBe(old.changeId);
+  expect(l.k.host.spawns).toHaveLength(3);
+  expect(getCouncil(l.k.db.conn, reopened.changeId)?.snapshot).toMatchObject({ round: 3, rounds: 3, verdict: "needs-you" });
+  expect(runOf(l.k.db.conn, reopened.changeId)?.earlier).toMatchObject([{ id: "M1", claim: "retry loses data" }]);
+  l.restart();
+  await l.reviews.again(reopened);
+  expect(l.k.host.spawns).toHaveLength(3);
+  const authorize = (project: typeof PROJECT) => expect(project).toEqual(PROJECT);
+  await expect(l.reviews.choose(REPO, 32, "merge", { authorize, by: "person", isPerson: true })).rejects.toThrow("complete review");
+  await l.reviews.choose(REPO, 32, "round", { authorize, by: "lead", isPerson: false });
+  await l.reviews.again(l.k.train.records.get(reopened.changeId)!);
+  expect(l.k.host.spawns).toHaveLength(4);
+  await l.report("T53", [], [{ id: "M1", status: "open", why: "still lost" }]);
+  expect(getCouncil(l.k.db.conn, reopened.changeId)?.snapshot).toMatchObject({ round: 4, rounds: 4, verdict: "needs-you" });
+});
