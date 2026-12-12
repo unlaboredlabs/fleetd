@@ -187,7 +187,7 @@ describe("board", () => {
     const r = project_("pa");
     const b = new Board(undefined, [], [{ ...machine(r.machineId, 8, 0), sandboxes: ["boat"] }], []);
     b.setRemoteCheckouts(true);
-    const limits = [{ provider: "boat", max: 2 }];
+    const limits = [{ provider: "boat" as const, max: 2 }];
     b.setHosted(limits, "ours_only");
     expect(b.acquire("T1", r, "work", true).granted).toBe(false);
     b.setHosted(limits, "boat");
