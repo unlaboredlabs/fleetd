@@ -1,7 +1,7 @@
 // Only the linked node can say which directory its worker is actually using. Resolve it again
 // immediately before running: a session moved, recreated or replaced at the same path isn't it.
 import { createHash, randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { confine } from "../cmd/index.ts";
 import type { GatedResult, GatedTaskTarget, GatedTaskRun } from "../../shared/node_link.ts";
 import type { GatedRun } from "../wire.ts";
@@ -10,15 +10,18 @@ import type { SessionRow } from "../sessions/store.ts";
 // A fresh node instance cannot inherit outstanding approvals from another computer with the same name.
 const instance = randomUUID();
 
-function taskLocation(row: SessionRow, roots: string[]) {
+type NodeLocation = { machineId: string; roots: string[]; hubId: string; fingerprint?: string | undefined };
+
+function taskLocation(row: SessionRow, node: NodeLocation) {
   const { local, summary } = row;
-  if (local.role !== "worker" || local.superseded || local.hosted || local.allowedOnly || !local.started) return;
+  if (summary.status !== "running" || local.role !== "worker" || local.superseded || local.hosted || local.allowedOnly || !local.started) return;
   if (!local.baseRef || !local.branch || summary.worktreePath !== local.cwd) return;
-  const cwd = confine(local.cwd, roots);
+  if (!lstatSync(local.cwd).isDirectory()) return;
+  const cwd = confine(local.cwd, node.roots);
   if (typeof cwd !== "string") return;
   const stat = statSync(cwd, { bigint: true });
   const binding = createHash("sha256").update(JSON.stringify([
-    instance, summary.sessionId, summary.projectId, summary.createdAt, local.orderId, local.workspaceRoot, local.cwd,
+    instance, node.hubId, node.machineId, node.fingerprint, local.branch, summary.sessionId, summary.projectId, summary.createdAt, local.orderId, local.workspaceRoot, local.cwd,
     cwd, String(stat.dev), String(stat.ino), String(stat.birthtimeNs),
   ])).digest("hex");
   return { cwd, binding };
@@ -31,19 +34,19 @@ type Directory = {
 };
 
 export async function taskCommand(
-  frame: TaskFrame, node: { machineId: string; roots: string[] }, store: Directory | undefined,
+  frame: TaskFrame, node: NodeLocation, store: Directory | undefined,
   run: (command: GatedRun) => Promise<GatedResult>,
 ): Promise<GatedResult> {
   const { id, machineId, projectId, orderId, threadId } = frame;
   const reply = { id, exitCode: null, timedOut: false, outputTail: "" };
   const refused = { ...reply, error: "The linked agent or its working folder has changed or is unavailable." };
-  if (!store || machineId !== node.machineId || !projectId || !threadId || !orderId || "secretEnv" in frame) return refused;
+  if (!node.hubId || !store || machineId !== node.machineId || !projectId || !threadId || !orderId || "secretEnv" in frame) return refused;
   let target;
   try {
     const row = store.session(threadId);
     if (!row || row.summary.sessionId !== threadId || row.summary.projectId !== projectId || row.local.orderId !== orderId ||
         store.project(projectId)?.workspaceRoot !== row.local.workspaceRoot) return refused;
-    target = taskLocation(row, node.roots);
+    target = taskLocation(row, node);
   } catch {
     return refused;
   }

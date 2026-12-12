@@ -8,25 +8,23 @@ import type {
 } from "../../shared/contracts.ts";
 import type { TaskRoute } from "./task_target.ts";
 import type { HubDb } from "../store/db.ts";
-import { canonical, kindRule, kindText, type NewRequest, nOf, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
+import { canonical, kindRule, kindText, type NewRequest as SharedRequest, nOf, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
 
-export { canonical, kindRule, type NewRequest, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
+export { canonical, kindRule, projectKey, type RequestFilter, RequestStoreError, settled } from "./request.ts";
 
-// Do not put a linked command under `gated` on disk: a downgraded hub would execute it on
-// the lead's computer. It sees no known approval payload and refuses the state transition.
+export type NewRequest = SharedRequest & { taskRoute?: TaskRoute };
+
+// The node binding is private. On downgrade there is no legacy `gated` payload to run:
+// an older reader drops taskGated and the kind rule refuses its write.
 function encode(request: HumanRequest, route?: TaskRoute): string {
-  const { gated, ...rest } = request;
-  if (!route && !gated?.target) return JSON.stringify(request);
-  if (!route || !gated?.target) throw new RequestStoreError("invalid", request.requestId, "missing linked command target");
-  return JSON.stringify({ ...rest, taskGated: { gated, route } });
+  if (!route && !request.taskGated) return JSON.stringify(request);
+  if (!route || !request.taskGated) throw new RequestStoreError("invalid", request.requestId, "missing linked command target");
+  return JSON.stringify({ ...request, taskRoute: route });
 }
 
 export function readRequest(data: string): { request: HumanRequest; route?: TaskRoute } {
-  const row = JSON.parse(data) as HumanRequest & { taskGated?: { gated: HumanRequest["gated"]; route: TaskRoute } };
-  if (!row.taskGated) return { request: row };
-  const { taskGated: { gated, route }, ...request } = row;
-  if (row.gated || !gated?.target || !route) throw new RequestStoreError("invalid", row.requestId, "invalid linked command target");
-  return { request: { ...request, gated }, route };
+  const { taskRoute, ...request } = JSON.parse(data) as HumanRequest & { taskRoute?: TaskRoute };
+  return { request, route: taskRoute };
 }
 
 export class Requests {
@@ -43,6 +41,7 @@ export class Requests {
         state: "open",
         secret: add.secret,
         gated: add.gated,
+        taskGated: add.taskGated,
         permission: add.permission,
         purchase: add.purchase,
         secureInput: add.secureInput,
@@ -64,10 +63,14 @@ export class Requests {
   }
 
   get(id: string): HumanRequest | undefined {
+    return this.record(id)?.request;
+  }
+
+  record(id: string) {
     const n = nOf(id);
     if (n === undefined) return undefined;
     const row = this.db.conn.query<{ data: string }, [number]>("SELECT data FROM requests WHERE n = ?").get(n);
-    return row ? readRequest(row.data).request : undefined;
+    return row ? readRequest(row.data) : undefined;
   }
 
   /**

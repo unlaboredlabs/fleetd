@@ -7,11 +7,15 @@ import { approvals } from "../src/hub/approvals/index.ts";
 import { registerLeadCalls } from "../src/hub/approvals/lead_calls.ts";
 import { chatItem } from "../src/hub/approvals/outcome.ts";
 import { canonical, kindRule } from "../src/hub/approvals/store.ts";
+import { chat } from "../src/hub/chat/index.ts";
+import { bindInput } from "../src/hub/leads/inputs.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { approvalNotice } from "../src/hub/push/payload.ts";
+import { slots } from "../src/hub/slots/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { taskCommand, type TaskFrame } from "../src/node/gated/target.ts";
@@ -19,7 +23,7 @@ import type { SessionRow } from "../src/node/sessions/store.ts";
 import type { GatedRun } from "../src/node/wire.ts";
 import type { HumanRequest } from "../src/shared/contracts.ts";
 import { tempHome } from "./helpers.ts";
-import { nodeTurn, turnFor } from "./lead-input.ts";
+import { answering, nodeTurn, turnFor } from "./lead-input.ts";
 import { AT, key, kit, project } from "./work-kit.ts";
 
 const bot = { machineId: "home", projectId: "shop" };
@@ -40,17 +44,24 @@ function setup() {
   mkdirSync(cwd);
   const { workspaceRoot } = project(hub, bot);
   store(hub).machineUpsert({ machineId: writer.machineId, name: "Build computer", nodeVersion: "1", status: "online", lastSeenAt: AT });
+  hub.db.conn.query("INSERT INTO node_keys (machine_id, pub_key) VALUES (?, ?)").run(writer.machineId, "test-node");
   store(hub).checkoutUpsert(bot, writer.machineId, "shop", root);
   nodeTurn(hub, writer, ["run"]);
   const worker = executors(hub).tracked(writer);
   turnFor(hub, bot, person);
-  const lead = executors(hub).tracked;
-  executors(hub).tracked = (r) => r.machineId === writer.machineId && r.threadId === writer.threadId ? worker : lead(r);
+  const syncWriter = () => {
+    const lead = executors(hub).tracked;
+    executors(hub).tracked = (r) => r.machineId === writer.machineId && r.threadId === writer.threadId ? worker : lead(r);
+  };
+  syncWriter();
   const open = () => workstreams(hub).open({ projectRef: bot, text: "Report", clientRequestId: crypto.randomUUID(), channel: "lead", by: "lead:home/shop" }).workstreamId;
   const workstreamId = open();
   const task = TaskRecords.create(hub.db.conn, { projectRef: bot, taskId: "", threadRef: writer, workstreamId, title: "Report", kind: "write", state: "running", attempt: 1, prompt: "Check", createdAt: AT });
+  slots(hub).observeMachine(writer.machineId, "devbox", { cpus: 8, load1: 0.1, memTotalBytes: 32 * 2 ** 30 });
+  slots(hub).acquire({ holder: task.taskId, machineId: writer.machineId, projectRef: bot, priority: "work" });
+  slots(hub).bind(task.taskId, writer);
   const session = {
-    summary: { sessionId: writer.threadId, projectId: "shop", worktreePath: cwd },
+    summary: { status: "running", sessionId: writer.threadId, projectId: "shop", worktreePath: cwd },
     local: { role: "worker", orderId: workstreamId, workspaceRoot: root, cwd, started: true, baseRef: "main", branch: "writer" },
   } as SessionRow;
   const ran: GatedRun[] = [];
@@ -63,7 +74,7 @@ function setup() {
       delivered.push(`${machineId}:${String(frame.t)}`);
       if (frame.t === "gated_resume") return link.unknown ? { unknown: "lost" } : { exitCode: 0, outputTail: "recovered" };
       if (frame.t === "gated_run") return { exitCode: 0, outputTail: "default" };
-      const result = await taskCommand({ ...frame, id: "pending" } as TaskFrame, { machineId, roots: [root] },
+      const result = await taskCommand({ ...frame, id: "pending" } as TaskFrame, { machineId, roots: [root], hubId: "workspace" },
         { session: () => session, project: () => ({ workspaceRoot: root }) }, async (command) => {
           ran.push(command);
           return { id: command.id, exitCode: 0, outputTail: "example", timedOut: false };
@@ -83,20 +94,23 @@ function setup() {
     if ("error" in result) throw new Error(result.error.message);
     const requestId = String(result.result.requestId);
     const request = a.get(requestId)!;
-    return { request, input: { requestId, decision: "approve", confirmationId: request.gated?.target?.confirmationId } };
+    return { request, input: { requestId, decision: "approve", confirmationId: request.taskGated?.confirmationId } };
   };
-  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, wake: woke.promise };
+  return { ...k, a, ran, delivered, cwd, link, ask, pending, open, task, syncWriter, wake: woke.promise };
 }
 
 test("the person sees the exact command and linked folder; a legacy app or downgraded hub cannot approve it", async () => {
   const k = setup();
   const { request, input } = await k.pending();
   const { requestId } = request;
-  expect(request.gated).toMatchObject({ argv: cmd.argv, cwd: k.cwd, target: { machineId: "devbox", machineName: "Build computer", taskId: k.task.taskId } });
-  expect(chatItem(request)).toMatchObject({ machineId: "devbox", gated: request.gated });
+  expect(request.taskGated).toMatchObject({ argv: cmd.argv, cwd: k.cwd, machineId: "devbox", machineName: "Build computer", taskId: k.task.taskId });
+  expect(chatItem(request)).toMatchObject({ machineId: "devbox", taskGated: request.taskGated });
   expect(approvalNotice(request)[1]).toBe("review");
   const raw = JSON.parse(k.hub.db.all<{ data: string }>("SELECT data FROM requests")[0]!.data);
   expect(raw.gated).toBeUndefined();
+  expect(request).not.toHaveProperty("taskRoute");
+  expect(request.taskGated).not.toHaveProperty("binding");
+  delete raw.taskGated; // A legacy reader drops this unknown field.
   expect(kindRule(canonical(raw))).toBeDefined();
   expect(await k.refused(human, "approval_answer", { requestId, decision: "approve" })).toBe("invalid");
   expect(await k.refused(human, "approval_answer", { ...input, confirmationId: "old" })).toBe("invalid");
@@ -125,13 +139,31 @@ test("denial is final, even when the writer is offline", async () => {
 
 test("no arbitrary host, path, variables, other order, other bot or unsupported computer", async () => {
   const k = setup();
-  for (const extra of [{ cwd: k.cwd }, { machineId: "home" }, { secretEnv: [] }, { workstreamId: k.open() }]) expect(await k.ask(extra)).toHaveProperty("error");
+  for (const extra of [{ op: "gated_run" }, { cwd: k.cwd }, { machineId: "home" }, { secretEnv: [] }, { workstreamId: k.open() }]) expect(await k.ask(extra)).toHaveProperty("error");
   k.link.capable = false;
   expect(await k.ask()).toHaveProperty("error");
   k.link.capable = true;
   TaskRecords.put(k.hub.db.conn, { task: { ...k.task, projectRef: { ...bot, projectId: "other" } } });
   expect(await k.ask()).toHaveProperty("error");
   expect(k.delivered).toEqual([]);
+});
+
+test("a relayed or unrelated request cannot use the writer; a trusted continuation of its order can", async () => {
+  const k = setup();
+  const thread = { machineId: bot.machineId, threadId: "th-lead" };
+  answering(k.hub, bot, chat(k.hub).add(bot, { author: "human", person, client: "share", text: "Check", delivery: "turn" }).message);
+  k.syncWriter();
+  expect(await k.ask()).toMatchObject({ error: { code: "forbidden" } });
+  turnFor(k.hub, bot, { personId: "p-bo", name: "Bo" });
+  k.syncWriter();
+  expect(await k.ask()).toMatchObject({ error: { code: "forbidden" } });
+  expect(k.delivered).toEqual([]);
+  bindInput(k.hub, bot, thread, "resume", { kind: "order", workstreamId: k.task.workstreamId });
+  nodeTurn(k.hub, thread, ["resume"]);
+  k.syncWriter();
+  const { input } = await k.pending();
+  expect(await k.refused(key("operate", { human: true, person: { personId: "p-bo", name: "Bo" } }), "approval_answer", input)).toBe("forbidden");
+  expect(k.delivered).toEqual(["devbox:gated_task_target"]);
 });
 
 test("offline, downgraded, moved and revoked targets cannot receive the approved command", async () => {
@@ -146,6 +178,15 @@ test("offline, downgraded, moved and revoked targets cannot receive the approved
   TaskRecords.put(k.hub.db.conn, { task: { ...k.task, threadRef: { ...writer, machineId: "home" } } });
   expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
   TaskRecords.put(k.hub.db.conn, { task: k.task });
+  const records = new LeadRecords(k.hub.db);
+  const original = records.leadGet(bot)!;
+  records.leadPut({ ...original, threadMachine: "other" });
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  records.leadPut(original);
+  const replace = k.hub.db.conn.query("UPDATE node_keys SET pub_key = ? WHERE machine_id = ?");
+  replace.run("replacement", writer.machineId);
+  expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
+  replace.run("test-node", writer.machineId);
   k.hub.db.conn.query("UPDATE people SET removed_ms = 1 WHERE person_id = ?").run(person.personId);
   expect(await k.refused(human, "approval_answer", input)).toBe("invalid");
   expect(k.delivered).toEqual(["devbox:gated_task_target"]);

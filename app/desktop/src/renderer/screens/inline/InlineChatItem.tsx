@@ -486,12 +486,14 @@ function CommandDetail({ argv, always = false }: { argv: readonly string[]; alwa
   const Icon = open ? ChevronDown : ChevronRight;
   return (
     <>
-      {always ? null : <button type="button" className={s.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon className={s.chevron} aria-hidden />
-        <Text size="xs" tone="inherit">
-          {open ? "Hide command" : "Show command"}
-        </Text>
-      </button>}
+      {always ? null : (
+        <button type="button" className={s.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon className={s.chevron} aria-hidden />
+          <Text size="xs" tone="inherit">
+            {open ? "Hide command" : "Show command"}
+          </Text>
+        </button>
+      )}
       {always || open ? (
         <Code code={shellLine(argv)} bare>
           {argv.map((a, i) => (
@@ -538,14 +540,15 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   const live = useLive();
   const machines = useMachines();
   const { call } = useDataLayer();
-  const target = item.gated?.target;
+  const target = item.taskGated;
   const machine = target === undefined ? machines[item.machineId]?.name ?? item.machineId : target.machineName === target.machineId ? target.machineId : `${target.machineName} (${target.machineId})`;
   const section = useRef<HTMLElement>(null);
   const key = useKey(target === undefined ? item.requestId : `${item.requestId}/${target.confirmationId}`);
   const { local, shown, busy, failed, confirming, setConfirming, run, refocus, focused } = useSent(key, item, read, machine, section);
   const outcome = approvalOutcome(shown);
   const offline = approvalOffline(shown.state, live);
-  const { gated, permission } = item;
+  const { permission } = item;
+  const gated = target ?? item.gated;
   const preview = permission?.preview;
   // The approval checker judged it first: why it asks, or why it refused it (the person may approve it anyway).
   const checker = permission?.checker;
@@ -685,7 +688,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
         fields={[
           target?.machineName,
           gated?.cwd,
-          ...(gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
+          ...(item.gated?.secretEnv ?? []).flatMap((e) => [e.name, e.secretKey]),
           permission?.toolName,
           preview?.title,
         ]}

@@ -1283,6 +1283,10 @@
     "GatedTaskRunCall": {
       "description": "`gated_task_run`: a lead asks a person to run this command in a running writer's verified folder on a linked computer. No directory override or secret variables.",
       "properties": {
+        "op": {
+          "const": "gated_task_run",
+          "type": "string"
+        },
         "argv": {
           "items": {
             "type": "string"

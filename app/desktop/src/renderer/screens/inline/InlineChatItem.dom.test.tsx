@@ -20,9 +20,9 @@ import { InlineChatItem } from "./InlineChatItem";
 const forms = signIns.items.map((x) => ({ ...x, requestId: x.requestId.replace(/^Q/, "Q9") }));
 const linked = {
   requestId: "Q801", kind: "command_approval", machineId: "home", state: "open",
-  gated: {
+  taskGated: {
     argv: ["echo", "example"], class: "credential", cwd: "/work/agent", reason: "Check the example", timeoutSec: 60,
-    target: { machineId: "devbox", machineName: "Build computer", taskId: "T4", confirmationId: "this-card" },
+    machineId: "devbox", machineName: "Build computer", taskId: "T4", confirmationId: "this-card",
   },
 };
 const items = [linked, ...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];

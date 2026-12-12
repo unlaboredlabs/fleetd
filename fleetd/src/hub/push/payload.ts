@@ -209,7 +209,7 @@ export function approvalNotice(r: HumanRequest): [string, PushCategory | undefin
     const isPlain = g.argv.every((w) => w === "" || shownWhole(w)) && shownWhole(what);
     const safe = isPlain && g.class !== "money" && g.class !== "irreversible";
     const secret = (g.secretEnv?.length ?? 0) > 0;
-    answerable = safe && !secret && !g.target;
+    answerable = safe && !secret;
   } else if (r.permission) {
     const p = r.permission;
     const input = p.input as { command?: unknown } | undefined;

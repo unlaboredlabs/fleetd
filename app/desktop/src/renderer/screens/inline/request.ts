@@ -36,7 +36,7 @@ export const withRequest = (item: ChatItem, request: HumanRequest | undefined): 
     ...item,
     state: request.state,
     ...note,
-    ...(request.gated?.target === undefined ? {} : { gated: request.gated }),
+    ...(request.taskGated === undefined ? {} : { taskGated: request.taskGated }),
     ...(request.exitCode === undefined ? {} : { exitCode: request.exitCode }),
     ...(request.outputTail === undefined ? {} : { outputTail: request.outputTail }),
     ...(request.answeredAt === undefined ? {} : { answeredAt: request.answeredAt }),
@@ -170,7 +170,7 @@ export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
 
 /** A command that can't be undone, a delete or a spend ask once more before they run. */
 export const needsConfirm = (item: CommandApprovalItem): boolean =>
-  item.gated?.target !== undefined ||
+  item.taskGated !== undefined ||
   item.gated?.class === "irreversible" ||
   (item.permission?.preview !== undefined && previewNeedsConfirm(item.permission.preview));
 
@@ -181,7 +181,7 @@ const plain = (text: string): string => text.replace(/`/gu, "");
  * other session runs with prompts. */
 export const approvalTitle = (item: CommandApprovalItem): string =>
   plain(
-    item.gated?.reason ??
+    item.taskGated?.reason ?? item.gated?.reason ??
       (item.permission === undefined
         ? "The lead's request"
         : item.permission.preview !== undefined

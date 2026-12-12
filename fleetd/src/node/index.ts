@@ -75,7 +75,7 @@ const runnerNoCommands = (): string =>
 
 /** What the hub's runner leaves out of the core's capabilities: installing, signing in to or updating a Claude Code or
  * fleetd of its machine's (its boxes have their own, and it updates with the hub that starts it). */
-const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY];
+const NOT_ON_RUNNER: readonly string[] = [CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.REJOIN, CAP.GIT_IDENTITY, CAP.GATED_TASK_RUN];
 
 /** Every capability the Bun node lists in its hello: what its modules take. */
 export const CAPABILITIES = [
@@ -689,7 +689,8 @@ export async function startNode(
       case "gated_task_target":
       case "gated_task_run": {
         const task = frame as TaskFrame;
-        const result = taskCommand(task, secretsCtx, config.runner || hasBox(task.threadId) ? undefined : sessions.store,
+        const node = { machineId: config.machineId, roots, hubId: ctx.hubId, fingerprint: machineFingerprint() };
+        const result = taskCommand(task, node, config.runner || hasBox(task.threadId) ? undefined : sessions.store,
           (command) => gated.run(command, ctx.hubId, secretsCtx));
         void result.then((r) => ctx.send({ t: "gated_result", ...r }), logFailed(frame.t));
         return;

@@ -1,6 +1,5 @@
 // A person's request as the store keeps it, without the database (store.ts numbers and stores them): what a new one
 // holds, a list's filter, its row's key order, the kind rule a reader holds it to, and the words for one already settled.
-import type { TaskRoute } from "./task_target.ts";
 import type {
   GatedRunSpec,
   HumanRequest,
@@ -21,7 +20,7 @@ export type NewRequest = {
   text: string;
   secret?: SecretRequest;
   gated?: GatedRunSpec;
-  taskRoute?: TaskRoute;
+  taskGated?: HumanRequest["taskGated"];
   permission?: ToolPermission;
   purchase?: Purchase;
   secureInput?: SecureInput;
@@ -75,6 +74,7 @@ export const KEYS: (keyof HumanRequest)[] = [
   "state",
   "secret",
   "gated",
+  "taskGated",
   "permission",
   "purchase",
   "secureInput",
@@ -103,7 +103,7 @@ export function kindRule(r: HumanRequest): string | undefined {
   if (!/^Q[1-9][0-9]*$/.test(r.requestId)) return `${r.requestId} is not a request id`;
   if (typeof r.text !== "string" || [...r.text].length < 1 || [...r.text].length > 500) return "text must be 1 to 500 characters";
   if (r.kind === "secret") {
-    if (!r.secret || r.gated || r.permission || r.purchase) return "a secret request has a secret and nothing else";
+    if (!r.secret || r.gated || r.taskGated || r.permission || r.purchase) return "a secret request has a secret and nothing else";
     if (r.secret.sink.startsWith("fill:") !== (r.secureInput !== undefined)) {
       return "a secret request has a secure input exactly when its sink is fill:";
     }
@@ -111,7 +111,7 @@ export function kindRule(r: HumanRequest): string | undefined {
       return "only an env: or order: sink has an env name";
     }
   } else if (r.kind === "approval") {
-    const held = [r.gated, r.permission, r.purchase, r.secureInput].filter((h) => h !== undefined).length;
+    const held = [r.gated, r.taskGated, r.permission, r.purchase, r.secureInput].filter((h) => h !== undefined).length;
     if (r.secret || held !== 1) {
       return "an approval has exactly one of a gated run, a tool prompt, a purchase and a secure input";
     }

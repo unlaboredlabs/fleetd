@@ -1969,7 +1969,7 @@
       ]
     },
     "CommandApprovalItem": {
-      "description": "A risky command (prod write, spend, delete, credential use), a session's permission prompt, a purchase or a secure\ninput waits for the human: exactly what it would do, then Approve or Deny. Answered with `approval_answer`, naming\n`requestId`. Exactly one of `gated`, `permission`, `purchase` and `secureInput`.",
+      "description": "A risky command (prod write, spend, delete, credential use), a session's permission prompt, a purchase or a secure\ninput waits for the human: exactly what it would do, then Approve or Deny. Answered with `approval_answer`, naming\n`requestId`. Exactly one of `gated`, `taskGated`, `permission`, `purchase` and `secureInput`.",
       "properties": {
         "answeredAt": {
           "$ref": "#/$defs/Timestamp"
@@ -1988,6 +1988,9 @@
         "finishedAt": {
           "$ref": "#/$defs/Timestamp",
           "description": "Once it ran or failed: when the result came back."
+        },
+        "taskGated": {
+          "$ref": "#/$defs/TaskGatedRunSpec"
         },
         "gated": {
           "$ref": "#/$defs/GatedRunSpec",
@@ -2325,9 +2328,6 @@
     "GatedRunSpec": {
       "description": "Stored with the approval and never changed: the human approves exactly these bytes.",
       "properties": {
-        "target": {
-          "$ref": "#/$defs/GatedTaskTarget"
-        },
         "argv": {
           "items": {
             "type": "string"
@@ -2369,8 +2369,33 @@
       ],
       "type": "object"
     },
-    "GatedTaskTarget": {
+    "TaskGatedRunSpec": {
       "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "class": {
+          "$ref": "#/$defs/GatedClass"
+        },
+        "cwd": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeoutSec": {
+          "maximum": 14400,
+          "minimum": 1,
+          "type": "integer"
+        },
         "confirmationId": {
           "type": "string",
           "minLength": 1
@@ -2386,6 +2411,11 @@
         }
       },
       "required": [
+        "argv",
+        "class",
+        "cwd",
+        "reason",
+        "timeoutSec",
         "confirmationId",
         "machineId",
         "machineName",
@@ -3143,6 +3173,9 @@
         "for": {
           "$ref": "#/$defs/PersonRef",
           "description": "An open request, as requests_list serves it: the person it waits on (its order's starter, else the person the lead\nwas answering, else the hub's owner). Absent from an older hub."
+        },
+        "taskGated": {
+          "$ref": "#/$defs/TaskGatedRunSpec"
         },
         "gated": {
           "$ref": "#/$defs/GatedRunSpec",
