@@ -531,6 +531,7 @@ export class Reviews implements ReviewGate {
         delete run.pending;
         this.notified.delete(change.changeId);
         this.save(change, run);
+        if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "The parked reviewer went on.");
         this.train.kick(change.repo);
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
       }

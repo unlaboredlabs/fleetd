@@ -15,6 +15,7 @@ import { runOf } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { registerLeadCalls } from "../src/hub/train/calls.ts";
+import { NEEDS_YOU_PREFIX } from "../src/hub/train/notes.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
 import type { Change, Task } from "../src/shared/contracts.ts";
 import { assignedReviewer } from "../src/hub/tasks/ports.ts";
@@ -752,6 +753,24 @@ test("a retry sent after the parked reviewer's verdict is stored, before the tra
   await l.reviews.again(l.change());
   expect(l.reviews.gateReady(l.change())).toBe(true);
   expect(l.run().slots.map(s => s.taskId)).toEqual(["T50", "T51"]);
+});
+
+test("a retry refused because the parked reviewer went on releases the hold, and a later failure is shown with its reason", async () => {
+  const l = lab();
+  await l.start();
+  await l.report("T50");
+  const task = l.k.host.tasks.get("T51")!;
+  Object.assign(task, { state: "idle", parked: true });
+  await l.reviews.again(l.change());
+  const retry = l.decide("retry");
+  Object.assign(task, { state: "running", parked: undefined });
+  await expect(l.reviews.decide(PROJECT, retry)).rejects.toThrow("no longer open");
+  l.restart();
+  await l.reviews.again(l.change());
+  expect(l.change().lastError?.startsWith(NEEDS_YOU_PREFIX)).toBe(false);
+  Object.assign(task, { state: "failed", resultTail: "Stopped" });
+  await l.reviews.again(l.change());
+  expect(l.change().lastError).toBe(NEEDS_YOU_PREFIX + l.run().pending!.why);
 });
 
 test("a lead's retry still replaces a parked reviewer, and the replaced one's late verdict never counts", async () => {
