@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { ORIGIN_URL } from "./project.ts";
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -7,8 +8,13 @@ export function seedFactoryOutput(db: DatabaseSync, ref: { machineId: string; pr
   if (title !== "inventory" && title !== "storefront" && title !== "docs") return;
   const repo = `github.com/acme/${title}`;
   const today = Math.floor(Date.now() / day) * day;
-  db.prepare(`INSERT INTO metric_repos (repo, host, default_branch, backfilled_ms) VALUES (?, 'github', 'main', ?)
-              ON CONFLICT(repo) DO UPDATE SET backfilled_ms = excluded.backfilled_ms`).run(repo, today - 180 * day);
+  const coverage = db.prepare(`INSERT INTO metric_repos (repo, host, default_branch, backfilled_ms) VALUES (?, ?, 'main', ?)
+    ON CONFLICT(repo) DO UPDATE SET backfilled_ms = excluded.backfilled_ms`);
+  coverage.run(repo, "github", today - 180 * day);
+  if (title === "inventory") {
+    const origin = new URL(ORIGIN_URL);
+    coverage.run(`${origin.host}${origin.pathname.replace(/\.git$/, "")}`, "git", today - 180 * day);
+  }
   const merge = db.prepare(`INSERT INTO metric_merges
     (repo, unit_key, machine_id, project_id, pr_number, merged_ms, route, change_id, requested_ms, requested_basis, pr_created_ms, title, src)
     VALUES (?, ?, ?, ?, ?, ?, 'train', ?, ?, 'source', ?, ?, 'event')`);
