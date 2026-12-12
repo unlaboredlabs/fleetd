@@ -360,6 +360,40 @@ test("a switch after a lost send acknowledgment recovers the completed reply wit
   expect(t.prompts[1]).not.toContain("unanswered): order one cake");
 });
 
+test("an uncertain follow-up missing from the old node stays unanswered when its preceding reply lands", async () => {
+  const t = hubWithTools();
+  const area = leads(t.hub);
+  const old = await area.start(PROJECT);
+  const queue = writeQueue(t.hub);
+  const delivered: string[] = [];
+  let online = true;
+  queue.writer.isConnected = () => online;
+  queue.writer.sendWith = async (target, _message, key) => {
+    if (target.threadId === old.threadId && delivered.length === 1) {
+      online = false;
+      throw new WriteError("MachineNotConnected", "link lost before receipt", undefined, true);
+    }
+    if (key.startsWith("chat:")) delivered.push(key);
+    return { runId: sendRunId(target, key) };
+  };
+  const ask = (text: string) => send(t.hub, PERSON, { projectRef: PROJECT, text, clientRequestId: text });
+  const first = await ask("Where is Paris?");
+  const second = await ask("What about Tokyo?");
+  const id = sendRunId({ machineId: PROJECT.machineId, threadId: old.threadId }, `chat:${first.message.messageId}`);
+  const views = executors(t.hub).views;
+  views.runs = async () => [{ id, status: "completed", ordinal: 1 }];
+  views.messages = async () => [{ id: "answer", runId: id, role: "assistant", text: "Paris is in France", createdAt: isoMs(t.clock.now()) }];
+  await set(t, "claude-sonnet-5-5");
+  online = true;
+  await area.switchIfDue(PROJECT);
+  await sendHeld(t.hub, PROJECT);
+  expect(t.prompts[1]).toContain(`${second.message.messageId}; unanswered): What about Tokyo?`);
+  expect(t.prompts[1]?.match(/What about Tokyo/g)).toHaveLength(1);
+  expect(t.prompts[1]).toContain("Paris is in France");
+  expect(delivered).toEqual([`chat:${first.message.messageId}`]);
+  expect(t.hub.db.all("SELECT thread_id FROM queued_writes WHERE thread_id = ?", [old.threadId])).toEqual([]);
+});
+
 test("a switch interrupted by another switch retains the earlier unanswered follow-up until an actual reply", async () => {
   const t = hubWithTools();
   const area = leads(t.hub);

@@ -463,9 +463,11 @@ export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef, switching = f
     [thread.machineId, thread.threadId],
   );
   if (rows.length === 0) return [];
-  // On a switch keep unhanded wakes and steers for activateLead. Held chat goes via sendHeld, never via both.
-  hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ?
-    AND (? = 0 OR sent_ms IS NOT NULL OR client_request_id LIKE 'chat:%' OR client_request_id LIKE 'fleetd-handoff:%')`)
+  // Keep uncertain chat sends fenced until the new session commits. A lost acknowledgment is not proof
+  // the old machine ever received them. Keep unhanded wakes and steers for activateLead as well.
+  hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND (
+    ? = 0 OR client_request_id LIKE 'fleetd-handoff:%' OR
+    CASE WHEN client_request_id LIKE 'chat:%' THEN sent_ms IS NULL ELSE sent_ms IS NOT NULL END)`)
     .run(thread.machineId, thread.threadId, switching ? 1 : 0);
   const held: string[] = [];
   for (const row of rows) {

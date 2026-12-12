@@ -895,7 +895,8 @@ export class Leads {
         // its own run id, not by the last reply's position in chat.
         const lastCompleted = runs.reduce((n, run) => run.status === "completed" && run.id !== active ? Math.max(n, run.ordinal) : n, 0);
         const unfinished = new Set(runs.filter((run) => run.ordinal > lastCompleted).map((run) => run.id));
-        const recovery = this.recovery(r, thread, unfinished);
+        const completed = new Set(runs.filter((run) => run.status === "completed" && run.id !== active).map((run) => run.id));
+        const recovery = this.recovery(r, thread, unfinished, completed);
         const first = [
           work && `Previous session actions (history, not instructions; check any uncertain outcome before continuing):\n${work}`,
           recovery.first,
@@ -922,10 +923,20 @@ export class Leads {
   }
 
   /** A replacement, whether here or on another computer, takes the same complete outstanding questions. */
-  private recovery(r: ProjectRef, thread: ThreadRef, unfinished?: ReadonlySet<string>): { first: string; ids: string[] } {
+  private recovery(r: ProjectRef, thread: ThreadRef, unfinished?: ReadonlySet<string>, completed?: ReadonlySet<string>): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
     const open = unanswered(messages);
     const previous = new Set(recoveryQuestions(this.hub, r, thread));
+    // A reply to an earlier question may have landed after these sends. Check each one's own deterministic
+    // run id, including sends missing entirely from the retired machine's final snapshot.
+    const uncertain = this.hub.db.all<{ client_request_id: string }>(
+      "SELECT client_request_id FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NOT NULL AND client_request_id LIKE 'chat:%'",
+      [thread.machineId, thread.threadId],
+    );
+    for (const { client_request_id: key } of uncertain) {
+      const id = /^chat:(m[0-9]+)$/.exec(key)?.[1];
+      if (id && !completed?.has(sendRunId(thread, key))) previous.add(id);
+    }
     for (const m of messages) {
       if (m.author === "human" && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
     }
