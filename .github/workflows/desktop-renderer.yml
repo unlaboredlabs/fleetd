@@ -244,6 +244,8 @@ jobs:
             echo "::error::edge serves generation $held, not below this run's $GENERATION: not publishing; re-run all jobs, which takes a fresh generation"
             exit 1
           fi
+          # Nor once a run reserved a generation above this one: the tags outlast a renderer.json lost mid-upload.
+          .github/release/renderer-plan.sh latest "$GENERATION"
           archive="$(jq -r .file "$dir/payload.json")"
           gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$archive" --clobber
           gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/renderer.json" --clobber

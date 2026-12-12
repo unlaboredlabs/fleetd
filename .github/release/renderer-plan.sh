@@ -11,6 +11,10 @@
 #       desktop-page-<n> tag, taken by creating that tag at RELEASE_SHA. A tag that already exists (another run took
 #       the number) is read again and the next one tried; a number is never reused. A page that then doesn't go out
 #       leaves a gap, which the app doesn't mind: it takes only a page above the highest generation it took.
+#   renderer-plan.sh latest <generation>
+#       exits 0 when desktop-page-<generation> is the highest desktop-page tag and is at RELEASE_SHA: no run reserved
+#       a generation since, so none can have published above it. Run right before the upload: a re-run of only failed
+#       jobs keeps its first attempt's generation, and the tags last when edge's renderer.json doesn't.
 #
 # The version is the build number edge's next build takes (build-release.yml's plan: one past the highest
 # build-MINOR.* tag, or edge's own build when its tag is missing) with the same `+day.commit` metadata. Every build after
@@ -144,8 +148,21 @@ case "${1:-}" in
     echo "::error::couldn't take a generation in 5 tries; run it again" >&2
     exit 1
     ;;
+  latest)
+    generation="${2:?usage: renderer-plan.sh latest <generation>}"
+    if ! tags="$(git ls-remote --tags --refs origin 'refs/tags/desktop-page-*')"; then
+      echo "::error::couldn't list the desktop-page-* tags: not publishing; run it again" >&2
+      exit 1
+    fi
+    last="$(sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/desktop-page-\([1-9][0-9]\{0,14\}\)$|\1|p' <<< "$tags" | sort -n | tail -1)"
+    at="$(sed -n "s|^\([0-9a-f]*\)[[:space:]]*refs/tags/desktop-page-$generation\$|\1|p" <<< "$tags")"
+    if [ "${last:-}" != "$generation" ] || [ "$at" != "$RELEASE_SHA" ]; then
+      echo "::error::generation $generation isn't the newest reserved (desktop-page-${last:-none}): not publishing; re-run all jobs, which takes a fresh generation" >&2
+      exit 1
+    fi
+    ;;
   *)
-    echo "usage: renderer-plan.sh version | publishable <held renderer.json> | generation" >&2
+    echo "usage: renderer-plan.sh version | publishable <held renderer.json> | generation | latest <generation>" >&2
     exit 2
     ;;
 esac

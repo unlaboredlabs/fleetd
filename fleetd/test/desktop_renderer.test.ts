@@ -49,7 +49,8 @@ const minor = readFileSync(join(ROOT, ".github/release/minor"), "utf8").trim();
  * "diverged") and edge.yml's running builds (`running`, which it no longer asks), and origin holds the build tags
  * `tags` and the desktop-page-<n> tags `pages`. gh's refs API creates a tag in origin unless it is there already, or
  * (`taken`) another run creates it just before, or (`refused`) the token can't write. Its status, stdout and stderr, the
- * tags it asked gh to create (`created`) and the desktop-page tags origin holds after it (`after`).
+ * tags it asked gh to create (`created`) and the desktop-page tags origin holds after it (`after`). `release: "ONE"` runs
+ * it for the commit the tags are on instead of MINE.
  */
 function rendererPlan(
   args: string[],
@@ -62,7 +63,8 @@ function rendererPlan(
     pages = [],
     taken = [],
     refused = false,
-  }: { edge?: object; relations?: Record<string, string>; running?: string[]; tags?: number[]; held?: string; pages?: Array<number | string>; taken?: number[]; refused?: boolean },
+    release = MINE,
+  }: { edge?: object; relations?: Record<string, string>; running?: string[]; tags?: number[]; held?: string; pages?: Array<number | string>; taken?: number[]; refused?: boolean; release?: string },
 ): { status: number; out: string; log: string; created: string[]; after: string[] } {
   const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-renderer-plan-${Math.random().toString(36).slice(2)}`;
   const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" };
@@ -101,7 +103,7 @@ function rendererPlan(
   if (held !== undefined) writeFileSync(join(dir, "held.json"), JSON.stringify({ payload: JSON.stringify({ version: held }) }));
   const ran = Bun.spawnSync(["bash", join(ROOT, ".github/release/renderer-plan.sh"), ...args.map((a) => a.replace("$DIR", dir))], {
     cwd: dir,
-    env: { ...env, RELEASE_SHA: MINE, GITHUB_REPOSITORY: "o/r", GH_TOKEN: "x" },
+    env: { ...env, RELEASE_SHA: release.replace("ONE", one), GITHUB_REPOSITORY: "o/r", GH_TOKEN: "x" },
   });
   const created = readFileSync(join(dir, "created"), "utf8").split("\n").filter(Boolean);
   const after = run(["git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/desktop-page-*"])
@@ -192,6 +194,21 @@ test("each page main publishes takes a generation above every one before: the ne
   expect(refused.log).toContain("couldn't create the desktop-page-5 tag: gh: Resource not accessible by integration (HTTP 403)");
 });
 
+test("a page goes out only while its generation is the newest reserved, whatever edge's renderer.json says", () => {
+  const latest = (generation: number, o: Parameters<typeof rendererPlan>[1]) => rendererPlan(["latest", String(generation)], { release: "ONE", ...o });
+  // The first page, and a page whose generation the run before it left a gap below.
+  expect(latest(1, { pages: [1] }).status).toBe(0);
+  expect(latest(5, { pages: [3, 5] }).status).toBe(0);
+  // A re-run of only failed jobs still holds 2 while later runs reserved 3 and 4 (and may have published them, their
+  // renderer.json since lost to a failed upload): it doesn't go out.
+  const stale = latest(2, { pages: [2, 3, 4] });
+  expect(stale.status).toBe(1);
+  expect(stale.log).toContain("generation 2 isn't the newest reserved (desktop-page-4)");
+  // The newest tag, but another commit's.
+  expect(latest(5, { pages: [5], release: MINE }).status).toBe(1);
+  expect(latest(5, { pages: [] }).status).toBe(1);
+});
+
 test("main publishes only a sequenced page, its generation taken where nothing of npm's runs", () => {
   const w = yaml("desktop-renderer.yml");
   const sequence = w.jobs.sequence;
@@ -213,6 +230,9 @@ test("main publishes only a sequenced page, its generation taken where nothing o
   const guard = run.indexOf('if [ "$generation" != "$GENERATION" ]');
   expect(guard).toBeGreaterThan(run.indexOf("renderer-plan.sh publishable"));
   expect(guard).toBeLessThan(run.indexOf("gh release upload"));
+  const latest = run.indexOf('.github/release/renderer-plan.sh latest "$GENERATION"');
+  expect(latest).toBeGreaterThan(guard);
+  expect(latest).toBeLessThan(run.indexOf("gh release upload"));
 });
 
 test("the publish refuses a page that isn't this run's generation and commit, or not above the page edge serves", () => {
