@@ -62,6 +62,7 @@ export const SERVER_NAME = "fleetd";
 /** What a person must do before a tool's call takes effect, by tool; a tool missing here needs nothing. */
 export const HUMAN: Record<string, string> = {
   request_secret: "The human enters the value in chat; you see only its fingerprint.",
+  gated_task_run: "A human approves the exact command, computer and folder in chat.",
   gated_run: "A human approves the exact command in chat before the node runs it.",
   request_secure_input: "The person enters the value in a sealed field; a 1Password field fills with no ask.",
   request_sign_in: "The person signs in through a secure form in chat; a login in the vault fills with no ask.",

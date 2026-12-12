@@ -183,6 +183,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
       else if (allowed !== undefined) site = host;
     }
   }
+  if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if (decided) {
     await answerByRule(a, machine, threadId, prompt, decided);
     return;
@@ -195,7 +196,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     ...(site !== undefined ? { site } : {}),
   };
   // What the person approved anyway after the checker blocked it runs once, when the project asks again.
-  if (!unshown && approvedAnyway(a, project, action)) {
+  if (!unshown && approvedAnyway(a, project, threadId, action)) {
     await answerByRule(a, machine, threadId, prompt, ALLOW);
     return;
   }
@@ -215,6 +216,7 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     return;
   }
   const settings = unshown ? undefined : await hooks.approvalSettings(project);
+  if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if (!alone && settings?.mode === "yolo") {
     // YOLO skips the checker and every ask, never the floors.
     const refused = floored();
@@ -306,7 +308,7 @@ async function go(
   reason?: string,
 ): Promise<void> {
   if (!(await answerByRule(a, machine, threadId, prompt, ALLOW))) return;
-  if (action.site !== undefined) await a.deps.hooks.allowSite(project, action.site, by);
+  if (action.site !== undefined && a.deps.hub.promptCurrent?.(project, threadId) !== false) await a.deps.hooks.allowSite(project, action.site, by);
   await a.deps.hooks.autoApproved(project, action, by, reason);
 }
 
@@ -325,7 +327,7 @@ async function checked(
   verdict: Checked,
 ): Promise<void> {
   const still = await a.deps.nodes.pendingPermission(machine, threadId);
-  if (still?.requestId !== prompt.requestId) return;
+  if (still?.requestId !== prompt.requestId || a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if ("publicRead" in verdict) {
     await answerByRule(a, machine, threadId, prompt, ALLOW);
     return;
@@ -344,14 +346,14 @@ async function checked(
 }
 
 /** Whether the person approved exactly this call anyway after the checker blocked it, and it hasn't run since. */
-function approvedAnyway(a: Approvals, project: ProjectRef, action: Action): boolean {
+function approvedAnyway(a: Approvals, project: ProjectRef, threadId: string, action: Action): boolean {
   const same = JSON.stringify(action.input);
   const r = a
     .listQuiet({ states: ["approved"], kind: "approval" })
     .find(
       (r) =>
         sameProject(projectOf(r), project) &&
-        !!r.permission &&
+        r.permission?.threadId === threadId &&
         blocked(r.permission) &&
         r.permission.toolName === action.tool &&
         r.permission.input !== undefined &&
@@ -397,6 +399,7 @@ async function file(
       prompt.toolName === CONFIRM_TOOL && typeof shot === "string" && /^F[1-9][0-9]*$/.test(shot) && (await a.deps.hooks.ownImage(project, shot))
         ? shot
         : undefined;
+    if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
     const now = a.deps.clock.now();
     try {
       a.create({
@@ -487,6 +490,8 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   const machine = a.deps.hub.threadMachine?.(project, p.threadId) ?? project.machineId;
   const by = r.answeredBy ?? "a person";
   const allow = r.state === "approved";
+  const current = () => a.deps.hub.promptCurrent?.(project, p.threadId) !== false;
+  if (!current()) return;
   // Its prompt was refused already: approved anyway, the project hears so and runs exactly this input once when it asks
   // again; kept blocked, nothing changes.
   if (blocked(p)) {
@@ -498,7 +503,6 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
     }
     return;
   }
-  if (allow && p.site !== undefined) await a.deps.hooks.allowSite(project, p.site, by);
   const decision: PermissionDecision = allow
     ? { behavior: "allow" }
     : deny(`${by} said no (${r.requestId})${said !== undefined ? `: ${said}` : ""}`);
@@ -510,11 +514,15 @@ export async function answerPrompt(a: Approvals, r: HumanRequest, said: string |
   } catch (e) {
     const reason = (e as { reason?: string }).reason;
     const message = e instanceof Error ? e.message : String(e);
-    if (allow && reason === "offline") {
+    if (allow && reason === "offline" && current()) {
       a.quietly(() => a.reopen(r.requestId, `not delivered: ${message}; approve it again once ${machine} is online`));
       return;
     }
     evidence = `not delivered to ${machine}: ${message}`;
+    a.quietly(() => a.note(r.requestId, evidence));
+    return;
   }
   a.quietly(() => a.note(r.requestId, evidence));
+  // Don't persist a site grant for a prompt the retired runner never accepted.
+  if (allow && p.site !== undefined && current()) await a.deps.hooks.allowSite(project, p.site, by);
 }

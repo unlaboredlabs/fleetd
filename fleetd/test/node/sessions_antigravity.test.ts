@@ -286,6 +286,25 @@ test("a turn agy ends on its network notice (its tries at the endpoint ran out) 
   }
 });
 
+test("Google keeps the earlier input when a boundary steer continues its turn, not after Send Now", async () => {
+  const sessionId = "devbox-steers";
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hang", runId: "first", role: "lead", profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    await until("the first turn", () => summary(sessionId)?.latestRun?.status === "running");
+    await ok("send", { sessionId, runId: "step", mode: "boundary", text: "hang" });
+    await until("the boundary steer", () => summary(sessionId)?.activeRunId === "step" && summary(sessionId)?.latestRun?.status === "running");
+    expect(service.store.runs(sessionId)[0]).toMatchObject({ end: "superseded", supersededBy: "step" });
+    expect(summary(sessionId)?.turnRunIds).toEqual(["first", "step"]);
+    await ok("send", { sessionId, runId: "fresh", mode: "now", text: "hang" });
+    await until("the fresh turn", () => summary(sessionId)?.activeRunId === "fresh" && summary(sessionId)?.latestRun?.status === "running");
+    expect(summary(sessionId)?.turnRunIds ?? [summary(sessionId)?.activeRunId]).toEqual(["fresh"]);
+  } finally {
+    await ok("stop", { sessionId });
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
 test("a run queued behind a waiting permission is preserved when the session dies or the watchdog interrupts it, and not after a person's Stop", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   const prompts = () =>
@@ -312,6 +331,7 @@ test("a run queued behind a waiting permission is preserved when the session die
       effort: "high",
     });
     await until("waiting permission on q-die", () => summary("q-die")?.status === "waiting" && summary("q-die")?.pendingPermission?.requestId);
+    expect(summary("q-die")?.leadModel).toBe("gemini-4-neon");
     const sent2 = await ok("send", { sessionId: "q-die", runId: "r2", text: "sign in again is broken" });
     expect(sent2).toMatchObject({ kind: "sent", queued: true });
     const pid = service.store.session("q-die")?.local.pid;

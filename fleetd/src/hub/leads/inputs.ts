@@ -9,7 +9,7 @@ import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
 // carrying a confirmed automation's standing instructions.
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[] } | { kind: "unknown" };
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[] } | { kind: "unknown"; unanswered?: string[] };
 export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
@@ -22,6 +22,27 @@ export function bindInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: str
     .run(r.machineId, r.projectId, thread.machineId, thread.threadId, runId, JSON.stringify(input));
 }
 
+/** Copy only a dispatch the offline queue never handed to a runner. A recap or a partial/mixed turn is not proof
+ * that a person authorized a new call. Never infer a requester from the text. */
+export function moveInput(hub: Hub, r: ProjectRef, from: ThreadRef, prior: string, to: ThreadRef, next: string): void {
+  const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+    WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+    [r.machineId, r.projectId, from.machineId, from.threadId, prior])[0];
+  if (row) bindInput(hub, r, to, next, JSON.parse(row.input) as LeadInput);
+}
+
+/** Outstanding questions passed to this session by a prior handoff. These IDs describe recovery work only, never
+ * authority. Once the session has posted a reply the normal chat tail determines what still waits. */
+export function recoveryQuestions(hub: Hub, r: ProjectRef, thread: ThreadRef): string[] {
+  const row = hub.db.all<{ ids: string }>(`SELECT json_extract(input, '$.unanswered') AS ids FROM lead_run_inputs
+    WHERE machine_id = ?1 AND project_id = ?2 AND thread_machine = ?3 AND thread_id = ?4
+      AND json_extract(input, '$.kind') = 'unknown' AND json_type(input, '$.unanswered') = 'array'
+      AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+        AND substr(source, 1, length(?5)) = ?5 AND json_extract(data, '$.state') = 'final') LIMIT 1`,
+    [r.machineId, r.projectId, thread.machineId, thread.threadId, `lead:${thread.threadId}:`])[0];
+  return row ? JSON.parse(row.ids) as string[] : [];
+}
+
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
 export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
@@ -32,7 +53,9 @@ export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
 /** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
 export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
   const unknown = { kind: "unknown" } as const;
-  const lead = new LeadRecords(hub.db).leadGet(r);
+  const records = new LeadRecords(hub.db);
+  if (records.handingOff(r)) return unknown;
+  const lead = records.leadGet(r);
   if (!lead || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
   const thread = threadOf(lead);
   const active = executors(hub).synchronizedThread(thread);

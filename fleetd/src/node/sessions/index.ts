@@ -19,7 +19,7 @@ import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
-import { peerSession, type PeerSession } from "../lead/peer.ts";
+import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
@@ -714,13 +714,18 @@ export class SessionService {
     return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
   }
 
+  #keepUnsent(c: Change, run: RunInfo, text: string): void {
+    const local = c.row.local;
+    const prior = local.unsent?.length ? local.unsentRunIds : [];
+    local.unsentRunIds = !prior || run.carriedRunIds === null ? null : [...prior, ...(run.carriedRunIds ?? []), run.id];
+    (local.unsent ??= []).push(text);
+    c.steers.hold(run.id);
+  }
+
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
     const text = this.#unreadInput(id, run.id);
-    if (text) {
-      c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
-      c.steers.hold(run.id);
-    }
+    if (text) this.#keepUnsent(c, run, text);
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -779,7 +784,12 @@ export class SessionService {
   /** Which session a process calling the node's socket runs in. */
   peerSession(pid: number): PeerSession {
     const roots = new Map<number, string>();
-    for (const [id, live] of this.#live) roots.set(live.pid, id);
+    for (const [id, live] of this.#live) {
+      // A host's own Monitor asks on behalf of its session. Match the exact registered host and its
+      // live child, not other descendants of that host or a pid supplied in the frame.
+      if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id };
+      roots.set(live.pid, id);
+    }
     return peerSession(pid, roots);
   }
 
@@ -1098,9 +1108,9 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const queued = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer);
-          const sendNow = answered && queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
-          return { kind: "sent", runId: c.runId, queued, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer);
+          const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
+          return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
           this.#sendNowWaiters.delete(c.runId);
         }
@@ -1597,7 +1607,10 @@ export class SessionService {
       row.local.setupPending = true;
     }
     // Started ahead of its first turn: no run, and claude gets the prompt with the first send.
-    if (launch.ahead) row.local.unsent = [prompt];
+    if (launch.ahead) {
+      row.local.unsent = [prompt];
+      row.local.unsentRunIds = [];
+    }
     if (launch.restore) {
       const file = claude.sessionFile(row.local.configDir, cwd, id);
       if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
@@ -1652,25 +1665,30 @@ export class SessionService {
     return this.update(id, (c) => {
       if (c.runs.some((r) => r.id === runId)) return false;
       const queued = c.runs.some((r) => isActive(r.status));
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
+      const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       return true;
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<boolean> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<{ queued: boolean; differentText?: true }> {
     if (this.store.session(id)?.local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
       const queued = c.runs.some((r) => isActive(r.status));
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
+      const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       return { queued };
     });
-    if ("again" in recorded) return recorded.again;
+    if ("again" in recorded) {
+      const same = this.store.message(id, runId)?.text === text;
+      return { queued: recorded.again, ...(same ? {} : { differentText: true }) };
+    }
     if (!recorded.queued) {
       this.#takeNewTools(id, runId);
       this.#closeSignedOut(id);
@@ -1687,13 +1705,13 @@ export class SessionService {
           this.#failRun(id, runId, "other", why);
         }
       });
-      return recorded.queued;
+      return recorded;
     }
     // Setup is due (the node stopped before it ended): it runs again first, and the message goes once it has ended.
     const due = this.#setupDue(id);
     if (!recorded.queued && due) {
       this.#setUpThenSend(id, runId, text, mode, due);
-      return recorded.queued;
+      return recorded;
     }
     const row = this.store.session(id);
     // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
@@ -1720,7 +1738,7 @@ export class SessionService {
         () => end(true),
         () => end(false),
       );
-      return recorded.queued;
+      return recorded;
     }
     // A start that first installs its agent program on this machine (the first Claude, Antigravity or OpenAI session
     // since it joined without it) says so while it does, as a hosted start says its steps.
@@ -1731,10 +1749,10 @@ export class SessionService {
         () => end(true),
         () => end(false),
       );
-      return recorded.queued;
+      return recorded;
     }
     await send();
-    return recorded.queued;
+    return recorded;
   }
 
   /** What a local start of `model` in the checkout `cwd` installs first, by name: its agent program, and gh for a
@@ -1839,10 +1857,7 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls !== "sandbox") return;
-        if (text) {
-          c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
-          c.steers.hold(run.id);
-        }
+        if (text) this.#keepUnsent(c, run, text);
         if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
@@ -1852,6 +1867,7 @@ export class SessionService {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
     const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
+    if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     live.lastActive = Date.now();
     if (alias) {
       live.aliases.set(alias[0], alias[1]);
@@ -1865,6 +1881,15 @@ export class SessionService {
     const unsent = this.store.session(id)?.local.unsent ?? [];
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
+    // Record provenance before handoff: a replacement node can adopt the host immediately after send.
+    if (unsent.length) {
+      this.update(id, (c) => {
+        const run = c.runs.find((r) => r.id === runId);
+        if (!run) throw notFound(`no run ${runId}`);
+        const prior = c.row.local.unsentRunIds;
+        run.carriedRunIds = !prior || run.carriedRunIds === null ? null : [...new Set([...prior, ...(run.carriedRunIds ?? [])])];
+      });
+    }
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
     if (unsent.length) {
       this.update(id, (c) => {
@@ -1872,6 +1897,7 @@ export class SessionService {
         const text = [...unsent, command.Send.text].join("\n\n");
         c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
         delete c.row.local.unsent;
+        delete c.row.local.unsentRunIds;
       });
     }
   }
@@ -1898,6 +1924,7 @@ export class SessionService {
 
   /** `ahead`: started with no send (`SessionLaunch.ahead`), so its note waits with the launch's prompt for the first. */
   async #spawn(id: string, stages: Stages, ahead = false): Promise<[Live, string | undefined]> {
+    if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const current = this.#live.get(id);
     if (current && !current.closing) return [current, undefined];
     if (current) {
@@ -2012,6 +2039,11 @@ export class SessionService {
     stages.done("session host");
     // A send may have queued during startup. Commit only this spawn's fields onto the current row.
     const latest = this.#session(id);
+    // A replacement may have retired this thread while its program installed or its box started.
+    if (latest.local.superseded) {
+      link.send(shutdown(0));
+      throw invalid(`session ${id} was superseded by a newer thread`);
+    }
     latest.local.started = true;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
@@ -2037,7 +2069,10 @@ export class SessionService {
     }
     stages.end();
     if (ahead && note) {
-      this.update(id, (c) => void (c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])]));
+      this.update(id, (c) => {
+        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
+        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
+      });
       return [live, undefined];
     }
     return [live, note];
@@ -2453,6 +2488,17 @@ export class SessionService {
             live.link.applied++;
             live.markExited();
             return;
+          case "Init": {
+            const { local, summary } = this.#session(id);
+            if (local.role !== "lead" && local.role !== "assistant") break;
+            const model = summary.model;
+            const expected = antigravity.agyModel(model) ?? codex.codexModel(model) ?? model;
+            // ACP speaks bare model ids. Keep the provider prefix from the session when they match.
+            if (body.model) this.update(id, (c) => {
+              c.row.summary.leadModel = body.model === expected ? model : body.model;
+            });
+            break;
+          }
           case "RunStarted": {
             const started = this.#resolve(live, body.run_id);
             runId = started;
@@ -2603,7 +2649,7 @@ export class SessionService {
             break;
           }
           default:
-            // Init, Queued: nothing to apply.
+            // Queued: nothing to apply.
             break;
         }
       } catch (error) {
@@ -2617,6 +2663,7 @@ export class SessionService {
   }
 
   #permission(id: string, live: Live, requestId: string, toolName: string, input: unknown, summary: string, runId: string | undefined): void {
+    if (this.#session(id).local.superseded) return;
     const decision = this.update(id, (c) => {
       const decision = state.autoAnswer(c.row.summary.runtimeMode, !!c.row.local.allowedOnly, toolName, input);
       this.#putItem(c, {
@@ -3276,7 +3323,7 @@ export class SessionService {
    * new process, and says so (`modelRefused`). */
   #fallBack(id: string, live: Live, runId: string, failure: NonNullable<RunInfo["failure"]>, unread: boolean): boolean {
     const row = this.store.session(id);
-    if (!row) return false;
+    if (!row || row.local.role === "lead" || row.local.role === "assistant") return false;
     if (codex.codexModel(row.summary.model) !== undefined) return false;
     const refused = state.isModelRefused(failure, row.summary.model);
     if (!refused || !row.local.profile || row.local.exactReview) return false;
@@ -3546,6 +3593,7 @@ export class SessionService {
     if (superseded && !row.local.superseded) {
       this.update(id, (c) => {
         c.row.local.superseded = true;
+        this.#cancelPending(c);
       });
     }
     const live = this.#live.get(id);
@@ -3603,7 +3651,7 @@ export class SessionService {
 
   async #answer(id: string, requestId: string, decision: unknown, by: string | undefined): Promise<SessionOutput> {
     const row = this.#session(id);
-    if (row.summary.pendingPermission?.requestId !== requestId) throw notFound(`no permission request ${requestId} is waiting in session ${id}`);
+    if (row.local.superseded || row.summary.pendingPermission?.requestId !== requestId) throw notFound(`no permission request ${requestId} is waiting in session ${id}`);
     const live = this.#live.get(id);
     if (!live || !live.link.send({ Answer: { request_id: requestId, decision, by: by ?? null } })) throw notFound("the run that asked has ended");
     this.update(id, (c) => {

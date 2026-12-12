@@ -29,6 +29,20 @@ describe("approvals", () => {
     expect(out.map((r) => r.requestId)).toEqual(["r1", "r2"]);
   });
 
+  it("shows the linked computer, unshortened folder and whole command even past the clipped summary", () => {
+    const argv = ["echo", "a".repeat(520), "last"];
+    const cwd = "/home/devbox/work/writer";
+    const view = approvalView({
+      ...asked("Q1"), text: `Run echo ${argv[1]}`.slice(0, 500),
+      taskGated: { taskId: "T4", machineId: "devbox", machineName: "Build computer", confirmationId: "this-card", argv, cwd, class: "credential", reason: "Check", timeoutSec: 60 },
+    }, "Shop");
+    const visible = view.fields.filter((f) => !f.more);
+    expect(visible).toContainEqual(expect.objectContaining({ label: "On", value: "Build computer (devbox)" }));
+    expect(visible).toContainEqual(expect.objectContaining({ label: "In", value: cwd }));
+    expect(visible).toContainEqual(expect.objectContaining({ label: "Command", value: argv.join(" "), words: argv }));
+    expect(view.fields.some((f) => f.label === "Asked")).toBe(false);
+  });
+
   it("shows a multi-line command on its lines, warning only of a break that can hide or redraw text", () => {
     const script = (s: string): HumanRequest => ({ ...asked("r1"), gated: { argv: ["sh", "-c", s], class: "irreversible", reason: "Tag the release", timeoutSec: 60, cwd: "/srv/app" } });
     const plain = approvalView(script("set -e\ngit fetch origin\ngit push origin v2.4.0"), "storefront");

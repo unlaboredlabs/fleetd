@@ -190,13 +190,12 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     }
     await endRemovedRepos(hub).catch((error) => console.warn("repo removal failed:", error));
   });
-  // After a restart from Settings, the leads marked for a profile switch start again on their current profile: now
-  // when idle on a linked machine, else once their machine is back or their turn has ended.
-  const switchLeads = async (machineId?: string) => {
+  // Resume durable handoffs at startup and when a computer reconnects, independently for each bot.
+  const switchLeads = (machineId?: string) => {
     for (const r of area.records.leadsSwitchDue()) {
       const lead = area.records.leadGet(r);
       if (machineId !== undefined && (lead ? threadMachineOf(lead) : r.machineId) !== machineId) continue;
-      await switchLead(r);
+      void switchLead(r);
     }
   };
   const switchLead = (r: ProjectRef) =>
@@ -204,7 +203,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       () => undefined,
       (error) => console.info(`lead profile switch: ${r.projectId} on ${r.machineId} waits: ${error instanceof Error ? error.message : String(error)}`),
     );
-  void switchLeads();
+  switchLeads();
   const sleep = o.sleep ?? hubSleep(hub);
   // Track already-offline machines at hub start and check failover once online machines link.
   for (const m of store(hub).machinesList()) {
@@ -215,11 +214,11 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     if (e.machineId === undefined) return;
     area.noteMachineOnline(e.machineId);
     await stopOrphans(hub, e.machineId).catch((error) => console.warn("leads: orphan stop failed:", error));
+    switchLeads(e.machineId);
     await area.checkFailover().catch((error) => console.warn("leads: failover catch-up failed:", error));
     await area.startWaiting(e.machineId).catch((error) => console.warn("waiting orders: leads not started:", error));
     // A new bot's intro held until a machine could run Claude (projects/intro.ts).
     await resumeIntros(hub, e.machineId).catch((error) => console.warn("intros: not started:", error));
-    await switchLeads(e.machineId);
   });
   // A machine goes offline: if already removed, move immediately; else wait `moveAfterMs` (2 min), then move any leads still on it.
   follow(hub, ["machine.offline"], (e) => {
@@ -292,6 +291,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     if (e.machineId !== undefined && e.threadId !== undefined) {
       const matched = area.records.leadsList().find((l) => threadMachineOf(l) === e.machineId && l.threadId === e.threadId);
+      if (matched && area.records.handingOff(matched.projectRef)) return;
+      if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }
     const found = end(e, area.records.leadsList());

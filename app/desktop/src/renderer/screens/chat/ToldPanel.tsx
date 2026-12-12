@@ -68,8 +68,7 @@ function Body({ prompt, registry, who }: { prompt: SessionPrompt; registry: read
         </div>
       ) : null}
       <Text size="xs" tone="quiet">
-        Its later messages (start-up notes, review findings, nudges) come from these same texts. A change reaches it only
-        when it starts again: a lead at its next restart, a task at its next attempt.
+        Changes to your instructions apply from the next turn. Changes to built-in prompts apply when a lead restarts or a task starts a new attempt.
       </Text>
 
       <div className={s.section}>

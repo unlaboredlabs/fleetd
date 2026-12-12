@@ -152,9 +152,15 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // Only the open panel's project has its checklist mounted.
   if (type === "checklist.changed") out.push(forProject("checklist_get"));
   if (type === "skills.changed") out.push(forProject("skills_list"));
-  // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's Restart lead goes once its lead
-  // started again (ai_picks_get's leadRestarting). Older apps' profile lists follow the same changes.
+  // Leads' and Agents' picks, the workspace's or a bot's, show on every device; a bot's lead switching to its pick ends
+  // once its lead started again (ai_picks_get's leadRestarting, leadRunning). Older apps' profile lists follow the same changes.
   if (type === "ai_picks.changed" || type === "lead.started") out.push({ tool: "ai_picks_get" });
+  // A bot's lead that fails after it started (its model refused mid-chat) has the hub say so (leadSwitchError) with no
+  // ai_picks.changed, and nothing is switching to read again for; a turn that completes clears it. That bot's only.
+  // After failover the thread names its new computer and checkout. The reply names the original bot, which
+  // owns the cached picker. A compact event can omit the author; don't miss recovery in that case either.
+  const reply = type === "chat.message" && (dataField(event, "author") ?? "lead") === "lead" && dataField(event, "state") !== "streaming";
+  if ((type === "thread.failed" || type === "thread.completed" || reply) && pWhere !== undefined) out.push(forProject("ai_picks_get"));
   // A model switched on or off, or a model ID added, in Settings › AI: its lists, and the menus that offer them.
   if (type === "ai_models.changed") out.push({ tool: "ai_models_get" }, { tool: "ai_picks_get" });
   if (type === "lead.started" || type === "project.settings" || type === "ai_picks.changed") out.push({ tool: "profiles_list" });
