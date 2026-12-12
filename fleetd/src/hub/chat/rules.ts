@@ -53,6 +53,8 @@ export type NewMessage = {
   item?: ChatItem;
   history?: ChatHistorySource;
   remembered?: RememberedItem;
+  /** A lead `reply`: the person's messages it answers, when its words name none of them (calls.ts). */
+  addressed?: string[];
   /** A line that ends the wait on the person's newest message: no reply to it (chat/unanswered.ts), or Stop. */
   endsWait?: true;
   memoryRefreshed?: MemoryRefreshed;
@@ -81,7 +83,17 @@ export type NewMessage = {
   createdMs?: number;
   /** Flagged for the person's look as it is added. */
   nudge?: string;
+  /**
+   * A lead reply's: where the person's message stood when the turn that wrote it did, from the lead's own runs:
+   * `waiting` when its send hadn't reached that turn yet, `earlier` when it ran in an earlier turn, `in` when its run
+   * says it was in that turn, undefined when nothing says (read as in it). `bound` names the other runs its dispatch
+   * went in by (a fresh session's launch). Read as the reply lands, never stored.
+   */
+  reach?: (person: ChatMessage, bound?: string[]) => Reach;
 };
+
+/** Where a person's message stood when a lead turn wrote a reply (`NewMessage.reach`). */
+export type Reach = "waiting" | "earlier" | "in" | undefined;
 
 /** `s` cut to `max` UTF-16 units, never splitting a surrogate pair (executor/shell_mapper.rs `js_take`). */
 export function jsTake(s: string, max: number): string {
@@ -123,6 +135,9 @@ export function serialize(m: ChatMessage): string {
     "history",
     "parts",
     "answers",
+    "addressed",
+    "interrupted",
+    "interruptedSaid",
     "remembered",
     "endsWait",
     "memoryRefreshed",
