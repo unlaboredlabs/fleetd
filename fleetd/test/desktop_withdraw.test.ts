@@ -150,6 +150,16 @@ test("an upload that fails after deleting the list loses no withdrawal: the next
   const again = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") } });
   expect(again.out).toContain("starting from that");
   expect([again.status, again.list]).toEqual([0, { withdrawn: [a, b], floor: 0 }]);
+  // Starting from the copy, it's never put up again over itself: a second failed upload leaves it where it was.
+  expect(again.uploads).toEqual([expect.stringMatching(/\/renderer-withdrawn\.json --clobber$/u)]);
+  const keptBreaks = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") }, broken: "renderer-withdrawn-kept.json" });
+  expect([keptBreaks.status, keptBreaks.list]).toEqual([0, { withdrawn: [a, b], floor: 0 }]);
+  const twice = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(left, "utf8") }, broken: "renderer-withdrawn.json" });
+  expect(twice.status).toBe(1);
+  const still = join(TMP, `run-${String(runs - 1)}`, "edge", "renderer-withdrawn-kept.json");
+  expect(verifyWithdrawn(JSON.parse(readFileSync(still, "utf8")), KEY.cert)).toEqual({ withdrawn: [a], floor: 0 });
+  const after = withdraw(b, { edge: { "renderer-withdrawn-kept.json": readFileSync(still, "utf8") } });
+  expect([after.status, after.list]).toEqual([0, { withdrawn: [a, b], floor: 0 }]);
   // A copy edge doesn't answer for, with no list, stops as the list does; one that doesn't verify too.
   expect(withdraw(c, { codes: { "renderer-withdrawn-kept.json": "503" } })).toMatchObject({ status: 1, uploads: [] });
   expect(withdraw(c, { edge: { "renderer-withdrawn-kept.json": signed({ withdrawn: [a], floor: 0 }, OTHER.key) } })).toMatchObject({ status: 1, uploads: [] });

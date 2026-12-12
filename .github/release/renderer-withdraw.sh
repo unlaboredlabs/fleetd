@@ -83,8 +83,9 @@ fi
 mkdir -p "$work/out"
 node "$root/app/desktop/scripts/renderer-bundle.ts" sign-withdrawn "$work/list.json" "$work/out/renderer-withdrawn.json"
 "${tool[@]}" check "$work/out/renderer-withdrawn.json" "$work/list.json"
-if [ -n "$held" ]; then
-  # The held list (verified by merge above), kept before the upload deletes it.
+if [ "$held" = "$work/renderer-withdrawn.json" ]; then
+  # The held list (verified by merge above), kept before the upload deletes it. One read from the copy is on edge
+  # already, and the only one there: never put up again over itself, which deletes it first.
   mkdir -p "$work/keep"
   cp "$held" "$work/keep/$kept"
   gh release upload edge -R "$GITHUB_REPOSITORY" "$work/keep/$kept" --clobber
