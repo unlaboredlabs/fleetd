@@ -419,6 +419,30 @@ describe("a withdrawal", () => {
     expect(t.open().hot.version()).toBeNull();
   });
 
+  it("keeps a once-good page it withdrew from being the way back when a later page fails, offline too", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const good = bundle("0.9.233+20261212.aaaaaaa", "good", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, good);
+    const next = bundle("0.9.234+20261212.bbbbbbb", "broken", CONTRACT, { generation: 2 });
+    t.publish(next);
+    await hot.check();
+    // The good page is withdrawn while the next one is on trial: the windows stay on the next one.
+    withdraw(t, [good.payload.sha256]);
+    await hot.check();
+    expect(hot.version()).toBe(next.payload.version);
+    hot.pageStarted(2);
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    expect(store.state.good).toEqual([]);
+    // Reopened offline: still the app's own page, not the withdrawn one still on disk.
+    t.feed.online = false;
+    const again = t.open();
+    await again.hot.check();
+    expect(again.hot.version()).toBeNull();
+    expect(await again.hot.serve("app://fleetd/index.html")).toBeNull();
+  });
+
   it("raises the generation a page must pass to its floor", async () => {
     const t = setup();
     const { hot, store } = t.open();
