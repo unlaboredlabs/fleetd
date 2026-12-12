@@ -2690,6 +2690,7 @@ export class Tasks {
       }
       return true;
     } finally {
+      slots(this.hub).invalidateCheckout(current.threadRef);
       this.removing.delete(taskId);
       if (this.tryDb(() => this.get(taskId))?.state === "queued") this.retryLater();
     }

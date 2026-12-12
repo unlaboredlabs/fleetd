@@ -347,7 +347,7 @@ test("a writer whose worktree was removed after the last heartbeat needs room to
   }
 });
 
-test("a follow-up queued during removal cannot reuse the checkout when a competing slot frees", async () => {
+test.each(["success", "branch deletion failure"])("a follow-up queued during removal cannot reuse the checkout when a competing slot frees: %s", async (outcome) => {
   const kit = tasksKit();
   const gate = Promise.withResolvers<void>();
   try {
@@ -364,6 +364,7 @@ test("a follow-up queued during removal cannot reuse the checkout when a competi
     kit.ports.removeWorktree = async (thread) => {
       await gate.promise;
       await remove(thread);
+      if (outcome === "branch deletion failure") throw new Error("git branch -D failed: cannot lock ref");
     };
     kit.thread("pr.merged", "s1", { taskId: writer.taskId });
     await kit.t.sweep();
@@ -376,7 +377,7 @@ test("a follow-up queued during removal cannot reuse the checkout when a competi
     await kit.t.startsRecorded();
     expect(kit.ports.sends).toHaveLength(0);
     expect(kit.t.get(writer.taskId)?.queuedReason).toMatch(/^disk:/);
-    expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, writer.taskId)).toBe(true);
+    expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, writer.taskId)).toBe(outcome === "success");
   } finally {
     gate.resolve();
     kit.hub.shutdown.abort();

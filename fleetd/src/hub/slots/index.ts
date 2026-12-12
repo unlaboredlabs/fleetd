@@ -373,6 +373,10 @@ export class Slots {
     });
   }
 
+  invalidateCheckout(thread: ThreadRef): void {
+    this.board.invalidateCheckout(thread.machineId, thread.threadId);
+  }
+
   /** The holder is done: drops its slot or its queued request, then re-evaluates the queue. */
   release(holder: string): void {
     this.locked((b) => [undefined, b.release(holder)]);

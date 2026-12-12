@@ -179,6 +179,7 @@ export class Board {
   private claims_: Claim[];
   /** Same-machine sends waiting to reclaim a released slot. Not a binding until the grant. */
   private readonly continuing = new WeakMap<Claim, string>();
+  private readonly uncertainCheckouts = new WeakMap<Machine, Set<string>>();
   /** A reservation lasts until a disk sample covers its live local thread, or SETTLE_MS for older nodes. */
   private starts: [holder: string, machine: MachineId, granted: number, seenThread?: string][] = [];
   /** When each project's held slots last changed. In memory only. */
@@ -579,6 +580,7 @@ export class Board {
       freed = Object.entries(was).some(([thread, at]) => places[thread] !== at);
       if (Object.keys(places).length) m.places = { ...places };
       else delete m.places;
+      this.uncertainCheckouts.delete(m);
       m.placesAt = this.nowMs;
       if (trouble.length) m.trouble = trouble.map((t) => ({ ...t }));
       else delete m.trouble;
@@ -798,12 +800,20 @@ export class Board {
     return Math.abs(this.nowMs - at) <= HEARTBEAT_TIMEOUT_SECS * 1000;
   }
 
+  invalidateCheckout(machineId: MachineId, threadId: string): void {
+    const machine = this.machine(machineId);
+    if (machine?.places?.[threadId] === undefined) return;
+    const threads = this.uncertainCheckouts.get(machine) ?? new Set<string>();
+    this.uncertainCheckouts.set(machine, threads.add(threadId));
+  }
+
   /** A released claim has no binding left. Try a live continuation in place; a dormant thread may need its
    * removed worktree rebuilt. Check again on every evaluation, including when another holder frees a slot. */
   private candidate(c: Claim): Claim {
     const threadId = this.continuing.get(c);
     if (threadId === undefined || c.threadId !== undefined) return c;
     const m = this.machine(claimMachine(c));
+    if (m && this.uncertainCheckouts.get(m)?.has(threadId)) return c;
     return m?.reportedAt !== undefined && this.freshReport(m.reportedAt) && m.places?.[threadId] !== undefined ? { ...c, threadId } : c;
   }
 
