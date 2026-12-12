@@ -10,9 +10,10 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "./index.ts";
 import type { Trigger } from "../api/leads.ts";
-import { askAlone, askSpent, isResearch, OWED_LINE, type OwedTurn, owedLine, settledBy } from "./owed_rules.ts";
+import { askAlone, askSpent, isResearch, OWED_LINE, type OwedTurn, owedLine, settledBy, undeliveredLine } from "./owed_rules.ts";
 import { isClosed, readWorkstream, threadOf } from "./records.ts";
 import { runWindow } from "./requested.ts";
+import { sendRunId } from "../executor/sessions.ts";
 
 type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; checked_seq: number | null };
 
@@ -75,7 +76,7 @@ const open = (hub: Hub, r: ProjectRef) =>
     [r.machineId, r.projectId],
   );
 
-function settle(hub: Hub, workstreamId: string, how: "closed" | "answered" | "cancelled"): void {
+function settle(hub: Hub, workstreamId: string, how: "closed" | "answered" | "cancelled" | "undelivered"): void {
   hub.db.conn
     .query("UPDATE research_owed SET settled_ms = ?2, settled = ?3 WHERE workstream_id = ?1 AND settled_ms IS NULL")
     .run(workstreamId, nowMs(hub.clock), how);
@@ -134,38 +135,56 @@ export function asksToGo(hub: Hub, r: ProjectRef, triggers: Trigger[], working: 
   });
 }
 
-/** A completed run of the lead's session: its end event, when, and its run id when the log has it. */
-type End = { seq: number; ms: number; run: string | null };
+/** A run of the lead's session that is over: the event that ended it (its own `thread.completed`, or the start of the
+ * run the session went on to with no end between), when, and its run id when the log has it. */
+type End = { seq: number; ms: number; run: string | null; next?: true };
 
-/** The lead's run that ended at `end`, from the log: what each wake was bound to, whether a person wrote in it, when it
- * began, what its input was bound to, which orders it closed, and whether its own reply landed (`replies`: each run's
- * own reply, its last text's chat source, by run id, as the mirror read the session). */
+/** The lead's run that ended at `end`, from the log: what each wake was bound to (those that joined it once it began
+ * too), whether a person's message joined it, when it began, what its input was bound to, which orders it closed, and
+ * whether its own reply landed (`replies`: each run's own reply, its last text's chat source, by run id, as the mirror
+ * read the session). A run the session went on from with no end of its own is read up to the next run's start. */
 function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: ReadonlyMap<string, string>): OwedTurn {
-  const { floor, since } = runWindow(hub.db, r, thread.threadId, end.ms);
+  // A run with no end of its own: from the end before it (the last before the next run's start) to that start.
+  const window = runWindow(hub.db, r, thread.threadId, end.ms);
+  const floor = end.next ? window.since : window.floor;
+  const since = end.next ? end.ms - 1 : window.since;
   const logged = <T>(type: string, what: string) =>
     hub.db.all<T>(
       `SELECT ${what} FROM events WHERE type = ?1 AND machine_id = ?2 AND json_extract(data, '$.projectId') = ?3
          AND created_ms > ?4 AND created_ms <= ?5 ORDER BY seq`,
       [type, r.machineId, r.projectId, floor, since],
     );
-  const wakes = logged<{ orders: string | null }>("lead.woken", "json_extract(data, '$.data.orders') AS orders").map((x) =>
-    x.orders === null ? {} : { orders: JSON.parse(x.orders) as string[] },
-  );
-  const human =
+  const woken = logged<{ orders: string | null; at: number }>("lead.woken", "json_extract(data, '$.data.orders') AS orders, created_ms AS at").map((x) => ({
+    at: x.at,
+    wake: x.orders === null ? {} : { orders: JSON.parse(x.orders) as string[] },
+  }));
+  const wakes = woken.map((x) => x.wake);
+  const started = (runId: string) =>
     hub.db.all<{ n: number }>(
-      `SELECT 1 AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4
-         AND json_extract(data, '$.history') IS NULL AND json_extract(data, '$.author') = 'human' LIMIT 1`,
-      [r.machineId, r.projectId, floor, since],
+      `SELECT 1 AS n FROM events WHERE type = 'thread.started' AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2
+         AND json_extract(data, '$.data.runId') = ?3 LIMIT 1`,
+      [thread.machineId, thread.threadId, runId],
     ).length > 0;
+  // A person's message joined this run unless its own send started a run of its own, another one (chat/flow.ts deliver).
+  const human = hub.db
+    .all<{ n: number }>(
+      `SELECT n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4
+         AND json_extract(data, '$.history') IS NULL AND json_extract(data, '$.author') = 'human'`,
+      [r.machineId, r.projectId, floor, since],
+    )
+    .some((m) => {
+      const own = sendRunId(thread, `chat:m${m.n}`);
+      return own === end.run || !started(own);
+    });
   if (end.run === null) return { wakes, human, closed: [], replied: false };
   // When the run began: its own start, else the last start after the run before it ended.
-  const started = (byRun: boolean) =>
+  const begun = (byRun: boolean) =>
     hub.db.all<{ at: number | null }>(
       `SELECT max(created_ms) AS at FROM events WHERE type = 'thread.started' AND machine_id = ?1
          AND json_extract(data, '$.threadId') = ?2 AND seq < ?3 AND ${byRun ? "json_extract(data, '$.data.runId') = ?4" : "created_ms > ?4"}`,
       [thread.machineId, thread.threadId, end.seq, byRun ? end.run! : floor],
     )[0]?.at ?? undefined;
-  const beganMs = started(true) ?? started(false);
+  const beganMs = begun(true) ?? begun(false);
   // The orders the run itself closed: since it began, never a close of a run before it that had no end of its own.
   const closed =
     beganMs === undefined
@@ -187,9 +206,29 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: R
     human,
     closed,
     replied: landed !== undefined && landed.author === "lead" && landed.state === "final",
-    ...(beganMs === undefined ? {} : { beganMs }),
+    ...(beganMs === undefined ? {} : { beganMs, joined: woken.filter((x) => x.at >= beganMs).map((x) => x.wake) }),
     ...(took === undefined ? {} : { boundTo: took.kind === "order" && took.workstreamId !== undefined ? took.workstreamId : null }),
   };
+}
+
+/** The runs over by `ends`, in order: before each end's own run, any the session went on from with no end of their own
+ * (each over at the next run's start). */
+function runsOver(hub: Hub, thread: ThreadRef, ends: End[]): End[] {
+  return ends.flatMap((end) => {
+    const starts = hub.db.all<{ seq: number; ms: number; run: string | null }>(
+      `SELECT seq, created_ms AS ms, json_extract(data, '$.data.runId') AS run FROM events WHERE type = 'thread.started'
+         AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 AND seq < ?3
+         AND seq > (SELECT coalesce(max(seq), 0) FROM events WHERE type = 'thread.completed' AND machine_id = ?1
+           AND json_extract(data, '$.threadId') = ?2 AND seq < ?3)
+       ORDER BY seq`,
+      [thread.machineId, thread.threadId, end.seq],
+    );
+    const before = starts.flatMap((st, k) => {
+      const after = starts[k + 1];
+      return after !== undefined && st.run !== null && st.run !== end.run ? [{ seq: after.seq, ms: after.ms, run: st.run, next: true as const }] : [];
+    });
+    return [...before, end];
+  });
 }
 
 /**
@@ -206,10 +245,14 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
   if (rows.length === 0) return;
   // The session's completed runs since the oldest result, oldest first, from the oldest end every row has looked at.
   const from = rows.every((o) => o.checked_seq !== null) ? Math.min(...rows.map((o) => o.checked_seq!)) : 0;
-  const ends = hub.db.all<End>(
-    `SELECT seq, created_ms AS ms, json_extract(data, '$.data.runId') AS run FROM events WHERE type = 'thread.completed'
-       AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 AND created_ms >= ?3 AND seq > ?4 AND seq <= ?5 ORDER BY seq`,
-    [thread.machineId, thread.threadId, Math.min(...rows.map((o) => o.raised_ms)), from, through],
+  const ends = runsOver(
+    hub,
+    thread,
+    hub.db.all<End>(
+      `SELECT seq, created_ms AS ms, json_extract(data, '$.data.runId') AS run FROM events WHERE type = 'thread.completed'
+         AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 AND created_ms >= ?3 AND seq > ?4 AND seq <= ?5 ORDER BY seq`,
+      [thread.machineId, thread.threadId, Math.min(...rows.map((o) => o.raised_ms)), from, through],
+    ),
   );
   const turns = new Map<number, OwedTurn>();
   const turnAt = (end: End) => {
@@ -243,7 +286,17 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
     if (leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.workstreamId === id && (t.line === "task_result" || t.line === OWED_LINE))) continue;
     // One ask per newest result, once a turn that took it ended and none is still to come; still owed after it, an open
     // order's lead state lists it, with no ask again. One taken before a silent close goes once more, alone.
-    if (askSpent(row.asked_ms, closedAt(hub, id)) || later || newest === undefined || agentsOf(hub, r, id).live) continue;
+    const asked = row.asked_ms;
+    if (askSpent(asked, closedAt(hub, id))) {
+      // A closed order's ask of its own was taken, and the run it went in is over with no reply that settles it: the
+      // person is told once where its results are, and nothing asks again.
+      if (askAlone(w.state) && !later && since.some((e) => e.ms > asked!)) {
+        chat(hub).add(r, { author: "system", text: undeliveredLine(id, w.title, row.through_ms), source: `owed:${id}:${row.through_ms}` });
+        settle(hub, id, "undelivered");
+      }
+      continue;
+    }
+    if (later || newest === undefined || agentsOf(hub, r, id).live) continue;
     ask(hub, r, id, w.title, w.state);
   }
 }

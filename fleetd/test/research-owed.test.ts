@@ -83,7 +83,7 @@ function rig() {
   const person = (text: string) => {
     tick();
     const m = chatArea(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
-    if (running === undefined) run("thread.started", (running = `chat-${m.messageId}`));
+    if (running === undefined) run("thread.started", (running = sendRunId(thread, `chat:${m.messageId}`)));
     return m;
   };
   /** The lead's turn posts `text` for the person. */
@@ -138,7 +138,21 @@ function rig() {
     tick();
     run("thread.started", (running = `next-${++bare}`));
   };
-  return { ...t, sends, flush, restart, agent, ends, person, lead, endTurn, check, stale, next, asks, order, settled, tick, close, state };
+  /** The person's message was queued behind the running run: its reply kept, the session goes straight on to a run of
+   * the message's own, with no end logged between. */
+  const personNext = (text: string) => {
+    tick();
+    if (running !== undefined && own !== undefined) replies.set(running, own);
+    own = undefined;
+    const m = chatArea(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
+    tick();
+    run("thread.started", (running = sendRunId(thread, `chat:${m.messageId}`)));
+    return m;
+  };
+  /** The person's lines saying an order's answer never reached them. */
+  const notices = (w: string) =>
+    hub.db.all<{ data: string }>("SELECT data FROM chat_messages WHERE source LIKE ?1", [`owed:${w}:%`]).map((x) => JSON.parse(x.data) as { author: string; text: string });
+  return { ...t, sends, flush, restart, agent, ends, person, personNext, lead, endTurn, check, stale, next, asks, notices, order, settled, tick, close, state };
 }
 
 test("the Dec 12 gap: the last result comes in a turn answering another question, and the lead is asked once for the verdict", async () => {
@@ -397,8 +411,9 @@ test("a closed order's ask goes alone and never asks to close it again; its turn
   k.lead("The incident verdict I gave at 12:58 stands.");
   k.endTurn();
   expect(k.settled(w)).toBe("answered");
-  // Another closed quietly, its ask taken in silence: no proof it reached the person, so it stays owed, never asked again
-  // and never listed for a close the lead can't make.
+  expect(k.notices(w)).toHaveLength(0);
+  // Another closed quietly, its ask taken in silence: no proof it reached the person, so they get one line saying so,
+  // linked to the order its results are saved in; never asked again, never listed for a close the lead can't make.
   const u = k.order("Repo evaluation");
   k.ends(k.agent(u), u);
   await k.flush();
@@ -407,13 +422,17 @@ test("a closed order's ask goes alone and never asks to close it again; its turn
   await k.flush();
   expect(k.asks()).toHaveLength(2);
   k.endTurn();
-  expect(k.settled(u)).toBeUndefined();
+  expect(k.settled(u)).toBe("undelivered");
+  expect(k.notices(u)).toEqual([expect.objectContaining({ author: "system" })]);
+  expect(k.notices(u)[0]!.text).toContain(`${u} (Repo evaluation): its research finished at`);
+  expect(k.notices(u)[0]!.text).toContain(`results are saved in ${u}`);
   k.person("anything else?");
   await k.flush();
   k.lead("Nothing else.");
   k.endTurn();
   await k.flush();
   expect(k.asks()).toHaveLength(2);
+  expect(k.notices(u)).toHaveLength(1);
   expect(k.state()).not.toContain("research answer owed");
   // An ask still held when the person stops the order: it never reaches the lead.
   const v = k.order("Desktop OTA");
@@ -557,7 +576,7 @@ test("a closed order's ask waits for a turn of its own: beside a person's turn o
   k.lead("Repo evaluation: a fit.");
   k.endTurn();
   expect(k.settled(x)).toBe("answered");
-  // Open when asked, then closed quietly in its ask turn: asked once more, alone; silent again, never a third time.
+  // Open when asked, then closed quietly in its ask turn: asked once more, alone; silent again, the person is told once.
   const v = k.order("Incident report");
   k.ends(k.agent(v), v);
   await k.flush();
@@ -576,9 +595,83 @@ test("a closed order's ask waits for a turn of its own: beside a person's turn o
   k.lead("The busy lead held the results.");
   k.endTurn();
   await k.flush();
-  expect(k.settled(v)).toBeUndefined();
+  expect(k.settled(v)).toBe("undelivered");
+  expect(k.notices(v)).toHaveLength(1);
+  expect(k.notices(w)).toHaveLength(0);
+  expect(k.notices(x)).toHaveLength(0);
   expect(k.state()).not.toContain("research answer owed");
   expect(k.asks()).toHaveLength(4);
+  k.done();
+});
+
+test("a closed order's ask run followed back to back by a person's queued message, one end for both, settles by its own reply", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  // The ask's run gives the verdict; the session goes straight on to the person's queued question, and only that run's
+  // end is logged.
+  k.lead("Desktop OTA: ship it.");
+  k.personNext("And the incident?");
+  k.lead("The incident lasted nine minutes.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  expect(k.notices(w)).toHaveLength(0);
+  // The same with the ask's run quiet: the person's run's reply is not its answer, and the person is told once.
+  const v = k.order("Incident timing");
+  k.ends(k.agent(v), v);
+  await k.flush();
+  k.close(v);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  k.personNext("Anything on the incident?");
+  k.lead("Nine minutes.");
+  k.endTurn();
+  expect(k.settled(v)).toBe("undelivered");
+  expect(k.notices(v)).toHaveLength(1);
+  expect(k.asks()).toHaveLength(2);
+  k.done();
+});
+
+test("news or a person's message that joins a closed order's ask run after dispatch makes its reply no answer for it", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  // Another order's result joins the ask's run once it is going.
+  const y = k.order("Repo evaluation");
+  const b = k.agent(y);
+  k.agent(y);
+  k.ends(b, y);
+  await k.flush();
+  expect(k.sends.at(-1)).toContain(`${b} finished`);
+  k.lead("Repo evaluation: one reader is still going.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("undelivered");
+  expect(k.notices(w)).toHaveLength(1);
+  // A person's message that joins the ask's run: the reply may be theirs, so it is no answer for the order.
+  const v = k.order("Incident timing");
+  k.ends(k.agent(v), v);
+  await k.flush();
+  k.close(v);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(2);
+  k.person("hi");
+  k.lead("Hi.");
+  k.endTurn();
+  expect(k.settled(v)).toBe("undelivered");
+  expect(k.notices(v)).toHaveLength(1);
+  expect(k.asks()).toHaveLength(2);
   k.done();
 });
 

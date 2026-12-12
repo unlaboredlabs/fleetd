@@ -16,8 +16,9 @@
 // later turn is still to come. Still owed after that, an open order stays on the lead's state (`owedStateLine`) with no
 // further ask. A closed order can't be closed again, so its ask goes only in a wake of its own into no turn already
 // running (`askAlone`), where the run's own reply is its answer; one asked while it was open and closed after with
-// nothing posted is asked once more that way (`askSpent`). An ask taken in silence is never repeated, and never counts
-// as an answer: the row stays owed, for an audit of results that never reached the person.
+// nothing posted is asked once more that way (`askSpent`). When that turn of its own still settles nothing (quiet, a
+// reply that failed to land, or other news or a person's message that joined it), the person gets one line saying
+// so, linked to the order where its results are saved (`undeliveredLine`), and nothing is asked again.
 import type { LineKind } from "../api/lead_lines.ts";
 import { oneLine } from "./text.ts";
 
@@ -34,6 +35,11 @@ export const owedLine = (workstreamId: string, title: string, closed = false) =>
     ? `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. ${workstreamId} is closed, but no reply giving its answer was published. Give the person its answer now, in your own words from the results (one message, not the reports); don't close it again. This wake is about ${workstreamId} alone, so your reply in this turn is its answer. If an earlier reply already gave it, say so in one short line instead of repeating it.`
     : `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. No reply was published for this order: one that mixed in other messages or news doesn't count. Give the person its answer now, in your own words from the results (one message, not the reports), and close ${workstreamId} in this turn if it is done: when this wake names other orders too, only closing it with your reply marks it answered. If an earlier reply already gave it, close ${workstreamId} now with a short line saying so. Until then your state lists it as owed.`;
 
+/** The person's one line for a closed order whose ask of its own settled nothing: no verdict, no request to research
+ * again, only where the results are. */
+export const undeliveredLine = (workstreamId: string, title: string, throughMs: number) =>
+  `${workstreamId} (${oneLine(title, 80)}): its research finished at ${new Date(throughMs).toISOString().slice(11, 16)} UTC, but no reply from the lead giving you its answer was confirmed. Its agents' results are saved in ${workstreamId}; open it to read them.`;
+
 /** The lead state's line for an order still owed after its ask. */
 export const owedStateLine = (workstreamId: string, throughMs: number) =>
   `${workstreamId} research answer owed: its agents finished ${new Date(throughMs).toISOString().slice(11, 16)} UTC and no reply for it was published; answer it and close it`;
@@ -45,7 +51,9 @@ export type OwedWake = { orders?: string[] };
 /** A lead run as the settle rule reads it, from the log. */
 export type OwedTurn = {
   wakes: OwedWake[];
-  /** A person's message came into the turn. */
+  /** The wakes that reached the run once it began (coalesced after its dispatch), when the log says when it began. */
+  joined?: OwedWake[];
+  /** A person's message came into the turn: one that joined it, not one that started a run of its own after it. */
   human: boolean;
   /** The run itself published a reply: its own last text landed in the chat (not `(quiet)`, not one that failed to
    * land), matched by the run's id. */
@@ -65,9 +73,11 @@ export function settledBy(turn: OwedTurn, workstreamId: string, raisedMs: number
   if (!turn.replied) return undefined;
   if (turn.closed.includes(workstreamId)) return "closed";
   if (turn.human || turn.beganMs === undefined || turn.beganMs < raisedMs) return undefined;
+  const alone = (w: OwedWake) => w.orders?.length === 1 && w.orders[0] === workstreamId;
+  // Bound to the order alone, and nothing else joined the run after it was dispatched.
   const own = turn.boundTo !== undefined
-    ? turn.boundTo === workstreamId
-    : turn.wakes.length > 0 && turn.wakes.every((w) => w.orders?.length === 1 && w.orders[0] === workstreamId);
+    ? turn.boundTo === workstreamId && (turn.joined ?? []).every(alone)
+    : turn.wakes.length > 0 && turn.wakes.every(alone);
   return own ? "answered" : undefined;
 }
 
