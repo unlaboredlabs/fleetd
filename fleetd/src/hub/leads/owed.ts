@@ -10,12 +10,12 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "./index.ts";
 import type { Trigger } from "../api/leads.ts";
-import { askAlone, askSpent, isResearch, OWED_LINE, type OwedTurn, owedLine, settledBy, undeliveredLine } from "./owed_rules.ts";
+import { askAlone, askOutcome, askSpent, isResearch, OWED_LINE, type OwedTurn, owedLine, settledBy, undeliveredLine } from "./owed_rules.ts";
 import { isClosed, readWorkstream, threadOf } from "./records.ts";
 import { runWindow } from "./requested.ts";
 import { sendRunId } from "../executor/sessions.ts";
 
-type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; checked_seq: number | null };
+type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; ask_request: string | null; checked_seq: number | null };
 
 /** How long after its last agent's end a result with no wake to its lead counts as still on its way at a start: one
  * debouncing when the hub stopped for an upgrade. Older ones are history, never replayed. */
@@ -72,7 +72,7 @@ export function owedOpen(hub: Hub, r: ProjectRef): { workstreamId: string; throu
 
 const open = (hub: Hub, r: ProjectRef) =>
   hub.db.all<Row>(
-    "SELECT workstream_id, through_ms, raised_ms, asked_ms, checked_seq FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL ORDER BY through_ms, workstream_id",
+    "SELECT workstream_id, through_ms, raised_ms, asked_ms, ask_request, checked_seq FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL ORDER BY through_ms, workstream_id",
     [r.machineId, r.projectId],
   );
 
@@ -232,6 +232,37 @@ function runsOver(hub: Hub, thread: ThreadRef, ends: End[]): End[] {
 }
 
 /**
+ * How the closed order's ask of its own went (`askOutcome`), once the run it started is over by the log as of `through`;
+ * undefined while it isn't. That run is the ask send's own (`sendRunId`), never another run's end: one that ended, was
+ * cut, or went on into the next run with no end between. An ask that started no run of its own went into another run:
+ * once a run ended after it, it is given back. An ask in a fresh session's first message is its session's first run.
+ */
+function attempt(hub: Hub, r: ProjectRef, thread: ThreadRef, row: Row, since: End[], through: number, replies: ReadonlyMap<string, string>): "silent" | "disrupted" | undefined {
+  const asked = row.asked_ms!;
+  const id = row.workstream_id;
+  if (row.ask_request === null) {
+    const end = since.find((e) => e.ms > asked);
+    return end === undefined ? undefined : askOutcome(turnOf(hub, r, thread, end, replies), id, false);
+  }
+  const run = sendRunId(thread, row.ask_request);
+  const of = (types: string, after = 0) =>
+    hub.db.all<{ seq: number; ms: number; type: string; run: string | null }>(
+      `SELECT seq, created_ms AS ms, type, json_extract(data, '$.data.runId') AS run FROM events WHERE type IN ${types}
+         AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 AND seq > ?3 AND seq <= ?4 ORDER BY seq`,
+      [thread.machineId, thread.threadId, after, through],
+    );
+  const start = of("('thread.started')").find((e) => e.run === run);
+  if (start === undefined) return since.some((e) => e.ms > asked) ? "disrupted" : undefined;
+  // What ended it: its own end, a cut, or the next run's start with no end between (`runsOver`).
+  const over = of("('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited', 'thread.started')", start.seq).find(
+    (e) => e.run === run || e.type === "thread.started",
+  );
+  if (over === undefined) return undefined;
+  const end: End = over.type === "thread.started" ? { seq: over.seq, ms: over.ms, run, next: true } : { seq: over.seq, ms: over.ms, run };
+  return askOutcome(turnOf(hub, r, thread, end, replies), id, over.type !== "thread.completed" && over.type !== "thread.started");
+}
+
+/**
  * At each mirror that read the lead's session `thread` (its replies landed; `replies`, each run's own, by run id): every
  * research answer still owed is settled by a published reply attributed to it (owed_rules.ts) in any run that completed
  * since its result was raised and wasn't looked at yet, or asked for once. An end mirrored while the next turn already
@@ -286,15 +317,19 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: R
     if (leads(hub).wakes.onItsWay(r, (t) => t.kind === "line" && t.workstreamId === id && (t.line === "task_result" || t.line === OWED_LINE))) continue;
     // One ask per newest result, once a turn that took it ended and none is still to come; still owed after it, an open
     // order's lead state lists it, with no ask again. One taken before a silent close goes once more, alone.
-    const asked = row.asked_ms;
-    if (askSpent(asked, closedAt(hub, id))) {
-      // A closed order's ask of its own was taken, and the run it went in is over with no reply that settles it: the
-      // person is told once where its results are, and nothing asks again.
-      if (askAlone(w.state) && !later && since.some((e) => e.ms > asked!)) {
-        chat(hub).add(r, { author: "system", text: undeliveredLine(id, w.title, row.through_ms), source: `owed:${id}:${row.through_ms}` });
+    if (askSpent(row.asked_ms, closedAt(hub, id))) {
+      // A closed order's ask of its own was taken, and the run it went in is over with no reply that settles it. Its own
+      // run, alone and ended: the person is told once where its results are, in a chat line by fleetd that stays in the
+      // chat (its lead isn't sent it), and nothing asks again. Cut, or joined by anything else: no attempt, the ask goes
+      // again. Another run's end is no attempt.
+      const how = askAlone(w.state) && !later ? attempt(hub, r, thread, row, since, through, replies) : undefined;
+      if (how === undefined) continue;
+      if (how === "silent") {
+        chat(hub).add(r, { author: "agent", by: "fleetd", text: undeliveredLine(id, w.title, row.through_ms), source: `owed:${id}:${row.through_ms}` });
         settle(hub, id, "undelivered");
+        continue;
       }
-      continue;
+      hub.db.conn.query("UPDATE research_owed SET asked_ms = NULL, ask_request = NULL WHERE workstream_id = ?1").run(id);
     }
     if (later || newest === undefined || agentsOf(hub, r, id).live) continue;
     ask(hub, r, id, w.title, w.state);

@@ -72,14 +72,26 @@ export type OwedTurn = {
 export function settledBy(turn: OwedTurn, workstreamId: string, raisedMs: number): "closed" | "answered" | undefined {
   if (!turn.replied) return undefined;
   if (turn.closed.includes(workstreamId)) return "closed";
-  if (turn.human || turn.beganMs === undefined || turn.beganMs < raisedMs) return undefined;
+  if (turn.beganMs === undefined || turn.beganMs < raisedMs) return undefined;
+  return ownRun(turn, workstreamId) ? "answered" : undefined;
+}
+
+/** Whether the run was `workstreamId`'s alone: bound to it alone (unbound, woken for it alone), with no person's message
+ * and nothing else joining it after it was dispatched. */
+export function ownRun(turn: OwedTurn, workstreamId: string): boolean {
+  if (turn.human) return false;
   const alone = (w: OwedWake) => w.orders?.length === 1 && w.orders[0] === workstreamId;
-  // Bound to the order alone, and nothing else joined the run after it was dispatched.
-  const own = turn.boundTo !== undefined
+  return turn.boundTo !== undefined
     ? turn.boundTo === workstreamId && (turn.joined ?? []).every(alone)
     : turn.wakes.length > 0 && turn.wakes.every(alone);
-  return own ? "answered" : undefined;
 }
+
+/** How a closed order's ask of its own went, its run over with no reply that settled it (`settledBy`; `cut`: the run
+ * failed or was interrupted rather than ending). "silent": the run was the order's alone and ended, the one dedicated
+ * attempt, so the person is told where its results are. "disrupted": a person's message or other news came into it,
+ * or it was cut: no attempt, the ask is given back and goes again alone. */
+export const askOutcome = (turn: OwedTurn, workstreamId: string, cut: boolean): "silent" | "disrupted" =>
+  !cut && ownRun(turn, workstreamId) ? "silent" : "disrupted";
 
 /** Whether an ask for an owed answer goes only in a wake of its own, into no turn already running: the order is closed,
  * so no close can mark a reply as its answer, only a run bound to it alone (`settledBy`). Held back, it is asked again
