@@ -100,6 +100,9 @@ test("Send Now while the turn holds A: B carries A, the lead is told, and a repl
   expect(told.mode).toBe("now");
   expect(told.text).toContain(`[${A}] "Research the queue options and give me a recommendation"`);
   expect(told.text).toContain(`open a paragraph with [${A}]`);
+  // B's answer opens with B's id too, so a final in the line's shape answers both: an unmarked first paragraph beside a
+  // marked one would answer A alone and leave B waiting.
+  expect(told.text).toContain(`opening your answer with [${B}]`);
   // Same writer: no note on whose ask it is.
   expect(told.text).not.toContain("'s ask");
 
@@ -221,6 +224,22 @@ test("A pushed aside, B answered mid-turn, then C sent and answered: C's answer 
   expect(events(hub).page(0).events.filter((e) => e.type === "chat.activity" && (e.data as { endsWait?: true }).endsWait)).toEqual([]);
   expect(interruptedLeft(hub, bot)).toBe(false);
   expect(notices()).toHaveLength(1);
+  expect(open().size).toBe(0);
+});
+
+test("a final in the shape the Send Now line asks for answers both B and A; without B's id it answers A alone", async () => {
+  const { say, final, open, busy } = setup();
+  const a = await say("Research the queue options and give me a recommendation");
+  busy([a.run]);
+  const b = await say("Quick: what's blocked right now?", true);
+  const A = a.message.messageId;
+  const B = b.message.messageId;
+  busy([b.run]);
+  // What the line asked for before: B's answer unmarked, then A's paragraph. Only A counts as answered.
+  expect(final(`Nothing is blocked.\n\n[${A}] Carrying on with the research.`).addressed).toEqual([A]);
+  expect([...open()]).toEqual([B]);
+  // What it asks for now: both paragraphs open with ids.
+  expect(final(`[${B}] Nothing is blocked.\n\n[${A}] Carrying on with the research.`).addressed).toEqual([B, A]);
   expect(open().size).toBe(0);
 });
 

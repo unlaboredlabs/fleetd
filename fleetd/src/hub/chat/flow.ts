@@ -764,7 +764,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
     const by = writerName(hub.db, m.person);
     return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };
   });
-  const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside)}` : files;
+  const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside, message.messageId)}` : files;
   const text = forLead(set, message, replied(hub, message), told, writer, when(hub, message));
   const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
   return out.queued;
