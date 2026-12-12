@@ -1,11 +1,9 @@
-// Emergency lane: an urgent PR (marked by a person via `pr_priority`, never by GitHub labels)
-// jumps to the front of its repo's queue, never waits behind a non-urgent batch, runs review and CI
-// in parallel, and merges as soon as both pass — never unreviewed or red, and ineligible urgent PRs
-// never starve ordinary batches.
+// A person's urgent priority orders eligible PRs without displacing work already in CI.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { Kit, REPO } from "./train_kit.ts";
-import type { Change } from "../src/shared/contracts.ts";
-import type { ReviewGate } from "../src/hub/train/service.ts";
+import { Kit, PROJECT, REPO } from "./train_kit.ts";
+import { APPROVAL } from "../src/hub/train/person.ts";
+import { BASE_HELD } from "../src/hub/train/restack.ts";
+import { WAIT_CI } from "../src/hub/train/records.ts";
 import { ROUND_LIMIT_PREFIX } from "../src/hub/train/notes.ts";
 
 let kits: Kit[] = [];
@@ -58,48 +56,157 @@ test("an urgent PR jumps ahead of queued PRs and merges alone first, and clearin
   expect(merges[0]).toBe("merge #13");
 });
 
-test("an urgent PR starts CI while review is still pending and merges once both pass", async () => {
-  let reviewCalls = 0;
-  let releaseReview = false;
-  const pendingGate: ReviewGate = {
-    review: async (change: Change) => {
-      reviewCalls++;
-      if (!releaseReview) return { kind: "pending" };
-      return { kind: "ready", reviews: [{ taskId: "T9", prHeadSha: change.headSha, patchId: change.patchId!, blocking: 0, nonBlocking: 0 }] };
-    },
-    resolved: async () => undefined,
-    again: async (change: Change) => {
-      if (!releaseReview) return { kind: "pending" };
-      return { kind: "ready", reviews: [{ taskId: "T9", prHeadSha: change.headSha, patchId: change.patchId!, blocking: 0, nonBlocking: 0 }] };
-    },
-    rereview: () => false,
+for (const mode of ["test_first", "verify_after"] as const) {
+  test(`${mode}: a pending first review cannot take the only place in CI from a ready PR`, async () => {
+    const k = kit({ reviewWaitMs: 0 });
+    k.host.mode = mode;
+    k.commitMain({ ".fleetd/train.json": JSON.stringify({ ciAtOnce: 1 }) });
+    k.pr(21, "fleetd/T21-fix", { "fix.md": "fix\n" });
+    k.pr(22, "fleetd/T22-ready", { "ready.md": "ready\n" });
+    const review = k.gate.review.bind(k.gate);
+    k.gate.review = async (c) => c.prNumber === 21 ? { kind: "pending" } : review(c);
+    await k.enqueue(21);
+    await k.enqueue(22);
+    k.train.setUrgent(REPO, 21, true);
+
+    await k.train.step(REPO);
+    await k.train.lanes.idle();
+    expect(k.change(22).state).toBe("merged");
+    expect(k.change(21).state).toBe("reviewing");
+    expect(k.change(21).reviews).toHaveLength(0);
+
+    k.gate.review = review;
+    await k.train.step(REPO);
+    await k.train.lanes.idle();
+    expect(k.change(21).state).toBe("merged");
+  });
+}
+
+// Change the queue on the first read of live CI, then let that same check pass on its next read.
+function duringCi(k: Kit, pr: number, changeQueue: () => void) {
+  const { changeId } = k.change(pr);
+  let started = false;
+  k.gh.runs = (sha) => {
+    if (!started && k.train.records.wait(changeId, WAIT_CI)?.head === sha) {
+      started = true;
+      changeQueue();
+      return [{ id: 1, name: "ci", status: "in_progress", conclusion: null }];
+    }
+    return [{ id: 1, name: "ci", status: "completed", conclusion: "success" }];
   };
+}
 
-  const k = kit();
-  k.gate.review = pendingGate.review;
-  k.gate.again = pendingGate.again;
-  k.pr(21, "fleetd/T21-urgent-par", { "fix.md": "ok\n" });
+test("marking a PR awaiting review urgent does not stop ordinary CI or reserve its follower", async () => {
+  const k = kit({ pipelineDepth: 2 });
+  k.pr(61, "fleetd/T61-running", { "first.md": "first\n" });
+  k.pr(62, "fleetd/T62-next", { "next.md": "next\n" }, { labels: ["hold"] });
+  k.pr(63, "fleetd/T63-pending", { "fix.md": "fix\n" });
+  const review = k.gate.review.bind(k.gate);
+  k.gate.review = async (c) => c.prNumber === 63 ? { kind: "pending" } : review(c);
+  for (const n of [61, 62, 63]) await k.enqueue(n);
+  duringCi(k, 61, () => {
+    k.train.setUrgent(REPO, 63, true);
+    k.gh.pulls.get(62)!.labels = [];
+  });
 
-  const queued = await k.enqueue(21);
-  expect(queued.state).toBe("reviewing");
-  k.train.setUrgent(REPO, 21, true);
-  expect(k.change(21).urgent).toBe(true);
+  await k.train.step(REPO);
+  expect(k.change(63).urgent).toBe(true);
+  expect(k.change(63).state).toBe("reviewing");
+  expect(k.change(61).state).toBe("merged");
+  expect(k.change(62).state).toBe("merged");
+});
 
-  // Start stepping while review is still pending: CI should start in parallel, then wait for review,
-  // and merge as soon as review finishes.
-  const stepPromise = k.train.step(REPO);
-  const deadline = Date.now() + 5_000;
-  while (k.change(21).state !== "ci" && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 10));
+test("a ready urgent PR goes next without sending a healthy batch back to the queue", async () => {
+  const k = kit({ pipelineDepth: 1 });
+  for (const n of [71, 72, 73, 74]) {
+    k.pr(n, `fleetd/T${n}-change`, { [`${n}.md`]: `${n}\n` }, { labels: n > 72 ? ["hold"] : [] });
+    await k.enqueue(n);
   }
-  expect(k.change(21).state).toBe("ci");
-  expect(reviewCalls).toBeGreaterThan(0);
+  duringCi(k, 71, () => {
+    for (const n of [73, 74]) k.gh.pulls.get(n)!.labels = [];
+    k.train.setUrgent(REPO, 74, true);
+  });
 
-  // Now review passes: train merges immediately.
-  releaseReview = true;
-  k.train.reviewRecorded();
-  await stepPromise;
-  expect(k.change(21).state).toBe("merged");
+  await k.train.step(REPO);
+  expect(k.change(74).urgent).toBe(true);
+  expect(k.change(71).state).toBe("merged");
+  expect(k.change(72).state).toBe("merged");
+  expect(k.change(74).state).toBe("ready");
+  await k.train.step(REPO);
+  expect(k.change(74).state).toBe("merged");
+  expect(k.change(73).state).toBe("ready");
+  await k.train.step(REPO);
+  expect(k.change(73).state).toBe("merged");
+});
+
+test("verify_after: an urgent PR takes the next free place, not an extra one", async () => {
+  const k = kit();
+  k.host.mode = "verify_after";
+  k.commitMain({ ".fleetd/train.json": JSON.stringify({ ciAtOnce: 1 }) });
+  for (const n of [81, 82, 83]) {
+    k.pr(n, `fleetd/T${n}-change`, { [`${n}.md`]: `${n}\n` });
+    await k.enqueue(n);
+  }
+  k.train.setUrgent(REPO, 82, true);
+  k.train.setUrgent(REPO, 83, true);
+  const busy = k.train.lanes.of(REPO);
+  busy.add("X-already-in-ci");
+  await k.train.step(REPO);
+  await k.train.lanes.idle();
+  expect(k.change(82).state).toBe("ready");
+  expect(k.change(82).lastError).toContain("waiting for a free place in CI");
+  // Clearing priority while waiting puts #82 back behind #81; only #83 should jump the queue.
+  k.train.setUrgent(REPO, 82, false);
+  busy.delete("X-already-in-ci");
+  for (const n of [83, 81, 82]) {
+    await k.train.step(REPO);
+    await k.train.lanes.idle();
+    expect(k.change(n).state).toBe("merged");
+  }
+  expect(k.gh.log.filter((line) => line.startsWith("merge #"))).toEqual(["merge #83", "merge #81", "merge #82"]);
+});
+
+test("an urgent PR can still overlap CI with a re-review, but not merge on the old review", async () => {
+  const k = kit({ reviewWaitMs: 0 });
+  k.pr(23, "fleetd/T23-fix", { "fix.md": "first\n" });
+  const first = await k.enqueue(23);
+  k.train.setUrgent(REPO, 23, true);
+  k.pr(23, "fleetd/T23-fix", { "fix.md": "updated\n" });
+  const review = k.gate.review.bind(k.gate);
+  k.gate.rereview = () => true;
+  k.gate.review = async () => ({ kind: "pending" });
+  let ran = false;
+  duringCi(k, 23, () => { ran = true; });
+  await k.train.step(REPO);
+  expect(ran).toBe(true);
+  expect(k.change(23).patchId).not.toBe(first.patchId);
+  expect(k.change(23).state).toBe("reviewing");
+  k.gate.review = review;
+  await k.train.step(REPO);
+  expect(k.change(23).state).toBe("merged");
+});
+
+test("urgent PRs waiting on approval, a dependency or a closed base leave the dependency free to land", async () => {
+  const k = kit();
+  k.gh.approvals = {};
+  const base = k.pr(91, "fleetd/T91-base", { "base.md": "base\n" }, { approved: true });
+  await k.enqueue(91);
+  k.pr(92, "fleetd/T92-approval", { "approval.md": "approval\n" });
+  await k.enqueue(92);
+  const prUrl = k.pr(93, "fleetd/T93-dependent", { "next.md": "next\n" }, { approved: true });
+  await k.train.enqueue(PROJECT, { taskId: "T93", prUrl, after: [base] });
+  k.pr(94, "fleetd/T94-closed", { "closed.md": "closed\n" }, { state: "closed" });
+  k.pr(95, "fleetd/T95-stacked", { "stacked.md": "stacked\n" }, { base: "fleetd/T94-closed", approved: true });
+  await k.enqueue(95);
+  for (const n of [92, 93, 95]) k.train.setUrgent(REPO, n, true);
+
+  await k.train.step(REPO);
+  expect(k.change(91).state).toBe("merged");
+  expect(k.change(92).lastError).toBe(APPROVAL);
+  expect(k.change(93).state).toBe("ready");
+  expect(k.change(95).lastError).toStartWith(BASE_HELD);
+  await k.train.step(REPO);
+  expect(k.change(93).state).toBe("merged");
 });
 
 test("an urgent PR never merges if review is blocked or CI is red", async () => {
@@ -160,7 +267,6 @@ test("ineligible urgent PRs (blocked, held, draft, round-limited) do not starve 
   k.pr(55, "fleetd/T55-ordinary", { "e.md": "5\n" });
   await k.enqueue(55);
 
-  expect(await k.train.hasUrgentWaiting(REPO)).toBe(false);
   await k.train.step(REPO);
   expect(k.change(55).state).toBe("merged");
 });

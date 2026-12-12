@@ -211,7 +211,7 @@ const REBASE_FIRST_WAIT_MS = 1000;
 /** How the wait for a re-review alongside CI ended. */
 export type ReviewWait = { kind: "clean"; reviews: ChangeReview[] } | { kind: "blocked" } | { kind: "waiting" };
 
-export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true } | { kind: "preempted" };
+export type CiOutcome = { kind: "green" } | { kind: "red"; runs: CheckRun[]; own?: Flaky[] } | { kind: "timeout"; stall: Stall } | { kind: "moved"; closed?: true };
 
 /** What a wait on CI does between its reads of the checks. */
 export type Between = () => Promise<void>;
@@ -1190,7 +1190,6 @@ export class Train {
           this.warnHourly([`train: ready pass of ${repo} in CI failed`], String(error), `train: ready pass of ${repo} in CI failed: ${error}`);
         }
       }
-      if (change.urgent !== true && (await this.hasUrgentWaiting(repo))) return { kind: "preempted" };
       if (between) await between();
       await this.options.sleep(this.busyWait(start, CI_FIRST_WAIT_MS));
     }
@@ -1211,18 +1210,6 @@ export class Train {
     const out = updated ?? current;
     this.kick(key);
     return out;
-  }
-
-  /** Whether a runnable urgent PR is waiting in `repo` (only in serialized batch mode, using the real candidate eligibility check). */
-  async hasUrgentWaiting(repo: string): Promise<boolean> {
-    const train = this.records.train(repo);
-    if (train && verifying(this, this.trainProject(repo, train.projectRef))) return false;
-    const urgent = this.records
-      .inTrain(repo, ["reviewing", "ready"])
-      .filter((c) => c.urgent === true && (c.state === "ready" || batch.rereviewing(this, c) || batch.urgentReviewing(this, c)));
-    if (urgent.length === 0) return false;
-    const [cands] = await batch.candidates(this, repo, urgent);
-    return cands.length > 0;
   }
 
   /** A green read of a PR merged alone still holds for a skipped check its label runs. */
@@ -1684,11 +1671,6 @@ export class Train {
           : outcome.kind === "timeout"
             ? "didn't pass: its CI timed out"
             : "was pushed to during its CI";
-    if (outcome.kind === "preempted") {
-      batch.dropBehind(this, chain, "yielded to an urgent PR", base);
-      this.update(inCi.changeId, ["ci"], (c) => ({ ...c, state: batch.reviewed(c) ? "ready" : "reviewing", lastError: "yielded to an urgent PR" }));
-      return;
-    }
     if (failed) batch.dropBehind(this, chain, failed, base);
     if (outcome.kind === "red") return this.ciFailed(inCi, outcome.runs, undefined, outcome.own);
     if (outcome.kind === "timeout") return this.ciFailed(inCi, [], outcome.stall);
