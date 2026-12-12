@@ -201,7 +201,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "What your agents wrote to each other (agent_message), newest first, each with its state for every recipient (delivered, held, woke, not_woken, refused). With taskId, only those that agent sent or got; before (the id of the oldest shown) reads the next page. You also get a quiet line for each in your wakes.",
+   "description": "Agent messages, newest first, with each recipient's delivery state. taskId filters sent and received; before the oldest id pages back. Wakes include summaries.",
    "inputSchema": {
     "properties": {
      "before": {
@@ -457,7 +457,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "The workstream is done: why in one line. Its queued, running or waiting agents are stopped (the train's reviewers are left to it); its finished agents' waits and Monitors end, since its variables (its GitHub token too) go with it.",
+   "description": "Finish the order with a one-line reason. Stops agents except train reviewers, ends waits and Monitors, removes order variables including its GitHub token.",
    "inputSchema": {
     "properties": {
      "why": {
@@ -483,7 +483,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "A prod write, spend, delete or key use: the human sees this exact argv with Approve / Deny; the node runs it only once approved. Each secretEnv value comes from the node's sinks or, with workstreamId, that order's variables (secretKey stripe.key reads STRIPE_KEY; envName names others). Exit code and output tail come later.",
+   "description": "Ask approval for exact argv on the lead's computer (prod writes, spending, deletion, key use). cwd never selects a computer. secretEnv reads local sinks or workstreamId variables (stripe.key → STRIPE_KEY; envName overrides). Exit and output follow.",
    "inputSchema": {
     "properties": {
      "argv": {
@@ -553,6 +553,62 @@
      "reason"
     ],
     "type": "object"
+   }
+  },
+  {
+   "name": "gated_task_run",
+   "op": "gated_task_run",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Ask approval for exact argv in this order's running writer's folder on its linked computer. IDs from agents. No cwd or secretEnv. Never fall back to gated_run.",
+   "inputSchema": {
+    "properties": {
+     "argv": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+     },
+     "class": {
+      "enum": [
+       "irreversible",
+       "money",
+       "credential"
+      ],
+      "type": "string"
+     },
+     "reason": {
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+     },
+     "timeoutSec": {
+      "default": 1800,
+      "maximum": 14400,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "workstreamId": {
+      "pattern": "^W[1-9][0-9]*$",
+      "type": "string"
+     },
+     "taskId": {
+      "pattern": "^T[1-9][0-9]*$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "argv",
+     "class",
+     "reason",
+     "workstreamId",
+     "taskId"
+    ],
+    "type": "object",
+    "additionalProperties": false
    }
   },
   {
@@ -1462,7 +1518,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "When a person asks for a new bot: propose its title and a GitHub repo to clone (url), or none. The chat shows them a card with what would be made; only their Approve makes it, as theirs. It waits for their answer and returns what was made, or that a clone started (you are woken when it ends); denied or unanswered, nothing is made.",
+   "description": "When asked, propose a new bot's title and optional GitHub URL. Only the person's approval creates it, as theirs. Waits for their answer; returns the bot or clone start (completion wakes you).",
    "inputSchema": {
     "properties": {
      "title": {
@@ -1524,7 +1580,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "The other bots in one read, or the one named: each one's state (working, waiting on the person, blocked, idle), a red main, running agents, open orders, checklist not done, last merge and merges over 7 days, and this bot's asks to it with their orders. Read-only.",
+   "description": "Read other bots or one named bot: state, red main, agents, orders, unfinished checklist, last merge, weekly merge count and this bot's asks with orders.",
    "inputSchema": {
     "properties": {
      "project": {
@@ -1544,7 +1600,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Search all your own chat for messages holding all the `words` (any order and case), optionally from and to a day (2026-10-20) or time, in UTC. Newest first, 20 a page, each with its id, time, author (human or lead: you) and its text around the words; before (a page's last id) reads the next.",
+   "description": "Search your chat for all words, any case/order. Optional from/to: UTC date or time. Returns 20 newest matches with id, time, author and excerpt. Pass last id as before to page back.",
    "inputSchema": {
     "properties": {
      "before": {
@@ -2316,7 +2372,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read a report published in this bot (publish_artifact), anyone's: its source as published, title, publisher and every version kept. name as in a link `artifact:sweep-report`; another bot's as `artifact:<bot>/<name>`. version as in `artifact:sweep-report@2`, else the newest. Past 64 KB it is cut, saying so.",
+   "description": "Read any published report's source, title, author and versions. name as in artifact:sweep-report or artifact:<bot>/<name>. Latest unless version given (artifact:sweep-report@2). Truncated at 64 KB.",
    "inputSchema": {
     "properties": {
      "name": {
@@ -2341,7 +2397,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Save a file a person attached (a screenshot, PDF, document) in your own session, by its id (F12) as your brief or the chat names it, then open the path it returns with Read. It works wherever you run (a worktree, a hosted box), where a path into the lead's or another agent's folder does not. Another bot's too, by id.",
+   "description": "Save an attachment by id (F12 in chat or brief), even another bot's, then open its returned path with Read. Works across worktrees and hosted boxes where the sender's path doesn't.",
    "inputSchema": {
     "properties": {
      "attachmentId": {
@@ -3337,6 +3393,38 @@
    "/workstreamId": {
     "expected": "a string",
     "pattern": "expected a string matching ^W[1-9][0-9]*$, got {got}"
+   }
+  },
+  "gated_task_run": {
+   "/argv": {
+    "expected": "a sequence"
+   },
+   "/argv/*": {
+    "expected": "a string"
+   },
+   "/class": {
+    "variants": [
+     "irreversible",
+     "money",
+     "credential"
+    ],
+    "expected": "string or map"
+   },
+   "/reason": {
+    "expected": "a string"
+   },
+   "/timeoutSec": {
+    "expected": "a JSON number",
+    "fraction": "expected an integer",
+    "range": "expected an integer between 1 and 14400"
+   },
+   "/workstreamId": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^W[1-9][0-9]*$, got {got}"
+   },
+   "/taskId": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^T[1-9][0-9]*$, got {got}"
    }
   },
   "decisions_search": {

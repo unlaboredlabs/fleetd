@@ -20,6 +20,7 @@ import type { Hub } from "../api/hub.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { keyFallbackMove } from "../claude_accounts/fallback.ts";
 import { getOn } from "../people/store.ts";
+import { prompts } from "../prompts/store.ts";
 import { ProfileStore } from "../projects/profiles.ts";
 import { executorHooks } from "./hooks.ts";
 import { events, type NewEvent } from "../store/events.ts";
@@ -362,6 +363,10 @@ export class Executors {
         const { t: _t, ...thread } = frame;
         this.views.applyFrame(machineId, thread);
         this.feedActivity(machineId, thread);
+        if (thread.event.type === "item" && thread.event.kind.type === "compaction") prompts(this.hub.db).refreshInstructions(thread.sessionId);
+        if (thread.event.type === "run" && !thread.event.startedAt && (thread.event.status === "failed" || thread.event.status === "interrupted")) {
+          prompts(this.hub.db).withdrawn(thread.sessionId, thread.event.id);
+        }
         if (thread.event.type === "item" && namesAPr(thread.event)) executorHooks(this.hub).foundPr({ machineId, threadId: thread.sessionId });
         return;
       }
@@ -753,7 +758,10 @@ export class Executors {
     const pending = this.machines.get(r.machineId)?.inbox.some(({ event }) =>
       event.type === "snapshot" || (event.type === "session_updated" && event.sessionId === r.threadId),
     );
-    return pending ? undefined : this.tracked(r);
+    const tracked = pending ? undefined : this.tracked(r);
+    if (!tracked?.legacyLatestRunId) return tracked;
+    if (!tracked.activeRunId || !tracked.summary.model) return undefined;
+    return { ...tracked, turnRunIds: this.views.legacyTurnInputs(r, tracked.summary.model, tracked.activeRunId, tracked.legacyLatestRunId) };
   }
 
   /** Threads running now on every live machine, by the machine stream. */

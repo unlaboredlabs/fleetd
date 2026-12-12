@@ -2,7 +2,7 @@
 // under `<hub home>/prompts` (`<id>.md`, `projects/<key>/<id>.md`, `<key>` a hash of the project ref), each with a
 // `base:` frontmatter naming the default it was edited from. Files are read on every resolve, so an edit reaches the
 // next session at once. Every text a session was given is kept in `prompt_versions`, and `session_prompts` pins each
-// session to its refs: every later message to that thread renders from the text it started with.
+// session to its refs: built-in prompts stay fixed, but a turn can replace the custom instructions.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type {
@@ -18,13 +18,14 @@ import type {
   SessionPrompt,
   SessionPromptRef,
   StalePrompt,
+  ThreadRef,
 } from "../../shared/contracts.ts";
 import type { Injection } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { type Audience, ENTRIES, getEntry, INSTRUCTIONS, perProject, placeholdersOf, type RegistryEntry, safetyRules } from "./entry.ts";
 import { gitBlobSha, merge, refOf, rulePresent, sameWords, warnings } from "./render.ts";
 import { RETIRED, type Retired } from "./retired.ts";
-import { defaultOf, PromptSet, type Resolved } from "./set.ts";
+import { defaultOf, instructionUpdate, PromptSet, type Resolved } from "./set.ts";
 import { ALWAYS_DISALLOWED } from "./disallowed.ts";
 
 export { PromptSet, type Resolved } from "./set.ts";
@@ -147,6 +148,41 @@ export class Prompts {
       const o = this.overrideOf(e, p);
       return o && o.text.trim() ? [{ ref: refOf(e.id, o.text), scope, text: o.text }] : [];
     });
+  }
+
+  /** Read at dispatch, not enqueue: a sleeping thread may have waited through several edits. Leads pin on
+   * their run machine; tasks pin on their bot's machine, even when their checkout is elsewhere. */
+  forTurn(thread: ThreadRef, runId: string) {
+    const { machineId, threadId } = thread;
+    const row = this.db.all<{ machine_id: string; bot: string; project_id: string; refs: string; instruction_turn: string | null }>(
+      `SELECT p.machine_id, coalesce(l.machine_id, p.machine_id) AS bot, p.project_id, p.refs, p.instruction_turn
+       FROM session_prompts p
+       LEFT JOIN leads l ON l.thread_id = p.thread_id AND coalesce(l.thread_machine, l.machine_id) = ?1
+       LEFT JOIN tasks t ON t.machine_id = p.machine_id AND t.thread_id = p.thread_id
+       WHERE p.thread_id = ?2 AND coalesce(json_extract(t.data, '$.threadRef.machineId'), p.machine_id) = ?1
+         AND json_extract(t.data, '$.screens') IS NULL`,
+      [machineId, threadId],
+    )[0];
+    if (!row) return undefined;
+    const current = this.instructions({ machineId: row.bot, projectId: row.project_id });
+    const update = instructionUpdate(row.refs, row.instruction_turn, current, runId);
+    if (!update) return undefined;
+    const record = (turn: string) => this.db.conn.query(
+      "UPDATE session_prompts SET instruction_turn = ? WHERE machine_id = ? AND thread_id = ? AND instruction_turn IS ?",
+    ).run(turn, row.machine_id, threadId, row.instruction_turn);
+    // Even a NULL launch pin is no longer a safe baseline if the node took this text but its reply was lost.
+    return { prefix: update.prefix, accepted: () => record(update.turn), uncertain: () => record("{}") };
+  }
+
+  /** A summary can omit a replacement, and Stop can drop messages already accepted by the node.
+   * Sessions still on their start instructions need nothing: compaction preserves the system prompt. */
+  refreshInstructions(threadId: string): void {
+    this.db.conn.query("UPDATE session_prompts SET instruction_turn = '{}' WHERE thread_id = ? AND instruction_turn IS NOT NULL").run(threadId);
+  }
+
+  /** A steer withdrawn from the node's queue never reached the model. Force the next turn to refresh. */
+  withdrawn(threadId: string, runId: string): void {
+    this.db.conn.query("UPDATE session_prompts SET instruction_turn = '{}' WHERE thread_id = ? AND json_extract(instruction_turn, '$.runId') = ?").run(threadId, runId);
   }
 
   /** The texts in effect now: the project's override, else the hub-wide one, else the shipped default. */

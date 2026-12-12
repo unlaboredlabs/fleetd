@@ -440,7 +440,13 @@ export type SessionError = { code: SessionErrorCode; message: string; fix?: stri
 /** claude's answer to a `send_now` interrupt. */
 export type SendNow = "stopped" | "delivering" | "nothing_waiting";
 
-export type SendAccepted = { runId: string; queued: boolean; sendNow?: SendNow };
+export type SendAccepted = {
+  runId: string;
+  queued: boolean;
+  sendNow?: SendNow;
+  /** A retry of a known run with different text: the node kept the original, not this send's instructions. */
+  differentText?: true;
+};
 
 export type SessionChanges = { branch?: string; worktreePath?: string; paths: string[] };
 
@@ -691,6 +697,8 @@ export type RunInfo = {
   endedAt?: Timestamp;
   failure?: RunFailure;
   usage?: RunUsage;
+  /** Earlier queued messages prepended to this run on recovery. Null when their identity was lost. */
+  carriedRunIds?: string[] | null;
   supersededBy?: string;
   /** The successor stopped this turn rather than steering within it. */
   supersededByStop?: true;
@@ -736,6 +744,8 @@ export type SessionSummary = {
   activeRunStatus?: RunStatus;
   /** Inputs delivered into the current turn, including same-turn steers but excluding anything still queued. */
   turnRunIds?: string[];
+  /** Includes recovered inputs and provider continuations, even when only one run is still active. */
+  turnInputsComplete?: true;
   pendingPermission?: PendingPermission;
   /** The last assistant text, cut to its last 2000 characters, the first of them "…" when cut. */
   latestAssistantTail?: string;

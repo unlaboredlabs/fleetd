@@ -30,7 +30,7 @@ describe("agent-mcp", () => {
     ]);
     const lead = names("lead");
     for (const tool of [
-      "spawn_agent", "message_agent", "agents", "stop_agent", "request_secret", "decide", "brief", "close", "gated_run",
+      "spawn_agent", "message_agent", "agents", "stop_agent", "request_secret", "decide", "brief", "close", "gated_run", "gated_task_run",
       "remember", "forget", "memory_read", "nudge", "checklist", "skill_install", "skill_save", "project_message",
       "factory_status", "chat_search", "chat_read", "confirm_step", "review_read", "chat_file", "publish_artifact",
       "artifact_read", "attachment_read",
@@ -46,6 +46,13 @@ describe("agent-mcp", () => {
     expect(lead).not.toContain("ask_lead");
     // A worker calling a lead's tool by name gets nothing sent.
     expect(refusal(() => callOf("worker", "spawn_agent", {}))).toBe("No tool spawn_agent here.");
+  });
+
+  test("a linked command is a separate, closed, lead-only operation", () => {
+    const input = { argv: ["echo", "example"], class: "irreversible", reason: "Test", taskId: "T4", workstreamId: "W1" };
+    expect(callOf("lead", "gated_task_run", input)).toEqual({ op: "gated_task_run", ...input });
+    expect(refusal(() => callOf("worker", "gated_task_run", input))).toContain("No tool");
+    expect(refusal(() => callOf("lead", "gated_task_run", { ...input, cwd: "/work" }))).toContain("unknown field");
   });
 
   test("calls go through the node socket with the session named", async () => {

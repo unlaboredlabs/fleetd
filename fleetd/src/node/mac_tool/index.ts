@@ -28,7 +28,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { Host, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
+import { Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { memTotal } from "../build_slots.ts";
 import { installShim, launchEnv, refreshForwarders } from "./shim.ts";
@@ -177,6 +177,8 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   const sims = new MacSims(node.home, simulators, setting);
   h.sims = sims;
   sims.cap = h.simCap;
+  // Don't refill a released simulator with another while the Mac is trying to free disk space.
+  if (isAgentsMac(node)) sims.diskRoom = () => h.free() >= LOW_FREE;
   sims.screens = simScreens(node, simctlTools(simulators.clones, join(iosDir(node.home), "shots")));
   const screens = sims.screens;
   // A screen's video starting is kept at once: a node that dies without its stop still leaves it to the next.

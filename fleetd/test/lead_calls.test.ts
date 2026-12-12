@@ -1,6 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { normalize, projectIndexForCwd } from "../src/hub/lead_calls/cwd.ts";
 import { LeadCalls, leadCalls, type LeadCaller, type LeadResultFrame } from "../src/hub/lead_calls/index.ts";
+import { executors } from "../src/hub/executor/index.ts";
+import { send } from "../src/hub/executor/sessions.ts";
+import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { entry } from "../src/hub/prompts/entry.ts";
+import { LeadRelay } from "../src/node/lead/channel.ts";
+import { prompts } from "../src/hub/prompts/store.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome } from "./helpers.ts";
@@ -150,3 +156,89 @@ test("a repeated callId from the same session is answered once and acts once", a
   expect(await send("lc-14", "slow", { resent: true })).toEqual({ id: "lc-14", result: { asked: 6, long: "", op: "ask_lead" } });
 });
 
+test("a Monitor can dispatch only to its own session", async () => {
+  registerLeadCalls(hub);
+  const wake = { op: "monitor_wake", wake: "12345678-1", text: "count ready" };
+  expect(error(await answer("/work/app", wake))?.code).toBe("forbidden");
+  expect(error(await answer("/work/app", wake, "th-other"))?.code).toBe("forbidden");
+  const ex = executors(hub);
+  ex.settled = async () => {};
+  ex.call = async (_m, _op, call) => {
+    if (call.op !== "send") throw new Error("expected send");
+    expect(call.sessionId).toBe("th-task");
+    return { kind: "sent", runId: call.runId, queued: false };
+  };
+  expect(await answer("/work/app", { ...wake, threadId: "th-other" }, "th-task")).toMatchObject({ result: { runId: "th-task-monitor-12345678-1" } });
+});
+
+// The Monitor's outer reply can arrive after chat, or not at all. Only the inner session send
+// determines delivery. Drive both halves separately so none of these orderings depends on timing.
+for (const scenario of ["restore", "unchanged", "disconnect", "lost reply", "overlap"] as const) {
+  test(`Monitor delivery across ${scenario}`, async () => {
+    const h = hubHome();
+    const { hub } = build(h.dir, { host: "127.0.0.1", port: 0 });
+    try {
+      const bot = { machineId: "devbox", projectId: "inventory" };
+      const thread = { machineId: bot.machineId, threadId: "lead" };
+      const at = new Date().toISOString();
+      const db = hub.db.conn;
+      db.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?, ?, '', ?, ?)").run(bot.machineId, bot.projectId, at, JSON.stringify({ ...bot, workspaceRoot: "/work/app" }));
+      db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES (?, ?, ?, ?, 1)").run(bot.machineId, bot.projectId, thread.threadId, at);
+      registerLeadCalls(hub);
+      const p = prompts(hub.db);
+      const e = entry("instructions");
+      p.pin(p.current(bot), "lead", bot, thread.threadId, at, "start", "", { text: "" });
+      p.save(e, "project", bot, "Count crates");
+      const ex = executors(hub);
+      const frames: string[] = [];
+      const offered = Promise.withResolvers<void>();
+      const accepted = Promise.withResolvers<void>();
+      ex.settled = async () => {};
+      ex.call = async (_m, _op, call) => {
+        if (call.op !== "send") throw new Error("expected send");
+        expect(call.text).toContain("Count crates");
+        offered.resolve();
+        await accepted.promise;
+        if (scenario === "disconnect") throw new ToolError("machine_offline", "link dropped");
+        return { kind: "sent", runId: call.runId, queued: false };
+      };
+      const relay = new LeadRelay();
+      let reply!: Promise<LeadResultFrame>;
+      const disconnect = relay.attach((frame) => { reply = leadCalls(hub).answer(bot.machineId, frame as never); }, []);
+      const wake = relay.call({ id: `cli-42-${crypto.randomUUID()}`, cwd: "/work/app", threadId: thread.threadId, call: { op: "monitor_wake", wake: "12345678-1", text: "count ready" } });
+      await offered.promise;
+      const clearing = scenario === "restore" || scenario === "unchanged";
+      if (clearing) p.reset(e, "project", bot);
+      ex.callPatient = async (_m, _op, call) => {
+        if (call.op !== "send") throw new Error("expected send");
+        frames.push(call.text);
+        if (clearing) relay.resolve(await reply);
+        return { kind: "sent", runId: call.runId, queued: false };
+      };
+      if (scenario === "disconnect" || scenario === "lost reply") {
+        disconnect();
+        expect((await wake).error?.code).toBe("machine_offline");
+        accepted.resolve();
+        await reply;
+        const reconnect = relay.attach((frame) => { void leadCalls(hub).answer(bot.machineId, frame as never).then((r) => relay.resolve(r)); }, []);
+        await send(hub, thread, "First after reconnect", "first");
+        reconnect();
+        if (scenario === "disconnect") expect(frames[0]).toContain("Count crates");
+        else expect(frames[0]).toBe("First after reconnect");
+      } else {
+        const hello = send(hub, thread, "Hello", "first");
+        accepted.resolve();
+        await hello;
+        if (!clearing) relay.resolve(await reply);
+        expect((await wake).error).toBeUndefined();
+        if (scenario === "restore") p.save(e, "project", bot, "Count crates");
+        await send(hub, thread, "Again", "second");
+        expect(frames[0]).toEqual(clearing ? expect.stringContaining("No custom instructions remain.") : "Hello");
+        expect(frames[1]).toEqual(scenario === "restore" ? expect.stringContaining("Count crates") : "Again");
+      }
+    } finally {
+      hub.db.close();
+      h.done();
+    }
+  });
+}

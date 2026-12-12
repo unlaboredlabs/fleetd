@@ -9,6 +9,7 @@ import { store } from "../store/hub_store.ts";
 import { vault } from "../vault/index.ts";
 import { holders, holdersHint } from "../vault/share.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
+import { resolveTask } from "./task_target.ts";
 import { parseSecretSink, secretEnvName } from "./sink.ts";
 
 const resultOf = (r: HumanRequest, next: string) => ({ requestId: r.requestId, state: r.state, next });
@@ -46,7 +47,8 @@ export async function gatedRunCall(hub: Hub, caller: LeadCaller, call: Record<st
     timeoutSec: typeof call.timeoutSec === "number" ? call.timeoutSec : GATED_DEFAULT_TIMEOUT_SEC,
     workstreamId: str(call.workstreamId),
   };
-  const r = await approvals(hub).gatedRun(caller.projectRef, input);
+  const task = call.op === "gated_task_run" ? await resolveTask(hub, caller, input.workstreamId ?? "", str(call.taskId) ?? "") : undefined;
+  const r = await approvals(hub).gatedRun(caller.projectRef, input, task);
   return resultOf(
     r,
     "carry on with other work: the person approves or denies it in chat, and the exit code and output tail arrive in a wake.",
@@ -71,6 +73,7 @@ export function registerLeadCalls(hub: Hub): void {
     checkWorkstream(hub, caller, str(call.workstreamId));
     return gatedRunCall(hub, caller, call);
   });
+  calls.register("gated_task_run", (caller, call) => gatedRunCall(hub, caller, call));
   calls.register("request_secret", async (caller, call) => {
     checkWorkstream(hub, caller, str(call.workstreamId) ?? parseSecretSink(str(call.sink) ?? "")?.order);
     const secret: RequestSecretCall = {

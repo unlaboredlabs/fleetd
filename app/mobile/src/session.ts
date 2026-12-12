@@ -838,10 +838,14 @@ export class Session {
   }
 
   /** Whether the hub took the answer: false when it refused, the link failed, or an answer is already on its way. */
-  async answer(requestId: string, decision: ApprovalDecision): Promise<boolean> {
+  async answer(requestId: string, decision: ApprovalDecision, confirmationId?: string): Promise<boolean> {
     if (this.#state.answering[requestId] === true) return false;
     this.#dispatch({ t: "answer", requestId });
-    const r = await this.#client.call("approval_answer", { requestId, decision });
+    const r = await this.#client.call("approval_answer", {
+      requestId,
+      decision,
+      ...(decision === "approve" && confirmationId !== undefined ? { confirmationId } : {}),
+    });
     this.#dispatch({ t: "answered", requestId, result: r.ok ? { ok: true, request: r.output.request } : { ok: false, error: r.error } });
     return r.ok;
   }
