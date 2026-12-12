@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { pack, sha256, signManifest, signWithdrawn, type Manifest, type Payload } from "./renderer-bundle";
 import { RELOAD_WAIT } from "./in-use";
 import { HELD_QUESTION, heldBy, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
-import { RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
+import { keyOf, RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const KEY = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -41,12 +41,21 @@ const bundle = (version: string, text: string, contract = CONTRACT, seq?: { gene
 
 /** A feed serving `published`, and the app's hot updates over a fresh store; `timers` holds what `later` was asked. */
 const setup = (root = mkdtempSync(join(tmpdir(), "renderer-hot-"))) => {
-  const feed: { manifest: Manifest | null; archives: Map<string, Uint8Array>; rollout: unknown; withdrawn: Manifest | null; online: boolean } = {
+  const feed: {
+    manifest: Manifest | null;
+    archives: Map<string, Uint8Array>;
+    rollout: unknown;
+    withdrawn: Manifest | null;
+    online: boolean;
+    /** What a download waits for before it answers, when set. */
+    stall: (() => Promise<void>) | null;
+  } = {
     manifest: null,
     archives: new Map(),
     rollout: null,
     withdrawn: null,
     online: true,
+    stall: null,
   };
   const publish = (b: ReturnType<typeof bundle>) => {
     feed.manifest = b.manifest;
@@ -73,9 +82,11 @@ const setup = (root = mkdtempSync(join(tmpdir(), "renderer-hot-"))) => {
                     ? feed.withdrawn
                     : null,
           ),
-        bytes: (url) => {
+        bytes: async (url) => {
+          if (feed.stall !== null) await feed.stall();
           const data = feed.online ? feed.archives.get(url) : undefined;
-          return data === undefined ? Promise.reject(new Error("404")) : Promise.resolve(data);
+          if (data === undefined) throw new Error("404");
+          return data;
         },
         log: (what) => void logs.push(what),
         later: (ms, run) => {
@@ -624,6 +635,35 @@ describe("open windows", () => {
     expect(hot.version()).toBeNull();
     t.feed.online = false;
     expect(t.open().hot.version()).toBeNull();
+  });
+
+  it("never take an older page signed again when one of its windows dies on it while it downloads", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const older = bundle("0.9.233+20261212.aaaaaaa", "older", CONTRACT, { generation: 1 });
+    const newer = bundle("0.9.234+20261212.bbbbbbb", "newer", CONTRACT, { generation: 2 });
+    await confirmed(t, hot, older, 1);
+    hot.pageStarted(3);
+    await confirmed(t, hot, newer, 2);
+    t.publish(bundle(older.payload.version, "older", CONTRACT, { generation: 3 }));
+    let asked!: () => void;
+    let answer!: () => void;
+    const downloading = new Promise<void>((resolve) => (asked = resolve));
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    t.feed.stall = () => {
+      asked();
+      return answered;
+    };
+    const checking = hot.check();
+    await downloading;
+    hot.pageFailed(3, "died (crashed)");
+    answer();
+    await checking;
+    expect(hot.version()).toBe(newer.payload.version);
+    expect(hot.leaving(1)).toBe(true);
+    hot.pageStarted(4);
+    expect(hot.pageVersion(4)).toBe(newer.payload.version);
+    expect(store.state.active).toBe(keyOf(newer.payload));
   });
 
   it("move off an older page the feed withdraws, though the windows' newest page stays", async () => {

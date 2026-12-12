@@ -180,13 +180,19 @@ export class RendererHot {
       store.reissued(manifest, this.#active.payload);
       return;
     }
-    const why = refusal(candidate, running(), store.state, gone(candidate), this.#active?.payload ?? null);
-    if (why !== null) return;
-    await this.#take(manifest, candidate);
+    const why = (): string | null => refusal(candidate, running(), store.state, gone(candidate), this.#active?.payload ?? null);
+    if (why() !== null) return;
+    await this.#take(manifest, candidate, why);
   }
 
-  async #take(manifest: unknown, candidate: Payload): Promise<void> {
+  async #take(manifest: unknown, candidate: Payload, why: () => string | null): Promise<void> {
     const archive = await this.#deps.bytes(`${this.#deps.feed}/${candidate.file}`);
+    // A window may have died on this very page while it downloaded (an older page of this run signed again).
+    const late = why();
+    if (late !== null) {
+      this.#deps.log(`The window page ${candidate.version} wasn't taken: ${late}`);
+      return;
+    }
     const bundle = this.#deps.store.install(manifest, archive);
     if (bundle instanceof Error) {
       this.#deps.log(`The window page ${candidate.version} wasn't taken`, bundle);
