@@ -23,10 +23,11 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate", input.target.machineId);
     requireKnownThread(hub, input.target);
     const task = TaskRecords.byThread(hub.db.conn, input.target)?.task;
-    if (task) requireOrderAccount(hub, task.projectRef, task.workstreamId, { kind: "human", caller });
+    const funding = task && requireOrderAccount(hub, task.projectRef, task.workstreamId, { kind: "human", caller }, undefined, { ...task, threadRef: input.target });
     let set: { wakeId: string; nextRunAt: string };
     try {
       set = wakes(hub).set({
+        funding,
         target: input.target,
         schedule: input.schedule,
         message: input.message,

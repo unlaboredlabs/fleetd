@@ -26,7 +26,7 @@ import { Repeats, warnHourly } from "./repeats.ts";
 import { TRAIN_BY, writersBranch } from "./service.ts";
 
 /** The caller a task operation is made as: the project, and `by` on whatever it writes. */
-export type TaskCaller = { projectRef: ProjectRef; by: string };
+export type TaskCaller = { projectRef: ProjectRef; by: string; funding?: ReviewSpawn["funding"] };
 
 /** `hub.peek("tasks")`, the tasks area's service (T2343). */
 export type TasksPort = {
@@ -222,7 +222,7 @@ export class HubHost implements TrainHost {
       reviewProfile = this.profileFor(on);
     }
     const task = await this.tasks().spawn(
-      { projectRef: spawn.projectRef, by: spawn.by },
+      { projectRef: spawn.projectRef, by: spawn.by, funding: spawn.funding },
       {
         workstreamId: spawn.workstreamId,
         title: spawn.title,
@@ -413,7 +413,7 @@ export class HubHost implements TrainHost {
   async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review", workstreamId?: string): Promise<void> {
     // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
     if (startIfAbsent === "review") {
-      const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId] } : undefined);
+      const lead = await leads(this.hub).autoStart(r, line, workstreamId ? { kind: "background", continuations: [workstreamId], funding: [] } : undefined);
       if (lead.kind === "started") return; // the first turn already carries the request
       if (lead.kind === "held") throw lead.error;
     }

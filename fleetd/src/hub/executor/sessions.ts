@@ -25,6 +25,7 @@ import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
 import { store } from "../store/hub_store.ts";
+import { requireSharedLaunch } from "../tasks/funding.ts";
 import { ExecutorError, executors, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS, uuidFrom } from "./index.ts";
 import { fromThread } from "./shell_mapper.ts";
 import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type SessionRules } from "./launch_call.ts";
@@ -222,6 +223,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
     throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
   }
+  if (options.funding) requireSharedLaunch(hub, options.funding, model, plan);
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);
   if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
     throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");

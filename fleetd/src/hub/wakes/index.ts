@@ -4,6 +4,7 @@
 import type { MachineId, ThreadId, Wake, WakeCatchUp, WakeSchedule, WakeState, WakeTarget } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { queuePorts } from "../leads/seams.ts";
+import { type Funding, requireDeferredFunding } from "../tasks/funding.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { LATE_AFTER_MS, nextRun, ScheduleError, validate } from "./schedule.ts";
@@ -11,6 +12,7 @@ import { LATE_AFTER_MS, nextRun, ScheduleError, validate } from "./schedule.ts";
 export { LATE_AFTER_MS } from "./schedule.ts";
 
 export type WakeSet = {
+  funding?: Funding;
   target: WakeTarget;
   schedule: WakeSchedule;
   message: string;
@@ -105,10 +107,10 @@ export class Wakes {
     };
     this.hub.db.conn
       .query(
-        `INSERT INTO wakes (wake_id, created_by, client_request_id, machine_id, thread_id, state, next_run_ms, data)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO wakes (wake_id, created_by, client_request_id, machine_id, thread_id, state, next_run_ms, data, funding_requesters)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(wake.wakeId, input.createdBy, input.clientRequestId, wake.target.machineId, wake.target.threadId, wake.state, next, encode(wake));
+      .run(wake.wakeId, input.createdBy, input.clientRequestId, wake.target.machineId, wake.target.threadId, wake.state, next, encode(wake), input.funding ? JSON.stringify(input.funding) : null);
     this.signal();
     return { wakeId: wake.wakeId, nextRunAt: isoMs(next) };
   }
@@ -219,6 +221,7 @@ export class Wakes {
     // The id is stable per firing, so a firing retried after a crash reaches the thread once.
     let result: { ok: true; sent: Awaited<ReturnType<typeof ports.send>> } | { ok: false; error: unknown };
     try {
+      requireDeferredFunding(this.hub, thread(wake.target), wake.wakeId);
       result = { ok: true, sent: await ports.send(thread(wake.target), message, `wake:${wake.wakeId}:${n}`, wake.wakeId) };
     } catch (error) {
       result = { ok: false, error };

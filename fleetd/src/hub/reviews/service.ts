@@ -10,6 +10,7 @@ import type { Pull, TrainGitHub } from "../train/github.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
 import { short } from "../train/rules.ts";
+import { numberOf } from "../train/seams.ts";
 import { reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
 import { findingsText, FRESH_MS, holdWhy, PEOPLE_HOLD, People, type PersonFinding, POLL_MS, WATCHED } from "./people.ts";
@@ -356,7 +357,14 @@ export class Reviews implements ReviewGate {
     return assignMustFixIds([...earlier, ...fresh], rounds);
   }
 
-  private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[]): Promise<Run> {
+  private inheritedFunding(slot?: Slot): Slot["funding"] {
+    if (slot?.funding || !slot?.taskId || slot.reportId !== undefined) return slot?.funding;
+    const task = this.db.query<{ funding_requesters: string | null }, [number]>(
+      "SELECT funding_requesters FROM tasks WHERE n = ? AND thread_id IS NULL").get(numberOf(slot.taskId));
+    return task?.funding_requesters ? JSON.parse(task.funding_requesters) : undefined;
+  }
+
+  private async begin(change: Change, previous?: Run, reason?: string, replacement?: Reviewer[], funding?: Slot["funding"]): Promise<Run> {
     this.notified.delete(change.changeId);
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Starting a fresh review.");
     const reopened = previous ? undefined : this.priorChange(change);
@@ -366,7 +374,12 @@ export class Reviews implements ReviewGate {
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
     // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
     const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
-    const slots = roster(replacement ?? previous?.slots ?? mandated ?? this.host.assignedReviewers?.(change) ?? []);
+    const inherited = replacement ? undefined : previous?.slots ?? mandated;
+    const slots: Slot[] = roster(replacement ?? inherited ?? this.host.assignedReviewers?.(change) ?? []);
+    for (const [index, slot] of slots.entries()) {
+      const requesters = funding ?? this.inheritedFunding(inherited?.[index]);
+      if (requesters) slot.funding = requesters;
+    }
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
     // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
@@ -430,7 +443,7 @@ export class Reviews implements ReviewGate {
       try {
         const task = await this.host.spawnReview({ projectRef: change.projectRef, workstreamId: change.workstreamId,
           by: REVIEWS_BY, title: reviewTitle(pull?.title, change.prNumber), prompt, pr: change.prUrl,
-          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind });
+          model: slot.model, reasoning: slot.effort, company, lane: "reviewer", onReviewCreated: bind, funding: slot.funding });
         if (!slot.taskId) bind(task.taskId);
       } catch (error) {
         slot.failure = redact(oneLine(String(error), 500));
@@ -472,6 +485,7 @@ export class Reviews implements ReviewGate {
       return;
     }
     slot.reportId = row.n;
+    delete slot.funding;
     this.db.query(`INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking)
       VALUES (?, ?, ?, ?, ?)`).run(taskId, run.headSha, run.patchId, v.findings.filter(f => f.severity === "blocking" && !f.outOfScope).length, v.nonBlocking);
     return verdict;
@@ -510,7 +524,7 @@ export class Reviews implements ReviewGate {
     run.pending = { request: crypto.randomUUID(), kind, why };
   }
 
-  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => void) {
+  async decide(project: ProjectRef, input: ReviewDecision, authorize?: (change: Change) => Slot["funding"]) {
     return this.lock.run(async () => {
       const change = this.train.records.openFor(input.repo, input.number);
       if (!change || change.projectRef.projectId !== project.projectId || change.projectRef.machineId !== project.machineId)
@@ -522,7 +536,7 @@ export class Reviews implements ReviewGate {
       const pending = run.pending;
       if (!pending || pending.request !== input.request || getCouncil(this.db, change.changeId)?.needsYou)
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
-      authorize?.(change);
+      const funding = authorize?.(change);
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];
@@ -544,7 +558,7 @@ export class Reviews implements ReviewGate {
           // transfers responsibility for arranging the fix; a wake alone is not delivery.
           if (!change.taskId) run.sent = true;
         }
-        else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason);
+        else if (action === "recheck" && reason?.trim()) next = await this.begin(change, run, reason, undefined, funding);
         else throw new ToolError("invalid", "Send all open findings for a fix or give a reason to recheck.");
       } else {
         const offered = this.offered(change);
@@ -558,10 +572,14 @@ export class Reviews implements ReviewGate {
         const reported = failed.some(id => this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ? AND sha = ? AND blocking > 0").get(id, run.headSha));
         if ((action === "plan" && run.slots.length) || reported) {
           // Preserve any claims submitted before a crash, including when a new team must reassess them.
-          next = await this.begin(change, run, undefined, reviewers);
+          next = await this.begin(change, run, undefined, action === "retry" ? undefined : reviewers, funding);
         } else {
           stopped.push(...failed);
-          next.slots = roster(reviewers).map((pick, i) => action === "retry" && !run.slots[i]?.failure && !run.slots[i]?.waiting ? run.slots[i]! : pick);
+          next.slots = roster(reviewers).map((pick, i) => {
+            const prior = action === "retry" ? run.slots[i] : undefined;
+            if (prior && !prior.failure && !prior.waiting) return prior;
+            return { ...pick, funding: funding ?? this.inheritedFunding(prior) };
+          });
         }
       }
       this.notified.delete(change.changeId);
