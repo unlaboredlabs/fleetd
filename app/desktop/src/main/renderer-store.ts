@@ -15,7 +15,10 @@ export const TRIAL_LAUNCHES = 3;
 const BAD_KEPT = 20;
 /** Pages that came up and stayed up here kept on disk, newest first: the active one and the one before it. */
 const GOOD_KEPT = 2;
-/** Withdrawn archives kept, so a withdrawal outlives the manifest that named it; the oldest go past this many. */
+/**
+ * Withdrawn archives kept from earlier lists, so a withdrawal outlives the list that named it; the oldest go past this
+ * many. The latest signed list is always kept whole.
+ */
 const REVOKED_KEPT = 256;
 
 /** What the running app is: its version, contractOf its main and preload, and its Electron. */
@@ -109,6 +112,16 @@ const bundleAt = (dir: string, payload: Payload): Bundle => ({
   },
 });
 
+/** Whether every file of `bundle` is on disk as signed: a page missing one would load without it (a blank window). */
+const intact = (bundle: Bundle): boolean =>
+  Object.entries(bundle.payload.files).every(([path, want]) => {
+    try {
+      return sha256(readFileSync(join(bundle.dir, "files", path))) === want;
+    } catch {
+      return false;
+    }
+  });
+
 const strings = (v: unknown): Array<string> => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 export class RendererStore {
@@ -182,9 +195,9 @@ export class RendererStore {
   }
 
   /**
-   * The windows go back to the newest bundle whose page came up and stayed up here that is still on disk, still fits
-   * this app (misfit), isn't the active one and that `gone` doesn't rule out; else to the app's own page. Never blames
-   * the bundle left. Good bundles that no longer fit are forgotten.
+   * The windows go back to the newest bundle whose page came up and stayed up here that is still on disk whole, still
+   * fits this app (misfit), isn't the active one and that `gone` doesn't rule out; else to the app's own page. Never
+   * blames the bundle left. Good bundles that no longer fit, or whose files are damaged, are forgotten.
    */
   #back(running: () => Running, gone: (payload: Payload) => boolean = () => false): Bundle | null {
     const s = this.#state;
@@ -193,7 +206,7 @@ export class RendererStore {
     for (const key of s.good) {
       if (key === s.active) continue;
       const bundle = this.#open(key);
-      if (bundle === null || misfit(bundle.payload, running(), s) !== null) continue;
+      if (bundle === null || misfit(bundle.payload, running(), s) !== null || !intact(bundle)) continue;
       kept.push(key);
       if (to === null && !gone(bundle.payload)) to = bundle;
     }
@@ -227,16 +240,18 @@ export class RendererStore {
   }
 
   /**
-   * Notes a withdrawal list (renderer-withdrawn.json), once its signature checks out: its archives are kept past it,
-   * so none is ever served again, and its floor raises the generation a page must pass. Whether it checked out.
+   * Notes a withdrawal list (renderer-withdrawn.json), once its signature checks out: its archives, all of them, are
+   * kept past it (with REVOKED_KEPT of earlier lists'), so none is ever served again, and its floor raises the
+   * generation a page must pass. Whether it checked out.
    */
   withdrawals(body: unknown): boolean {
     const list = verifyWithdrawn(body, this.#certificate);
     if (list === null) return false;
     const s = this.#state;
-    const fresh = list.withdrawn.filter((r) => !s.revoked.includes(r));
-    if (fresh.length > 0 || list.floor > s.highest) {
-      this.#write({ ...s, revoked: [...s.revoked, ...fresh].slice(-REVOKED_KEPT), highest: Math.max(s.highest, list.floor) });
+    const current = new Set(list.withdrawn);
+    if ([...current].some((r) => !s.revoked.includes(r)) || list.floor > s.highest) {
+      const earlier = s.revoked.filter((r) => !current.has(r)).slice(-REVOKED_KEPT);
+      this.#write({ ...s, revoked: [...earlier, ...current], highest: Math.max(s.highest, list.floor) });
     }
     return true;
   }
@@ -275,6 +290,18 @@ export class RendererStore {
     return bundleAt(dir, payload);
   }
 
+  /**
+   * The active bundle's archive signed again under a later generation (the feed going back to it): once its signature
+   * checks out, that generation is the one a page must pass, so an older page the app missed never comes after it.
+   * Nothing reloads: the files are the same.
+   */
+  reissued(body: unknown, active: Payload): void {
+    const payload = verifyManifest(body, this.#certificate);
+    const s = this.#state;
+    if (payload === null || payload.sha256 !== active.sha256 || !sequenced(payload) || payload.generation <= s.highest) return;
+    this.#write({ ...s, highest: payload.generation });
+  }
+
   /** The active bundle's page came up and stayed up: out of its trial, and the newest one to go back to. */
   confirm(key: string): void {
     const s = this.#state;
@@ -295,10 +322,18 @@ export class RendererStore {
   }
 
   /**
-   * Away from pages the feed no longer serves (`gone`: pulled or withdrawn) without blaming them: the windows go back
-   * to the last good bundle when `gone` spares it, else to the built-in page. The bundle they load now.
+   * Away from pages the feed no longer serves (`gone`: pulled or withdrawn) without blaming them: a good bundle `gone`
+   * rules out is no longer one to go back to, and the windows on one go back to the last good bundle when `gone`
+   * spares it, else to the built-in page. The bundle they load now.
    */
   withdraw(running: () => Running, gone: (payload: Payload) => boolean): Bundle | null {
+    const before = this.#state;
+    const spared = before.good.filter((key) => {
+      if (key === before.active) return true;
+      const bundle = this.#open(key);
+      return bundle === null || !gone(bundle.payload);
+    });
+    if (spared.length !== before.good.length) this.#write({ ...before, good: spared });
     const s = this.#state;
     const active = s.active === null ? null : this.#open(s.active);
     if (active === null || !gone(active.payload)) return active;

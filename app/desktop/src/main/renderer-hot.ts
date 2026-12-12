@@ -156,13 +156,19 @@ export class RendererHot {
     const candidate = typeof manifest === "object" && manifest !== null ? parsePayload(String((manifest as { payload?: unknown }).payload)) : null;
     const gone = (p: Payload): boolean => store.state.revoked.includes(p.sha256) || (rollout !== null && pulled(rollout, p.version));
     // The rollout pulled, or the feed withdrew, the page the windows load: back to the last good one, else the app's own.
+    // One pulled or withdrawn that they would go back to is no longer the way back, even while the one they load is fine.
     const active = this.#active;
+    const back = store.withdraw(running, gone);
     if (active !== null && gone(active.payload)) {
-      const back = store.withdraw(running, gone);
       this.#deps.log(`The window page ${active.payload.version} was pulled or withdrawn; back to ${back?.payload.version ?? "the app's own"}`);
       this.#switch(back, true);
     }
-    if (candidate === null || candidate.sha256 === this.#active?.payload.sha256) return;
+    if (candidate === null) return;
+    // The same archive signed again, under a later generation: the page stays, and the generation counts.
+    if (this.#active !== null && candidate.sha256 === this.#active.payload.sha256) {
+      store.reissued(manifest, this.#active.payload);
+      return;
+    }
     const why = refusal(candidate, running(), store.state, gone(candidate), this.#active?.payload ?? null);
     if (why !== null) return;
     await this.#take(manifest, candidate);

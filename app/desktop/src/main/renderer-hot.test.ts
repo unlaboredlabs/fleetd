@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -295,6 +295,29 @@ describe("sequenced pages", () => {
     expect(t.open().store.state.highest).toBe(6);
   });
 
+  it("count the page the windows load signed again under a later generation: a page the app missed never follows it", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, first);
+    let switched = 0;
+    hot.onSwitch(() => switched++);
+    // The feed went to B at 2 while the app was away, then back to A's archive at 3; then stale metadata serves B.
+    t.publish(bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 3 }));
+    await hot.check();
+    expect(store.state.highest).toBe(3);
+    expect(switched).toBe(0);
+    t.publish(bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 }));
+    await hot.check();
+    expect(hot.version()).toBe(first.payload.version);
+    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>A</html>");
+    // Unsigned, it counts for nothing.
+    const forged = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 9 });
+    t.publish({ ...forged, manifest: { ...forged.manifest, signature: first.manifest.signature } });
+    await hot.check();
+    expect(store.state.highest).toBe(3);
+  });
+
   it("apply only over the exact shell: the same main and preload, and the same Electron", async () => {
     for (const b of [
       bundle("0.9.233+20261212.abcdef0", "other electron", CONTRACT, { generation: 1, electron: "39.2.2" }),
@@ -344,6 +367,38 @@ describe("the last good page", () => {
       expect(again.hot.version()).toBe(good.payload.version);
       expect(await text(await again.hot.serve("app://fleetd/index.html"))).toBe("<html>good</html>");
     }
+  });
+
+  it("is no longer the way back once the rollout pulls it, even while the page the windows load is fine", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, first);
+    await confirmed(t, hot, bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 }), 2);
+    t.feed.rollout = { builds: [{ appVersion: first.payload.version, pulledAt: "2026-12-12T12:00:00Z" }] };
+    await hot.check();
+    expect(hot.version()).toBe("0.9.234+20261212.2222222");
+    // B fails while the feed is out of reach: not back to the pulled A, here or offline.
+    t.feed.online = false;
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    expect(t.open().hot.version()).toBeNull();
+  });
+
+  it("is passed over when its files on disk are damaged: the built-in page, never a page missing its script", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, first);
+    await confirmed(t, hot, bundle("0.9.234+20261212.2222222", "B", CONTRACT, { generation: 2 }), 2);
+    const [kept] = store.state.good.filter((key) => key !== store.state.active);
+    if (kept === undefined) throw new Error("A isn't kept");
+    unlinkSync(join(t.root, kept, "files", first.asset));
+    t.feed.online = false;
+    hot.pageFailed(2, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    expect(store.state.good).toEqual([]);
+    expect(t.open().hot.version()).toBeNull();
   });
 
   it("takes over from a page that never comes up in its launches, without a network", async () => {
@@ -416,6 +471,21 @@ describe("a withdrawal", () => {
     withdraw(t, [good.payload.sha256]);
     await hot.check();
     expect(hot.version()).toBeNull();
+    expect(t.open().hot.version()).toBeNull();
+  });
+
+  it("keeps every archive of a long signed list, however many earlier lists named", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    const first = bundle("0.9.233+20261212.1111111", "A", CONTRACT, { generation: 1 });
+    await confirmed(t, hot, first);
+    withdraw(t, Array.from({ length: 300 }, (_, index) => sha256(`earlier ${String(index)}`)));
+    await hot.check();
+    withdraw(t, [first.payload.sha256, ...Array.from({ length: 1023 }, (_, index) => sha256(`other ${String(index)}`))]);
+    await hot.check();
+    expect(store.state.revoked).toHaveLength(256 + 1024);
+    expect(hot.version()).toBeNull();
+    t.feed.online = false;
     expect(t.open().hot.version()).toBeNull();
   });
 
