@@ -198,3 +198,46 @@ test("the turn's final text that repeats its reply posts nothing more; new words
   await land();
   expect(c.bySource(PROJECT, "lead:lead-1:m9")).toBeUndefined();
 });
+
+test("the same words for two waiting messages are two replies, and each message is answered", async () => {
+  const { hub, say, reply, open, leadBubbles } = setup();
+  const a = await say("Shall we keep the nightly export?");
+  const b = await say("And keep the weekly digest?");
+  steered(hub, [a.run, b.run]);
+  const first = (await reply(`[${a.message.messageId}] Yes.`)) as unknown as { result: { messageId: string } };
+  const second = (await reply(`[${b.message.messageId}] Yes.`)) as unknown as { result: { messageId: string } };
+  expect(second.result.messageId).not.toBe(first.result.messageId);
+  expect(leadBubbles().map((m) => m.addressed)).toEqual([[a.message.messageId], [b.message.messageId]]);
+  expect(open().size).toBe(0);
+  // A retry of either is still that same bubble.
+  expect(((await reply(`[${b.message.messageId}] Yes.`)) as unknown as { result: { messageId: string } }).result.messageId).toBe(second.result.messageId);
+  expect(leadBubbles()).toHaveLength(2);
+});
+
+test("after the person writes again, a final text in the reply's words answers them and posts", async () => {
+  const t = testHub();
+  done = t.done;
+  const { hub, clock } = t;
+  const { leads } = await import("../src/hub/leads/index.ts");
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: "lead-1", startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  await chat(hub).readHistory(PROJECT, () => []);
+  const c = chat(hub);
+  const start = clock.now();
+  c.add(PROJECT, { author: "human", text: "Keep the nightly export?", person: ada });
+  c.add(PROJECT, { author: "lead", text: "Yes.", source: replySource("lead-1", "run-1", "Yes.") });
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  // The reply's turn ends (quiet); later the person asks something new.
+  const messages: ThreadMessage[] = [{ id: "m9", runId: "run-1", role: "assistant", text: "(quiet)", createdAt: at(1_000) }];
+  Object.assign(executors(hub).views, {
+    messages: async () => messages,
+    runs: async () => messages.flatMap((m) => (m.runId ? [{ id: m.runId, status: "completed" }] : [])),
+  });
+  const land = () => mirror(hub, PROJECT, { machineId: PROJECT.machineId, threadId: "lead-1" });
+  await land();
+  clock.ms = start + 3_000;
+  const question = c.add(PROJECT, { author: "human", text: "Keep the weekly digest too?", person: ada }).message;
+  messages.push({ id: "m10", runId: "run-2", role: "assistant", text: "Yes.", createdAt: at(4_000) });
+  await land();
+  expect(c.bySource(PROJECT, "lead:lead-1:m10")?.text).toBe("Yes.");
+  expect(chat(hub).answered(PROJECT, question)).toBe(true);
+});

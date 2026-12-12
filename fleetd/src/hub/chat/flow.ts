@@ -1011,7 +1011,8 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
         if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? "").text);
         continue;
       }
-      // A turn's final text that only repeats the `reply` it posted last says nothing new: the person has it already.
+      // A turn's final text that only repeats the `reply` it posted last, with no message of the person's since, says
+      // nothing new: the person has it already. After a newer message of theirs the same words answer that one.
       const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0);
       if (isReplyOf(before, thread.threadId) && before!.endsWith(`:${replyHash(m.text ?? "")}`)) continue;
       const old = (m.createdMs ?? 0) < since;

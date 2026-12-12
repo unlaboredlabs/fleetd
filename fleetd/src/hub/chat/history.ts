@@ -72,11 +72,15 @@ export function replyWords(text: string): string {
 }
 
 /**
- * The source of a `reply` bubble: the lead's thread, the first run of the turn it was posted in, and its words. The same
- * words in the same turn are the same bubble, however often the call is retried and whatever the person wrote since.
- * Its `reply:` part is never a transcript message id, so the turn's mirror never posts it again.
+ * The source of a `reply` bubble: the lead's thread, the first run of the turn it was posted in, the ids it opens with,
+ * and its words. The same call in the same turn is the same bubble, however often it is retried and whatever the person
+ * wrote since; the same words for another message (`[mA] Yes.`, then `[mB] Yes.`) are a reply of their own. Its `reply:`
+ * part is never a transcript message id, so the turn's mirror never posts it again.
  */
-export const replySource = (threadId: string, turn: string, text: string) => `${leadSource(threadId, "reply:")}${turn}:${replyHash(text)}`;
+export const replySource = (threadId: string, turn: string, text: string) => {
+  const named = answerMarker(leadText(text))?.messageIds;
+  return `${leadSource(threadId, "reply:")}${turn}:${named ? `${named.join("+")}:` : ""}${replyHash(text)}`;
+};
 
 /** The part of a reply's source its words give: two texts with the same words have the same. */
 export const replyHash = (text: string) => createHash("sha256").update(replyWords(text)).digest("hex").slice(0, 16);
