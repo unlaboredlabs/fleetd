@@ -83,6 +83,8 @@ export interface TimeData {
   readonly spansError?: string | undefined;
   /** What the hub knows is missing from those spans. */
   readonly spansCoverage?: Coverage | undefined;
+  /** When those spans were last read, pages or a later top-up: their open ones run to the hub's now then. */
+  readonly spansReadMs?: number | undefined;
 }
 
 const noSpans: readonly Span[] = [];
@@ -125,8 +127,9 @@ export const useTimeData = (query: TimeQuery): TimeData => {
   // Keyed on the connection too: when the link drops the pages reset, and spans topped up over the dead link must
   // not be drawn on their own; a snapshot (a new generation) starts over as well.
   const key = `${JSON.stringify(base)}#${generation}#${String(fresh)}`;
-  const [newer, setNewer] = useState<{ readonly key: string; readonly spans: readonly Span[] }>({ key, spans: noSpans });
+  const [newer, setNewer] = useState<{ readonly key: string; readonly spans: readonly Span[]; readonly readMs?: number }>({ key, spans: noSpans });
   const extra = newer.key === key ? newer.spans : noSpans;
+  const toppedUp = newer.key === key ? newer.readMs : undefined;
   const spans = useMemo(() => (extra.length === 0 ? loaded : mergeSpans(loaded, extra)), [loaded, extra]);
   const events = useData(order === undefined ? noOrderEvents : selectOrderEvents(order));
   const seen = useRef<{ key: string; event: HubEvent | undefined }>({ key, event: events.at(-1) });
@@ -160,7 +163,8 @@ export const useTimeData = (query: TimeQuery): TimeData => {
           if (outcome.output.nextAfterId === undefined) break;
           after = outcome.output.nextAfterId;
         }
-        setNewer((prev) => ({ key, spans: mergeSpans(prev.key === key ? prev.spans : noSpans, got) }));
+        const readMs = Date.now();
+        setNewer((prev) => ({ key, spans: mergeSpans(prev.key === key ? prev.spans : noSpans, got), readMs }));
       } while (askedAgain());
       flags.running = false;
     })();
@@ -175,6 +179,7 @@ export const useTimeData = (query: TimeQuery): TimeData => {
     spansDone: isError || done,
     spansError: isError ? (failure(pages.error) as { error: string }).error : undefined,
     spansCoverage: data?.pages.at(-1)?.coverage,
+    spansReadMs: data === undefined ? undefined : Math.max(pages.dataUpdatedAt, toppedUp ?? 0),
   };
 };
 
@@ -187,6 +192,8 @@ export interface Linked {
   readonly check?: string;
   /** Spans already lit on the timeline: listed from here, never asked again by rule or kind. */
   readonly ids?: ReadonlySet<number>;
+  /** When the list was opened: a hub answer read before then may describe a wait that has since ended. */
+  readonly openedMs?: number;
 }
 
 export const linkedKeeps = (l: Linked, s: Span): boolean =>
@@ -199,23 +206,46 @@ export const litSpans = (spans: readonly Span[], ids: ReadonlySet<number>): Span
   spans.filter((s) => ids.has(s.id)).sort((a, b) => a.startMs - b.startMs || a.id - b.id);
 
 /**
- * The linked spans' list: the lit ones from `local`, else the hub's first page (500) for the rule or kinds, with when
- * that answer came (`readMs`), as its open spans run to the hub's now.
+ * What a list's open spans run to, as the hub counted them: the period's end when it has one (the hub cuts open spans
+ * there), else when the answer came (the hub's now then), never before the screen's own minute.
+ */
+export const openSpansTo = (query: TimeQuery, readMs: number | undefined, nowMs: number): number =>
+  query.breakdown.until !== undefined ? Date.parse(query.breakdown.until) : Math.max(nowMs, readMs ?? nowMs);
+
+/** Whether a hub answer was read since the list opened; none read before can say a wait is still going on. */
+export const readSinceOpen = (readMs: number, openedMs: number | undefined): boolean => openedMs === undefined || readMs >= openedMs;
+
+/**
+ * The linked spans' list: the lit ones from `local` (read at `localReadMs`), else the hub's first page (500) for the
+ * rule or kinds, read again when an earlier answer predates the list's opening. `readMs` is when the listed spans were
+ * read, which their open ones run to.
  */
 export const useLinked = (
   query: TimeQuery,
   linked: Linked | undefined,
   local: readonly Span[],
+  localReadMs: number | undefined,
 ): { readonly answer: Answer<Span[]> | undefined; readonly readMs: number | undefined } => {
+  const layer = useDataLayer();
   const input = {
     ...spansInput(query, undefined),
     ...(linked?.rule === undefined ? {} : { rule: linked.rule }),
     ...(linked?.kinds === undefined || linked.kinds.length === 0 ? {} : { kinds: [...linked.kinds] }),
   };
-  const hub = useToolQuery("time_spans", input, { enabled: linked !== undefined && linked.ids === undefined });
+  const asks = linked !== undefined && linked.ids === undefined;
+  const hub = useToolQuery("time_spans", input, { enabled: asks });
+  // The query keeps its answer while the sheet is closed, and no task event marks it stale: reopened, it is read again.
+  const read = Math.max(hub.dataUpdatedAt, hub.errorUpdatedAt);
+  const current = !asks || read === 0 || readSinceOpen(read, linked.openedMs);
+  const inputKey = JSON.stringify(input);
+  useEffect(() => {
+    if (!current) void layer.queryClient.invalidateQueries({ queryKey: layer.toolQuery("time_spans", input).queryKey, exact: true });
+    // `input` is in `inputKey`; one read per opening (or input) that an older answer would otherwise stand for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, inputKey, linked?.openedMs, layer]);
   if (linked === undefined) return { answer: undefined, readMs: undefined };
-  if (linked.ids !== undefined) return { answer: { ok: true, value: litSpans(local, linked.ids) }, readMs: undefined };
-  const a = answerOf(hub);
+  if (linked.ids !== undefined) return { answer: { ok: true, value: litSpans(local, linked.ids) }, readMs: localReadMs };
+  const a = current ? answerOf(hub) : undefined;
   return {
     answer: a?.ok === true ? { ok: true, value: a.value.spans.filter((s) => linkedKeeps(linked, s)) } : a,
     readMs: a?.ok === true ? hub.dataUpdatedAt : undefined,

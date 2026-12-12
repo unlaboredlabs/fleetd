@@ -91,15 +91,15 @@ export interface LinkedSheetProps {
   readonly answer: Answer<Span[]> | undefined;
   readonly names: Names;
   readonly nowMs: number;
-  /** When the hub's answer came, which its open spans run to; undefined for spans the screen already had. */
-  readonly readMs?: number | undefined;
+  /** What the listed open spans run to, as the hub counted them (data.ts `openSpansTo`); the screen's minute if unknown. */
+  readonly asOfMs?: number | undefined;
   readonly onClose: () => void;
   readonly onSpan: (span: Span) => void;
 }
 
-export function LinkedSheet({ title, answer, names, nowMs, readMs, onClose, onSpan }: LinkedSheetProps) {
+export function LinkedSheet({ title, answer, names, nowMs, asOfMs, onClose, onSpan }: LinkedSheetProps) {
   const spans = answer?.ok === true ? answer.value : [];
-  const asOf = Math.max(nowMs, readMs ?? nowMs);
+  const asOf = asOfMs ?? nowMs;
   // A list over days needs the day beside each time; within one day the clock alone reads faster.
   const days = spans.length > 0 && dayMs(spans[0]?.startMs ?? 0) !== dayMs(spans.at(-1)?.startMs ?? 0);
   const when = (ms: number) => (days ? stampMs(ms) : clockMs(ms));
