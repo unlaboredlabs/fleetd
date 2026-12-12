@@ -21,12 +21,6 @@ import d13 from "./defaults/review.reviewer.md" with { type: "text" };
 import d14 from "./defaults/review.delta.md" with { type: "text" };
 import dReviewUnsure from "./defaults/review.unsure.md" with { type: "text" };
 import dReviewRevert from "./defaults/review.revert.md" with { type: "text" };
-import d15 from "./defaults/review.conflicts.md" with { type: "text" };
-import dReviewBreaker from "./defaults/review.breaker.md" with { type: "text" };
-import dReviewSecond from "./defaults/review.second.md" with { type: "text" };
-import dReviewCheck from "./defaults/review.check.md" with { type: "text" };
-import dReviewRepros from "./defaults/review.repros.md" with { type: "text" };
-import d16 from "./defaults/review.unreported.md" with { type: "text" };
 import d17 from "./defaults/pr.fix.md" with { type: "text" };
 import d18 from "./defaults/task.pause.md" with { type: "text" };
 import d19 from "./defaults/task.resume.md" with { type: "text" };
@@ -126,7 +120,7 @@ export const ENTRIES: RegistryEntry[] = [
     default: d4,
     placeholders: "models!=what its agents run on: under Auto, each model the workspace has connected with what it is for and its levels; under a pin, that model",
     rules: [
-      { id: "reviews-on-agents-pick", label: "reviews run only on the bot's Agents and Leads picks", needle: "Reviews run only on the models the person picked", enforced: "code" },
+      { id: "assigned-reviewers", label: "the lead chooses reviewers and effort when assigning a writer", needle: "pass `reviewers` to `spawn_agent`", enforced: "prompt" },
       { id: "instructions-win", label: "the person's instructions on which model for what win", needle: "they win over this", enforced: "prompt" },
     ],
   },
@@ -263,7 +257,7 @@ export const ENTRIES: RegistryEntry[] = [
     group: "reviews_and_checks",
     audience: "task",
     title: "Reviewer",
-    sentWhen: "once per PR patch, fresh, to each review council member (or single reviewer on low-risk PRs)",
+    sentWhen: "to each independent reviewer the lead assigned, for each round",
     default: d13,
     placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed",
     rules: [
@@ -301,89 +295,10 @@ export const ENTRIES: RegistryEntry[] = [
     group: "reviews_and_checks",
     audience: "task",
     title: "Reviewer: the train's own revert",
-    sentWhen: "after Reviewer and each council prompt, when the PR is a revert the merge train opened of a merge that turned a check red",
+    sentWhen: "after Reviewer, when the PR is a revert the merge train opened of a merge that turned a check red",
     default: dReviewRevert,
     placeholders: "culprit!=the reverted commit's short sha; check!=the check it turned red; redSha!=the short sha the check was red at",
     rules: [{ id: "revert-bar", label: "judges the revert by applying cleanly, restoring green and breaking nothing else, not the reverted PR's brief", needle: "in place of the goal and done-when", enforced: "prompt" }],
-  },
-  {
-    id: "review.repros",
-    kind: "start",
-    group: "reviews_and_checks",
-    audience: "task",
-    title: "Reviewer: run the earlier rounds' failing tests again",
-    sentWhen: "after Reviewer, when an earlier review round proved a blocking bug with a failing test or command",
-    default: dReviewRepros,
-    placeholders: "repros!=each reproduction: its finding, command and test",
-    rules: [],
-  },
-  {
-    id: "review.breaker",
-    kind: "start",
-    group: "reviews_and_checks",
-    audience: "task",
-    title: "Failing-test check",
-    sentWhen: "on risky PRs when only one company is connected, or to prove a single-company blocker with a failing test",
-    default: dReviewBreaker,
-    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed",
-    rules: [
-      { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
-      { id: "no-push", label: "pushes nothing", needle: "do not commit or push", enforced: "prompt" },
-      { id: "one-verdict", label: "ends with one review verdict (the `report` tool)", needle: "`report` tool", enforced: "code" },
-      { id: "proves-blocking", label: "blocks only with a reproduction", needle: "blocks only when you prove it", enforced: "code" },
-    ],
-  },
-  {
-    id: "review.second",
-    kind: "start",
-    group: "reviews_and_checks",
-    audience: "task",
-    title: "Legacy extra reviewer",
-    sentWhen: "unused on new reviews (council members run Reviewer directly)",
-    default: dReviewSecond,
-    placeholders: "",
-    rules: [],
-  },
-  {
-    id: "review.check",
-    kind: "start",
-    group: "reviews_and_checks",
-    audience: "task",
-    title: "Check round findings",
-    sentWhen: "once per review round for single-company blocking findings with no failing test, run on another connected company's model",
-    default: dReviewCheck,
-    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed; finding!=the findings to check, each with its id, place, claim and evidence",
-    rules: [
-      { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
-      { id: "read-only", label: "changes no files", needle: "do not change, commit or push", enforced: "prompt" },
-      { id: "one-verdict", label: "ends with one review verdict (the `report` tool)", needle: "`report` tool", enforced: "code" },
-    ],
-  },
-  {
-    id: "review.conflicts",
-    kind: "start",
-    group: "reviews_and_checks",
-    audience: "task",
-    title: "Reviewer: a rebase's conflict resolution",
-    sentWhen: "instead of Reviewer when a rebase of an approved PR changed its own lines only where the base changed them too",
-    default: d15,
-    placeholders: "prUrl!=the PR; headSha!=the head to review; reviewedSha!=the approved head; reviewedBase!=the approved head's base; base!=the new head's base; files!=the files whose hunks changed",
-    rules: [
-      { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
-      { id: "read-only", label: "changes no files", needle: "do not change, commit or push", enforced: "prompt" },
-      { id: "one-verdict", label: "ends with one review verdict (the `report` tool)", needle: "`report` tool", enforced: "code" },
-    ],
-  },
-  {
-    id: "review.unreported",
-    kind: "msg",
-    group: "messages",
-    audience: "task",
-    title: "Reviewer: finish and report",
-    sentWhen: "to a train reviewer whose turn ended without a verdict, once, before a new reviewer starts",
-    default: d16,
-    placeholders: "prUrl!=the PR; headSha!=the head reviewed",
-    rules: [],
   },
   {
     id: "pr.fix",

@@ -126,24 +126,17 @@ A new push gets a new review. If it only changed by catching up with the base br
 
 ### The review council {#review-level}
 
-Low-risk PRs get one fresh reviewer on the workspace's strongest connected model. Risky PRs get a **review council**:
-one strongest model from each connected company (Claude, Google Antigravity, OpenAI), reviewing independently. Each
-member sees the diff, the brief's goal and the PR's `Unsure:` line, never the rest of the PR description or each
-other's findings. When only one company is connected, a failing-test run joins the reviewer.
+When assigning work, the lead chooses each reviewer's model and reasoning level from the available choices,
+following your [instructions](/docs/what-agents-are-told#instructions). You can specify exactly who should review
+and at what effort. The train starts independent reviewers together. Each gets the diff, the goal and the PR's
+`Unsure:` line, not the rest of the description or another reviewer's verdict.
 
-Risky means a PR that touches auth, billing or money, data deletion, migrations, infra, CI or secrets (at any size),
-changes over 400 lines, names a doubt in its `Unsure:` line, or touches files reverted in the last 30 days. There is no
-per-bot review level setting; steer which paths get the council in a bot's
-[instructions](/docs/what-agents-are-told#instructions) (for example, "Every model reviews anything that touches tax"
-or "No council on docs"). **Every model reviews every pull request.** is offered there in one click.
+Every assigned reviewer must report. A missing plan (including on an outside PR), unavailable reviewer or failed
+review goes back to the lead, never through as an approval. A clean round needs no further decision.
 
-A deterministic merge pass groups matching findings and sorts them into three buckets:
-
-- **Must fix**: found by two or more companies, or proven by a failing test or a check by another company's model. Only
-  must-fix findings go back to the writer.
-- **Follow-up**: real bugs outside the brief's goal, or single-company findings that weren't proven. Sent to the bot's
-  lead as tasks while the PR keeps moving.
-- **Notes**: small comments and suggestions. Stay folded on the PR and never go to the writer or into later rounds.
+Only real defects in scope go back to the writer. Notes stay on the PR. The lead can group duplicate reports
+without losing their evidence, or ask reviewers to reconsider a dispute. The lead cannot dismiss a defect.
+Rechecks cover every open finding by id and any changes since the last round.
 
 A round limit stops review loops:
 

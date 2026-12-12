@@ -1,6 +1,4 @@
-// The review gate over the train kit (crates/fleetd/src/hub/reviews tests): one fresh reviewer per patch, verdicts
-// bound to the patch they reviewed, blocking findings back to the author, a reviewer ending without a verdict asked
-// once then replaced, tools failing not counted against the retries, and findings the lead resolved.
+// Train review lifecycle, failure escalation and rebase carry.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { compare } from "../src/hub/reviews/rebase.ts";
@@ -25,7 +23,7 @@ function lab() {
   const verdict = async (taskId: string, sha: string, blocking: number, summary = "looks fine") => {
     k.db.conn
       .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
-      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking: 1, summary }));
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking: 1, summary, findings: [] }));
     await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking: 1 } });
   };
   const ended = async (taskId: string, tail: string, how = "completed") => {
@@ -103,27 +101,15 @@ const LIMITED_TAIL = `[invalid_request] API Error: Request rejected (429) · All
 
 Not resumed automatically: API Error: Request rejected (429) · All credentials for model claude-fable-5-2 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again la…, which resuming won't fix. Decide: continue it with instructions (message_agent), split the work, or cancel it.`;
 
-test("reviewers a usage or rate limit stopped are no tries: the next starts at the reset, and the patch never stalls", async () => {
-  const { k, ended, verdict } = lab();
+test("a failed review holds until the lead decides, regardless of failure text", async () => {
+  const { k, ended } = lab();
   k.pr(13, "fleetd/T13-a", { "a.md": "a\n" });
-  const change = await k.enqueue(13);
-  for (const [i, reviewer] of ["T50", "T51"].entries()) {
-    await ended(reviewer, LIMITED_TAIL, "failed");
-    expect(k.change(13).lastError).toStartWith(`review panel: the reviewer ${reviewer} was stopped by a usage or rate limit; it starts again at`);
-    // Nothing starts before the reset the error named.
-    k.clock.ms += 4 * 60_000;
-    await k.train.step("acme/storefront");
-    expect(k.host.spawns.length).toBe(i + 1);
-    k.clock.ms += 15_000;
-    await k.train.step("acme/storefront");
-    expect(k.host.spawns.length).toBe(i + 2);
-    expect(k.change(13).lastError).toContain(`it has reset: T5${i + 1} reviews it now`);
-  }
-  expect(k.host.wakes.some((w) => w.includes("no more start until a new head") || w.includes("ended without one"))).toBe(false);
+  await k.enqueue(13);
+  await ended("T50", LIMITED_TAIL, "failed");
+  await k.train.step("acme/storefront");
+  expect(k.host.spawns).toHaveLength(1);
   expect(k.change(13).state).toBe("reviewing");
-  // The gate holds as ever: only a recorded clean verdict makes it ready.
-  await verdict("T52", change.headSha, 0);
-  expect(k.change(13).state).toBe("ready");
+  expect(k.host.wakes.some(w => w.includes("review_plan"))).toBe(true);
 });
 
 test("a rebase that moved the approved lines alone carries the approval; one that changed them doesn't", () => {
@@ -158,7 +144,7 @@ test("reviewPrompt lists earlier must-fixes even on a fresh review without a pri
   expect(prompt).toContain("M1: `a.ts:1`: leaks the key");
 });
 
-test("a PR blocked by findings starts a fresh review when main is merged into it with the same patch id, while non-blocked PRs keep patch-id dedupe", async () => {
+test("a PR blocked by findings starts a fresh review when main is merged into it with the same patch id, and only verified unchanged rebases carry approval", async () => {
   const { k, reviews } = lab();
   const report = async (taskId: string, sha: string, findings: unknown[], resolved?: { id: string; status: "fixed" | "open"; why?: string }[]) => {
     const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
@@ -197,7 +183,7 @@ test("a PR blocked by findings starts a fresh review when main is merged into it
   await k.settle();
   expect(k.change(15).state).toBe("merged");
 
-  // 2. Non-blocked PRs (in-flight review and approved ready PR) keep patch-id dedupe when main is merged in.
+  // 2. In-flight verdicts cannot carry. A completed review can carry after comparing the diff.
   k.pr(16, "fleetd/T16-b", { "b.md": "b\n" });
   const c2 = await k.enqueue(16);
   const spawnsAfterPr16 = k.host.spawns.length;
@@ -209,10 +195,13 @@ test("a PR blocked by findings starts a fresh review when main is merged into it
 
   await k.train.step("acme/storefront");
   expect(k.change(16).headSha).toBe(inFlightHead2);
-  expect(k.host.spawns.length).toBe(spawnsAfterPr16);
+  expect(k.host.spawns.length).toBe(spawnsAfterPr16 + 1);
 
   // Clean verdict approves PR #16; another main merge on the ready PR also keeps patch-id dedupe and merges without re-review.
   await report("T52", c2.headSha, []);
+  expect(k.change(16).state).toBe("reviewing"); // a late result on the old head is not the new review
+  expect(k.host.spawns).toHaveLength(spawnsAfterPr16 + 1);
+  await report("T53", inFlightHead2, []);
   expect(k.change(16).state).toBe("ready");
   k.commitMain({ "other-main-2.md": "m2\n" });
   expect(await k.train.github.updateBranch("acme/storefront", 16, false)).toBe("rebased");
@@ -221,6 +210,6 @@ test("a PR blocked by findings starts a fresh review when main is merged into it
   expect(await k.train.github.patchId("acme/storefront", "main", readyHead3)).toBe(c2.patchId!);
 
   await k.settle();
-  expect(k.host.spawns.length).toBe(spawnsAfterPr16);
+  expect(k.host.spawns.length).toBe(spawnsAfterPr16 + 1);
   expect(k.change(16).state).toBe("merged");
 });

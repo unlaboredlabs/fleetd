@@ -116,12 +116,15 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       );
       let next = parts.length > 0 ? parts.join(" ") : undefined;
       if (asked) {
-        const why = "It runs on the bot's Agents pick: reviews always do.";
+        const why = "A manual review uses the bot's Agents pick. Assign train reviewers on the writer.";
         next = next !== undefined ? `${why} ${next}` : why;
       }
       return frame(task, next);
     }
     case "task_list": {
+      if (agent.kind === "task" && hub.db.conn.query("SELECT 1 FROM review_tasks WHERE task_id = ?").get(agent.taskId)) {
+        throw new ToolError("forbidden", "Review independently. Only review_read provides earlier open findings.");
+      }
       try {
         if (typeof c.taskId === "string") {
           const task = t.get(c.taskId);

@@ -24,7 +24,7 @@ import type {
   WorktreesKept,
 } from "../../shared/contracts.ts";
 import type { HubEvent } from "../../shared/contracts.ts";
-import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_WORKTREE_SETUP } from "../../shared/node_link.ts";
+import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_EXACT_REVIEW, CAP_WORKTREE_SETUP } from "../../shared/node_link.ts";
 import type { SessionWorkspace, WorktreeBase, WorktreeSource } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { type LineKind, leadWakes } from "../api/leads.ts";
@@ -53,6 +53,8 @@ import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
 import { taskSetup } from "../projects/settings.ts";
+import { runOf } from "../reviews/run.ts";
+import { reviewerError, type Reviewer } from "../reviews/plan.ts";
 import { CHECKER_TOOLS } from "../reviews/screens_rules.ts";
 import { store } from "../store/hub_store.ts";
 import { changeRecords } from "../train/index.ts";
@@ -183,6 +185,8 @@ export interface TaskPorts {
   /** A node command (`cmd_check`); undefined when the node could not run it. */
   runCommand(machineId: MachineId, cwd: string, argv: string[], timeoutSec: number): Promise<CmdOutput | undefined>;
   workstream(id: WorkstreamId): Workstream | undefined;
+  /** A reviewer recovering into the same thread must still have its assigned profile and a capable node. */
+  checkReviewResume?(task: Task, thread: ThreadRef): void;
   /** Refreshes the cached served-model lists before `spawnProfile`, with no lock held. */
   refreshModels?(): Promise<void>;
   /** The profile a spawn in the project runs on (tasks/resolve.ts `resolveRunsOn`). Throws the refusal's words. */
@@ -274,6 +278,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 
     launch: (m, request) =>
       call(async () => {
+        const assigned = assignedReviewer(hub, request);
         // A new worktree is set up first, by a node that can, with its repo's commands; a check on screens's build after.
         const canSetup = request.worktree !== undefined && link(hub).can(m, CAP_WORKTREE_SETUP);
         const repoSetup = canSetup ? taskSetup(hub, request.projectRef, request.repoId) : undefined;
@@ -290,6 +295,9 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             const parsed = parsePrUrl(pr);
             return parsed ? changeRecords(hub).openFor(parsed.repo, parsed.number)?.headSha : undefined;
           });
+        }
+        if (assigned && (workspace?.type !== "detached" || workspace.head !== assigned.headSha)) {
+          throw new PortError(false, "This review requires a detached checkout of the assigned PR head.");
         }
         // Its order's starter's Claude account: refused when they have none here. One on Antigravity runs on their
         // Google account instead, which the launch works out (executor/sessions.ts).
@@ -326,6 +334,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
+            ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
             ...(request.orderId !== undefined ? { orderId: request.orderId } : {}),
             ...(setup ? { setup } : {}),
@@ -455,6 +464,13 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     refreshModels: async () => {
       await refreshServed(hub, { waitMs: SERVED_SPAWN_WAIT_MS });
     },
+    checkReviewResume: (task, thread) => {
+      if (!ex().isConnected(thread.machineId)) throw PortError.offline(thread.machineId);
+      const slot = assignedReviewer(hub, { reviewTask: task.taskId, profile: task.profile ?? "" });
+      if (slot && !link(hub).can(thread.machineId, CAP_EXACT_REVIEW)) {
+        throw new PortError(false, "Update the node before resuming the assigned review.");
+      }
+    },
     spawnProfile: (r, ask) => spawnProfile(hub, r, ask),
     climbProfile: (r, profile) => {
       // Off, a bot's tasks end as they always have, whatever model a lead named.
@@ -536,7 +552,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
 }
 
 /**
- * The profile a spawn runs on: a review the gate put on another (a panel's second opinion) on that; a routine job the
+ * The profile a spawn runs on: an assigned reviewer on its exact profile; a routine job the
  * ladder's first step while its bot's switch is on (tasks/ladder.ts); a lead's profile from before Settings › AI, when
  * it names no model, on it while the workspace has it; else what `resolveRunsOn` says, made when no profile has its
  * model and level yet.
@@ -552,10 +568,9 @@ export function spawnProfile(hub: Hub, r: ProjectRef, ask: SpawnAsk): string {
   };
   if (ask.kind === "review" && ask.reviewProfile !== undefined) {
     const reviewProfile = profiles(hub).byName(ask.reviewProfile);
-    if (reviewProfile !== undefined) {
-      const why = unservedReason(reviewProfile.model, served);
-      if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
-    }
+    if (!reviewProfile) throw new Error("The assigned reviewer profile no longer exists.");
+    const why = unservedReason(reviewProfile.model, served);
+    if (why !== undefined) throw new Error(`${why}${offersSuffix()}`);
     return ask.reviewProfile;
   }
   if (ask.routine === true && ask.model === undefined && ask.reasoning === undefined) {
@@ -580,4 +595,21 @@ function modelOf(hub: Hub, r: ProjectRef, profile: string | undefined): string |
   } catch {
     return undefined;
   }
+}
+
+/** A queued or resumed review must not follow a renamed profile to the default model. */
+export function assignedReviewer(hub: Hub, request: Pick<LaunchRequest, "reviewTask" | "profile">): (Reviewer & { headSha: string }) | undefined {
+  if (!request.reviewTask) return;
+  const row = hub.db.conn.query<{ change_id: string }, [string]>("SELECT change_id FROM review_tasks WHERE task_id = ?").get(request.reviewTask);
+  if (!row) return; // manual review
+  const run = runOf(hub.db.conn, row.change_id);
+  const slot = run?.slots.find(s => s.taskId === request.reviewTask);
+  const change = changeRecords(hub).get(row.change_id);
+  const profile = profiles(hub).byName(request.profile);
+  if (!run || run.settled || !slot || slot.failure || !change || change.headSha !== run.headSha ||
+      !profile || profile.model !== slot.model || profile.effort !== slot.effort || profile.fast || profile.ultrafast ||
+      reviewerError([slot], offered(hub))) {
+    throw new PortError(false, "This review assignment is stale or no longer available.");
+  }
+  return { model: slot.model, effort: slot.effort, headSha: run.headSha };
 }

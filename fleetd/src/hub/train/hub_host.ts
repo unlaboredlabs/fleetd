@@ -3,26 +3,27 @@
 // as if there were nothing while it is absent: Tasks' spawn, message and cancel (`tasks`), the order intake (`intake`,
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
-import type { AiModel, Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
+import type { AiModel, Brief, Change, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
+import { leads } from "../leads/index.ts";
 import { orderRefusal } from "../model_accounts/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
-import { connectedCompanies, offered, pickProfile, profileFor, refusedModels, runsOn } from "../projects/picks.ts";
+import { offered, pickProfile, profileFor } from "../projects/picks.ts";
 import { profiles } from "../projects/profiles.ts";
-import { Prompts } from "../prompts/store.ts";
-import { companyOf, defaultEffortOf, pinned, type RunsOn, speedFlags, speedOf } from "../../shared/ai_models.ts";
+import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
+import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import { secondOpinion } from "../reviews/second.ts";
+import type { Reviewer } from "../reviews/plan.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
 import { proofSteps, visibleSteps } from "../leads/steps.ts";
 import * as seams from "./seams.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
-import { TRAIN_BY } from "./service.ts";
+import { TRAIN_BY, writersBranch } from "./service.ts";
 
 /** The caller a task operation is made as: the project, and `by` on whatever it writes. */
 export type TaskCaller = { projectRef: ProjectRef; by: string };
@@ -132,13 +133,17 @@ export class HubHost implements TrainHost {
     try {
       const t = seams.task<Task>(this.hub.db.conn, taskId);
       if (!t) return undefined;
-      let model: string | undefined;
+      if (t.kind === "review" && t.threadRef) {
+        const thread = store(this.hub).threadGet(t.threadRef)?.thread;
+        if (thread) return { ...taskView(t, thread.model), effort: thread.effort };
+      }
+      let profile;
       if (t.profile !== undefined) {
         try {
-          model = profiles(this.hub).byName(t.profile)?.model;
+          profile = profiles(this.hub).byName(t.profile);
         } catch {}
       }
-      return taskView(t, model);
+      return { ...taskView(t, profile?.model), effort: profile?.effort };
     } catch (error) {
       console.warn(`train: task ${taskId} not read: ${error}`);
       return undefined;
@@ -213,6 +218,7 @@ export class HubHost implements TrainHost {
     let reviewProfile = spawn.profile;
     if (reviewProfile === undefined && spawn.model !== undefined) {
       const on = pinned({ model: spawn.model, reasoning: spawn.reasoning ?? defaultEffortOf(spawn.model) });
+      if (spawn.reasoning && on.effort !== spawn.reasoning) throw new Error("This reviewer does not support the requested effort.");
       reviewProfile = this.profileFor(on);
     }
     const task = await this.tasks().spawn(
@@ -224,12 +230,12 @@ export class HubHost implements TrainHost {
         prompt: spawn.prompt,
         pr: spawn.pr,
         ...(reviewProfile !== undefined ? { reviewProfile } : {}),
+        ...(spawn.onReviewCreated ? { onReviewCreated: spawn.onReviewCreated } : {}),
         ...(spawn.screens !== undefined ? { screens: spawn.screens, qa: true } : {}),
         ...(spawn.routine === true ? { routine: true } : {}),
       },
     );
-    const model = spawn.model ?? (task.profile !== undefined ? profiles(this.hub).byName(task.profile)?.model : undefined);
-    return taskView(task, model);
+    return this.task(task.taskId) ?? taskView(task);
   }
 
   async spawnWriter(spawn: WriterSpawn): Promise<TaskView> {
@@ -279,56 +285,26 @@ export class HubHost implements TrainHost {
     return mergeModeOf(this.hub.db.conn, r);
   }
 
-  reviewLevel(_r: ProjectRef): ReviewLevel {
-    // Council runs by risk only; the per-bot Review level setting is removed.
-    return "auto";
-  }
-
-  secondOpinion(r: ProjectRef): { profile?: string; line: string } {
-    // Second opinion pick is removed; auto-pick kept only while old panel.ts transitions, among the picked models only.
-    const picked = this.reviewModels(r);
-    const second = secondOpinion(
-      offered(this.hub).filter((m) => m.fast !== true && picked.some((on) => on.model === m.id)),
-      runsOn(this.hub, r, "agents"),
-      undefined,
-    );
-    if (second.model === undefined) return { line: second.line };
-    const on = pinned({ model: second.model, ...speedFlags(speedOf(second)), reasoning: second.reasoning ?? "high" });
-    return { profile: profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now())), line: second.line };
-  }
-
   offeredModels(_r?: ProjectRef, workstreamId?: string): AiModel[] {
     const all = offered(this.hub);
     if (workstreamId === undefined) return all;
     return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);
   }
 
-  reviewModels(r: ProjectRef, workstreamId?: string): RunsOn[] {
-    const refused = refusedModels(this.hub.db.conn);
-    // A pick of a company not connected (no workspace key, no one's sign-in) can't run.
-    const connected = connectedCompanies(this.hub);
-    return (["agents", "leads"] as const)
-      .map((part) => runsOn(this.hub, r, part))
-      // Never in a fast mode: a review runs at the pick's own model and level.
-      .map((on): RunsOn => ({ model: on.model, fast: false, effort: on.effort }))
-      .filter(
-        (on) =>
-          connected.includes(companyOf(on.model)) &&
-          !refused.has(on.model) &&
-          (workstreamId === undefined || orderRefusal(this.hub.db, on.model, workstreamId) === undefined),
-      );
+  assignedReviewers(change: Change): Reviewer[] | undefined {
+    if (!change.taskId || !change.branch) return undefined;
+    const row = this.hub.db.conn.query<{ reviewers: string; branch: string | null }, [number, string, string, string]>(
+      `SELECT reviewers, json_extract(data, '$.branch') AS branch FROM tasks
+       WHERE n = ? AND machine_id = ? AND project_id = ? AND workstream_id = ?
+         AND reviewers IS NOT NULL AND json_extract(data, '$.kind') = 'write'`,
+    ).get(Number(change.taskId.slice(1)), change.projectRef.machineId, change.projectRef.projectId, change.workstreamId);
+    // When the branch lookup is unavailable the PR URL may be only a link in the writer's result.
+    if (!row?.branch || !writersBranch(change.taskId, row.branch, change.branch)) return undefined;
+    return JSON.parse(row.reviewers);
   }
 
   profileFor(on: RunsOn): string {
     return profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now()));
-  }
-
-  instructions(r: ProjectRef): string[] {
-    try {
-      return new Prompts(this.hub.db).current(r).instructions.map((i) => i.text);
-    } catch {
-      return [];
-    }
   }
 
   workstreamGoal(id: string): string | undefined {
@@ -434,7 +410,13 @@ export class HubHost implements TrainHost {
     return run;
   }
 
-  async wakeLead(r: ProjectRef, line: string): Promise<void> {
+  async wakeLead(r: ProjectRef, line: string, startIfAbsent?: "review"): Promise<void> {
+    // Labelled PRs open already briefed, so neither an intent nor the draft-order sweep starts their lead.
+    if (startIfAbsent === "review") {
+      const lead = await leads(this.hub).autoStart(r, line);
+      if (lead.kind === "started") return; // the first turn already carries the request
+      if (lead.kind === "held") throw lead.error;
+    }
     leadWakes(this.hub).trigger(r, trainLine(line));
   }
 

@@ -403,6 +403,8 @@ export class AcpDriver {
   readonly #servers: string[];
   readonly #spans: SpanBuilder;
   #model: string | undefined;
+  /** A model change can reset the effort. Require the runner to confirm both before a review starts. */
+  #reviewSetting?: "model" | "thought_level";
   /** Cumulative session USD cost seen on `usage_update` during the active turn. */
   #sessionCostUsd: number | undefined;
   /** Latest cumulative session USD cost already accounted for by prior turns in this ACP session. */
@@ -661,6 +663,10 @@ export class AcpDriver {
         this.keepPromptSha(this.#promptSha);
         return this.#ready(result, now, out);
       case "config":
+        if (this.spec.exactReview) {
+          if (failed) return this.#startFailed(`Review setting refused: ${failed}`, now, out);
+          return this.#ready(result, now, out);
+        }
         if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
         this.#nextSetting(out);
         return this.#next(now, out);
@@ -697,6 +703,18 @@ export class AcpDriver {
     // By the option's own id: fx's thinking level is `effort`, of the category `thought_level`.
     const set = (o: Record<string, any>, value: string) => this.#settings.push({ configId: (str(o.id) ?? str(o.category))!, value });
     const model = option("model");
+    if (this.spec.exactReview) {
+      for (const [id, wanted] of [["model", this.spec.model], ["thought_level", this.spec.effort]] as const) {
+        const field = option(id);
+        if (field && wanted && field.currentValue === wanted) continue;
+        if (!field || !wanted || !values(field).includes(wanted) || this.#reviewSetting === id || this.#reviewSetting === "thought_level") {
+          return this.#startFailed(`The runner cannot confirm the assigned review ${id}: ${wanted}.`, now, out);
+        }
+        this.#reviewSetting = id;
+        set(field, wanted);
+        return this.#nextSetting(out);
+      }
+    }
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
       if (values(model).includes(this.spec.model)) set(model, this.spec.model);
       else {

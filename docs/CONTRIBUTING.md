@@ -1,5 +1,8 @@
 # Contributing
 
+**Models exercise judgment; software enforces guarantees.** Give the responsible agent the context and a typed
+decision. Check permissions, evidence and state in code; don’t infer intent from prose or pick a substitute on failure.
+
 ## Layout
 
 fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd` is one file from

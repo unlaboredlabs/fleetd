@@ -12,6 +12,7 @@ type Env = Record<string, string>;
 
 /** What the node gives an ACP session's host, as JSON in the file `FLEETD_ACP` names (`spec` writes it). */
 export type AcpSpec = {
+  exactReview?: true;
   /** The agent it drives: Antigravity's `agy acp` (none: the specs written before fx), or fx.sh's `fx acp`. */
   agent?: "antigravity" | "fx";
   cwd: string;
@@ -149,6 +150,7 @@ export function mcpServers(config: string): unknown[] {
 
 /** What the host's ACP driver runs the session with (./host/acp.ts). */
 export function spec(o: {
+  exactReview?: true;
   cwd: string;
   addDirs: string[];
   mcpConfig: string;
@@ -169,9 +171,10 @@ export function spec(o: {
     cwd: o.cwd,
     addDirs: o.addDirs,
     mcpServers: mcpServers(o.mcpConfig),
+    ...(o.exactReview ? { exactReview: true as const } : {}),
     ...(o.systemPrompt ? { systemPrompt: o.systemPrompt } : {}),
     model: agyModel(o.model) ?? o.model,
-    effort: thinking(o.model, o.effort),
+    effort: o.exactReview ? o.effort : thinking(o.model, o.effort),
     ...(o.auth.kind === "key" ? { authMethod: "gemini-api-key" } : {}),
     approval: o.approval,
     deny: o.deny,

@@ -3,6 +3,8 @@
 import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { answer, found, interrupt, latestRun, launch, send, startedRun, withdraw } from "../src/hub/executor/sessions.ts";
+import { link } from "../src/hub/link/index.ts";
+import { CAP_EXACT_REVIEW } from "../src/shared/node_link.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -159,3 +161,31 @@ test("helperModel follows the session's own Claude model, never the hidden defau
   await geminiLaunch;
 });
 
+
+
+test("assigned reviews require a capable node and confirmation of the exact tuple", async () => {
+  const { hub, calls, reply, next } = await node();
+  const options = { exactReview: true as const, model: ["claude-opus-5-5", "high"] as [string, "high"] };
+  await expect(launch(hub, "devbox", input("old-node"), options)).rejects.toThrow("cannot guarantee");
+  expect(calls.some(c => c.call.op === "launch")).toBe(false);
+  link(hub).can = (_machine, cap) => cap === CAP_EXACT_REVIEW;
+  const attempt = launch(hub, "devbox", input("wrong-level"), options);
+  const call = await next();
+  expect(call.call).toMatchObject({ op: "launch", exactReview: true, model: options.model[0], effort: "high" });
+  reply(call, { kind: "launched", summary: summary((call.call as SessionLaunch).sessionId, { model: options.model[0], effort: "low" }) });
+  await expect(attempt).rejects.toThrow("did not confirm");
+});
+
+
+test("a review node disconnecting before launch remains a retryable transport failure", async () => {
+  const { hub, ex, calls } = await node();
+  const original = found.beforeLaunch;
+  try {
+    link(hub).can = m => ex.isConnected(m);
+    found.beforeLaunch = async () => { ex.detach("devbox"); };
+    await expect(launch(hub, "devbox", input("disconnected"), {
+      exactReview: true, model: ["claude-opus-5-5", "high"],
+    })).rejects.toMatchObject({ kind: "not_connected" });
+    expect(calls.some(c => c.call.op === "launch")).toBe(false);
+  } finally { found.beforeLaunch = original; }
+});

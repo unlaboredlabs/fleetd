@@ -75,6 +75,7 @@ export type SessionLocal = {
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
   retryAliases?: [string, string][];
   profile?: string;
+  exactReview?: true;
   fast?: boolean;
   /** OpenAI's Ultrafast service tier (`fast` is set too, as the launch carries it). */
   ultrafast?: boolean;

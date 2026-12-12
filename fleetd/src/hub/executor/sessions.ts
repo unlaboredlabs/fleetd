@@ -2,7 +2,7 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_KEY_FALLBACK, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import type {
   McpSessionConfig,
   PermissionDecision,
@@ -200,7 +200,14 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   } catch (error) {
     console.warn(`vault: variables not brought up to date before a launch: ${(error as Error).message}`);
   }
+  if (options.exactReview && !link(hub).can(m, CAP_EXACT_REVIEW)) {
+    if (!ex.isConnected(m)) throw ExecutorError.notConnected(m);
+    throw ExecutorError.failed(m, "launch", "This machine cannot guarantee the assigned review model and effort. Update its node and retry.");
+  }
   const out = await ex.callPatient(m, "launch", { op: "launch", ...call }, LAUNCH_TIMEOUT_MS);
+  if (options.exactReview && (out.kind !== "launched" || out.summary.model !== call.model || out.summary.effort !== call.effort)) {
+    throw ExecutorError.failed(m, "launch", "The machine did not confirm the assigned review model and effort.");
+  }
   const key = `${m}/${sessionId}`;
   const s = sent(hub);
   if (mcp !== undefined) s.mcp.set(key, [input.projectId, digest(mcp)]);

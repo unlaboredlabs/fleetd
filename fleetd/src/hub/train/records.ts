@@ -112,6 +112,14 @@ export class ChangeRecords {
       .map((row) => decode(row.data));
   }
 
+  /** A bot's active reviews, or a named PR including its history, independent of list pagination. */
+  forReview(r: ProjectRef, number?: number, repo?: string): Change[] {
+    const selector = number === undefined ? "state NOT IN ('merged','refused','abandoned')" : "pr_number = ?";
+    return this.db.conn.query<{ data: string }, (string | number)[]>(
+      `SELECT data FROM changes WHERE machine_id = ? AND project_id = ? AND ${selector}${repo ? " AND repo = ?" : ""} ORDER BY n DESC`,
+    ).all(r.machineId, r.projectId, ...(number === undefined ? [] : [number]), ...(repo ? [repo.toLowerCase()] : [])).map(row => decode(row.data));
+  }
+
   /** The PR's merged Change at `headSha`: that head already landed (alone, or in a batch). */
   landedAt(repo: string, prNumber: number, headSha: string): Change | undefined {
     return this.db.conn
