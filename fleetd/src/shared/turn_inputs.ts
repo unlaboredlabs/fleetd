@@ -21,15 +21,15 @@ export function turnInputs(model: string, runs: RunInfo[]): string[] {
     for (const id of included) for (const earlier of previous.get(id) ?? []) included.add(earlier);
   }
   const contributing = included.size === running.length ? running : runs.filter((r) => included.has(r.id));
-  // A legacy node can prepend a lost queued message to the next dispatch without naming it.
-  // Don't infer a contributor from adjacency. Withhold attribution until a clean turn boundary.
-  if (contributing.some((r) => r.carriedRunIds === undefined && r.ordinal > 1)) {
-    const byOrdinal = new Map(runs.map((r) => [r.ordinal, r]));
-    for (const r of contributing) {
-      if (r.carriedRunIds !== undefined) continue;
-      const prior = byOrdinal.get(r.ordinal - 1);
-      if (prior && (prior.failure?.class === "sandbox" || (!prior.startedAt && (prior.status === "failed" || prior.status === "interrupted")))) return [];
-    }
+  // A legacy node can prepend a lost queued message to the next dispatch without naming it, and a
+  // delayed retry keeps its earlier ordinal, so the message can ride on an older run. Don't infer a
+  // contributor from adjacency: withhold attribution while any such message could still be in this turn.
+  const legacy = contributing.filter((r) => r.carriedRunIds === undefined);
+  if (legacy.length) {
+    const from = Math.min(...legacy.map((r) => r.ordinal)) - 1;
+    const preserved = (r: RunInfo) =>
+      r.failure?.class === "sandbox" || (!r.startedAt && (r.status === "failed" || r.status === "interrupted"));
+    if (runs.some((r) => r.ordinal >= from && !included.has(r.id) && preserved(r))) return [];
   }
   const ids = new Set<string>();
   for (const run of contributing.sort((a, b) => a.ordinal - b.ordinal)) {

@@ -375,6 +375,45 @@ test("legacy follow distinguishes a clean next turn from a continued steer or un
   expect(open).toThrow("no clear requester");
 });
 
+test("legacy follow withholds a surviving retry that a later preserved message may have joined", async () => {
+  const { hub, say, guard, open } = setup();
+  const a = await say(admin);
+  const b = await say(member);
+  const init = await say(admin);
+  const ex = executors(hub);
+  ex.isConnected = () => true;
+  ex.call = async () => ({ kind: "done" });
+  const watching = ex.views.follow(thread);
+  const now = new Date(hub.clock.now()).toISOString();
+  const model = "claude-opus-5-5";
+  const lost = { end: "exited", failure: { class: "process_exited", message: "exited" } } as const;
+  const observe = (retry: string, later: RunInfo) => {
+    // The retry kept its ordinal through the host loss; the later message was preserved for the next dispatch.
+    const runs: RunInfo[] = [
+      { id: init, ordinal: 1, status: "completed", startedAt: now },
+      { id: retry, ordinal: 2, status: "waiting", startedAt: now },
+      { id: crypto.randomUUID(), ordinal: 3, status: "failed", startedAt: now, ...lost },
+      later,
+      { id: crypto.randomUUID(), ordinal: 5, status: "queued" },
+    ];
+    nodeRuns(hub, thread, model, runs, true);
+    ex.views.applyFrame(thread.machineId, { sessionId: thread.threadId, at: now, event: {
+      type: "snapshot", messages: [], items: [], runs, truncated: false,
+      summary: { sessionId: thread.threadId, projectId: bot.projectId, title: "Lead", status: "running", model,
+        effort: "low", runtimeMode: "full-access", createdAt: now, updatedAt: now, activeRunId: retry, latestRun: runs[4] },
+    } });
+  };
+  for (const [retry, later] of [[a, b], [b, a]] as const) {
+    observe(retry, { id: later, ordinal: 4, status: "failed", ...lost });
+    if (retry === a) await watching;
+    expect(guard).toThrow("admins");
+    expect(open).toThrow("no clear requester");
+  }
+  // Still queued, the later message is not part of the retry's turn.
+  observe(a, { id: b, ordinal: 4, status: "queued" });
+  expect(guard).not.toThrow();
+});
+
 test("recovered messages keep their own requester or make a combined turn ambiguous", async () => {
   const { hub, say, guard, open } = setup();
   const a = await say(admin, "First report");
