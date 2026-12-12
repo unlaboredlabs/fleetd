@@ -396,14 +396,18 @@ export class Chat {
     return unasked ? [] : undefined;
   }
 
-  /** The runs other than their sends that each of the person's messages `ids` went in by (a fresh session's launch). */
+  /**
+   * The runs other than their sends that each of the person's messages `ids` went in by: a fresh session's launch, or a
+   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority).
+   */
   private boundRuns(c: Database, r: ProjectRef, ids: string[]): Map<string, string[]> {
     const bound = new Map<string, string[]>();
     if (ids.length === 0) return bound;
     const rows = c
       .query<{ run_id: string; id: string }, [string, string, string]>(
-        `SELECT l.run_id, j.value AS id FROM lead_run_inputs l, json_each(l.input, '$.messageIds') j
-         WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') = 'chat'
+        `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
+         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', '$.unanswered')) j
+         WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
          AND j.value IN (SELECT value FROM json_each(?3))`,
       )
       .all(r.machineId, r.projectId, JSON.stringify(ids));

@@ -383,3 +383,28 @@ test("a turn a fresh session's launch began, joined by B: after a reply for A, a
   expect(leadBubbles().map((m) => m.addressed ?? null)).toEqual([[a.message.messageId], []]);
   expect([...open()]).toEqual([b.message.messageId]);
 });
+
+test("a replacement's first turn took in recovered A, joined by B: after a reply for A, an unmarked final about A leaves B open", async () => {
+  const { hub, say, reply, open, leadBubbles, clock } = setup();
+  const at = () => new Date((clock.ms += 1000)).toISOString();
+  const { leads } = await import("../src/hub/leads/index.ts");
+  // A runtime switch: A, unanswered in the retired session, goes into the replacement's first turn as recovery work.
+  leads(hub).records.leadPut({ projectRef: bot, threadId: thread.threadId, threadMachine: thread.machineId, startedAt: at(), sessionGeneration: 2 });
+  const a = chat(hub).add(bot, { author: "human", text: "Which model and reasoning level?", person: ada }).message;
+  const handoff = sendRunId(thread, `fleetd-handoff:${thread.machineId}/${thread.threadId}`);
+  bindInput(hub, bot, thread, handoff, { kind: "unknown", unanswered: [a.messageId] });
+  const first = at();
+  const b = await say("Why is sign-in down?");
+  const second = at();
+  steered(hub, [handoff, b.run]);
+  await reply(`[${a.messageId}] Astra.`);
+  expect([...open()]).toEqual([b.message.messageId]);
+  const runs: RunInfo[] = [
+    { id: handoff, ordinal: 1, status: "interrupted", startedAt: first, endedAt: second, supersededBy: b.run },
+    { id: b.run, ordinal: 2, status: "completed", startedAt: second },
+  ];
+  const text = "I checked the reasoning level, too: high.";
+  chat(hub).add(bot, { author: "lead", text, source: "lead:lead:final", reach: reachOf(thread, runs, { id: "final", role: "assistant", text, createdAt: at(), runId: b.run }) });
+  expect(leadBubbles().map((m) => m.addressed ?? null)).toEqual([[a.messageId], []]);
+  expect([...open()]).toEqual([b.message.messageId]);
+});
