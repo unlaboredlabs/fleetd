@@ -256,8 +256,8 @@ async function turnsOf(
  * Where the person's message stood when the lead's turn wrote `text`, from its send in this session (`chat:<id>`), a
  * run of the node's own stamps in the order it took them: `waiting` when that run, not the text's, hadn't yet started
  * or joined the turn then; `earlier` when it had already ended (a steer's predecessor goes on in its successor, so it
- * hasn't). A send this session has no run for (another session's, a message from before) is no evidence: undefined,
- * as for one in the turn.
+ * hasn't); `in` when it had joined that turn and still went on there. A send this session has no run for (another
+ * session's, a message from before), or one ended with no stamp, is no evidence: undefined, read as one in the turn.
  */
 export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage | undefined): (person: ChatMessage) => Reach {
   const written = text ? parseMs(text.createdAt) : undefined;
@@ -265,12 +265,14 @@ export function reachOf(thread: ThreadRef, runs: RunInfo[], text: ThreadMessage 
     if (written === undefined || person.author !== "human") return undefined;
     const id = sendRunId(thread, `chat:${person.messageId}`);
     const run = runs.find((r) => r.id === id);
-    if (!run || run.id === text?.runId) return undefined;
+    if (!run) return undefined;
+    if (run.id === text?.runId) return "in";
     const started = run.startedAt === undefined ? undefined : parseMs(run.startedAt);
     if (started === undefined || started >= written) return "waiting";
     const ended = run.endedAt === undefined ? undefined : parseMs(run.endedAt);
     const steered = run.supersededBy !== undefined && run.supersededByStop !== true;
-    return ended !== undefined && ended < written && !steered ? "earlier" : undefined;
+    if (steered || (ended !== undefined ? ended >= written : runActive(run.status))) return "in";
+    return ended !== undefined ? "earlier" : undefined;
   };
 }
 

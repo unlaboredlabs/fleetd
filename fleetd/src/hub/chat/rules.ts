@@ -85,14 +85,14 @@ export type NewMessage = {
   nudge?: string;
   /**
    * A lead reply's: where the person's message stood when the turn that wrote it did, from the lead's own runs:
-   * `waiting` when its send hadn't reached that turn yet, `earlier` when it ran in an earlier turn, undefined when it
-   * was in that turn or nothing says. Read as the reply lands, never stored.
+   * `waiting` when its send hadn't reached that turn yet, `earlier` when it ran in an earlier turn, `in` when its run
+   * says it was in that turn, undefined when nothing says (read as in it). Read as the reply lands, never stored.
    */
   reach?: (person: ChatMessage) => Reach;
 };
 
 /** Where a person's message stood when a lead turn wrote a reply (`NewMessage.reach`). */
-export type Reach = "waiting" | "earlier" | undefined;
+export type Reach = "waiting" | "earlier" | "in" | undefined;
 
 /** `s` cut to `max` UTF-16 units, never splitting a surrogate pair (executor/shell_mapper.rs `js_take`). */
 export function jsTake(s: string, max: number): string {

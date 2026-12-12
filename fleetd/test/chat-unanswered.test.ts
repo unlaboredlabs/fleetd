@@ -478,3 +478,41 @@ test("an ask still queued when one of its messages is answered goes for the othe
   expect(sends[0]).not.toContain(`[${a.messageId}]`);
   done();
 });
+
+test("an unmarked update while an ask is still queued leaves its message open, and the ask goes", async () => {
+  const { hub, clock, sends, flush, endTurn, done } = wakeRig();
+  clock.ms += 1000;
+  const a = chat(hub).add(PROJECT, { author: "human", text: "Which model?" }).message;
+  clock.ms += 1000;
+  const b = chat(hub).add(PROJECT, { author: "human", text: "Sign-in down?" }).message;
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "lead", text: `[${a.messageId}] Astra.` });
+  endTurn();
+  // Before that ask flushes, a background turn already queued posts its update, which names nobody.
+  clock.ms += 1000;
+  const update = chat(hub).add(PROJECT, { author: "lead", text: "The build finished.", reach: () => "earlier" }).message;
+  expect(update.addressed).toEqual([]);
+  expect(chat(hub).open(PROJECT).map((m) => m.messageId)).toEqual([b.messageId]);
+  await flush();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toContain(`[${b.messageId}] "Sign-in down?" has no reply`);
+  // The asked turn answers it without ids: once the ask has gone, it does.
+  clock.ms += 1000;
+  expect(chat(hub).add(PROJECT, { author: "lead", text: "Sign-in is back.", reach: () => "earlier" }).message.addressed).toBeUndefined();
+  expect(chat(hub).open(PROJECT)).toEqual([]);
+  done();
+});
+
+test("a turn that took in two messages leaves the other open past an unmarked final, after a reply named one", () => {
+  const { hub, wakes, ask, reply, end, open, done } = runsRig();
+  const a = ask("Which model and reasoning level?");
+  const b = ask("Why is sign-in down?");
+  expect(reply(`[${a.m.messageId}] Astra.`, a.run.id).addressed).toEqual([a.m.messageId]);
+  expect(reply("I checked the reasoning level, too: high.", a.run.id).addressed).toEqual([]);
+  expect(open()).toEqual([b.m.messageId]);
+  end(10, a.run, b.run);
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain(`[${b.m.messageId}] "Why is sign-in down?" has no reply`);
+  expect(leads(hub).waitingAsk(PROJECT)).toBe(b.m.messageId);
+  done();
+});

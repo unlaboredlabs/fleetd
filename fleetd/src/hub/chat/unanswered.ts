@@ -18,7 +18,7 @@ import { store } from "../store/hub_store.ts";
 import { writer } from "../people/store.ts";
 import { parseMs } from "../store/time.ts";
 import { answerQuote } from "./answers.ts";
-import { type Asked, asked, askedKey } from "./asks.ts";
+import { type Asked, asked, askedKey, isAsk } from "./asks.ts";
 import { chat } from "./index.ts";
 
 /** The chat's line when the lead, asked once, still didn't answer. */
@@ -48,8 +48,6 @@ const openFor = (hub: Hub, r: ProjectRef) => {
   const aside = new Set(recentChat(hub, r).flatMap((m) => m.interrupted ?? []));
   return chat(hub).open(r).filter((m) => forLead(m) && !aside.has(m.messageId));
 };
-
-const isAsk = (t: { kind: string; line?: string }) => t.kind === "line" && t.line === "unanswered";
 
 /**
  * Re-checks a queued `unanswered` wake at delivery: its text, for the messages it asks for that still have no lead

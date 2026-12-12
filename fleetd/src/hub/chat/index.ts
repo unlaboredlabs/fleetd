@@ -33,7 +33,7 @@ import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
 import { addressedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
-import { askDeferred } from "./asks.ts";
+import { askWaits } from "./asks.ts";
 import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
@@ -358,10 +358,11 @@ export class Chat {
    * where each stood when its turn wrote it (`reach`, from the lead's runs). Those that hadn't reached that turn (held,
    * or still waiting behind it) it never answers. Of those in the turn, one alone is what it answers: undefined when no
    * other waits (the reply answers it, as any reply naming none), else its id, so one from an earlier turn stays open.
-   * Several in the turn leave it ambiguous, so it answers none of them (`[]`) and each stays open for an answer that names
-   * it: which one it meant is never read from its words. A turn with none of the person's (a wake's, the ask for them)
-   * answers what they last said, as before, unless one waits for an ask the lead hasn't had yet (unanswered.ts): then it
-   * answers none, and that ask still goes. One a Send Now pushed aside is left to a reply naming it (`interrupted`).
+   * Several the turn took in leave it ambiguous, even when a reply already named one of them, so it answers none (`[]`)
+   * and each open one stays open for an answer that names it: which one it meant is never read from its words. A turn
+   * with none of the person's (a wake's, the ask for them) answers what they last said, as before, unless one waits for
+   * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
+   * One a Send Now pushed aside is left to a reply naming it (`interrupted`).
    */
   private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage) => Reach): string[] | undefined {
     const rows = c
@@ -377,10 +378,11 @@ export class Chat {
     const waiting = rows
       .filter((p) => p.prior.author === "human" && open.has(p.prior.messageId) && !aside.has(p.prior.messageId))
       .map((p) => ({ person: p.prior, stood: p.held ? ("held" as const) : reach?.(p.prior) }));
-    const inTurn = waiting.filter((p) => p.stood === undefined);
-    if (inTurn.length > 1) return [];
+    const inTurn = waiting.filter((p) => p.stood === undefined || p.stood === "in");
+    const took = rows.filter((p) => p.prior.author === "human" && !p.held && !aside.has(p.prior.messageId) && reach?.(p.prior) === "in");
+    if (inTurn.length > 1 || (inTurn.length === 1 && took.some((p) => p.prior.messageId !== inTurn[0]!.person.messageId))) return [];
     if (inTurn.length === 1) return waiting.length === 1 ? undefined : [inTurn[0]!.person.messageId];
-    const unasked = waiting.some((p) => p.stood !== "earlier" || askDeferred(this.hub, m.projectRef, p.person.messageId));
+    const unasked = waiting.some((p) => p.stood !== "earlier" || askWaits(this.hub, m.projectRef, p.person.messageId));
     return unasked ? [] : undefined;
   }
 
