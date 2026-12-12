@@ -1967,6 +1967,20 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ReplyCall",
+          "description": "The lead answers the person's waiting messages now, mid-turn.",
+          "properties": {
+            "op": {
+              "const": "reply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ChatFileCall",
           "description": "A lead's or task's file for the chat, read the same way: any type the hub takes.",
           "properties": {
@@ -2936,6 +2950,21 @@
       },
       "required": [
         "reason"
+      ],
+      "type": "object"
+    },
+    "ReplyCall": {
+      "description": "`reply`: the lead's answer to the person's messages that entered its running turn and still wait on it, posted\nat once while the turn goes on. Opening `[m12]` ids name the messages it answers; with none, it answers every such message.",
+      "properties": {
+        "text": {
+          "description": "The answer, as a final text would say it.",
+          "maxLength": 8000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
       ],
       "type": "object"
     },

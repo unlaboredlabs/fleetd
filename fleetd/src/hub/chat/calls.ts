@@ -1,5 +1,5 @@
 // The chat's lead calls: the lead's `nudge`, and a project reading back through its
-// own chat with `chat_search` and `chat_read`. The search reads the chats' index (find.ts), as a person's does: each
+// own chat with `chat_search` and `chat_read`, and its `reply`: an answer to a waiting person posted mid-turn. The search reads the chats' index (find.ts), as a person's does: each
 // word from the start of a word; the chat is always the caller's own project's, so another chat is never read.
 import type { ChatAuthor, ChatMessage, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -8,7 +8,10 @@ import { leadCalls, type LeadCaller } from "../leads/seams.ts";
 import { mayUse } from "../project_lead/bridge.ts";
 import { parseMs } from "../store/time.ts";
 import { leadThread } from "./flow.ts";
-import { leadSource } from "./history.ts";
+import { unanswered } from "../leads/recap.ts";
+import { turnMessages } from "../leads/inputs.ts";
+import { answerMarker } from "./answers.ts";
+import { leadSource, leadText, replySource, replyWords } from "./history.ts";
 import { chat } from "./index.ts";
 
 /** Hits `chat_search` returns per page, newest first. */
@@ -26,6 +29,7 @@ export type RecalledMessage = { messageId: string; at: string; author: ChatAutho
 export function registerLeadCalls(hub: Hub): void {
   const calls = leadCalls(hub);
   calls.register("nudge", (caller, call) => nudge(hub, caller, call));
+  calls.register("reply", (caller, call) => reply(hub, caller, call));
   for (const op of ["chat_search", "chat_read"]) calls.register(op, (caller, call) => recall(hub, caller, call));
 }
 
@@ -44,6 +48,64 @@ export function nudge(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   chat(hub).nudgeOnLanding(leadSource(thread.threadId, ""), reason);
   return { next: "Flagged: the message you end this turn with shows as something to look at once it is in the chat. Write it last, after every tool call." };
 }
+
+/** The longest `reply`, in characters. */
+export const REPLY_MAX = 8000;
+/** The chat rows read back for the person's messages still waiting, as the restart recap reads them. */
+const REPLY_ROWS = 200;
+
+const notWaiting = (message: string) => new ToolError("invalid", message, "If this is refused, answer in your final text.", "not_waiting");
+
+/**
+ * The lead's `reply`: its answer to the person, posted now while its turn goes on, as a final text would be (leadText;
+ * opening `[m12]`s become the bubble's quote). Only the bot's current lead session calls it, mid-turn, and it answers only
+ * the person's messages that entered this turn (inputs.ts) and that no lead message answers yet (recap's `unanswered`):
+ * never one still on its way to the model, and never a progress note. Unmarked words answer the one waiting message;
+ * with more waiting it names them. The messages it answers are always recorded (`addressed`), so a newer one stays waiting.
+ */
+export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown>) {
+  const r = caller.projectRef;
+  const thread = leadThread(hub, r);
+  if (caller.agent.kind !== "lead" || !thread || caller.threadId !== thread.threadId || (caller.via !== undefined && caller.via !== thread.machineId)) {
+    throw new ToolError("forbidden", "Only the bot's lead, in its current session, replies in its chat.", "Put your answer in your final text.", "not_lead");
+  }
+  const raw = typeof call.text === "string" ? call.text : "";
+  if ([...raw].length > REPLY_MAX) throw new ToolError("invalid", `text: at most ${REPLY_MAX} characters.`);
+  const text = leadText(raw);
+  if (replyWords(text) === "") throw new ToolError("invalid", "text: give your answer in words; (quiet) posts nothing.", "Answer the person in your final text.");
+  const turn = turnMessages(hub, r, thread);
+  if (!turn) throw notWaiting("No turn of yours is running with a person's message in it.");
+  const c = chat(hub);
+  const source = replySource(thread.threadId, turn.turn, text);
+  const posted = c.bySource(r, source);
+  if (posted) return { messageId: posted.messageId, next: REPLY_NEXT };
+  const recent = hub.db
+    .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
+      r.machineId,
+      r.projectId,
+      REPLY_ROWS,
+    ])
+    .map((row) => JSON.parse(row.data) as ChatMessage);
+  const open = unanswered(recent);
+  // Oldest first, as the person wrote them.
+  const waiting = recent.filter((m) => open.has(m.messageId) && turn.messageIds.includes(m.messageId)).reverse();
+  if (waiting.length === 0) throw notWaiting("No message of the person's in this turn is still waiting on you: a reply already answers each.");
+  const named = answerMarker(text)?.messageIds;
+  const list = waiting.map((m) => `[${m.messageId}]`).join(" ");
+  // Unmarked words answer one waiting message; with more, the lead names which, so a reply for A never answers B.
+  if (!named && waiting.length > 1) throw new ToolError("invalid", `${waiting.length} of the person's messages wait on you: ${list}.`, "Open with the [mN] of each one this answers.");
+  const ids = named ?? waiting.map((m) => m.messageId);
+  const stray = ids.filter((id) => !waiting.some((m) => m.messageId === id));
+  if (stray.length > 0) {
+    throw notWaiting(`${stray.map((id) => `[${id}]`).join(" ")}: not a message of the person's in this turn that still waits on you. Waiting: ${list}.`);
+  }
+  const words = named ? text : `${ids.map((id) => `[${id}]`).join(" ")} ${text}`;
+  const { message } = c.add(r, { author: "lead", text: words, source, addressed: ids });
+  return { messageId: message.messageId, next: REPLY_NEXT };
+}
+
+const REPLY_NEXT =
+  "Posted in the chat. Carry on with your work. Your final text adds only what is new since, or is (quiet): never repeat this reply.";
 
 function recall(hub: Hub, caller: LeadCaller, call: Record<string, unknown> & { op: string }) {
   mayUse(hub.db.conn, caller.projectRef);

@@ -331,6 +331,8 @@ export class Chat {
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
       this.answers(c, message, n.source, n.reach);
+      // A `reply` always names what it answers, even when a later bubble of its words opens with no id.
+      if (author === "lead" && message.addressed === undefined && n.addressed?.length) message.addressed = [...n.addressed];
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
@@ -690,6 +692,16 @@ export class Chat {
 
   private bySourceAnywhere(source: string): ChatMessage | undefined {
     return this.one("SELECT data FROM chat_messages WHERE source = ?1 ORDER BY n DESC LIMIT 1", source);
+  }
+
+  /** The source of the newest message whose source opens with `prefix`, written at or before `atMs`. */
+  lastSourceBefore(r: ProjectRef, prefix: string, atMs: number): string | undefined {
+    return this.db.conn
+      .query<{ source: string }, [string, string, string, number]>(
+        `SELECT source FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND substr(source, 1, length(?3)) = ?3
+         AND created_ms <= ?4 ORDER BY created_ms DESC, seq DESC LIMIT 1`,
+      )
+      .get(r.machineId, r.projectId, prefix, atMs)?.source;
   }
 
   bySource(r: ProjectRef, source: string): ChatMessage | undefined {
@@ -1378,7 +1390,9 @@ export class Chat {
     const now = this.now();
     let waited: string | undefined;
     // A lead's message (`lead:<thread>:<message>`) takes its own nudge, else its turn's, waiting on its thread.
-    const turn = source?.startsWith("lead:") ? source.slice(0, source.indexOf(":", 5) + 1) : undefined;
+    // A `reply` posted mid-turn never takes the turn's nudge: that flags the message the turn ends with.
+    const prefix = source?.startsWith("lead:") ? source.slice(0, source.indexOf(":", 5) + 1) : undefined;
+    const turn = prefix !== undefined && !source!.startsWith(`${prefix}reply:`) ? prefix : undefined;
     for (const key of [source, turn]) {
       if (key === undefined || waited !== undefined) continue;
       const pending = this.pendingNudges.get(key);

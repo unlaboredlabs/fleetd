@@ -53,6 +53,8 @@ export type NewMessage = {
   item?: ChatItem;
   history?: ChatHistorySource;
   remembered?: RememberedItem;
+  /** A lead `reply`: the person's messages it answers, when its words name none of them (calls.ts). */
+  addressed?: string[];
   /** A line that ends the wait on the person's newest message: no reply to it (chat/unanswered.ts), or Stop. */
   endsWait?: true;
   memoryRefreshed?: MemoryRefreshed;

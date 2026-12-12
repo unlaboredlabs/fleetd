@@ -56,7 +56,7 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
-import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
+import { completedRuns, isReplyOf, leadMessages, leadSource, leadText, replyHash, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
 import type { Reach } from "./rules.ts";
@@ -1011,6 +1011,9 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
         if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? "").text);
         continue;
       }
+      // A turn's final text that only repeats the `reply` it posted last says nothing new: the person has it already.
+      const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), m.createdMs ?? 0);
+      if (isReplyOf(before, thread.threadId) && before!.endsWith(`:${replyHash(m.text ?? "")}`)) continue;
       const old = (m.createdMs ?? 0) < since;
       const { history: _, ...fresh } = m;
       const reach = reachOf(thread, read?.runs ?? [], texts.get(m.source ?? ""));

@@ -803,6 +803,27 @@
    }
   },
   {
+   "name": "reply",
+   "op": "reply",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Answer the person now and keep working: their messages that reached you this turn and still wait on you. When more than one waits, open with the [m12] of each it answers. Your final text then adds only what's new, or (quiet). If this is refused, answer in your final text.",
+   "inputSchema": {
+    "properties": {
+     "text": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "automation_create",
    "op": "automation_create",
    "lead": true,
@@ -4462,6 +4483,11 @@
      "required",
      "exact"
     ]
+   }
+  },
+  "reply": {
+   "/text": {
+    "expected": "a string"
    }
   }
  }
