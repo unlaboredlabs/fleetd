@@ -2,6 +2,7 @@
 // reaches the chat (W810): "Now the Antigravity order." posted as a bubble on 2026-11-22, drawn by claude's mid-turn
 // "the user hasn't heard from you" reminder, which leads no longer get.
 import { expect, test } from "bun:test";
+import { questionParts } from "../../app/desktop/src/shared/chatQuestions.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { mirror } from "../src/hub/chat/flow.ts";
 import { completedRuns, leadMessages, type ThreadMessage } from "../src/hub/chat/history.ts";
@@ -75,6 +76,38 @@ test("questions the dashboard answers don't ask the person, even on replay", asy
     const ask = c.add(PROJECT, { author: "lead", text: '```fleetd-block\n{"v":1,"kind":"ask","question":"Choose a range","options":["Week","Month"]}\n```' }).message;
     expect(c.state(PROJECT, false).needsYou).toBe(true);
     expect(push(ask)).toBe("needsMe");
+  } finally {
+    done();
+  }
+});
+
+test("the lead's intent stays with its own bubble through storage, replay and a reply", async () => {
+  const words = "What name works best?";
+  const messages = [text("a", "r1", `[reply:info] ${words}`)];
+  const { hub, thread, runIs, done } = await lead(messages);
+  try {
+    const store = chat(hub);
+    runIs("r1", "completed");
+    await mirror(hub, PROJECT, thread);
+    const event = events(hub).page(0, ["chat.message"]).events[0]!;
+    const page = () => store.page(PROJECT, undefined, undefined, 10).messages;
+    const push = (message: ReturnType<typeof page>[number]) => switchOf(event, { kind: "message", project: PROJECT }, message);
+    expect(page()[0]).toMatchObject({ text: words, parts: [{ start: 0, end: words.length, reply: "info" }] });
+    expect([store.state(PROJECT, false).needsYou, push(page()[0]!)]).toEqual([false, "finished"]);
+    messages.push(text("b", "r2", `[reply:info] ${words}\n\n[reply:ask] ${words}`));
+    runIs("r2", "completed");
+    await mirror(hub, PROJECT, thread);
+    await mirror(hub, PROJECT, thread);
+    expect(page()).toHaveLength(2);
+    const ask = page()[1]!;
+    expect(ask.parts?.map((part) => ask.text.slice(part.start, part.end))).toEqual([words, words]);
+    expect(questionParts(ask.text, ask.parts)).toEqual([{ part: 1, count: 1 }]);
+    expect([store.state(PROJECT, false).needsYou, push(ask)]).toEqual([true, "needsMe"]);
+    store.add(PROJECT, { author: "human", text: "fleet", replyTo: { messageId: ask.messageId, part: 1 } });
+    expect(store.state(PROJECT, false).needsYou).toBe(false);
+    const pending = store.add(PROJECT, { author: "lead", text: "", streaming: true }).message;
+    const free = store.finish(pending, "[reply:ask] Send the domain name.");
+    expect([free.text, push(free)]).toEqual(["Send the domain name.", "needsMe"]);
   } finally {
     done();
   }

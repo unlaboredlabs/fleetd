@@ -60,12 +60,34 @@ const formats = [
   `\n\n${topics.map((topic, index) => `${index + 1}. ${topic}`).join("\n")}`,
   `\n${topics.map((topic, index) => `${index + 1}. **${topic}**`).join("\n")}`,
 ];
-const dashboard = ["I’ll redesign Factory around three questions:", "The dashboard will answer three questions:", "The dashboard answers three questions:", "The new charts will show:"].flatMap(
+const dashboard = [
+  "I’ll redesign Factory around three questions:",
+  "The dashboard will answer three questions:",
+  "The dashboard answers three questions:",
+  "The new charts will show:",
+  "Factory will track three questions:",
+  "The new view focuses on three questions:",
+  "The dashboard covers three questions:",
+].flatMap(
   (intro) => formats.map((format) => [`${intro}${format}\n\nEach gets a chart.`, false] as const),
 );
 
 for (const [text, waiting] of [
   ...dashboard,
+  [`I’ll update Factory to answer three questions: ${topics.join(" ")}`, false],
+  ["The dashboard answers these questions:\n- Are we shipping faster? Yes, by two days.\n- How much are we shipping? Twelve changes per week.", false],
+  ["Still need answers on:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
+  ["Two answers needed before release:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
+  ["The test run shows two open questions:\n\n1. Do we ship Friday?\n2. Should we keep the old API?", true],
+  ["We need answers to two questions:\n\n1. Public or private?\n2. Ship now?", true],
+  ["Dashboard questions:\n\n1. Public or private?\n2. Ship now?", true],
+  ["What name works best?\n\n- fleet\n- armada", true],
+  ["What time works for the launch?\n\n- Monday 9am\n- Tuesday 2pm", true],
+  ["How do we roll this out?\n\n1. Everyone today\n2. Pilot first", true],
+  ["What format works best?\n\n- Short summary\n- Full changelog\n\nPick one before I publish.", true],
+  ["Which metrics does the dashboard show?\n\n- Throughput\n- Time in review", false],
+  ["Which metrics should the dashboard show?\n\n- Throughput\n- Time in review", true],
+  ["Which metrics does the dashboard show?\n\n- Throughput\n- Time in review\n\nPick one before I publish.", true],
   ["Quick questions:\n\n1. Do we support Safari?\n2. Do we need dark mode?", true],
   ["Open questions:\n\n1. Should we keep the old API?\n2. Do we ship Friday?", true],
   ["I need answers to two questions:\n\n1. Public or private?\n2. Should we ship now?", true],

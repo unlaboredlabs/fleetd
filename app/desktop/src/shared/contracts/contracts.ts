@@ -2806,7 +2806,7 @@ export type ChatMessage = {
   /** The lead flagged it for the person's look (`nudge`). */
   nudge?: ChatNudge;
   /**
-   * A final lead message of more than one bubble, or with a block: its bubbles in order. Absent: `text` is one
+   * A final lead message of more than one bubble, or with a block or reply intent: its bubbles in order. Absent: `text` is one
    * bubble (and while a message streams).
    */
   parts?: ChatPart[];
@@ -3001,6 +3001,8 @@ export type ChatPart = {
   answers?: ChatAnswers;
   block?: ChatBlock;
   end: number;
+  /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
+  reply?: "ask" | "info";
   start: number;
 };
 

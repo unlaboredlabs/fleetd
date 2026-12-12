@@ -25,6 +25,19 @@ const LOADED = { older: false };
 const QUESTIONS = "Two calls before I ship it:\n\n1. **Copy link**: public or image only? Rec: public.\n2. **Headline**: literal or prorated? Rec: literal.";
 
 describe("what the lead waits on", () => {
+  it("shows only the request beside an informational bubble, even with no question mark", () => {
+    const example = "Should we ship today?";
+    for (const [words, reply] of [["Send a date.", "ask"], ["Which day works?", undefined]] as const) {
+      const text = `${example}\n\n${words}`;
+      const parts = [{ start: 0, end: example.length, reply: "info" }, { start: example.length + 2, end: text.length, reply }];
+      const message = item("q", "lead", text, undefined, { message: { parts } as ChatMessage });
+      expect(waitingOn([message], LOADED, NOW, "UTC")).toEqual({
+        what: "1 question, asked at 09:02", targets: [{ id: "q", part: "1" }], question: "q",
+      });
+      expect(waitingOn([message, item("a", "human", "Tuesday")], LOADED, NOW)).toBeUndefined();
+    }
+  });
+
   it("targets a direct question before supporting context, not a later list of examples", () => {
     const question = "Can you confirm which domain to use?";
     const text = `${question}\n\nI need your answer before I can publish.`;

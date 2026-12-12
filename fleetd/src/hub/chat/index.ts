@@ -347,7 +347,11 @@ export class Chat {
    * check-in offer the hub posts in the lead's name answers nobody.
    */
   private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
-    if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
+    if (m.author !== "lead" || m.state !== "final") return;
+    if (m.history !== undefined) {
+      if (m.history === "lead_message" && m.text.includes("[reply:")) markAnswers(m, () => undefined);
+      return;
+    }
     const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
