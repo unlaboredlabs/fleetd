@@ -83,7 +83,7 @@ test.skipIf(!bin)("a message steered in while Codex writes its final answer repl
     for (const reply of out.replies) child.stdin.write(`${JSON.stringify(reply)}\n`);
     child.stdin.flush();
     events.push(...out.events);
-    for (const e of out.events) {
+    for (const e of out.events as Wire[]) {
       if (e.Seen) mark(`seen ${e.Seen.run_ids.join()}`);
       if (e.AssistantText) mark(`text ${e.AssistantText.message_id.split(":")[0]}`);
       if (e.RunEnded) mark(`ended ${e.RunEnded.run_id}`);
