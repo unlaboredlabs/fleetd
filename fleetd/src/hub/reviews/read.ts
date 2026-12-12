@@ -17,7 +17,7 @@ import type { ReviewFinding } from "./verdict_input.ts";
 import type { ReviewItem } from "./findings.ts";
 import type { Lane } from "./panel_rules.ts";
 import { runOf } from "./run.ts";
-import { asFinding, openFindings, roster } from "./plan.ts";
+import { asFinding, openFindings, roster, type Run } from "./plan.ts";
 import { ChangeRecords, parsePrUrl } from "../train/records.ts";
 import { getCouncil } from "./council_store.ts";
 import type { StoredFinding } from "./council_view.ts";
@@ -55,12 +55,12 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
       const run = change && runOf(hub.db.conn, change.changeId);
       if (run && change) {
         const choice = getCouncil(hub.db.conn, change.changeId)?.choice;
-        const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run.headSha;
+        const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run.headSha && choice.patchId === run.patchId;
         const open = reviewer ? run.earlier : waived ? [] : openFindings(run);
         const decision = !task && run.pending && run.headSha === change.headSha ? {
           repo: change.repo, number: change.prNumber, headSha: run.headSha, ...run.pending, reviewers: roster(run.slots),
         } : undefined;
-        const reviews = reviewer ? [] : latest(hub.db, pr).filter(v => run.slots.some(s => s.taskId === v.taskId));
+        const reviews = reviewer ? [] : latest(hub.db, pr, { run });
         return { pr, reviews, open, ...(decision ? { decision } : {}), ...(people.length ? { people } : {}) };
       }
       return { pr, reviews: latest(hub.db, pr, blindPatch ? { excludePatchId: blindPatch, blockingOnly: true } : undefined), ...(people.length > 0 ? { people } : {}) };
@@ -128,7 +128,7 @@ export function openBlocking(db: HubDb, pr: string): string {
   const change = parsed && new ChangeRecords(db).openFor(parsed.repo, parsed.number);
   const run = change && runOf(db.conn, change.changeId);
   const choice = change && getCouncil(db.conn, change.changeId)?.choice;
-  const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run?.headSha;
+  const waived = choice?.choice === "merge" && choice.isPerson && choice.headSha === run?.headSha && choice.patchId === run?.patchId;
   const open = run ? (waived ? [] : openFindings(run).map(f => `${f.id}: ${findingText(asFinding(f), undefined, f.by)}`)) : latest(db, pr)
     .filter((r) => r.blocking > 0 && !closed(r.taskId))
     .map((r) => `${r.taskId} at ${short(r.prHeadSha ?? "")} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${r.items ? `${findingsText(r.items)}\n\n` : ""}${r.findings}`);
@@ -144,17 +144,24 @@ export function openBlocking(db: HubDb, pr: string): string {
 }
 
 /** The PR's latest reviews: each review task's newest verdict on the newest head reviewed, newest first. */
-export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; blockingOnly?: boolean }): ReviewFindings[] {
-  let rows: { task_id: string; sha: string; at_ms: number; data: string }[];
+export function latest(db: HubDb, pr: string, opts?: { run?: Run; excludePatchId?: string; blockingOnly?: boolean }): ReviewFindings[] {
+  let rows: { n: number; task_id: string; sha: string; at_ms: number; data: string }[];
   try {
     rows = db.conn
-      .query<{ task_id: string; sha: string; at_ms: number; data: string }, [string]>(
-        "SELECT task_id, sha, at_ms, data FROM review_verdicts WHERE pr_key = ?1 ORDER BY n DESC",
+      .query<{ n: number; task_id: string; sha: string; at_ms: number; data: string }, [string]>(
+        "SELECT n, task_id, sha, at_ms, data FROM review_verdicts WHERE pr_key = ?1 ORDER BY n DESC",
       )
       .all(prKey(pr));
   } catch (error) {
     console.warn(`review_read: verdicts not read: ${error}`);
     return [];
+  }
+  if (opts?.run) {
+    // Select the assigned reports before considering arrival order. After an unchanged rebase
+    // their original SHA may differ from the current head; the bound report ids still match.
+    const { slots, headSha } = opts.run;
+    rows = rows.filter(r => slots.some(slot => slot.taskId === r.task_id && !slot.failure &&
+      (slot.reportId !== undefined ? slot.reportId === r.n : r.sha === headSha)));
   }
   if (opts?.excludePatchId !== undefined) {
     // Only blind active same-round tasks on this patch: resolved/superseded tasks belong to a prior round whose
@@ -174,7 +181,7 @@ export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; 
   const seen = new Set<string>();
   const kept: { r: (typeof rows)[number]; v: ReviewVerdict; lane: Lane }[] = [];
   for (const r of rows) {
-    if (r.sha !== head || seen.has(r.task_id)) continue;
+    if ((!opts?.run && r.sha !== head) || seen.has(r.task_id)) continue;
     seen.add(r.task_id);
     try {
       kept.push({ r, v: JSON.parse(r.data) as ReviewVerdict, lane: laneOf(db, r.task_id) });

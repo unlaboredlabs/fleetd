@@ -693,7 +693,7 @@ export class Reviews implements ReviewGate {
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
       const run = runOf(this.db, change.changeId);
       if (choice === "merge" && (!run?.settled || run.pending || run.headSha !== change.headSha || run.patchId !== patchId ||
-          !openFindings(run).length || (isOverride && rec?.choice?.headSha !== change.headSha))) {
+          !openFindings(run).length || (isOverride && (rec?.choice?.headSha !== change.headSha || rec.choice.patchId !== patchId)))) {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }
 

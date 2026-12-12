@@ -9,6 +9,7 @@ import { prompts } from "../src/hub/prompts/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { getCouncil, listRounds } from "../src/hub/reviews/council_store.ts";
 import { openFindings, type ReviewDecision } from "../src/hub/reviews/plan.ts";
+import { openBlocking, reviewRead } from "../src/hub/reviews/read.ts";
 import { runOf } from "../src/hub/reviews/run.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { prKey, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
@@ -267,6 +268,11 @@ test("three blocked rounds hold for a decision; only a person can accept the ope
   await expect(l.reviews.choose(REPO, 32, "merge", { by: "lead", isPerson: false })).rejects.toThrow("Only a person");
   await l.reviews.choose(REPO, 32, "round", { by: "lead", isPerson: false });
   expect(l.reviews.gateReady(l.change())).toBe(false);
+  const before = l.change();
+  l.k.train.records.put({ ...before, headSha: "e".repeat(40) });
+  await expect(l.reviews.choose(REPO, 32, "merge", { by: "person", isPerson: true })).rejects.toThrow("complete review");
+  expect(l.reviews.gateReady(l.change())).toBe(false);
+  l.k.train.records.put(before);
   await l.reviews.choose(REPO, 32, "merge", { by: "person", isPerson: true });
   expect(l.reviews.gateReady(l.change())).toBe(true);
 });
@@ -338,4 +344,28 @@ test("priority never turns a partial plan into approval, including two independe
   expect(l.run().pending?.kind).toBe("failure");
   expect(l.reviews.gateReady(urgent)).toBe(false);
   expect(l.k.host.spawns).toHaveLength(2);
+});
+
+test("a late unrelated verdict cannot hide the bound reports or replace open claims on reopen", async () => {
+  const l = lab();
+  const first = await l.start();
+  await l.report("T50", [bug("lost refund")]);
+  await l.report("T51");
+  await l.reviews.decide(PROJECT, l.decide("fix"));
+  l.k.pr(32, "fleetd/T32-a", { "a.ts": "export const a = 2;\n" });
+  await l.k.train.step(REPO);
+  const current = l.change();
+  expect(current.headSha).not.toBe(first.headSha);
+  await l.report("T52", [], [{ id: "M1", status: "open", why: "retry still loses it" }]);
+  await l.report("T53", [], [{ id: "M1", status: "fixed", why: "normal path works" }]);
+  l.write("T99", [bug("obsolete report")], [], first.headSha);
+  l.restart();
+  const hub = new Hub({ home: l.k.dir, listen: { host: "127.0.0.1", port: 0 } }, l.k.db, l.k.clock);
+  const lead = { projectRef: PROJECT, by: "lead", agent: { kind: "lead" as const } };
+  const result = reviewRead(hub, lead, { pr: current.prUrl }).prs[0]!;
+  expect(result.reviews.map(v => v.taskId)).toEqual(["T53", "T52"]);
+  expect(result.open?.map(f => f.claim)).toEqual(["lost refund"]);
+  expect(openBlocking(l.k.db, current.prUrl)).toContain("lost refund");
+  expect(openBlocking(l.k.db, current.prUrl)).not.toContain("obsolete report");
+  expect(l.reviews.gateReady(current)).toBe(false);
 });
