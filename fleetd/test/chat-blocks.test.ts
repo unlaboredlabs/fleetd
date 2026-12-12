@@ -2,8 +2,10 @@
 // refused, and the person saw only a "couldn't show this" chip). A block that still breaks a rule doesn't show as a
 // block, and the lead's next wake names the rule.
 import { expect, test } from "bun:test";
+import { questionParts } from "../../app/desktop/src/shared/chatQuestions.ts";
 import { block, parts, unshown } from "../src/hub/chat/parts.ts";
 import { asksQuestion, needsYou } from "../src/hub/chat/rules.ts";
+import { switchOf } from "../src/hub/push/payload.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 
 const CORNER = {
@@ -44,7 +46,38 @@ test("the text-only waiting list and a split message agree on questions beside b
   expect(asksQuestion("Examples:\n\n```text\n1. Keep these columns?\n```")).toBe(false);
 });
 
+const topics = ["Are we shipping faster?", "How much are we shipping?", "What’s slowing us down?"];
+test("an explicit choice is the only target beside quoted examples", () => {
+  const text = `> ${topics.join(" ")}\n\n${fence({ v: 1, kind: "ask", question: "Pick a range", options: ["Week", "Month"] })}`;
+  expect(questionParts(text, parts(text))).toEqual([{ part: 2, count: 1 }]);
+  expect(asksQuestion(text)).toBe(true);
+});
+
+const formats = [
+  ` ${topics.join(" ")}`,
+  ` **${topics.join(" ")}**`,
+  ` ${topics.map((topic) => `**${topic}**`).join(" ")}`,
+  `\n\n${topics.map((topic, index) => `${index + 1}. ${topic}`).join("\n")}`,
+  `\n${topics.map((topic, index) => `${index + 1}. **${topic}**`).join("\n")}`,
+];
+const dashboard = ["I’ll redesign Factory around three questions:", "The dashboard will answer three questions:", "The dashboard answers three questions:", "The new charts will show:"].flatMap(
+  (intro) => formats.map((format) => [`${intro}${format}\n\nEach gets a chart.`, false] as const),
+);
+
 for (const [text, waiting] of [
+  ...dashboard,
+  [`> ${topics.join(" ")}`, false],
+  [`I’ll redesign Factory around three questions: ${topics.join(" ")}\n\n- Order-to-merge trend.\n- Throughput.\n- Time in review.`, false],
+  [`**The dashboard will answer three questions:** ${topics.join(" ")}`, false],
+  ["What slowed us down?\n\n- CI took two hours longer.\n- Review time doubled.", false],
+  ["Why does this matter?\n- Builds finish earlier.\n- Reviewers spend less time waiting.", false],
+  ["Which option do you want?\n\n- Public link\n- Image only", true],
+  ["Which option do you want?\n- Public link\n- Image only", true],
+  ["Which format?\n\n1. Short summary\n2. Full changelog", true],
+  ["Formats:\n- Short summary\n- Full changelog\nWhich should I use?", true],
+  ["Two questions:\n\n1. Public or private?\n2. Ship now?", true],
+  ["Please answer these questions:\n\n1. Are we ready?\n2. Do we ship today?\n\nRelease is tomorrow.", true],
+  ["Should I publish?\n\n- The build passed.\n- Review is complete.", true],
   ["Should I apply this patch?\n\n```diff\n- a\n+ b\n```", true],
   ["Keep these columns?\n\n| a | b |\n|---|---|\n| 1 | 2 |", true],
   ["Is this the wording you want?\n\n> Ship faster, safer.", true],
@@ -62,11 +95,15 @@ for (const [text, waiting] of [
   ["Dos decisiones:\n\n1. ¿Público o privado?\n2. ¿Publicamos hoy?\n\nEspero la respuesta.", true],
   ["The dashboard answers this question: **Are we shipping faster?** Should I publish it?", true],
 ] as const) {
-  test(`text-only and split readers ${waiting ? "wait" : "don't wait"} for ${text.split("\n")[0]}`, () => {
+  test(`readers ${waiting ? "wait" : "don't wait"} for ${text.replaceAll("\n", " ")}`, () => {
     const base = { projectRef: { machineId: "lab", projectId: "release" }, createdAt: "2026-01-02T03:04:05Z", state: "final" } as const;
     const message: ChatMessage = { ...base, messageId: "m1", seq: 1, author: "lead", text, parts: parts(text) };
     const reply: ChatMessage = { ...base, messageId: "m2", seq: 2, author: "human", text: "Yes" };
     expect([needsYou([message]), needsYou([message, reply])]).toEqual([waiting, false]);
     expect(asksQuestion(text)).toBe(waiting);
+    expect(questionParts(text, message.parts).length > 0).toBe(waiting);
+    expect(questionParts(text).length > 0).toBe(waiting);
+    const event = { type: "chat.message", at: base.createdAt, seq: 1, summary: "Lead reply" } as const;
+    expect(switchOf(event, { kind: "message", project: base.projectRef }, message)).toBe(waiting ? "needsMe" : "finished");
   });
 }
