@@ -1076,7 +1076,9 @@ export async function landMissed(hub: Hub, machine: MachineId | undefined): Prom
     const r = lead.projectRef;
     const thread = threadOf(lead);
     if ((machine !== undefined && machine !== thread.machineId) || !chat(hub).historyRead(r)) continue;
-    await mirror(hub, r, thread);
+    const replies = new Map<string, string>();
+    // Ends whose replies landed only now (the machine was away) are checked for research owed as well.
+    if ((await mirror(hub, r, thread, undefined, replies)) && !leads(hub).records.handingOff(r)) owed(hub, r, thread, replies);
   }
 }
 
@@ -1179,6 +1181,17 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
   }
 }
 
+/** Research whose agents all finished, its answer not yet given by a run's own reply (`replies`, as the mirror that
+ * read the session found them): settled, let go, or the lead asked once. Settling doesn't wait for the lead to be idle;
+ * asking does. */
+function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<string, string>): void {
+  try {
+    checkOwed(hub, r, thread, replies, leadWorking(hub, r));
+  } catch (error) {
+    console.warn("chat: owed research not checked:", error);
+  }
+}
+
 /** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
   const replies = new Map<string, string>();
@@ -1192,14 +1205,8 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
     }
-    // Research whose agents all finished, its answer not yet given by this run's own reply: the lead is asked once.
-    try {
-      const runId = (event.data as { runId?: unknown } | undefined)?.runId;
-      checkOwed(hub, r, thread, event.seq, typeof runId === "string" ? replies.get(runId) : undefined);
-    } catch (error) {
-      console.warn("chat: owed research not checked:", error);
-    }
   }
+  if (event.type === "thread.completed" && read) owed(hub, r, thread, replies);
   if (RUN_ENDS.includes(event.type)) {
     // The reply that closed an order keeps its "Done in…" stamp, whoever reads the chat later.
     try {

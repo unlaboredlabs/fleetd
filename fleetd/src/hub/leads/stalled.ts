@@ -44,14 +44,16 @@ function lastMoved(db: HubDb, r: ProjectRef, w: Workstream): number {
 }
 
 /**
- * A line per research order whose answer is still owed after its one ask (owed.ts), oldest first, then one per open
- * order with nothing running, queued or waiting for over STALLED_MS, the longest idle first.
+ * A line per open research order whose answer is still owed after its one ask (owed.ts; a closed one can't be answered
+ * by closing it), oldest first, then one per open order with nothing running, queued or waiting for over STALLED_MS,
+ * the longest idle first.
  */
 export function stalledLines(db: HubDb, r: ProjectRef, open: Workstream[], requests: HumanRequest[], nowMs: number): string[] {
   const now = isoMs(nowMs);
   const owed = db.all<{ workstream_id: string; through_ms: number }>(
-    `SELECT workstream_id, through_ms FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL
-       AND asked_ms IS NOT NULL ORDER BY through_ms`,
+    `SELECT o.workstream_id, o.through_ms FROM research_owed o JOIN workstreams w ON 'W' || w.n = o.workstream_id
+       WHERE o.machine_id = ?1 AND o.project_id = ?2 AND o.settled_ms IS NULL AND o.asked_ms IS NOT NULL AND w.state = 'open'
+       ORDER BY o.through_ms, o.workstream_id`,
     [r.machineId, r.projectId],
   );
   const orders = open.map((w) => ({ workstreamId: w.workstreamId, lastMovedMs: lastMoved(db, r, w), busy: busy(db, r, w.workstreamId, now) }));

@@ -1,17 +1,18 @@
 // A research order's answer owed to the person, kept in `research_owed` from its last agent's end until a published
 // reply attributed to the order settles it, or the person stops the order (owed_rules.ts says when, and why). Raised as
-// that end wakes the lead; checked at each end of a lead turn, with the turn's replies landed; an ask that never
-// reached the lead, lost with a hub restart, goes again at the next start.
+// that end wakes the lead; checked at each mirror that read the lead's session, over every run end since the result
+// not looked at yet (`checked_seq`); an ask that never reached the lead, lost with a hub restart, goes again at the next
+// start.
 import type { ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { chat } from "../chat/index.ts";
 import { leads } from "./index.ts";
-import { isResearch, type OwedTurn, RESEARCH_OWED, researchOwedLine, settledBy } from "./owed_rules.ts";
+import { isResearch, OWED_LINE, type OwedTurn, owedLine, retired, settledBy } from "./owed_rules.ts";
 import { isClosed, readWorkstream } from "./records.ts";
 import { runWindow } from "./requested.ts";
 
-type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null };
+type Row = { workstream_id: string; through_ms: number; raised_ms: number; asked_ms: number | null; checked_seq: number | null };
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
@@ -44,7 +45,7 @@ export function noteResult(hub: Hub, r: ProjectRef, workstreamId: string): void 
     .query(
       `INSERT INTO research_owed (workstream_id, machine_id, project_id, through_ms, raised_ms) VALUES (?1, ?2, ?3, ?4, ?5)
        ON CONFLICT (workstream_id) DO UPDATE SET through_ms = excluded.through_ms, raised_ms = excluded.raised_ms,
-         asked_ms = NULL, settled_ms = NULL, settled = NULL WHERE excluded.through_ms > research_owed.through_ms`,
+         asked_ms = NULL, checked_seq = NULL, settled_ms = NULL, settled = NULL WHERE excluded.through_ms > research_owed.through_ms`,
     )
     .run(workstreamId, r.machineId, r.projectId, agents.endedMs, nowMs(hub.clock));
 }
@@ -60,11 +61,11 @@ export function owedOpen(hub: Hub, r: ProjectRef): { workstreamId: string; throu
 
 const open = (hub: Hub, r: ProjectRef) =>
   hub.db.all<Row>(
-    "SELECT workstream_id, through_ms, raised_ms, asked_ms FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL ORDER BY through_ms",
+    "SELECT workstream_id, through_ms, raised_ms, asked_ms, checked_seq FROM research_owed WHERE machine_id = ?1 AND project_id = ?2 AND settled_ms IS NULL ORDER BY through_ms, workstream_id",
     [r.machineId, r.projectId],
   );
 
-function settle(hub: Hub, workstreamId: string, how: "closed" | "answered" | "cancelled"): void {
+function settle(hub: Hub, workstreamId: string, how: "closed" | "answered" | "cancelled" | "retired"): void {
   hub.db.conn
     .query("UPDATE research_owed SET settled_ms = ?2, settled = ?3 WHERE workstream_id = ?1 AND settled_ms IS NULL")
     .run(workstreamId, nowMs(hub.clock), how);
@@ -74,17 +75,21 @@ function ask(hub: Hub, r: ProjectRef, workstreamId: string, title: string): void
   hub.db.conn.query("UPDATE research_owed SET asked_ms = ?2 WHERE workstream_id = ?1").run(workstreamId, nowMs(hub.clock));
   leads(hub).wakes.trigger(r, {
     kind: "line",
-    line: RESEARCH_OWED,
-    text: researchOwedLine(workstreamId, title),
+    line: OWED_LINE,
+    text: owedLine(workstreamId, title),
     fold: `owed:${workstreamId}`,
     workstreamId,
   });
 }
 
-/** The lead's run of `thread` that ended at `endMs`, from the log: what each wake was bound to, whether a person wrote
- * in it, when it began, which orders it closed, and whether its own reply (`reply`, its last text's chat source) landed. */
-function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, endMs: number, reply: string | undefined): OwedTurn {
-  const { floor, since } = runWindow(hub.db, r, thread.threadId, endMs);
+/** A completed run of the lead's session: its end event, when, and its run id when the log has it. */
+type End = { seq: number; ms: number; run: string | null };
+
+/** The lead's run that ended at `end`, from the log: what each wake was bound to, whether a person wrote in it, when it
+ * began, what its input was bound to, which orders it closed, and whether its own reply landed (`replies`: each run's
+ * own reply, its last text's chat source, by run id, as the mirror read the session). */
+function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, end: End, replies: ReadonlyMap<string, string>): OwedTurn {
+  const { floor, since } = runWindow(hub.db, r, thread.threadId, end.ms);
   const logged = <T>(type: string, what: string) =>
     hub.db.all<T>(
       `SELECT ${what} FROM events WHERE type = ?1 AND machine_id = ?2 AND json_extract(data, '$.projectId') = ?3
@@ -101,29 +106,58 @@ function turnOf(hub: Hub, r: ProjectRef, thread: ThreadRef, endMs: number, reply
          AND json_extract(data, '$.history') IS NULL AND json_extract(data, '$.author') = 'human' LIMIT 1`,
       [r.machineId, r.projectId, floor, since],
     ).length > 0;
-  // When the run began: its own start, after the run before it ended.
-  const beganMs = hub.db.all<{ at: number | null }>(
-    `SELECT max(created_ms) AS at FROM events WHERE type = 'thread.started' AND machine_id = ?1
-       AND json_extract(data, '$.threadId') = ?2 AND created_ms > ?3 AND created_ms <= ?4`,
-    [thread.machineId, thread.threadId, floor, since],
-  )[0]?.at;
+  if (end.run === null) return { wakes, human, closed, replied: false };
+  // When the run began: its own start, else the last start after the run before it ended.
+  const started = (byRun: boolean) =>
+    hub.db.all<{ at: number | null }>(
+      `SELECT max(created_ms) AS at FROM events WHERE type = 'thread.started' AND machine_id = ?1
+         AND json_extract(data, '$.threadId') = ?2 AND seq < ?3 AND ${byRun ? "json_extract(data, '$.data.runId') = ?4" : "created_ms > ?4"}`,
+      [thread.machineId, thread.threadId, end.seq, byRun ? end.run! : floor],
+    )[0]?.at ?? undefined;
+  const beganMs = started(true) ?? started(false);
+  // What the run was dispatched for (inputs.ts): one order alone, or anything else.
+  const input = hub.db.all<{ input: string }>(
+    `SELECT input FROM lead_run_inputs WHERE machine_id = ?1 AND project_id = ?2 AND thread_machine = ?3 AND thread_id = ?4 AND run_id = ?5`,
+    [r.machineId, r.projectId, thread.machineId, thread.threadId, end.run],
+  )[0];
+  const took = input === undefined ? undefined : (JSON.parse(input.input) as { kind: string; workstreamId?: string });
   // Its own reply, by source, never by when it landed: `(quiet)` lands nothing, and another run's late reply isn't its.
-  const landed = reply === undefined ? undefined : chat(hub).bySource(r, reply);
-  const replied = landed !== undefined && landed.author === "lead" && landed.state === "final";
-  return { wakes, human, replied, closed, ...(beganMs == null ? {} : { beganMs }) };
+  const source = replies.get(end.run);
+  const landed = source === undefined ? undefined : chat(hub).bySource(r, source);
+  return {
+    wakes,
+    human,
+    closed,
+    replied: landed !== undefined && landed.author === "lead" && landed.state === "final",
+    ...(beganMs === undefined ? {} : { beganMs }),
+    ...(took === undefined ? {} : { boundTo: took.kind === "order" && took.workstreamId !== undefined ? took.workstreamId : null }),
+  };
 }
 
 /**
- * The project's lead ended a run (event `seq`, its own reply's chat source `reply`), its replies landed and no next run
- * going: each research order still owed is settled when the run's own reply closed or answered it (owed_rules.ts); else
- * the lead is asked once. Not while the order's agents run again, or while its result or ask is still on its way.
+ * At each mirror that read the lead's session `thread` (its replies landed; `replies`, each run's own, by run id): every
+ * research answer still owed is settled by a published reply attributed to it (owed_rules.ts) in any run that completed
+ * since its result was raised and wasn't looked at yet, or let go (`retired`), or asked for once. An end mirrored while
+ * the next turn already ran, or one whose machine was away until a reconnect, is looked at here too. `later`: a turn of
+ * the lead is still to come (it runs): asking waits for its end, which may answer; settling doesn't wait. Never while
+ * the order's agents run again, or while its result or ask is still on its way.
  */
-export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number, reply: string | undefined): void {
+export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<string, string>, later: boolean): void {
   const rows = open(hub, r);
   if (rows.length === 0) return;
-  const endMs = hub.db.all<{ created_ms: number }>("SELECT created_ms FROM events WHERE seq = ?1", [seq])[0]?.created_ms;
-  if (endMs === undefined) return;
-  let turn: OwedTurn | undefined;
+  // The session's completed runs since the oldest result, oldest first, from the oldest end every row has looked at.
+  const from = rows.every((o) => o.checked_seq !== null) ? Math.min(...rows.map((o) => o.checked_seq!)) : 0;
+  const ends = hub.db.all<End>(
+    `SELECT seq, created_ms AS ms, json_extract(data, '$.data.runId') AS run FROM events WHERE type = 'thread.completed'
+       AND machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 AND created_ms >= ?3 AND seq > ?4 ORDER BY seq`,
+    [thread.machineId, thread.threadId, Math.min(...rows.map((o) => o.raised_ms)), from],
+  );
+  const turns = new Map<number, OwedTurn>();
+  const turnAt = (end: End) => {
+    let t = turns.get(end.seq);
+    if (!t) turns.set(end.seq, (t = turnOf(hub, r, thread, end, replies)));
+    return t;
+  };
   for (const row of rows) {
     const id = row.workstream_id;
     const w = readWorkstream(hub.db.conn, id);
@@ -132,15 +166,39 @@ export function checkOwed(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numbe
       settle(hub, id, "cancelled");
       continue;
     }
-    if (agentsOf(hub, r, id).live) continue;
-    const onItsWay = leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.workstreamId === id && (t.line === "task_result" || t.line === RESEARCH_OWED));
-    if (onItsWay) continue;
-    turn ??= turnOf(hub, r, thread, endMs, reply);
-    const how = settledBy(turn, id, row.raised_ms);
-    if (how !== undefined) settle(hub, id, how);
-    // One ask per newest result; still owed after it, the lead's state lists it, with no ask again.
-    else if (row.asked_ms === null) ask(hub, r, id, w.title);
+    const since = ends.filter((e) => e.ms >= row.raised_ms);
+    let how: "closed" | "answered" | undefined;
+    for (const end of since) {
+      if (row.checked_seq !== null && end.seq <= row.checked_seq) continue;
+      if ((how = settledBy(turnAt(end), id, row.raised_ms)) !== undefined) break;
+    }
+    if (how !== undefined) {
+      settle(hub, id, how);
+      continue;
+    }
+    const newest = since.at(-1);
+    if (newest !== undefined && newest.seq !== row.checked_seq) {
+      hub.db.conn.query("UPDATE research_owed SET checked_seq = ?2 WHERE workstream_id = ?1").run(id, newest.seq);
+    }
+    // Its result line, or the ask, still on its way: the turn that takes it decides.
+    if (leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.workstreamId === id && (t.line === "task_result" || t.line === OWED_LINE))) continue;
+    const asked = row.asked_ms;
+    if (retired(w.state, asked !== null && !later && since.some((e) => e.ms > asked))) {
+      settle(hub, id, "retired");
+      continue;
+    }
+    // One ask per newest result, once a turn that took it ended and none is still to come; still owed after it, the
+    // lead's state lists it, with no ask again.
+    if (asked !== null || later || newest === undefined || agentsOf(hub, r, id).live) continue;
+    ask(hub, r, id, w.title);
   }
+}
+
+/** Whether an ask for order `workstreamId`'s answer may still go to its lead: owed, and the order not stopped. */
+export function stillOwed(hub: Hub, r: ProjectRef, workstreamId: string): boolean {
+  const w = readWorkstream(hub.db.conn, workstreamId);
+  if (!w || !same(w.projectRef, r) || w.state === "stopped") return false;
+  return hub.db.all<{ n: number }>("SELECT 1 AS n FROM research_owed WHERE workstream_id = ?1 AND settled_ms IS NULL", [workstreamId]).length > 0;
 }
 
 /** Whether an ask for `workstreamId` reached its lead since `sinceMs`: a `lead.woken` carrying it. */
@@ -150,7 +208,7 @@ function askWent(hub: Hub, r: ProjectRef, workstreamId: string, sinceMs: number)
       `SELECT 1 AS n FROM events WHERE type = 'lead.woken' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2
          AND created_ms >= ?3 AND EXISTS (SELECT 1 FROM json_each(data, '$.data.triggers') WHERE value = ?4)
          AND EXISTS (SELECT 1 FROM json_each(data, '$.data.workstreamIds') WHERE value = ?5) LIMIT 1`,
-      [r.machineId, r.projectId, sinceMs, RESEARCH_OWED, workstreamId],
+      [r.machineId, r.projectId, sinceMs, OWED_LINE, workstreamId],
     ).length > 0
   );
 }
@@ -162,7 +220,7 @@ function askWent(hub: Hub, r: ProjectRef, workstreamId: string, sinceMs: number)
  */
 export function resumeOwed(hub: Hub): void {
   const rows = hub.db.all<Row & { machine_id: string; project_id: string }>(
-    "SELECT workstream_id, machine_id, project_id, through_ms, raised_ms, asked_ms FROM research_owed WHERE settled_ms IS NULL",
+    "SELECT workstream_id, machine_id, project_id, through_ms, raised_ms, asked_ms, checked_seq FROM research_owed WHERE settled_ms IS NULL",
   );
   for (const row of rows) {
     const r = { machineId: row.machine_id, projectId: row.project_id };
