@@ -21,7 +21,7 @@ import { findingsMessage, oneLine, reviewPrompt, reviewTitle } from "./rules.ts"
 import { findingText, where } from "./finding_text.ts";
 import { BLOCKED_WAKE_MS, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX } from "../train/notes.ts";
 import { findingFingerprint, type LaneVerdict, MAX_ROUNDS } from "./panel_rules.ts";
-import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
+import { asFinding, evaluateRound, groupError, type ReviewDecision, type Reviewer, replanError, reviewerError, type Pending, type Run, type Slot, openFindings, roster } from "./plan.ts";
 import { runOf, saveRun } from "./run.ts";
 import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type StoredFinding } from "./council_view.ts";
 import { getCouncil, listFollowups, listRounds, putRound, recordChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
@@ -355,15 +355,20 @@ export class Reviews implements ReviewGate {
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Starting a fresh review.");
     const reopened = previous ? undefined : this.priorChange(change);
     const source = reopened ?? change.changeId;
-    const earlier = this.prior(source, previous ?? runOf(this.db, source));
+    const prior = previous ?? runOf(this.db, source);
+    const earlier = this.prior(source, prior);
     const last = reopened && !earlier.length ? undefined : listRounds(this.db, source).at(-1);
-    const slots = roster(replacement ?? previous?.slots ?? this.host.assignedReviewers?.(change) ?? []);
+    // A close/reopen cannot turn a mandated slot into a discretionary one. Start new sessions, not old bindings.
+    const mandated = reopened && prior?.slots.some(s => s.mandate) ? prior.slots : undefined;
+    const slots = roster(replacement ?? previous?.slots ?? mandated ?? this.host.assignedReviewers?.(change) ?? []);
     const run: Run = { patchId: change.patchId!, headSha: change.headSha, slots,
       earlier, previous: last?.headSha, reason, answered: previous?.pending?.request };
-    const old = this.db.query<{task_id:string},[string]>(
-      "SELECT task_id FROM review_tasks WHERE change_id = ? AND role NOT IN ('resolved','superseded')").all(change.changeId);
+    // A reopened PR's closed Change keeps no live reviewer: its held task would otherwise start beside the new one.
+    const retired = reopened ? [change.changeId, reopened] : [change.changeId];
+    const old = retired.flatMap(id => this.db.query<{task_id:string},[string]>(
+      "SELECT task_id FROM review_tasks WHERE change_id = ? AND role NOT IN ('resolved','superseded')").all(id));
     this.db.transaction(() => {
-      this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND role != 'resolved'").run(change.changeId);
+      for (const id of retired) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE change_id = ? AND role != 'resolved'").run(id);
       this.save(change, run);
       if (reopened && earlier.length) {
         // Keep the unresolved review's round numbers and active hold. Never copy a merge
@@ -515,6 +520,8 @@ export class Reviews implements ReviewGate {
         const reviewers = action === "plan" ? input.reviewers : action === "retry" ? roster(run.slots) : undefined;
         const error = reviewerError(reviewers, offered);
         if (!reviewers || error) throw new ToolError("invalid", error ?? "Choose reviewers.", autoGuide(offered));
+        const prohibited = replanError(run.slots, reviewers);
+        if (prohibited) throw new ToolError("forbidden", prohibited);
         if (action === "plan" && run.slots.length && !reason?.trim()) throw new ToolError("invalid", "Explain any change to an assigned plan. Never drop a required reviewer.");
         const failed = run.slots.flatMap(s => s.failure && s.taskId ? [s.taskId] : []);
         const reported = failed.some(id => this.db.query("SELECT 1 FROM review_verdicts WHERE task_id = ? AND sha = ? AND blocking > 0").get(id, run.headSha));

@@ -4235,6 +4235,13 @@
                   "max"
                 ],
                 "type": "string"
+              },
+              "mandate": {
+                "type": "string",
+                "enum": [
+                  "required",
+                  "exact"
+                ]
               }
             },
             "required": [
@@ -4754,6 +4761,13 @@
                   "max"
                 ],
                 "type": "string"
+              },
+              "mandate": {
+                "type": "string",
+                "enum": [
+                  "required",
+                  "exact"
+                ]
               }
             },
             "required": [
