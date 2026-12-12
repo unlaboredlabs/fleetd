@@ -19,15 +19,17 @@ test("the renderer hot update has a workflow of its own, waiting only on the des
   expect(group).not.toContain("release-edge");
   expect(group).toContain("'desktop-renderer'");
   expect(String(w.concurrency["cancel-in-progress"])).toContain("github.ref != 'refs/heads/main'");
-  // The publish waits for its build and the page's checks, and nothing of CI's run.
-  expect(w.jobs.publish.needs).toEqual(["plan", "check", "build"]);
+  // The publish waits for its generation, its build and the page's checks, and nothing of CI's run.
+  expect(w.jobs.publish.needs).toEqual(["plan", "sequence", "check", "build"]);
   expect(JSON.stringify(w)).not.toContain("wait-ci.sh");
   const checks = (w.jobs.check.steps as { run?: string }[]).map((s) => s.run).filter(Boolean);
   expect(checks).toContain("pnpm typecheck");
   expect(checks).toContain("pnpm test");
   // Only main publishes; a pull request builds and checks.
   expect(w.jobs.publish.if).toBe("github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
-  expect(w.jobs.build.if).toBe("needs.plan.outputs.version != 'skip'");
+  // A pull request's build runs without a generation; a failed one stops main's.
+  expect(w.jobs.build.needs).toEqual(["plan", "sequence"]);
+  expect(w.jobs.build.if).toBe("${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.version != 'skip' && needs.sequence.result != 'failure' }}");
   // Its main and preload are built as every desktop build's (the bundle's contract).
   const release = yaml("build-release.yml").env as Record<string, string>;
   for (const [name, value] of Object.entries(release).filter(([n]) => n.startsWith("MAIN_VITE_"))) {
@@ -45,12 +47,23 @@ const minor = readFileSync(join(ROOT, ".github/release/minor"), "utf8").trim();
  * renderer-plan.sh run for MINE against stand-ins: curl answers edge's release.json (`edge`), gh the compare API by
  * `relations` ("<base>...<head>": its status, `ONE` standing for the commit the tags are on; any other pair is
  * "diverged") and edge.yml's running builds (`running`, which it no longer asks), and origin holds the build tags
- * `tags`. Its status, stdout and stderr.
+ * `tags` and the desktop-page-<n> tags `pages`. gh's refs API creates a tag in origin unless it is there already, or
+ * (`taken`) another run creates it just before, or (`refused`) the token can't write. Its status, stdout and stderr, the
+ * tags it asked gh to create (`created`) and the desktop-page tags origin holds after it (`after`).
  */
 function rendererPlan(
   args: string[],
-  { edge, relations = {}, running = [], tags = [], held }: { edge?: object; relations?: Record<string, string>; running?: string[]; tags?: number[]; held?: string },
-): { status: number; out: string; log: string } {
+  {
+    edge,
+    relations = {},
+    running = [],
+    tags = [],
+    held,
+    pages = [],
+    taken = [],
+    refused = false,
+  }: { edge?: object; relations?: Record<string, string>; running?: string[]; tags?: number[]; held?: string; pages?: Array<number | string>; taken?: number[]; refused?: boolean },
+): { status: number; out: string; log: string; created: string[]; after: string[] } {
   const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-renderer-plan-${Math.random().toString(36).slice(2)}`;
   const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" };
   const run = (a: string[]) => Bun.spawnSync(a, { cwd: dir, env }).stdout.toString().trim();
@@ -62,12 +75,24 @@ function rendererPlan(
   run(["git", "init", "-q", "--bare", `${dir}/origin.git`]);
   run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
   for (const t of tags) run(["git", "push", "-q", "origin", `${one}:refs/tags/build-${minor}.${t}`]);
+  for (const p of pages) run(["git", "push", "-q", "origin", `${one}:refs/tags/desktop-page-${p}`]);
+  writeFileSync(join(dir, "taken"), taken.map((n) => `refs/tags/desktop-page-${n}\n`).join(""));
+  writeFileSync(join(dir, "created"), "");
   writeFileSync(join(dir, "bin/curl"), `#!/bin/sh\nprintf '%s' '${edge === undefined ? "" : JSON.stringify(edge)}'\n`);
   for (const [pair, status] of Object.entries(relations)) writeFileSync(join(dir, "rel", pair.replace("ONE", one).replace("...", "_")), status);
   writeFileSync(join(dir, "running"), running.map((r) => r.replace("ONE", one)).join("\n"));
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\ncase "$2" in\n` +
+    `#!/bin/sh\n` +
+      `if [ "$3" = POST ]; then\n` +
+      `  ref=; sha=; for a in "$@"; do case "$a" in ref=*) ref="\${a#ref=}";; sha=*) sha="\${a#sha=}";; esac; done\n` +
+      `  echo "$ref $sha" >> "${dir}/created"\n` +
+      `  ${refused ? `echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1\n` : ""}` +
+      `  grep -qxF "$ref" "${dir}/taken" && git -C "${dir}" push -q origin "${one}:$ref" 2>/dev/null && { echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1; }\n` +
+      `  git -C "${dir}" ls-remote --exit-code -q origin "$ref" >/dev/null || { git -C "${dir}" push -q origin "${one}:$ref" 2>/dev/null && exit 0; }\n` +
+      `  echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1\n` +
+      `fi\n` +
+      `case "$2" in\n` +
       `  */compare/*) pair="\${2##*/compare/}"; f="${dir}/rel/$(echo "$pair" | sed 's/\\.\\.\\./_/')"; if [ -f "$f" ]; then cat "$f"; else echo diverged; fi;;\n` +
       `  */edge.yml/runs*) cat "${dir}/running";;\n` +
       `  *) exit 1;;\nesac\n`,
@@ -78,8 +103,14 @@ function rendererPlan(
     cwd: dir,
     env: { ...env, RELEASE_SHA: MINE, GITHUB_REPOSITORY: "o/r", GH_TOKEN: "x" },
   });
+  const created = readFileSync(join(dir, "created"), "utf8").split("\n").filter(Boolean);
+  const after = run(["git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/desktop-page-*"])
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.replace(/^.*refs\/tags\//u, ""))
+    .sort();
   rmSync(dir, { recursive: true, force: true });
-  return { status: ran.exitCode, out: ran.stdout.toString().trim(), log: ran.stderr.toString() };
+  return { status: ran.exitCode, out: ran.stdout.toString().trim(), log: ran.stderr.toString(), created, after };
 }
 
 const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
@@ -142,4 +173,67 @@ test("a renderer hot update never replaces a newer commit's page", () => {
   expect([tagged.status, tagged.log]).toEqual([1, expect.stringContaining("newest build tag")]);
   // Edge's full build landed while this one built, holding its commit.
   expect(publishable(page(OLDER), { [`${MINE}...bbbbbbb`]: "behind", [`${MINE}...${NEWER}`]: "ahead" }, { commit: NEWER })).not.toBe(0);
+});
+
+test("each page main publishes takes a generation above every one before: the next desktop-page tag, never one reused", () => {
+  const generation = (o: Parameters<typeof rendererPlan>[1] = {}) => rendererPlan(["generation"], o);
+  // The first page: generation 1, tagged at its commit.
+  expect(generation()).toMatchObject({ status: 0, out: "1", created: [`refs/tags/desktop-page-1 ${MINE}`], after: ["desktop-page-1"] });
+  // One past the highest by number, never by name; a tag that isn't a generation counts for nothing.
+  expect(generation({ pages: [3, 12, 7, "0", "013", "9x"] })).toMatchObject({ status: 0, out: "13", created: [`refs/tags/desktop-page-13 ${MINE}`] });
+  // Another run took the number first: the tags are read again and the next one taken, never the same one twice.
+  const raced = generation({ pages: [4], taken: [5] });
+  expect(raced).toMatchObject({ status: 0, out: "6", after: ["desktop-page-4", "desktop-page-5", "desktop-page-6"] });
+  expect(raced.created).toEqual([`refs/tags/desktop-page-5 ${MINE}`, `refs/tags/desktop-page-6 ${MINE}`]);
+  expect(raced.log).toContain("desktop-page-5 is already taken");
+  // A tag it can't create (no write, a server error) stops the run: no page without a generation.
+  const refused = generation({ pages: [4], refused: true });
+  expect(refused).toMatchObject({ status: 1, out: "", after: ["desktop-page-4"] });
+  expect(refused.log).toContain("couldn't create the desktop-page-5 tag: gh: Resource not accessible by integration (HTTP 403)");
+});
+
+test("main publishes only a sequenced page, its generation taken where nothing of npm's runs", () => {
+  const w = yaml("desktop-renderer.yml");
+  const sequence = w.jobs.sequence;
+  expect(sequence.needs).toBe("plan");
+  expect(sequence.if).toBe("needs.plan.outputs.version != 'skip' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
+  expect(sequence.permissions).toEqual({ contents: "write" });
+  expect(JSON.stringify(sequence.steps)).not.toMatch(/pnpm|npm |setup-node/u);
+  expect(sequence.steps.at(-1).run).toContain(".github/release/renderer-plan.sh generation");
+  // The build, which runs npm's packages, never holds a token that writes.
+  expect(w.jobs.build.permissions).toBeUndefined();
+  expect(w.permissions).toEqual({ contents: "read" });
+  expect(w.jobs.build.env.GENERATION).toBe("${{ needs.sequence.outputs.generation }}");
+  const build = (w.jobs.build.steps as { run?: string }[]).map((s) => s.run ?? "").join("\n");
+  expect(build).toContain('pack out "$FLEETD_VERSION" "$RUNNER_TEMP/renderer" ${GENERATION:+--generation "$GENERATION" --commit "$GITHUB_SHA"}');
+  // The publish signs and puts up only the page of this run's generation and commit.
+  const publish = (w.jobs.publish.steps as { name?: string; run?: string; env?: Record<string, string> }[]).find((s) => s.name === "Publish");
+  expect(publish?.env?.GENERATION).toBe("${{ needs.sequence.outputs.generation }}");
+  const run = publish?.run ?? "";
+  const guard = run.indexOf('if [ "$generation" != "$GENERATION" ]');
+  expect(guard).toBeGreaterThan(run.indexOf("renderer-plan.sh publishable"));
+  expect(guard).toBeLessThan(run.indexOf("gh release upload"));
+});
+
+test("the publish refuses a page that isn't this run's generation and commit", () => {
+  const w = yaml("desktop-renderer.yml");
+  const publish = (w.jobs.publish.steps as { name?: string; run?: string }[]).find((s) => s.name === "Publish")?.run ?? "";
+  // The guard as the workflow runs it, over a payload.json: everything from reading the generation to the guard's end.
+  const start = publish.indexOf('generation="$(jq');
+  const guard = publish.slice(start, publish.indexOf("fi\n", start) + 2);
+  const dir = `${process.env.TMPDIR ?? "/tmp"}/fleetd-renderer-guard-${Math.random().toString(36).slice(2)}`;
+  mkdirSync(dir, { recursive: true });
+  const ran = (payload: object, generation = "7") => {
+    writeFileSync(join(dir, "payload.json"), JSON.stringify(payload));
+    const r = Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${guard}\necho ok`], {
+      env: { PATH: process.env.PATH ?? "", dir, GENERATION: generation, RELEASE_SHA: MINE },
+    });
+    return r.stdout.toString().trim();
+  };
+  expect(ran({ version: "1", generation: 7, commit: MINE })).toBe("ok");
+  expect(ran({ version: "1" })).toContain("::error::the page isn't sequenced as generation 7");
+  expect(ran({ version: "1", generation: 6, commit: MINE })).toContain("::error::");
+  expect(ran({ version: "1", generation: 7, commit: NEWER })).toContain("::error::");
+  expect(ran({ version: "1" }, "")).toContain("::error::");
+  rmSync(dir, { recursive: true, force: true });
 });

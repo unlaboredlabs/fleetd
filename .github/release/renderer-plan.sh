@@ -6,6 +6,11 @@
 #   renderer-plan.sh publishable <held renderer.json>
 #       exits 0 when this page may replace the one edge serves: neither edge's build, nor the newest build tag, nor the
 #       held page holds RELEASE_SHA already. Run right before the upload: a build can land while this one built.
+#   renderer-plan.sh generation
+#       reserves and prints the page's generation (app/desktop/src/main/renderer-bundle.ts): one past the highest
+#       desktop-page-<n> tag, taken by creating that tag at RELEASE_SHA. A tag that already exists (another run took
+#       the number) is read again and the next one tried; a number is never reused. A page that then doesn't go out
+#       leaves a gap, which the app doesn't mind: it takes only a page above the highest generation it took.
 #
 # The version is the build number edge's next build takes (build-release.yml's plan: one past the highest
 # build-MINOR.* tag, or edge's own build when its tag is missing) with the same `+day.commit` metadata. Every build after
@@ -22,7 +27,7 @@
 #
 # Commits are compared through GitHub (the compare API), so the checkout needs no history beyond RELEASE_SHA.
 #
-# Env: RELEASE_SHA, GITHUB_REPOSITORY, GH_TOKEN (contents and actions: read).
+# Env: RELEASE_SHA, GITHUB_REPOSITORY, GH_TOKEN (contents and actions: read; `generation`: contents: write).
 set -euo pipefail
 : "${RELEASE_SHA:?}" "${GITHUB_REPOSITORY:?}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -117,8 +122,30 @@ case "${1:-}" in
     fi
     echo "publishing over ${held_version:-no page}" >&2
     ;;
+  generation)
+    for _ in 1 2 3 4 5; do
+      if ! tags="$(git ls-remote --tags --refs origin 'refs/tags/desktop-page-*')"; then
+        echo "::error::couldn't list the desktop-page-* tags; run it again" >&2
+        exit 1
+      fi
+      last="$(sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/desktop-page-\([1-9][0-9]\{0,14\}\)$|\1|p' <<< "$tags" | sort -n | tail -1)"
+      next=$((${last:-0} + 1))
+      if out="$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/desktop-page-$next" -f "sha=$RELEASE_SHA" 2>&1)"; then
+        echo "generation $next: desktop-page-$next at $RELEASE_SHA" >&2
+        echo "$next"
+        exit 0
+      fi
+      if ! grep -q "Reference already exists" <<< "$out"; then
+        echo "::error::couldn't create the desktop-page-$next tag: $(tail -1 <<< "$out")" >&2
+        exit 1
+      fi
+      echo "desktop-page-$next is already taken: reading the tags again" >&2
+    done
+    echo "::error::couldn't take a generation in 5 tries; run it again" >&2
+    exit 1
+    ;;
   *)
-    echo "usage: renderer-plan.sh version | publishable <held renderer.json>" >&2
+    echo "usage: renderer-plan.sh version | publishable <held renderer.json> | generation" >&2
     exit 2
     ;;
 esac

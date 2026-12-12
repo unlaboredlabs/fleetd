@@ -10,6 +10,11 @@
 # commit's, nor goes out once a build that holds its commit is tagged (that app carries it). The build that carries the
 # page lists its commit (rollout.ts `add`: `appCommits`), so pulling that build pulls the page too.
 #
+# Each page main publishes is sequenced (app/desktop/src/main/renderer-bundle.ts): signed with its generation, a number
+# that only grows across every page edge ever serves (the `sequence` job takes it as a desktop-page-<n> tag), its commit
+# and the Electron it was built for. An app that took a sequenced page takes only a higher one, and never an
+# unsequenced one again, so main never publishes a page without it.
+#
 # Pull requests that change it build and check the page, and publish nothing.
 name: Desktop renderer
 
@@ -64,6 +69,32 @@ jobs:
           echo "version: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  sequence:
+    # The page's generation, reserved before its build signs it in: one past the highest desktop-page-<n> tag, that tag
+    # created at this commit (renderer-plan.sh `generation`). Only main's runs, which go one at a time (the
+    # concurrency group above), so generations go out in the order runs do. Its own job: the build's job runs npm's
+    # packages and never holds a token that writes.
+    needs: plan
+    if: needs.plan.outputs.version != 'skip' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      generation: ${{ steps.take.outputs.generation }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release
+      - id: take
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          generation="$(.github/release/renderer-plan.sh generation)"
+          echo "generation=$generation" >> "$GITHUB_OUTPUT"
+
   check:
     # What the page needs to be right, as CI's desktop job runs it: the typecheck (tsc-rs, then tsc on the renderer's
     # config) and the unit tests. Lint and the packaged checks stay CI's and the full build's.
@@ -91,12 +122,15 @@ jobs:
       - run: pnpm test
 
   build:
-    needs: plan
-    if: needs.plan.outputs.version != 'skip'
+    needs: [plan, sequence]
+    # A pull request's build has no generation (`sequence` is main's): it packs an unsequenced page, which nothing
+    # publishes.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.version != 'skip' && needs.sequence.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       FLEETD_VERSION: ${{ needs.plan.outputs.version }}
+      GENERATION: ${{ needs.sequence.outputs.generation }}
       # The build reads Electron's version from its package, never its binary.
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -120,7 +154,8 @@ jobs:
           MAIN_VITE_FLEETD_SHELL_INPUTS="$(node ../../.github/release/desktop-shell.mts inputs .)"
           export MAIN_VITE_FLEETD_SHELL_INPUTS
           pnpm build
-          node scripts/renderer-bundle.ts pack out "$FLEETD_VERSION" "$RUNNER_TEMP/renderer"
+          # Sequenced with this run's generation, its commit and (pack reads it here) the Electron the build ran against.
+          node scripts/renderer-bundle.ts pack out "$FLEETD_VERSION" "$RUNNER_TEMP/renderer" ${GENERATION:+--generation "$GENERATION" --commit "$GITHUB_SHA"}
           node ../../.github/release/desktop-shell.mts fingerprint . "$GITHUB_SHA" "$FLEETD_VERSION" > "$RUNNER_TEMP/shell.json"
       - name: What this change needs from the app (shadow)
         # Native, page only or unchanged against the last native package edge published: recorded, not acted on.
@@ -137,7 +172,7 @@ jobs:
     # no npm install here, so the key is never near npm's packages) and puts it on edge: the archive first, then
     # renderer.json, so a reader never sees a manifest whose archive isn't up yet. Without the key there is nothing to
     # do: a fork has no renderer hot updates, as it has no phone updates, and its apps take full updates only.
-    needs: [plan, check, build]
+    needs: [plan, sequence, check, build]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -184,15 +219,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ github.sha }}
+          GENERATION: ${{ needs.sequence.outputs.generation }}
         run: |
           dir="$RUNNER_TEMP/renderer"
           gh release download edge -R "$GITHUB_REPOSITORY" -p renderer.json -O "$RUNNER_TEMP/held.json" 2>/dev/null || true
           # Never over a newer commit's page, nor once a build tagged holds this commit.
           .github/release/renderer-plan.sh publishable "$RUNNER_TEMP/held.json" || exit 0
+          # Main publishes only a sequenced page of this run's generation: never one an app that took a page would
+          # refuse, nor one older than it.
+          generation="$(jq -r '.generation // empty' "$dir/payload.json")"
+          if [ "$generation" != "$GENERATION" ] || [ "$(jq -r .commit "$dir/payload.json")" != "$RELEASE_SHA" ]; then
+            echo "::error::the page isn't sequenced as generation $GENERATION of $RELEASE_SHA (it holds '${generation:-none}'): not publishing"
+            exit 1
+          fi
           archive="$(jq -r .file "$dir/payload.json")"
           gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$archive" --clobber
           gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/renderer.json" --clobber
-          echo "edge serves the renderer of $(jq -r .version "$dir/payload.json") as $archive"
+          echo "edge serves the renderer of $(jq -r .version "$dir/payload.json"), generation $GENERATION, as $archive"
           # Archives no renderer.json names go once they are 2 hours old: an app holding the one before still finds it.
           cutoff="$(date -u -d '2 hours ago' +%FT%TZ)"
           gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"' | while read -r at name; do
