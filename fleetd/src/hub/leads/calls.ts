@@ -22,13 +22,13 @@ export function registerLeadCalls(hub: Hub): void {
     return { runId };
   });
   leadCalls(hub).register("brief_create", (caller, call) => {
-    const c = call as { workstreamId?: string; text?: string; brief?: Brief; asked?: string };
+    const c = call as { workstreamId?: string; text?: string; brief?: Brief; asked?: string; recurred?: boolean };
     if (!c.brief || !Array.isArray(c.brief.doneWhen)) throw new ToolError("invalid", "Invalid brief_create call: brief needs its doneWhen lines.");
     const ws = workstreams(hub);
     // With a workstream, `asked` is a project message folded into it; opening one, the message it is for.
     if (c.workstreamId !== undefined) {
       requireOrderAccount(hub, caller.projectRef, c.workstreamId, caller.agent);
-      return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked);
+      return ws.briefCreate(caller.projectRef, c.workstreamId, c.brief, c.asked, c.recurred === true);
     }
     // Steps it would refuse are refused before the order opens, so a lead's retry leaves no orphan draft behind.
     briefSteps(c.brief, proofOn(hub, caller.projectRef));
@@ -41,8 +41,9 @@ export function registerLeadCalls(hub: Hub): void {
     return ws.briefCreate(caller.projectRef, workstreamId, c.brief);
   });
   leadCalls(hub).register("close", async (caller, call) => {
-    const c = call as { workstreamId?: string; why?: string };
+    const c = call as { workstreamId?: string; why?: string; recovered?: string; blocker?: string };
     if (typeof c.workstreamId !== "string" || typeof c.why !== "string" || !c.why) throw new ToolError("invalid", "Invalid close call: give workstreamId and why.");
-    return workstreams(hub).close(caller.projectRef, c.workstreamId, c.why, caller.by);
+    const proof = { ...(c.recovered ? { recovered: c.recovered } : {}), ...(c.blocker ? { blocker: c.blocker } : {}) };
+    return workstreams(hub).close(caller.projectRef, c.workstreamId, c.why, caller.by, proof);
   });
 }
