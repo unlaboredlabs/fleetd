@@ -77,6 +77,8 @@ export type SlotRequest = {
   priority: SlotPriority;
   /** It runs on a Claude account, not its machine's own login: a hosted sandbox may take it. */
   hostable?: boolean;
+  /** A same-machine send, never a new launch or a move. */
+  continuingThread?: string;
 };
 
 const SAVE_CLAIM = `INSERT INTO slot_claims (holder, machine_id, project_id, priority, thread_id, state, order_n, place, hostable, size)
@@ -325,7 +327,7 @@ export class Slots {
    * A heartbeat's facts about the machine (`name` for the reasons people read): what it fits and its disk room. When
    * it takes more than before, starts the queued agents that now fit.
    */
-  observeMachine(machineId: MachineId, name: string, load: NodeLoad): void {
+  observeMachine(machineId: MachineId, name: string, load: NodeLoad, nodeAt?: number): void {
     const auto = autoCap(load);
     const room = diskRoom(load);
     const sandboxes = Array.isArray(load.sandboxes) ? load.sandboxes.filter((p): p is string => typeof p === "string") : [];
@@ -335,12 +337,12 @@ export class Slots {
     const trouble = Array.isArray(load.sandboxTrouble)
       ? load.sandboxTrouble.filter((t): t is SandboxTrouble => typeof t?.provider === "string" && typeof t.why === "string" && typeof t.reason === "string" && (t.what === "start" || t.what === "keep_alive"))
       : [];
-    this.locked((b) => [undefined, b.observeMachine(machineId, name, auto, room, sandboxes, places, trouble)]);
+    this.locked((b) => [undefined, b.observeMachine(machineId, name, auto, room, sandboxes, places, trouble, nodeAt)]);
   }
 
   /** Takes a slot now, or queues the request (reviews first, then the oldest) and says why. */
   acquire(request: SlotRequest): Grant {
-    return this.locked((b) => [b.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId), false]);
+    return this.locked((b) => [b.acquire(request.holder, request.projectRef, request.priority, request.hostable === true, request.machineId, request.continuingThread), false]);
   }
 
   /** Where the holder's slot runs: LOCAL or a hosted provider; undefined while it holds none. */

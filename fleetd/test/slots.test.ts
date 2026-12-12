@@ -1,14 +1,15 @@
 // The slot board (crates/fleetd/src/hub/slots/{board,sizing,mod}.rs tests) and cap_set (hub/tasks/cap.rs).
 import { describe, expect, test } from "bun:test";
 import { Hub } from "../src/hub/api/hub.ts";
-import { Board, GRANTED, LOCAL, type Machine, type SlotPriority, slotState, WHY_MAX } from "../src/hub/slots/board.ts";
+import { Board, GRANTED, LOCAL, type Machine, type SlotPriority, SETTLE_MS, slotState, WHY_MAX } from "../src/hub/slots/board.ts";
 import { capSet } from "../src/hub/slots/cap.ts";
 import { Slots } from "../src/hub/slots/index.ts";
-import { HARD_TOP } from "../src/hub/slots/sizing.ts";
+import { diskRoom, HARD_TOP } from "../src/hub/slots/sizing.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { MachineId, ProjectRef } from "../src/shared/contracts.ts";
+import { RUNNER_ID } from "../src/shared/sandbox.ts";
 import { key, kit, project } from "./work-kit.ts";
 
 
@@ -73,6 +74,125 @@ class Kit {
 }
 
 describe("board", () => {
+
+  test("a fresh disk sample after checkout and setup admits only the measured room, before the ten-minute fallback", () => {
+    const r = project_("pa");
+    const totalBytes = 1_965_172_678_656;
+    const minFreeBytes = Math.floor(totalBytes / 10);
+    const room = (copies: number) => diskRoom({ cpus: 64, load1: 0, disk: { totalBytes, minFreeBytes, freeBytes: 229 * 2 ** 30 - copies * 3_000_000_000 } });
+    expect([room(0), room(9)]).toEqual([9, 4]);
+    const m = machine(r.machineId, 64, room(0));
+    const b = new Board(undefined, [], [m], []);
+    b.tick(0);
+    const places: Record<string, string> = {};
+    for (let i = 0; i < 16; i++) {
+      const id = `T${i}`;
+      if (b.acquire(id, r, "work").granted) {
+        b.bind(id, m.machineId, id);
+        places[id] = LOCAL;
+      }
+    }
+    expect(b.agents(r)).toEqual([9, 7]);
+    // The node reads disk before gathering places. Its first sight of a live thread might still predate setup.
+    b.tick(15_000);
+    expect(b.observeMachine(m.machineId, m.name, m.auto, room(0), [], places, [], 15_000)).toBe(false);
+    expect(b.room(r)).toBe(0);
+    b.tick(30_000);
+    expect(b.observeMachine(m.machineId, m.name, m.auto, room(9), [], places, [], 30_000)).toBe(true);
+    b.evaluate();
+    expect(b.agents(r)).toEqual([13, 3]);
+    expect(b.room(r)).toBe(0);
+    b.tick(45_000);
+    b.observeMachine(m.machineId, m.name, m.auto, room(9), [], places, [], 45_000);
+    b.evaluate();
+    expect(b.agents(r)).toEqual([13, 3]);
+  });
+
+  test("only the bound thread on the right machine settles, never a stale, missing or replayed disk report", () => {
+    const r = project_("pa");
+    const m = machine(r.machineId, 12, 3);
+    const b = new Board(undefined, [], [m], []);
+    b.tick(0);
+    for (const id of ["active", "setting-up", "unbound"]) expect(b.acquire(id, r, "work")).toEqual(GRANTED);
+    b.bind("active", m.machineId, "s1");
+    b.bind("setting-up", m.machineId, "s2");
+    const beat = (at: number, disk: number | undefined, machineId = m.machineId) =>
+      b.observeMachine(machineId, m.name, m.auto, disk, [], { s1: LOCAL, s2: "boat", unbound: LOCAL }, [], at);
+    b.tick(10_000);
+    beat(10_000, 3);
+    beat(10_000, 20);
+    beat(9_000, 20);
+    beat(10_000, 20, "other");
+    expect(b.room(r)).toBe(0);
+    b.tick(90_000);
+    beat(20_000, 20);
+    beat(90_000, undefined);
+    expect(b.room(r)).toBe(0);
+    b.tick(105_000);
+    beat(105_000, 3);
+    expect(b.room(r)).toBe(1);
+    expect(b.release("unbound")).toBe(true);
+    expect(b.room(r)).toBe(2);
+    expect(b.tick(SETTLE_MS - 1)).toBe(false);
+    expect(b.tick(SETTLE_MS)).toBe(true);
+    expect(b.room(r)).toBe(3);
+  });
+
+  test("a skewed node recovers raw disk room but cannot settle reservations early", () => {
+    const ref = project_("pa");
+    const board = new Board(undefined, [], [], []);
+    const beat = (now: number, room: number) => {
+      board.tick(now);
+      if (board.observeMachine(ref.machineId, "devbox", { cap: 8, why: "memory" }, room, [], { session: LOCAL }, [], now - 120_000)) board.evaluate();
+    };
+    beat(1_000_000, 0);
+    expect(board.acquire("agent", ref, "work").granted).toBe(false);
+    beat(1_030_000, 5);
+    expect(board.placeOf("agent")).toBe(LOCAL);
+    board.bind("agent", ref.machineId, "session");
+    beat(1_200_000, 5);
+    beat(1_215_000, 5);
+    expect(board.room(ref)).toBe(4);
+    beat(5_000_000, 5);
+    expect(board.room(ref)).toBe(5);
+  });
+
+  test("a new or renewed live place wakes a disk-blocked continuation once", () => {
+    for (const renewed of [false, true]) {
+      const ref = project_("pa");
+      const board = new Board(undefined, [], [], []);
+      const beat = (now: number, places: Record<string, string>) => {
+        board.tick(now);
+        const wake = board.observeMachine(ref.machineId, "devbox", { cap: 4, why: "memory" }, 0, [], places, [], now);
+        if (wake) board.evaluate();
+        return wake;
+      };
+      beat(0, renewed ? { session: LOCAL } : {});
+      board.tick(60_000);
+      expect(board.acquire("again", ref, "work", false, undefined, "session").granted).toBe(false);
+      expect(beat(75_000, { session: LOCAL })).toBe(true);
+      expect(board.placeOf("again")).toBe(LOCAL);
+      expect(beat(90_000, { session: LOCAL })).toBe(false);
+    }
+  });
+
+  test("a queued continuation waits for its own slot and rechecks liveness when it frees", () => {
+    const r = project_("pa");
+    for (const live of [true, false]) {
+      const m = machine(r.machineId, 1, 1);
+      const b = new Board(undefined, [], [m], []);
+      b.tick(0);
+      expect(b.acquire("busy", r, "work")).toEqual(GRANTED);
+      b.tick(15_000);
+      b.observeMachine(m.machineId, m.name, m.auto, 0, ["boat"], { s: LOCAL }, [], 15_000);
+      b.setHosted([{ provider: "boat", max: 1 }]);
+      expect(b.acquire("again", r, "work", true, undefined, "s").granted).toBe(false);
+      if (!live) b.tick(90_000);
+      b.release("busy");
+      b.evaluate();
+      expect(b.placeOf("again")).toBe(live ? LOCAL : undefined);
+    }
+  });
 
   test("queues past the cap and grants the next on release", () => {
     const k = Kit.fleet(2);
@@ -183,6 +303,25 @@ describe("board", () => {
     expect(b.placeOf("queued")).toBe("boat");
   });
 
+  test("at 14 of 100 a remote-only continuation and fresh grant leave local disk room unchanged", () => {
+    const ref = project_("pa");
+    const places = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`box${index}`, "boat"]));
+    for (const room of [0, 1]) {
+      const board = new Board(undefined, [], [
+        { ...machine(ref.machineId, 1, room), sandboxes: ["boat"] },
+        { ...machine(RUNNER_ID, 0), sandboxes: ["boat"], places, placesAt: 1000 },
+      ], []);
+      board.tick(1000);
+      board.setHosted([{ provider: "boat", max: 100 }], "boat");
+      board.setRemoteCheckouts(true);
+      expect(board.hostedState()[0]?.running).toBe(14);
+      expect(board.acquire("again", ref, "work", true, undefined, "prior")).toEqual(GRANTED);
+      expect(board.acquire("new", ref, "work", true)).toEqual(GRANTED);
+      expect(board.hostedState()[0]?.running).toBe(16);
+      expect(board.state().perMachine.find((entry) => entry.machineId === ref.machineId)?.diskRoom).toBe(room);
+    }
+  });
+
   test("disk spill respects the Linux pick, the bot's computer, fleet and project limits", () => {
     const r = project_("pa");
     const b = new Board(undefined, [], [{ ...machine(r.machineId, 8, 0), sandboxes: ["boat"] }], []);
@@ -265,13 +404,40 @@ describe("board", () => {
 });
 
 describe("the service", () => {
-  const fresh = () => {
-    const clock = { now: () => 1_792_000_000_000 };
+  const fresh = (now = () => 1_792_000_000_000) => {
+    const clock = { now };
     const db = HubDb.memory();
     const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, db, clock);
     const open = () => new Slots(db, clock, store(hub), events(hub));
     return { hub, db, open };
   };
+
+  test("the measured room wakes the queue exactly once; a diskless heartbeat cannot free it", () => {
+    let now = 0;
+    const s = fresh(() => now).open();
+    const r = project_("pa");
+    const observe = (at: number, disk = true) => {
+      now = at;
+      s.observeMachine(r.machineId, "lab", {
+        cpus: 8, load1: 0, ...(at > 0 ? { places: { s1: LOCAL } } : {}),
+        ...(disk ? { disk: { totalBytes: 200e9, freeBytes: 26e9, minFreeBytes: 20e9 } } : {}),
+      }, now);
+    };
+    observe(0);
+    const ask = (holder: string) => s.acquire({ holder, projectRef: r, priority: "work" });
+    expect(ask("first")).toEqual(GRANTED);
+    s.bind("first", { machineId: r.machineId, threadId: "s1" });
+    expect(ask("next").granted).toBe(false);
+    const wakes: (string | undefined)[] = [];
+    s.onRelease(() => wakes.push(s.placeOf("next")));
+    observe(15_000);
+    observe(20_000, false);
+    expect(wakes).toEqual([undefined]);
+    observe(30_000);
+    observe(30_000);
+    expect(wakes).toEqual([undefined, LOCAL]);
+    expect(ask("last").granted).toBe(false);
+  });
 
   test("spawns never overshoot max agents", () => {
     const { open } = fresh();

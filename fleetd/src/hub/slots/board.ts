@@ -22,7 +22,7 @@ import type { Size } from "../../sandbox/providers/common.ts";
 import { type Auto, UNMEASURED, UNMEASURED_WHY } from "./sizing.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
-/** An agent started this recently still counts against its machine's disk room: its worktree hasn't grown yet. */
+/** Fallback reservation while no heartbeat has confirmed a start's worktree has grown. */
 export const SETTLE_MS = 10 * 60 * 1000;
 
 /** Queue order: reviews, then write and read tasks, oldest first within each. A review gates a merge. */
@@ -43,6 +43,8 @@ export type Machine = {
   maxAgents?: number;
   /** New agents its free disk took at the last heartbeat; undefined while its node reports no disk. */
   diskRoom?: number;
+  /** Node clock of its last ordered report, for discounting replays and stale disk measurements. */
+  reportedAt?: number;
   /** The hosted providers its node can make boxes in (it holds their keys), as its last heartbeat said. */
   sandboxes?: string[];
   /** Where each of its live sessions runs now (thread → LOCAL or a provider), as its last heartbeat said: a hosted
@@ -166,8 +168,10 @@ export class Board {
   private readonly maxAgents: [ProjectRef, number][];
   private readonly machines: Machine[];
   private claims_: Claim[];
-  /** New agents granted in the last SETTLE_MS: holder, machine, when. In memory only. */
-  private starts: [string, MachineId, number][] = [];
+  /** Same-machine sends waiting to reclaim a released slot. Not a binding until the grant. */
+  private readonly continuing = new WeakMap<Claim, string>();
+  /** A reservation lasts until a disk sample covers its live local thread, or SETTLE_MS for older nodes. */
+  private starts: [holder: string, machine: MachineId, granted: number, seenThread?: string][] = [];
   /** When each project's held slots last changed. In memory only. */
   private moved: [ProjectRef, number][] = [];
   private firstTickMs: number | undefined;
@@ -484,6 +488,21 @@ export class Board {
     return Math.max(room - recent, 0);
   }
 
+  /** A local session appears in places only after checkout and setup. Disk is read *before* the asynchronous
+   * heartbeat contributors, so wait for the next ordered sample to cover that allocation. A provider box can
+   * already appear during setup; neither that nor an unbound grant proves a local checkout is ready. */
+  private settle(machineId: MachineId, places: Record<string, string>, nodeAt: number): void {
+    this.starts = this.starts.filter((start) => {
+      const [holder, m, granted, seen] = start;
+      if (m !== machineId || nodeAt <= granted) return true;
+      const c = this.claims_[this.idx(holder)];
+      if (!c || claimMachine(c) !== m || c.threadId === undefined) return true;
+      if (seen === c.threadId) return false;
+      if (places[c.threadId] === LOCAL) start[3] = c.threadId;
+      return true;
+    });
+  }
+
   /** A heartbeat's facts. True when the machine now takes more than before, on its own slots or its hosted ones. */
   observeMachine(
     machineId: MachineId,
@@ -493,6 +512,7 @@ export class Board {
     sandboxes: string[] = [],
     places: Record<string, string> = {},
     trouble: SandboxTrouble[] = [],
+    nodeAt?: number,
   ): boolean {
     const roomBefore = this.diskRoom(machineId) ?? Infinity;
     const ownBefore = this.ownCap(machineId);
@@ -500,10 +520,23 @@ export class Board {
     const localBefore = this.localHeld(machineId);
     const useBefore = this.hosted_.map((l) => this.hostedUse(l.provider));
     const m = this.machine(machineId);
+    // A replay cannot supersede a newer report. Clock skew must not discard a machine's CPU, box or provider
+    // facts, but stale readings can only tighten a known disk limit. Untimed older nodes keep the old timeout.
+    const timely = nodeAt !== undefined && this.freshReport(nodeAt);
+    if (m?.reportedAt !== undefined && this.freshReport(m.reportedAt) && (!timely || nodeAt <= m.reportedAt)) return false;
+    if (diskRoom !== undefined && !Number.isSafeInteger(diskRoom)) diskRoom = undefined;
+    if (timely && diskRoom !== undefined) this.settle(machineId, places, nodeAt);
+    else if (m?.reportedAt !== undefined && nodeAt !== undefined && diskRoom !== undefined && m.diskRoom !== undefined) diskRoom = Math.min(diskRoom, m.diskRoom);
+    const reusable = timely && this.claims_.some((claim) => {
+      if (claim.state !== "queued" || claimMachine(claim) !== machineId) return false;
+      const thread = this.continuing.get(claim);
+      return thread !== undefined && places[thread] !== undefined && this.candidate(claim).threadId === undefined;
+    });
     let freed = false;
     if (!m) {
       const machine: Machine = { machineId, name, auto: { ...auto } };
       if (diskRoom !== undefined) machine.diskRoom = diskRoom;
+      if (timely) machine.reportedAt = nodeAt;
       if (sandboxes.length) machine.sandboxes = [...sandboxes];
       if (Object.keys(places).length) machine.places = { ...places };
       machine.placesAt = this.nowMs;
@@ -511,8 +544,10 @@ export class Board {
       this.machines.push(machine);
       this.ops.push({ op: "machine", machineId, name, auto: { ...auto } });
     } else {
-      if (diskRoom === undefined) delete m.diskRoom;
-      else m.diskRoom = diskRoom;
+      // A failed statfs must not turn a known limit into unlimited room.
+      if (diskRoom !== undefined) m.diskRoom = diskRoom;
+      if (timely) m.reportedAt = nodeAt;
+      else delete m.reportedAt;
       if (sandboxes.length) m.sandboxes = [...sandboxes];
       else delete m.sandboxes;
       // A box destroyed or a claude ended since frees room, for this machine's queue or any machine's for a provider.
@@ -534,7 +569,7 @@ export class Board {
     // the last heartbeat said: a thread the board placed on the machine that its node now says runs in a box.
     const lessUsed = this.localHeld(machineId) < localBefore || this.hosted_.some((l, i) => this.hostedUse(l.provider) < useBefore[i]!);
     const moreRoom = this.ownCap(machineId) > ownBefore || this.hostedCap(machineId) > hostedBefore || (this.diskRoom(machineId) ?? Infinity) > roomBefore;
-    return freed || lessUsed || moreRoom;
+    return reusable || freed || lessUsed || moreRoom;
   }
 
   claims(): readonly Claim[] {
@@ -725,6 +760,19 @@ export class Board {
     return [running, queued];
   }
 
+  private freshReport(at: number): boolean {
+    return Math.abs(this.nowMs - at) <= HEARTBEAT_TIMEOUT_SECS * 1000;
+  }
+
+  /** A released claim has no binding left. Try a live continuation in place; a dormant thread may need its
+   * removed worktree rebuilt. Check again on every evaluation, including when another holder frees a slot. */
+  private candidate(c: Claim): Claim {
+    const threadId = this.continuing.get(c);
+    if (threadId === undefined || c.threadId !== undefined) return c;
+    const m = this.machine(claimMachine(c));
+    return m?.reportedAt !== undefined && this.freshReport(m.reportedAt) && m.places?.[threadId] !== undefined ? { ...c, threadId } : c;
+  }
+
   /** Grants every queued claim that fits, reviews first, then oldest first. */
   evaluate(): void {
     const queue = this.claims_
@@ -732,7 +780,11 @@ export class Board {
       .filter(([c]) => c.state === "queued")
       .sort(([a], [b]) => rank(a.priority) - rank(b.priority) || a.order - b.order);
     for (const [c, i] of queue) {
-      if (this.block(c.projectRef, claimMachine(c), c.threadId === undefined, c) === undefined) this.grant(i);
+      const next = this.candidate(c);
+      if (this.block(c.projectRef, claimMachine(c), next.threadId === undefined, next) !== undefined) continue;
+      if (next.threadId !== undefined) c.threadId = next.threadId;
+      this.continuing.delete(c);
+      this.grant(i);
     }
   }
 
@@ -750,7 +802,7 @@ export class Board {
    * Asking again for a holder that already has a slot returns granted; for one already queued, its current reason.
    * An idle holder joins the back of the queue.
    */
-  acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId): Grant {
+  acquire(holder: string, projectRef: ProjectRef, priority: SlotPriority, hostable = false, runMachine?: MachineId, continuingThread?: string): Grant {
     let i = this.idx(holder);
     const run = runMachine !== undefined && runMachine !== projectRef.machineId ? runMachine : undefined;
     if (i >= 0) {
@@ -778,11 +830,14 @@ export class Board {
       this.claims_.push(c);
       i = this.claims_.length - 1;
     }
+    const c = this.claims_[i] as Claim;
+    if (continuingThread !== undefined) this.continuing.set(c, continuingThread);
+    else this.continuing.delete(c);
     this.save(i);
     this.evaluate();
-    const c = this.claims_[i] as Claim;
     if (c.state === "held") return GRANTED;
-    const reason = this.blocker(projectRef, claimMachine(c), c.threadId === undefined, c);
+    const next = this.candidate(c);
+    const reason = this.blocker(projectRef, claimMachine(c), next.threadId === undefined, next);
     return reason === undefined ? GRANTED : queuedGrant(reason);
   }
 

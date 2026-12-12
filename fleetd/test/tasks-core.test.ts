@@ -298,6 +298,91 @@ test("a new writer whose first start was refused as signed out keeps its thread 
   k.hub.shutdown.abort();
 });
 
+test("a released claim resumes once in its existing thread even when disk blocks a fresh start", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  try {
+    await k.spawn("Work", "read");
+    k.thread("thread.completed", "s1", { runId: "r1" });
+    await until(() => k.t.get("T1")?.state === "done");
+    const board = slots(k.hub);
+    expect(board.placeOf("T1")).toBeUndefined();
+    board.observeMachine(P.machineId, "lab", { cpus: 16, load1: 0, places: { s1: "local" }, disk: { totalBytes: 200e9, freeBytes: 21e9, minFreeBytes: 20e9 } }, k.clock.ms);
+    expect((await k.spawn("New", "read")).state).toBe("queued");
+    const continued = await k.t.message(k.lead, "T1", "one more thing");
+    expect(continued.state).toBe("running");
+    expect(continued.threadRef?.threadId).toBe("s1");
+    expect(k.ports.sends.map((s) => s.message)).toEqual(["one more thing"]);
+    expect(k.t.get("T2")?.state).toBe("queued");
+  } finally {
+    k.hub.shutdown.abort();
+  }
+});
+
+test("a writer whose worktree was removed after the last heartbeat needs room to rebuild", async () => {
+  const kit = tasksKit();
+  try {
+    const task = await kit.spawn("Writer");
+    const service = slots(kit.hub);
+    const beat = (freeBytes: number) => service.observeMachine(P.machineId, "devbox", {
+      cpus: 16, load1: 0, places: { s1: "local" }, disk: { totalBytes: 200e9, freeBytes, minFreeBytes: 20e9 },
+    }, kit.clock.ms);
+    beat(21e9);
+    kit.thread("thread.completed", "s1", { runId: "r1" });
+    await kit.t.sweep();
+    kit.thread("pr.merged", "s1", { taskId: task.taskId });
+    await kit.t.sweep();
+    expect(kit.ports.removed).toHaveLength(1);
+    expect((await kit.t.message(kit.lead, task.taskId, "check the merge")).state).toBe("queued");
+    await kit.t.sweep();
+    expect(kit.ports.sends).toHaveLength(0);
+    kit.clock.ms += 15_000;
+    beat(26e9);
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends).toHaveLength(1);
+    expect((await kit.spawn("New", "read")).state).toBe("queued");
+  } finally {
+    kit.hub.shutdown.abort();
+  }
+});
+
+test("a follow-up queued during removal cannot reuse the checkout when a competing slot frees", async () => {
+  const kit = tasksKit();
+  const gate = Promise.withResolvers<void>();
+  try {
+    const writer = await kit.spawn("Writer");
+    await kit.spawn("Reader", "read");
+    const service = slots(kit.hub);
+    service.observeMachine(P.machineId, "devbox", {
+      cpus: 16, load1: 0, places: { s1: "local", s2: "local" }, disk: { totalBytes: 200e9, freeBytes: 21e9, minFreeBytes: 20e9 },
+    }, kit.clock.ms);
+    kit.thread("thread.completed", "s1", { runId: "r1" });
+    await kit.t.sweep();
+    service.setCap({ cap: 1 });
+    const remove = kit.ports.removeWorktree;
+    kit.ports.removeWorktree = async (thread) => {
+      await gate.promise;
+      await remove(thread);
+    };
+    kit.thread("pr.merged", "s1", { taskId: writer.taskId });
+    await kit.t.sweep();
+    expect((await kit.t.message(kit.lead, writer.taskId, "verify")).state).toBe("queued");
+    gate.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(kit.ports.removed).toHaveLength(1);
+    kit.thread("thread.completed", "s2", { runId: "r2" });
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends).toHaveLength(0);
+    expect(kit.t.get(writer.taskId)?.queuedReason).toMatch(/^disk:/);
+    expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, writer.taskId)).toBe(true);
+  } finally {
+    gate.resolve();
+    kit.hub.shutdown.abort();
+  }
+});
+
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();

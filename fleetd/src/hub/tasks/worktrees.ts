@@ -66,9 +66,9 @@ export async function sweepWorktrees(tasks: Tasks): Promise<Swept> {
     if (!thread) continue;
     let seen: string;
     try {
-      await ports.removeWorktree(thread);
+      if (!(await tasks.removeEndedWorktree(task))) continue;
       swept.removed += 1;
-      seen = "removed";
+      continue;
     } catch (error) {
       const e = error instanceof PortError ? error : new PortError(false, String(error));
       if (!e.offline && holdsWork(e.message)) {
