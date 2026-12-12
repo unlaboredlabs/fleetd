@@ -93,6 +93,16 @@ test("an active bot gets one session that reads its chat, memory and decisions, 
   expect(node.launches.length).toBe(1);
 });
 
+test("a bot's refresh reads legacy project changes but not personal system lines", async () => {
+  const { hub, node } = setup();
+  chat(hub).add(PROJECT, { author: "system", text: "Private preference", remembered: { scope: "user", person: "p_aaaaaaaa", text: "Private preference" } });
+  chat(hub).add(PROJECT, { author: "system", text: "Shared rule", remembered: { scope: "project", text: "Shared rule" } });
+  say(hub, "human", "Refresh this bot.");
+  await tick(hub);
+  expect(node.launches[0]!.prompt).toContain("fleetd: Shared rule");
+  expect(node.launches[0]!.prompt).not.toContain("Private preference");
+});
+
 // ---- import ----
 
 /** A person on a hub with one project on the test machine, and the import's turn as `reply`. */

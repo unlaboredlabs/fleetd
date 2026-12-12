@@ -158,11 +158,16 @@ export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.bl
 
 export const itemOpen = (item: ChatItem) => (item as { state?: string }).state === "open";
 
+/** Old memory lines can still be updated or pinned. A shared preview must be entirely project-scoped. */
+export function personalMemory(m: ChatMessage): boolean {
+  return (m.remembered !== undefined && m.remembered.scope !== "project") || !!m.memoryRefreshed?.items.some((item) => item.scope !== "project");
+}
+
 /** True when `m` is an inline wait on the person (open approval, secret/sign-in form, 1Password import, or held memory rule). */
 export function isWaitingChatItem(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
   if (m.item !== undefined) return itemOpen(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
-  if (m.author === "system") return m.remembered?.hold === "waiting";
+  if (m.author === "system") return m.remembered?.scope === "project" && m.remembered.hold === "waiting";
   return false;
 }
 
@@ -170,7 +175,7 @@ export function isWaitingChatItem(m: Pick<ChatMessage, "author" | "item" | "vaul
 export function isChatVisible(m: Pick<ChatMessage, "author" | "item" | "vaultImport" | "remembered">): boolean {
   if (m.item !== undefined) return itemOpen(m.item);
   if (m.vaultImport !== undefined) return m.vaultImport.state === "open";
-  if (m.author === "system") return m.remembered?.hold === "waiting";
+  if (m.author === "system") return m.remembered?.scope === "project" && m.remembered.hold === "waiting";
   return true;
 }
 
@@ -179,7 +184,7 @@ export const visibleChatSql = (col = "data"): string => `(
   (json_extract(${col}, '$.item') IS NOT NULL AND json_extract(${col}, '$.item.state') = 'open')
   OR (json_extract(${col}, '$.vaultImport') IS NOT NULL AND json_extract(${col}, '$.vaultImport.state') = 'open')
   OR (json_extract(${col}, '$.item') IS NULL AND json_extract(${col}, '$.vaultImport') IS NULL
-      AND (json_extract(${col}, '$.author') != 'system' OR json_extract(${col}, '$.remembered.hold') = 'waiting'))
+      AND (json_extract(${col}, '$.author') != 'system' OR (json_extract(${col}, '$.remembered.scope') = 'project' AND json_extract(${col}, '$.remembered.hold') = 'waiting')))
 )`;
 
 /** Whether `messages` need someone, by `waitsOn`'s rule, every person counted as on the hub. */

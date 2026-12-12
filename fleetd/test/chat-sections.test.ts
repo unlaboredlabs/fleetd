@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Hub } from "../src/hub/api/hub.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { register as apiTools } from "../src/hub/api/tools.ts";
-import { visible } from "../src/hub/app_ws/visible.ts";
+import { eventFor } from "../src/hub/app_ws/visible.ts";
 import { register as sectionTools } from "../src/hub/chat_sections/tools.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -82,11 +82,11 @@ test("a set announces chat.sections to that person's devices only", async () => 
     const sees = ok(await tools.call(hub, other, "events_wait", { cursor: 0, timeoutSec: 0 }));
     expect(sees.events).toEqual([]);
     expect(sees.cursor).toBe(1);
-    expect(visible(other, event)).toBe(false);
+    expect(eventFor(hub, other, event)).toBeUndefined();
   }
-  expect(visible(ada, event)).toBe(true);
+  expect(eventFor(hub, ada, event)).toEqual(event);
   // A second device of Ada's is hers too.
-  expect(visible({ ...ada, keyId: "k_phone" }, event)).toBe(true);
+  expect(eventFor(hub, { ...ada, keyId: "k_phone" }, event)).toEqual(event);
 
   // A refused set announces nothing.
   refusal(await set(ada, [{ id: "s1", name: "", chats: [ref("shop")] }]));
