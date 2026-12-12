@@ -1,5 +1,6 @@
 // The daily check-in (src/hub/watchers/checkin.ts): off until a person switches it on, quiet on a day with nothing to
 // offer, and an offer with buttons that starts nothing until the person taps one. Sessions are fakes on a fake clock.
+import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
 import { answer } from "../src/hub/automations/calls.ts";
@@ -73,7 +74,8 @@ test("a bot has no check-in until a person switches it on, and the lead can't sw
   expect(launched).toEqual([]);
   expect(messages(hub)).toEqual([]);
 
-  const lead: LeadCaller = { projectRef: PROJECT, by: `lead:${PROJECT.machineId}/${PROJECT.projectId}` } as LeadCaller;
+  chatTurn(hub, PROJECT);
+  const lead: LeadCaller = { projectRef: PROJECT, by: `lead:${PROJECT.machineId}/${PROJECT.projectId}`, agent: { kind: "lead" } };
   const call = { op: "automation_create", name: "Daily check-in", prompt: "x", watch: CHECKIN_WATCH } as unknown as LeadCall;
   await expect(answer(hub, lead, call)).rejects.toThrow("Only the person switches the daily check-in on.");
 

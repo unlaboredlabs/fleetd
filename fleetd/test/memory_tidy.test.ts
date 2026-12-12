@@ -1,6 +1,7 @@
 // A person's own memory: its topic files, the tidy that runs once a night after the bots' refreshes and soon after a
 // write past a cap, the one line it posts and its exact Undo (src/hub/memory/tidy.ts, index.ts, calls.ts, tools.ts).
 // The sessions are fakes: a launcher of the test's own, a fresh home under $TMPDIR, a fake clock.
+import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
 import type { Registry } from "../src/hub/api/registry.ts";
@@ -99,6 +100,7 @@ test("Undo all of a tidy goes item by item when something else wrote the memory 
   await toTheTidy(hub, launches);
   tidyCall(hub, "remember", { scope: "user", text: "pnpm, never npm.", replaces: "Use npm." });
   // Meanwhile a lead remembers a rule for Ada in her chat.
+  chatTurn(hub, PROJECT, ADA);
   leadCall(hub, "remember", { scope: "user", text: "Short commits." });
   complete(hub, "session-2");
   await tick(hub);

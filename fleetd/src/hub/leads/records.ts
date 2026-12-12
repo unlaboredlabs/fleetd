@@ -201,6 +201,7 @@ export class LeadRecords {
         state: "open",
         createdAt: input.at,
         updatedAt: input.at,
+        ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       };
       c.query("UPDATE workstreams SET state = ?, data = ? WHERE n = ?").run(workstream.state, encodeWorkstream(workstream), n);
       return { workstream, created: true };

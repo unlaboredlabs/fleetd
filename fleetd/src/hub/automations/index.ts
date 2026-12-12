@@ -398,8 +398,11 @@ export class Automations {
   }
 
   /** The project's automations with a run whose order is open now. */
-  running(r: ProjectRef): Automation[] {
-    return this.list(r).filter((a) => this.active(a.automationId) !== undefined);
+  running(r: ProjectRef, workstreamId?: string): Automation[] {
+    return this.list(r).filter((a) => {
+      const run = this.active(a.automationId);
+      return run !== undefined && (workstreamId === undefined || run.workstreamId === workstreamId);
+    });
   }
 
   /** Newest first, at most `limit`. */
@@ -1065,7 +1068,7 @@ export class Automations {
     if (w === undefined) return;
     let lead: string;
     try {
-      const started = await leads(this.hub).autoStart(a.projectRef);
+      const started = await leads(this.hub).autoStart(a.projectRef, undefined, { kind: "order", workstreamId: w });
       lead =
         started.kind === "running" ? "the lead has it" : started.kind === "started" ? "the lead started with it" : `it waits for the lead: ${started.message}`;
     } catch (error) {

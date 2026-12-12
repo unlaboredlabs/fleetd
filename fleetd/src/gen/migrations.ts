@@ -234,6 +234,7 @@ import m230 from "../hub/store/migrations/202612111946_project_erases_ask.sql" w
 import m231 from "../hub/store/migrations/202612112006_share_link_command.sql" with { type: "text" };
 import m232 from "../hub/store/migrations/202612112330_review_plans.sql" with { type: "text" };
 import m233 from "../hub/store/migrations/202612120050_session_prompt_memory.sql" with { type: "text" };
+import m234 from "../hub/store/migrations/202612120142_lead_run_inputs.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -470,4 +471,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612112006_share_link_command", sql: m231 },
   { name: "202612112330_review_plans", sql: m232 },
   { name: "202612120050_session_prompt_memory", sql: m233 },
+  { name: "202612120142_lead_run_inputs", sql: m234 },
 ];

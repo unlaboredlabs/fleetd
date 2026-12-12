@@ -424,11 +424,11 @@ export class Tasks {
     if (waits === undefined || asked || endWakesLead(result, escalated, waits)) {
       this.quietEnds.delete(task.taskId);
       // A reply to the lead's message still says what the task waits on: it isn't finished while that may wake it.
-      this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated, waits), fold);
+      this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated, waits), fold, task.workstreamId);
       return;
     }
     this.quietEnds.set(task.taskId, { endedAt: result.at, pr: prBefore, idle: false });
-    this.ports.wake(task.projectRef, "quiet", taskTurnLines(task.taskId, task.title, result, waits), fold);
+    this.ports.wake(task.projectRef, "quiet", taskTurnLines(task.taskId, task.title, result, waits), fold, task.workstreamId);
   }
 
   /**
@@ -446,7 +446,7 @@ export class Tasks {
       else if (!q.idle) q.idle = true;
       else {
         this.quietEnds.delete(taskId);
-        this.ports.wake(task.projectRef, "task_result", taskResultLines(taskId, task.title, task.result, false), `task:${taskId}`);
+        this.ports.wake(task.projectRef, "task_result", taskResultLines(taskId, task.title, task.result, false), `task:${taskId}`, task.workstreamId);
       }
     }
   }
@@ -1530,7 +1530,7 @@ export class Tasks {
       const e = portError(error);
       const why = e.offline ? `${thread.machineId} is offline` : e.message;
       console.warn(`held message not delivered (${task.taskId}): ${why}`);
-      this.ports.wake(task.projectRef, "task_result", taskMessageNotSentLines(task, why, text));
+      this.ports.wake(task.projectRef, "task_result", taskMessageNotSentLines(task, why, text), undefined, task.workstreamId);
     }
   }
 
@@ -1677,7 +1677,7 @@ export class Tasks {
     if (!TaskRecords.prLookupPending(this.db, taskId)) return false;
     TaskRecords.setPrLookup(this.db, taskId, false);
     if (lookup.pr === undefined) {
-      if (lookup.skipped !== undefined) this.ports.wake(stored.task.projectRef, "quiet", taskPrSkippedLines(taskId, lookup.skipped));
+      if (lookup.skipped !== undefined) this.ports.wake(stored.task.projectRef, "quiet", taskPrSkippedLines(taskId, lookup.skipped), undefined, stored.task.workstreamId);
       return false;
     }
     stored.task.result.prUrl = lookup.pr;
@@ -1686,7 +1686,7 @@ export class Tasks {
     const quiet = this.quietEnds.get(taskId);
     const opened = quiet !== undefined && quiet.endedAt === at && newPr(quiet.pr, lookup.pr);
     if (opened) quiet.pr = lookup.pr;
-    this.ports.wake(stored.task.projectRef, opened ? "task_result" : "quiet", taskPrLines(taskId, lookup.pr));
+    this.ports.wake(stored.task.projectRef, opened ? "task_result" : "quiet", taskPrLines(taskId, lookup.pr), undefined, stored.task.workstreamId);
     return true;
   }
 
@@ -1735,7 +1735,7 @@ export class Tasks {
       const [doing, before] = resumed;
       const now = this.ports.recreatedFrom(threadRef);
       const rebuilt = now && !(before && before[0] === now[0] && before[1] === now[1]) ? now[0] : undefined;
-      this.ports.wake(task.projectRef, "recovery", taskRecoveredLines(task, task.recovery, doing, rebuilt));
+      this.ports.wake(task.projectRef, "recovery", taskRecoveredLines(task, task.recovery, doing, rebuilt), undefined, task.workstreamId);
       return;
     }
     switch (event.type) {
@@ -1809,7 +1809,7 @@ export class Tasks {
           asked ??
           (latest ? tailOf(latest, 1500) : undefined) ??
           `(the node did not say what it waits for; read it with thread_tail on ${threadRef.machineId}/${threadRef.threadId})`;
-        this.ports.wake(task.projectRef, "task_waiting", taskWaitingLines(task.taskId, task.title, question));
+        this.ports.wake(task.projectRef, "task_waiting", taskWaitingLines(task.taskId, task.title, question), undefined, task.workstreamId);
         return;
       }
       case "thread.completed":
@@ -2671,7 +2671,7 @@ export class Tasks {
     if (!task) throw leadError("not_found", `No task ${taskId}.`);
     this.asking.add(taskId);
     this.asked.set(taskId, this.now());
-    this.ports.wake(task.projectRef, "task_waiting", taskWaitingLines(taskId, task.title, question));
+    this.ports.wake(task.projectRef, "task_waiting", taskWaitingLines(taskId, task.title, question), undefined, task.workstreamId);
     return task;
   }
 
@@ -2755,7 +2755,7 @@ export class Tasks {
       for (const task of TaskRecords.runningOn(this.db, machine)) {
         if (this.unreachableTold.has(task.taskId)) continue;
         this.unreachableTold.set(task.taskId, [machine, since]);
-        this.ports.wake(task.projectRef, "recovery", taskUnreachableLines(task, Math.trunc(away / 60_000)));
+        this.ports.wake(task.projectRef, "recovery", taskUnreachableLines(task, Math.trunc(away / 60_000)), undefined, task.workstreamId);
       }
     }
   }

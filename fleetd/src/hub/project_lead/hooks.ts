@@ -94,7 +94,7 @@ async function check(hub: Hub, r: ProjectRef, threadId: string, action: Paramete
     let said: string[] = [];
     let question: string | undefined;
     try {
-      [said, question] = personMessages(hub, r);
+      [said, question] = personMessages(hub, r, threadId);
     } catch {}
     let allowedSites: string[] = [];
     try {
@@ -113,7 +113,7 @@ async function check(hub: Hub, r: ProjectRef, threadId: string, action: Paramete
       person: { name: null },
       personMessages: said,
       ...(question !== undefined ? { leadLastQuestion: question } : {}),
-      standing: standing(hub, r),
+      standing: standing(hub, r, threadId),
       reads: [...(await reads(hub, { machineId: runMachine, threadId })), ...fromRelays],
       allowedSites,
       today: isoMs(hub.clock.now()).slice(0, 10),

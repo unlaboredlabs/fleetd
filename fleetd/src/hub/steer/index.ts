@@ -13,6 +13,7 @@ import { jsTake } from "../chat/index.ts";
 import { uuidFrom } from "../executor/index.ts";
 import { withdraw as withdrawRun } from "../executor/sessions.ts";
 import { renderEvent } from "../leads/events.ts";
+import { bindInput } from "../leads/inputs.ts";
 import { leads } from "../leads/index.ts";
 import { isClosed } from "../leads/records.ts";
 import { threadOf } from "../leads/stored.ts";
@@ -91,7 +92,7 @@ export const steerTasks = (hub: Hub) =>
     closedOrder: () => undefined,
   }));
 
-type Resolved = { workstreamId: string; title: string; task?: Task; thread: ThreadRef };
+type Resolved = { projectRef: ProjectRef; workstreamId: string; title: string; task?: Task; thread: ThreadRef };
 
 const invalid = (message: string, fix?: string) => new ToolError("invalid", message, fix);
 const notFound = (what: string) => new ToolError("not_found", `No ${what}.`, "Call orders_board to see open orders and their agents.");
@@ -119,7 +120,7 @@ function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
     }
     const lead = records.leadGet(r);
     if (!lead) throw invalid(`${target.workstreamId}'s bot has no lead running yet.`, "Start it with lead_start, then steer it.");
-    return { workstreamId: w.workstreamId, title: w.title, thread: threadOf(lead) };
+    return { projectRef: r, workstreamId: w.workstreamId, title: w.title, thread: threadOf(lead) };
   }
   const task = TaskRecords.get(hub.db.conn, target.taskId)?.task;
   if (!task) throw notFound(`task ${target.taskId}`);
@@ -136,7 +137,7 @@ function resolve(hub: Hub, by: By, target: SteerTarget): Resolved {
   }
   if (task.state === "cancelled") throw invalid(`${target.taskId} was cancelled.`, "Spawn a new task for the remaining work.");
   if (!task.threadRef) throw invalid(`${target.taskId} has not started yet.`, "Wait for it to start, or cancel it and spawn it with the new prompt.");
-  return { workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef };
+  return { projectRef: r, workstreamId: task.workstreamId, title: records.workstreamGet(task.workstreamId)?.title ?? "", task, thread: task.threadRef };
 }
 
 function oneLine(text: string, max: number): string {
@@ -267,6 +268,9 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
     }
   }
   try {
+    if (!to.task && by.kind === "human" && by.caller.person && steer.runId) {
+      bindInput(hub, to.projectRef, to.thread, steer.runId, { kind: "steer", personId: by.caller.person.personId });
+    }
     const sent = await writeQueue(hub).send(to.thread, body, crid, undefined, { mode: req.mode === "now" ? "now" : "boundary", steer: steer.id, riders: [] });
     if (sent.queued) {
       // As it stands now: a send that got no answer in time may have reached the node, whose receipts came meanwhile.

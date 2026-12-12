@@ -9,7 +9,8 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { leadWakes } from "./seams.ts";
 import { checkQueued, leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
-import { runHuman, setRequested } from "./requested.ts";
+import { leadOrigin } from "./inputs.ts";
+import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
 import { briefSteps, proofOn } from "./steps.ts";
 
@@ -80,6 +81,11 @@ export class Workstreams {
 
   private create(input: IntakeInput, wake: boolean, asked?: string): { workstreamId: string } {
     if (!store(this.hub).projectGet(input.projectRef)) throw noProject(input.projectRef);
+    const origin = input.channel === "lead" ? leadOrigin(this.hub, input.projectRef) : undefined;
+    // Never turn a lost or mixed requester into a hub-funded order. A project-message handle is routing only.
+    if (origin?.kind === "unknown") {
+      throw new ToolError("forbidden", "This turn has no clear requester for a new order.", "Ask the person to send their request separately.");
+    }
     const { workstream, created } = this.records.workstreamCreate({
       projectRef: input.projectRef,
       title: titleOf(input.text),
@@ -88,25 +94,19 @@ export class Workstreams {
       by: input.by,
       at: this.nowIso(),
       clientRequestId: input.clientRequestId,
+      ...(origin && "person" in origin ? { startedBy: origin.person } : {}),
     });
     const id = workstream.workstreamId;
-    if (created && input.channel === "lead") this.stampRequested(workstream);
+    if (created && origin) {
+      const first = origin.kind === "person" ? origin.messages[0] : undefined;
+      const atMs = first && parseMs(first.createdAt);
+      setRequested(this.hub.db, workstream, atMs == null ? { atMs: parseMs(workstream.createdAt) ?? nowMs(this.hub.clock), basis: "opened" } : { atMs, basis: "chat" });
+    }
     if (created) {
       this.event(workstream, "workstream.created", `New intent ${id}: ${workstream.title}`, asked === undefined ? { workstreamId: id } : { workstreamId: id, asked });
     }
     if (created && wake) leadWakes(this.hub).trigger(input.projectRef, { kind: "intent", workstreamId: id, text: input.text });
     return { workstreamId: id };
-  }
-
-  /** An order the lead opens was asked for at the earliest human message of the run that opens it, else when it opened. */
-  private stampRequested(w: Workstream): void {
-    const r = w.projectRef;
-    const now = nowMs(this.hub.clock);
-    const lead = this.records.leadGet(r);
-    const human = lead ? runHuman(this.hub.db, r, lead.threadId, now) : undefined;
-    // Who started it: the writer of the message the lead was answering.
-    if (human?.person) this.records.workstreamPut({ ...w, startedBy: human.person });
-    setRequested(this.hub.db, w, human ? { atMs: human.atMs, basis: "chat" } : { atMs: parseMs(w.createdAt) ?? now, basis: "opened" });
   }
 
   /**

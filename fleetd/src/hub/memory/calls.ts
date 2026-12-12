@@ -7,11 +7,9 @@
 import type { MemoryChange, MemoryScope, PersonId, PersonRef, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
-import { aboutFor } from "../chat/about.ts";
+import { requester } from "../leads/inputs.ts";
 import { state } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
-import { LeadRecords } from "../leads/records.ts";
-import { runHuman } from "../leads/requested.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../leads/seams.ts";
 import { events } from "../store/events.ts";
 import { isoMs, nowMs } from "../store/time.ts";
@@ -50,10 +48,11 @@ const entryOk = lineOf(1000);
 const textOk = lineOf(FILE_CAP_MAX);
 
 /** A lead's `remember` or `forget` in user scope: that of the person whose message the turn answers. */
-export function youForTurn(hub: Hub, r: ProjectRef, now: number): You {
-  const lead = new LeadRecords(hub.db).leadGet(r);
-  const person = lead ? runHuman(hub.db, r, lead.threadId, now)?.person : undefined;
-  return youOf(hub.db, person?.personId);
+function youForTurn(hub: Hub, r: ProjectRef): You {
+  const person = requester(hub, r);
+  if (person) return { kind: "person", person: person.personId };
+  // A pre-people workspace can have a shared file, but never substitute a sole remaining person.
+  return youOf(hub.db, undefined).kind === "shared" ? { kind: "shared" } : { kind: "nobody" };
 }
 
 /** Whose memory a call of `scope` writes: in user scope the person behind the turn; refused when that is nobody. */
@@ -62,7 +61,7 @@ function whose(hub: Hub, caller: LeadCaller, scope: MemoryScope): PersonId | und
   const r = caller.projectRef;
   if (caller.agent.kind === "memory_refresh" && caller.agent.person !== undefined) return caller.agent.person;
   const refresh = caller.agent.kind === "memory_refresh";
-  const you = refresh ? refreshYou(hub.db, r) : youForTurn(hub, r, nowMs(hub.clock));
+  const you = refresh ? refreshYou(hub.db, r) : caller.agent.kind === "lead" ? youForTurn(hub, r) : { kind: "nobody" as const };
   if (you.kind === "person") return you.person;
   if (you.kind === "shared") return undefined;
   throw new ToolError(
@@ -162,10 +161,9 @@ export function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Record<str
   throw new ToolError("invalid", `${call.op} is not a memory call.`);
 }
 
-/** Who teaches a lead's line: the person its turn is for (its order's starter, else whose message it answers); none for a nightly refresh. */
+/** Who teaches a lead's line: the authenticated requester; none for a nightly refresh. */
 function teacher(hub: Hub, caller: LeadCaller): PersonRef | undefined {
-  if (caller.agent.kind === "memory_refresh") return undefined;
-  return aboutFor(hub, caller.projectRef, nowMs(hub.clock)).for;
+  return caller.agent.kind === "lead" ? requester(hub, caller.projectRef) : undefined;
 }
 
 const topicOf = (topic: string | undefined) => (topic === undefined ? {} : { topic });

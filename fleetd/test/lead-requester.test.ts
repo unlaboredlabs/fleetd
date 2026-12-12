@@ -1,0 +1,206 @@
+import { afterEach, expect, test } from "bun:test";
+import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
+import { automations } from "../src/hub/automations/index.ts";
+import { start as startAutomations } from "../src/hub/automations/loops.ts";
+import { send } from "../src/hub/chat/flow.ts";
+import { touched, turnOrders } from "../src/hub/chat/about.ts";
+import { ClaudeAccountStore, whoseForTask } from "../src/hub/claude_accounts/index.ts";
+import { uuidFrom } from "../src/hub/executor/index.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { registerLeadCalls } from "../src/hub/leads/calls.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { workstreams } from "../src/hub/leads/workstreams.ts";
+import { readWorkstream } from "../src/hub/leads/records.ts";
+import { answer as memoryCall } from "../src/hub/memory/calls.ts";
+import { Memory, userTarget } from "../src/hub/memory/index.ts";
+import { personMessages, standing } from "../src/hub/project_lead/checker_turn.ts";
+import { send as steer } from "../src/hub/steer/index.ts";
+import { WriteQueue } from "../src/hub/queue/index.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { nodeTurn } from "./lead-input.ts";
+
+const bot = { machineId: "devbox", projectId: "shop" };
+const otherBot = { ...bot, projectId: "another" };
+const thread = { machineId: bot.machineId, threadId: "lead" };
+const admin = { personId: "admin", name: "Ada" };
+const member = { personId: "member", name: "Bo" };
+let done: (() => void) | undefined;
+afterEach(() => done?.());
+
+function setup() {
+  const t = testHub();
+  done = t.done;
+  const { hub } = t;
+  store(hub).projectsUpsertMany(bot.machineId, [bot, otherBot].map((r) => ({
+    ...store(hub).projectGet(PROJECT)!, ...r, workspaceRoot: `/srv/${r.projectId}`,
+  })));
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('admin', 'Ada', 'admin', 1), ('member', 'Bo', 'member', 2)");
+  const runs: string[] = [];
+  leadWiring(hub).ports.launch = async (m, input) => {
+    runs.push(uuidFrom(`run\n${m}\n${input.clientRequestId}`));
+    return thread.threadId;
+  };
+  hub.area("write_queue", (h) => new WriteQueue(h, {
+    isConnected: () => true,
+    awaitLive: async () => {},
+    sendWith: async (target, _text, id) => {
+      runs.push(sendRunId(target, id));
+      return {};
+    },
+  }));
+  const say = async (person: typeof member, text = "Check the report", client: "app" | "shortcuts" = "app") => {
+    const who = { ...caller("operate", true, person), keyId: person.personId };
+    const { message } = await send(hub, who, { projectRef: bot, text, client, clientRequestId: crypto.randomUUID() });
+    expect(message.person).toEqual(person);
+    return runs.at(-1)!;
+  };
+  const guard = () => requireLeadForAdmin(hub, bot, "automations");
+  const open = () => workstreams(hub).open({ projectRef: bot, channel: "lead", text: "Report", by: "lead", clientRequestId: crypto.randomUUID() }).workstreamId;
+  return { hub, say, guard, open, runs, clock: t.clock };
+}
+
+for (const [first, second] of [[admin, member], [member, admin]] as const) {
+  test(`lead requests keep their own roles and accounts (${first.personId} first)`, async () => {
+    const { hub, say, guard, open } = setup();
+    const a = await say(first, "First report");
+    const b = await say(second, "Second report");
+    expect(a).not.toBe(b);
+    const accounts = new ClaudeAccountStore(hub.db).setup();
+    nodeTurn(hub, thread, [a], [b]);
+    const original = open();
+    expect(whoseForTask(hub.db, accounts, original)).toEqual({ person: first.personId });
+    if (first === admin) expect(guard).not.toThrow();
+    else expect(guard).toThrow("admins");
+    nodeTurn(hub, thread, [a, b]);
+    expect(guard).toThrow("admins");
+    expect(open).toThrow("no clear requester");
+    expect(personMessages(hub, bot)).toEqual([[], undefined]);
+    nodeTurn(hub, thread, [b]);
+    touched(hub, bot, original);
+    expect(personMessages(hub, bot)).toEqual([["Second report"], undefined]);
+    if (second === admin) expect(guard).not.toThrow();
+    else expect(guard).toThrow("admins");
+    expect(whoseForTask(hub.db, accounts, open())).toEqual({ person: second.personId });
+  });
+}
+
+test("unknown or removed senders cannot open personal orders or write another person's memory", async () => {
+  const { hub, say, guard } = setup();
+  registerLeadCalls(hub);
+  const a = await say(admin);
+  const brief = () => leadCalls(hub).answer(bot.machineId, {
+    id: "c1", cwd: "/srv/shop", threadId: thread.threadId,
+    call: { op: "brief_create", text: "Report", brief: { goal: "Report", why: "Review", constraints: [], pointers: [], doneWhen: ["Ready"] } },
+  });
+  const remember = () => memoryCall(hub, { projectRef: bot, by: "lead", agent: { kind: "lead" } }, { op: "remember", scope: "user", text: "Use short lines." });
+  nodeTurn(hub, thread, [a]);
+  expect(await brief()).toMatchObject({ result: { workstreamId: "W1" } });
+  expect(readWorkstream(hub.db.conn, "W1")?.startedBy).toEqual(admin);
+  expect(guard).not.toThrow();
+  const b = await say(member);
+  for (const runs of [[a, b], [a, "unknown"], ["unknown"], []]) {
+    nodeTurn(hub, thread, runs);
+    expect(guard).toThrow("admins");
+    expect(remember).toThrow("no one person");
+    expect(await brief()).toMatchObject({ error: { code: "forbidden" } });
+  }
+  nodeTurn(hub, thread, [a]);
+  hub.db.conn.run("UPDATE people SET role = 'member' WHERE person_id = 'admin'");
+  expect(guard).toThrow("admins");
+  hub.db.conn.run("UPDATE people SET removed_ms = 10 WHERE person_id = 'admin'");
+  expect(remember).toThrow("no one person");
+  expect(await brief()).toMatchObject({ error: { code: "forbidden" } });
+  expect(readWorkstream(hub.db.conn, "W2")).toBeUndefined();
+  for (const p of [member, admin]) expect(Memory.of(hub).read(userTarget(p.personId))).toBe("");
+  nodeTurn(hub, thread, [b]);
+  remember();
+  expect(Memory.of(hub).read(userTarget(member.personId))).toContain("short lines");
+});
+
+test("a person's order follow-up uses the sender, not the order's starter", async () => {
+  const { hub, say, open, guard } = setup();
+  nodeTurn(hub, thread, [await say(admin)]);
+  const order = open();
+  for (const person of [member, admin]) {
+    const follow = await steer(hub, { kind: "human", caller: caller("operate", true, person) }, {
+      target: { workstreamId: order }, text: "Update the report", mode: "now", refs: [], attached: [], clientRequestId: crypto.randomUUID(),
+    });
+    nodeTurn(hub, thread, [follow.runId!]);
+    if (person === admin) expect(guard).not.toThrow();
+    else expect(guard).toThrow("admins");
+    expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(person);
+  }
+});
+
+test("only a scheduled run's own order carries its confirmation, never an unrelated message or another bot's work", async () => {
+  const { hub, say, runs, guard, clock } = setup();
+  startAutomations(hub);
+  const schedule = async (name: string) => {
+    const [a] = automations(hub).create({ projectRef: bot, name, prompt: name, by: "human", webhook: false, confirmed: true });
+    const run = await automations(hub).run(a.automationId, { kind: "schedule", dueMs: clock.ms });
+    return run.workstreamId!;
+  };
+  const order = await schedule("First report");
+  const scheduled = runs[0]!;
+  nodeTurn(hub, thread, [scheduled]);
+  const other = await schedule("Other report");
+  const first = [{ automation: "First report", prompt: "First report" }];
+  expect(standing(hub, bot)).toEqual(first);
+  expect(standing(hub, bot, "old-thread")).toEqual([]);
+  expect(guard).toThrow("admins");
+  const person = await say(member);
+  for (const ids of [[person], [person, scheduled]]) {
+    nodeTurn(hub, thread, ids);
+    expect(standing(hub, bot)).toEqual([]);
+    expect(guard).toThrow("admins");
+  }
+  const foreign = workstreams(hub).intake({ projectRef: otherBot, text: "Elsewhere", channel: "app", clientRequestId: "other", by: "human" }).workstreamId;
+  const wakes = new LeadWakes(hub);
+  leadWiring(hub).ports.send = async (target, _message, id) => {
+    nodeTurn(hub, target, [sendRunId(target, id)]);
+    return false;
+  };
+  clock.ms++;
+  await wakes["flushInner"](bot, [{ kind: "line", line: "factory", text: `News about ${foreign} and ${order}` }]);
+  expect(turnOrders(hub, bot, clock.ms)).toEqual([]);
+  expect(standing(hub, bot)).toEqual([]);
+  expect(guard).toThrow("admins");
+  clock.ms++;
+  const result = { kind: "line", line: "task_result", workstreamId: order, text: `Compared with ${other}` } as const;
+  await wakes["flushInner"](bot, [result]);
+  expect(turnOrders(hub, bot, clock.ms)).toEqual([order]);
+  expect(standing(hub, bot)).toEqual(first);
+  clock.ms++;
+  await wakes["flushInner"](bot, [result, { kind: "intent", workstreamId: other, text: "Other report" }]);
+  expect(standing(hub, bot)).toEqual([]);
+  clock.ms++;
+  await wakes["flushInner"](bot, [{ ...result, workstreamId: foreign }]);
+  expect(standing(hub, bot)).toEqual([]);
+  expect(turnOrders(hub, bot, clock.ms)).toEqual([order]);
+});
+
+test("relayed and agent inputs never confer personal approval; same-person follow-ups still work", async () => {
+  const { hub, say, open, guard, runs } = setup();
+  const first = await say(admin);
+  const second = await say(admin, "Follow up");
+  nodeTurn(hub, thread, [first, second]);
+  expect(guard).not.toThrow();
+  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(admin);
+  nodeTurn(hub, thread, [await say(admin, "Relayed", "shortcuts")]);
+  expect(guard).toThrow("admins");
+  expect(personMessages(hub, bot)).toEqual([[], undefined]);
+  expect(readWorkstream(hub.db.conn, open())?.startedBy).toEqual(admin);
+  await send(hub, caller("operate"), { projectRef: bot, text: "Agent update", clientRequestId: "update" });
+  const agent = runs.at(-1)!;
+  nodeTurn(hub, thread, [agent]);
+  expect(guard).toThrow("admins");
+  expect(readWorkstream(hub.db.conn, open())?.startedBy).toBeUndefined();
+  nodeTurn(hub, thread, [first, agent]);
+  expect(guard).toThrow("admins");
+  expect(open).toThrow("no clear requester");
+  store(hub).machineProjectForget(bot);
+  expect(hub.db.all("SELECT 1 FROM lead_run_inputs")).toHaveLength(0);
+});
