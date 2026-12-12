@@ -72,16 +72,20 @@ test("a bot's own pick wins over the workspace's, which wins over Auto", () => {
   });
 });
 
-test("Auto runs the strongest model of the first connected company that Claude hasn't refused, never a fast mode", () => {
+test("Auto runs the newest top model of the first connected company that Claude hasn't refused, never a fast mode", () => {
   expect(autoModel(["claude", "google"])).toMatchObject({ model: "claude-opus-5-5", fast: false });
   expect(autoModel(["openai", "google"])).toMatchObject({ model: "gemini-4-neon" });
-  expect(autoModel(["openai"])).toMatchObject({ model: "gpt-6.2-sol" });
+  // OpenAI's newest top model is GPT-6.3 Astra: Auto never runs the older GPT-6.2 Sol, which the catalog ranks above it.
+  expect(autoModel(["openai"])).toMatchObject({ model: "gpt-6.3-astra", fast: false });
+  expect(autoModel(["openai"], new Map(), undefined, new Set(["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"]))).toMatchObject({ model: "gpt-6.3-astra" });
+  // Only Sol switched on: Sol, as the person chose.
+  expect(autoModel(["openai"], new Map(), undefined, new Set(["gpt-6.2-sol"]))).toMatchObject({ model: "gpt-6.2-sol" });
   expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]))).toMatchObject({ model: "claude-fable-5-2" });
   // Only models switched on, when they are given; none of a company on: its strongest still.
   const on = new Set(["claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"]);
   expect(autoModel(["claude"], new Map([["claude-opus-5-5", "not on this plan"]]), undefined, on)).toMatchObject({ model: "claude-fable-5-2" });
   expect(autoModel(["openai", "google"], new Map(), undefined, on)).toMatchObject({ model: "gemini-4-neon" });
-  expect(autoModel(["openai"], new Map(), undefined, on)).toMatchObject({ model: "gpt-6.2-sol" });
+  expect(autoModel(["openai"], new Map(), undefined, on)).toMatchObject({ model: "gpt-6.3-astra" });
   expect(autoModel([])).toEqual({ model: "claude-opus-5-5", fast: false, effort: "high" });
 });
 

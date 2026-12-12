@@ -109,7 +109,7 @@ test("reviewers a usage or rate limit stopped are no tries: the next starts at t
   const change = await k.enqueue(13);
   for (const [i, reviewer] of ["T50", "T51"].entries()) {
     await ended(reviewer, LIMITED_TAIL, "failed");
-    expect(k.change(13).lastError).toStartWith(`review limited: the reviewer ${reviewer} was stopped by a usage or rate limit`);
+    expect(k.change(13).lastError).toStartWith(`review panel: the reviewer ${reviewer} was stopped by a usage or rate limit; it starts again at`);
     // Nothing starts before the reset the error named.
     k.clock.ms += 4 * 60_000;
     await k.train.step("acme/storefront");

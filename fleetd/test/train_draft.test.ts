@@ -2,6 +2,7 @@
 // once it is marked ready, and an enqueue of it again reads it from GitHub then, not what the train last saw. Orvo's
 // #202 sat as "draft, waiting to be marked ready" at its first head after it was marked ready with green CI.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { changeNext } from "../src/hub/train/notes.ts";
 import { DRAFT } from "../src/hub/train/states.ts";
 import { writeFileSync } from "node:fs";
 import { git, Kit } from "./train_kit.ts";
@@ -63,6 +64,18 @@ test("an enqueue of a queued draft that is still a draft records its new head an
   const head = push(k, "pricing v2\n");
   const again = await k.enqueue(7);
   expect(again).toMatchObject({ state: "queued", lastError: DRAFT, headSha: head });
+});
+
+test("a closed queued draft leaves on the enqueue's read or on the next sweep", async () => {
+  for (const reread of [true, false]) {
+    const k = await queuedDraft();
+    k.gh.pulls.get(7)!.state = "closed";
+    if (reread) await k.enqueue(7);
+    else await k.settle();
+    expect(k.change(7)).toMatchObject({ state: "abandoned", lastError: "was closed" });
+    expect(k.host.wakes.at(-1)).toContain("PR #7 left the train: was closed");
+    expect(changeNext(k.change(7))).toContain("closed without merging");
+  }
 });
 
 /** A green run for any head; `during` runs first, each time the train reads a head's checks. */

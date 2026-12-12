@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, attachmentBubbles, bubbles, foldPictures, isBotRelay, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, withScreens, type ThreadRow } from "./chatView";
+import { answersOf, attachmentBubbles, bubbles, foldPictures, isBotRelay, sentStrip, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine, unmarked, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -193,5 +193,11 @@ describe("Several pictures in a message", () => {
     const pic = (n: number) => ({ attachmentId: `a${String(n)}`, name: `shot-${String(n)}.png`, mime: "image/png", bytes: 1 });
     expect(sentStrip(attachmentBubbles({ attachments: [pic(1), file] }))).toBeUndefined();
     expect(sentStrip(attachmentBubbles({ attachments: [pic(1), file, pic(2)] }))?.map((p) => p.attachmentId)).toEqual(["a1", "a2"]);
+  });
+});
+
+describe("unmarked", () => {
+  it("hides every id that opens a streamed paragraph, and keeps one later in the words", () => {
+    expect(unmarked("[m1] [m2] Both fixed.\n\n[m3],[m4] Done. See [m5].")).toBe("Both fixed.\n\nDone. See [m5].");
   });
 });

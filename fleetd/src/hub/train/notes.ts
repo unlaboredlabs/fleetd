@@ -13,6 +13,8 @@ export const BLOCKED_WAKE_MS = 30 * 60_000;
 export const BACK_IDLE_MS = 30 * 60_000;
 export const NEVER_RAN_WAIT_MS = 5 * 60_000;
 
+/** The `lastError` of a Change whose PR was closed on GitHub without merging. */
+export const CLOSED = "was closed";
 /** The start of `lastError` on a Change whose CI timed out rather than went red. */
 export const CI_TIMED_OUT = "CI timed out";
 /** The `lastError` of a Change that left the train with its project (`dropRemovedChanges`). */
@@ -51,6 +53,7 @@ export function changeNext(change: Change, peopleMerge?: boolean): string {
       return `nothing unless its author is gone: the train told ${change.taskId ?? "you"} what to fix, and it retries the new head by itself.`;
     case "refused":
     case "abandoned":
+      if (change.state === "abandoned" && change.lastError === CLOSED) return "nothing; the PR was closed without merging and left the train.";
       return "fix what it says and enqueue the PR again, or drop it.";
     default:
       if (peopleMerge ?? change.lastError === PEOPLE)
