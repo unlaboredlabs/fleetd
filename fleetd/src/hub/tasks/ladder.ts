@@ -1,7 +1,7 @@
 // The routine ladder, behind a bot's cheap-helpers switch (`project_set` cheapHelpers, off by default): a routine job
 // (a rebase or conflict fix the train hands a fresh writer, a re-review of a PR whose rebase only conflicted, a job a
-// lead names Sonnet for: a rebase, PR text) starts on Sonnet. Its run failing there restarts it once, fresh, on the bot's
-// Agents pick. It is one rule in the spawn's model pick (`spawnProfile`) and one in a dead run's end (`died`).
+// lead names Sonnet for: a rebase, PR text) starts on Sonnet. Its run failing there restarts it once, fresh, on Opus
+// (cheap_rules `CLIMB_MODEL`). It is one rule in the spawn's model pick (`spawnProfile`) and one in a dead run's end (`died`).
 import type { Database } from "bun:sqlite";
 import type { AiModel, ProjectRef } from "../../shared/contracts.ts";
 import { defaultEffortOf, pinned } from "../../shared/ai_models.ts";

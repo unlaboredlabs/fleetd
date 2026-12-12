@@ -41,14 +41,14 @@ import { link } from "../link/index.ts";
 import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { servedWithCustom, unservedReason } from "../../shared/ai_models.ts";
+import { defaultEffortOf, pinned, servedWithCustom, unservedReason } from "../../shared/ai_models.ts";
 import { switches } from "../projects/models.ts";
 import { agentsGuide, offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
 import { cachedServed, refreshServed, SERVED_SPAWN_WAIT_MS } from "../projects/served.ts";
 import { profiles } from "../projects/profiles.ts";
 import { cheapHelpersOn } from "../project_lead/store.ts";
 import { routineProfile } from "./ladder.ts";
-import { HELPER_TOOLS, LADDER_MODEL } from "./cheap_rules.ts";
+import { CLIMB_MODEL, climbOff, HELPER_TOOLS, LADDER_MODEL } from "./cheap_rules.ts";
 import { resolveRunsOn, type SpawnAsk } from "./resolve.ts";
 import { isoMs } from "../store/time.ts";
 import { policy } from "../policy/index.ts";
@@ -478,9 +478,14 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     climbProfile: (r, profile) => {
       // Off, a bot's tasks end as they always have, whatever model a lead named.
       if (!cheapHelpersOn(hub.db.conn, r) || modelOf(hub, r, profile) !== LADDER_MODEL) return undefined;
+      // Up to Opus, never to the Agents pick: a pick of Haiku (bare or routed) or Sonnet is no step up.
+      const off = climbOff(offered(hub));
+      if (off !== undefined) {
+        console.warn(`tasks: ${r.projectId}'s routine job ends failed: ${off}`);
+        return undefined;
+      }
       try {
-        const up = profileFor(hub.db.conn, runsOn(hub, r, "agents"), isoMs(hub.clock.now()));
-        return modelOf(hub, r, up) === LADDER_MODEL ? undefined : up;
+        return profileFor(hub.db.conn, pinned({ model: CLIMB_MODEL, reasoning: defaultEffortOf(CLIMB_MODEL) }), isoMs(hub.clock.now()));
       } catch (error) {
         console.warn(`tasks: the ladder's next step not read (${r.projectId}):`, error);
         return undefined;
