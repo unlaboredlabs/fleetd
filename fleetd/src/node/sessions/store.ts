@@ -72,6 +72,8 @@ export type SessionLocal = {
   unsent?: string[];
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
+  /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
+  stoppedFor?: { run: string; next: string };
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
   retryAliases?: [string, string][];
   profile?: string;
