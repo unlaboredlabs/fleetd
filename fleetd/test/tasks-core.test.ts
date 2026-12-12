@@ -347,6 +347,42 @@ test("a writer whose worktree was removed after the last heartbeat needs room to
   }
 });
 
+test("a follow-up queued during removal cannot reuse the checkout when a competing slot frees", async () => {
+  const kit = tasksKit();
+  const gate = Promise.withResolvers<void>();
+  try {
+    const writer = await kit.spawn("Writer");
+    await kit.spawn("Reader", "read");
+    const service = slots(kit.hub);
+    service.observeMachine(P.machineId, "devbox", {
+      cpus: 16, load1: 0, places: { s1: "local", s2: "local" }, disk: { totalBytes: 200e9, freeBytes: 21e9, minFreeBytes: 20e9 },
+    }, kit.clock.ms);
+    kit.thread("thread.completed", "s1", { runId: "r1" });
+    await kit.t.sweep();
+    service.setCap({ cap: 1 });
+    const remove = kit.ports.removeWorktree;
+    kit.ports.removeWorktree = async (thread) => {
+      await gate.promise;
+      await remove(thread);
+    };
+    kit.thread("pr.merged", "s1", { taskId: writer.taskId });
+    await kit.t.sweep();
+    expect((await kit.t.message(kit.lead, writer.taskId, "verify")).state).toBe("queued");
+    gate.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(kit.ports.removed).toHaveLength(1);
+    kit.thread("thread.completed", "s2", { runId: "r2" });
+    await kit.t.sweep();
+    await kit.t.startsRecorded();
+    expect(kit.ports.sends).toHaveLength(0);
+    expect(kit.t.get(writer.taskId)?.queuedReason).toMatch(/^disk:/);
+    expect(TaskRecords.worktreeRemoved(kit.hub.db.conn, writer.taskId)).toBe(true);
+  } finally {
+    gate.resolve();
+    kit.hub.shutdown.abort();
+  }
+});
+
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();
