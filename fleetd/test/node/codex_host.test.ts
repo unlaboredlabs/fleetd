@@ -132,6 +132,30 @@ test("Send Now starts before unobserved steers, preserving FIFO and not replayin
   }
 });
 
+test("Send Now drains a consumed steer during cancellation and retries only the unobserved one", () => {
+  const s = session();
+  s.start();
+  s.send("taken", "boundary");
+  s.send("pending", "boundary");
+  s.send("urgent", "now");
+  const item = { type: "userMessage", clientId: "taken", id: "receipt" };
+  s.event("item/completed", { item, turnId: "stale" });
+  s.event("item/started", { item });
+  expect(s.events.some((e) => e.Seen)).toBe(false);
+  s.event("item/completed", { item });
+  s.event("item/completed", { item });
+  s.finish("interrupted", [item, final]);
+  const start = s.requests.at(-1)!;
+  expect(start).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "urgent" } });
+  s.line({ id: start.id, result: { turn: { id: "replacement" } } });
+  s.event("turn/completed", { turnId: "replacement", turn: { id: "replacement", status: "completed", items: [final] } });
+  expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "pending" } });
+  expect(s.events.flatMap((e) => e.Joined?.run_id ?? [])).toEqual(["taken"]);
+  expect(s.events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["taken"]);
+  expect(s.ends().filter((e) => e.run_id === "taken")).toMatchObject([{ outcome: "Interrupted" }]);
+  expect(s.ends().find((e) => e.run_id === "one").outcome).toEqual({ Superseded: { by: "urgent" } });
+});
+
 test("Send Now respects a queued instruction update and does not let a held older steer join the replacement", () => {
   const s = session();
   s.start();

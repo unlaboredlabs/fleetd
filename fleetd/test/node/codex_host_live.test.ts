@@ -55,12 +55,20 @@ function providerReply(n: number) {
   return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream", "x-codex-primary-used-percent": "43", "x-codex-primary-window-minutes": "300" } });
 }
 
-test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP approval, cold resume, refusal and HTTP 429", async () => {
+async function exercise(race: boolean) {
   const cwd = mkdtempSync(join(tmpdir(), "codex-host-"));
+  const second = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let delay = false;
   const seen: Wire[] = [];
   const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     seen.push(await req.json() as Wire);
-    return providerReply(seen.length);
+    const n = seen.length;
+    if (race && n === 2) {
+      second.resolve();
+      await release.promise;
+    }
+    return providerReply(n);
   } });
   const config = {
     project_doc_max_bytes: 0,
@@ -85,7 +93,8 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
       events.push(...out.events);
       for (const e of out.events) if ("PermissionRequest" in e) {
         if (e.PermissionRequest.tool_name === "Bash") { take(driver.stop()); continue; }
-        take(driver.send("second", "follow up", "boundary"));
+        delay = race;
+        take(driver.send("second", race ? "devbox-older" : "follow up", "boundary"));
         take(driver.answer(e.PermissionRequest.request_id, { behavior: "allow" }, "human", systemNow()));
       }
     }
@@ -96,6 +105,14 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
       for await (const line of lines) {
         frames.push(JSON.parse(line).method);
         take(driver.line(line, systemNow()));
+        if (race && frames.at(-1) === "turn/completed") release.resolve();
+        if (delay) {
+          // Codex can consume this input while the host is busy processing a command. Delay only
+          // the host's read, not the app-server, until the provider has received the steer.
+          delay = false;
+          await second.promise;
+          take(driver.send("urgent", "devbox-hold-off", "now"));
+        }
         if (!driver.hasOpenRun()) break;
       }
       expect(driver.hasOpenRun()).toBe(false);
@@ -108,6 +125,15 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
     writeFileSync(join(cwd, "mock.ts"), mockMcp);
     await run("first instructions", true);
     const ends = () => events.flatMap((e) => e.RunEnded ? [e.RunEnded] : []);
+    if (race) {
+      const counts = seen.map((request) => {
+        const users = JSON.stringify(request.input.filter((m: Wire) => m.role === "user"));
+        return ["devbox-older", "devbox-hold-off"].map((marker) => users.split(marker).length - 1);
+      });
+      expect(counts).toEqual([[0, 0], [1, 0], [1, 1]]);
+      expect(events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["first instructions", "second", "urgent"]);
+      return;
+    }
     expect(ends().map((r) => r.outcome)).toEqual([{ Superseded: { by: "second" } }, { Completed: { text: "Done" } }]);
     expect(seen).toHaveLength(2);
     expect(seen[0]?.reasoning.effort).toBe("high");
@@ -150,7 +176,11 @@ test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP app
     expect(ends().at(-1)?.outcome).toBe("Interrupted");
     expect(existsSync(join(cwd, "must-not-exist"))).toBe(false);
   } finally {
+    release.resolve();
     provider.stop(true);
     rmSync(cwd, { force: true, recursive: true });
   }
-}, 30_000);
+}
+
+test.skipIf(!bin)("pinned Codex app-server: provider, steer through real MCP approval, cold resume, refusal and HTTP 429", () => exercise(false), 30_000);
+test.skipIf(!bin)("Send Now never replays a steer the provider received before the host drained stdout", () => exercise(true), 30_000);
