@@ -1,7 +1,7 @@
 // A person's message whose lead turn ended with nothing for them: no text, or only `(quiet)` (W788). On the cloud a
 // lead answering "retry" removed a repo, saved a memory and ended with no reply, and the person had to ask "so ??"
 // (2026-11-22). A prompt line already said `(quiet)` never answers a person, so the hub checks it: as a completed turn
-// ends, a person's message written since the lead's thread last ended that no lead message follows wakes the lead once
+// ends, a person's message written since the lead's thread last ended that no lead message answers wakes the lead once
 // to answer it; if that turn posts nothing either, a plain line says so in the chat. Never more: one ask per message.
 // A turn the person's message didn't come into (a wake: an agent's result, an event, an automation) keeps `(quiet)`
 // as silence, since the person's last message is then older than the thread's last end, or answered.
@@ -21,7 +21,7 @@ export const NO_REPLY_LINE = "The lead ended its turn without replying to your m
 
 /** The wake's line: which message has no answer, and that `(quiet)` isn't one. */
 export const askLine = (text: string) =>
-  `- The person's message "${oneLine(text, 200) || "(files only)"}" has no reply: your turn ended without words for them (it ended with \`(quiet)\`, which posts nothing, or no text). \`(quiet)\` never answers a person's own message: answer it now, in a line or two, with what you did or found.`;
+  `- The person's message "${oneLine(text, 200) || "(files only)"}" has no reply: your turn ended without words for it (it ended with \`(quiet)\`, which posts nothing, no text, or a reply that opened only with the ids of their earlier messages). \`(quiet)\` never answers a person's own message: answer it now, in a line or two, with what you did or found.`;
 
 /**
  * The message each project's lead was asked to answer, by project. `deferred`: a queued ask was dropped because a
@@ -42,7 +42,7 @@ function threadWorking(hub: Hub, r: ProjectRef): boolean {
 
 /**
  * Re-checks a queued `unanswered` wake at delivery: true only when the asked message is still the person's latest,
- * not held, has no lead reply after it, and the lead isn't already mid-turn (which will either answer it or end and
+ * not held, has no lead reply after it that answers it (one that names only earlier messages doesn't), and the lead isn't already mid-turn (which will either answer it or end and
  * check again). When dropped for a running turn, marks it deferred so if that turn also ends quiet it still asks once.
  */
 export function stillUnanswered(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): boolean {
@@ -51,7 +51,7 @@ export function stillUnanswered(hub: Hub, r: ProjectRef, working = threadWorking
   if (entry === undefined || entry.deferred) return false;
   const c = chat(hub);
   const m = c.lastHuman(r);
-  if (!m || m.messageId !== entry.messageId || c.isHeld(m) || c.sinceHuman(r).length > 0 || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
+  if (!m || m.messageId !== entry.messageId || c.isHeld(m) || c.answered(r, m) || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
     asked(hub).delete(k);
     return false;
   }
@@ -80,7 +80,7 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
   const c = chat(hub);
   const k = `${r.machineId}/${r.projectId}`;
   const m = c.lastHuman(r);
-  if (!m || c.isHeld(m) || c.sinceHuman(r).length > 0 || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
+  if (!m || c.isHeld(m) || c.answered(r, m) || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
     asked(hub).delete(k);
     return false;
   }

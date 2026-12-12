@@ -179,3 +179,40 @@ test("an unanswered wake whose flush lands while the next turn is already runnin
 });
 
 
+
+// Engineering, 2026-12-12: A at 12:59:17, B at 13:00:29 joined the busy turn, and the 13:00:52 reply opened with A's
+// id alone. Any lead text after B counted as B's answer, so nothing asked; the person wrote again at 13:02:22.
+test("a reply marked only for an earlier message leaves the person's newer message waiting, and the lead is asked once", async () => {
+  const { hub, wakes, person, lead, ends, lines, done } = await rig();
+  const a = person("which model does the lead run on?");
+  const b = person("launch blocker: the cloud sign-in page 500s");
+  lead(`[${a.messageId}] It runs on gpt-6.3-astra.`);
+  await ends();
+  expect(lines()).toEqual(["human: which model does the lead run on?", "human: launch blocker: the cloud sign-in page 500s", "lead: It runs on gpt-6.3-astra."]);
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)?.answers?.messageId).toBe(a.messageId);
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"launch blocker: the cloud sign-in page 500s" has no reply') }]);
+  // The asked turn answers it, unmarked: nothing more.
+  lead("Looking at the sign-in 500 now.");
+  await ends();
+  expect(wakes).toHaveLength(1);
+  expect(b.messageId).not.toBe(a.messageId);
+  done();
+});
+
+test("a reply that marks the newer message too, or leaves a bubble unmarked, answers it", async () => {
+  const { wakes, person, lead, ends, done } = await rig();
+  const a = person("which model?");
+  const b = person("and the sign-in 500?");
+  lead(`[${a.messageId}] gpt-6.3-astra.\n\n[${b.messageId}] Fixing the 500.`);
+  await ends();
+  expect(wakes).toEqual([]);
+  const c = person("one more: the docs link");
+  lead(`[${b.messageId}] The 500 is fixed.\n\nThe docs link is next.`);
+  await ends();
+  expect(wakes).toEqual([]);
+  person("and the logo?");
+  lead(`[${a.messageId}] [${c.messageId}] Both done.`);
+  await ends();
+  expect(wakes).toEqual([{ kind: "line", line: "unanswered", text: expect.stringContaining('"and the logo?" has no reply') }]);
+  done();
+});

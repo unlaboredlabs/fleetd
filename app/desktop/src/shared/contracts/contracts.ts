@@ -2718,6 +2718,11 @@ export type ChatMentionEventData = {
 };
 
 export type ChatMessage = {
+  /**
+   * A final lead message whose every bubble of words opened with message ids (`[m12]`): those ids, each once, in order.
+   * It answers these of the person's messages alone; absent, it answers what the person last said before it.
+   */
+  addressed?: string[];
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   /**
