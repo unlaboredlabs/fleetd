@@ -19,7 +19,7 @@ import type { Change, Task } from "../src/shared/contracts.ts";
 import { assignedReviewer } from "../src/hub/tasks/ports.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
-import { Kit, PROJECT, REPO } from "./train_kit.ts";
+import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
 const pair = ["claude-opus-5-5", "gpt-6.3-astra"].map(model => ({ model, effort: "high" as const }));
@@ -266,7 +266,18 @@ test("three blocked rounds hold for a decision; only a person can accept the ope
     await l.k.train.step(REPO);
     await l.report(`T5${round}`, [], [{ id: "M1", status: "open", why: "data still lost" }]);
   }
-  expect(getCouncil(l.k.db.conn, l.change().changeId)?.needsYou).toBeDefined();
+  const held = l.change();
+  const choices = () => getCouncil(l.k.db.conn, held.changeId)?.snapshot?.ask?.choices.map(c => c.id);
+  expect(choices()).toEqual(["round", "merge"]);
+  l.k.pr(32, held.branch, { "a.ts": "export const a = 5;\n" });
+  await l.k.train.refresh(REPO);
+  expect(l.change().headSha).not.toBe(held.headSha);
+  expect(choices()).toEqual(["round"]);
+  git(l.k.origin, ["update-ref", `refs/heads/${held.branch}`, held.headSha]);
+  await l.k.train.refresh(REPO);
+  expect(l.change()).toMatchObject({ changeId: held.changeId, headSha: held.headSha, patchId: held.patchId });
+  expect(choices()).toEqual(["round", "merge"]);
+  expect(l.k.host.spawns).toHaveLength(3);
   expect(await l.reviews.resolved(l.change())).toBeUndefined();
   const authorize = (project: typeof PROJECT) => expect(project).toEqual(PROJECT);
   await expect(l.reviews.choose(REPO, 32, "merge", { authorize, by: "lead", isPerson: false })).rejects.toThrow("Only a person");

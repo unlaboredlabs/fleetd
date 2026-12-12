@@ -41,6 +41,13 @@ export const CAP_ROUNDS = MAX_ROUNDS;
 
 export const FOLLOWED = ["review.verdict", "task.completed", "task.failed", "task.cancelled"];
 
+/** The saved choices and the person-only action must agree, even after a held head moves away and back. */
+function canAccept(change: Change, run: Run | undefined, decision: { headSha?: string; patchId: string } | undefined): boolean {
+  return !!change.patchId && !!run?.settled && !run.pending && openFindings(run).length > 0 &&
+    run.headSha === change.headSha && run.patchId === change.patchId &&
+    decision?.headSha === change.headSha && decision.patchId === change.patchId;
+}
+
 export class Reviews implements ReviewGate {
   private readonly lock = new Mutex();
   private readonly stopped = new AbortController();
@@ -607,9 +614,8 @@ export class Reviews implements ReviewGate {
       record = getCouncil(this.db, id);
     }
     if (record?.needsYou) {
-      if (run && (run.headSha !== change.headSha || run.patchId !== patchId) && record.snapshot?.ask?.choices.some(c => c.id === "merge")) {
-        this.snapshot(change, run);
-      }
+      const shown = record.snapshot?.ask?.choices.some(c => c.id === "merge");
+      if (run && shown !== canAccept(change, run, record.needsYou)) this.snapshot(change, run);
       this.limit(change, record.needsYou.why);
       return { kind: "blocked" };
     }
@@ -760,9 +766,7 @@ export class Reviews implements ReviewGate {
       }
       const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
       const run = runOf(this.db, change.changeId);
-      if (choice === "merge" && (!change.patchId || !run?.settled || run.pending || run.headSha !== change.headSha || run.patchId !== patchId ||
-          (rec?.needsYou && (rec.needsYou.headSha !== change.headSha || rec.needsYou.patchId !== patchId)) ||
-          !openFindings(run).length || (isOverride && (rec?.choice?.headSha !== change.headSha || rec.choice.patchId !== patchId)))) {
+      if (choice === "merge" && !canAccept(change, run, rec?.needsYou ?? rec?.choice)) {
         throw new ToolError("invalid", "A complete review of this head is required.");
       }
 
