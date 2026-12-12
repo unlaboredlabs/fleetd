@@ -204,7 +204,7 @@ function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, stri
   // shown in the activity and kept in history: a credential in either shows as [secret].
   const shown = (v: string | undefined) => (v === undefined ? undefined : redact(v));
   const pattern = shown(str(input.pattern) ?? str(input.Pattern) ?? str(input.Query) ?? str(input.query));
-  const url = shown(str(input.Url) ?? str(input.url));
+  const url = shown(pageOnly(str(input.Url) ?? str(input.url)));
   const cls: ToolClass | undefined =
     call.kind === "read" && !path && pattern
       ? { type: "search", pattern }
@@ -216,6 +216,21 @@ function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, stri
             ? { type: "web", ...(url ? { url } : {}) }
             : undefined;
   return [{ type: "tool", toolName: name, input, outputOmitted: false, ...(cls ? { class: cls } : {}) }, title];
+}
+
+/** A URL as the activity shows it: the page, without its query, fragment or sign-in, where a token may ride in any shape. */
+function pageOnly(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    const u = new URL(raw);
+    u.search = "";
+    u.hash = "";
+    u.username = "";
+    u.password = "";
+    return u.toString();
+  } catch {
+    return raw.split(/[?#]/u)[0];
+  }
 }
 
 /** A tool call's name and input shaped for SpanBuilder's toolKind/toolLabel. */

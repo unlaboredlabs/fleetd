@@ -95,6 +95,7 @@ test("a credential in what a search looked for or the page a fetch read shows as
   const calls: [string, string, string, Record<string, string>][] = [
     ["a", "search", "grep_files", { pattern: key }],
     ["b", "fetch", "web_fetch", { url: "https://example.com/?token=demo12345" }],
+    ["c", "fetch", "web_fetch", { url: "https://user:hunter@example.com/page?token=demoonlyalphabetictoken#access_token=abc" }],
   ];
   for (const [toolCallId, kind, name, rawInput] of calls) {
     for (const update of [{ sessionUpdate: "tool_call", toolCallId, name, kind, rawInput, status: "pending" }, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" }]) {
@@ -104,8 +105,9 @@ test("a credential in what a search looked for or the page a fetch read shows as
   // What the activity line, the steps and their history show; the call's own input stays as the tool took it.
   const shown = JSON.stringify(items.map((i) => [i.kind.type === "tool" ? i.kind.class : undefined, toAction(i), label(i), activityLabel(activityOf(i.kind, undefined)!)]));
   expect(shown).not.toContain(key);
-  expect(shown).not.toContain("demo12345");
-  expect(items.map((i) => toAction(i)?.target)).toEqual(["[secret]", "[secret]", "https://example.com/?token=[secret]", "https://example.com/?token=[secret]"]);
+  // A URL's query, fragment and sign-in can carry a token in any shape: the page shows without them.
+  for (const t of ["demo12345", "demoonlyalphabetictoken", "hunter", "access_token"]) expect(shown).not.toContain(t);
+  expect(items.map((i) => toAction(i)?.target)).toEqual(["[secret]", "[secret]", "https://example.com/", "https://example.com/", "https://example.com/page", "https://example.com/page"]);
 });
 
 test("steps an older hub kept under fx's titles read as their tools too, and a run of them doesn't pile up", () => {
