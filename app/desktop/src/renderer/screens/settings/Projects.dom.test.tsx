@@ -308,6 +308,46 @@ describe("Settings → Bots", () => {
     expect(JSON.stringify(calls)).not.toContain(SECRET);
   });
 
+  it("starts every pasted variable as a secret, a replacement too, and sends Plain only for the value chosen", async () => {
+    await render();
+    await chooseFromAdd("Add variable", "Paste .env…");
+    const text = dialog().querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+    if (text === null) throw new Error("no .env field");
+    const secret = (name: string) => {
+      const row = [...dialog().querySelectorAll("[role='listitem']")].find((r) => r.textContent.startsWith(name));
+      const on = row?.querySelector<HTMLElement>("[role='switch']");
+      if (on === null || on === undefined) throw new Error(`no switch for ${name}`);
+      return on;
+    };
+    const kinds = () => ["DATABASE_URL", "COLOR", "API_URL"].map((n) => secret(n).getAttribute("aria-checked"));
+    // API_URL is set as plain already: its replacement starts as a secret all the same.
+    await type(text, "DATABASE_URL=demo\nCOLOR=blue\nAPI_URL=https://example.test");
+    expect(kinds()).toEqual(["true", "true", "true"]);
+    expect(dialog().textContent).toContain("Each variable starts as a secret.");
+    await click(secret("COLOR"));
+    expect(kinds()).toEqual(["true", "false", "true"]);
+    await type(text, "COLOR=green");
+    expect(secret("COLOR").getAttribute("aria-checked")).toBe("true");
+    await type(text, "DATABASE_URL=demo\nCOLOR=blue\nAPI_URL=https://example.test");
+    expect(kinds()).toEqual(["true", "true", "true"]);
+    await click(secret("COLOR"));
+    await click(button("Add 3 variables"));
+    await settle();
+    expect(envRequests).toEqual([
+      {
+        machineId: "devbox",
+        projectId: "p1",
+        boxPubKey: KEY,
+        set: [
+          { kind: "secret", name: "DATABASE_URL", value: "demo" },
+          { kind: "plain", name: "COLOR", value: "blue" },
+          { kind: "secret", name: "API_URL", value: "https://example.test" },
+        ],
+        remove: [],
+      },
+    ]);
+  });
+
   it("deletes with one red Delete, nothing to type, naming the worktree with uncommitted changes, and removes the worktrees", async () => {
     repos = [web];
     await render();
