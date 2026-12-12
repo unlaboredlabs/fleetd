@@ -440,7 +440,13 @@ export type SessionError = { code: SessionErrorCode; message: string; fix?: stri
 /** claude's answer to a `send_now` interrupt. */
 export type SendNow = "stopped" | "delivering" | "nothing_waiting";
 
-export type SendAccepted = { runId: string; queued: boolean; sendNow?: SendNow };
+export type SendAccepted = {
+  runId: string;
+  queued: boolean;
+  sendNow?: SendNow;
+  /** A retry of a known run with different text: the node kept the original, not this send's instructions. */
+  differentText?: true;
+};
 
 export type SessionChanges = { branch?: string; worktreePath?: string; paths: string[] };
 

@@ -21,6 +21,7 @@ import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { forLaunch, keyFallback, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
+import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
 import { store } from "../store/hub_store.ts";
@@ -46,8 +47,8 @@ export const found: {
 } = {};
 
 /** Per thread (`machine/thread`): its project and a digest of what it last got, so a send carries only changes. */
-type Sent = { mcp: Map<string, [string, string]>; mcpFixed: Set<string>; skills: Map<string, [string, string]> };
-const sent = (hub: Hub): Sent => hub.area("executor_sent", () => ({ mcp: new Map(), mcpFixed: new Set(), skills: new Map() }));
+type Sent = { mcp: Map<string, [string, string]>; mcpFixed: Set<string>; skills: Map<string, [string, string]>; updating: Map<string, Promise<void>> };
+const sent = (hub: Hub): Sent => hub.area("executor_sent", () => ({ mcp: new Map(), mcpFixed: new Set(), skills: new Map(), updating: new Map() }));
 const digest = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v) ?? "").digest("hex");
 const threadKey = (r: ThreadRef) => `${r.machineId}/${r.threadId}`;
 
@@ -300,7 +301,7 @@ function leadRefusal(hub: Hub, r: ThreadRef): [string, string] | undefined {
 }
 
 export function sendWith(hub: Hub, r: ThreadRef, message: string, clientRequestId: string, opts: SendOpts = {}): Promise<SendOutcome> {
-  return sendWithin(hub, r, message, clientRequestId, opts, true);
+  return sendWithin(hub, r, message, sendRunId(r, clientRequestId), opts, true);
 }
 
 /**
@@ -308,21 +309,24 @@ export function sendWith(hub: Hub, r: ThreadRef, message: string, clientRequestI
  * that holds a lock others wait on.
  */
 export const sendBrief = (hub: Hub, r: ThreadRef, message: string, clientRequestId: string) =>
-  sendWithin(hub, r, message, clientRequestId, {}, false);
+  sendWithin(hub, r, message, sendRunId(r, clientRequestId), {}, false);
+
+/** A Monitor already has a run id at the host. Keep it through dispatch, including a retry after link loss. */
+export const sendMonitor = (hub: Hub, r: ThreadRef, message: string, runId: string) =>
+  sendWithin(hub, r, message, runId, {}, false);
 
 /** A send, `patient`: again and again while a busy node doesn't answer (`callPatient`); else once, as `call`. */
 async function sendWithin(
   hub: Hub,
   r: ThreadRef,
   message: string,
-  clientRequestId: string,
+  runId: string,
   opts: SendOpts,
   patient: boolean,
 ): Promise<SendOutcome> {
   // Every turn of every lead goes through here: an archived project's lead takes none (W79).
   const refused = leadRefusal(hub, r);
   if (refused) throw ExecutorError.failed(r.machineId, "send", refused[0], refused[1]);
-  const runId = sendRunId(r, clientRequestId);
   if (message === "") throw ExecutorError.failed(r.machineId, "send", "the message is empty");
   const [mcp, mcpSent] = changedMcp(hub, r);
   const [skills, skillsNow] = changedSkills(hub, r);
@@ -338,14 +342,20 @@ async function sendWithin(
   // A machine just linked has its orders' GitHub tokens renewed first: no agent is resumed or woken on an ended one.
   await ex.settled(r.machineId);
   if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
-  const out = await (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
+  // A chat message and a wake can race. Only wait if another send is carrying an update to this thread.
+  const s = sent(hub);
+  const key = threadKey(r);
+  while (s.updating.has(key)) await s.updating.get(key);
+  // Context recovery sends this literal command. A chat template can start with a path instead.
+  const update = message === "/compact" ? undefined : prompts(hub.db).forTurn(r, runId);
+  const sending = (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
     r.machineId,
     "send",
     {
       op: "send",
       sessionId: r.threadId,
       runId,
-      text: message,
+      text: update ? update.prefix + message : message,
       ...(opts.mode !== undefined && opts.mode !== "plain" ? { mode: opts.mode } : {}),
       ...(opts.steer !== undefined ? { steer: { id: opts.steer, ...(opts.riders?.length ? { riders: opts.riders } : {}) } } : {}),
       ...(mcp ? { mcp } : {}),
@@ -355,7 +365,18 @@ async function sendWithin(
     },
     READ_TIMEOUT_MS,
   );
-  const s = sent(hub);
+  if (update) {
+    const recorded = sending.then((out) => {
+      if (out.kind === "sent" && !out.differentText) update.accepted();
+    }, (error: unknown) => {
+      // A broken link or timeout can follow a successful send. Reassert even a return to the
+      // previous settings on the next turn. No link at dispatch means nothing went out.
+      if (error instanceof ExecutorError && (error.kind === "node_failed" || error.extra.handed)) update.uncertain();
+    }).finally(() => s.updating.delete(key));
+    s.updating.set(key, recorded);
+    await recorded;
+  }
+  const out = await sending;
   if (mcpSent) s.mcp.set(threadKey(r), mcpSent);
   if (skillsNow) s.skills.set(threadKey(r), skillsNow);
   return out.kind === "sent" ? { runId: out.runId, queued: out.queued } : { runId, queued: false };
@@ -366,7 +387,9 @@ export const send = (hub: Hub, r: ThreadRef, message: string, clientRequestId: s
 /** Withdraws a send the thread's claude still holds queued; false once it was taken in. */
 export async function withdraw(hub: Hub, r: ThreadRef, runId: string): Promise<boolean> {
   const out = await executors(hub).call(r.machineId, "send", { op: "withdraw", sessionId: r.threadId, runId }, READ_TIMEOUT_MS);
-  return out.kind === "withdrawn" && out.cancelled;
+  if (out.kind !== "withdrawn" || !out.cancelled) return false;
+  prompts(hub.db).withdrawn(r.threadId, runId);
+  return true;
 }
 
 /** Answers the permission prompt the thread's run waits on. */

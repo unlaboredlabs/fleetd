@@ -19,7 +19,7 @@ import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
-import { peerSession, type PeerSession } from "../lead/peer.ts";
+import { parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubSqliteDb, scrubTranscript } from "./scrub.ts";
 import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
@@ -779,7 +779,12 @@ export class SessionService {
   /** Which session a process calling the node's socket runs in. */
   peerSession(pid: number): PeerSession {
     const roots = new Map<number, string>();
-    for (const [id, live] of this.#live) roots.set(live.pid, id);
+    for (const [id, live] of this.#live) {
+      // A host's own Monitor asks on behalf of its session. Match the exact registered host and its
+      // live child, not other descendants of that host or a pid supplied in the frame.
+      if (live.link.registration.hostPid === pid && parentOf(live.pid) === pid) return { kind: "session", session: id };
+      roots.set(live.pid, id);
+    }
     return peerSession(pid, roots);
   }
 
@@ -1098,9 +1103,9 @@ export class SessionService {
         const mode = c.mode ?? "plain";
         const answered = mode === "now" ? new Promise<string>((resolve) => this.#sendNowWaiters.set(c.runId, resolve)) : undefined;
         try {
-          const queued = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer);
-          const sendNow = answered && queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
-          return { kind: "sent", runId: c.runId, queued, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
+          const accepted = await this.#beginRun(c.sessionId, c.runId, c.text, mode, c.steer);
+          const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
+          return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
         } finally {
           this.#sendNowWaiters.delete(c.runId);
         }
@@ -1658,7 +1663,7 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<boolean> {
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<{ queued: boolean; differentText?: true }> {
     if (this.store.session(id)?.local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
@@ -1670,7 +1675,10 @@ export class SessionService {
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       return { queued };
     });
-    if ("again" in recorded) return recorded.again;
+    if ("again" in recorded) {
+      const same = this.store.message(id, runId)?.text === text;
+      return { queued: recorded.again, ...(same ? {} : { differentText: true }) };
+    }
     if (!recorded.queued) {
       this.#takeNewTools(id, runId);
       this.#closeSignedOut(id);
@@ -1687,13 +1695,13 @@ export class SessionService {
           this.#failRun(id, runId, "other", why);
         }
       });
-      return recorded.queued;
+      return recorded;
     }
     // Setup is due (the node stopped before it ended): it runs again first, and the message goes once it has ended.
     const due = this.#setupDue(id);
     if (!recorded.queued && due) {
       this.#setUpThenSend(id, runId, text, mode, due);
-      return recorded.queued;
+      return recorded;
     }
     const row = this.store.session(id);
     // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
@@ -1720,7 +1728,7 @@ export class SessionService {
         () => end(true),
         () => end(false),
       );
-      return recorded.queued;
+      return recorded;
     }
     // A start that first installs its agent program on this machine (the first Claude, Antigravity or OpenAI session
     // since it joined without it) says so while it does, as a hosted start says its steps.
@@ -1731,10 +1739,10 @@ export class SessionService {
         () => end(true),
         () => end(false),
       );
-      return recorded.queued;
+      return recorded;
     }
     await send();
-    return recorded.queued;
+    return recorded;
   }
 
   /** What a local start of `model` in the checkout `cwd` installs first, by name: its agent program, and gh for a

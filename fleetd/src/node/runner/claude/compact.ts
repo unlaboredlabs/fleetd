@@ -58,6 +58,7 @@ export const HOOK_OUTPUT_MAX = 9_500;
 const AGENT_KEEP = `fleetd: how to compact this agent's conversation. The summary is all you keep of it, so it must let you carry on exactly where you are, without re-reading files or redoing work.
 
 Keep word for word, quoted:
+- The latest replacement of the human’s custom instructions, including a clear. It supersedes the custom instructions at session start.
 - Your brief: the task, its goal, done-when, constraints and rules (fleetd adds the whole first message back after the summary too).
 - Every message since the brief from your lead, the person, other agents and fleetd: steers, answers to your questions, "Fix your PR", review findings, CI and merge notices. Keep their ids (S…, M…, X…) and order.
 - Decisions: what your lead or the person decided, what you decided and why, and anything you were told not to do.
@@ -76,6 +77,7 @@ End with "Next step:" and the one concrete thing to do next.`;
 const LEAD_KEEP = `fleetd: how to compact this lead's conversation. Your standing rules and memory are in your system prompt and stay whole; the summary must keep the rest of what you work from.
 
 Keep word for word, quoted:
+- The latest replacement of the human’s custom instructions, including a clear. It supersedes the custom instructions at session start.
 - The person's messages in this conversation (at least the last 20), whole, with who sent each, and a line on how you answered it.
 - Every open question: yours to the person not yet answered, and agents' questions to you (ask_lead) not yet answered.
 - Decisions the person made or you recorded (D…), and every correction they gave you.
