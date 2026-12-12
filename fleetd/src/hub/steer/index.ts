@@ -319,6 +319,20 @@ export function digestLine(hub: Hub, workstreamId: string): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
+// A replacement worker has no thread summary yet. Protect its run from the sweep, not from
+// receipts: a fast node may already have confirmed the prompt before launch returns.
+const launching = (hub: Hub) => hub.area("steer_launching", () => new Set<string>());
+
+export function guardHandoff(hub: Hub, runId: string): () => void {
+  const active = launching(hub);
+  active.add(runId);
+  return () => {
+    active.delete(runId);
+    // Only the sweep clock changes; the original queuedAt and any early receipts stay intact.
+    hub.db.conn.query("UPDATE steers SET queued_ms = ? WHERE run_id = ? AND held = 0 AND stage = 'queued'").run(nowMs(hub.clock), runId);
+  };
+}
+
 /**
  * The tasks area is about to send a task's next run, whose message carries every held steer in the order they came.
  * All become that run's: the newest is the tag and the older ones its riders.
@@ -635,7 +649,7 @@ export function sweep(hub: Hub): number {
     return 0;
   }
   for (const { steer, at } of list) {
-    if (steer.held || now - at < RECEIPT_GRACE_MS || writeQueue(hub).hasSteer(steer.id)) continue;
+    if (steer.held || launching(hub).has(steer.runId) || now - at < RECEIPT_GRACE_MS || writeQueue(hub).hasSteer(steer.id)) continue;
     const status = store(hub).threadGet(steer.thread)?.thread.status;
     if (status === "running" || status === "waiting") continue;
     const m = steer.thread.machineId;

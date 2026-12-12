@@ -16,7 +16,7 @@ import { leadCall } from "../src/hub/tasks/calls.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
-import { checkPendingAcks, expired, holdUnrun, onReceipt, rehold, send, sendRunId, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
+import { checkPendingAcks, expired, holdUnrun, onReceipt, RECEIPT_GRACE_MS, rehold, send, sendRunId, steerTasks, sweep, takeHeld } from "../src/hub/steer/index.ts";
 import * as steers from "../src/hub/steer/store.ts";
 import { events } from "../src/hub/store/events.ts";
 import type { Steer, Task } from "../src/shared/contracts.ts";
@@ -386,7 +386,7 @@ test("an answer may reach the second question first; neither order nor the words
   k.hub.shutdown.abort();
 });
 
-test("a fresh handoff carries the held answer and its tag on the new thread, not a later continuation", async () => {
+test("a fresh handoff protects the answer and its peer tag from sweeps during launch and gives the new run its own grace", async () => {
   const k = await setup();
   const { questionId } = k.t.askLead("T1", "Which colour?");
   await k.ended();
@@ -394,23 +394,41 @@ test("a fresh handoff carries the held answer and its tag on the new thread, not
   k.ports.sendErrors.push(new PortError(false, "The Google sign-in this agent ran on was removed, and the workspace's Gemini key isn't one it may go on on here."));
   const answer = await k.answer("fresh", questionId);
   await until(() => k.t.get("T1")?.queuedReason?.startsWith("waits for a sign-in") === true);
+  const asked = k.clock.ms;
+  const peer = steerOf(k as never, (await k.dm(["T1"], "peer FYI")).messageId);
+  k.clock.ms += 180_000;
   k.ports.claudeRefusal = () => undefined;
   const launch = k.ports.launch;
-  k.ports.launch = async (machine, request) => ({
-    ...await launch(machine, request), threadId: launchIds(machine, request.clientRequestId).sessionId,
-  });
+  const swept: number[] = [];
+  k.ports.launch = async (machine, request) => {
+    const result = await launch(machine, request);
+    // No thread summary yet. Neither the sign-in delay nor a slow launch consumes the new run's grace.
+    swept.push(sweep(k.hub));
+    k.clock.ms += RECEIPT_GRACE_MS + 1;
+    swept.push(sweep(k.hub));
+    return { ...result, threadId: launchIds(machine, request.clientRequestId).sessionId };
+  };
   k.t.retrySoon();
   await until(() => k.ports.launches.length === 3 && k.t.get("T1")?.state === "running");
+  expect(swept).toEqual([0, 0]);
+  k.clock.ms += RECEIPT_GRACE_MS - 1;
+  expect(sweep(k.hub)).toBe(0);
   expect(k.ports.launches.at(-1)?.request.prompt.match(/Use the blue one/g)).toHaveLength(1);
   expect(steers.isHeld(k.hub.db, answer.id)).toBe(false);
-  expect(k.ports.launches.at(-1)?.request.steer).toEqual({ id: answer.id, riders: [] });
+  expect(k.ports.launches.at(-1)?.request.steer).toEqual({ id: peer.id, riders: [answer.id] });
   const rebound = steers.get(k.hub.db, answer.id)!.steer;
   expect(rebound.thread).toEqual(k.t.get("T1")!.threadRef!);
   k.receipt(answer, "acknowledged");
-  expect(k.t.askedAt("T1")).toBe(k.clock.ms);
+  expect(k.t.askedAt("T1")).toBe(asked);
+  k.receipt(rebound, "delivered", { seenAt: new Date(k.clock.ms).toISOString() });
   k.receipt(rebound, "acknowledged");
   expect(k.t.askedAt("T1")).toBeUndefined();
   expect(takeHeld(k.hub, "T1", rebound.thread, "later")).toBeUndefined();
+  // The unconfirmed peer still expires: the launch guard must not outlive dispatch.
+  k.clock.ms += 1;
+  expect(sweep(k.hub)).toBe(1);
+  expect(steers.get(k.hub.db, peer.id)?.steer.stage).toBe("failed");
+  expect(steers.get(k.hub.db, answer.id)?.steer.stage).toBe("acknowledged");
   k.hub.shutdown.abort();
 });
 

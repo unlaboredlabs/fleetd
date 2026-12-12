@@ -38,6 +38,7 @@ import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
 import { unreadLines } from "../steer/dm.ts";
+import { guardHandoff } from "../steer/index.ts";
 import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -918,6 +919,7 @@ export class Tasks {
     const pending = (text: string | undefined) => withPending(text, stored.pendingMessage);
     let started: Launched | StartError;
     let steer: HeldSteer | undefined;
+    let endHandoff: (() => void) | undefined;
     try {
       // Before launching a fresh/moved replacement thread, stop the previous thread immediately if its machine is connected
       // so two live threads never run or push on the same branch.
@@ -930,6 +932,7 @@ export class Tasks {
           const { machineId } = this.checkoutOf(task);
           const { sessionId, runId } = launchIds(machineId, id);
           steer = this.ports.takeHeld(task.taskId, { machineId, threadId: sessionId }, { runId });
+          if (steer) endHandoff = guardHandoff(this.hub, runId);
         }
         started = await this.launch(task, pending(start.handoff), steer);
       } else if (start.continuing) {
@@ -952,6 +955,8 @@ export class Tasks {
         const kept = started.offline || (start.continuing && started.message.includes(RESUME_REFUSED)) || signedOutRefusal(started.message);
         this.ports.rehold(steer.id, kept ? undefined : started.message);
       }
+    } finally {
+      if (endHandoff) this.tryDb(endHandoff);
     }
     return { started, doing, ...(rebuiltBefore ? { rebuiltBefore } : {}) };
   }
