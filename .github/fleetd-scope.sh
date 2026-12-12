@@ -41,6 +41,8 @@ paths=(
   app/desktop/src/main/update-stage.ts
   # Connect GitHub's one trip, which `fleetd init` and `fleetd github-app create` run as the desktop app does.
   app/desktop/src/shared/githubTrip.ts
+  # The steps the apps show an agent's work as, which an OpenAI agent's recorded calls are read through end to end.
+  app/desktop/src/shared/steps.ts
 )
 
 run=true

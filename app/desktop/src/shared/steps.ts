@@ -772,6 +772,7 @@ const FLEETD: Readonly<Record<string, Said>> = {
   report: ["Filing its review", "Filed its review"],
   review_read: ["Reading review findings", "Read review findings"],
   wait_ci: ["Waiting on CI", "Waited on CI"],
+  monitor: ["Watching a command", "Watched a command"],
   start_helper: ["Starting a helper", "Started a helper"],
   change_enqueue: ["Queueing a PR", "Queued a PR"],
   chat_file: ["Sending a file", "Sent a file"],
@@ -816,6 +817,64 @@ const CLAUDE: Readonly<Record<string, Said>> = {
 /** Claude's tools that touch nothing: its own help and tool lookups. */
 const CLAUDE_NOTHING = new Set(["Skill", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "LS"]);
 
+/** The tools of agents that run over ACP (fx's and agy's own names) that do what one of Claude's does: said as that one. */
+const ACP: Readonly<Record<string, string>> = {
+  read_file: "Read",
+  view_file: "Read",
+  list_dir: "Read",
+  grep_files: "Grep",
+  grep_search: "Grep",
+  glob_files: "Glob",
+  find_by_name: "Glob",
+  web_fetch: "WebFetch",
+  read_url_content: "WebFetch",
+  web_search: "WebSearch",
+  search_web: "WebSearch",
+  edit_file: "Edit",
+  replace_file_content: "Edit",
+  write_file: "Write",
+  write_to_file: "Write",
+  subagent: "Task",
+};
+
+/** fx's tools that touch nothing: its toolbox (finding and opening its tools, as Claude's ToolSearch) and its re-read
+ * of an earlier call's saved output. */
+const ACP_NOTHING = new Set(["toolbox", "read_tool_result"]);
+
+/** A call that touches nothing, when it failed: what it tried. */
+const QUIET_FAILED: Readonly<Record<string, string>> = {
+  toolbox: "Looked for a tool",
+  read_tool_result: "Read saved output",
+  ToolSearch: "Looked for a tool",
+};
+
+/**
+ * What fx 0.0.x titled a call, as the steps of runs before the hub named each by its tool kept it in the tool's place
+ * ("Reading", "Searching toolbox"): the tool it was. An MCP tool's title was "<server> <tool>".
+ */
+const FX_TITLES: Readonly<Record<string, string>> = {
+  Reading: "read_file",
+  Searching: "grep_files",
+  Matching: "glob_files",
+  Fetching: "web_fetch",
+  Editing: "edit_file",
+  Writing: "write_file",
+  Opening: "toolbox",
+  Using: "toolbox",
+  "Searching toolbox": "toolbox",
+  "Reading saved output": "read_tool_result",
+};
+
+/** A tool call's name from what a step kept as its summary: its first word, or the tool an older fx title stood for. */
+const keptToolName = (summary: string): string => {
+  const s = summary.trim();
+  const fx = FX_TITLES[s];
+  if (fx !== undefined) return fx;
+  const mcp = /^([a-z0-9][\w-]*) ([a-z0-9]\w*)$/u.exec(s);
+  if (mcp !== null) return `mcp__${mcp[1] ?? ""}__${mcp[2] ?? ""}`;
+  return s.split(/\s/u)[0] ?? "";
+};
+
 /** `mcp__<server>__<tool>` as [server, tool]. */
 const mcpName = (name: string): readonly [string, string] | undefined => {
   if (!name.startsWith("mcp__")) return undefined;
@@ -828,7 +887,9 @@ const mcpName = (name: string): readonly [string, string] | undefined => {
 const serverName = (server: string): string => (server === "" ? "a connection" : `${server.charAt(0).toUpperCase()}${server.slice(1)}`);
 
 /** A tool call in words, by its name and what it acted on (a path, a pattern, a URL or query); undefined: touched nothing. */
-export const toolSaid = (name: string, target: string | undefined, tense: Tense, server?: string): { text: string; group?: StepLabel["group"] } | undefined => {
+export const toolSaid = (given: string, target: string | undefined, tense: Tense, server?: string): { text: string; group?: StepLabel["group"] } | undefined => {
+  if (server === undefined && ACP_NOTHING.has(given)) return undefined;
+  const name = server === undefined ? (ACP[given] ?? given) : given;
   const mcp = mcpName(name);
   const srv = server ?? mcp?.[0];
   const tool = mcp?.[1] ?? name;
@@ -947,9 +1008,10 @@ export const actionLabel = (a: ActionItem & { readonly target?: string | undefin
     case "tool_call": {
       const thought = thoughtOf(a.summary);
       if (thought !== undefined) return thought === "" ? undefined : { text: thought, prose: true };
-      const name = a.summary.trim().split(/\s/u)[0] ?? "";
+      const name = keptToolName(a.summary);
       const s = toolSaid(name, a.target, tense);
-      if (s === undefined) return undefined;
+      // A call that touches nothing says nothing, unless it failed: a failure is a step of its own.
+      if (s === undefined) return failed === undefined ? undefined : { text: QUIET_FAILED[name] ?? "Used a tool", ...base };
       const raw = a.target === undefined ? (name.startsWith("mcp__") ? name : undefined) : a.target;
       return { ...s, ...(raw === undefined ? {} : { raw }), ...base };
     }
