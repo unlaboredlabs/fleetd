@@ -189,6 +189,11 @@ export class WriteQueue {
     return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}) };
   }
 
+  /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
+  activateLead(target: ThreadRef): void {
+    this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", `fleetd-handoff:${target.machineId}/${target.threadId}`, undefined, {});
+  }
+
   /** Queues a write; `handed` when it was handed to the node already (a send that got no answer). */
   private enqueue(target: ThreadRef, message: string, clientRequestId: string, wakeId: string | undefined, opts: SendOpts, handed = false): SendResult {
     const now = this.now();
@@ -212,7 +217,9 @@ export class WriteQueue {
     const expires =
       c.query<{ expires_ms: number }, [string]>("SELECT expires_ms FROM queued_writes WHERE client_request_id = ?").get(clientRequestId)
         ?.expires_ms ?? now + this.ttlMs;
-    this.startFlusher(target.machineId);
+    // Activation is queued inside the owner change's transaction: let it commit before handing the send to the node.
+    if (c.inTransaction) queueMicrotask(() => this.startFlusher(target.machineId));
+    else this.startFlusher(target.machineId);
     this.changed(target.machineId);
     this.expiryWake?.();
     return { queued: true, queuedUntil: isoMs(expires) };

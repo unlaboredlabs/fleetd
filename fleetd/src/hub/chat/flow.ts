@@ -235,7 +235,7 @@ async function past(hub: Hub, r: ProjectRef): Promise<NewMessage[]> {
   const thread = leadThread(hub, r);
   if (thread) {
     const read = await within(turnsOf(hub, thread), LEAD_READ_WAIT_MS);
-    if (read) out.push(...leadMessages(thread.threadId, read.messages, read.completed));
+    if (read && leadProject(hub, thread) && !leads(hub).records.handingOff(r)) out.push(...leadMessages(thread.threadId, read.messages, read.completed));
   }
   return out;
 }
@@ -507,11 +507,19 @@ type Gone = { message: ChatMessage; waiting?: string };
  * message, so the lead's first turn answers it instead of an empty chat.
  */
 async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false, again?: string): Promise<Gone> {
+  const area = leads(hub);
+  const waiting = () => ({ message, waiting: area.switchError(r) ?? "Switching lead models. Your message will go to the new lead." });
+  if (area.records.handingOff(r)) {
+    // The change stays pending on a failed launch. A new message (or held-delivery retry) tries it again without
+    // handing any input back to the retired thread.
+    if (area.switchError(r)) void area.switchIfDue(r).catch((error) => console.warn("chat: lead switch retry failed:", error));
+    return waiting();
+  }
   // One at a time: a message whose send started the lead was still held when lead.started sent the held ones.
   const release = await chat(hub).sending(r);
   try {
     if (!chat(hub).isHeld(message)) return { message: chat(hub).byId(message.messageId) ?? message };
-    const area = leads(hub);
+    if (area.records.handingOff(r)) return waiting();
     // If an existing lead's machine was removed, stopped taking agents, or passed the 2-min offline window, move it
     // before delivering (holding the sending lock ensures the message gets answered exactly once).
     const existingLead = area.records.leadGet(r);
@@ -567,6 +575,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     const started = await area.autoStart(r, first, first === undefined ? undefined : chatInput(message));
     if (started.kind === "held") return { message, waiting: waitingReason(started.error) };
     if (started.kind === "started" && first !== undefined) return { message: sent(hub, message, "turn") };
+    if (area.records.handingOff(r)) return waiting();
     const lead = started.lead;
     const storedLead = area.records.leadGet(r);
     const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
@@ -705,6 +714,7 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   bindInput(hub, r, thread, sendRunId(thread, id), chatInput(message));
   if (again !== undefined) return (await writeQueue(hub).send(thread, againLine(message), id, undefined, { mode })).queued;
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
+  if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
   const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
   const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
@@ -951,7 +961,7 @@ function runOver(hub: Hub, thread: ThreadRef): boolean {
  * the text it streamed once the run is over. True when it read the session's messages, so the chat holds every turn's
  * message.
  */
-export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef): Promise<boolean> {
+export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retiring?: { active?: string }): Promise<boolean> {
   try {
     await ensure(hub, r);
   } catch (error) {
@@ -959,7 +969,11 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef): Promis
     return false;
   }
   const read = await turnsOf(hub, thread);
-  const messages = read?.messages;
+  // A read begun before the change can return after its replacement already owns the chat.
+  const current = leadThread(hub, r);
+  if (current?.threadId !== thread.threadId || current.machineId !== thread.machineId || (!retiring && leads(hub).records.handingOff(r))) return false;
+  // Never publish the active turn being stopped, even if a late completion races the stop acknowledgment.
+  const messages = retiring?.active ? read?.messages.filter((m) => m.runId !== retiring.active) : read?.messages;
   const c = chat(hub);
   const since = c.historyMs(r) ?? 0;
   let landed = false;
@@ -1159,6 +1173,7 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
 /** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
   const read = await mirror(hub, r, thread);
+  if (!leadProject(hub, thread) || leads(hub).records.handingOff(r)) return;
   // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; not
   // while a next turn already runs, which may still answer it.
   if (event.type === "thread.completed" && read && !leadWorking(hub, r)) {

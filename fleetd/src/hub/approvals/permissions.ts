@@ -421,9 +421,21 @@ async function file(
   }
 }
 
+/** A permission is bound to the exact invocation on the old thread. Keep its card and route the decision to the
+ * replacement lead, never relay an allow to a different invocation (even identical previews can hide different data). */
+export const HANDOFF_NOTE = "The lead changed models. Your decision goes to the new lead; the stopped tool will not run automatically.";
+
+export function keepPromptDecisions(a: Approvals, project: ProjectRef, threadId: string): void {
+  for (const r of openPrompts(a)) {
+    if (r.permission?.threadId === threadId && sameProject(projectOf(r), project)) {
+      a.changeFrom(r.requestId, "open", (request) => { request.evidence = HANDOFF_NOTE; });
+    }
+  }
+}
+
 /** Open tool-prompt requests; a blocked prompt's card was refused on its node already. */
 function openPrompts(a: Approvals): HumanRequest[] {
-  return a.listQuiet({ states: ["open"], kind: "approval" }).filter((r) => r.permission && !blocked(r.permission));
+  return a.listQuiet({ states: ["open"], kind: "approval" }).filter((r) => r.permission && !blocked(r.permission) && r.evidence !== HANDOFF_NOTE);
 }
 
 /** Closes a prompt's open request nobody needs to answer any more: denied, with why. */

@@ -161,8 +161,8 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--title <t>] [-
              and the models a pick may name. auto: leads run on the strongest connected model and
              each lead picks one for each agent; a model (its short name or id) pins it at
              --reasoning or the level it starts at (owner or admin for the workspace's). On a bot,
-             workspace puts it back on the workspace's pick. Leads switch at their next idle
-             moment; agents from their next start
+             workspace puts it back on the workspace's pick. Leads switch automatically, even
+             mid-turn; agents from their next start
 `;
 
 export const WORKSPACE_USAGE = `  workspace start [--home <dir>] [--listen <host:port>]

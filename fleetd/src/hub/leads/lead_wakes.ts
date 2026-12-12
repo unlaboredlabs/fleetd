@@ -342,6 +342,10 @@ export class LeadWakes {
       });
       return;
     }
+    if (this.records.handingOff(r)) {
+      for (const trigger of triggers) this.trigger(r, trigger);
+      return;
+    }
     const set = prompts(this.hub.db).forThread(thread.machineId, thread.threadId);
     // A reference in rendered text is only text. A mixed wake carries no standing permission.
     const named = new Set(triggers.flatMap((t) => t.workstreamId ?? []));
@@ -366,6 +370,10 @@ export class LeadWakes {
     let queued = false;
     if (fresh) current = this.records.leadGet(r) ?? lead;
     else {
+      if (this.records.handingOff(r) || this.records.leadGet(r)?.threadId !== lead.threadId) {
+        for (const trigger of triggers) this.trigger(r, trigger);
+        return;
+      }
       const { text: digest, idleSince } = this.digestToSend(r);
       const message = renderWake(set, digest, triggers);
       try {
@@ -378,6 +386,8 @@ export class LeadWakes {
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }
+    // A delayed send acknowledgment must never put the superseded lead back or clear the new generation's fence.
+    if (this.records.leadGet(r)?.threadId !== current.threadId || this.records.handingOff(r)) return;
     this.records.leadPut({ ...current, lastWakeAt: at });
     const first = this.first.get(key) ?? at;
     this.first.delete(key);

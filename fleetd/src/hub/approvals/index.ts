@@ -16,7 +16,7 @@ import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { notDeliveredLine, requestAttention, undeliveredEvidence } from "./outcome.ts";
 import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
-import { answerPrompt, refusePrompt } from "./permissions.ts";
+import { answerPrompt, HANDOFF_NOTE, refusePrompt } from "./permissions.ts";
 import {
   type ApprovalEvents,
   type ApprovalHooks,
@@ -551,6 +551,11 @@ export class Approvals {
           await refusePrompt(this, answered, why);
           return this.get(requestId) ?? answered;
         }
+      }
+      if (r.evidence === HANDOFF_NOTE) {
+        const decision = approve ? this.note(requestId, "the former session stopped; check the current state before continuing, and never repeat an effect") : answered;
+        await this.deps.hub.wakeRequest(decision);
+        return decision;
       }
       await answerPrompt(this, answered, reason);
       return this.get(requestId) ?? answered;

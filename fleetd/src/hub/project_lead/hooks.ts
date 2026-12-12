@@ -38,12 +38,12 @@ function hooks(hub: Hub): ProjectHooks {
     isLead: async (project, threadId) => {
       const byRun = c()
         .query<{ thread_id: string }, [string, string]>(
-          "SELECT thread_id FROM leads WHERE coalesce(thread_machine, machine_id) = ? AND thread_id = ? LIMIT 1",
+          "SELECT thread_id FROM leads WHERE switch_due != 3 AND coalesce(thread_machine, machine_id) = ? AND thread_id = ? LIMIT 1",
         )
         .get(project.machineId, threadId);
       if (byRun) return true;
       const byBot = c()
-        .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM leads WHERE machine_id = ? AND project_id = ?")
+        .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM leads WHERE switch_due != 3 AND machine_id = ? AND project_id = ?")
         .get(project.machineId, project.projectId);
       return byBot?.thread_id === threadId;
     },

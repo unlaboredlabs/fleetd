@@ -441,7 +441,7 @@ export async function stopOrphans(hub: Hub, machineId: MachineId): Promise<void>
   const records = new LeadRecords(hub.db);
   for (const orphan of records.orphansOn(machineId)) {
     try {
-      await executors(hub).call(machineId, "stop", { op: "stop", sessionId: orphan.threadId, removeWorktree: false }, STOP_TIMEOUT_MS);
+      await executors(hub).call(machineId, "stop", { op: "stop", sessionId: orphan.threadId, removeWorktree: false, superseded: true }, STOP_TIMEOUT_MS);
       records.orphanDrop(machineId, orphan.threadId);
     } catch (error) {
       if (error instanceof ExecutorError && (error.kind === "thread_not_found" || error.kind === "node_failed")) {

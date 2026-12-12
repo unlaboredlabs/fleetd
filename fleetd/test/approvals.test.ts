@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
 import { chatItem, requestOutcome, wakeLine } from "../src/hub/approvals/outcome.ts";
-import { CONFIRM_TOOL, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
+import { CONFIRM_TOOL, keepPromptDecisions, onThreadEvent, reconcilePending } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
   defaultHooks,
@@ -349,6 +349,21 @@ test("a prompt becomes one approval and approve runs the tool with the input cla
   fake.pending = prompt("p-4", "Write", "x", {});
   await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
   expect(fake.request("Q3")).toBeUndefined();
+});
+
+test("a model handoff keeps the permission decision without replaying the old invocation", async () => {
+  const fake = new Fake();
+  const a = fake.approvals();
+  fake.pending = prompt("p-1", "mcp__mail__send", "send a mail", { body: "hi" });
+  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
+  keepPromptDecisions(a, PROJECT, "T1");
+  await onThreadEvent(a, threadEvent("thread.interrupted"));
+  expect(fake.request("Q1").state).toBe("open");
+  await a.answer(person, "Q1", true);
+  expect(fake.request("Q1").state).toBe("approved");
+  expect(fake.answers).toEqual([]);
+  expect(fake.woken).toHaveLength(1);
+  await expect(a.answer(person, "Q1", true)).rejects.toThrow(/already approved/);
 });
 
 test("a purchase is a record approved as it opens and its card fills once within its window", async () => {

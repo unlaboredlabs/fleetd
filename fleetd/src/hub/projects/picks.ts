@@ -45,6 +45,7 @@ import { unknownProject } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { executors } from "../executor/index.ts";
+import { threadOf } from "../leads/stored.ts";
 import { leads } from "../leads/index.ts";
 import { ModelAccountStore } from "../model_accounts/index.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
@@ -262,13 +263,25 @@ export function view(hub: Hub, r: ProjectRef | undefined, served: ServedModels =
   };
 }
 
-/**
- * A bot's lead against its Leads pick: asked to restart and waiting on its turn or its machine (Restarts after its
- * turn), else running on another model than the pick's now (the apps offer Restart lead).
- */
-function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart" | "leadRestarting"> {
-  if (leads(hub).records.leadSwitchDue(r)) return { leadRestarting: true };
-  return leads(hub).profileChanged(r) ? { leadRestart: true } : {};
+/** The pick is desired state. Only the matching thread's runner can say which model actually started. */
+function restartOf(hub: Hub, r: ProjectRef): Pick<AiPicksGetOutput, "leadRestart" | "leadRestarting" | "leadRunning" | "leadSwitchError"> {
+  const area = leads(hub);
+  const lead = area.records.leadGet(r);
+  if (!lead) return {};
+  const error = area.switchError(r);
+  if (error) return { leadSwitchError: error };
+  if (area.records.leadSwitchDue(r)) return { leadRestarting: true };
+  const thread = threadOf(lead);
+  const tracked = executors(hub).tracked(thread);
+  const summary = tracked?.summary ?? store(hub).threadGet(thread)?.thread;
+  const legacy = area.profileChanged(r) ? { leadRestart: true as const } : {};
+  if (summary?.stale || summary?.asleep) return legacy;
+  const model = tracked?.leadModel;
+  if (!model) return { ...legacy, leadRestarting: true };
+  const launched = area.records.leadLaunchedGet(r);
+  const choice = launched ? JSON.parse(launched) : undefined;
+  if (choice?.model && choice.model !== model) return { ...legacy, leadSwitchError: `The computer reported ${model} instead of ${choice.model}. Check the account and select the model again.` };
+  return { ...legacy, leadRunning: { model, ...(choice ? speedFlags(speedOf(choice)) : {}) } };
 }
 
 const unknownModel = (model: string, speed: Speed | undefined) =>
@@ -350,27 +363,19 @@ export function register(tools: Registry): void {
     const part = input.part;
     const served = await refreshServed(hub);
     const pick = input.pick === null ? undefined : checkedPick(input.pick, served, modelsOn(hub, served), picks(hub).get(r, part), ultrafastRuns(hub));
-    picks(hub).set(r, part, pick);
-    // A person's new pin on a model Claude refused tries it again.
-    if (pick !== undefined && "model" in pick) hub.db.conn.query("UPDATE profiles SET refused = NULL WHERE model = ?").run(pick.model);
+    hub.db.transaction(() => {
+      picks(hub).set(r, part, pick);
+      // A person's new pin on a model Claude refused tries it again.
+      if (pick !== undefined && "model" in pick) hub.db.conn.query("UPDATE profiles SET refused = NULL WHERE model = ?").run(pick.model);
+      if (part === "leads") leads(hub).selectionChanged(r);
+    });
     const words = said(hub, r, part, served);
-    if (part === "leads") await leadsFollow(hub, r);
     const next =
       part === "leads"
-        ? `${r ? "Its lead runs" : "Leads run"} on ${words}; a running lead switches at its next idle moment, keeping its chat.`
+        ? `Selected ${words}. Affected leads switch automatically, keeping their chat.`
         : `New agents run on ${words}${r ? "" : " in every bot without its own pick"}; running ones keep theirs.`;
     return { ...view(hub, r, served), next };
   });
-}
-
-/** After a Leads pick changed: each lead it reaches switches at its next idle moment, keeping its chat. */
-async function leadsFollow(hub: Hub, r: ProjectRef | undefined): Promise<void> {
-  try {
-    if (r) await leads(hub).switchAtIdle(r);
-    else await leads(hub).switchChangedAtIdle();
-  } catch (error) {
-    console.warn("lead model switch: leads not switched:", error);
-  }
 }
 
 /** The profile a bot's lead runs on now: its Leads pick's. */
