@@ -171,7 +171,7 @@ export function signalName(sig: number): string {
 }
 
 /** The runner's own words first, then how its process ended, then the tail of its stderr; at most 4000 UTF-16 units.
- * `runner` names it: claude, or an ACP runner (Antigravity, fx) that shares this. */
+ * `runner` names it: Claude, Antigravity or Codex. */
 export function loudMessage(text: string, stderr: string, exit: ExitInfo | undefined, runner = "claude"): string {
   let head = text.trim();
   if (exit) {

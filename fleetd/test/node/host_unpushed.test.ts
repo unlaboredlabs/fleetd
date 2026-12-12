@@ -1,5 +1,5 @@
 // A writer never leaves committed work unpushed or a background pre-push check unwatched at turn end,
-// across every harness (Claude stream-json and ACP for Antigravity/fx).
+// across every harness (Claude stream-json and Antigravity ACP and Codex app-server).
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

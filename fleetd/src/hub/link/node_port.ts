@@ -51,7 +51,7 @@ const CALLS: Record<string, [NodeOperation, number]> = {
   claude_account_test: ["read", 100_000],
   // A first sign-in may install agy, then waits for its page (node/actions/model_signin.ts).
   model_signin: ["read", 120_000],
-  // fx renews a ChatGPT sign-in at OpenAI (node/actions/model_signin.ts renewSignin).
+  // The workspace renews a ChatGPT sign-in at OpenAI (node/actions/model_signin.ts renewSignin).
   model_signin_renew: ["read", 90_000],
   // claude setup-token's page in 30 s, or its token within a minute of its code (node/actions/claude_signin.ts).
   claude_signin: ["read", 100_000],

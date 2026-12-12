@@ -1,5 +1,5 @@
 // Host-side monitor (`mcp__fleetd__monitor`): arms a background command over FLEETD_MONITOR_SOCK and wakes an ACP
-// agent (Antigravity / fx.sh) with a new turn when it prints a line or exits, with no timers or sleeps.
+// agent (Antigravity) with a new turn when it prints a line or exits, with no timers or sleeps.
 import { afterEach, describe, expect, test } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
 import * as agy from "../../src/node/runner/antigravity_spec.ts";
-import * as fx from "../../src/node/runner/fx_spec.ts";
 import { marker } from "../../src/node/runner/host.ts";
 import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
@@ -189,29 +188,29 @@ describe("host monitor", () => {
     expect(wakes.some((w) => w.includes("MATCH"))).toBe(true);
   });
 
-  test("monitor commands strip FLEETD_FX_API_KEY on fx sessions and never receive workspace creds in initial environ", async () => {
+  test("monitor commands strip FLEETD_CODEX_API_KEY on codex sessions and never receive workspace creds in initial environ", async () => {
     const dir = tempDir();
-    // 1. fx-style session (no CLAUDE_ENV_FILE/BASH_ENV): bot vars stay, workspace FLEETD_FX_API_KEY is stripped.
-    const fxWakes: string[] = [];
-    let fxDone!: () => void;
-    const fxEnded = new Promise<void>((r) => (fxDone = r));
-    const fxMonitors = new HostMonitors({
-      env: { PATH: process.env.PATH, FLEETD_FX_API_KEY: "ws-fx-secret", OPENAI_API_KEY: "bot-openai-key" },
-      marker: "test-marker-fx",
+    // 1. codex-style session (no CLAUDE_ENV_FILE/BASH_ENV): bot vars stay, workspace FLEETD_CODEX_API_KEY is stripped.
+    const codexWakes: string[] = [];
+    let codexDone!: () => void;
+    const codexEnded = new Promise<void>((r) => (codexDone = r));
+    const codexMonitors = new HostMonitors({
+      env: { PATH: process.env.PATH, FLEETD_CODEX_API_KEY: "ws-codex-secret", OPENAI_API_KEY: "bot-openai-key" },
+      marker: "test-marker-codex",
       cwd: dir,
       dir,
-      onWake: (text) => fxWakes.push(text),
-      onAllEnded: () => fxDone(),
+      onWake: (text) => codexWakes.push(text),
+      onAllEnded: () => codexDone(),
     });
-    cleanups.push(() => fxMonitors.stop());
+    cleanups.push(() => codexMonitors.stop());
     expect(
-      fxMonitors.arm({
-        command: 'printf "fx=%s|bot=%s\\n" "${FLEETD_FX_API_KEY:-}" "${OPENAI_API_KEY:-}"',
-        description: "fx check",
+      codexMonitors.arm({
+        command: 'printf "codex=%s|bot=%s\\n" "${FLEETD_CODEX_API_KEY:-}" "${OPENAI_API_KEY:-}"',
+        description: "codex check",
       }).ok,
     ).toBe(true);
-    await fxEnded;
-    expect(fxWakes.some((w) => w.includes("fx=|bot=bot-openai-key"))).toBe(true);
+    await codexEnded;
+    expect(codexWakes.some((w) => w.includes("codex=|bot=bot-openai-key"))).toBe(true);
 
     // 2. Claude/Antigravity session with env.sh: workspace creds are removed before bash starts (even from /proc/$$/environ).
     const envFile = join(dir, "env.sh");
@@ -239,7 +238,7 @@ describe("host monitor", () => {
     expect(claudeWakes.some((w) => w.includes("LEAKED"))).toBe(false);
   });
 
-  test.each(["fx", "agy"])("%s arms a monitor through its ACP-configured agent-mcp and wakes for a second turn", async (agent) => {
+  test("Antigravity arms a monitor through its ACP-configured agent-mcp and wakes for a second turn", async () => {
     const dir = tempDir();
     const specFile = join(dir, "acp.json");
     const agentScript = join(dir, "fake_acp.ts");
@@ -260,10 +259,10 @@ describe("host monitor", () => {
       allow: [],
       ask: [],
     };
-    const spec = agent === "fx" ? fx.spec({ ...base, model: "openai/gpt-6.3-astra" }) : agy.spec({ ...base, model: "gemini-2.5-pro", auth: { kind: "signin" } });
+    const spec = agy.spec({ ...base, model: "gemini-2.5-pro", auth: { kind: "signin" } });
     writeFileSync(specFile, JSON.stringify(spec));
 
-    // Like fx, start the worker's real MCP server with only the environment in the ACP request, not the
+    // Start the worker's real MCP server with only the environment in the ACP request, not the
     // agent's own environment (which already has the socket). Echo the tool's answer, then the wake prompt.
     writeFileSync(
       agentScript,

@@ -1,4 +1,5 @@
-// An OpenAI agent's steps read as what it did, not a wall of "Working". fx titles each call in its own words
+// Historical OpenAI steps remain readable after migration. Replay saved ACP frames without a legacy runner.
+// The previous runner titled each call in its own words
 // ("Reading", "Searching", "fleetd agents"), which name no tool; the steps the app shows are named by the tool. The
 // frames are fx 0.0.18's own (fixtures/acp/fx-0.0.18-tool-calls.jsonl), recorded on the devbox from the real fx
 // driven by the session host against a stand-in Responses endpoint, with an MCP server named fleetd: its toolbox, an
@@ -22,7 +23,7 @@ const FRAMES = readFileSync(join(import.meta.dir, "../fixtures/acp/fx-0.0.18-too
 
 /** The items fleetd keeps of the recorded turn, each as the node last holds it (its final state, by id). */
 function itemsOfTurn(): { seen: ThreadItem[]; kept: ThreadItem[] } {
-  const driver = new AcpDriver({ agent: "fx", cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, () => undefined);
+  const driver = new AcpDriver({ cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, () => undefined);
   const events: RunnerEvent[] = [];
   const take = (out: AcpOut | undefined) => {
     for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {
@@ -81,7 +82,7 @@ test("a search carries what it looked for, and a fetch its page", () => {
 });
 
 test("a credential in what a search looked for or the page a fetch read shows as [secret], live and once done", () => {
-  const driver = new AcpDriver({ agent: "fx", cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, () => undefined);
+  const driver = new AcpDriver({ cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" }, undefined, () => undefined);
   const items: ThreadItem[] = [];
   const take = (out: AcpOut | undefined) => {
     for (const r of (out?.replies ?? []) as { id?: number; method?: string }[]) {

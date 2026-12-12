@@ -63,7 +63,7 @@ export type Death = {
   /** In plain words, for the agent's note and the lead. */
   text: string;
   signature: string;
-  /** fx keeps a flagged turn in its conversation only after a tool call. */
+  /** Codex retains a flagged input; older runners kept it only after a tool call. */
   keptTurn?: boolean;
 };
 
@@ -195,7 +195,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     kind,
     ...(stalled ? { reported: "stalled" } : reported !== undefined ? { reported } : {}),
     cause,
-    ...(kind === "Flagged" ? { keptTurn: typeof data?.toolCalls === "number" && data.toolCalls > 0 } : {}),
+    ...(kind === "Flagged" ? { keptTurn: data?.keptTurn === true || (typeof data?.toolCalls === "number" && data.toolCalls > 0) } : {}),
     // The same failure twice, however the box, sign-in or safety filter worded it and whatever tool ran last.
     signature: kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" ? kind : oneLine(`${kind}: ${same}${tool}`, 400),
     text,

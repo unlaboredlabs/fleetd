@@ -7,11 +7,11 @@ import { Masker } from "../../src/node/mask.ts";
 import { loadSessionMasker } from "../../src/node/mask_output.ts";
 import { named } from "../../src/node/sandbox/remote/files.ts";
 import { claudeRelay, startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
-import { startKeyRelay } from "../../src/node/runner/host/fx_relay.ts";
+import { startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
 import { startRelay } from "../../src/node/runner/host/gemini_relay.ts";
 import { scrubSqliteDb } from "../../src/node/sessions/scrub.ts";
 
-test("claude, fx, and gemini relays mask saved secrets in outbound JSON and nested-JSON model request bodies while passing streaming and unchanged JSON untouched", async () => {
+test("claude, codex, and gemini relays mask saved secrets in outbound JSON and nested-JSON model request bodies while passing streaming and unchanged JSON untouched", async () => {
   const bodyLine = "DummyBodyLineOne123456789012345678901234567890123456789012345678";
   const key = `-----BEGIN PRIVATE KEY-----\n${bodyLine}\n-----END PRIVATE KEY-----`;
   const meta = "Sup3r$ecret#2024";
@@ -27,16 +27,16 @@ test("claude, fx, and gemini relays mask saved secrets in outbound JSON and nest
     },
   });
   const cRelay = startClaudeRelay(`http://127.0.0.1:${upstream.port}`, masker);
-  const fxRelay = startKeyRelay(`http://127.0.0.1:${upstream.port}`, "test-key", masker);
+  const codexRelay = startKeyRelay(`http://127.0.0.1:${upstream.port}`, "test-key", masker);
   const gemRelay = startRelay(`http://127.0.0.1:${upstream.port}`, (m) => m, masker);
   try {
     const claudePayload = JSON.stringify({ messages: [{ role: "user", content: [{ type: "tool_result", content: `export APP_KEY='${key}'\nSup3r\\$ecret#2024\n` }] }] });
-    const fxPayload = JSON.stringify({ output: JSON.stringify({ output_delta: `${key}\nSup3r\\$ecret\\#2024\n` }) });
+    const codexPayload = JSON.stringify({ output: JSON.stringify({ output_delta: `${key}\nSup3r\\$ecret\\#2024\n` }) });
     const gemPayload = JSON.stringify({ tool_output: `${key}\nSup3r\\$ecret#2024\n` });
     const unchangedPretty = JSON.stringify({ tool_output: '{\n  "name": "app",\n  "big": 12345678901234567890\n}' });
     const r1 = await fetch(`${cRelay.url}/v1/messages`, { method: "POST", body: claudePayload });
     expect(await r1.text()).toBe("data: {\"type\":\"ping\"}\n\n");
-    await fetch(`${fxRelay.url}/v1/responses`, { method: "POST", body: fxPayload });
+    await fetch(`${codexRelay.url}/responses`, { method: "POST", body: codexPayload });
     await fetch(`${gemRelay.url}/v1beta/models/gemini-4-neon:streamGenerateContent`, { method: "POST", body: gemPayload });
     await fetch(`${cRelay.url}/v1/messages`, { method: "POST", body: unchangedPretty });
     expect(seen).toHaveLength(4);
@@ -49,7 +49,7 @@ test("claude, fx, and gemini relays mask saved secrets in outbound JSON and nest
     expect(seen[3]).toBe(unchangedPretty);
   } finally {
     cRelay.stop();
-    fxRelay.stop();
+    codexRelay.stop();
     gemRelay.stop();
     upstream.stop(true);
   }
