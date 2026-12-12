@@ -104,6 +104,53 @@ test("a steer delivered at a boundary takes over the running turn; a rejected st
   expect(s.ends().map((e) => e.run_id)).toEqual(["one", "two", "three"]);
 });
 
+test("Send Now starts before unobserved steers, preserving FIFO and not replaying an input already taken", () => {
+  for (const resume of [undefined, "t"]) {
+    const s = session({}, resume);
+    s.start();
+    s.send("taken", "boundary");
+    s.event("item/completed", { item: { type: "userMessage", clientId: "taken", id: "seen" } });
+    for (const id of ["do the work", "then report"]) {
+      s.send(id, "boundary");
+      s.line({ id: s.requests.at(-1)!.id, result: { turnId: "turn" } }); // RPC acceptance only
+    }
+    s.send("hold off", "now");
+    s.finish("interrupted");
+    expect(s.ends().at(-1)).toMatchObject({ run_id: "taken", outcome: { Superseded: { by: "hold off" } } });
+    const order = ["hold off", "do the work", "then report"];
+    for (const id of order) {
+      const start = s.requests.at(-1)!;
+      expect(start).toMatchObject({ method: "turn/start", params: { clientUserMessageId: id } });
+      s.line({ id: start.id, result: { turn: { id } } });
+      s.event("item/completed", { turnId: id, item: { type: "userMessage", id: `u-${id}`, clientId: id } });
+      expect(s.requests.at(-1)).toBe(start);
+      s.event("turn/completed", { turnId: id, turn: { id, status: "completed", items: [final] } });
+    }
+    expect(s.events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["taken", ...order]);
+    expect(s.ends().map((e) => e.run_id)).toEqual(["one", "taken", ...order]);
+    expect(s.driver.hasOpenRun()).toBe(false);
+  }
+});
+
+test("Send Now respects a queued instruction update and does not let a held older steer join the replacement", () => {
+  const s = session();
+  s.start();
+  const replacement = "## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nUpdated.\n\n## Current message\nMonitor done.";
+  s.take(s.driver.send("wake", replacement, "plain"));
+  expect(s.send("do the work", "boundary")?.replies).toEqual([]);
+  s.send("hold off", "now");
+  s.finish("interrupted");
+  for (const id of ["wake", "hold off", "do the work"]) {
+    const start = s.requests.at(-1)!;
+    expect(start).toMatchObject({ method: "turn/start", params: { clientUserMessageId: id } });
+    s.line({ id: start.id, result: { turn: { id } } });
+    s.event("item/completed", { turnId: id, item: { type: "userMessage", id: `u-${id}`, clientId: id } });
+    expect(s.requests.at(-1)).toBe(start);
+    s.event("turn/completed", { turnId: id, turn: { id, status: "completed", items: [final] } });
+  }
+  expect(s.driver.hasOpenRun()).toBe(false);
+});
+
 test("now interrupts exactly once; a stop before turn/start and a process exit settle every outstanding run", () => {
   const s = session();
   s.start();

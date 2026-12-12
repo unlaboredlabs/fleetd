@@ -150,7 +150,13 @@ export class CodexDriver {
   // overtake a brief or an instruction change, or pass the oldest wake more than three times.
   #takeNext() {
     let next = 0;
-    if (this.#started && (this.#passed < MAX_PASSES || this.#waiting.some((w) => w.mode === "now"))) {
+    const interrupt = this.#waiting.findIndex((w) => w.mode === "now");
+    if (this.#started && interrupt >= 0) {
+      // Only an earlier instruction change or compact may precede the interrupt. Older steers
+      // keep their own turns in order; don't inject them into the update or the replacement.
+      next = this.#waiting.findIndex((w) => w.instructions || w.mode === "now");
+      for (let i = 0; i < interrupt; i++) this.#waiting[i]!.steer = false;
+    } else if (this.#started && this.#passed < MAX_PASSES) {
       const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.instructions);
       if (first > 0) next = first;
     }
