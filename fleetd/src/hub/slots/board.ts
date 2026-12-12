@@ -15,6 +15,10 @@
 // agents placed there and nowhere else: while it has no room, or can't be used (its provider disconnected),
 // they wait, saying why, rather than run elsewhere or at another size. Its pick is the bot's own, so it holds whatever
 // the Linux machine says.
+//
+// A new agent's own needs narrow it further (`setFreshEligibility`): its embedder says, per holder and place, whether
+// that place suits it (a review whose tool runs only on some computers). A claim no thread follows yet is placed only
+// where it says yes, and waits while none of those is free; a live or bound one keeps where it runs. Default: anywhere.
 import type { MachineId, ProjectRef, ProviderTrouble, SlotHosted, SlotSandbox, SlotState, SlotStatePerMachine, SlotStatePerProject } from "../../shared/contracts.ts";
 import { HEARTBEAT_TIMEOUT_SECS, type NodeLoad, type SandboxTrouble } from "../../shared/node_link.ts";
 import { computerLabel, isProvider, type Limit, NAMES, ORDER, NO_ACCOUNT_HOSTED, RUNNER_ID, troubleLine, troubleOf } from "../../shared/sandbox.ts";
@@ -74,6 +78,11 @@ export type ComputerPick = { kind: string; cpu: number; memGb: number };
 
 /** Why it fits that many, or "set" for a person's setting. */
 const machineWhy = (m: Machine) => (m.maxAgents !== undefined ? "set" : m.auto.why);
+
+/** Whether a new agent (no thread yet) of `holder` may start at `place`: LOCAL (its machine's own slots) or a provider. */
+export type FreshEligibility = (holder: string, place: string) => boolean;
+
+const anyPlace: FreshEligibility = () => true;
 
 /** What the slot board answers: granted, or queued with a reason that fits `Task.queuedReason`. */
 export type Grant = { granted: true } | { granted: false; reason: string };
@@ -180,8 +189,11 @@ export class Board {
   private hosted_: Limit[] = [];
   /** What runs where's Linux machine: `ours_first`, `ours_only`, or a provider's id (that provider only). */
   private linux_ = "ours_first";
+  private remoteCheckouts = false;
   /** Each bot's pick of its agents' computer; a bot with none is placed as above. */
   private computers: [ProjectRef, ComputerPick][] = [];
+  /** Where each new agent may start; default anywhere. In memory only: its embedder sets it at startup. */
+  private fresh: FreshEligibility = anyPlace;
 
   constructor(cap: number | undefined, maxAgents: [ProjectRef, number][], machines: Machine[], claims: Claim[]) {
     this.cap_ = cap;
@@ -195,6 +207,16 @@ export class Board {
   setRunsAgents(m: MachineId, on: boolean): void {
     this.sessionsOnly = this.sessionsOnly.filter((x) => x !== m);
     if (!on) this.sessionsOnly.push(m);
+  }
+
+  /** Which places suit each new agent, from now on (undefined: any). It holds what is held; call `evaluate` after. */
+  setFreshEligibility(eligible: FreshEligibility | undefined): void {
+    this.fresh = eligible ?? anyPlace;
+  }
+
+  /** Whether claim `c` may run at `place`: a claim with a thread already runs where it can; a new one where it suits. */
+  private suits(c: { holder?: string; threadId?: string }, place: string): boolean {
+    return c.holder === undefined || c.threadId !== undefined || this.fresh(c.holder, place);
   }
 
   private runsAgents(m: MachineId): boolean {
@@ -257,6 +279,16 @@ export class Board {
     this.hosted_ = limits.map((l) => ({ ...l }));
     this.linux_ = linux;
     return JSON.stringify([this.hosted_, this.linux_]) !== before;
+  }
+
+  /** Set on a cloud board before evaluation when provider jobs check out on a separate runner. By default the
+   * node makes a worktree even for a hosted box, so both places need space on the machine. */
+  setRemoteCheckouts(on: boolean): void {
+    this.remoteCheckouts = on;
+  }
+
+  private needsDisk(place: string): boolean {
+    return place === LOCAL || !this.remoteCheckouts;
   }
 
   /** The providers the Linux machine places agents in, in order: every connected one for `ours_first`, none for
@@ -411,22 +443,27 @@ export class Board {
 
   /** Where claim `c` would run on `m` now; undefined when it can't yet. A claude still alive runs where it is: its box
    * already counts against its provider; on the machine, it needs a free slot. Else where it ran last while that has
-   * room, then the machine's own slots, then each hosted provider in order. */
-  private freePlace(c: Pick<Claim, "place" | "hostable" | "threadId" | "projectRef">, m: MachineId): string | undefined {
+   * room, then the machine's own slots, then each hosted provider in order; for a new agent, only places that suit it
+   * (`setFreshEligibility`). `any`: every place, as if all suited it. */
+  private freePlace(c: Pick<Claim, "place" | "hostable" | "threadId" | "projectRef"> & { holder?: string }, m: MachineId, any = false): string | undefined {
     if (!this.runsAgents(m)) return undefined;
     const localFree = this.localRoom(m);
     const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];
     if (live !== undefined && live !== LOCAL) return live;
     if (live === LOCAL) return localFree ? LOCAL : undefined;
-    const hostedFree = (p: string) => c.hostable === true && this.canHost(m, p) && this.hostedUse(p) < (this.hosted_.find((l) => l.provider === p)?.max ?? 0);
+    const suits = (p: string) => any || this.suits(c, p);
+    const hostedFree = (p: string) =>
+      c.hostable === true && this.canHost(m, p) && this.hostedUse(p) < (this.hosted_.find((l) => l.provider === p)?.max ?? 0) && suits(p);
     // Its bot's pick: there, or nowhere yet.
     const pick = this.computerOf(c.projectRef);
     if (pick) return hostedFree(pick.kind) ? pick.kind : undefined;
     // Else where the Linux machine says: where it ran last while that has room, the machine's own slots, the providers.
     const picked = this.picked();
     if (c.place && c.place !== LOCAL && picked.some((l) => l.provider === c.place) && hostedFree(c.place)) return c.place;
-    if (localFree && this.oursPicked()) return LOCAL;
-    return picked.find((l) => hostedFree(l.provider))?.provider;
+    const own = localFree && this.oursPicked() && suits(LOCAL);
+    if (own && (!this.remoteCheckouts || c.threadId !== undefined || this.diskRoom(m) !== 0)) return LOCAL;
+    // If no separate runner fits, keep the local candidate so block() reports disk, not a full machine.
+    return picked.find((l) => hostedFree(l.provider))?.provider ?? (own ? LOCAL : undefined);
   }
 
   /** The claim's place (LOCAL or a provider), or undefined while it holds no slot. */
@@ -590,12 +627,13 @@ export class Board {
   }
 
   /** What holds a task of the project back from a slot on machine `m` now. `fresh`: it would start a new agent. */
-  private block(r: ProjectRef, m: MachineId, fresh: boolean, c: Pick<Claim, "place" | "hostable" | "threadId"> = {}): Block | undefined {
+  private block(r: ProjectRef, m: MachineId, fresh: boolean, c: Pick<Claim, "place" | "hostable" | "threadId"> & { holder?: string } = {}): Block | undefined {
     const [used, , running] = this.held(r, m);
     if (this.cap_ !== undefined && used >= this.cap_) return "fleet";
     if (!this.runsAgents(m)) return "no_agents";
-    if (this.freePlace({ ...c, projectRef: r }, m) === undefined) return "machine";
-    if (fresh && this.diskRoom(m) === 0) return "disk";
+    const place = this.freePlace({ ...c, projectRef: r }, m);
+    if (place === undefined) return "machine";
+    if (fresh && this.needsDisk(place) && this.diskRoom(m) === 0) return "disk";
     if (running >= this.maxOn(r, m)) return "project";
     return undefined;
   }
@@ -618,7 +656,7 @@ export class Board {
   }
 
   /** Why a task of the project cannot take a slot on machine `m` now, or undefined if it can. */
-  private blocker(r: ProjectRef, m: MachineId, fresh: boolean, c: Pick<Claim, "place" | "hostable" | "threadId"> = {}): string | undefined {
+  private blocker(r: ProjectRef, m: MachineId, fresh: boolean, c: Pick<Claim, "place" | "hostable" | "threadId"> & { holder?: string } = {}): string | undefined {
     const block = this.block(r, m, fresh, c);
     if (block === undefined) return undefined;
     const [used, , running] = this.held(r, m);
@@ -630,25 +668,10 @@ export class Board {
       case "no_agents":
         return `${name} runs no agents: its role is screens only (a workspace admin changes it in ${settingsPath()} › Machines)`;
       case "machine": {
-        const pick = this.computerOf(r);
-        if (pick && !(c.threadId !== undefined && this.places(m)[c.threadId] !== undefined)) return this.pickBlocker(r, pick, m, c.hostable === true);
-        const usable = this.picked().filter((l) => this.canHost(m, l.provider));
-        if (m === RUNNER_ID)
-          return runnerBlocker(this.picked().length > 0, usable.map((l) => `${nameOf(l.provider)} ${this.hostedUse(l.provider)} of ${l.max}`), c.hostable === true, this.linux_, this.troubleLines());
-        if (!this.oursPicked()) {
-          const t = this.trouble(this.linux_);
-          return providerOnlyBlocker(this.linux_, this.picked()[0], this.picked()[0] ? this.hostedUse(this.linux_) : 0, this.canHost(m, this.linux_), name, c.hostable === true, t ? troubleLine(t) : undefined);
-        }
-        const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
-        const own = `machine cap: ${this.localHeld(m)} of ${this.ownCap(m)} running on ${name} (${why})`;
-        if (usable.length === 0) {
-          // A provider its node set aside after a failure: what went wrong there, rather than nothing.
-          const troubles = c.hostable === true ? this.troubleLines() : [];
-          return troubles.length > 0 ? `${own}; ${troubles.join("; ")}` : own;
-        }
-        if (c.threadId !== undefined && this.places(m)[c.threadId] === LOCAL) return `${own}; its Claude still runs there, so it waits for a slot of its own`;
-        if (c.hostable !== true) return `${own}; hosted sandboxes take only agents on a Claude account, not this machine's own login`;
-        return `${own}, and hosted sandboxes are full: ${usable.map((l) => `${nameOf(l.provider)} ${this.hostedUse(l.provider)} of ${l.max}`).join(", ")}`;
+        const why = this.machineBlocker(r, m, c);
+        // Room there is, but not where this new agent can run: the machine's reason, and which free place it skips.
+        const unsuited = this.freePlace({ ...c, projectRef: r }, m, true);
+        return unsuited === undefined ? why : `${why}; ${unsuited === LOCAL ? `a slot on ${name}` : nameOf(unsuited)} is free but doesn't suit this task`;
       }
       case "disk":
         return `disk: no room for another agent on ${name} until the new worktrees settle or space frees`;
@@ -657,11 +680,39 @@ export class Board {
     }
   }
 
+  /** Why a task of the project finds no place on machine `m`: its own slots and the hosted ones as they stand. */
+  private machineBlocker(r: ProjectRef, m: MachineId, c: Pick<Claim, "place" | "hostable" | "threadId">): string {
+    const machine = this.machine(m);
+    const name = machine?.name ?? m;
+    const pick = this.computerOf(r);
+    if (pick && !(c.threadId !== undefined && this.places(m)[c.threadId] !== undefined)) return this.pickBlocker(r, pick, m, c.hostable === true);
+    const usable = this.picked().filter((l) => this.canHost(m, l.provider));
+    if (m === RUNNER_ID)
+      return runnerBlocker(this.picked().length > 0, usable.map((l) => `${nameOf(l.provider)} ${this.hostedUse(l.provider)} of ${l.max}`), c.hostable === true, this.linux_, this.troubleLines());
+    if (!this.oursPicked()) {
+      const t = this.trouble(this.linux_);
+      return providerOnlyBlocker(this.linux_, this.picked()[0], this.picked()[0] ? this.hostedUse(this.linux_) : 0, this.canHost(m, this.linux_), name, c.hostable === true, t ? troubleLine(t) : undefined);
+    }
+    const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
+    const own = `machine cap: ${this.localHeld(m)} of ${this.ownCap(m)} running on ${name} (${why})`;
+    if (usable.length === 0) {
+      // A provider its node set aside after a failure: what went wrong there, rather than nothing.
+      const troubles = c.hostable === true ? this.troubleLines() : [];
+      return troubles.length > 0 ? `${own}; ${troubles.join("; ")}` : own;
+    }
+    if (c.threadId !== undefined && this.places(m)[c.threadId] === LOCAL) return `${own}; its Claude still runs there, so it waits for a slot of its own`;
+    if (c.hostable !== true) return `${own}; hosted sandboxes take only agents on a Claude account, not this machine's own login`;
+    return `${own}, and hosted sandboxes are full: ${usable.map((l) => `${nameOf(l.provider)} ${this.hostedUse(l.provider)} of ${l.max}`).join(", ")}`;
+  }
+
   /** The narrowest limit the project's tasks on machine `m` wait behind now. */
-  private limit(r: ProjectRef, m: MachineId): Wait | undefined {
+  private limit(c: Claim): Wait | undefined {
+    const r = c.projectRef;
+    const m = claimMachine(c);
     const [used, , running] = this.held(r, m);
     if (running >= this.maxOn(r, m)) return "project";
-    if (this.freePlace({ hostable: true, projectRef: r }, m) === undefined || this.diskRoom(m) === 0) return "machine";
+    const place = this.freePlace(c, m);
+    if (place === undefined || (c.threadId === undefined && this.needsDisk(place) && this.diskRoom(m) === 0)) return "machine";
     if (this.cap_ !== undefined && used >= this.cap_) return "fleet";
     return undefined;
   }
@@ -669,17 +720,23 @@ export class Board {
   /** How many more of the project's tasks could start now on its own machine. */
   room(r: ProjectRef): number {
     const m = r.machineId;
-    const [used, onMachine, running] = this.held(r, m);
+    const [used, , running] = this.held(r, m);
     const fleet = this.cap_ === undefined ? Infinity : this.cap_ - used;
     const disk = this.diskRoom(m) ?? Infinity;
-    return Math.max(Math.min(fleet, this.machineCap(m) - onMachine, disk, this.maxOn(r, m) - running), 0);
+    const pick = this.computerOf(r);
+    const own = !pick && this.oursPicked() ? Math.max(this.ownCap(m) - this.localHeld(m), 0) : 0;
+    const providers = pick ? this.hosted_.filter((l) => l.provider === pick.kind) : this.picked();
+    const hosted = providers.filter((l) => this.canHost(m, l.provider))
+      .reduce((n, l) => n + Math.max(l.max - this.hostedUse(l.provider), 0), 0);
+    const available = this.remoteCheckouts ? Math.min(own, disk) + hosted : Math.min(own + hosted, disk);
+    return Math.max(Math.min(fleet, available, this.maxOn(r, m) - running), 0);
   }
 
   /** The queued holder's place in line, from 1, among the claims it shares its narrowest limit with. */
   position(holder: string): number | undefined {
     const c = this.claims_[this.idx(holder)];
     if (!c || c.state !== "queued") return undefined;
-    const limit = this.limit(c.projectRef, claimMachine(c));
+    const limit = this.limit(c);
     const before = (x: Claim) => rank(x.priority) < rank(c.priority) || (x.priority === c.priority && x.order < c.order);
     const ahead = this.claims_.filter((x) => {
       if (x.state !== "queued" || !before(x)) return false;
@@ -719,7 +776,7 @@ export class Board {
     c.place = this.freePlace(c, claimMachine(c)) ?? LOCAL;
     c.state = "held";
     this.stamp(c);
-    if (c.threadId === undefined) this.starts.push([c.holder, claimMachine(c), this.nowMs]);
+    if (c.threadId === undefined && this.needsDisk(c.place)) this.starts.push([c.holder, claimMachine(c), this.nowMs]);
     this.save(i);
   }
 

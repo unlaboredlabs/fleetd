@@ -64,11 +64,11 @@ export function start(hub: Hub): void {
   });
   // A steer to a task that isn't running waits in its next run's message.
   Object.assign(steerTasks(hub), {
-    message: async (caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string) => void (await t.message(caller, taskId, text)),
+    message: async (caller: { projectRef: ProjectRef; by: string }, taskId: string, text: string, hold?: () => void) => void (await t.message(caller, taskId, text, hold)),
     takeBack: (taskId: string, message: string) => t.takeBack(taskId, message),
-    holdMessage: (taskId: string, text: string) => t.holdMessage(taskId, text),
+    holdMessage: (taskId: string, text: string, hold?: () => void) => t.holdMessage(taskId, text, hold),
     askedAt: (taskId: string) => t.askedAt(taskId),
-    answered: (taskId: string) => t.answered(taskId),
+    answered: (taskId: string, answerTo?: string) => t.answered(taskId, answerTo),
     wakeForMessage: (taskId: string) => t.wakeForMessage(taskId),
     wakeDue: (taskId: string) => t.wakeDue(taskId),
     waitingOn: (taskId: string) => t.waitingOn(taskId),

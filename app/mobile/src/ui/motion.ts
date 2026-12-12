@@ -113,6 +113,25 @@ export const swapOut = (reduce: boolean) => (_: ExitAnimationsValues) => {
   return { initialValues: { opacity: 1, transform: [{ translateY: 0 }] }, animations: { opacity: timing(0), transform: [{ translateY: timing(reduce ? 0 : -rise.row) }] } };
 };
 
+/**
+ * A line's words giving way where something sits beside them (the lead's line and its time): the old rise out first,
+ * in half the swap, held to the new words' place, and the new rise in a quarter of the swap later, by when the old
+ * are all but gone: one line reads at every frame, never two over one another. With Reduce Motion the old go at once
+ * (the line has no leaving words) and the new fade in place.
+ */
+export const swapLeave = (_: EntryAnimationsValues) => {
+  "worklet";
+  const timing = (to: number) => withTiming(to, { duration: dur.swap / 2, easing: ease.out });
+  return { initialValues: { opacity: 1, transform: [{ translateY: 0 }] }, animations: { opacity: timing(0), transform: [{ translateY: timing(-rise.row) }] } };
+};
+export const swapInAfter = (reduce: boolean) => (_: EntryAnimationsValues) => {
+  "worklet";
+  const timing = (to: number) => withDelay(reduce ? 0 : dur.swap / 4, withTiming(to, { duration: dur.swap, easing: ease.out }));
+  return { initialValues: { opacity: 0, transform: [{ translateY: reduce ? 0 : rise.row }] }, animations: { opacity: timing(1), transform: [{ translateY: timing(0) }] } };
+};
+/** How long the leaving words stay in the tree: their rise out and a frame or two. */
+export const SWAP_LEAVE_MS = dur.swap / 2 + 50;
+
 /** A row leaving: one quick fade where it stood. */
 export const rowOut = FadeOut.duration(dur.quick).easing(ease.snap);
 

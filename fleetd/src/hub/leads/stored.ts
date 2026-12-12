@@ -53,6 +53,8 @@ export function encodeWorkstream(w: Workstream): string {
   o.createdAt = w.createdAt;
   o.updatedAt = w.updatedAt;
   if (w.startedBy !== undefined) o.startedBy = w.startedBy;
+  if (w.recurredAt !== undefined) o.recurredAt = w.recurredAt;
+  if (w.recovery !== undefined) o.recovery = w.recovery;
   return JSON.stringify(o);
 }
 

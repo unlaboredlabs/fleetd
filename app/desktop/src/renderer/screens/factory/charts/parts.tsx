@@ -59,9 +59,9 @@ export function HoverCard({ hover }: { hover: Hover }) {
     const el = ref.current;
     if (el === null) return;
     const margin = 8;
-    const left = Math.min(x + 12, window.innerWidth - el.offsetWidth - margin);
-    const top = y + 16 + el.offsetHeight > window.innerHeight - margin ? Math.max(margin, y - el.offsetHeight - 8) : y + 16;
-    setPos({ left: Math.max(margin, left), top });
+    const left = x + 12 + el.offsetWidth > window.innerWidth - margin ? x - el.offsetWidth - 12 : x + 12;
+    const top = y + 16 + el.offsetHeight > window.innerHeight - margin ? y - el.offsetHeight - 8 : y + 16;
+    setPos({ left: Math.max(margin, left), top: Math.max(margin, top) });
   }, [x, y, card]);
   return (
     <div ref={ref} className={cx(s.card)} style={pos} role="tooltip">

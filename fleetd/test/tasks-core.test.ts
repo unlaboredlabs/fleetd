@@ -369,7 +369,9 @@ test("ask_lead, brief_read and wait_ci answer a task's own agent; the lead calls
   const task = { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "task" as const, taskId: "T1" } };
   const asked = await leadCall(k.hub, k.t, task, { op: "ask_lead", question: "Which table?" });
   expect(asked.taskId).toBe("T1");
-  expect(k.ports.wakes[0]?.text).toBe("- T1 waiting for an answer: Ask\n  > Which table?");
+  expect(asked.questionId).toBeString();
+  expect(k.ports.wakes[0]?.ask).toEqual({ taskId: "T1", questionId: String(asked.questionId) });
+  expect(k.ports.wakes[0]?.text).toBe(`- T1 waiting for an answer (message_agent with answerTo: "${asked.questionId}"): Ask\n  > Which table?`);
   const brief = await leadCall(k.hub, k.t, task, { op: "brief_read" });
   expect(brief).toEqual({ workstreamId: "W1", title: "Dark mode", next: "Your workstream has no brief yet: your task message is all there is." });
   const lead = { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "lead" as const } };

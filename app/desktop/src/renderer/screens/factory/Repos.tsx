@@ -47,7 +47,7 @@ export function Repos({ rows, projectTitle, projectHref }: ReposProps) {
           </colgroup>
           <thead>
             <tr>
-              {["Repo", "Merged per day", "Order to merged", "Your minutes per PR", "Through fleetd", "Merged, by slice"].map((h, i) => (
+              {["Repo", "Merged per day", "Order to merge", "Your minutes per PR", "Through fleetd", "Merged, by slice"].map((h, i) => (
                 <th key={h} className={cx(i > 0 && i < 5 && s.num)}>
                   <Truncate size="xs" tone="quiet" expand="none">
                     {h}

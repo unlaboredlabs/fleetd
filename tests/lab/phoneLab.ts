@@ -17,6 +17,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { callToolWith, check, descendants, fleetdCommand, ok } from "./harness.ts";
 import { seedReviewExamples } from "./factory/reviewExamples.ts";
+import { seedFactoryOutput } from "./factory/outputExamples.ts";
 import { seedAgentMessages } from "./factory/agentMessages.ts";
 import { MACHINE, withFactory } from "./factory/kit.ts";
 
@@ -157,7 +158,7 @@ const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], mu
  * so screen checks can select a PR waiting behind other work and exercise real `pr_priority` mark/remove.
  * No live GitHub repo is touched.
  */
-const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstreamId: string) => {
+const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstreamId: string, projects: Ref[]) => {
   const hubDb = path.join(f.dir, "hub", "hub.sqlite");
   check(fs.existsSync(hubDb), `seedQueue: expected existing hub database at ${hubDb}`);
   const db = new DatabaseSync(hubDb);
@@ -204,6 +205,9 @@ const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstre
     }
     db.exec("BEGIN IMMEDIATE");
     seedReviewExamples(db, f, workstreamId, repo);
+    if (process.argv.includes("--screen-check")) {
+      projects.forEach((ref, index) => seedFactoryOutput(db, ref, PROJECTS[index]!.title));
+    }
     db.exec("COMMIT");
   } finally {
     db.close();
@@ -331,7 +335,7 @@ await withFactory(
       // What inventory's agents wrote to each other, with every outcome, for the DM views.
       await seedAgentMessages(f);
       await seedWaits(f, must);
-      seedQueue(f, workstreamId);
+      seedQueue(f, workstreamId, seeded);
 
       const refs = [...seeded];
       if (BUSY_MS > 0) {

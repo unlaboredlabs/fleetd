@@ -91,6 +91,7 @@ const storedOf = (db: Database, row: Row): StoredTask => ({
 
 function write(db: Database, stored: StoredTask): void {
   const t = stored.task;
+  if (t.state === "cancelled") db.query("DELETE FROM task_questions WHERE task_id = ?").run(t.taskId);
   for (const r of [...(t.previousThreads ?? []), ...(t.threadRef ? [t.threadRef] : [])]) {
     db.query("INSERT OR IGNORE INTO task_threads (machine_id, thread_id, n) VALUES (?, ?, ?)").run(r.machineId, r.threadId, numberOf(t.taskId));
   }

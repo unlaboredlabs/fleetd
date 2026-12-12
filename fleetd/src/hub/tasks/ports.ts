@@ -118,8 +118,8 @@ export type TaskHooks = {
   reviews?: { isReviewer(taskId: TaskId): boolean; openBlocking(prUrl: string): string };
   /** hub/steer: a steer held for the task's next run, putting one back, and the steers a cut run never ran. */
   steer?: {
-    takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string): HeldSteer | undefined;
-    rehold(id: string): void;
+    takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string | { runId: string }): HeldSteer | undefined;
+    rehold(id: string, failure?: string): void;
     holdUnrun(taskId: TaskId, runId: string): string[];
     /** A message from one task to another, as `agent_message` sends it. */
     tell(from: Task, to: TaskId, text: string): Promise<void>;
@@ -199,7 +199,7 @@ export interface TaskPorts {
    */
   climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
-  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string, workstreamId?: WorkstreamId): void;
+  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string, workstreamId?: WorkstreamId, ask?: { taskId: TaskId; questionId: string }): void;
   /** A helper's answer to its writer, as a message from it (tasks/helpers.ts); absent, the lead is woken with it. */
   tellWriter?(helper: Task, writer: TaskId, text: string): Promise<void>;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
@@ -226,8 +226,8 @@ export interface TaskPorts {
   usageGate(machineId: MachineId, account: string | undefined): string | undefined;
   /** The parking a `thread.usage_limited` event describes, as usage keeps it. */
   parkedOf(event: HubEvent): UsageParked | undefined;
-  takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string): HeldSteer | undefined;
-  rehold(id: string): void;
+  takeHeld(taskId: TaskId, thread: ThreadRef, clientRequestId: string | { runId: string }): HeldSteer | undefined;
+  rehold(id: string, failure?: string): void;
   holdUnrun(taskId: TaskId, runId: string): string[];
   /** The work area. */
   work(): WorkArea | undefined;
@@ -337,6 +337,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           {
             ...(workspace ? { workspace } : {}),
             role: "worker",
+            ...(request.steer ? { steer: request.steer } : {}),
             ...(assigned ? { exactReview: true as const, model: [assigned.model, assigned.effort] as [string, Reviewer["effort"]] } : {}),
             mcpRole: request.kind === "write" ? "writer" : "reviewer",
             ...(request.orderId !== undefined ? { orderId: request.orderId } : {}),
@@ -496,8 +497,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       if (steer === undefined) throw new Error("the steer area isn't started");
       await steer.tell(helper, writer, text);
     },
-    wake: (r, kind, text, fold, workstreamId) =>
-      leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}), ...(workstreamId ? { workstreamId } : {}) }),
+    wake: (r, kind, text, fold, workstreamId, ask) =>
+      leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(ask ? { ask } : {}), ...(fold !== undefined ? { fold } : {}), ...(workstreamId ? { workstreamId } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
       const model = modelOf(hub, r, profile);
@@ -554,7 +555,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       return own && own.since === parked.since && own.checkAt !== undefined ? { ...parked, checkAt: own.checkAt } : parked;
     },
     takeHeld: (taskId, thread, id) => hooks().steer?.takeHeld(taskId, thread, id),
-    rehold: (id) => hooks().steer?.rehold(id),
+    rehold: (id, failure) => hooks().steer?.rehold(id, failure),
     holdUnrun: (taskId, run) => hooks().steer?.holdUnrun(taskId, run) ?? [],
     work: () => work(hub),
   };

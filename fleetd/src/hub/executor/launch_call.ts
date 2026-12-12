@@ -36,6 +36,8 @@ export type LaunchInput = {
 export type LaunchOptions = {
   /** A lead launch takes its model and speed from the same snapshot as its prompt, even across a profile edit. */
   leadChoice?: Chosen;
+  /** The receipt tag for held messages in a fresh worker's prompt. */
+  steer?: SessionLaunch["steer"];
   /** Default: the project root. */
   workspace?: SessionWorkspace;
   role?: SessionRole;
@@ -93,11 +95,15 @@ export type LaunchGot = {
 /** The first run of this launch; subsequent sends use `sendRunId`. */
 export const launchRunId = (machine: MachineId, request: string) => uuidFrom(`run\n${machine}\n${request}`);
 
+/** Shared with the task handoff so its tags are bound before a fast node can send a receipt. */
+export function launchIds(machineId: MachineId, clientRequestId: string) {
+  return { sessionId: uuidFrom(`session\n${machineId}\n${clientRequestId}`), runId: launchRunId(machineId, clientRequestId) };
+}
+
 /** The node's `launch` call (`session_start`) for `input` on `m`, from what the launch read (`got`). */
 export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOptions, got: LaunchGot): SessionLaunch {
   const { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt } = got;
-  const seed = `${m}\n${input.clientRequestId}`;
-  const sessionId = uuidFrom(`session\n${seed}`);
+  const { sessionId, runId } = launchIds(m, input.clientRequestId);
   const model = options.model?.[0] ?? chosen?.model;
   const effort = options.model?.[1] ?? chosen?.effort;
   // A speed is the pick's: a launch on a model of its own (the approval checker's) runs at Standard, never at a paid
@@ -125,7 +131,8 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(input.ahead ? { ahead: true } : {}),
     ...(input.restore ? { restore: true as const } : {}),
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-    runId: launchRunId(m, input.clientRequestId),
+    runId,
+    ...(options.steer ? { steer: options.steer } : {}),
     allowedTools: options.onlyTools ?? rules.allow,
     disallowedTools: rules.deny,
     ...(options.onlyTools !== undefined ? { allowedOnly: true } : {}),

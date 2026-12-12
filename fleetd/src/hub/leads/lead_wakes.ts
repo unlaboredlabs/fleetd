@@ -17,6 +17,7 @@ import { bindInput, localOrder, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
+import { incidentStalls } from "./incident.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
 import { proofOn } from "./steps.ts";
@@ -261,7 +262,13 @@ export class LeadWakes {
       ...(agents ? { agents } : {}),
       ...(idle === undefined ? {} : { idle }),
       ...(usage === undefined ? {} : { usage }),
-      stalled: stalledLines(this.hub.db, r, workstreams, requests, nowMs(this.hub.clock)),
+      stalled: (() => {
+        const at = nowMs(this.hub.clock);
+        // An incident says its own stall, sooner and with its step: no second line for it.
+        const incidents = incidentStalls(this.hub.db, workstreams, requests, at);
+        const rest = workstreams.filter((w) => !incidents.some((s) => s.workstreamId === w.workstreamId));
+        return [...incidents.map((s) => s.line), ...stalledLines(this.hub.db, r, rest, requests, at)];
+      })(),
       ...(tasks ? { tasks } : {}),
       ...(() => {
         const train = hooks.trainLines?.(r, since);
@@ -361,7 +368,7 @@ export class LeadWakes {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
-        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
+        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
       if (continuations.length) input = { kind: "background", continuations };
     }
     // A lead due a fresh session gets its events in the first message of a fresh session.

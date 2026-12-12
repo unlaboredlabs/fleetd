@@ -323,12 +323,24 @@ function AgentRow({ agent, ...rest }: { agent: LiveAgent } & ComponentProps<"a">
             {row.title}
           </Truncate>
         </span>
-        <span className={s.role}>{model}</span>
+        <ModelLabel text={model} />
         <span className={s.doing}>
           <ActivityLine line={line} />
         </span>
       </a>
     </Tooltip>
+  );
+}
+
+/** The model and its level at the row's end: a long name is cut, never the level after it (" · high"). */
+function ModelLabel({ text }: { text: string | undefined }) {
+  const cut = text?.lastIndexOf(" · ") ?? -1;
+  return (
+    <span className={s.role}>
+      <span className={s.roleName}>{text === undefined || cut < 0 ? text : text.slice(0, cut)}</span>
+      {/* A flex item drops a leading space: the gap before "·" is a no-break one. */}
+      {text === undefined || cut < 0 ? null : <span className={s.roleLevel}>{`\u00a0${text.slice(cut + 1)}`}</span>}
+    </span>
   );
 }
 

@@ -171,6 +171,10 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
       }
     }
     context.push(`Done when: ${input.doneWhen ?? ""}`);
+    if (brief.incident) {
+      context.push(`Urgent incident, owned by your lead until its retry succeeds. Reported: ${oneLine(brief.incident.report, 2000)}`);
+      context.push(`Recovery is proven only by this retry succeeding, never by a merge, a deploy or a reply: ${oneLine(brief.incident.retry, 2000)}`);
+    }
     context.push(...stepsLines(brief));
   }
   if (input.decisions.length > 0) {
@@ -301,8 +305,8 @@ export const taskPrSkippedLines = (taskId: string, why: string) => renderEvent({
 export const taskPrLines = (taskId: string, prUrl: string) => renderEvent({ kind: "agent_pr", task: taskId, prUrl });
 
 /** The lead's event line for a task waiting on input: its question, inline. */
-export const taskWaitingLines = (taskId: string, title: string, question: string) =>
-  renderEvent({ kind: "agent_waiting", task: taskId, title, question });
+export const taskWaitingLines = (taskId: string, title: string, question: string, questionId?: string) =>
+  renderEvent({ kind: "agent_waiting", task: taskId, title, question, ...(questionId ? { questionId } : {}) });
 
 /** A done task's armed Monitors, off its thread: their descriptions (none from an older node) and the latest deadline. */
 export type MonitorWait = { watching: string[]; until: string };

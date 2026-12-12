@@ -517,6 +517,7 @@ export class SessionService {
   #active = new Set<string>();
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
+  #removing = new Set<string>();
   /** What a start's `#spec` left out of its MCP servers, for the note its `#spawn` sends ahead (../mcp_reach.ts). */
   #mcpSkipped = new Map<string, string>();
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
@@ -714,13 +715,18 @@ export class SessionService {
     return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
   }
 
+  #keepUnsent(c: Change, run: RunInfo, text: string): void {
+    const local = c.row.local;
+    const prior = local.unsent?.length ? local.unsentRunIds : [];
+    local.unsentRunIds = !prior || run.carriedRunIds === null ? null : [...prior, ...(run.carriedRunIds ?? []), run.id];
+    (local.unsent ??= []).push(text);
+    c.steers.hold(run.id);
+  }
+
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
     const text = this.#unreadInput(id, run.id);
-    if (text) {
-      c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
-      c.steers.hold(run.id);
-    }
+    if (text) this.#keepUnsent(c, run, text);
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -1602,7 +1608,10 @@ export class SessionService {
       row.local.setupPending = true;
     }
     // Started ahead of its first turn: no run, and claude gets the prompt with the first send.
-    if (launch.ahead) row.local.unsent = [prompt];
+    if (launch.ahead) {
+      row.local.unsent = [prompt];
+      row.local.unsentRunIds = [];
+    }
     if (launch.restore) {
       const file = claude.sessionFile(row.local.configDir, cwd, id);
       if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
@@ -1629,11 +1638,12 @@ export class SessionService {
           .finally(() => this.#ahead.delete(id));
       }
       stages.done("ahead");
-    } else if (plan) {
+    } else if (plan && !launch.steer) {
       if (this.#recordRun(id, launch.runId, prompt)) this.#setUpThenSend(id, launch.runId, prompt, "plain", plan);
       stages.done("setup queued");
     } else {
-      await this.#beginRun(id, launch.runId, prompt, "plain");
+      // A tagged handoff goes through the normal receipt path, including any setup still due.
+      await this.#beginRun(id, launch.runId, prompt, "plain", launch.steer);
       stages.done("run");
     }
     stages.end();
@@ -1657,19 +1667,22 @@ export class SessionService {
     return this.update(id, (c) => {
       if (c.runs.some((r) => r.id === runId)) return false;
       const queued = c.runs.some((r) => isActive(r.status));
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
+      const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       return true;
     });
   }
 
   async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }): Promise<{ queued: boolean; differentText?: true }> {
+    if (this.#removing.has(id)) throw invalid(`session ${id} is waiting for worktree removal; retry the send after removal finishes`);
     if (this.store.session(id)?.local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     const recorded = this.update(id, (c): { again: boolean } | { queued: boolean } => {
       const known = c.runs.find((r) => r.id === runId);
       if (known) return { again: known.status === "queued" };
       const queued = c.runs.some((r) => isActive(r.status));
-      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at });
+      const track = c.row.local.role === "lead" || c.row.local.role === "assistant";
+      c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
@@ -1847,10 +1860,7 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls !== "sandbox") return;
-        if (text) {
-          c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
-          c.steers.hold(run.id);
-        }
+        if (text) this.#keepUnsent(c, run, text);
         if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
@@ -1874,6 +1884,15 @@ export class SessionService {
     const unsent = this.store.session(id)?.local.unsent ?? [];
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
+    // Record provenance before handoff: a replacement node can adopt the host immediately after send.
+    if (unsent.length) {
+      this.update(id, (c) => {
+        const run = c.runs.find((r) => r.id === runId);
+        if (!run) throw notFound(`no run ${runId}`);
+        const prior = c.row.local.unsentRunIds;
+        run.carriedRunIds = !prior || run.carriedRunIds === null ? null : [...new Set([...prior, ...(run.carriedRunIds ?? [])])];
+      });
+    }
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
     if (unsent.length) {
       this.update(id, (c) => {
@@ -1881,6 +1900,7 @@ export class SessionService {
         const text = [...unsent, command.Send.text].join("\n\n");
         c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
         delete c.row.local.unsent;
+        delete c.row.local.unsentRunIds;
       });
     }
   }
@@ -2052,7 +2072,10 @@ export class SessionService {
     }
     stages.end();
     if (ahead && note) {
-      this.update(id, (c) => void (c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])]));
+      this.update(id, (c) => {
+        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
+        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
+      });
       return [live, undefined];
     }
     return [live, note];
@@ -3541,6 +3564,26 @@ export class SessionService {
   }
 
   async #stop(id: string, removeWorktree: boolean, why = "stopped", superseded = false): Promise<SessionOutput> {
+    if (!removeWorktree) return this.#stopSession(id, false, why, superseded);
+    if (this.#removing.has(id)) throw invalid(`session ${id} already has a worktree removal in progress`);
+    this.#removing.add(id);
+    try {
+      return await this.#stopSession(id, true, why, superseded);
+    } finally {
+      this.#removing.delete(id);
+    }
+  }
+
+  async #stopSession(id: string, removeWorktree: boolean, why: string, superseded: boolean): Promise<SessionOutput> {
+    // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
+    // or a pending recovery wake, and check again after waiting for the agent to exit.
+    const checkRemoval = () => {
+      if (!removeWorktree) return;
+      if (this.#settingUp.has(id) || this.store.runs(id).some((r) => isActive(r.status)))
+        throw invalid(`session ${id} not removed: it has an active run`);
+      if (this.#held.includes(id)) throw invalid(`session ${id} not removed: a Monitor wake is pending`);
+    };
+    checkRemoval();
     // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
     this.#held = this.#held.filter((h) => h !== id);
     // A run still in its worktree's setup ends with it: its command is killed and no claude starts.
@@ -3552,7 +3595,6 @@ export class SessionService {
       });
       await Promise.race([settingUp, Bun.sleep(EXIT_WAIT_MS)]);
     }
-    if (removeWorktree && this.store.runs(id).some((r) => isActive(r.status))) return { kind: "done" };
     const row = this.#session(id);
     // A Monitor of its own may still continue the task there: its worktree and scratch stay, and the hub's removal is
     // tried again by the nightly sweep, long after any Monitor's deadline.
@@ -3611,6 +3653,7 @@ export class SessionService {
       if (removeWorktree && row.local.baseRef) throw invalid(`${row.local.cwd} not removed: a share link keeps its session's dev server running from it`);
       return { kind: "done" };
     }
+    checkRemoval();
     // A session's scratch goes with its worktree, or with its process when it has none.
     if (removeWorktree || !row.local.baseRef) await rm(join(this.home, "tmp", scratchName(scratchOwner(row))), { recursive: true, force: true });
     if (removeWorktree && row.local.baseRef) {
