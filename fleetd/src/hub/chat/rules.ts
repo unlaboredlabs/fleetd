@@ -25,6 +25,7 @@ import type {
   WorktreesKept,
 } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
+import { parts as split } from "./parts.ts";
 
 export const CHAT_TEXT_MAX = 100_000;
 export const CHAT_PAGE_MAX = 100;
@@ -142,8 +143,12 @@ export function serialize(m: ChatMessage): string {
 
 export const parse = (data: string) => JSON.parse(data) as ChatMessage;
 
-/** Older callers and unsplit messages supply only the text. */
-export const asksQuestion = (text: string, parts?: ChatMessage["parts"]) => questionParts(text, parts).length > 0;
+/** The hosted waiting list can supply just the text. Recover any fences there so a block beside
+ * a question doesn't hide it, and examples in code don't become questions. */
+export function asksQuestion(text: string, parts?: ChatMessage["parts"]): boolean {
+  if (!parts && (text.includes("```") || text.includes("~~~"))) parts = split(text);
+  return questionParts(text, parts).length > 0;
+}
 
 export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");
 
