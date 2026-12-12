@@ -30,7 +30,8 @@ export type CodexOptions = {
 };
 
 type Wire = Record<string, any>;
-type Send = { runId: string; input: Wire[]; steer: boolean; instructions: boolean; sent?: boolean };
+const MAX_PASSES = 3;
+type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; instructions: boolean; sent?: boolean };
 type Request = { method: string; send?: Send; turn?: Turn };
 type Turn = {
   id?: string;
@@ -45,6 +46,7 @@ type Turn = {
   superseded?: string;
   interruptSent?: boolean;
   awaitingInstructions?: boolean;
+  fairWake?: boolean;
   failure?: RunFailure;
   retries: number;
   messages: number;
@@ -66,6 +68,8 @@ export class CodexDriver {
   #closed?: RunFailure;
   #stopping = false;
   #stderr = "";
+  #started = false;
+  #passed: number;
   #history?: string;
   #saved = false;
   #lastUsage?: Wire;
@@ -75,7 +79,9 @@ export class CodexDriver {
     readonly resumeId: string | undefined,
     readonly keep: (threadId: string) => void,
     sessionId: string,
+    readonly passes?: { previous: number; keep: (count: number) => void },
   ) {
+    this.#passed = passes?.previous ?? 0;
     this.#spans = new SpanBuilder(sessionId);
     if (!resumeId) this.#history = spec.history;
     this.#model = spec.model.replace(/^openai\//, "");
@@ -120,8 +126,8 @@ export class CodexDriver {
     const turn = this.#turn;
     // instructionUpdate() travels in the user input, including on host-local Monitor wakes.
     // This marker only preserves ordering; it never grants text developer authority.
-    const instructions = /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(text);
-    this.#waiting.push({ runId, input, steer: mode === "boundary", instructions });
+    const instructions = text === "/compact" || /^## Custom instructions from the human \(replace all earlier custom instructions/m.test(text);
+    this.#waiting.push({ runId, input, mode, steer: mode === "boundary", instructions });
     if (turn) {
       out.events.push({ Queued: { run_id: runId } });
       if (mode === "now" && !turn.cancelled) {
@@ -140,17 +146,39 @@ export class CodexDriver {
     return { runId, tools: new CodexTools(runId, this.spec, this.#spans), done: new Set(), phases: new Map(), usage: new CodexUsage(this.#lastUsage), messages: 0, retries: 0 };
   }
 
+  // If a steer missed the active turn, give it the next turn ahead of ordinary wakes. Never
+  // overtake a brief or an instruction change, or pass the oldest wake more than three times.
+  #takeNext() {
+    let next = 0;
+    if (this.#started && (this.#passed < MAX_PASSES || this.#waiting.some((w) => w.mode === "now"))) {
+      const first = this.#waiting.findIndex((w) => w.mode !== "plain" || w.instructions);
+      if (first > 0) next = first;
+    }
+    if (this.#started) this.#passed = next > 0 ? this.#passed + 1 : 0;
+    return this.#waiting.splice(next, 1)[0];
+  }
+
   #next(now: Now, out: Out): void {
     if (this.#closed) {
       if (this.#waiting.length) out.close = true;
+      if (this.#closed.message === CLOSED_TEXT && this.#waiting.length) {
+        // The node resends in failure order. Select the replacement's initial prompt here.
+        const first = this.#takeNext()!;
+        if (this.#passed) this.passes?.keep(this.#passed);
+        this.#waiting.unshift(first);
+      }
       for (const w of this.#waiting.splice(0)) this.#ended(w.runId, { Failed: this.#closed }, now, out);
       return;
     }
     if (!this.#thread || this.#stopping) return;
     const turn = this.#turn;
     if (turn) {
-      if (!turn.id || turn.cancelled || turn.awaitingInstructions) return;
+      if (!turn.id || turn.cancelled || turn.awaitingInstructions || turn.fairWake) return;
+      let passes = this.#passed;
+      let bypass = false;
       for (const w of this.#waiting) {
+        if (w.mode === "plain") bypass = true;
+        else if (!w.steer || (bypass && ++passes > MAX_PASSES)) break;
         if (w.steer && !w.sent) {
           w.sent = true;
           this.#request(out, "turn/steer", { threadId: this.#thread, expectedTurnId: turn.id, clientUserMessageId: w.runId, input: w.input }, w);
@@ -160,10 +188,14 @@ export class CodexDriver {
       }
       return;
     }
-    const w = this.#waiting.shift();
+    const waited = this.#passed >= MAX_PASSES;
+    const w = this.#takeNext();
     if (!w) return;
+    this.#started = true;
     this.#turn = this.#begin(w.runId, now, out);
     this.#turn.awaitingInstructions = w.instructions;
+    // Give a wake that has already yielded three times a complete turn, not an immediate steer.
+    this.#turn.fairWake = waited && w.mode === "plain";
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
     // application context is emitted as a developer update when changed, including on resume.
     // Use the launch verified against the thread, after all saved memory. A new approved
@@ -394,6 +426,7 @@ export class CodexDriver {
       if (item.clientId === turn.runId) this.#history = undefined;
       const index = this.#waiting.findIndex((w) => w.sent && w.runId === item.clientId);
       if (index !== -1) {
+        if (index > 0) this.#passed++;
         const [w] = this.#waiting.splice(index, 1);
         // Codex delivered the steer at a model boundary. Close the previous run's usage and
         // tools there; the thread and turn id remain the same for interrupts and later steers.
@@ -454,7 +487,7 @@ export class CodexDriver {
     if (turn.cancelled) outcome = turn.failure ? { Failed: turn.failure } : turn.superseded ? { Superseded: { by: turn.superseded } } : "Interrupted";
     this.#ended(turn.runId, outcome, now, out, turn);
     this.#turn = undefined;
-    // A missed steer falls back to FIFO. One still held behind an update has not been tried.
+    // A missed steer gets its own turn. One still held behind an update has not been tried.
     for (const w of this.#waiting) if (w.sent) w.sent = w.steer = false;
     this.#next(now, out);
   }

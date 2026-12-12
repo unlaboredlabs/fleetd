@@ -21,7 +21,7 @@ import { nowIso } from "../../util.ts";
 import { dedupe, signal, type Proc } from "../procs.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
 import type { PermissionDecision, SendMode } from "../../../shared/sessions.ts";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { decodeLine } from "./protocol.ts";
@@ -215,7 +215,20 @@ function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string): D
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  return new CodexDriver(spec, resume, (id) => writeAtomic(spec.stateFile, id), sessionId);
+  // A replacement process takes over the same queue. Consume its pass count once so an
+  // unrelated cold resume doesn't inherit it.
+  const passesFile = `${spec.stateFile}.passes`;
+  let previous = 0;
+  try {
+    previous = Number(readFileSync(passesFile, "utf8")) || 0;
+    unlinkSync(passesFile);
+  } catch {}
+  return new CodexDriver(spec, resume, (id) => writeAtomic(spec.stateFile, id), sessionId, {
+    previous,
+    keep: (count) => {
+      try { writeAtomic(passesFile, String(count)); } catch { warn("could not carry the wake queue's pass count to the replacement Codex"); }
+    },
+  });
 }
 
 /** Starts the agent as `program args…` with this process's environment and working directory, `marker` set on it, and

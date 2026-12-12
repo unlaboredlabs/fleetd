@@ -61,7 +61,7 @@ export function lineOrder(t: Train, repo: string, ready: Change[]): Change[] {
  * here (`start`); the others wait, saying why. True when it took or settled one.
  */
 export async function laneNext(t: Train, repo: string): Promise<boolean> {
-  const ready = t.records.inTrain(repo, ["reviewing", "ready"]).filter((c) => c.state === "ready" || batch.rereviewing(t, c) || batch.urgentReviewing(t, c));
+  const ready = t.records.inTrain(repo, ["reviewing", "ready"]).filter((c) => c.state === "ready" || batch.rereviewing(t, c));
   const busy = t.lanes.of(repo);
   const [cands, settled] = await batch.candidates(
     t,
@@ -72,8 +72,8 @@ export async function laneNext(t: Train, repo: string): Promise<boolean> {
   let took = false;
   for (const c of cands) {
     const cap = ciAtOnce(await repoChecks(t, repo, c.pull.base.ref));
-    // A red base's fix or an urgent PR goes past the limit, while no other fix is in CI.
-    const past = c.change.urgent === true || (fixesRed(t, c.change) && ![...busy].some((id) => fixing(t, id)));
+    // Only a red base's fix goes past the limit, while no other fix is in CI.
+    const past = fixesRed(t, c.change) && ![...busy].some((id) => fixing(t, id));
     if (busy.size >= cap && !past) {
       waits(t, c.change, lanesFull(cap));
       continue;

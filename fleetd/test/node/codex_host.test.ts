@@ -13,9 +13,9 @@ const final = { type: "agentMessage", id: "msg", phase: "final_answer", text: "a
 const usage = { totalTokens: 110, inputTokens: 100, cachedInputTokens: 75, cacheWriteInputTokens: 2, outputTokens: 10, reasoningOutputTokens: 6 };
 const threadUsage = (n: number) => ({ tokenUsage: { last: usage, total: Object.fromEntries(Object.entries(usage).map(([k, v]) => [k, v * n])) } });
 
-function session(options: Partial<CodexOptions> = {}, resume?: string) {
+function session(options: Partial<CodexOptions> = {}, resume?: string, passes?: ConstructorParameters<typeof CodexDriver>[4]) {
   const kept: string[] = [];
-  const driver = new CodexDriver({ ...spec, ...options }, resume, (id) => kept.push(id), "sess");
+  const driver = new CodexDriver({ ...spec, ...options }, resume, (id) => kept.push(id), "sess", passes);
   const events: Wire[] = [];
   const requests: Wire[] = [];
   function take(out: AcpOut | undefined) {
@@ -329,11 +329,9 @@ test("a human steer jumps routine wakes but cannot pass an instruction replaceme
   s.take(s.driver.send("wake", replacement, "plain"));
   expect(s.send("second human", "boundary")?.replies).toEqual([]);
   s.finish("completed", [final]);
-  expect(s.requests.at(-1)?.params.clientUserMessageId).toBe("routine");
-  s.line({ id: 5, result: { turn: { id: "routine" } } });
-  s.event("turn/completed", { turnId: "routine", turn: { id: "routine", status: "completed", items: [final] } });
+  // A replacement in a wake goes before the new question, ahead of routine wakes.
   expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "wake", input: [{ text: replacement }] } });
-  s.line({ id: 6, result: { turn: { id: "wake" } } });
+  s.line({ id: 5, result: { turn: { id: "wake" } } });
   expect(s.requests.at(-1)?.method).toBe("turn/start");
   s.event("item/completed", { turnId: "wake", item: { type: "userMessage", clientId: "wake", id: "second" } });
   expect(s.requests.at(-1)).toMatchObject({ method: "turn/steer", params: { clientUserMessageId: "second human", expectedTurnId: "wake" } });
@@ -353,5 +351,39 @@ test("an instruction-bearing steer releases later messages on actual delivery, n
       s.finish("completed", [final]);
       expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "edit" } });
     }
+  }
+});
+
+
+test("busy Codex starts missed steers before old wakes, with a bound on passes and no duplicated run", () => {
+  const s = session();
+  s.start();
+  for (const id of ["wake1", "wake2"]) s.send(id);
+  for (const id of ["person1", "person2", "person3", "person4"]) s.send(id, "boundary");
+  expect(s.requests.filter((r) => r.method === "turn/steer").map((r) => r.params.clientUserMessageId)).toEqual(["person1", "person2", "person3"]);
+  // The old turn finished before Codex accepted any of the steers.
+  s.finish("completed", [final]);
+  const order = ["person1", "person2", "person3", "wake1", "person4", "wake2"];
+  for (const id of order) {
+    const next = s.requests.at(-1)!;
+    expect(next).toMatchObject({ method: "turn/start", params: { clientUserMessageId: id } });
+    s.line({ id: next.id, result: { turn: { id } } });
+    if (id === "wake1") expect(s.requests.at(-1)?.method).toBe("turn/start");
+    s.event("turn/completed", { turnId: id, turn: { id, status: "completed", items: [final] } });
+  }
+  expect(s.ends().map((end) => end.run_id)).toEqual(["one", ...order]);
+  expect(s.driver.hasOpenRun()).toBe(false);
+});
+
+test("a replacement Codex receives the right first retry and keeps the remaining wake budget", () => {
+  const handoff = { previous: 0, keep(count: number) { this.previous = count; } };
+  for (const first of ["person", "person", "person", "wake"]) {
+    const s = session({}, undefined, handoff);
+    s.start();
+    s.send("wake");
+    s.send("person", "boundary");
+    s.event("item/started", { item: { type: "collabAgentToolCall", id: "blocked" } });
+    s.finish("interrupted");
+    expect(s.ends().map((end) => end.run_id)).toEqual(["one", first, first === "person" ? "wake" : "person"]);
   }
 });
