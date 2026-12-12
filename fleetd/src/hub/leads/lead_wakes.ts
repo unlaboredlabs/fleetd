@@ -11,6 +11,9 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "./digest.ts";
 import { renderEvent } from "./events.ts";
+import { taskOrder } from "../chat/about.ts";
+import { sendRunId } from "../executor/sessions.ts";
+import { bindInput, localOrder, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf } from "./records.ts";
@@ -125,17 +128,17 @@ const refOf = (key: string): ProjectRef => {
 /** A wake's request id, which names its run on the node: `at` is the wake's `lastWakeAt`. */
 export const wakeRequestId = (r: ProjectRef, sessionGeneration: number, at: string) => `fleetd-wake:${keyOf(r)}:${sessionGeneration}:${at}`;
 
-/** The orders a wake serves: an intent's, and any `W<n>` a line names or whose task `T<n>` it names. */
-function triggerWorkstreams(triggers: Trigger[], taskOrder: (t: string) => string | undefined): string[] {
-  const out: string[] = [];
+/** Local notification hints for older line producers. Rendered references are never inputs to bindInput. */
+function displayOrders(hub: Hub, r: ProjectRef, triggers: Trigger[], explicit: string[]): string[] {
+  const orders = new Set(explicit);
   for (const t of triggers) {
-    const found =
-      t.kind === "intent"
-        ? [t.workstreamId]
-        : [...t.text.matchAll(/\b[WT][1-9][0-9]*\b/g)].flatMap((m) => (m[0].startsWith("T") ? (taskOrder(m[0]) ?? []) : [m[0]]));
-    for (const w of found) if (!out.includes(w)) out.push(w);
+    if (t.kind !== "line" || t.workstreamId || t.line === "factory") continue;
+    for (const [id] of t.text.matchAll(/\b[WT][1-9][0-9]*\b/g)) {
+      const order = id.startsWith("T") ? taskOrder(hub, id) : id;
+      if (order && localOrder(hub, r, order)) orders.add(order);
+    }
   }
-  return out;
+  return [...orders];
 }
 
 /** Why an archived project's lead takes no turn (lead.rs `refuse_archived`); undefined for any other project. */
@@ -160,7 +163,7 @@ export class LeadWakes {
   /** The idle stretch whose idle line the project's lead was shown: one line per stretch. */
   private readonly idleShown = new Map<string, number>();
   /** A wake to a cold lead, or one whose MCP servers changed, starts a fresh session (set by the leads area). */
-  freshIfDue: (r: ProjectRef, first: string) => Promise<boolean> = async () => false;
+  freshIfDue: (r: ProjectRef, first: string, input: LeadInput) => Promise<boolean> = async () => false;
 
   constructor(
     private readonly hub: Hub,
@@ -340,10 +343,21 @@ export class LeadWakes {
       return;
     }
     const set = prompts(this.hub.db).forThread(thread.machineId, thread.threadId);
+    // A reference in rendered text is only text. A mixed wake carries no standing permission.
+    const named = new Set(triggers.flatMap((t) => t.workstreamId ?? []));
+    const workstreamIds = [...named].filter((id) => localOrder(this.hub, r, id));
+    const order = workstreamIds.length === 1 ? workstreamIds[0] : undefined;
+    let input: LeadInput = { kind: "background" };
+    if (order && triggers.every((t) => t.workstreamId === order && (t.kind === "intent" || t.line === "task_result" || t.line === "task_waiting"))) {
+      input = { kind: "order", workstreamId: order };
+    } else if (triggers.some((t) => t.kind === "line" && (t.line === "unanswered" || t.line === "cut_off"))) {
+      // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either.
+      input = { kind: "unknown" };
+    }
     // A lead due a fresh session gets its events in the first message of a fresh session.
     let fresh = false;
     try {
-      fresh = await this.freshIfDue(r, renderWake(prompts(this.hub.db).current(r), "", triggers));
+      fresh = await this.freshIfDue(r, renderWake(prompts(this.hub.db).current(r), "", triggers), input);
     } catch (error) {
       console.warn(`fresh lead of ${key} not started; resuming it:`, error);
     }
@@ -356,7 +370,9 @@ export class LeadWakes {
       const message = renderWake(set, digest, triggers);
       try {
         // Through the offline write queue, so a wake to an offline machine waits for it instead of being dropped.
-        queued = await wiring.ports.send(thread, message, wakeRequestId(r, lead.sessionGeneration, at));
+        const id = wakeRequestId(r, lead.sessionGeneration, at);
+        bindInput(this.hub, r, thread, sendRunId(thread, id), input);
+        queued = await wiring.ports.send(thread, message, id);
         this.idleSent(r, idleSince);
       } catch (error) {
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
@@ -369,9 +385,7 @@ export class LeadWakes {
     const data: Record<string, unknown> = {
       triggers: triggers.map(triggerKind),
       firstTriggerAt: first,
-      workstreamIds: triggerWorkstreams(triggers, (t) =>
-        this.hub.db.all<{ workstream_id: string }>("SELECT workstream_id FROM tasks WHERE n = ?1", [Number(t.slice(1))])[0]?.workstream_id,
-      ),
+      workstreamIds: displayOrders(this.hub, r, triggers, workstreamIds),
     };
     if (queued) data.queued = true;
     events(this.hub).append({

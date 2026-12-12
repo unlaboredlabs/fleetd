@@ -13,7 +13,7 @@ export type { Requested, RequestedBasis } from "./stored.ts";
 const LOG_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
- * The `created_ms` and person of the earliest human chat message the lead's running turn took in: one written since
+ * Recipient hint only, never for authorization: the earliest human chat message written since
  * the project's lead last ended a run, or the one sent with `now` that interrupted it.
  */
 export function runHuman(db: HubDb, r: ProjectRef, thread: string, nowMs: number): { atMs: number; person?: PersonRef } | undefined {

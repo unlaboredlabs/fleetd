@@ -20,6 +20,7 @@ import type { EventsListOutput, MemoryChange } from "../src/shared/contracts.ts"
 import { FakeApp } from "./fake-app.ts";
 import { insertKey } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { answering } from "./lead-input.ts";
 import { FakePorts, GIB } from "./tasks-kit.ts";
 import { workstream } from "./work-kit.ts";
 
@@ -74,7 +75,8 @@ test("personal changes and Undo stay with their owner on live, replay and Activi
   try {
     const log = events(hub);
     new LeadRecords(hub.db).leadPut({ projectRef, threadId: "lead", startedAt: new Date(hub.clock.now()).toISOString(), sessionGeneration: 1 });
-    chat(hub).add(projectRef, { author: "human", person: ada, delivery: "turn", text: "Update memory" });
+    const { message } = chat(hub).add(projectRef, { author: "human", person: ada, delivery: "turn", text: "Update memory" });
+    answering(hub, projectRef, message);
     const [mine, theirs, reader] = await Promise.all([connect(owner), connect(other), connect(agent)]);
     await Promise.all([mine, theirs, reader].map((app) => until(app, log.head())));
     answer(hub, lead, { op: "remember", scope: "user", topic: "personal-topic", text: personal });

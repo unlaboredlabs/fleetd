@@ -1,6 +1,7 @@
 // Automations (src/hub/automations), after crates/fleetd/src/hub/automations/tests.rs: schedules on a fake clock, runs
 // one at a time, kept webhook calls, the webhook route, the lead's calls and approvals' confirm hooks. Orders open and
 // close through the leads area's own intake.
+import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
@@ -172,6 +173,7 @@ test("a one-time schedule runs once at its time in the person's zone and is done
       .query("INSERT INTO people (person_id, name, role, created_ms, tz) VALUES ('pe_owner1', 'Ada', 'owner', 0, 'America/New_York')")
       .run();
   }
+  chatTurn(hub, PROJECT, { personId: "pe_owner1", name: "Ada" });
   const made = await call(hub, "automation_create", { name: "Call mom", prompt: "Remind them to call mom.", schedule: { at: "2026-10-17T18:00" } });
   const a = made.automation as { automationId: string; schedule: AutomationSchedule; nextRunAt: string; doneAt?: string };
   expect(a.schedule).toEqual({ at: "2026-10-17T18:00", tz: "America/New_York" });
@@ -200,6 +202,8 @@ test("a one-time schedule runs once at its time in the person's zone and is done
 test("only the person marks an automation as their go-ahead, through approvals' hooks", async () => {
   const { hub } = setup();
   start(hub);
+  const owner = { personId: "p-owner", name: "Ola" };
+  chatTurn(hub, PROJECT, owner);
   const made = await call(hub, "automation_create", { name: "Weekly report", prompt: "Every Friday, email the report.", schedule: { cron: "0 9 * * 5", tz: "Europe/Berlin" } });
   const id = (made.automation as { automationId: string }).automationId;
   const confirmed = async () => ((await call(hub, "automation_confirm", { automationId: id })).automation as { confirmed: boolean }).confirmed;
@@ -209,14 +213,15 @@ test("only the person marks an automation as their go-ahead, through approvals' 
   expect(shown?.automationId).toBe(id);
   expect(await hooks.ownAutomation({ ...PROJECT, projectId: "elsewhere" }, id)).toBeUndefined();
   const card = { automationId: id, name: shown!.name, prompt: shown!.prompt, schedule: shown!.schedule, what: "…" };
-  expect(await hooks.automationConfirm(PROJECT, card, "human:desk")).toBe(true);
+  expect(await hooks.automationConfirm(PROJECT, card, "human:desk")).toBe(false);
+  expect(await hooks.automationConfirm(PROJECT, card, "human:desk", owner)).toBe(true);
   expect(await confirmed()).toBe(true);
   // A rename keeps it; a prompt the person never saw unmarks it, and the old card marks nothing.
   await call(hub, "automation_update", { automationId: id, name: "Friday report" });
   expect(await confirmed()).toBe(true);
   await call(hub, "automation_update", { automationId: id, prompt: "Every Friday, email the report to ben." });
   expect(await confirmed()).toBe(false);
-  expect(await hooks.automationConfirm(PROJECT, card, "human:desk")).toBe(false);
+  expect(await hooks.automationConfirm(PROJECT, card, "human:desk", owner)).toBe(false);
   expect(automations(hub).running(PROJECT)).toEqual([]);
 });
 

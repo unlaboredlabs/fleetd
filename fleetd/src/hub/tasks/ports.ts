@@ -197,7 +197,7 @@ export interface TaskPorts {
    */
   climbProfile?(r: ProjectRef, profile: string | undefined): string | undefined;
   /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
-  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
+  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string, workstreamId?: WorkstreamId): void;
   /** A helper's answer to its writer, as a message from it (tasks/helpers.ts); absent, the lead is woken with it. */
   tellWriter?(helper: Task, writer: TaskId, text: string): Promise<void>;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
@@ -488,7 +488,8 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       if (steer === undefined) throw new Error("the steer area isn't started");
       await steer.tell(helper, writer, text);
     },
-    wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
+    wake: (r, kind, text, fold, workstreamId) =>
+      leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}), ...(workstreamId ? { workstreamId } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m, profile) => {
       const model = modelOf(hub, r, profile);

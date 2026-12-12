@@ -2,6 +2,9 @@
 // replies mirrored to both chats, `@person` notifications (event + phone push via relay) with access checks, and
 // preventing leads/agents or free text from forging person mentions.
 import { afterAll, expect, test } from "bun:test";
+import { nodeTurn } from "./lead-input.ts";
+import { uuidFrom } from "../src/hub/executor/index.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { APP_FEATURES } from "../src/hub/app_ws/server.ts";
@@ -59,7 +62,7 @@ async function rig() {
     home.done();
   });
   const { hub, call, device, agent } = kit;
-  const launches: { machineId: string; prompt: string; threadId: string }[] = [];
+  const launches: { machineId: string; prompt: string; threadId: string; run: string }[] = [];
   const sends: { machineId: string; threadId: string; text: string; crid: string }[] = [];
   hub.area(
     "write_queue",
@@ -75,9 +78,9 @@ async function rig() {
   );
   start(hub);
   Object.assign(leadWiring(hub).ports, {
-    launch: async (machineId: string, input: { prompt: string }) => {
+    launch: async (machineId: string, input: { prompt: string; clientRequestId: string }) => {
       const threadId = `lead-${launches.length + 1}`;
-      launches.push({ machineId, prompt: input.prompt, threadId });
+      launches.push({ machineId, prompt: input.prompt, threadId, run: uuidFrom(`run\n${machineId}\n${input.clientRequestId}`) });
       return threadId;
     },
   });
@@ -247,6 +250,7 @@ test("@bot routes to the mentioned bot's lead as the person's own word, carries 
   // 3) runHuman & aboutFor attribute Ledger's turn to Sam, and admin check passes for Sam (owner).
   expect(runHuman(hub.db, LEDGER, ledgerLead!.threadId, clock.now())?.person).toEqual(sam);
   expect(aboutFor(hub, LEDGER, clock.now()).for).toEqual(sam);
+  nodeTurn(hub, ledgerLaunch!, [ledgerLaunch!.run]);
   expect(() => requireLeadForAdmin(hub, LEDGER, "approvals")).not.toThrow();
 
   // Retrying chat_send with the same clientRequestId is idempotent: no duplicate message or send.
@@ -306,6 +310,8 @@ test("@bot routes to the mentioned bot's lead as the person's own word, carries 
     mentions: [{ kind: "bot", machineId: LEDGER.machineId, projectId: LEDGER.projectId }],
   });
   expect(runHuman(hub.db, LEDGER, ledgerLead!.threadId, clock.now())?.person).toEqual(dana);
+  const last = sends.at(-1)!;
+  nodeTurn(hub, last, [sendRunId(last, last.crid)]);
   expect(() => requireLeadForAdmin(hub, LEDGER, "approvals")).toThrow("Only the workspace's owners and admins");
 
   // Unanswered guard: Shop's lead staying (quiet) on a mention message is NOT nagged,

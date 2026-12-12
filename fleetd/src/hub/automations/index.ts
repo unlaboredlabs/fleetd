@@ -130,6 +130,11 @@ export type Start =
 const decode = (data: string) => JSON.parse(data) as Automation;
 const decodeRun = (data: string) => JSON.parse(data) as AutomationRun;
 
+/** Bind the confirmed fields to the order at intake. A rename or a later confirmation of the same version is fine. */
+const revision = (a: Automation) => new Bun.CryptoHasher("sha256")
+  .update(JSON.stringify([a.automationId, a.prompt, a.schedule?.cron, a.schedule?.at, a.schedule?.tz]))
+  .digest("hex");
+
 const notFound = (id: string) => new ToolError("not_found", `There is no automation ${id}.`, "automation_list shows the bot's automations.");
 
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -398,8 +403,16 @@ export class Automations {
   }
 
   /** The project's automations with a run whose order is open now. */
-  running(r: ProjectRef): Automation[] {
-    return this.list(r).filter((a) => this.active(a.automationId) !== undefined);
+  running(r: ProjectRef, workstreamId?: string): Automation[] {
+    const dispatched = workstreamId === undefined ? undefined : this.hub.db.all<{ automation_revision: string | null }>(
+      "SELECT automation_revision FROM workstreams WHERE n = ? AND machine_id = ? AND project_id = ?",
+      [Number(workstreamId.slice(1)), r.machineId, r.projectId],
+    )[0]?.automation_revision;
+    return this.list(r).filter((a) => {
+      if (workstreamId !== undefined && dispatched !== revision(a)) return false;
+      const run = this.active(a.automationId);
+      return run !== undefined && (workstreamId === undefined || run.workstreamId === workstreamId);
+    });
   }
 
   /** Newest first, at most `limit`. */
@@ -765,6 +778,7 @@ export class Automations {
       text: orderText(a, run, payload),
       clientRequestId: run.runId,
       channel: "automation",
+      automationRevision: revision(a),
       by: `automation:${a.automationId}`,
     });
     const out: AutomationRun =
@@ -947,6 +961,7 @@ export class Automations {
       text: queuedOrderText(a, runs),
       clientRequestId: first.runId,
       channel: "automation",
+      automationRevision: revision(a),
       by: `automation:${a.automationId}`,
     });
     const n = runs.length;
@@ -1065,7 +1080,7 @@ export class Automations {
     if (w === undefined) return;
     let lead: string;
     try {
-      const started = await leads(this.hub).autoStart(a.projectRef);
+      const started = await leads(this.hub).autoStart(a.projectRef, undefined, { kind: "order", workstreamId: w });
       lead =
         started.kind === "running" ? "the lead has it" : started.kind === "started" ? "the lead started with it" : `it waits for the lead: ${started.message}`;
     } catch (error) {
