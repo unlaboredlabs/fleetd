@@ -62,9 +62,10 @@ import { unshown as unshownBlocks } from "./parts.ts";
 import type { Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
-import { forLead, stopLine } from "./lead_text.ts";
+import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
-import { stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
+import { interruptedLeft, interrupting, stillUnanswered, unanswered, unansweredLater } from "./unanswered.ts";
+import { answerQuote } from "./answers.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -756,7 +757,15 @@ async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: Chat
   const files = (await filesOf(hub, r, message, thread.machineId)) + skillsOf(hub, r, message);
   if (leads(hub).records.handingOff(r)) throw new ToolError("failed", "The lead is switching models.");
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
-  const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
+  const writer = writerName(hub.db, message.person);
+  // Send Now may stop the turn on the person's earlier asks: kept open, and the lead told which, to say what becomes of each.
+  const cut = now ? interrupting(hub, r, thread, message) : [];
+  const aside = cut.map((m) => {
+    const by = writerName(hub.db, m.person);
+    return { messageId: m.messageId, quote: answerQuote(m), ...(m.person?.personId === message.person?.personId ? {} : { writer: by }) };
+  });
+  const told = aside.length > 0 ? `${files}\n\n${interruptedLine(aside)}` : files;
+  const text = forLead(set, message, replied(hub, message), told, writer, when(hub, message));
   const out = await writeQueue(hub).send(thread, text, id, undefined, { mode: now ? "now" : mode });
   return out.queued;
 }
@@ -1230,6 +1239,11 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
       else if (unanswered(hub, r, thread, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
+    }
+    try {
+      interruptedLeft(hub, r);
+    } catch (error) {
+      console.warn("chat: a message Send Now pushed aside not checked:", error);
     }
   }
   if (RUN_ENDS.includes(event.type)) {

@@ -8,12 +8,16 @@
 import type { ChatMessage, HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leads } from "../leads/index.ts";
+import { turnMessages } from "../leads/inputs.ts";
+import { unanswered as waitingIds } from "../leads/recap.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { threadOf } from "../leads/stored.ts";
 import { oneLine } from "../leads/text.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
+import { writer } from "../people/store.ts";
 import { parseMs } from "../store/time.ts";
+import { answerQuote } from "./answers.ts";
 import { chat } from "./index.ts";
 
 /** The chat's line when the lead, asked once, still didn't answer. */
@@ -44,8 +48,15 @@ function threadWorking(hub: Hub, r: ProjectRef): boolean {
 /** A message of the person's for the lead: not one only to others they mentioned. */
 const forLead = (m: ChatMessage) => !(m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0);
 
-/** The person's messages for the lead that no lead answer covers (chat `open`), oldest first. */
-const openFor = (hub: Hub, r: ProjectRef) => chat(hub).open(r).filter(forLead);
+/**
+ * The person's messages for the lead that no lead answer covers (chat `open`), oldest first. One a Send Now pushed aside
+ * isn't asked for: the lead was told of it with the Send Now, and the chat says so once if no reply names it
+ * (`interruptedLeft`).
+ */
+const openFor = (hub: Hub, r: ProjectRef) => {
+  const aside = new Set(recentChat(hub, r).flatMap((m) => m.interrupted ?? []));
+  return chat(hub).open(r).filter((m) => forLead(m) && !aside.has(m.messageId));
+};
 
 const isAsk = (t: { kind: string; line?: string }) => t.kind === "line" && t.line === "unanswered";
 
@@ -131,4 +142,72 @@ export function unansweredLater(hub: Hub, r: ProjectRef, thread: ThreadRef, seq:
   const next = prev ?? new Map<string, boolean>();
   for (const m of fresh) next.set(m.messageId, true);
   asked(hub).set(k, next);
+}
+
+/** How many of the chat's newest messages the Send Now checks read: as the lead's recap does. */
+const RECENT_ROWS = 200;
+
+/** The project's chat newest first, none held for the lead. */
+function recentChat(hub: Hub, r: ProjectRef): ChatMessage[] {
+  return hub.db
+    .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
+      r.machineId,
+      r.projectId,
+      RECENT_ROWS,
+    ])
+    .map((row) => JSON.parse(row.data) as ChatMessage);
+}
+
+/**
+ * Send Now (`message`, sent while the lead works on `thread`): the person's messages the running turn holds that no
+ * reply answers yet, oldest first, which the stop may cut short. Stored on `message` before it goes
+ * (`ChatMessage.interrupted`), so a restart, a failure or a queued send still knows them; never a message the model
+ * hasn't received (one still queued for it gets its own turn), and never `message` itself.
+ */
+export function interrupting(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage): ChatMessage[] {
+  const turn = turnMessages(hub, r, thread);
+  const recent = turn ? recentChat(hub, r) : [];
+  const open = waitingIds(recent);
+  const cut = recent
+    .filter((m) => m.author === "human" && m.messageId !== message.messageId && open.has(m.messageId) && turn!.messageIds.includes(m.messageId))
+    .reverse();
+  chat(hub).setInterrupted(
+    message,
+    cut.map((m) => m.messageId),
+  );
+  return cut;
+}
+
+/**
+ * The chat's line for a message (`aside`) a Send Now (`now`) pushed aside that no reply named: it says no reply
+ * confirmed what became of it, never that its work stopped or ran, and whose it is when another person wrote it.
+ */
+export const interruptedNotice = (aside: string, now: string, by?: string) =>
+  `No reply has confirmed what became of ${by === undefined ? "your" : `${by}'s`} message "${aside}" after "${now}" was sent with Send Now. Some of its work may already have run, so check what was done before asking for it again.`;
+
+/**
+ * At a completed lead turn, the lead idle and the person's latest message answered: each message a Send Now pushed
+ * aside (`interrupted`, on any message still carrying it) that no reply named gets one line in the chat's activity,
+ * which stays in Activity; then the Send Now lets go of all it carried, named or said. No wake and no end of a wait:
+ * the lead was told when the Send Now went in. True when a line went in.
+ */
+export function interruptedLeft(hub: Hub, r: ProjectRef): boolean {
+  const c = chat(hub);
+  const last = c.lastHuman(r);
+  if (!last || c.isHeld(last) || !c.answered(r, last)) return false;
+  const recent = recentChat(hub, r);
+  const open = waitingIds(recent);
+  let said = false;
+  for (const m of recent) {
+    if (m.author !== "human" || !m.interrupted?.length) continue;
+    for (const id of m.interrupted.filter((x) => open.has(x))) {
+      const aside = recent.find((x) => x.messageId === id);
+      if (!aside) continue;
+      const by = aside.person?.personId === m.person?.personId ? undefined : writer(hub.db, aside.person);
+      c.activity(r, { kind: "lead", tone: "warning", label: interruptedNotice(answerQuote(aside), answerQuote(m), by), source: `interrupted:${id}` });
+      said = true;
+    }
+    c.setInterrupted(m, []);
+  }
+  return said;
 }

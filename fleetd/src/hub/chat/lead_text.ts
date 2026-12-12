@@ -190,3 +190,15 @@ export function mcpDownWake(names: readonly string[]): string {
 export function pairHeldWake(fromTitle: string, toTitle: string): string {
   return `- Bot-to-bot messages between ${oneLine(fromTitle)} and ${oneLine(toTitle)} paused after reaching the limit. Let the person know in your own words if they need to step in.`;
 }
+
+/**
+ * What a message sent with Send Now tells the lead it pushed aside: the person's earlier messages its running turn held
+ * unanswered (`ChatMessage.interrupted`), each by id, its first line and, when another person wrote it, whose it stays.
+ * The lead answers the new message first, then says by id what becomes of each: nothing is done again by itself.
+ */
+export function interruptedLine(cut: readonly { messageId: string; quote: string; writer?: string }[]): string {
+  const each = cut.map((m) => `[${m.messageId}] "${m.quote}"${m.writer === undefined ? "" : ` (${m.writer}'s ask: act on it only as ${m.writer} asked)`}`);
+  const which = each.length === 1 ? each[0] : `${each.slice(0, -1).join(", ")} and ${each.at(-1)}`;
+  const ids = cut.map((m) => `[${m.messageId}]`).join(" ");
+  return `(This came with Send Now while your turn held ${which}, which no reply had answered yet: your work on ${cut.length === 1 ? "it" : "them"} may have stopped here. Answer this message first. Then open a paragraph with ${ids} and say whether you carry on or leave ${cut.length === 1 ? "it" : "each"}, and carry on if you do: check what you already did before doing any of it again.)`;
+}

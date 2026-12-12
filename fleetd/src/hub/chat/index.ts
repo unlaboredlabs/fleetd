@@ -373,7 +373,9 @@ export class Chat {
       if (prior.author === "human") since.push({ person: prior, stood: row.held !== 0 ? "held" : reach?.(prior) });
       else if (answering(prior) && prior.addressed?.length !== 0) break;
     }
-    const inTurn = since.filter((p) => p.stood === undefined);
+    // One a Send Now among them pushed aside isn't what the turn answers: the lead was told to name it (`interrupted`).
+    const aside = new Set(since.flatMap((p) => p.person.interrupted ?? []));
+    const inTurn = since.filter((p) => p.stood === undefined && !aside.has(p.person.messageId));
     if (inTurn.length > 1) return [];
     const newest = since[0]?.stood;
     return newest === "held" || newest === "waiting" ? inTurn.map((p) => p.person.messageId) : undefined;
@@ -543,6 +545,21 @@ export class Chat {
     this.put(out);
     this.announce(out);
     return out;
+  }
+
+  /**
+   * The person's earlier messages a Send Now message's turn may have stopped on (`ChatMessage.interrupted`), or none,
+   * in place: the caller's copy carries them on to its later writes (its delivery).
+   */
+  setInterrupted(message: ChatMessage, ids: readonly string[]): ChatMessage {
+    const same = (message.interrupted ?? []).join(" ") === ids.join(" ");
+    if (same) return message;
+    if (ids.length > 0) message.interrupted = [...ids];
+    else delete message.interrupted;
+    message.updatedAt = isoMs(Math.max(this.now(), (parseMs(message.updatedAt ?? message.createdAt) ?? 0) + 1));
+    this.put(message);
+    this.announce(message);
+    return message;
   }
 
   /** A "Memory refreshed" line's changes, in place, as Undo marks them. */
