@@ -14573,8 +14573,48 @@
         }
       ]
     },
+    "OrderToMergedBucket": {
+      "description": "Timed changes by merge date, inclusive in the viewer's zone. Both durations are absent when `n` is zero.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/LocalDate"
+        },
+        "fromOpened": {
+          "description": "Of `n`, those timed from order opening instead of the request.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "medianMs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "n": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p90Ms": {
+          "description": "Nearest rank over the changes, not the days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "$ref": "#/$defs/LocalDate"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "n",
+        "fromOpened"
+      ],
+      "type": "object"
+    },
     "OrderToMergedTile": {
-      "description": "Time from order to merged, over the landed changes that belong to an order (`train` and `fleetd_by_hand`).",
+      "description": "Time from request (or order opening) to merge. Each timed train or fleetd-by-hand change counts, even on the same order.",
       "properties": {
         "fromOpened": {
           "description": "Of `n`, those timed from when the lead opened the order rather than when the person asked.",
@@ -14610,16 +14650,48 @@
           "minimum": 0,
           "type": "integer"
         },
+        "previousFromOpened": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "previousMedianMs": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "previousN": {
+          "description": "Absent when the previous period isn't known or on older hubs; zero when known but no changes were timed.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previousP90Ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previousTrend": {
+          "description": "When known, the preceding period at the same bucket width, starting on its own first day.",
+          "items": {
+            "$ref": "#/$defs/OrderToMergedBucket"
+          },
+          "maxItems": 58,
+          "type": "array"
         },
         "spark": {
           "items": {
             "$ref": "#/$defs/SparkPoint"
           },
           "maxItems": 12,
+          "type": "array"
+        },
+        "trend": {
+          "description": "All observations before the merge list cap, daily through 31 days, then in groups of seven days from the first.",
+          "items": {
+            "$ref": "#/$defs/OrderToMergedBucket"
+          },
+          "maxItems": 58,
           "type": "array"
         }
       },

@@ -7170,7 +7170,19 @@ export type OrderPhase =
   | "planning"
   | "idle";
 
-/** Time from order to merged, over the landed changes that belong to an order (`train` and `fleetd_by_hand`). */
+/** Timed changes by merge date, inclusive in the viewer's zone. Both durations are absent when `n` is zero. */
+export type OrderToMergedBucket = {
+  from: LocalDate;
+  /** Of `n`, those timed from order opening instead of the request. */
+  fromOpened: number;
+  medianMs?: number;
+  n: number;
+  /** Nearest rank over the changes, not the days. */
+  p90Ms?: number;
+  to: LocalDate;
+};
+
+/** Time from request (or order opening) to merge. Each timed train or fleetd-by-hand change counts, even on the same order. */
 export type OrderToMergedTile = {
   /** Of `n`, those timed from when the lead opened the order rather than when the person asked. */
   fromOpened: number;
@@ -7182,8 +7194,16 @@ export type OrderToMergedTile = {
   p90Ms?: number;
   /** PR opened to merged over every PR of every route, for a like-for-like comparison. */
   prOpenMedianMs?: number;
+  previousFromOpened?: number;
   previousMedianMs?: number;
+  /** Absent when the previous period isn't known or on older hubs; zero when known but no changes were timed. */
+  previousN?: number;
+  previousP90Ms?: number;
+  /** When known, the preceding period at the same bucket width, starting on its own first day. */
+  previousTrend?: OrderToMergedBucket[];
   spark: SparkPoint[];
+  /** All observations before the merge list cap, daily through 31 days, then in groups of seven days from the first. */
+  trend?: OrderToMergedBucket[];
 };
 
 export type OrdersBoardInput = {
