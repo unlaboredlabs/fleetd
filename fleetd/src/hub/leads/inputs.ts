@@ -20,6 +20,15 @@ export function bindInput(hub: Hub, r: ProjectRef, thread: ThreadRef, runId: str
     .run(r.machineId, r.projectId, thread.machineId, thread.threadId, runId, JSON.stringify(input));
 }
 
+/** Copy only a dispatch the offline queue never handed to a runner. A recap or a partial/mixed turn is not proof
+ * that a person authorized a new call. Never infer a requester from the text. */
+export function moveInput(hub: Hub, r: ProjectRef, from: ThreadRef, prior: string, to: ThreadRef, next: string): void {
+  const row = hub.db.all<{ input: string }>(`SELECT input FROM lead_run_inputs
+    WHERE machine_id = ? AND project_id = ? AND thread_machine = ? AND thread_id = ? AND run_id = ?`,
+    [r.machineId, r.projectId, from.machineId, from.threadId, prior])[0];
+  if (row) bindInput(hub, r, to, next, JSON.parse(row.input) as LeadInput);
+}
+
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
 export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
@@ -30,7 +39,9 @@ export function localOrder(hub: Hub, r: ProjectRef, id: string): boolean {
 /** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */
 export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrigin {
   const unknown = { kind: "unknown" } as const;
-  const lead = new LeadRecords(hub.db).leadGet(r);
+  const records = new LeadRecords(hub.db);
+  if (records.handingOff(r)) return unknown;
+  const lead = records.leadGet(r);
   if (!lead || (threadId !== undefined && threadId !== lead.threadId)) return unknown;
   const thread = threadOf(lead);
   const active = executors(hub).synchronizedThread(thread);
