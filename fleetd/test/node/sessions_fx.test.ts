@@ -131,6 +131,78 @@ test("OpenAI refusing the key fails the turn in plain words, leaves the machine'
   await until("the next turn to complete", () => (service.store.runs("b1").find((r) => r.id === "r2")?.status === "completed" ? true : undefined));
 });
 
+test("a busy lead's run and transcript follow the person ahead of queued wakes, then the wakes in order", async () => {
+  const id = "busy-lead";
+  const resume = join(home.dir, "resume");
+  const answer = join(home.dir, "answer");
+  const runs = () => service.store.runs(id);
+  expect((await launch(id, { role: "lead", prompt: `until ${resume}`, modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the first turn", () => summary(id)?.latestRun?.status === "running");
+  for (const runId of ["wake1", "wake2", "person", "person"]) {
+    const prompt = runId === "person" ? { text: `until ${answer}`, mode: "boundary" } : { text: "hi" };
+    expect((await call("send", { sessionId: id, runId, ...prompt })).result).toMatchObject({ ok: { queued: true } });
+  }
+  writeFileSync(resume, "");
+  await until("the person's question", () => runs().some((r) => r.id === "person" && r.status === "running"));
+  const active = summary(id)?.activeRunId;
+  const waiting = runs().filter((r) => r.status === "queued").map((r) => r.id);
+  writeFileSync(answer, "");
+  await until("all the turns", () => runs().every((r) => r.status === "completed"));
+  expect(active).toBe("person");
+  expect(waiting).toEqual(["wake1", "wake2"]);
+  expect(summary(id)?.latestRun?.id).toBe("wake2");
+  expect(service.store.newestMessages(id, 50)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(["r1", "person", "wake1", "wake2"]);
+});
+
+test("fx replacement keeps the first question ahead of waiting wakes and later steers, even across node adoption", async () => {
+  const id = "replace";
+  const gate = join(home.dir, "replace-gate");
+  const runs = () => service.store.runs(id);
+  const send = async (runId: string, text = "hi") => {
+    const mode = runId.startsWith("person") ? "boundary" : "plain";
+    expect((await call("send", { sessionId: id, runId, text, mode })).result).toMatchObject({ ok: { queued: true } });
+  };
+  await launch(id, { role: "lead", prompt: "sneak", modelAccount: { provider: "openai", account: { kind: "hub" } } });
+  await until("the subagent turn", () => summary(id)?.latestRun?.status === "running");
+  await send("wake1");
+  await send("wake2");
+  await send("person1", `until ${gate}`);
+  await send("person2");
+  await until("the resent question", () => runs().some((r) => r.id === "person1" && r.status === "running"));
+  const waiting = runs().filter((r) => r.status === "queued").map((r) => r.id);
+  const pid = service.store.session(id)?.local.pid;
+  await service.shutdown();
+  service = await SessionService.start(config());
+  service.attach(() => {});
+  expect(service.store.session(id)?.local.pid).toBe(pid);
+  expect(summary(id)?.activeRunId).toBe("person1");
+  await send("person3");
+  await send("person2"); // same id: still queued, not sent twice
+  writeFileSync(gate, "");
+  await until("all queued turns", () => runs().every((r) => r.status === "completed" || r.status === "failed"), 5000);
+  expect(waiting).toEqual(["wake1", "wake2", "person2"]);
+  const order = ["person1", "person2", "person3", "wake1", "wake2"];
+  expect(runs().filter((r) => r.status === "completed").map((r) => r.id)).toEqual(order);
+  expect(service.store.newestMessages(id, 50)[0].filter((m) => m.role === "assistant").map((m) => m.runId)).toEqual(order);
+});
+
+test("a waiting wake still gets its turn after three passes across repeated fx replacements", async () => {
+  const id = "replace-fair";
+  const gate = join(home.dir, "replace-fair-gate");
+  const runs = () => service.store.runs(id);
+  await launch(id, { role: "lead", prompt: `until ${gate}`, modelAccount: { provider: "openai", account: { kind: "hub" } } });
+  await until("the first turn", () => summary(id)?.latestRun?.status === "running");
+  for (const runId of ["wake1", "wake2", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]) {
+    const mode = runId.startsWith("p") ? "boundary" : "plain";
+    const text = runId === "p2" || runId === "p5" ? "sneak" : "hi";
+    expect((await call("send", { sessionId: id, runId, mode, text })).result).toMatchObject({ ok: { queued: true } });
+  }
+  writeFileSync(gate, "");
+  await until("every queued turn", () => runs().every((r) => r.status === "completed" || r.status === "failed"));
+  expect(runs().filter((r) => r.status === "failed").map((r) => r.id)).toEqual(["p2", "p5"]);
+  expect(runs().map((r) => r.id)).toEqual(["r1", "p1", "p2", "p3", "wake1", "p4", "p5", "p6", "wake2", "p7"]);
+});
+
 test("messages sent while fx ran its own subagent go to a new fx at once, and run as sent, never failed", async () => {
   const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
   expect((await launch("q1", { ...hub, prompt: "sneak" })).result).toMatchObject({ ok: { kind: "launched" } });

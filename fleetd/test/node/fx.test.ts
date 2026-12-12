@@ -69,7 +69,8 @@ class Run {
   }
   requests(): Record<string, any>[] {
     const file = join(this.dir, "log.jsonl");
-    return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+    // A steer test can read the file between creation and the stand-in's first write. Only parse complete lines.
+    return existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)) : [];
   }
   ended(runId: string): Ended | undefined {
     const e = this.events.find((e) => typeof e === "object" && "RunEnded" in e && e.RunEnded.run_id === runId);
@@ -285,6 +286,36 @@ test("the model is fx's `model` option, not its `provider` or `fast` of the same
   expect(open("gpt-6-luna")).toEqual({ warned: [], set: [["effort", "high"]] });
   // On another (a session fx kept on its own default): the model set by its own option.
   expect(open("gpt-6.2-sol")).toEqual({ warned: [], set: [["model", "gpt-6-luna"], ["effort", "high"]] });
+});
+
+test("a busy fx takes people before old wakes without starving them or repeating a turn", () => {
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  const spec: AcpSpec = { agent: "fx", cwd: root, addDirs: [], mcpServers: [], model: "gpt-6-luna", effort: "high", approval: false, deny: [], allow: [], ask: [], stateFile: join(root, "unused") };
+  const driver = new AcpDriver(spec, undefined, classify);
+  const answer = (id: number, result: object, ms: number) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), t(ms))!;
+  driver.start();
+  answer(1, { agentInfo: { version: "0.0.18" } }, 0);
+  answer(2, { sessionId: "devbox", configOptions: [] }, 1);
+  driver.send("original", "original", "plain", t(2));
+  for (const id of ["wake1", "wake2", "wake3"]) driver.send(id, id, "plain", t(10));
+  for (const id of ["person1", "withdrawn", "person2", "person3", "person4"]) expect(driver.send(id, id, "boundary", t(20)).replies).toEqual([]);
+  expect(driver.withdraw("withdrawn", t(21))).toBeDefined();
+  const started: string[] = [], ended: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const turn = answer(i + 3, { stopReason: "end_turn" }, (i + 1) * 60_000);
+    started.push(...of(turn.events, "RunStarted").map((e) => e.RunStarted.run_id));
+    ended.push(...of(turn.events, "RunEnded").map((e) => e.RunEnded.run_id));
+  }
+  expect(started).toEqual(["person1", "person2", "person3", "wake1", "person4", "wake2", "wake3"]);
+  expect(ended).toEqual(["original", ...started]);
+  expect(driver.hasOpenRun()).toBe(false);
+
+  driver.send("busy", "busy", "plain", t(500_000));
+  driver.send("wake", "routine", "plain", t(501_000));
+  driver.send("update", "Unsent context\n\n## Custom instructions from the human (replace all earlier custom instructions, including those at session start)\nNew rules\n\n## Current message\nother wake", "plain", t(502_000));
+  driver.send("person", "question", "boundary", t(503_000));
+  const order = [11, 12, 13, 14].flatMap((id) => of(answer(id, { stopReason: "end_turn" }, id * 60_000).events, "RunEnded").map((e) => e.RunEnded.run_id));
+  expect(order).toEqual(["busy", "update", "person", "wake"]);
 });
 
 test("a send with mode boundary waits for the turn to end and runs as its own, as fx refuses a prompt mid-turn", async () => {

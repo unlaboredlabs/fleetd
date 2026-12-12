@@ -80,6 +80,19 @@ test("chat_send starts the lead with the message, then sends the next into its s
   done();
 });
 
+test("a person steers a busy OpenAI lead without interrupting it; other bots send plain messages", async () => {
+  const { hub, clock, call, sends, launches, done } = withFlow();
+  await call(human, "chat_send", { projectRef: PROJECT, text: "Status?", clientRequestId: "first" });
+  store(hub).threadUpsert({ thread: { ...PROJECT, threadId: "lead-1", status: "running", model: "gpt-6-luna", lastProgressAt: new Date(clock.ms).toISOString() } as never });
+  await call(caller("operate"), "chat_send", { projectRef: PROJECT, text: "Routine", clientRequestId: "bot" });
+  const input = { projectRef: PROJECT, text: "And the tests?", clientRequestId: "follow" };
+  await call(human, "chat_send", input);
+  await call(human, "chat_send", input);
+  expect(launches).toHaveLength(1);
+  expect(sends.map((s) => s.mode)).toEqual([undefined, "boundary"]);
+  done();
+});
+
 test("a resend after the lead's turn failed keeps one message, and the lead is asked again, never given a second copy", async () => {
   const { hub, clock, call, launches, sends, done } = withFlow();
   const first = await call(human, "chat_send", { projectRef: PROJECT, text: "write hello.txt", clientRequestId: "c1" });
