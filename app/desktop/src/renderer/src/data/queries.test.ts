@@ -2,7 +2,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectsOf, matches } from "./effects";
 import { createDataLayer, type HubApi } from "./queries";
-import { AT, card, event, live, snapshot } from "./fixtures.test-util";
+import { AT, card, event, live, project, snapshot } from "./fixtures.test-util";
 import type { HubEvent } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 
@@ -118,6 +118,36 @@ describe("data layer", () => {
       expect(matches({}, picks?.where)).toBe(false);
     }
     expect(effectsOf({ seq: 2, at: AT, type: "thread.started", summary: "", ...bot1, threadId: "t1" }).invalidate.some((e) => e.tool === "ai_picks_get")).toBe(false);
+  });
+
+  it("reopening a moved bot's picker after a successful reply clears the cached failure", async () => {
+    vi.useFakeTimers();
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const picks = layer.toolQuery("ai_picks_get", project);
+    const initial = layer.queryClient.query(picks);
+    fake.answers[0]?.({ leadSwitchError: "temporary failure" });
+    await initial;
+    // The thread belongs to the new computer, the chat and the settings query to the original bot.
+    fake.send({ t: "event", event: { type: "thread.completed", seq: 2, at: AT, machineId: "devbox-2", projectId: "checkout", threadId: "moved", summary: "" } });
+    fake.send(event(3, "chat.message", { author: "lead", state: "final", messageId: "m3", projectRef: project }));
+    await vi.advanceTimersByTimeAsync(150);
+    const observer = new QueryObserver(layer.queryClient, picks);
+    const off = observer.subscribe(() => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.inputs).toEqual([project, project]);
+      const running = { leadRunning: { model: "claude-sonnet-5-5" } };
+      fake.answers[1]?.(running);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(observer.getCurrentResult().data).toEqual(running);
+    } finally {
+      off();
+      layer.queryClient.clear();
+    }
   });
 
   it("fires the first live board refetch promptly and coalesces bursts under 30+ running agents", async () => {
