@@ -79,6 +79,10 @@ export type SessionLocal = {
   steerTracks?: Track[];
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
   retryAliases?: [string, string][];
+  /** The run writing host text, independent of other runs waiting out retry delays. */
+  pumpRunId?: string;
+  /** Scheduled network retries not yet handed to the host. */
+  retryWaits?: { runId: string; atMs: number; attempt: number; unread: boolean }[];
   profile?: string;
   exactReview?: true;
   fast?: boolean;

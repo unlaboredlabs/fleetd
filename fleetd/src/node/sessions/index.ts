@@ -680,7 +680,13 @@ export class SessionService {
     // Its Monitors run on with it, and hold it from the reaper as before.
     for (const m of row.local.monitors ?? []) live.watching.set(m.id, m.untilMs);
     this.#live.set(id, live);
-    void this.#pump(id, live, row.summary.activeRunId);
+    // A previous run may still be in backoff. It is active in the summary, but it does not own
+    // the host's next text. Resume each delayed retry only if it hasn't been dispatched yet.
+    for (const wait of row.local.retryWaits ?? []) {
+      this.#retries.set(wait.runId, wait.attempt);
+      this.#resend(id, wait.runId, Math.max(0, wait.atMs - Date.now()), wait.unread);
+    }
+    void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId);
     this.update(id, () => {});
   }
 
@@ -703,7 +709,10 @@ export class SessionService {
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
     const text = this.store.message(id, run.id)?.text;
-    if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+    if (text) {
+      c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+      c.steers.hold(run.id);
+    }
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -933,8 +942,11 @@ export class SessionService {
       for (const r of changed) if (!isActive(r.status)) steers.ended(r.id, r.status === "completed", r.failure?.message);
       if (steers.tracks.length) row.local.steerTracks = steers.tracks;
       else delete row.local.steerTracks;
-      if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.stoppedFor)) {
+      if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
+        if (row.local.pumpRunId && !active.has(row.local.pumpRunId || row.local.stoppedFor)) delete row.local.pumpRunId;
+        if (row.local.retryWaits) row.local.retryWaits = row.local.retryWaits.filter((w) => active.has(w.runId));
+        if (!row.local.retryWaits?.length) delete row.local.retryWaits;
         const stop = row.local.stoppedFor;
         if (stop && (!active.has(stop.run) || !active.has(stop.next))) delete row.local.stoppedFor;
         if (row.local.queuedSteers) row.local.queuedSteers = row.local.queuedSteers.filter((id) => active.has(id));
@@ -1815,7 +1827,10 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls !== "sandbox") return;
-        if (text) c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+        if (text) {
+          c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
+          c.steers.hold(run.id);
+        }
         if (c.row.local.setup) c.row.local.setupPending = true;
       });
     } catch {}
@@ -1826,7 +1841,10 @@ export class SessionService {
     live.lastActive = Date.now();
     if (alias) {
       live.aliases.set(alias[0], alias[1]);
-      this.update(id, (c) => void (c.row.local.retryAliases ??= []).push(alias));
+      this.update(id, (c) => {
+        (c.row.local.retryAliases ??= []).push(alias);
+        if (c.row.local.retryWaits) c.row.local.retryWaits = c.row.local.retryWaits.filter((w) => w.runId !== alias[1]);
+      });
     }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
@@ -1834,7 +1852,12 @@ export class SessionService {
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
     const sent = ahead.length && typeof command === "object" && "Send" in command ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
-    if (unsent.length) this.update(id, (c) => void delete c.row.local.unsent);
+    if (unsent.length && typeof command === "object" && "Send" in command) {
+      this.update(id, (c) => {
+        c.steers.carry(this.#resolve(live, command.Send.run_id));
+        delete c.row.local.unsent;
+      });
+    }
   }
 
   /** The fleetd run id of claude's user-message uuid. */
@@ -1886,10 +1909,7 @@ export class SessionService {
     }
     // A worktree that is gone (a crash, a stop that removed it, a person) comes back first, at the same path.
     const [recreated, rebuilt] = await this.#restoreWorktree(id, row);
-    if (recreated) {
-      const frame = this.store.commit(row, [], true);
-      if (frame) this.#machine(frame);
-    }
+    if (recreated) this.#saveWorktree(row);
     stages.done("worktree");
     if (!existsSync(row.local.cwd)) throw invalid(`the session's workspace ${row.local.cwd} is missing`);
     // A GitHub repo added after this machine joined without gh: the agent's gh (order_token.ts) needs one to run, so its
@@ -1974,12 +1994,19 @@ export class SessionService {
       throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`);
     }
     stages.done("session host");
-    row.local.started = true;
-    row.local.pid = link.pid;
+    // A send may have queued during startup. Commit only this spawn's fields onto the current row.
+    const latest = this.#session(id);
+    latest.local.started = true;
+    latest.local.pid = link.pid;
     const start = startOf(link.pid);
-    if (start !== undefined) row.local.pidStart = String(start);
-    this.store.commit(row, [], false);
-    const live = this.#newLive(link, this.#secrets(row));
+    if (start !== undefined) latest.local.pidStart = String(start);
+    else delete latest.local.pidStart;
+    for (const key of ["mcpSkipped", "mcpChange", "mcpSkippedAt"] as const) {
+      if (row.summary[key] === undefined) delete latest.summary[key];
+      else Object.assign(latest.summary, { [key]: row.summary[key] });
+    }
+    this.store.commit(latest, [], false);
+    const live = this.#newLive(link, this.#secrets(latest));
     this.#live.set(id, live);
     void this.#pump(id, live, undefined);
     // Marks only for a claude known to start on the tools as they are now; else none, so its next turn resumes it once.
@@ -2417,6 +2444,7 @@ export class SessionService {
             masker = maskerNow();
             live.ending = undefined;
             this.update(id, (c) => {
+              c.row.local.pumpRunId = started;
               c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
               // A turn claude started by itself (a Monitor's notice): a run of the session's from here.
@@ -3069,6 +3097,16 @@ export class SessionService {
     return [recreated, note];
   }
 
+  /** A worktree restore can run concurrently with incoming sends, just like a host start. */
+  #saveWorktree(row: SessionRow): void {
+    this.update(row.summary.sessionId, (c) => {
+      const { worktreePath, recreatedFrom, recreatedAt, branch } = row.summary;
+      Object.assign(c.row.summary, { worktreePath, recreatedFrom, recreatedAt, branch });
+      if (row.local.setupPending) c.row.local.setupPending = true;
+      c.announce = true;
+    });
+  }
+
   /** Ends the session's running setup (only `runId`'s, when given); what to wait on for it to have ended. */
   #cancelSetup(id: string, runId?: string): Promise<boolean> | undefined {
     const running = this.#setupCancel.get(id);
@@ -3110,8 +3148,7 @@ export class SessionService {
     try {
       const [recreated, note] = await this.#restoreWorktree(id, row);
       if (recreated) {
-        const frame = this.store.commit(row, [], true);
-        if (frame) this.#machine(frame);
+        this.#saveWorktree(row);
         rebuilt = note;
       }
     } catch (error) {
@@ -3345,7 +3382,9 @@ export class SessionService {
 
   /** The run stays active while the node waits, with a `node_retry` item saying why it is slow. */
   #scheduleRetry(id: string, runId: string, attempt: number, delayMs: number, failure: NonNullable<RunInfo["failure"]>, unread: boolean): void {
-    this.update(id, (c) =>
+    this.update(id, (c) => {
+      const atMs = Date.parse(c.at) + delayMs;
+      (c.row.local.retryWaits ??= []).push({ runId, atMs, attempt, unread });
       this.#putItem(c, {
         id: `node-retry-${runId}-${attempt}`,
         runId,
@@ -3354,9 +3393,9 @@ export class SessionService {
         startedAt: c.at,
         completedAt: c.at,
         updatedAt: c.at,
-        kind: { type: "node_retry", attempt, of: this.#retrySchedule.length, delayMs, retryAt: new Date(Date.parse(c.at) + delayMs).toISOString(), reason: failure },
-      }),
-    );
+        kind: { type: "node_retry", attempt, of: this.#retrySchedule.length, delayMs, retryAt: new Date(atMs).toISOString(), reason: failure },
+      });
+    });
     this.#resend(id, runId, delayMs, unread);
   }
 
@@ -3369,6 +3408,9 @@ export class SessionService {
       const text = instead ?? (unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
+        // A continuation is not the original input. Neither its Seen nor its answer can confirm
+        // that input; leave already-observed delivery intact, and do not replay uncertain work.
+        if (!unread && instead === undefined) this.update(id, (c) => c.steers.ended(runId, false));
         const uuid = crypto.randomUUID();
         // Unstarted sends from a closed host keep their place against new steers. Never replay a stop.
         const steer = uncounted && this.store.session(id)?.local.queuedSteers?.includes(runId);

@@ -1,7 +1,9 @@
 // A host survives a node restart. A queued send and the tags riding it must survive too, without a second send.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SessionService } from "../../src/node/sessions/index.ts";
+import * as installation from "../../src/node/runner/codex_install.ts";
+import { RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
 import { Steers } from "../../src/node/sessions/steers.ts";
 import type { SteerReceipt } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
@@ -91,3 +93,132 @@ test("adoption keeps pending and running steer receipts bound to the same runs, 
     home.done();
   }
 }, 30_000);
+
+test("a steer sent while the initial host is starting survives the spawn commit", async () => {
+  const home = tempHome();
+  const repo = join(home.dir, "repo");
+  gitRepo(repo);
+  const gate = join(home.dir, "gate");
+  const entered = join(home.dir, "entered");
+  const wrapper = join(home.dir, "host");
+  const config = sessionConfig(home.dir);
+  expect(Bun.spawnSync(["mkfifo", gate]).exitCode).toBe(0);
+  writeFileSync(wrapper, `#!/bin/sh\n: > '${entered}'\nread release < '${gate}'\nexec '${config.fleetd[0]}' "$@"\n`, { mode: 0o755 });
+  config.fleetd = [wrapper];
+  const service = await SessionService.start(config);
+  const { ok } = hubCalls(() => service);
+  const sessionId = "devbox-spawning";
+  try {
+    service.attach(() => {});
+    await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+    const launch = ok("launch", { sessionId, projectId: "p1", prompt: "start", runId: "initial", runtimeMode: "full-access", workspace: { type: "root" } });
+    await until("the host to reach the gate", () => existsSync(entered));
+    const send = ok("send", { sessionId, runId: "second", text: "answer", mode: "boundary", steer: { id: "S1" } });
+    await until("the send to be recorded", () => service.store.session(sessionId)?.local.steerTracks?.length);
+    writeFileSync(gate, "go\n");
+    await Promise.all([launch, send]);
+    await until("the answer", () => service.store.runs(sessionId).some((r) => r.id === "second" && r.status === "completed"));
+    expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([
+      { runId: "second", steerId: "S1", stage: "delivered" },
+      { runId: "second", steerId: "S1", stage: "acknowledged" },
+    ]);
+  } finally {
+    await service.stopAll();
+    home.done();
+  }
+}, 30_000);
+
+
+// Use the session host fixture on the OpenAI launch path. Its runs emit RunStarted and answers, but
+// no Seen, so the node must correlate every reply with the exact attempt that carried the input.
+async function taggedSession(prompt: string, delayMs = 50) {
+  const home = tempHome();
+  const repo = join(home.dir, "repo");
+  gitRepo(repo);
+  const cfg = sessionConfig(home.dir, { retryScheduleMs: [delayMs] });
+  const sessionId = "devbox-linked";
+  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true");
+  const found = spyOn(installation, "foundCodex").mockReturnValue("/bin/true");
+  let node = await SessionService.start(cfg);
+  const { ok } = hubCalls(() => node);
+  node.attach(() => {});
+  writeFileSync(join(cfg.home, "openai-key.json"), JSON.stringify({ value: "devbox-test" }), { mode: 0o600 });
+  await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  await ok("launch", { sessionId, projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt, runId: "initial", role: "worker", profile: "gpt", model: "gpt-6.3-astra", effort: "high", modelAccount: { provider: "openai", account: { kind: "hub" } } });
+  const row = () => node.store.session(sessionId)!;
+  const status = (id: string, state: string) => until(`${id} ${state}`, () => node.store.runs(sessionId).some((r) => r.id === id && r.status === state));
+  const send = (runId: string, text: string, riders?: string[]) => ok("send", { sessionId, runId, text, mode: "boundary", steer: { id: `tag-${runId}`, riders } });
+  const receipts = () => node.store.steerEventsAfter(0).flatMap(({ event: e }) => e.type === "steer" ? [e] : []);
+  const replies = () => node.store.newestMessages(sessionId, 20)[0].filter((m) => m.role === "assistant").map((m) => [m.runId, m.text]);
+  const answer = () => ok("answer", { sessionId, requestId: row().summary.pendingPermission!.requestId, decision: { behavior: "allow" } });
+  const restart = async (loseHost = false) => {
+    const pid = row().local.pid!;
+    await node.shutdown();
+    if (loseHost) process.kill(pid, "SIGTERM"); // only the stand-in host in this fixture's temporary home
+    node = await SessionService.start(cfg);
+    node.attach(() => {});
+    if (!loseHost) expect(row().local.pid).toBe(pid);
+  };
+  const stop = async () => {
+    await node.stopAll();
+    ensure.mockRestore();
+    found.mockRestore();
+    home.done();
+  };
+  return { row, status, send, receipts, replies, answer, restart, stop };
+}
+
+test("a successful generic retry cannot confirm a refused tagged prompt", async () => {
+  const s = await taggedSession("hi");
+  try {
+    await s.status("initial", "completed");
+    await s.send("first", "flaky: connection refused");
+    await s.status("first", "completed");
+    expect(s.replies()).toEqual([["initial", "ok: hi"], ["first", `ok: ${RETRY_MESSAGE}`]]);
+    expect(s.receipts().map((r) => [r.runId, r.stage])).toEqual([["first", "failed"]]);
+  } finally {
+    await s.stop();
+  }
+});
+
+test("adoption during retry backoff credits the actual in-flight turn and settles the wait", async () => {
+  const s = await taggedSession("hi", 30_000);
+  try {
+    await s.status("initial", "completed");
+    await Promise.all([s.send("second", "flaky: connection refused"), s.send("third", "ask: test")]);
+    await until("the third turn's approval", () => s.row().summary.pendingPermission);
+    await s.restart();
+    await s.answer();
+    await s.status("third", "completed");
+    expect(s.receipts().filter((r) => r.stage === "acknowledged")).toMatchObject([{ runId: "third", messageId: "msg-third", excerpt: "ok: ask: test" }]);
+    await s.send("last", "hi"); // releases the earlier retry without waiting for its delay
+    await s.status("last", "completed");
+    await until("all retries settled", () => !s.row().summary.activeRunId, 5000);
+    expect(s.replies().slice(-2)).toEqual([["second", `ok: ${RETRY_MESSAGE}`], ["last", "ok: hi"]]);
+    expect(s.receipts().filter((r) => r.runId === "second").map((r) => r.stage)).toEqual(["failed"]);
+    expect(s.row().local.steerTracks).toBeUndefined();
+  } finally {
+    await s.stop();
+  }
+});
+
+test("host loss keeps queued steer and rider receipts with the text until recovery runs", async () => {
+  const s = await taggedSession("ask: test");
+  try {
+    await until("the tool approval", () => s.row().summary.status === "waiting");
+    await s.send("queued", "answer 42", ["rider"]);
+    await s.restart(true);
+    await until("the old process to end", () => !s.row().summary.activeRunId);
+    expect(s.replies()).toEqual([]);
+    expect(s.receipts()).toEqual([]);
+    await s.send("recover", "carry on");
+    await s.status("recover", "completed");
+    expect(s.replies()).toEqual([["recover", "ok: answer 42\n\ncarry on"]]);
+    for (const id of ["rider", "tag-queued"]) {
+      expect(s.receipts().filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "delivered"], ["queued", "acknowledged"]]);
+    }
+    expect(s.row().local.steerTracks).toBeUndefined();
+  } finally {
+    await s.stop();
+  }
+});

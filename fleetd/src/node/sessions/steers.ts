@@ -11,6 +11,8 @@ export type Track = {
   runId: string;
   steerId: string;
   behind: boolean;
+  /** A never-started input is held (null) then carried by another run. Receipts keep its original runId. */
+  carrier?: string | null;
   /** The run whose assistant text can acknowledge this input (the original run for a join). */
   replyRun?: string;
   stopped?: { tool?: string };
@@ -20,6 +22,7 @@ export type Track = {
   reply?: { messageId: string; excerpt: string };
 };
 
+const carrier = (t: Track) => t.carrier === undefined ? t.runId : t.carrier;
 const clip = (text: string) => headUtf16(text.trim(), EXCERPT);
 
 export class Steers {
@@ -34,9 +37,17 @@ export class Steers {
     this.tracks.push({ sessionId, runId, steerId, behind, delivered: false });
   }
 
+  hold(runId: string): void {
+    for (const t of this.tracks) if (carrier(t) === runId && !t.replyRun) t.carrier = null;
+  }
+
+  carry(runId: string): void {
+    for (const t of this.tracks) if (t.carrier === null) t.carrier = runId;
+  }
+
   #takeRun(runId: string): Track[] {
-    const taken = this.tracks.filter((t) => t.runId === runId);
-    if (taken.length) this.tracks = this.tracks.filter((t) => t.runId !== runId);
+    const taken = this.tracks.filter((t) => carrier(t) === runId);
+    if (taken.length) this.tracks = this.tracks.filter((t) => carrier(t) !== runId);
     return taken;
   }
 
@@ -50,7 +61,7 @@ export class Steers {
   /** OpenAI's RunStarted can precede even the prompt RPC. Wait for the matching user input or a confirmed reply. */
   started(runId: string, replyRun: string, waitForInput: boolean): void {
     for (const t of this.tracks) {
-      if (t.runId !== runId || t.delivered) continue;
+      if (carrier(t) !== runId || t.delivered) continue;
       t.replyRun = replyRun;
       delete t.reply;
       if (!waitForInput) this.#delivered(t);
@@ -59,7 +70,7 @@ export class Steers {
 
   seen(runIds: string[]): void {
     for (const t of this.tracks) {
-      if (!t.replyRun || !runIds.includes(t.runId)) continue;
+      if (!t.replyRun || !runIds.some((id) => id === carrier(t))) continue;
       t.seenAt ??= nowIso();
       this.#delivered(t);
     }
@@ -67,7 +78,7 @@ export class Steers {
 
   sendNow(runId: string, outcome: string, stoppedTool: string | undefined): void {
     if (outcome !== "stopped") return;
-    for (const t of this.tracks) if (t.runId === runId) t.stopped = stoppedTool ? { tool: stoppedTool } : {};
+    for (const t of this.tracks) if (carrier(t) === runId) t.stopped = stoppedTool ? { tool: stoppedTool } : {};
   }
 
   withdrawn(runId: string, cancelled: boolean, byStop: boolean): void {
@@ -91,7 +102,7 @@ export class Steers {
     });
   }
 
-  /** Only a terminal run settles its tags. A retry stays active under the original run id. */
+  /** Settle the attempt carrying these inputs. A generic continuation cannot confirm them. */
   ended(runId: string, completed: boolean, failedWith?: string): void {
     for (const t of this.#takeRun(runId)) {
       if (completed && t.reply) {
