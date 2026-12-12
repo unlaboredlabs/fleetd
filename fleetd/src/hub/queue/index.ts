@@ -4,7 +4,8 @@
 import type { HubEvent, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
-import { runnerFix, threadOffClaude } from "../executor/sessions.ts";
+import * as steers from "../steer/store.ts";
+import { runnerFix, sendRunId, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
 import { usesClaude } from "../link/join_uses.ts";
 import { events, type NewEvent } from "../store/events.ts";
@@ -190,8 +191,23 @@ export class WriteQueue {
   }
 
   /** Commit the first turn with the new lead row. Even a hub exit before dispatch leaves exactly one send. */
-  activateLead(target: ThreadRef): void {
-    this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", `fleetd-handoff:${target.machineId}/${target.threadId}`, undefined, {});
+  activateLead(previous: ThreadRef, target: ThreadRef, needsTurn: boolean): void {
+    // Only rebind writes that definitely never reached the old node. A steer receipt is bound to the send's run id.
+    const db = this.hub.db;
+    const pending = db.all<Row>("SELECT * FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND sent_ms IS NULL", [previous.machineId, previous.threadId]);
+    for (const row of pending) {
+      db.conn.query("UPDATE queued_writes SET machine_id = ?, thread_id = ? WHERE write_id = ?").run(target.machineId, target.threadId, row.write_id);
+      if (!row.steer_id) continue;
+      const steer = steers.get(db, row.steer_id)?.steer;
+      if (steer) steers.bind(db, { ...steer, thread: target, runId: sendRunId(target, row.client_request_id) });
+    }
+    if (pending.length) {
+      this.changed(previous.machineId);
+      this.changed(target.machineId);
+      queueMicrotask(() => this.startFlusher(target.machineId));
+    } else if (needsTurn) {
+      this.enqueue(target, "Continue from the state above. Do not repeat actions already taken. If nothing needs a reply, stay quiet.", `fleetd-handoff:${target.machineId}/${target.threadId}`, undefined, {});
+    }
   }
 
   /** Queues a write; `handed` when it was handed to the node already (a send that got no answer). */
@@ -247,13 +263,11 @@ export class WriteQueue {
   /** Each thread's oldest queued write on the machine, oldest first: a thread's writes go in order, one at a time. */
   private heads = (machineId: string) =>
     this.hub.db.all<Row>(
-      "SELECT * FROM queued_writes WHERE write_id IN (SELECT MIN(write_id) FROM queued_writes WHERE machine_id = ? GROUP BY thread_id) ORDER BY write_id",
+      `SELECT * FROM queued_writes WHERE write_id IN (SELECT MIN(write_id) FROM queued_writes q WHERE machine_id = ?
+         AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.switch_due = 3 AND coalesce(l.thread_machine, l.machine_id) = q.machine_id AND l.thread_id = q.thread_id)
+         GROUP BY thread_id) ORDER BY write_id`,
       [machineId],
     );
-
-  private head = (machineId: string) =>
-    this.hub.db.conn.query<Row, [string]>("SELECT * FROM queued_writes WHERE machine_id = ? ORDER BY write_id LIMIT 1").get(machineId) ??
-    undefined;
 
   /** Removes the row and reports whether this call did, so each write ends in exactly one event. */
   private take = (row: Row) => this.hub.db.conn.query("DELETE FROM queued_writes WHERE write_id = ?").run(row.write_id).changes === 1;
@@ -395,7 +409,7 @@ export class WriteQueue {
       this.waits.delete(machineId);
       // An enqueue racing this exit starts a new flusher.
       try {
-        if (!signal.aborted && this.head(machineId)) this.startFlusher(machineId);
+        if (!signal.aborted && this.heads(machineId).length) this.startFlusher(machineId);
       } catch (error) {
         console.error("write queue: queued writes not read:", error);
       }

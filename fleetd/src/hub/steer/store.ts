@@ -133,5 +133,6 @@ export const heldForTask = (db: HubDb, taskId: string): Steer[] =>
 
 /** A held steer went out with its task's next run: it is that run's now, and no longer held. */
 export function bind(db: HubDb, steer: Steer): void {
-  db.conn.query("UPDATE steers SET run_id = ?, held = 0, data = ? WHERE n = ?").run(steer.runId, encode(steer), steerN(steer.id) ?? 0);
+  db.conn.query("UPDATE steers SET machine_id = ?, thread_id = ?, run_id = ?, held = 0, data = ? WHERE n = ?")
+    .run(steer.thread.machineId, steer.thread.threadId, steer.runId, encode(steer), steerN(steer.id) ?? 0);
 }

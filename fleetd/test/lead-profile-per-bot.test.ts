@@ -254,12 +254,13 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   threadIs(t.hub, "running");
   const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "queued offline", clientRequestId: "offline" });
   expect(message.delivery).toBe("queued");
+  await writeQueue(t.hub).send({ machineId: PROJECT.machineId, threadId: old.threadId }, "the waiting agent finished", "fleetd-wake:old");
   leadWiring(t.hub).ports.retire = async () => { throw new Error("computer offline"); };
   await set(t, "claude-sonnet-5-5");
   await until(() => !!leads(t.hub).switchError(PROJECT));
   expect((await picksView(t)).leadSwitchError).toContain("computer offline");
   expect(chat(t.hub).held(PROJECT).map((m) => m.messageId)).toEqual([message.messageId]);
-  expect(t.hub.db.all("SELECT * FROM queued_writes")).toEqual([]);
+  expect(t.hub.db.all("SELECT message FROM queued_writes")).toEqual([{ message: "the waiting agent finished" }]);
   t.hub.shutdown.abort();
   writeQueue(t.hub).stop();
   const hub = new Hub(t.hub.config, HubDb.open(t.home), t.clock);
@@ -280,6 +281,7 @@ test("a failed switch survives a hub restart and reconnect; the old offline writ
   await until(() => area.get(PROJECT)?.threadId === "after-reconnect");
   await sendHeld(hub, PROJECT);
   expect(starts).toEqual(["claude-sonnet-5-5"]);
+  expect(hub.db.all("SELECT thread_id FROM queued_writes WHERE client_request_id = 'fleetd-wake:old'")).toEqual([{ thread_id: "after-reconnect" }]);
   expect(hub.db.all("SELECT thread_id FROM queued_writes WHERE client_request_id LIKE 'chat:%'")).toEqual([{ thread_id: "after-reconnect" }]);
 });
 
