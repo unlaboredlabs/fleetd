@@ -91,11 +91,10 @@ async function renewOne(hub: Hub, s: ModelAccountStore, personId: string): Promi
   }
   const now = s.subscription(personId);
   if (!now || now.connectedAt !== before.connectedAt) return false; // signed in anew meanwhile: that one stands
-  // One offline keeps holding it while its copy is the newest; a node too old to leave renewals to the workspace keeps
-  // its own sign-in, made there, as before.
+  // Never count a spent copy on an offline or pre-Codex node as a holder after it upgrades.
   for (const x of now.sealedOn) {
     if (online.includes(x.machineId)) continue;
-    if (x.fingerprint === newest.fingerprint || (linked(hub, x.machineId) && !nodeCan(hub, x.machineId, s.provider.spreadsWith))) held.push(x);
+    if (x.fingerprint === newest.fingerprint) held.push(x);
   }
   const sealedOn = held.sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0));
   const same = sealedOn.length === now.sealedOn.length && sealedOn.every((x, i) => x.machineId === now.sealedOn[i]!.machineId && x.fingerprint === now.sealedOn[i]!.fingerprint);

@@ -107,7 +107,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
     // An Ultrafast launch carries `fast` too, so a node from before speeds runs it in Fast; on a person's ChatGPT
-    // sign-in it runs in Fast (fx sends Ultrafast only on an OpenAI API key).
+    // sign-in it runs in Fast (Codex sends Ultrafast only on an OpenAI API key).
     ...(speed?.fast || speed?.ultrafast ? { fast: true } : {}),
     ...(speed?.ultrafast && options.modelAccount?.account.kind !== "person" ? { ultrafast: true } : {}),
     ...(helperModel !== undefined ? { helperModel } : {}),

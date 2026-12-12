@@ -34,6 +34,10 @@ function command(raw: string): string {
   return /^'(?:[^']|'\\'')*'$/s.test(arg) ? arg.slice(1, -1).replaceAll("'\\''", "'") : arg;
 }
 
+// As with the nested Claude rules, refuse direct invocations of a second harness, including a
+// path-qualified CLI, a package runner or a later part of a compound command. This is not a shell sandbox.
+const nested = /(?:^|[;&|\n])\s*(?:(?:exec|env|npx|bunx)\s+)*(?:[^\s]*\/)?codex(?:\s|$)/u;
+
 function files(item: Wire): Call[] {
   const calls: Call[] = [];
   for (const change of item.changes ?? []) {
@@ -123,6 +127,7 @@ export class CodexTools {
       case "item/commandExecution/requestApproval": {
         if (typeof p.command === "string" && !p.additionalPermissions && !p.networkApprovalContext && (!p.kind || p.kind === "command")) {
           const cmd = command(p.command);
+          if (nested.test(cmd)) break;
           calls = [{ toolName: "Bash", target: cmd, input: { command: cmd, cwd: p.cwd }, summary: cmd }];
         }
         break;

@@ -64,7 +64,7 @@ export function register(tools: Registry): void {
     const current = waiting(hub).get(key);
     const m = code !== undefined ? current?.machine : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, p.personId);
     if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
-    if (!ready(hub, m)) {
+    if (!ready(hub, m) || !nodeCan(hub, m, s.provider.spreadsWith)) {
       throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press ${s.provider.signIn} again while ${m} is online.`);
     }
     // A replacement login or logout while this node call is in flight must win, even on
@@ -151,7 +151,7 @@ function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {
   const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
   const ids = [...held, ...machines.map((x) => x.machineId)];
   // One that can bring it to the others first (a ChatGPT sign-in goes only to nodes that leave its renewal to the workspace).
-  const found = ids.find((m) => ready(hub, m) && nodeCan(hub, m, s.provider.spreadsWith)) ?? ids.find((m) => ready(hub, m));
+  const found = ids.find((m) => ready(hub, m) && nodeCan(hub, m, s.provider.spreadsWith));
   if (found !== undefined) return found;
   const online = machines.find((x) => linked(hub, x.machineId));
   if (online) {
@@ -165,7 +165,7 @@ function machineAsked(hub: Hub, s: ModelAccountStore, m: unknown): string {
   const machine = typeof m === "string" ? store(hub).machinesList().find((x) => x.machineId === m && x.agentsMac !== true) : undefined;
   if (machine === undefined) throw new ToolError("invalid", `${String(m)} isn't a machine agents run on in this workspace.`);
   if (!linked(hub, machine.machineId)) throw new ToolError("machine_offline", `${machine.machineId} is offline.`, `Sign in with ${s.provider.title} there once it is online.`);
-  if (!ready(hub, machine.machineId)) {
+  if (!ready(hub, machine.machineId) || !nodeCan(hub, machine.machineId, s.provider.spreadsWith)) {
     throw new ToolError("invalid", `${machine.machineId}'s node is too old to keep your ${s.provider.title} sign-in.`, `Update fleetd on ${machine.machineId} and restart its node.`);
   }
   return machine.machineId;

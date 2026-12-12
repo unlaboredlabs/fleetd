@@ -66,6 +66,7 @@ export class CodexDriver {
   #stopping = false;
   #stderr = "";
   #history?: string;
+  #saved = false;
   #lastUsage?: Wire;
 
   constructor(
@@ -283,9 +284,6 @@ export class CodexDriver {
       if (result.model !== this.#model) return this.#abort(failed(`Codex selected ${result.model} instead of ${this.#model}.`, "invalid_request"), now, out);
       if (result.approvalPolicy !== "untrusted" || result.approvalsReviewer !== "user") return this.#abort(failed("Codex did not accept fleetd's approval policy."), now, out);
       this.#thread = id;
-      if (!this.resumeId) {
-        try { this.keep(id); } catch { return this.#abort(failed("Could not save the Codex thread id for resume."), now, out); }
-      }
       out.events.push({ Init: { version: result.thread.cliVersion, model: this.#model, cwd: this.spec.cwd, agent_tools: null } });
       this.#next(now, out);
     } else if (turn && method === "turn/start") {
@@ -379,6 +377,12 @@ export class CodexDriver {
     if (done) turn.done.add(item.id);
     if (item.type === "userMessage") {
       if (!done || turn.cancelled) return;
+      // A lead can be prewarmed and then shut down without a single message. Codex does not
+      // persist that empty thread. Keep an id only after it accepts the first user input.
+      if (!this.resumeId && !this.#saved && this.#thread) {
+        try { this.keep(this.#thread); } catch { return this.#abort(failed("Could not save the Codex thread id for resume."), now, out); }
+        this.#saved = true;
+      }
       if (item.clientId === turn.runId) this.#history = undefined;
       const index = this.#waiting.findIndex((w) => w.sent && w.runId === item.clientId);
       if (index !== -1) {

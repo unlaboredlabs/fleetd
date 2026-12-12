@@ -648,7 +648,7 @@ export class Masker {
     return value;
   }
 
-  /** Like `value`, and also recursively parses and masks strings that hold nested JSON objects/arrays (e.g. fx tool outputs),
+  /** Like `value`, and also recursively parses and masks strings that hold nested JSON objects/arrays (e.g. Codex tool outputs),
    * returning the original value untouched (by reference) when nothing inside it was masked. */
   jsonValue<T>(value: T): T {
     if (typeof value === "string") {

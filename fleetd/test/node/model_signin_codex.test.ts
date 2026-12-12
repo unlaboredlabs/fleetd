@@ -9,6 +9,8 @@ import { resealTo } from "../../src/node/actions/accounts.ts";
 import { applySignin, modelSignin, personDir, renewSignin, resealSignin, signinOf } from "../../src/node/actions/model_signin.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { callbackOf, chatgptTokens, planOf } from "../../src/node/runner/codex_auth.ts";
+import { args, TESTED } from "../../src/node/runner/codex_spec.ts";
+import { startKeyRelay, subscriptionSource } from "../../src/node/runner/host/openai_relay.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
 
 const root = mkdtempSync(join(tmpdir(), "model-signin-"));
@@ -112,9 +114,9 @@ test("logout or a new sign-in during renewal wins, and provider refusals never e
 });
 
 // No install or user configuration. Run only on a machine with the tested CLI.
-const binary = process.env.FLEETD_CODEX_BIN;
-const env = { HOME: root, CODEX_HOME: root, PATH: "/usr/bin:/bin" };
-const available = binary && Bun.spawnSync([binary, "--version"], { env, cwd: root }).stdout.toString().trim() === "codex-cli 0.177.1";
+const binary = process.env.CODEX_TEST_BIN;
+const env = { HOME: root, CODEX_HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" };
+const available = binary && Bun.spawnSync([binary, "--version"], { env, cwd: root }).stdout.toString().trim() === `codex-cli ${TESTED}`;
 
 test.skipIf(!available)("real Codex retries a 401 with the workspace's new access token, without persisting credentials", async () => {
   const holder = node("live", signin(10));
@@ -134,22 +136,8 @@ test.skipIf(!available)("real Codex retries a 401 with the workspace's new acces
     },
   });
   const url = `http://127.0.0.1:${server.port}`;
-  writeFileSync(join(home, "config.toml"), `chatgpt_base_url="${url}"
-openai_base_url="${url}/codex"
-model_provider="test"
-[model_providers.test]
-name="test"
-base_url="${url}/codex"
-wire_api="responses"
-requires_openai_auth=true
-supports_websockets=false
-[analytics]
-enabled=false
-[features]
-apps=false
-multi_agent=false
-`);
-  const proc = Bun.spawn([binary!, "app-server"], {
+  const relay = startKeyRelay(`${url}/codex`, subscriptionSource(holder.dir));
+  const proc = Bun.spawn([binary!, ...args()], {
     cwd: home, env: { ...env, HOME: home, CODEX_HOME: home, HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: "127.0.0.1" },
     stdin: "pipe", stdout: "pipe", stderr: "ignore", timeout: 15_000,
   });
@@ -165,17 +153,15 @@ multi_agent=false
       for (const line of lines) {
         const msg = JSON.parse(line);
         if (msg.error) throw new Error(`Codex request ${msg.id} failed (${msg.error.code})`);
-        if (msg.method === "account/chatgptAuthTokens/refresh") {
-          expect(msg.params.previousAccountId).toBe("acct-1");
-          send({ id: msg.id, result: chatgptTokens(holder.held(), msg.params.previousAccountId) });
-        } else if (msg.method === "turn/completed") {
+        if (msg.method === "turn/completed") {
           completed = msg.params.turn.status === "completed";
           break;
         } else if (msg.id === 1) {
           send({ method: "initialized" });
-          send({ id: 2, method: "account/login/start", params: { type: "chatgptAuthTokens", ...chatgptTokens(holder.held()) } });
-        } else if (msg.id === 2) {
-          send({ id: 3, method: "thread/start", params: { model: "gpt-6.3-astra", ephemeral: true, cwd: home } });
+          send({ id: 3, method: "thread/start", params: {
+            model: "gpt-6.3-astra", ephemeral: true, cwd: home, modelProvider: "fleetd", allowProviderModelFallback: false,
+            config: { model_providers: { fleetd: { name: "fleetd", wire_api: "responses", base_url: relay.url } } },
+          } });
         } else if (msg.id === 3) {
           send({ id: 4, method: "turn/start", params: { threadId: msg.result.thread.id, effort: "high", input: [{ type: "text", text: "OK" }] } });
         }
@@ -189,6 +175,7 @@ multi_agent=false
   } finally {
     proc.kill();
     await proc.exited;
+    relay.stop();
     server.stop(true);
   }
 }, 20_000);

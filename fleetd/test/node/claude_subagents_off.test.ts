@@ -1,5 +1,5 @@
 // Claude Code's own subagents are off for every fleetd session, whatever its role: every helper is a fleetd agent.
-// (Antigravity's and fx's: test/node/fx.test.ts, as the ACP host refuses them.)
+// (Antigravity refuses its own through ACP; Codex disables delegation before opening a thread.)
 import { expect, test } from "bun:test";
 import { args, roleDisallowed, spawnEnv, type SessionSpec } from "../../src/node/runner/claude_spec.ts";
 import type { SessionRole } from "../../src/node/sessions/types.ts";

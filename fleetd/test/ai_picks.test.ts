@@ -19,7 +19,7 @@ import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
 import { autoModel, catalogOf, closestModel, companyOf, defaultEnabled, enabledOf, hintOf, isModelServed, listed, listModels, modelsGuide, resolvePick, runsOnPick, shortName, testRefusal, testRefusalOf, tierOf, unservedReason, validModelId } from "../src/shared/ai_models.ts";
-import { CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
+import { CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { invalidateServed } from "../src/hub/projects/served.ts";
@@ -30,7 +30,7 @@ import { ToolError } from "../src/shared/errors.ts";
 import type { AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
 import { agyModel } from "../src/node/runner/antigravity_spec.ts";
-import { fxModel } from "../src/node/runner/fx_spec.ts";
+import { codexModel } from "../src/node/runner/codex_spec.ts";
 import { familyOf } from "../src/hub/reviews/second.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -863,7 +863,7 @@ test("Add a model ID: a chat model on the key's own models list is added without
   t.hub.area("node_port", () =>
     fakeNodePort({
       linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST,
+      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST || cap === CAP_CODEX,
       async request(_m, frame) {
         const call = frame.call as { op: string; model?: string; provider?: string };
         if (call.op === "model_test") {
@@ -930,7 +930,7 @@ test("Add a model ID on a workspace signed in with ChatGPT: tested on the sign-i
   t.hub.area("node_port", () =>
     fakeNodePort({
       linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_MODEL_TEST || cap === CAP_MODEL_TEST_SIGNIN || cap === CAP_PROVIDER_MODELS,
+      can: (_m, cap) => cap === CAP_MODEL_TEST || cap === CAP_MODEL_TEST_SIGNIN || cap === CAP_PROVIDER_MODELS || cap === CAP_CODEX,
       async request(_m, frame) {
         const call = frame.call as { op: string; model: string; personId?: string };
         if (call.op === "claude_models") return { id: "1", result: { ok: { kind: "claude_models", models: [{ id: "gpt-6.3-astra" }] } } };
@@ -1007,7 +1007,7 @@ test("a model ID added in Settings › AI runs though the endpoint's live list l
   t.hub.area("node_port", () =>
     fakeNodePort({
       linkId: (m) => (m === PROJECT.machineId ? "L-1" : undefined),
-      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST,
+      can: (_m, cap) => cap === CAP_PROVIDER_MODELS || cap === CAP_MODEL_TEST || cap === CAP_CODEX,
       async request(_m, frame) {
         const call = frame.call as { op: string; provider?: string };
         if (call.op === "model_test") return { id: "1", result: { ok: { kind: "model_test", ok: true } } };
@@ -1045,12 +1045,12 @@ test("a model ID added in Settings › AI runs though the endpoint's live list l
   expect(spawnProfile(t.hub, PROJECT, { kind: "review", reviewProfile: lane })).toBe(lane);
 });
 
-test("a Google or OpenAI model ID behind a routing prefix takes its runner's prefix, so it runs on Antigravity or fx", () => {
+test("a Google or OpenAI model ID behind a routing prefix takes its runner's prefix, so it runs on Antigravity or codex", () => {
   expect(validModelId("openai", "cyber/gpt-7")).toBe("Behind a routing prefix, type it as openai/cyber/gpt-7.");
   expect(validModelId("google", "cyber/gemini-5-neon")).toBe("Behind a routing prefix, type it as antigravity/cyber/gemini-5-neon.");
   expect(validModelId("openai", "openai/cyber/gpt-7")).toBeUndefined();
   expect(validModelId("google", "antigravity/cyber/gemini-5-neon")).toBeUndefined();
-  expect(fxModel("openai/cyber/gpt-7")).toBe("cyber/gpt-7");
+  expect(codexModel("openai/cyber/gpt-7")).toBe("cyber/gpt-7");
   expect(agyModel("antigravity/cyber/gemini-5-neon")).toBe("cyber/gemini-5-neon");
   expect(familyOf("openai/cyber/gpt-7")).toBe("openai");
   expect(familyOf("antigravity/cyber/gemini-5-neon")).toBe("google");

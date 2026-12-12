@@ -2,7 +2,7 @@
 // workspace's models need (cli/setup/wizard.ts): one whose workspace connected only OpenAI or Google has no Claude
 // Code. When Claude is connected later, its first Claude session installs it here with Anthropic's own installer, at
 // the version fleetd is tested with, while the chat shows "Installing Claude Code" (sessions/index.ts) — never a
-// command for the person to copy. Antigravity and fx install themselves the same way (antigravity.ts, fx.ts).
+// command for the person to copy. Antigravity and Codex install themselves the same way (antigravity.ts, codex_install.ts).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { homeDir } from "../util.ts";

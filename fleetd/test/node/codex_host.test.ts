@@ -261,3 +261,25 @@ test("a reported model change cannot leave a lead answering under the wrong iden
     expect(s.events.some((e) => e.AssistantText)).toBe(false);
   }
 });
+
+test("a nested Codex CLI is refused even for a writer, and safety errors keep the provider's reason", () => {
+  const s = session({ approval: false });
+  s.start();
+  s.event("item/commandExecution/requestApproval", { itemId: "nested", command: "/bin/bash -c 'cd src && /bin/codex exec hi'" }, 5);
+  expect(s.requests.at(-1)?.result).toEqual({ decision: "decline" });
+  s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: JSON.stringify({ error: { code: "content_policy_violation", message: "Please change the request." } }) } });
+  s.finish("failed");
+  expect(s.ends()[0]?.outcome.Failed).toMatchObject({ class: "refused", message: "content_policy_violation: Please change the request." });
+});
+
+test("a prewarmed lead only records a resumable thread when the first user message is accepted", () => {
+  const s = session({ history: "older message" });
+  s.take(s.driver.start());
+  s.line({ id: 1, result: {} });
+  s.line({ id: 2, result: opened });
+  expect(s.kept).toEqual([]);
+  s.send("one");
+  s.line({ id: 3, result: { turn: { id: "turn" } } });
+  s.event("item/completed", { item: { type: "userMessage", id: "first", clientId: "one" } });
+  expect(s.kept).toEqual(["t"]);
+});

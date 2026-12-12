@@ -60,7 +60,7 @@
     "./node/screen/perf": "./fleetd/src/node/screen/perf.ts",
     "./box/claude": "./fleetd/src/node/runner/claude_spec.ts",
     "./box/antigravity": "./fleetd/src/node/runner/antigravity_spec.ts",
-    "./box/fx": "./fleetd/src/node/runner/fx_spec.ts",
+    "./box/codex": "./fleetd/src/node/runner/codex_spec.ts",
     "./box/session_state": "./fleetd/src/node/sessions/state.ts",
     "./box/mask": "./fleetd/src/node/mask.ts",
     "./box/hook_scripts": "./fleetd/src/node/worktree/hook_scripts.ts",

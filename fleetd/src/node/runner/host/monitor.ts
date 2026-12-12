@@ -1,4 +1,4 @@
-// Host-side background command monitors for any runner (Antigravity, fx.sh, Claude):
+// Host-side background command monitors for any runner (Antigravity, Codex, Claude):
 // `fleetd agent-mcp`'s `monitor` tool sends a command over a unix socket (`FLEETD_MONITOR_SOCK`) to the session's
 // host, which spawns `bash -c <command>` in the session's environment and wakes the agent (via `onWake`) when it
 // prints a line (paced to at most once a minute), exits, or times out.
@@ -8,7 +8,7 @@ import { rmSync } from "node:fs";
 import { createConnection, createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AUTH_ENV as FX_AUTH_ENV } from "../fx_spec.ts";
+import { AUTH_ENV as CODEX_AUTH_ENV } from "../codex_spec.ts";
 import { HARNESS_AUTH_VARS } from "../../secrets/env.ts";
 import { SESSION_MARKER } from "./reaper.ts";
 
@@ -145,9 +145,9 @@ export class HostMonitors {
     // Source the session's shell env script (bot and order vars, harness creds cleared) as Bash tool commands do.
     if (!env.BASH_ENV && env.CLAUDE_ENV_FILE) env.BASH_ENV = env.CLAUDE_ENV_FILE;
     // Strip workspace harness credentials before spawning bash so they never enter the monitor process's initial env:
-    // with BASH_ENV set, env.sh exports any bot-owned keys cleanly; without BASH_ENV (fx sessions), only fx's
-    // dedicated workspace-key channel (FLEETD_FX_API_KEY) is removed so bot vars in process env stay intact.
-    delete env[FX_AUTH_ENV];
+    // with BASH_ENV set, env.sh exports any bot-owned keys cleanly; without BASH_ENV (Codex sessions), only Codex's
+    // dedicated workspace-key channel (FLEETD_CODEX_API_KEY) is removed so bot vars in process env stay intact.
+    delete env[CODEX_AUTH_ENV];
     if (env.BASH_ENV) for (const k of HARNESS_AUTH_VARS) delete env[k];
     const child = this.#spawn("bash", ["-c", req.command], {
       cwd,

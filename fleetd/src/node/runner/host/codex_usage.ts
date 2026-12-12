@@ -2,6 +2,7 @@
 // A resume also replays the previous turn's usage. Never bill that history to the new run.
 import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
 import { headUtf16 } from "../../util.ts";
+import { classify as openaiFailure, KEY_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 import type { RateLimit } from "./events.ts";
 import { classify, evidence } from "./failure.ts";
 
@@ -54,22 +55,37 @@ export function diagnostic(text: string): string {
   return text.replace(/(?:https?:\/\/|bearer\s+|\bsk-|\beyJ)[^\s"']+/gi, "[redacted]");
 }
 
+// A failed Responses stream has a message, whereas Codex sometimes gives a direct HTTP error
+// as the raw JSON body. Preserve the refusal and the provider code without the envelope.
+function reason(text: string): string {
+  try {
+    const body = JSON.parse(text);
+    const detail = body?.error ?? body?.detail;
+    if (typeof detail === "string") return detail;
+    if (typeof detail?.message === "string") return [detail.code, detail.message].filter(Boolean).join(": ");
+  } catch {}
+  return text;
+}
+
 export function codexFailure(error: Wire, apiKey: boolean, nowMs: number, limit?: RateLimit): RunFailure {
   const info = error.codexErrorInfo ?? error.data?.codexErrorInfo;
   const kind = typeof info === "string" ? info : Object.keys(info ?? {})[0] ?? "";
-  const detail = typeof error.message === "string" ? diagnostic(error.message) : "";
+  const detail = typeof error.message === "string" ? diagnostic(reason(error.message)) : "";
   const status = tokens(info?.[kind]?.httpStatusCode) || Number(/(?:status(?: code)?[: ]+|HTTP )(\d{3})\b/i.exec(detail)?.[1]) || undefined;
   const fail = (cls: RunFailure["class"], message: string): RunFailure => ({ class: cls, message: headUtf16(message, 4000), retries: 0, ...(status ? { apiStatus: status } : {}) });
   const message = detail || `Codex reported ${kind || "an error"} without an explanation.`;
   if (kind === "unauthorized" || status === 401 || /invalid_api_key|incorrect api key|authentication failed/i.test(detail)) {
-    return fail("auth", apiKey ? "OpenAI refused this API key. Check it in Settings › AI." : "Codex couldn't use this ChatGPT sign-in. Check it in Settings › AI.");
+    return fail("auth", apiKey ? KEY_TEXT : SIGNIN_TEXT);
   }
   if (/SpendLimitExceeded$/.test(kind) || /insufficient_quota|billing_hard_limit|spend_limit|exceeded your current quota/i.test(detail)) return fail("usage_limit", message);
   if (kind === "usageLimitExceeded" || /usage_limit_reached|usage limit (?:has been )?reached/i.test(detail) || (!apiKey && status === 429 && limit)) {
     return { ...fail("usage_limit", message), ...(limit?.resets_at ? { resetAt: new Date(limit.resets_at * 1000).toISOString() } : {}) };
   }
   if (kind === "rateLimitExceeded" || status === 429) return fail("rate_limit", message);
-  if (["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation", "inferenceHookDenied"].includes(kind)) return fail("refused", message);
+  if (["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation", "inferenceHookDenied"].includes(kind) || /content_policy_violation|blocked by the content filter|content was flagged for possible/i.test(message))
+    return fail("refused", message);
+  const known = openaiFailure(message);
+  if (known) return fail(known.class, known.message);
   if (["contextWindowExceeded", "modelNotFound", "badRequest"].includes(kind)) return fail("invalid_request", message);
   if (["serverOverloaded", "internalServerError", "policyCapacityUnavailable"].includes(kind)) return fail("overloaded", message);
   const failure = classify(evidence({ isError: true, runner: "Codex", text: message, apiErrorStatus: status, nowMs }))!;

@@ -11,7 +11,7 @@ import { Panel } from "../src/hub/reviews/panel.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { CheckVerdict, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
-import { KEY_MISSING_TEXT, KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/fx_spec.ts";
+import { KEY_MISSING_TEXT, KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/codex_spec.ts";
 import { listModels, type RunsOn } from "../src/shared/ai_models.ts";
 import type { Change } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -412,7 +412,7 @@ test("a low-risk PR whose first pick can't start is reviewed by the next, and th
   expect(spawned().at(-1)).toEqual(["breaker", "gpt-6.3-astra"]);
 });
 
-/** How a run ends when its sign-in or key was gone, expired or refused, in the node's own words (src/node/runner/fx_spec.ts). */
+/** How a run ends when its sign-in or key was gone, expired or refused, in the node's own words (src/node/runner/codex_spec.ts). */
 const SIGNED_OUT_ENDS = [
   ["its ChatGPT sign-in expired", `[auth] ${SIGNIN_TEXT}`],
   ["OpenAI refused its key", `[auth] ${KEY_TEXT}`],

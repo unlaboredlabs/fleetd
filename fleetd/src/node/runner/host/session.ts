@@ -31,7 +31,12 @@ import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
 import { ACP_ENV, FLEETD } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
-import { fxKeyRelay } from "./fx_relay.ts";
+import { writeAtomic } from "../../secrets/files.ts";
+import { keyFileOf } from "../../actions/accounts.ts";
+import { type CodexSpec, DEFAULT_ENDPOINT, SPEC_ENV } from "../codex_spec.ts";
+import { CodexDriver } from "./codex.ts";
+import { attachedImages } from "./attached_images.ts";
+import { openaiRelay } from "./openai_relay.ts";
 import { claudeRelay } from "./claude_relay.ts";
 import { loadSessionMasker } from "../../mask_output.ts";
 import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
@@ -96,13 +101,13 @@ export type Session = {
   close(): void;
 };
 
-/** What speaks the agent's stdio: Claude's stream-json (./mapper.ts) or ACP (./acp.ts). Each call gives the events it
+/** What speaks the agent's stdio: Claude stream-json, Antigravity ACP or Codex app-server. Each call gives the events it
  * produced and the lines to write to the agent. */
 export type Driver = {
   start(): Out;
   /** One stdout line; undefined when it isn't the agent's protocol (a warning printed to stdout). */
   line(raw: string, now: Now): Out | undefined;
-  send(runId: string, text: string, mode: SendMode): Out;
+  send(runId: string, text: string, mode: SendMode, images?: string[]): Out;
   stop(): Out;
   /** Undefined when the send can no longer be withdrawn. */
   withdraw(runId: string): Out | undefined;
@@ -151,7 +156,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
 function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Driver {
-  // fx doesn't pass its whole environment to stdio MCP servers. Give fleetd's own agent-mcp the socket
+  // Give fleetd's own agent-mcp the Monitor socket
   // explicitly on session/new and session/resume. It doesn't exist yet when the node writes the ACP spec.
   for (const entry of spec.mcpServers) {
     const server = entry as { name: string; args?: string[]; env?: { name: string; value: string }[] };
@@ -195,21 +200,46 @@ function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string): Drive
   };
 }
 
+/** Attach the current host's socket on every start and resume. It belongs to fleetd's worker MCP only,
+ * never the bot's additional servers. Keep both the thread id and the app-server home across restarts. */
+function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string): Driver {
+  const servers = spec.config.mcp_servers as Record<string, { args?: string[]; env?: Record<string, string> }>;
+  const own = servers[FLEETD];
+  if (own?.args?.includes("agent-mcp")) {
+    own.env = { ...own.env, [MONITOR_SOCK_ENV]: monitorSock, FLEETD_CODEX_MCP: "1" };
+    if (process.env.TMPDIR) own.env.TMPDIR = process.env.TMPDIR;
+  }
+  let resume: string | undefined;
+  try {
+    resume = readFileSync(spec.stateFile, "utf8").trim() || undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return new CodexDriver(spec, resume, (id) => writeAtomic(spec.stateFile, id), sessionId);
+}
+
 /** Starts the agent as `program args…` with this process's environment and working directory, `marker` set on it, and
- * hands each of its events to `onEvent`, Exited last. With `FLEETD_ACP` set it speaks ACP, else Claude's stream-json.
+ * hands each of its events to `onEvent`, Exited last. A launch spec selects ACP or Codex, otherwise Claude.
  * Rejects when it didn't start (`code` ENOENT: not there). */
 export async function startSession(program: string, given: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
-  const { [ACP_ENV]: acpSpec, FLEETD_MASK_HOME: maskHome, FLEETD_MASK_PROJECT: maskProject, FLEETD_MASK_ORDER: maskOrder, ...env } = process.env;
+  const { [SPEC_ENV]: codexSpec, [ACP_ENV]: acpSpec, FLEETD_MASK_HOME: maskHome, FLEETD_MASK_PROJECT: maskProject, FLEETD_MASK_ORDER: maskOrder, ...env } = process.env;
   const masker = maskProject ? loadSessionMasker(maskHome ?? "", maskProject, maskOrder || undefined, env.CLAUDE_ENV_FILE) : undefined;
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
-  const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
+  const args = acpSpec || codexSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
-  // agy on a Gemini key talks to its endpoint through a relay that renames models when needed and masks secrets.
-  const relay = spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, masker, args);
-  // fx on the workspace's OpenAI key gets it through a relay that holds it and masks secrets in outbound requests.
-  const keyRelay = fxKeyRelay(spec, env, masker);
+  const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
+  // A linked node's host can read the current key directly. Don't keep using a revoked key or send a
+  // replacement to the old endpoint. Boxes use their own host-only credential delivery channel.
+  const currentKey = codex?.apiKey && maskHome ? () => {
+    try {
+      const saved = keyFileOf(maskHome, "openai");
+      if (saved && saved.endpoint === (codex.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, "")) return saved.value;
+    } catch {}
+    return undefined;
+  } : undefined;
+  const relay = codex ? openaiRelay(codex, env, masker, currentKey) : spec ? await geminiRelay(spec, env, undefined, masker) : claudeRelay(env, masker, args);
   let live: Live | undefined;
-  const cwd = spec?.cwd ?? process.cwd();
+  const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
   const monitors = new HostMonitors({
     env,
     marker,
@@ -217,9 +247,11 @@ export async function startSession(program: string, given: string[], sessionId: 
     onWake: (text) => live?.wakeFromMonitor(text),
     onAllEnded: () => live?.monitorsEnded(),
   });
-  const driver = spec
-    ? acpDriver(sessionId, spec, monitors.sockPath)
-    : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
+  const driver = codex
+    ? codexDriver(sessionId, codex, monitors.sockPath)
+    : spec
+      ? acpDriver(sessionId, spec, monitors.sockPath)
+      : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },
     stdio: ["pipe", "pipe", "pipe"],
@@ -229,14 +261,12 @@ export async function startSession(program: string, given: string[], sessionId: 
   child.once("exit", () => {
     monitors.stop();
     relay?.stop();
-    keyRelay?.stop();
   });
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve);
     child.once("error", (error) => {
       monitors.stop();
       relay?.stop();
-      keyRelay?.stop();
       reject(error);
     });
   });
@@ -348,7 +378,7 @@ class Live {
     } else if ("Send" in cmd) {
       const { run_id, text, mode } = cmd.Send;
       // stdin closed: the run can never start, and ends with the exit like any other open run.
-      if (!this.#take(this.mapper.send(run_id, text, mode))) warn(`send ${run_id} after stdin closed`);
+      if (!this.#take(this.mapper.send(run_id, text, mode, this.mapper instanceof CodexDriver ? attachedImages(this.cwd, text) : undefined))) warn(`send ${run_id} after stdin closed`);
     } else if ("Withdraw" in cmd) {
       const out = this.mapper.withdraw(cmd.Withdraw.run_id);
       if (!out || !this.#take(out)) this.#push([{ Withdrawn: { run_id: cmd.Withdraw.run_id, cancelled: false, by_stop: false } }]);

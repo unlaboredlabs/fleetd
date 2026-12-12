@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BIN_ENV, codexVersion, ensureCodex, foundCodex, installCodex, pinnedPath, STALE_STAGING_MS, versionOk, type Release } from "../../src/node/runner/codex_install.ts";
+import { codexVersion, ensureCodex, foundCodex, installCodex, pinnedPath, STALE_STAGING_MS, versionOk, type Release } from "../../src/node/runner/codex_install.ts";
 import { platform, RELEASE, TESTED, VERSION_LINE } from "../../src/node/runner/codex_release.ts";
 
 const scratch = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "codex-install-"));
@@ -79,7 +79,7 @@ test("only the pinned version's own line passes", () => {
   expect(versionOk(`${VERSION_LINE}\n`)).toBe(true);
   expect(versionOk("codex-cli 0.177.0")).toBe(false);
   expect(versionOk(`codex-cli ${TESTED}-alpha.1`)).toBe(false);
-  expect(versionOk(`fx ${TESTED}`)).toBe(false);
+  expect(versionOk(`other ${TESTED}`)).toBe(false);
 });
 
 test("an install lands the checked binary at the pinned path and leaves no staging behind", async () => {
@@ -188,9 +188,8 @@ test("a codex on PATH or a person's own is never chosen, and nothing is found un
   const bin = fresh("path-bin");
   writeFileSync(join(bin, "codex"), `#!/bin/sh\necho '${VERSION_LINE}'\n`);
   chmodSync(join(bin, "codex"), 0o755);
-  const saved = { path: process.env.PATH, standIn: process.env[BIN_ENV] };
-  process.env.PATH = `${bin}:${saved.path ?? ""}`;
-  delete process.env[BIN_ENV];
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved ?? ""}`;
   try {
     expect(foundCodex(root)).toBeUndefined();
     const { release, archive } = fakeRelease();
@@ -199,33 +198,7 @@ test("a codex on PATH or a person's own is never chosen, and nothing is found un
     expect(foundCodex(root)).toBe(pinnedPath(root));
     expect(readFileSync(join(bin, "codex"), "utf8")).toContain(VERSION_LINE);
   } finally {
-    process.env.PATH = saved.path;
-    if (saved.standIn !== undefined) process.env[BIN_ENV] = saved.standIn;
-  }
-});
-
-test("a test's stand-in runs only when it prints the pinned version", async () => {
-  const root = fresh("root");
-  const dir = fresh("stand-in");
-  const good = join(dir, "good");
-  const bad = join(dir, "bad");
-  writeFileSync(good, `#!/bin/sh\necho '${VERSION_LINE}'\n`);
-  writeFileSync(bad, "#!/bin/sh\necho 'codex-cli 0.1.0'\n");
-  chmodSync(good, 0o755);
-  chmodSync(bad, 0o755);
-  const saved = process.env[BIN_ENV];
-  const never = async (): Promise<Uint8Array> => {
-    throw new Error("a stand-in never downloads");
-  };
-  try {
-    process.env[BIN_ENV] = good;
-    expect(await ensureCodex(never, root)).toBe(good);
-    expect(foundCodex(root)).toBe(good);
-    process.env[BIN_ENV] = bad;
-    await expect(ensureCodex(never, root)).rejects.toThrow(`doesn't run as ${VERSION_LINE}`);
-  } finally {
-    if (saved === undefined) delete process.env[BIN_ENV];
-    else process.env[BIN_ENV] = saved;
+    process.env.PATH = saved;
   }
 });
 

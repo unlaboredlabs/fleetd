@@ -108,7 +108,7 @@ const DEFAULT_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
 export async function geminiRelay(spec: AcpSpec, env: Record<string, string | undefined>, fetcher?: Fetcher, masker?: Masker): Promise<Relay | undefined> {
   const customEndpoint = env[ENDPOINT_ENV];
   const key = env[KEY_ENV];
-  if (spec.agent === "fx" || spec.authMethod !== "gemini-api-key" || !key || !spec.model) return undefined;
+  if (spec.authMethod !== "gemini-api-key" || !key || !spec.model) return undefined;
   const endpoint = customEndpoint || (masker && !masker.empty ? DEFAULT_GEMINI_ENDPOINT : undefined);
   if (!endpoint) return undefined;
   const served = customEndpoint ? await listModels(customEndpoint, key, fetcher) : undefined;

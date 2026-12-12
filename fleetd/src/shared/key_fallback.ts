@@ -1,4 +1,4 @@
-// What an agent on Antigravity or fx reads when its person's plan hit its usage limit and it goes on on the workspace's
+// What an agent on Antigravity or Codex reads when its person's plan hit its usage limit and it goes on on the workspace's
 // key (SessionLaunch.keyFallback): their conversations stay with the plan's sign-in, so the turn goes again in a new
 // conversation, told why, with its brief and the message it was working on. The node's sessions and fleetd cloud's
 // hosted runner both send this.
@@ -11,7 +11,7 @@ export const KEY_FALLBACK_NOTE =
 export const keyFallbackPrompt = (brief: string | undefined, current: string | undefined): string =>
   [KEY_FALLBACK_NOTE, ...(brief !== undefined ? [brief] : []), ...(current !== undefined && current !== brief ? [current] : [])].join("\n\n---\n\n");
 
-/** What an agent on Antigravity or fx reads when the sign-in it ran on was removed and it goes on on the workspace's key
+/** What an agent on Antigravity or Codex reads when the sign-in it ran on was removed and it goes on on the workspace's key
  * at its next turn: a new conversation, as at a plan's limit. */
 export const SIGNED_OUT_NOTE =
   "The sign-in you ran on was removed, so you go on on the workspace's key in a new conversation: your earlier messages stayed with that sign-in. Your brief and the message you were working on follow. Check your worktree, branch and PR for what you already did, then carry on.";

@@ -47,7 +47,7 @@ function merged(h: H, n: number, pr: number, at: number, sha: string, title: str
   });
 }
 
-function reviewed(h: H, task: number, change: number, pr: number, sha: string, data: Record<string, unknown>, opts: { role?: string; tokens?: number } = {}) {
+function reviewed(h: H, task: number, change: number, pr: number, sha: string, data: Record<string, unknown>, opts: { role?: string; tokens?: number; model?: string } = {}) {
   sql(h, "INSERT INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?1, ?2, ?3, 'p')", `T${task}`, `X${change}`, opts.role ?? "reviewer");
   const t = { taskId: `T${task}`, kind: "review", profile: "opus", projectRef: { machineId: "devbox", projectId: "web" } };
   sql(h, "INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, data) VALUES (?1, 'devbox', 'web', 'W1', 'done', ?2)", task, JSON.stringify(t));
@@ -55,7 +55,7 @@ function reviewed(h: H, task: number, change: number, pr: number, sha: string, d
   const span = { ids: { taskId: `T${task}` }, lane: `task:T${task}`, status: "ok" as const, src: "h" as const };
   write(h.db.conn, { ...span, srcKey: `T${task}/m`, kind: "model.message", startMs: 0, endMs: 1, extra: { outputTokens: 500 } });
   if (opts.tokens !== undefined) {
-    write(h.db.conn, { ...span, srcKey: `T${task}/r`, kind: "run", startMs: 0, endMs: 2, extra: { inputTokens: 10, cacheReadTokens: opts.tokens - 510, cacheWriteTokens: 0, runOutputTokens: 500 } });
+    write(h.db.conn, { ...span, srcKey: `T${task}/r`, kind: "run", startMs: 0, endMs: 2, extra: { model: opts.model, inputTokens: opts.model ? opts.tokens - 500 : 10, cacheReadTokens: opts.tokens - 510, cacheWriteTokens: 0, runOutputTokens: 500 } });
   }
 }
 
@@ -71,7 +71,7 @@ test("the fold records each merged PR's reviews and findings, and the escapes la
   reviewed(h, 1, 1, 11, SHA("a"), { blocking: 1, nonBlocking: 1, summary: "Blocking\n1. src/a.ts:4 returns broken\n\nNon-blocking\n- src/b.ts:2 naming" }, { tokens: 40_000 });
   // #12: clean; a later fix names it.
   merged(h, 2, 12, now - 2 * DAY, SHA("2"), "Search box");
-  reviewed(h, 2, 2, 12, SHA("b"), { blocking: 0, nonBlocking: 0, summary: "Clean." });
+  reviewed(h, 2, 2, 12, SHA("b"), { blocking: 0, nonBlocking: 0, summary: "Clean." }, { tokens: 40_000, model: "gpt-6.3-astra" });
   // #13: a non-blocking finding left alone; the lead resolved its review. A fix order's fix changed its file.
   merged(h, 3, 13, now - 2 * DAY + HOUR, SHA("3"), "Login page");
   reviewed(h, 3, 3, 13, SHA("c"), { blocking: 0, nonBlocking: 1, summary: "Non-blocking:\n- src/c.ts:4 could fail" }, { role: "resolved" });

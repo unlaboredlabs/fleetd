@@ -14,7 +14,7 @@ import { Checklist } from "./checklist.ts";
 import { claudeLogin } from "./claude_login.ts";
 import { ensureGh } from "./gh_join.ts";
 import * as antigravity from "../../node/runner/antigravity.ts";
-import * as fx from "../../node/runner/fx.ts";
+import { ensureCodex } from "../../node/runner/codex_install.ts";
 import { JOIN_USES_ALL, JOIN_USES_FILE, type JoinUses, joinUsesOf } from "../../shared/node_link.ts";
 import { asOwner, claudeKey } from "./connect_steps.ts";
 import { type Added, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
@@ -408,7 +408,7 @@ export function keptUses(nodeHome: string): JoinUses {
 export type SetUpDeps = {
   readonly claude: (list: Checklist) => Promise<boolean>;
   readonly findClaude: () => string | undefined;
-  readonly fx: () => Promise<string>;
+  readonly codex: () => Promise<string>;
   readonly agy: () => Promise<string>;
   readonly gh: (list: Checklist, offer: (prompt: string) => Promise<boolean>) => Promise<void>;
   readonly workerClaude: typeof workerClaude;
@@ -417,7 +417,7 @@ export type SetUpDeps = {
 const realSetUp: SetUpDeps = {
   claude: (list) => ensureClaude(list),
   findClaude: () => findClaude(),
-  fx: () => fx.ensure(),
+  codex: () => ensureCodex(),
   agy: () => antigravity.ensure(),
   gh: (list, offer) => ensureGh(list, offer),
   workerClaude,
@@ -425,7 +425,7 @@ const realSetUp: SetUpDeps = {
 
 /**
  * What this machine's agents run with, for the models its workspace uses and nothing else: Claude Code and its login
- * only for Claude (and the login only when the workspace seals no Claude account to its machines), fx for OpenAI,
+ * only for Claude (and the login only when the workspace seals no Claude account to its machines), Codex for OpenAI,
  * Antigravity for Google, and gh only when a bot's repo is on GitHub. A person who connected only OpenAI isn't sent
  * through Claude Code's login. A company connected later installs its program at its first session (node/sessions).
  */
@@ -441,7 +441,7 @@ export async function setUpUses(ui: Ui, list: Checklist, added: Added, uses: Joi
     }
   }
   for (const [company, title, ensure] of [
-    ["openai", "fx for OpenAI's models", deps.fx],
+    ["openai", "Codex for OpenAI's models", deps.codex],
     ["google", "Antigravity for Google's models", deps.agy],
   ] as const) {
     if (!uses.models.includes(company)) continue;

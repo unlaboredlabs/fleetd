@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { ANTIGRAVITY_MODELS, BUILTIN_MODELS, OPENAI_MODELS } from "../src/hub/projects/profiles.ts";
 import * as agy from "../src/node/runner/antigravity_spec.ts";
 import * as claude from "../src/node/runner/claude_spec.ts";
-import * as fx from "../src/node/runner/fx_spec.ts";
+import * as codex from "../src/node/runner/codex_spec.ts";
 import type { ProfilesListOutput } from "../src/shared/contracts.ts";
 import { EFFORTS, effortOn, effortsOf } from "../src/shared/efforts.ts";
 import { key, kit } from "./work-kit.ts";
@@ -14,7 +14,7 @@ const claudeBase: claude.SessionSpec = {
   runtimeMode: "full-access", allowedTools: [], allowedOnly: false, disallowedTools: [], strictMcp: false, pluginDirs: [], env: {}, isolated: false,
 };
 
-test("each model offers only the levels its runner takes: agy's thought_level, fx's effort, Claude Code's --effort", () => {
+test("each model offers only the levels its runner takes: agy's thought_level, codex's effort, Claude Code's --effort", () => {
   // agy 1.5.27's thought_level options for each, and Google's table (aistudio.google.com/docs/thinking): no max.
   expect(effortsOf("gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
   expect(effortsOf("gemini-4-hydrogen")).toEqual(["low", "medium", "high", "xhigh"]);
@@ -23,7 +23,7 @@ test("each model offers only the levels its runner takes: agy's thought_level, f
   expect(effortsOf("antigravity/gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
   // Claude through agy: its thought_level stops at high.
   expect(effortsOf("antigravity/claude-opus-5-5")).toEqual(["low", "medium", "high"]);
-  // Every OpenAI model fx 0.0.18 lists takes low to max; every Claude model fleetd lists takes all five.
+  // Every OpenAI model Codex lists takes low to max; every Claude model fleetd lists takes all five.
   for (const [id] of [...OPENAI_MODELS, ...BUILTIN_MODELS]) expect(effortsOf(id)).toEqual(EFFORTS);
   expect(effortsOf("openai/gpt-7")).toEqual(EFFORTS);
   // Every Gemini model fleetd lists offers at least low to high.
@@ -70,8 +70,8 @@ test("agy's spec carries the level its model takes, so agy never ignores it and 
   expect(agy.spec({ ...base, model: "gemini-4-neon", effort: "max" }).effort).toBe("xhigh");
   expect(agy.spec({ ...base, model: "gemini-4-neon", effort: "medium" }).effort).toBe("medium");
   expect(agy.spec({ ...base, model: "antigravity/claude-opus-5-5", effort: "max" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
-  // fx takes each of fleetd's levels as it is.
-  expect(fx.thinking("max")).toBe("max");
+  // codex takes each of fleetd's levels as it is.
+  expect(codex.thinking("max")).toBe("max");
 });
 
 test("profiles_list gives each model its own levels, beside every level for older apps", async () => {

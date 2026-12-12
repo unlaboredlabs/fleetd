@@ -7,7 +7,7 @@ import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { codexModel } from "../../node/runner/codex_auth.ts";
 import type { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { GOOGLE_WORDS, OPENAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
-import { CAP_MODEL_ACCOUNTS, CAP_MODEL_SIGNIN_RENEW } from "../../shared/node_link.ts";
+import { CAP_MODEL_ACCOUNTS, CAP_CODEX } from "../../shared/node_link.ts";
 
 export type Provider = {
   name: ModelProvider;
@@ -49,7 +49,7 @@ export const PROVIDERS: readonly Provider[] = [
     runs: (model) => codexModel(model) !== undefined,
     signIn: "Sign in with ChatGPT",
     code: "the whole address your browser ends on (it starts http://localhost:1455 and doesn't load)",
-    spreadsWith: CAP_MODEL_SIGNIN_RENEW,
+    spreadsWith: CAP_CODEX,
     renews: true,
   },
 ];

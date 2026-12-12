@@ -1,7 +1,7 @@
 // End-of-turn guard for writers in session-host: if a writer ends its turn with a running background pre-push check or
 // local commits ahead of its pushed remote branch and no armed wake (Monitor / background Bash), fleetd either arms a
 // host monitor on the running check so its finish wakes the writer, or resumes the writer immediately to push first.
-// Runs in session-host so it covers every harness (Claude, Antigravity, fx) on both local machines and hosted boxes.
+// Runs in session-host so it covers every harness (Claude, Antigravity, Codex) on both local machines and hosted boxes.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { ThreadItem } from "../../../shared/sessions.ts";

@@ -15,7 +15,7 @@ import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/fx_spec.ts";
+import { KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/codex_spec.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { quickWakes } from "./quick_wakes.ts";
 
@@ -117,7 +117,7 @@ test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and
     projectId: PROJECT.projectId,
     threadId: "lead-1",
     summary: "failed",
-    // The node's words, then what fx itself said, which stays in the run's record.
+    // The node's words, then what codex itself said, which stays in the run's record.
     data: { runId: "r1", endCause: "failed", error: { class: "auth", message: `${KEY_TEXT}\nconfigured provider authentication failed · HTTP 401` } },
   });
   const activities = () =>
@@ -154,7 +154,7 @@ test("a lead on a person's ChatGPT sign-in that was refused says to sign in agai
   done();
 }, 30_000);
 
-test("a lead on OpenAI through the machine's own fx sign-in reads fx's words when it is refused, never Claude's", async () => {
+test("a lead on OpenAI through the machine's own codex sign-in reads codex's words when it is refused, never Claude's", async () => {
   const { hub, clock, call, done } = withFlow();
   await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
   store(hub).threadUpsert({ thread: { machineId: PROJECT.machineId, threadId: "lead-1", projectId: PROJECT.projectId, status: "failed", model: "gpt-6-luna", lastProgressAt: new Date(clock.ms).toISOString() } as never });

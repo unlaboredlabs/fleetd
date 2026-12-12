@@ -289,7 +289,7 @@ export function useStart(
     teamKey: keyTest(teamKey, geminiThrew, "Google refused this key."),
   });
 
-  // OpenAI (fx.sh): the workspace's OpenAI key with its last Test, and the person's own ChatGPT plan.
+  // OpenAI (Codex): the workspace's OpenAI key with its last Test, and the person's own ChatGPT plan.
   const openaiKeys = useToolQuery("openai_status", noInput, { enabled: admin && live });
   const openaiPlan = useToolQuery("model_accounts_get", OPENAI, { enabled: admin && live }).data?.me?.subscription;
   const [openaiThrew, setOpenaiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);

@@ -2,7 +2,7 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_KEY_FALLBACK, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_CODEX, CAP_KEY_FALLBACK, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import type {
   McpSessionConfig,
   PermissionDecision,
@@ -13,7 +13,7 @@ import type {
 } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
-import { fxModel } from "../../node/runner/fx_spec.ts";
+import { codexModel } from "../../node/runner/codex_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import { launchRules } from "../integrations/policy.ts";
@@ -60,16 +60,26 @@ export function runnerProblem(info: RunnerInfo): string | undefined {
   return info.problem ?? "Claude Code is not logged in on this machine";
 }
 
-/** Whether a session's model runs on Antigravity (`agy`) or OpenAI (`fx`), whose own sign-in or key it needs, not the
+/** Whether a session's model runs on Antigravity (`agy`) or OpenAI (`Codex`), whose own sign-in or key it needs, not the
  * machine's Claude login. */
-export const offClaude = (model: string | undefined) => model !== undefined && (agyModel(model) !== undefined || fxModel(model) !== undefined);
+export const offClaude = (model: string | undefined) => model !== undefined && (agyModel(model) !== undefined || codexModel(model) !== undefined);
 
 /** Whether a thread runs off Claude (on Antigravity or OpenAI), by its model as the machine stream or the stored thread last had it. */
 export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
+  return offClaude(threadModel(hub, r));
+}
+
+function threadModel(hub: Hub, r: ThreadRef): string | undefined {
   const tracked = executors(hub).tracked(r)?.summary.model;
-  if (tracked !== undefined) return offClaude(tracked);
+  if (tracked !== undefined) return tracked;
   const stored = hub.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM threads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);
-  return stored !== null && offClaude(fromThread(JSON.parse(stored.data)).model);
+  return stored ? fromThread(JSON.parse(stored.data)).model : undefined;
+}
+
+/** A linked node that predates the migration may finish its runs but must not start another legacy runner. */
+function requireCodex(hub: Hub, m: MachineId, op: "launch" | "send", model: string | undefined): void {
+  if (model && codexModel(model) && !nodeCan(hub, m, CAP_CODEX))
+    throw ExecutorError.failed(m, op, "This machine needs a fleetd update to run OpenAI models on Codex.", "Update fleetd on the machine, then try again.");
 }
 
 /** What to run on the machine for a runner problem: a login, or the tested runner. */
@@ -150,6 +160,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   // they on a Claude account: on the provider's account the work's person chose (model_accounts), recorded as its
   // thread's account below.
   const model = options.model?.[0] ?? chosen?.model;
+  requireCodex(hub, m, "launch", model);
   if (providerOf(model) !== undefined) {
     const { claudeAccount: _, ...rest } = options;
     options = rest;
@@ -307,6 +318,7 @@ async function sendWithin(
   const ex = executors(hub);
   // A machine just linked has its orders' GitHub tokens renewed first: no agent is resumed or woken on an ended one.
   await ex.settled(r.machineId);
+  if (!nodeCan(hub, r.machineId, CAP_CODEX)) requireCodex(hub, r.machineId, "send", threadModel(hub, r));
   const out = await (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
     r.machineId,
     "send",

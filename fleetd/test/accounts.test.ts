@@ -296,7 +296,7 @@ test("an OpenAI, Claude or Gemini endpoint is plain http only on the person's ow
 
 test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from Google's and Claude's", async () => {
   const { hub, link, call, ann, bob } = setup();
-  link.caps.add("model_accounts").add("gemini_key").add("openai_key");
+  link.caps.add("model_accounts").add("gemini_key").add("openai_key").add("codex");
   const answer = link.answer;
   link.answer = (m, c) => {
     if (c.op === "model_signin") return c.code === undefined ? { kind: "model_signin", loginUrl: "https://auth.openai.com/oauth/authorize?x" } : { kind: "model_signin", signedIn: "ChatGPT Plus", fingerprint: "ab34" };
@@ -335,6 +335,8 @@ test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from G
 test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace through one machine a day ahead", async () => {
   const { hub, link, call, bob } = setup();
   link.caps.add("model_accounts").add("model_signin_renew");
+  await expect(call(bob, "model_signin", { provider: "openai" })).rejects.toMatchObject({ code: "invalid" });
+  link.caps.add("codex");
   const at = "2026-11-08T10:00:00.000Z";
   const now = Date.parse(at);
   for (const m of ["lab", "mac"]) store(hub).machineUpsert({ machineId: m, name: m, nodeVersion: "1", status: "online", lastSeenAt: at, boxPubKey: `box-${m}` } as never);
@@ -410,18 +412,18 @@ test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace th
   expect(sealedOn()).toEqual(["lab=s1''", "mac=s1''"]);
   expect(renewing()).toEqual(["lab"]);
 
-  // A node too old to leave renewals to the workspace is never brought it, and keeps the one it holds.
-  link.can = (m, cap) => link.caps.has(cap) && !(m === "mac" && cap === "model_signin_renew");
+  // A pre-Codex node never rotates or receives a grant and a spent copy is not counted as current.
+  link.can = (m, cap) => link.caps.has(cap) && !(m === "mac" && cap === "codex");
   copies.set("lab", { fp: "s1''", exp: now + 3_600_000 });
   await renewSignins(hub);
-  expect(sealedOn()).toEqual(["lab=s1'''", "mac=s1''"]);
+  expect(sealedOn()).toEqual(["lab=s1'''"]);
   expect(copies.get("mac")?.fp).toBe("s1''");
   await call(bob, "model_signin", { provider: "openai" });
   await call(bob, "model_signin", { provider: "openai", code: callback });
   await spread(hub);
   // Signing in anew replaces it everywhere it can be.
   expect(sealedOn()).toEqual(["lab=s2"]);
-  expect(copies.has("mac")).toBe(false);
+  expect(sealedOn()).not.toContain("mac=s1''");
   link.can = (_m, cap) => link.caps.has(cap);
   // A former holder returning with a longer-lived sign-in must not replace the new account.
   copies.set("mac", { fp: "previous", exp: now + 30 * 86_400_000 });
@@ -442,7 +444,7 @@ test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace th
 
 test("each provider runs a person's work on their own plan first, then the workspace's key: Claude's, Google's and OpenAI's apart", async () => {
   const { hub, link, call, ann } = setup();
-  link.caps.add("model_accounts").add("gemini_key").add("openai_key");
+  link.caps.add("model_accounts").add("gemini_key").add("openai_key").add("codex");
   const answer = link.answer;
   link.answer = (m, c) => {
     if (c.op === "model_signin") return c.code === undefined ? { kind: "model_signin", loginUrl: "https://example.test/sign-in" } : { kind: "model_signin", signedIn: "Pro", fingerprint: "ab34" };

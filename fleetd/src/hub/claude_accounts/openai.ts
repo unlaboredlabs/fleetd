@@ -5,7 +5,7 @@
 // says where it is held, for the Providers page.
 import type { ClaudeSealedOn, ClaudeTest, OpenaiKey } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_OPENAI_KEY, CAP_OPENAI_KEY_TEST } from "../../shared/node_link.ts";
+import { CAP_CODEX, CAP_OPENAI_KEY, CAP_OPENAI_KEY_TEST } from "../../shared/node_link.ts";
 import { endpointProblem } from "../../shared/model_endpoint.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -112,7 +112,7 @@ const missingOn = (hub: Hub, held: ClaudeSealedOn[]) =>
  */
 export async function testOpenaiKey(hub: Hub, key: OpenaiKey): Promise<ClaudeTest> {
   const on = key.sealedOn.map((x) => x.machineId).filter((m) => linked(hub, m));
-  const machineId = on.find((m) => nodeCan(hub, m, CAP_OPENAI_KEY_TEST));
+  const machineId = on.find((m) => nodeCan(hub, m, CAP_OPENAI_KEY_TEST) && nodeCan(hub, m, CAP_CODEX));
   if (machineId === undefined) {
     throw on.length === 0
       ? new ToolError("machine_offline", "No machine holding the OpenAI key is online to test it on.", "Start a node, then test again.")

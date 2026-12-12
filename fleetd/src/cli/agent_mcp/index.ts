@@ -244,7 +244,8 @@ export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolRe
   } catch (error) {
     return fail(`${id} not saved: ${osError(error)}.`);
   }
-  return { content: [{ type: "text", text: `Saved ${id} (${name}, ${size} bytes) at ${file}: open it with Read.` }], isError: false };
+  const open = process.env.FLEETD_CODEX_MCP === "1" ? "open images with view_image and other files with a suitable shell tool" : "open it with Read";
+  return { content: [{ type: "text", text: `Saved ${id} (${name}, ${size} bytes) at ${file}: ${open}.` }], isError: false };
 }
 
 async function toolCall(role: Role, params: unknown, deps: LeadDeps) {

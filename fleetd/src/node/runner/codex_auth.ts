@@ -55,8 +55,7 @@ export function planOf(text: string): string {
   return `ChatGPT ${plan.split("_").map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ")}`;
 }
 
-/** The entire credential sent to app-server over its private pipe, for both account/login/start
- * and account/chatgptAuthTokens/refresh. Never hand off a refresh token or switch accounts on a 401. */
+/** Only the host's provider relay uses the access token. Never hand off a refresh token or switch accounts. */
 export function chatgptTokens(text: string, previousAccountId?: string | null) {
   const s = signin(text);
   if (!s || (previousAccountId != null && previousAccountId !== s.account_id)) throw new Error("This ChatGPT sign-in was removed or changed. Start a new session.");

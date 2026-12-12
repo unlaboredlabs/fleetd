@@ -5,9 +5,8 @@
 // token", until a sweep got a token. Now a call that reaches GitHub on that placeholder first asks the workspace for
 // the order's token (`fleetd github-token renew`, the hub's `github_token_renew`, which hands it to the machine before
 // it answers) and goes out with it; what is still a placeholder is said plainly. The node writes each token to the
-// order's script (secrets/env.ts), which a Claude or Antigravity session's shell sources before each command; fx runs
-// its commands under `zsh -f`, which reads no such script, so its commands kept the token of their spawn for the whole
-// session. The wrappers, first on every order's session's PATH, read the order's script at each call, whatever harness
+// order's script (secrets/env.ts), which a Claude or Antigravity session's shell sources before each command; Codex can run
+// commands without a startup script. The wrappers, first on every order's session's PATH, read the order's script at each call, whatever harness
 // runs the command.
 import { join } from "node:path";
 import { BLOCKED_TOKEN, UNRENEWED_TOKEN } from "../shared/github_placeholders.ts";

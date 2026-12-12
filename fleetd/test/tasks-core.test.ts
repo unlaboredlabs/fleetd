@@ -16,7 +16,7 @@ import type { HubEventType, Task } from "../src/shared/contracts.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
 import { accounts } from "../src/hub/claude_accounts/tools.ts";
-import { SIGNIN_TEXT } from "../src/node/runner/fx_spec.ts";
+import { SIGNIN_TEXT } from "../src/node/runner/codex_spec.ts";
 import { KEY_GONE_MARK } from "../src/shared/sessions.ts";
 
 const typesOf = (k: ReturnType<typeof tasksKit>, type: HubEventType) => events(k.hub).page(0, [type]).events;
@@ -113,7 +113,7 @@ test("a node stop resumes the task in its thread with the recover note; a second
   k.hub.shutdown.abort();
 });
 
-test("a writer whose ChatGPT sign-in was refused says fx's words, with no machine to sign in on, as one sign-in serves them all", async () => {
+test("a writer whose ChatGPT sign-in was refused says codex's words, with no machine to sign in on, as one sign-in serves them all", async () => {
   const k = tasksKit();
   void k.t.run();
   await k.spawn("Dark mode");

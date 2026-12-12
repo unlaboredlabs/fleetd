@@ -15,8 +15,6 @@ import { fleetdDir } from "../../shared/home.ts";
 import { homeDir } from "../util.ts";
 import { platform, RELEASE, TESTED, VERSION_LINE } from "./codex_release.ts";
 
-/** A stand-in Codex for tests: used as it is, once it prints the pinned version. */
-export const BIN_ENV = "FLEETD_CODEX_BIN";
 /** The longest a download gets: about 125 MB at 1 Mbit/s. */
 export const DOWNLOAD_WAIT_MS = 30 * 60_000;
 /** A staging directory older than this is a dead install's: one lives for the seconds its unpacking and checks take. */
@@ -27,9 +25,6 @@ const STAGING = ".staging-";
 export const installRoot = () => join(fleetdDir(), "codex");
 /** The pinned copy's path under `root`. */
 export const pinnedPath = (root = installRoot()) => join(root, TESTED, "codex");
-
-/** The Codex a session runs: the stand-in a test names, else fleetd's pinned copy (installed or not). */
-export const codexBinary = (root = installRoot()) => process.env[BIN_ENV] || pinnedPath(root);
 
 /** Whether `codex --version`'s output is the pinned release's. */
 export const versionOk = (printed: string) => printed.trim() === VERSION_LINE;
@@ -172,17 +167,9 @@ async function intact(path: string, release: Release, triple: string): Promise<b
 /** The install under way in this process, by root, which every session starting meanwhile waits on. */
 const installing = new Map<string, Promise<string>>();
 
-/** The Codex a session runs: the stand-in a test names, else fleetd's pinned copy once its sha256 checks out, else a
+/** The Codex a session runs: fleetd's pinned copy once its sha256 checks out, else a
  * fresh install of it (also over a damaged or partial copy). Throws, in a person's words, when none works. */
 export async function ensureCodex(get?: Fetch, root = installRoot(), release: Release = RELEASE): Promise<string> {
-  const standIn = process.env[BIN_ENV];
-  if (standIn) {
-    if (known(standIn)) return standIn;
-    const printed = await codexVersion(standIn, join(root, "probe-home"));
-    if (printed === undefined || !versionOk(printed)) throw new Error(`${standIn} doesn't run as ${VERSION_LINE}`);
-    remember(standIn);
-    return standIn;
-  }
   const underway = installing.get(root);
   if (underway) return underway;
   const run = (async () => {
@@ -202,6 +189,6 @@ export async function ensureCodex(get?: Fetch, root = installRoot(), release: Re
 /** The Codex already on this machine, without installing or checking it: what a session's start says it must install
  * first when undefined. */
 export function foundCodex(root = installRoot()): string | undefined {
-  const path = codexBinary(root);
+  const path = pinnedPath(root);
   return existsSync(path) ? path : undefined;
 }

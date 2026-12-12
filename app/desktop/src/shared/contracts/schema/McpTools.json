@@ -7007,7 +7007,7 @@
     "OpenaiStatusOutput": {
       "properties": {
         "keyIn": {
-          "description": "Kept empty for compatibility: a bot's OPENAI_API_KEY reaches its shell commands only, never fx's login.",
+          "description": "Kept empty for compatibility: a bot's OPENAI_API_KEY reaches its shell commands only, never Codex's login.",
           "items": {
             "$ref": "defs.json#/$defs/ProjectRef"
           },
@@ -14014,7 +14014,7 @@
       ]
     },
     "ModelProvider": {
-      "description": "A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (fx.sh).",
+      "description": "A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (Codex).",
       "enum": [
         "google",
         "openai"

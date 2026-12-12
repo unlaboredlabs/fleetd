@@ -1,0 +1,130 @@
+// Codex and its tools never receive the workspace key or the ChatGPT credential. Only the session host reads
+// them. One unguessable, loopback-only Responses endpoint per launch, supplied over the app-server pipe (not
+// argv or a Codex config file). No redirect following or general-purpose authenticated proxy.
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Masker } from "../../mask.ts";
+import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
+
+type Credentials = { token: string; account?: string };
+type Relay = { url: string; stop: () => void };
+
+// A fresh read per request follows renewal, replacement and sign-out without ever copying a refresh token
+// into a session or rotating it here. Only the workspace's designated holder renews the sign-in.
+function subscription(dir: string, previous?: string): Credentials | undefined {
+  try {
+    const text = readFileSync(join(dir, SIGNIN_FILE), "utf8");
+    const { accessToken, chatgptAccountId } = chatgptTokens(text, previous);
+    return { token: accessToken, account: chatgptAccountId };
+  } catch {}
+  return undefined;
+}
+
+// A provider can echo a rejected credential in either an HTTP error or a response.failed SSE frame.
+// Buffer only the unfinished line: a token split between network packets must still be removed.
+function sanitized(body: ReadableStream<Uint8Array> | null, token: string) {
+  if (!body) return null;
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const clean = (text: string) => encoder.encode(text.replaceAll(token, "…"));
+  let pending = "";
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      pending += decoder.decode(chunk, { stream: true });
+      const end = pending.lastIndexOf("\n") + 1;
+      if (!end) return;
+      controller.enqueue(clean(pending.slice(0, end)));
+      pending = pending.slice(end);
+    },
+    flush(controller) {
+      if (pending) controller.enqueue(clean(pending + decoder.decode()));
+    },
+  }));
+}
+
+export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: Masker, spec?: CodexSpec): Relay {
+  const base = target.replace(/\/+$/, "");
+  const prefix = `/${randomBytes(24).toString("hex")}`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.method !== "POST" || path !== `${prefix}/responses`) return new Response("not found", { status: 404 });
+      let credentials = typeof auth === "string" ? { token: auth } : auth();
+      if (!credentials) return Response.json({ error: { message: spec?.apiKey ? KEY_MISSING_TEXT : SIGNIN_TEXT } }, { status: 401 });
+      const headers = new Headers(request.headers);
+      for (const name of ["host", "accept-encoding", "content-length", "chatgpt-account-id"]) headers.delete(name);
+      headers.set("authorization", `Bearer ${credentials.token}`);
+      if (credentials.account) headers.set("chatgpt-account-id", credentials.account);
+      let body: Record<string, unknown>;
+      try {
+        if (headers.has("content-encoding")) throw new Error();
+        body = await request.json() as Record<string, unknown>;
+        if (!body || typeof body !== "object" || Array.isArray(body) || (spec && body.model !== spec.model)) throw new Error();
+      } catch {
+        return Response.json({ error: { message: "Unexpected Codex model or request format" } }, { status: 400 });
+      }
+      // A custom provider doesn't inherit the account catalog's service tiers. Preserve the workspace's pick.
+      if (spec?.serviceTier) body.service_tier = spec.serviceTier;
+      if (credentials.account || spec?.apiKey === false) body.store = false;
+      const text = JSON.stringify(masker && !masker.empty ? masker.jsonValue(body) : body);
+      const post = () => fetch(`${base}/responses`, { method: "POST", headers, body: text, redirect: "manual", signal: request.signal });
+      let answer: Response;
+      try {
+        answer = await post();
+        // A scheduled renewal may have landed during the call. Only retry a rejected token when a
+        // different one for the same account has already arrived. Never rotate it from this process.
+        if (answer.status === 401 && credentials.account && typeof auth !== "string") {
+          const fresh = auth();
+          if (fresh && fresh.account === credentials.account && fresh.token !== credentials.token) {
+            await answer.body?.cancel();
+            credentials = fresh;
+            headers.set("authorization", `Bearer ${fresh.token}`);
+            answer = await post();
+          }
+        }
+      } catch {
+        return Response.json({ error: { message: "fleetd's OpenAI relay got no answer" } }, { status: 502 });
+      }
+      if (answer.status >= 300 && answer.status < 400) return Response.json({ error: { message: "The OpenAI endpoint returned a redirect" } }, { status: 502 });
+      const back = new Headers(answer.headers);
+      back.delete("content-encoding");
+      back.delete("content-length");
+      for (const [name, value] of back) if (value.includes(credentials.token)) back.delete(name);
+      return new Response(sanitized(answer.body, credentials.token), { status: answer.status, headers: back });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}${prefix}`, stop: () => void server.stop(true) };
+}
+
+/** Only access tokens for the account present at launch, including after a renewal. */
+export function subscriptionSource(dir: string): () => Credentials | undefined {
+  const account = subscription(dir)?.account;
+  if (!account) throw new Error(SIGNIN_TEXT);
+  return () => subscription(dir, account);
+}
+
+export function openaiRelay(spec: CodexSpec, env: Record<string, string | undefined>, masker?: Masker, currentKey?: () => string | undefined): Relay {
+  const key = env[AUTH_ENV];
+  delete env[AUTH_ENV];
+  if (spec.apiKey && !currentKey && !key) throw new Error(KEY_MISSING_TEXT);
+  // A hosted box uses a session-bound capability for the service's relay, not the person's sign-in.
+  // A local subscription can never be redirected by a custom key endpoint.
+  const hosted = !spec.signinDir && !!key && !!spec.endpoint;
+  if (!spec.apiKey && !spec.signinDir && !hosted) throw new Error(SIGNIN_MISSING_TEXT);
+  const base = spec.apiKey || hosted ? spec.endpoint || DEFAULT_ENDPOINT : CODEX_RESPONSES_URL.slice(0, -"/responses".length);
+  const problem = endpointProblem(base);
+  if (problem) throw new Error(`The OpenAI endpoint ${problem}`);
+  const source = spec.apiKey || hosted ? () => {
+    const token = currentKey ? currentKey() : key;
+    return token ? { token } : undefined;
+  } : subscriptionSource(spec.signinDir!);
+  const relay = startKeyRelay(base, source, masker, spec);
+  spec.config.model_providers = {
+    fleetd: { name: "fleetd", base_url: relay.url, wire_api: "responses", request_max_retries: 0, stream_max_retries: 0 },
+  };
+  return relay;
+}

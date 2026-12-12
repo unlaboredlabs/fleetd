@@ -152,8 +152,8 @@ function claudeConnected(hub: Hub, claude: ClaudeAccountStore): boolean {
 }
 
 /**
- * Whether Ultrafast runs here: the workspace's OpenAI is an API key, on which fx sends `service_tier: "ultrafast"`.
- * fx can't send it on a ChatGPT sign-in, so there an Ultrafast pin runs in Fast.
+ * Whether Ultrafast runs here: the workspace's OpenAI is an API key, on which Codex sends `service_tier: "ultrafast"`.
+ * Codex can't send it on a ChatGPT sign-in, so there an Ultrafast pin runs in Fast.
  */
 export const ultrafastRuns = (hub: Hub): boolean => new ClaudeAccountStore(hub.db).openaiKey() !== undefined;
 

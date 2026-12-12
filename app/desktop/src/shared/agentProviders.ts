@@ -15,7 +15,7 @@ export interface AgentProvider {
 /** Google's models: Antigravity's Gemini, and any other model Antigravity offers, as `antigravity/<model>`. */
 const GOOGLE = /^(gemini-|antigravity\/)/u;
 
-/** OpenAI's models, which fx.sh runs: its gpt- models, and any other fx offers, as `openai/<model>`. */
+/** OpenAI's models, which Codex runs: its gpt- models, and any other Codex offers, as `openai/<model>`. */
 const OPENAI = /^(gpt-|openai\/)/u;
 
 /** Anthropic runs every model no other provider claims. */

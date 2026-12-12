@@ -24,7 +24,7 @@ import {
   validModelId,
 } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/node_link.ts";
+import { CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN } from "../../shared/node_link.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
@@ -198,7 +198,7 @@ function signinTester(hub: Hub, caller: Caller): { tester?: Tester; held: boolea
   const owner = activePeople(hub.db.conn).find((p) => p.role === "owner")?.personId;
   const rank = (p: string) => (p === mine ? 0 : p === owner ? 1 : 2);
   for (const personId of [...signins.keys()].sort((a, b) => rank(a) - rank(b))) {
-    const machine = signins.get(personId)!.sealedOn.map((x) => x.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_TEST_SIGNIN));
+    const machine = signins.get(personId)!.sealedOn.map((x) => x.machineId).find((m) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_TEST_SIGNIN) && nodeCan(hub, m, CAP_CODEX));
     if (machine !== undefined) return { tester: { machine, personId }, held: true };
   }
   return { held: signins.size > 0 };
@@ -212,7 +212,7 @@ function signinTester(hub: Hub, caller: Caller): { tester?: Tester; held: boolea
  */
 function testersFor(hub: Hub, company: AiCompany, caller: Caller): Tester[] | { why: string; next: string; none?: true } {
   const out: Tester[] = [];
-  const holder = keyHolder(hub, company, CAP_MODEL_TEST);
+  const holder = keyHolder(hub, company, company === "openai" ? CAP_CODEX : CAP_MODEL_TEST);
   if (holder.machine !== undefined) out.push({ machine: holder.machine });
   const name = COMPANY_NAME[company] ?? company;
   if (company === "openai") {

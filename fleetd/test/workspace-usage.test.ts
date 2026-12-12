@@ -191,7 +191,7 @@ test("workspace_usage reports per-lane Review cost across Claude, Google Antigra
     cacheWriteTokens: 0,
     runOutputTokens: 3_000,
   });
-  // OpenAI fx review run with token-estimated cost (inputTokens includes cached tokens — must not double-charge!).
+  // OpenAI codex review run with token-estimated cost (inputTokens includes cached tokens — must not double-charge!).
   addRun("rev-openai-1", "reviewer", "auto:gpt-6.2-sol:high", 45_000, {
     model: "gpt-6.2-sol",
     inputTokens: 60_000,

@@ -4129,7 +4129,7 @@ export type OpenaiKeySetOutput = {
 export type OpenaiStatusInput = { [key: string]: unknown };
 
 export type OpenaiStatusOutput = {
-  /** Kept empty for compatibility: a bot's OPENAI_API_KEY reaches its shell commands only, never fx's login. */
+  /** Kept empty for compatibility: a bot's OPENAI_API_KEY reaches its shell commands only, never Codex's login. */
   keyIn: ProjectRef[];
   next?: string;
   /** The workspace's OpenAI key, once an admin saved one (openai_key_set). */
@@ -6819,7 +6819,7 @@ export type ModelChoiceSetOutput = {
 
 export type ModelName = string;
 
-/** A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (fx.sh). */
+/** A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (Codex). */
 export type KnownModelProvider = "google" | "openai";
 /** KnownModelProvider, or a value from a newer hub. */
 export type ModelProvider = KnownModelProvider | (string & {});

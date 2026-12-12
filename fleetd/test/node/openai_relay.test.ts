@@ -1,0 +1,70 @@
+import { expect, test } from "bun:test";
+import { AUTH_ENV, HOME_ENV, spec, speedOn, spawnEnv } from "../../src/node/runner/codex_spec.ts";
+import { openaiRelay, startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
+
+const model = "gpt-6.3-astra";
+const launch = (endpoint: string) => spec({
+  model, cwd: "/devbox", stateFile: "/devbox/thread", effort: "high", speed: "ultrafast", apiKey: true, endpoint,
+  approval: false, deny: [], ask: [], allow: [], addDirs: [], mcpConfig: "{}",
+});
+const turn = (name = model) => ({ method: "POST", body: JSON.stringify({ model: name, input: [] }) });
+
+test("only the selected endpoint receives the workspace key, never Codex, bot commands or a redirect", async () => {
+  const received: string[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request): Promise<Response> {
+      received.push(`${new URL(request.url).pathname} ${request.headers.get("authorization")} ${JSON.parse(await request.text()).service_tier}`);
+      if (received.length === 1) return Response.redirect(`${upstream.url}other`);
+      return Response.json({ error: { message: "Incorrect API key fixture-key" } }, { status: 401 });
+    },
+  });
+  const selected = launch(`${upstream.url}v1`);
+  const env = spawnEnv(
+    { CODEX_HOME: "/personal", OPENAI_API_KEY: "machine", CODEX_API_KEY: "other", OPENAI_BASE_URL: "https://machine.invalid/" },
+    { kind: "key", key: "fixture-key" }, "/session",
+    [["OPENAI_API_KEY", "bot"], ["OPENAI_BASE_URL", "https://bot.invalid"], [AUTH_ENV, "override"], [HOME_ENV, "/bot"]],
+  );
+  const relay = openaiRelay(selected, env);
+  try {
+    expect(env).toEqual({ CODEX_HOME: "/session", OPENAI_API_KEY: "bot", OPENAI_BASE_URL: "https://bot.invalid" });
+    expect(JSON.stringify(selected)).not.toContain("fixture-key");
+    expect((await fetch(`${relay.url}/responses`, turn("other"))).status).toBe(400);
+    expect((await fetch(`${relay.url}/models`, turn())).status).toBe(404);
+    expect((await fetch(`${relay.url}/responses`, turn())).status).toBe(502);
+    const refusal = await fetch(`${relay.url}/responses`, turn());
+    expect(refusal.status).toBe(401);
+    expect(await refusal.text()).not.toContain("fixture-key");
+    expect(received).toEqual(Array(2).fill("/v1/responses Bearer fixture-key ultrafast"));
+  } finally {
+    relay.stop();
+    upstream.stop(true);
+  }
+  expect(() => openaiRelay(launch("http://outside.example"), { [AUTH_ENV]: "dummy" })).toThrow(/https/);
+  expect(() => openaiRelay(selected, {})).toThrow(/key/);
+});
+
+test("an open subscription relay follows a renewal and stops at sign-out, never substituting a key", async () => {
+  const sent: string[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const body = JSON.parse(await req.text());
+      sent.push([req.headers.get("chatgpt-account-id"), req.headers.get("authorization"), body.store].join(":"));
+      return new Response("ok");
+    },
+  });
+  let token = "first";
+  const relay = startKeyRelay(upstream.url.href, () => token ? { token, account: "devbox" } : undefined);
+  try {
+    expect(speedOn({ kind: "signin" }, "ultrafast")).toBe("fast");
+    for (token of ["first", "renewed", ""]) {
+      const answer = await fetch(`${relay.url}/responses`, turn());
+      expect(answer.status).toBe(token ? 200 : 401);
+    }
+    expect(sent).toEqual(["devbox:Bearer first:false", "devbox:Bearer renewed:false"]);
+  } finally {
+    relay.stop();
+    upstream.stop(true);
+  }
+});

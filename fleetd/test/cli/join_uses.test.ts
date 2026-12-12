@@ -1,5 +1,5 @@
 // A machine joining a workspace sets up what the workspace's models need and nothing else (the hub's welcome, kept in
-// the node's home): a person who connected only OpenAI gets fx, not Claude Code with "log claude in, log gh in".
+// the node's home): a person who connected only OpenAI gets codex, not Claude Code with "log claude in, log gh in".
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +32,7 @@ function fakes(over: Partial<SetUpDeps> = {}) {
   const deps: SetUpDeps = {
     claude: async () => ((claude = "/home/sam/.local/bin/claude"), calls.push("install claude"), true),
     findClaude: () => claude,
-    fx: async () => (calls.push("fx"), "/home/sam/.local/bin/fx"),
+    codex: async () => (calls.push("codex"), "/home/sam/.local/bin/codex"),
     agy: async () => (calls.push("agy"), "/home/sam/.local/bin/agy"),
     gh: async () => void calls.push("gh"),
     workerClaude: async (_ui, _list, a, account) => void calls.push(`claude login ${a.claude} ${account ?? "asked"}`),
@@ -48,10 +48,10 @@ const run = async (uses: JoinUses, machine = added(""), over: Partial<SetUpDeps>
   return { calls, list };
 };
 
-test("only OpenAI connected: fx, no Claude Code, no logins, no gh", async () => {
+test("only OpenAI connected: codex, no Claude Code, no logins, no gh", async () => {
   const { calls, list } = await run({ models: ["openai"], gh: false });
-  expect(calls).toEqual(["fx"]);
-  expect(list.items.map((i) => i.title)).toEqual(["Installing fx for OpenAI's models"]);
+  expect(calls).toEqual(["codex"]);
+  expect(list.items.map((i) => i.title)).toEqual(["Installing Codex for OpenAI's models"]);
   expect(list.todos).toEqual([]);
 });
 
@@ -66,9 +66,9 @@ test("the workspace's Claude account reaches the machine: no login asked; Google
 });
 
 test("a program that can't be installed now is left to its first session, not a failure", async () => {
-  const { list } = await run({ models: ["openai"], gh: false }, added(""), { fx: () => Promise.reject(new Error("fx isn't installed here and fleetd couldn't install it: offline")) });
+  const { list } = await run({ models: ["openai"], gh: false }, added(""), { codex: () => Promise.reject(new Error("codex isn't installed here and fleetd couldn't install it: offline")) });
   expect(list.failures()).toEqual([]);
-  expect(list.items).toEqual([expect.objectContaining({ title: "fx for OpenAI's models", state: "warn" })]);
+  expect(list.items).toEqual([expect.objectContaining({ title: "Codex for OpenAI's models", state: "warn" })]);
 });
 
 test("Claude Code's installer failing leaves its failed line and asks no login", async () => {
