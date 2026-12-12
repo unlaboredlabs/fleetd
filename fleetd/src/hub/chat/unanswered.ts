@@ -160,7 +160,7 @@ function recentChat(hub: Hub, r: ProjectRef): ChatMessage[] {
 
 /**
  * Send Now (`message`, sent while the lead works on `thread`): the person's messages the running turn holds that no
- * reply answers yet, oldest first, which the stop may cut short. Stored on `message` before it goes
+ * reply answers yet, with what the turn's own Send Nows still carry, oldest first, which the stop may cut short. Stored on `message` before it goes
  * (`ChatMessage.interrupted`), so a restart, a failure or a queued send still knows them; never a message the model
  * hasn't received (one still queued for it gets its own turn), and never `message` itself.
  */
@@ -168,8 +168,12 @@ export function interrupting(hub: Hub, r: ProjectRef, thread: ThreadRef, message
   const turn = turnMessages(hub, r, thread);
   const recent = turn ? recentChat(hub, r) : [];
   const open = waitingIds(recent);
+  // A Send Now the turn holds may carry asks an earlier one pushed aside, its own turn cut before it named them: still
+  // open, they are this turn's to account for too, so the chain's last answer names them all.
+  const held = new Set(turn?.messageIds ?? []);
+  for (const m of recent) if (turn!.messageIds.includes(m.messageId)) for (const id of m.interrupted ?? []) held.add(id);
   const cut = recent
-    .filter((m) => m.author === "human" && m.messageId !== message.messageId && open.has(m.messageId) && turn!.messageIds.includes(m.messageId))
+    .filter((m) => m.author === "human" && m.messageId !== message.messageId && open.has(m.messageId) && held.has(m.messageId))
     .reverse();
   chat(hub).setInterrupted(
     message,
@@ -198,10 +202,13 @@ export function interruptedLeft(hub: Hub, r: ProjectRef): boolean {
   const recent = recentChat(hub, r);
   const open = waitingIds(recent);
   let said = false;
+  // A chain of Send Nows carries an ask on each: said once, after the first that pushed it aside.
+  const told = new Set<string>();
   // Oldest first, so a burst of lines reads in the order the Send Nows went in.
   for (const m of [...recent].reverse()) {
     if (m.author !== "human" || !m.interrupted?.length) continue;
-    for (const id of m.interrupted.filter((x) => open.has(x))) {
+    for (const id of m.interrupted.filter((x) => open.has(x) && !told.has(x))) {
+      told.add(id);
       const aside = recent.find((x) => x.messageId === id);
       if (!aside) continue;
       const by = aside.person?.personId === m.person?.personId ? undefined : writer(hub.db, aside.person);

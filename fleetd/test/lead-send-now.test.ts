@@ -153,7 +153,8 @@ test("back-to-back Send Nows that no reply names are said in the order they were
   const b = await say("Check the export too", true);
   busy([b.run]);
   const c = await say("What's blocked?", true);
-  expect(byId(c.message.messageId).interrupted).toEqual([b.message.messageId]);
+  // B's turn was cut before it named A: C carries both, so the lead that answers C is told of A too.
+  expect(byId(c.message.messageId).interrupted).toEqual([a.message.messageId, b.message.messageId]);
   busy([c.run]);
   final(`[${c.message.messageId}] Nothing is blocked.`);
   expect(interruptedLeft(hub, bot)).toBe(true);
@@ -163,6 +164,27 @@ test("back-to-back Send Nows that no reply names are said in the order they were
   ]);
   expect(open().has(c.message.messageId)).toBe(false);
   expect(interruptedLeft(hub, bot)).toBe(false);
+});
+
+test("the last of chained Send Nows tells the lead of every ask the chain pushed aside, and a final naming them all leaves nothing to say", async () => {
+  const { hub, say, final, open, byId, sent, notices, busy } = setup();
+  const a = await say("Research the queue options");
+  busy([a.run]);
+  const b = await say("Check the export too", true);
+  busy([b.run]);
+  const c = await say("And the import", true);
+  busy([c.run]);
+  const d = await say("What's blocked?", true);
+  const [A, B, C, D] = [a, b, c, d].map((x) => x.message.messageId) as [string, string, string, string];
+  expect(byId(D).interrupted).toEqual([A, B, C]);
+  const told = sent.at(-1)!.text;
+  expect(told).toContain(`opening your answer with [${D}]`);
+  expect(told).toContain(`open a paragraph with [${A}] [${B}] [${C}]`);
+  busy([d.run]);
+  final(`[${D}] Nothing is blocked.\n\n[${A}] [${B}] [${C}] I'm carrying on with the queue research, then the export and the import.`);
+  expect(open().size).toBe(0);
+  expect(interruptedLeft(hub, bot)).toBe(false);
+  expect(notices()).toEqual([]);
 });
 
 test("across a restart, a Send Now's pushed-aside A stays open from the stored chat alone", async () => {
