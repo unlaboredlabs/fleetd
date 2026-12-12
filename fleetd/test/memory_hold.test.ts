@@ -1,6 +1,7 @@
 // A bot's memory lines say who taught them, and a change the lead marks as loosening (effect `loosens`), taught by a
 // member, waits for an admin's OK (memory/hold_rules.ts, memory/lines.ts): nothing is written until an owner or admin
 // keeps it, and it waits on them in the chat's needs-you. An admin's own change applies at once; words never hold one.
+import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { ChatMessage, MemoryGetOutput } from "../src/shared/contracts.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -28,7 +29,7 @@ afterEach(() => {
 function setup(people = true) {
   const t = testHub();
   cleanup = t.done;
-  const { hub, clock } = t;
+  const { hub } = t;
   if (people) {
     hub.db.conn.run(
       "INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-ola', 'Ola', 'owner', 0), ('p-ada', 'Ada', 'admin', 1), ('p-bea', 'Bea', 'member', 2)",
@@ -40,19 +41,7 @@ function setup(people = true) {
   ]);
   const tools = new Registry();
   registerAll(tools);
-  /** A turn of the lead's that answers `person`'s message: the one before it ends first. */
-  const turnFor = (person: typeof BEA) => {
-    clock.ms += 10;
-    events(hub).append({ at: new Date(clock.ms).toISOString(), type: "thread.completed", machineId: PROJECT.machineId, summary: "done", threadId: "th-lead" });
-    clock.ms += 10;
-    hub.db.conn.run("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, held, data) VALUES (?1, ?2, ?3, ?4, 0, ?5)", [
-      PROJECT.machineId,
-      PROJECT.projectId,
-      clock.ms,
-      clock.ms - 1,
-      JSON.stringify({ author: "human", text: "remember this", person, delivery: "queue" }),
-    ]);
-  };
+  const turnFor = (person: typeof BEA) => chatTurn(t.hub, PROJECT, person);
   const leadCall = (op: string, args: Record<string, unknown>) => answer(hub, lead, { op, ...args } as LeadCall);
   const call = async (who: typeof member, tool: string, input: unknown) =>
     (await tools.call(hub, who, tool, input)) as { output?: Record<string, unknown>; error?: { error?: { code: string; message: string } } };

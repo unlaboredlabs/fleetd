@@ -22,7 +22,11 @@ export function settle(summary: SessionSummary, runs: RunInfo[], at: string): vo
   const latest = byOrdinal(runs.filter((r) => !neverRan(r))) ?? byOrdinal(runs);
   if (latest) summary.latestRun = { ...latest };
   else delete summary.latestRun;
-  const active = runs.filter((r) => isActive(r.status)).reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal < m.ordinal ? r : m), undefined);
+  const pending = runs.filter((r) => isActive(r.status));
+  const active = pending.reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal < m.ordinal ? r : m), undefined);
+  if (active && (pending.length > 1 || latest?.id !== active.id)) {
+    summary.turnRunIds = pending.filter((r) => r.status === "running" || r.status === "waiting").map((r) => r.id);
+  } else delete summary.turnRunIds;
   if (active) {
     summary.activeRunId = active.id;
     if (summary.latestRun?.id !== active.id) summary.activeRunStatus = active.status;

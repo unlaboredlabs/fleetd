@@ -82,6 +82,7 @@ export const BOT_TABLES = [
   "checklists",
   "leads",
   "lead_mcp",
+  "lead_run_inputs",
   "lead_transcript_copies",
   "bot_folder_copies",
   "approval_checks",

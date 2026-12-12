@@ -1,12 +1,12 @@
 // A bot's safety settings are its workspace's owners' and admins' (W926): its approval mode, who merges its PRs and
 // how, its max agents, the card it pays with, its automations, and deleting it. Members keep everything else. One
 // rule, no per-bot roles: a person's own key passes when their role is owner or admin; any other key with an admin
-// grant on the bot's machine; a lead's call when the person it acts for (whom.ts) is one, or no one is.
-import type { MachineId, PersonId, ProjectRef } from "../../shared/contracts.ts";
+// grant on the bot's machine; a lead's call when its authenticated requester is one.
+import type { MachineId, PersonId, PersonRef, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { allows } from "../auth/allows.ts";
-import { aboutFor } from "../chat/about.ts";
+import { requester } from "../leads/inputs.ts";
 import { administers } from "../people/roles.ts";
 import { getOn } from "../people/store.ts";
 import { isHuman } from "./grants.ts";
@@ -59,13 +59,11 @@ export function requireBotAdmin(hub: Hub, caller: Caller, r: ProjectRef, setting
   if (!mayChangeBot(hub, caller, r.machineId)) throw botAdminRefusal(setting);
 }
 
-/**
- * Throws the refusal unless the person a lead of `r` acts for now may change its `setting`: its turn's order's
- * starter, else the person the turn answered. With no one (an automation's run, a wake), it acts for the owner.
- */
-export function requireLeadForAdmin(hub: Hub, r: ProjectRef, setting: BotSetting): void {
-  const person = aboutFor(hub, r, hub.clock.now()).for;
-  if (person !== undefined && !isAdminPerson(hub, person.personId)) throw botAdminRefusal(setting);
+/** Display recipients, orders and unattended work confer no admin role. */
+export function requireLeadForAdmin(hub: Hub, r: ProjectRef, setting: BotSetting): PersonRef {
+  const person = requester(hub, r);
+  if (!person || !isAdminPerson(hub, person.personId)) throw botAdminRefusal(setting);
+  return person;
 }
 
 /**

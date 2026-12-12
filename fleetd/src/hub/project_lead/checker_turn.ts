@@ -5,7 +5,7 @@
 //
 // The checker is a tool-less turn on the account its project's lead runs on, in that project, on the hub's model and
 // effort for it. Its input is built here, not by the project: the action exactly as it runs, where each of its parts came
-// from (review.ts), and the person's recent messages. The content the project read is only searched for those parts; it
+// from (review.ts), and the requester's messages. The content the project read is only searched for those parts; it
 // never reaches the checker. Its answer is one JSON verdict; anything else, a failure or a timeout asks the person.
 //
 // The turn itself, the project's reads and its running automations are other areas' (src/hub/executor, src/hub/automations):
@@ -17,6 +17,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Action, Checked } from "../approvals/ports.ts";
 import { chat } from "../chat/index.ts";
 import { ClaudeAccountStore, isRefusal, launchAccount, type NodeAccounts } from "../claude_accounts/index.ts";
+import { leadOrigin } from "../leads/inputs.ts";
 import { link } from "../link/server.ts";
 import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
@@ -28,7 +29,7 @@ export { addresses, alwaysAsks, autoApprovedEntry, autoApprovedText, type Contex
 
 /** The person's messages the checker reads, newest last. */
 const MESSAGES = 12;
-/** The chat messages looked through for them. */
+/** The chat messages looked through for untrusted relays. */
 const MESSAGES_LOOKED = 200;
 /** Each of the person's messages, cut to this many characters. */
 const MESSAGE_MAX = 2_000;
@@ -56,27 +57,20 @@ export function autoApproved(hub: Hub, r: ProjectRef, action: Action, by: AutoAp
  */
 const authority = (m: ChatMessage) => m.client !== "share" && m.client !== "shortcuts";
 
-/**
- * The person's recent messages in the project's chat, oldest first, and the project's last message to them when it asked
- * something after their last word but one (so "yes" can be judged against it).
- */
-export function personMessages(hub: Hub, r: ProjectRef): [string[], string | undefined] {
-  const { messages } = chat(hub).page(r, undefined, undefined, MESSAGES_LOOKED);
-  let said: string[] = [];
-  let question: [number, string] | undefined;
-  for (const m of messages) {
-    const text = m.text.trim();
-    if (m.author === "human" && text !== "" && authority(m)) said.push(clip(text, MESSAGE_MAX));
-    else if (m.author === "lead" && text.includes("?")) question = [said.length, clip(text, 1_000)];
-  }
-  // The question the person's last message answers: asked after the one before it.
-  const asked = question !== undefined && said.length > 0 && question[0] === said.length - 1 ? question[1] : undefined;
-  said = said.slice(Math.max(0, said.length - MESSAGES));
-  return [said, asked];
+/** Only this request's own words. A quoted question is context, never a second source of consent. */
+export function personMessages(hub: Hub, r: ProjectRef, threadId?: string): [string[], string | undefined] {
+  const origin = leadOrigin(hub, r, threadId);
+  if (origin.kind !== "person") return [[], undefined];
+  const said = origin.messages.map((m) => m.text.trim()).filter(Boolean).slice(-MESSAGES).map((text) => clip(text, MESSAGE_MAX));
+  const reply = origin.messages.at(-1)?.replyTo;
+  const question = reply && chat(hub).byId(reply.messageId);
+  if (question?.author === "lead" && question.projectRef.machineId === r.machineId && question.projectRef.projectId === r.projectId &&
+      (!question.for || question.for.personId === origin.person.personId)) return [said, clip(question.text.trim(), 1_000)];
+  return [said, undefined];
 }
 
 /** The recent human messages that are no authority, as content the project read: what they name is untrusted. */
-export function relayed(hub: Hub, r: ProjectRef): Read[] {
+export function relayed(hub: Hub, r: ProjectRef, threadId?: string): Read[] {
   const { messages } = chat(hub).page(r, undefined, undefined, MESSAGES_LOOKED);
   const out = messages
     .filter((m) => m.author === "human" && !authority(m))
@@ -84,7 +78,14 @@ export function relayed(hub: Hub, r: ProjectRef): Read[] {
       source: m.client === "share" ? "a message from the share sheet" : "a message from a shortcut",
       text: clip(m.text, MESSAGE_MAX),
     }));
-  return out.slice(Math.max(0, out.length - MESSAGES));
+  // Other chat still counts as private content in the URL and provenance checks. Never send it as consent.
+  const origin = leadOrigin(hub, r, threadId);
+  const current = new Set(origin.kind === "person" ? origin.messages.map((m) => m.messageId) : []);
+  const other = messages
+    .filter((m) => m.author === "human" && authority(m) && m.text.trim() && !current.has(m.messageId))
+    .slice(-MESSAGES)
+    .map((m) => ({ source: "other chat", text: clip(m.text.trim(), MESSAGE_MAX) }));
+  return [...out.slice(-MESSAGES), ...other];
 }
 
 /** The checker's session, as the executor launches it (executor `LaunchInput` and `LaunchOptions`). */
@@ -117,8 +118,8 @@ export type CheckerSeams = {
   turn: Turn;
   /** What the project's lead read lately: each recent tool call, with its whole output (executor `reads`). */
   reads(thread: ThreadRef, limit: number): Promise<[string, string][]>;
-  /** The project's automations with a run open now (automations `running`). */
-  running(r: ProjectRef): Automation[];
+  /** Only a run open for this input's order. */
+  running(r: ProjectRef, workstreamId: string): Automation[];
 };
 
 /** The checker's seams: `checkerSeams(hub).turn = …` from the area that runs turns. */
@@ -143,11 +144,13 @@ export async function reads(hub: Hub, thread: ThreadRef): Promise<Read[]> {
   }
 }
 
-/** The person's standing word: the project's automations with a run open whose prompt the person wrote or said yes to. */
-export function standing(hub: Hub, r: ProjectRef): Standing[] {
+/** A confirmation is scoped to the automation behind this order, not the bot or another open run. */
+export function standing(hub: Hub, r: ProjectRef, threadId?: string): Standing[] {
   try {
+    const origin = leadOrigin(hub, r, threadId);
+    if (origin.kind !== "order") return [];
     return checkerSeams(hub)
-      .running(r)
+      .running(r, origin.workstreamId)
       .filter((a) => a.confirmed)
       .map((a) => ({ automation: a.name, prompt: a.prompt }));
   } catch (error) {

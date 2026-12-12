@@ -88,6 +88,9 @@ export type LaunchGot = {
   systemPrompt?: string;
 };
 
+/** The first run of this launch; subsequent sends use `sendRunId`. */
+export const launchRunId = (machine: MachineId, request: string) => uuidFrom(`run\n${machine}\n${request}`);
+
 /** The node's `launch` call (`session_start`) for `input` on `m`, from what the launch read (`got`). */
 export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOptions, got: LaunchGot): SessionLaunch {
   const { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt } = got;
@@ -120,7 +123,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(input.ahead ? { ahead: true } : {}),
     ...(input.restore ? { restore: true as const } : {}),
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-    runId: uuidFrom(`run\n${seed}`),
+    runId: launchRunId(m, input.clientRequestId),
     allowedTools: options.onlyTools ?? rules.allow,
     disallowedTools: rules.deny,
     ...(options.onlyTools !== undefined ? { allowedOnly: true } : {}),

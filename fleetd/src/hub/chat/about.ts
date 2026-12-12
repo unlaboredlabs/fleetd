@@ -1,9 +1,11 @@
+// Display and notification routing only, never authority (leads/inputs.ts).
 // Which order a chat message is about and which person it is for, set by the hub from what the lead already does,
 // never from a judgement of the lead per message (artifact threads-design). A lead turn that touched exactly one
 // order is about it: a call it made for that order (`touched`), or a wake all about it. Its messages are for the
 // order's starter, else the person whose message the turn answered. A request (a card) is about its order.
 import type { HumanRequest, PersonRef, ProjectRef, WorkstreamId } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { localOrder } from "../leads/inputs.ts";
 import { readWorkstream } from "../leads/records.ts";
 import { getOn } from "../people/store.ts";
 import { runHuman, runWindow } from "../leads/requested.ts";
@@ -118,7 +120,7 @@ export function turnOrders(hub: Hub, r: ProjectRef, atMs: number): WorkstreamId[
     }
     if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string") out.add(ids[0]);
   }
-  return [...out];
+  return [...out].filter((id) => localOrder(hub, r, id));
 }
 
 /** The one order the lead's run holding `atMs` touched; none or several: undefined. */
