@@ -63,7 +63,7 @@ const loginsOf = (key: string) => logins.get(key) ?? (logins.set(key, new Logins
 /**
  * `model_signin`: without `code`, the provider's sign-in started anew in the person's folder and its URL, even over one
  * kept there; with `code`, that sign-in finished. Answers the plan and the fingerprint once signed in. ChatGPT's
- * `code` is the address the person's browser ended on (localhost:1455, which doesn't load there), validated against the
+ * `code` is the address the person's browser ended on (a loopback address that doesn't load), validated against the
  * sign-in waiting on this machine.
  */
 export async function modelSignin(
