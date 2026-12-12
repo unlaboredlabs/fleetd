@@ -38,7 +38,11 @@ export class Steers {
   }
 
   hold(runId: string): void {
-    for (const t of this.tracks) if (carrier(t) === runId && !t.replyRun) t.carrier = null;
+    for (const t of this.tracks) {
+      if (carrier(t) !== runId || t.replyRun) continue;
+      t.carrier = null;
+      this.emit({ ...this.#receipt(t, "queued"), heldForRecovery: true });
+    }
   }
 
   carry(runId: string): void {

@@ -550,8 +550,10 @@ export class SessionService {
   #settingUp = new Map<string, Promise<boolean>>();
   /** Ends a session's running setup (its command killed), and the run it is for: only that run's interrupt ends it. */
   #setupCancel = new Map<string, { runId: string; abort: AbortController }>();
-  /** Node retries done per run; a run in here outlives an exit nobody asked for. */
+  /** Node retries done per run. */
   #retries = new Map<string, number>();
+  /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
+  #dispatching = new Set<string>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
@@ -706,9 +708,15 @@ export class SessionService {
     return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set() };
   }
 
+  /** The original user message stays unchanged for deduplication. A known-unread retry also
+   * needs every input the node attached to it, with the original tags still bound to that run. */
+  #unreadInput(id: string, runId: string): string | undefined {
+    return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
+  }
+
   /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
-    const text = this.store.message(id, run.id)?.text;
+    const text = this.#unreadInput(id, run.id);
     if (text) {
       c.row.local.unsent = [...(c.row.local.unsent ?? []), text];
       c.steers.hold(run.id);
@@ -942,9 +950,13 @@ export class SessionService {
       for (const r of changed) if (!isActive(r.status)) steers.ended(r.id, r.status === "completed", r.failure?.message);
       if (steers.tracks.length) row.local.steerTracks = steers.tracks;
       else delete row.local.steerTracks;
+      if (changed.length && row.local.carriedInputs) {
+        row.local.carriedInputs = row.local.carriedInputs.filter((input) => !changed.some((r) => r.id === input.runId && r.status !== "queued" && r.status !== "starting"));
+        if (!row.local.carriedInputs.length) delete row.local.carriedInputs;
+      }
       if (changed.length && (row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
-        if (row.local.pumpRunId && !active.has(row.local.pumpRunId || row.local.stoppedFor)) delete row.local.pumpRunId;
+        if (row.local.pumpRunId && !active.has(row.local.pumpRunId)) delete row.local.pumpRunId;
         if (row.local.retryWaits) row.local.retryWaits = row.local.retryWaits.filter((w) => active.has(w.runId));
         if (!row.local.retryWaits?.length) delete row.local.retryWaits;
         const stop = row.local.stoppedFor;
@@ -1816,7 +1828,7 @@ export class SessionService {
   /** `unsent`: what a `sandbox` failure kept for claude's next start, else the run's own message. */
   #failRun(id: string, runId: string, cls: FailureClass, message: string, unsent?: string): void {
     try {
-      const text = cls === "sandbox" ? (unsent ?? this.store.message(id, runId)?.text) : undefined;
+      const text = cls === "sandbox" ? (unsent ?? this.#unreadInput(id, runId)) : undefined;
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
@@ -1836,8 +1848,10 @@ export class SessionService {
     } catch {}
   }
 
-  async #dispatch(id: string, command: SessionCommand, alias?: [uuid: string, runId: string]): Promise<void> {
-    const [live, note] = await this.#ensureLive(id);
+  async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string]): Promise<void> {
+    const runId = alias?.[1] ?? command.Send.run_id;
+    this.#dispatching.add(runId);
+    const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
     live.lastActive = Date.now();
     if (alias) {
       live.aliases.set(alias[0], alias[1]);
@@ -1848,13 +1862,15 @@ export class SessionService {
     }
     // A claude without the system prompt file gets the rules with the message its start sends; what runs whose box
     // didn't come up or whose session died before starting never sent goes before this one.
-    const unsent = typeof command === "object" && "Send" in command ? (this.store.session(id)?.local.unsent ?? []) : [];
+    const unsent = this.store.session(id)?.local.unsent ?? [];
     const ahead = [note, ...unsent].filter((t): t is string => !!t);
-    const sent = ahead.length && typeof command === "object" && "Send" in command ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
+    const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
     if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
-    if (unsent.length && typeof command === "object" && "Send" in command) {
+    if (unsent.length) {
       this.update(id, (c) => {
-        c.steers.carry(this.#resolve(live, command.Send.run_id));
+        c.steers.carry(runId);
+        const text = [...unsent, command.Send.text].join("\n\n");
+        c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
         delete c.row.local.unsent;
       });
     }
@@ -2784,10 +2800,12 @@ export class SessionService {
           if (lost.length) c.row.local.monitors = lost.map((m) => ({ ...m, ended: true as const }));
           else delete c.row.local.monitors;
         }
-        const retried = c.runs.some((r) => isActive(r.status) && this.#retries.has(r.id));
-        if (!live.between && (requested || !retried)) {
-          this.#preserveQueuedRuns(id, c, cause, live.withdrawn);
-          closed = state.closeOut(c.runs, cause, c.at).map((i) => c.runs[i]!.id);
+        if (!live.between) {
+          // A pending retry or send outlives the host. A different turn still working in the dead
+          // process has no timer to bring it back, even if it had previously retried itself.
+          const lostRuns = requested ? c.runs : c.runs.filter((r) => !this.#retryWaits.has(r.id) && !this.#dispatching.has(r.id));
+          this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
+          closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
         this.#cancelPending(c);
         if (c.row.local.pid === live.pid) {
@@ -3405,7 +3423,7 @@ export class SessionService {
     const fire = async () => {
       this.#retryWaits.delete(runId);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
-      const text = instead ?? (unread ? this.store.message(id, runId)?.text : RETRY_MESSAGE);
+      const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         // A continuation is not the original input. Neither its Seen nor its answer can confirm

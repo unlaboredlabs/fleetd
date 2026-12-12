@@ -71,6 +71,8 @@ export type SessionLocal = {
    * message), and the prompt of a launch started ahead of its first turn: they go to claude ahead of the next message
    * it gets. */
   unsent?: string[];
+  /** A recovery run's combined input, until the host starts it. Never replay a started prompt. */
+  carriedInputs?: { runId: string; text: string }[];
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */

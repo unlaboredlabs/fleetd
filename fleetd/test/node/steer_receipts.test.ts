@@ -1,6 +1,6 @@
 // A host survives a node restart. A queued send and the tags riding it must survive too, without a second send.
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import { RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
@@ -131,14 +131,20 @@ test("a steer sent while the initial host is starting survives the spawn commit"
 
 // Use the session host fixture on the OpenAI launch path. Its runs emit RunStarted and answers, but
 // no Seen, so the node must correlate every reply with the exact attempt that carried the input.
-async function taggedSession(prompt: string, delayMs = 50) {
+async function taggedSession(prompt: string, delayMs = 50, appServer?: string) {
   const home = tempHome();
   const repo = join(home.dir, "repo");
   gitRepo(repo);
   const cfg = sessionConfig(home.dir, { retryScheduleMs: [delayMs] });
   const sessionId = "devbox-linked";
-  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true");
-  const found = spyOn(installation, "foundCodex").mockReturnValue("/bin/true");
+  let bin = "/bin/true";
+  if (appServer) {
+    bin = join(home.dir, "server");
+    writeFileSync(bin, `#!${process.execPath}\n${appServer}`, { mode: 0o755 });
+    cfg.fleetd = [process.execPath, join(import.meta.dir, "../../src/main.ts")];
+  }
+  const ensure = spyOn(installation, "ensureCodex").mockResolvedValue(bin);
+  const found = spyOn(installation, "foundCodex").mockReturnValue(bin);
   let node = await SessionService.start(cfg);
   const { ok } = hubCalls(() => node);
   node.attach(() => {});
@@ -165,7 +171,7 @@ async function taggedSession(prompt: string, delayMs = 50) {
     found.mockRestore();
     home.done();
   };
-  return { row, status, send, receipts, replies, answer, restart, stop };
+  return { repo, row, status, send, receipts, replies, answer, restart, stop };
 }
 
 test("a successful generic retry cannot confirm a refused tagged prompt", async () => {
@@ -213,14 +219,89 @@ test("host loss keeps queued steer and rider receipts with the text until recove
     await s.restart(true);
     await until("the old process to end", () => !s.row().summary.activeRunId);
     expect(s.replies()).toEqual([]);
-    expect(s.receipts()).toEqual([]);
+    expect(s.receipts()).toMatchObject([
+      { runId: "queued", steerId: "rider", stage: "queued", heldForRecovery: true },
+      { runId: "queued", steerId: "tag-queued", stage: "queued", heldForRecovery: true },
+    ]);
     await s.send("recover", "carry on");
     await s.status("recover", "completed");
     expect(s.replies()).toEqual([["recover", "ok: answer 42\n\ncarry on"]]);
     for (const id of ["rider", "tag-queued"]) {
-      expect(s.receipts().filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "delivered"], ["queued", "acknowledged"]]);
+      expect(s.receipts().filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "queued"], ["queued", "delivered"], ["queued", "acknowledged"]]);
     }
     expect(s.row().local.steerTracks).toBeUndefined();
+  } finally {
+    await s.stop();
+  }
+});
+
+
+test("host loss after adoption closes a tool turn but preserves another run's scheduled retry", async () => {
+  const s = await taggedSession("hi", 30_000);
+  try {
+    await s.status("initial", "completed");
+    await Promise.all([s.send("second", "flaky: connection refused"), s.send("third", "ask: test")]);
+    await until("the third turn's approval", () => s.row().summary.pendingPermission);
+    await s.restart();
+    process.kill(s.row().local.pid!, "SIGKILL"); // only this fake host; no terminal frames
+    await until("host gone", () => !s.row().local.pid);
+    await s.send("last", "hi");
+    await s.status("last", "completed");
+    await s.status("second", "completed");
+    expect(s.row().summary.activeRunId).toBeUndefined();
+    expect(s.receipts().filter((r) => r.runId === "third").map((r) => r.stage)).toEqual(["failed"]);
+    expect(s.replies().slice(-2)).toEqual([["second", `ok: ${RETRY_MESSAGE}`], ["last", "ok: hi"]]);
+  } finally {
+    await s.stop();
+  }
+});
+
+// A real session host and Codex driver, with only the app-server process replaced. Fail the
+// first thread/resume before it can accept a turn, and record exactly which inputs reach turn/start.
+const refuseOnce = `
+import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
+const emit = m => console.log(JSON.stringify(m));
+for await (const line of console) {
+  const { method, id, params: p } = JSON.parse(line);
+  if (method === 'initialize') emit({ id, result: {} });
+  if (method === 'thread/start' || method === 'thread/resume') {
+    if (existsSync('refuse')) {
+      unlinkSync('refuse');
+      appendFileSync('turns', 'open refused\\n');
+      emit({ id, error: { message: 'connection refused', data: { codexErrorInfo: 'httpConnectionFailed' } } });
+      continue;
+    }
+    emit({ id, result: { modelProvider: 'fleetd', model: p.model, approvalPolicy: 'untrusted', approvalsReviewer: 'user', thread: { id: 't', cliVersion: '1' } } });
+  }
+  if (method === 'turn/steer') emit({ id, error: { message: 'busy' } });
+  if (method !== 'turn/start') continue;
+  const text = p.input.at(-1).text, turnId = p.clientUserMessageId;
+  appendFileSync('turns', JSON.stringify(text) + '\\n');
+  emit({ id, result: { turn: { id: turnId } } });
+  const event = (method, x) => emit({ method, params: { threadId: 't', turnId, ...x } });
+  event('item/completed', { item: { id: 'u', type: 'userMessage', clientId: turnId } });
+  if (text === 'cmd echo first') {
+    emit({ id: 900, method: 'item/commandExecution/requestApproval', params: { threadId: 't', turnId, itemId: 'x', command: 'echo first', cwd: process.cwd() } });
+    continue;
+  }
+  event('turn/completed', { turn: { id: turnId, status: 'completed', items: [{ type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'ok: ' + text }] } });
+}`;
+
+test("a recovery retry known not to have started includes the queued input it acknowledges", async () => {
+  const s = await taggedSession("cmd echo first", 800, refuseOnce);
+  try {
+    await until("tool approval", () => s.row().summary.pendingPermission);
+    await s.send("queued", "answer 42", ["rider"]);
+    await s.restart(true);
+    await until("host gone", () => !s.row().summary.activeRunId);
+    writeFileSync(join(s.repo, "refuse"), "");
+    await s.send("recover", "carry on");
+    await s.status("recover", "completed");
+    expect(readFileSync(join(s.repo, "turns"), "utf8").trim().split("\n")).toEqual([
+      JSON.stringify("cmd echo first"), "open refused", JSON.stringify("answer 42\n\ncarry on"),
+    ]);
+    expect(s.receipts().filter((r) => r.runId === "queued" && r.stage === "acknowledged").map((r) => r.steerId)).toEqual(["rider", "tag-queued"]);
+    expect(s.row().local.carriedInputs).toBeUndefined();
   } finally {
     await s.stop();
   }
