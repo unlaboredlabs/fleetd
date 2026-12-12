@@ -3,7 +3,8 @@
 // says so. A wake's turn keeps `(quiet)` as silence.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
-import { endSeen, reachOf, run } from "../src/hub/chat/flow.ts";
+import { reachOf, run } from "../src/hub/chat/flow.ts";
+import { isAsk, setFact, standing } from "../src/hub/chat/asks.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { dueAsk, dueAskOf, NO_REPLY_LINE, unanswered, unansweredLater } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
@@ -34,7 +35,12 @@ async function rig(o: { unread?: boolean } = {}) {
   const runs: RunInfo[] = [];
   executors(hub).views.runs = async (_thread: ThreadRef) => runs;
   const wakes: Trigger[] = [];
-  leads(hub).wakes.trigger = (_r, trigger) => void wakes.push(trigger);
+  leads(hub).wakes.trigger = (r, trigger) => {
+    wakes.push(trigger);
+    // An ask goes to the idle lead at once, as its wake's send does, which marks its messages asked (lead_wakes.ts).
+    const due = isAsk(trigger) ? dueAskOf(hub, r, false) : undefined;
+    if (due) setFact(hub, r, due.ids, "asked");
+  };
   void run(hub);
   await Bun.sleep(20);
   const at = () => new Date(clock.ms).toISOString();
@@ -408,11 +414,17 @@ function runsRig() {
     unanswered(hub, PROJECT, thread, seq);
   };
   const open = () => chat(hub).open(PROJECT).map((m) => m.messageId);
-  return { ...t, thread, runs, wakes, ask, reply, end, open, at };
+  /** The queued ask goes to the idle lead, as its wake's send does: its messages are asked (lead_wakes.ts). */
+  const deliver = () => {
+    const due = dueAskOf(hub, PROJECT, false);
+    if (due) setFact(hub, PROJECT, due.ids, "asked");
+    return due;
+  };
+  return { ...t, thread, runs, wakes, ask, reply, end, open, at, deliver };
 }
 
 test("an unmarked answer to a newer message leaves an earlier one waiting for its ask open, and the ask still goes", () => {
-  const { hub, wakes, ask, reply, end, open, done } = runsRig();
+  const { hub, wakes, ask, reply, end, open, deliver, done } = runsRig();
   // A background turn writes its update; then the person's question joins that turn, after its last text.
   const background: RunInfo = { id: "background", ordinal: 0, startedAt: new Date(0).toISOString(), status: "running" };
   reply("The nightly build finished.", background.id);
@@ -431,6 +443,7 @@ test("an unmarked answer to a newer message leaves an earlier one waiting for it
   expect(wakes[1]).toContain(`[${first.m.messageId}] "Which model?" has no reply`);
   expect(wakes[1]).not.toContain(second.m.messageId);
   expect(leads(hub).waitingAsk(PROJECT)).toBe(first.m.messageId);
+  expect(deliver()?.ids).toEqual([first.m.messageId]);
   // The asked turn answers it without ids: it does, and nothing more is asked or said.
   expect(reply("The lead uses Astra.", "ask").addressed).toBeUndefined();
   expect(open()).toEqual([]);
@@ -542,6 +555,8 @@ test("a steered turn answered in full doesn't make a later single question's unm
 test("a background run straight after a turn that answered only A doesn't answer B with its update: B waits for its turn's check", () => {
   const { hub, thread, runs, wakes, ask, end, open, at, done } = runsRig();
   try {
+    // An earlier turn's end checked the project: its facts are kept from then.
+    end(1);
     const a = ask("Which model?");
     const b = ask("Why is login down?");
     Object.assign(a.run, { status: "interrupted", endedAt: at(), supersededBy: b.run.id });
@@ -552,7 +567,7 @@ test("a background run straight after a turn that answered only A doesn't answer
     runs.push(wake);
     const update = (id: string) => {
       const text = "The export PR merged.";
-      return chat(hub).add(PROJECT, { author: "lead", text, reach: reachOf(thread, runs, { id, role: "assistant", text, createdAt: at(), runId: wake.id }, (r) => endSeen(hub, thread, r)) }).message;
+      return chat(hub).add(PROJECT, { author: "lead", text, reach: reachOf(thread, runs, { id, role: "assistant", text, createdAt: at(), runId: wake.id }, (p) => standing(hub, PROJECT, p.messageId) !== "unchecked") }).message;
     };
     expect(update("t2").addressed).toEqual([]);
     expect(open()).toEqual([b.m.messageId]);
@@ -560,9 +575,10 @@ test("a background run straight after a turn that answered only A doesn't answer
     end(10, wake);
     expect(wakes).toHaveLength(1);
     expect(wakes[0]).toContain(`[${b.m.messageId}]`);
-    // Once the hub has read B's turn's end, a later turn's unmarked text answers what was left, as before.
-    events(hub).append({ at: at(), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "done", data: { runId: b.run.id } });
-    expect(update("t3").addressed).toBeUndefined();
+    // Until that ask reaches the lead, an unmarked update still answers none; once it has, unmarked text answers B.
+    expect(update("t3").addressed).toEqual([]);
+    setFact(hub, PROJECT, [b.m.messageId], "asked");
+    expect(update("t4").addressed).toBeUndefined();
     expect(open()).toEqual([]);
   } finally {
     done();
@@ -584,8 +600,8 @@ async function restartRig() {
   wire(hub);
   leads(hub).records.leadPut({ projectRef: PROJECT, threadId: THREAD, startedAt: at(), sessionGeneration: 1 });
   await chat(hub).readHistory(PROJECT, () => []);
-  /** The lead's turn ends, and the hub has read it: returns its seq. */
-  const end = () => events(hub).append({ ...PROJECT, ...thread, type: "thread.completed", summary: "done", at: at() }).seq;
+  /** The lead's turn ends (its run `runId`, when its end names one), and the hub has read it: returns its seq. */
+  const end = (runId?: string) => events(hub).append({ ...PROJECT, ...thread, type: "thread.completed", summary: "done", at: at(), ...(runId ? { data: { runId } } : {}) }).seq;
   const restart = () => {
     hub.shutdown.abort();
     hub = new Hub({ home: t.home, listen: { host: "127.0.0.1", port: 0 } }, t.hub.db, t.clock);
@@ -639,6 +655,78 @@ test("an ask the lead already had is never asked again after a hub restart: its 
     unanswered(hub(), PROJECT, thread, end());
     expect(wakes).toHaveLength(1);
     expect(chat(hub()).open(PROJECT).map((m) => m.messageId)).toEqual([b]);
+  } finally {
+    done();
+  }
+});
+
+test("a turn's end logged but not yet checked leaves B open past a background run's unmarked update", () => {
+  const { hub, thread, runs, ask, open, at, end, done } = runsRig();
+  try {
+    end(1);
+    const a = ask("Which model?");
+    const b = ask("Why is login down?");
+    chat(hub).add(PROJECT, { author: "lead", text: `[${a.m.messageId}] Astra.`, reach: reachOf(thread, runs, { id: "t1", role: "assistant", text: "", createdAt: at(), runId: b.run.id }) });
+    for (const r of [a.run, b.run]) Object.assign(r, { status: "completed", endedAt: at() });
+    // The hub logs B's turn's end, naming its run, but its unanswered check hasn't run yet.
+    events(hub).append({ at: at(), type: "thread.completed", ...PROJECT, threadId: THREAD, summary: "done", data: { runId: b.run.id } });
+    const wake: RunInfo = { id: "wake", ordinal: 3, startedAt: at(), status: "running" };
+    runs.push(wake);
+    const text = "The export PR merged.";
+    const reach = reachOf(thread, runs, { id: "t2", role: "assistant", text, createdAt: at(), runId: wake.id }, (p) => standing(hub, PROJECT, p.messageId) !== "unchecked");
+    expect(chat(hub).add(PROJECT, { author: "lead", text, reach }).message.addressed).toEqual([]);
+    expect(open()).toEqual([b.m.messageId]);
+  } finally {
+    done();
+  }
+});
+
+test("a hub restart after two busy turn ends with B deferred asks for B once at the next quiet end, and an update meanwhile doesn't answer it", async () => {
+  const { hub, thread, wakes, end, restart, deliver, done } = await restartRig();
+  try {
+    const c = chat(hub());
+    const [a, b] = ["Which model?", "Why is login down?"].map((text) => c.add(PROJECT, { author: "human", text, delivery: "steer" }).message.messageId);
+    c.add(PROJECT, { author: "lead", text: `[${a}] Astra.` });
+    // B's turn ends while a background turn runs, and that one ends while another runs: B stays deferred through both.
+    unansweredLater(hub(), PROJECT, thread, end());
+    unansweredLater(hub(), PROJECT, thread, end());
+    restart();
+    // A background update after the restart names nobody: B still waits for its ask.
+    expect(chat(hub()).add(PROJECT, { author: "lead", text: "The build finished.", reach: () => "earlier" }).message.addressed).toEqual([]);
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect((wakes[0] as { text: string }).text).toContain(`[${b}]`);
+    // The ask goes, and its turn ends quiet too: the chat says so once, and nothing more is asked.
+    await deliver(wakes[0]!);
+    unanswered(hub(), PROJECT, thread, end());
+    unanswered(hub(), PROJECT, thread, end());
+    expect(wakes).toHaveLength(1);
+    expect(events(hub()).page(0).events.filter((e) => e.type === "chat.activity").map((e) => (e.data as { label?: string }).label)).toEqual([NO_REPLY_LINE]);
+  } finally {
+    done();
+  }
+});
+
+test("when a background run drains the queue and only its end is read, the ask's turn's unmarked answer answers B, with no 'no reply' line", async () => {
+  const { hub, thread, wakes, end, deliver, at, done } = await restartRig();
+  try {
+    unanswered(hub(), PROJECT, thread, end());
+    const b = chat(hub()).add(PROJECT, { author: "human", text: "Why is login down?", delivery: "turn" }).message;
+    const runs: RunInfo[] = [{ id: sendRunId(thread, `chat:${b.messageId}`), ordinal: 1, startedAt: at(), status: "completed", endedAt: at() }];
+    runs.push({ id: "background", ordinal: 2, startedAt: at(), status: "completed", endedAt: at() });
+    // Only the background run's end is read, naming that run: B's turn left it unanswered, so it is asked for, and the ask goes.
+    unanswered(hub(), PROJECT, thread, end("background"));
+    expect(wakes).toHaveLength(1);
+    await deliver(wakes[0]!);
+    const ask = hub().db.all<{ run_id: string }>("SELECT run_id FROM lead_run_inputs WHERE json_extract(input, '$.asked') IS NOT NULL")[0]!.run_id;
+    runs.push({ id: ask, ordinal: 3, startedAt: at(), status: "running" });
+    const text = "Login is back: the session store was full.";
+    const reach = reachOf(thread, runs, { id: "t1", role: "assistant", text, createdAt: at(), runId: ask }, (p) => standing(hub(), PROJECT, p.messageId) !== "unchecked");
+    expect(chat(hub()).add(PROJECT, { author: "lead", text, reach }).message.addressed).toBeUndefined();
+    expect(chat(hub()).open(PROJECT)).toEqual([]);
+    unanswered(hub(), PROJECT, thread, end(ask));
+    expect(wakes).toHaveLength(1);
+    expect(events(hub()).page(0).events.filter((e) => e.type === "chat.activity")).toEqual([]);
   } finally {
     done();
   }

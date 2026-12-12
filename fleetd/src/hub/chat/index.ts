@@ -364,7 +364,7 @@ export class Chat {
    * with none of the person's (a wake's, the ask for them) answers what they last said, as before, unless one waits for
    * an ask the lead hasn't had yet, queued or deferred (unanswered.ts): then it answers none, and that ask still goes.
    * One a Send Now pushed aside is left to a reply naming it (`interrupted`). One whose turn ended before this one
-   * without the hub reading that end (`unchecked`: back-to-back runs) waits for its unanswered check, as one deferred.
+   * that no turn's end has checked yet (`unchecked`, asks.ts facts) waits for its unanswered check, as one deferred.
    */
   private reached(c: Database, m: ChatMessage, reach?: (person: ChatMessage, bound?: string[]) => Reach): string[] | undefined {
     const rows = c
@@ -399,7 +399,8 @@ export class Chat {
 
   /**
    * The runs other than their sends that each of the person's messages `ids` went in by: a fresh session's launch, or a
-   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority).
+   * replacement's first turn that took them in as unanswered (`unanswered`, recovery work only, never authority), or an
+   * ask's run that asked for them (`asked`).
    */
   private boundRuns(c: Database, r: ProjectRef, ids: string[]): Map<string, string[]> {
     const bound = new Map<string, string[]>();
@@ -407,7 +408,7 @@ export class Chat {
     const rows = c
       .query<{ run_id: string; id: string }, [string, string, string]>(
         `SELECT l.run_id, j.value AS id FROM lead_run_inputs l,
-         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', '$.unanswered')) j
+         json_each(l.input, iif(json_extract(l.input, '$.kind') = 'chat', '$.messageIds', iif(json_type(l.input, '$.asked') IS NULL, '$.unanswered', '$.asked'))) j
          WHERE l.machine_id = ?1 AND l.project_id = ?2 AND json_extract(l.input, '$.kind') IN ('chat', 'unknown')
          AND j.value IN (SELECT value FROM json_each(?3))`,
       )

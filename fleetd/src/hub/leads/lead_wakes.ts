@@ -1,5 +1,6 @@
 // Wakes to a lead: triggers for one lead are debounced and coalesced into a
 // single message, the code-rendered digest then one event line per trigger (`events`).
+import { setFact } from "../chat/asks.ts";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { digestLines as checklistLines } from "../checklist/index.ts";
@@ -377,7 +378,7 @@ export class LeadWakes {
       input = { kind: "order", workstreamId: order };
     } else if (triggers.some((t) => t.kind === "line" && (t.line === "unanswered" || t.line === "cut_off"))) {
       // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either. The run keeps
-      // which messages it asked for (`asked`), so a restart knows those were asked (chat/unanswered.ts `owed`).
+      // which messages it asked for (`asked`), so its reply that names none answers them (chat/flow.ts `reachOf`).
       // (`ask` is set inside the triggers' callback, which TypeScript doesn't follow.)
       const asked = (ask as { ids: string[] } | undefined | null)?.ids;
       input = asked ? { kind: "unknown", asked } : { kind: "unknown" };
@@ -424,6 +425,8 @@ export class LeadWakes {
         return void console.warn(`lead wake of ${key} not delivered: ${(error as Error).message}`);
       }
     }
+    // The person's messages its ask names reached the lead: an ask's run took them in (chat/asks.ts).
+    if (input.kind === "unknown" && input.asked !== undefined) setFact(this.hub, r, input.asked, "asked", request === undefined ? undefined : sendRunId(thread, request));
     // The research asks in it reached the lead (or its offline queue, whose expiry gives them back): each is spent.
     const asks = triggers.flatMap((t) => (t.kind === "line" && t.line === OWED_LINE && t.workstreamId !== undefined ? [t.workstreamId] : []));
     if (asks.length > 0) askTaken(this.hub, asks, request);

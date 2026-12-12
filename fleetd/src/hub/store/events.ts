@@ -13,7 +13,7 @@ const PAGE = 100;
  * yields, so the hub answers while it catches up, as the Rust hub's walks run on tasks of their own.
  */
 export const BATCH_MS = 20;
-export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
 
 /** A `HubEvent` before the log numbers it; also exactly what a row's `data` column holds. */
