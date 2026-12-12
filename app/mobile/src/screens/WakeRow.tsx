@@ -3,12 +3,12 @@
 // one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how long its turn has run
 // ("Editing index.html · 0:42"), never dots. A tap on the line opens the turn's last few steps under it, and a second
 // folds them. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
-// beside it that rises out as the next rises in (ui/motion.ts swapIn and swapOut). A failed try slumps, with one plain
+// beside it that rises out as the next rises in (Swap; ui/motion.ts swapLeave). A failed try slumps, with one plain
 // reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
 // tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
 // message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
 // (WakeSlot; its timing, shared/wakeHold.ts).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import {
@@ -42,7 +42,7 @@ import { mono, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
-import { swapIn, swapOut, useReduceMotion } from "../ui/motion";
+import { SWAP_LEAVE_MS, swapInAfter, swapLeave, useReduceMotion } from "../ui/motion";
 import { restartLead } from "./manage/api";
 
 /** The bot's size in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
@@ -88,11 +88,11 @@ function ActivityStatusRow({ status, title, picture }: { status: TransientStatus
       <View style={styles.row} accessibilityRole="text" accessibilityLabel={status.label}>
         <Avatar name={title} size={BOT_SIZE} picture={picture} bot={pose} />
         <View style={styles.words}>
-          <Animated.View key={`activity:${String(status.seq)}`} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+          <Swap id={`activity:${status.label}`} reduce={reduce}>
             <Text style={[type.subhead, { color }]} numberOfLines={2}>
               {status.label}
             </Text>
-          </Animated.View>
+          </Swap>
         </View>
       </View>
     </Animated.View>
@@ -142,9 +142,12 @@ function WokenRow({
     return () => clearInterval(timer);
   }, [ticking]);
   // What the lead does now in plain words, held steady through its short tool calls; a computer's start is wakeWords'.
+  // Between named steps, "Thinking" or "Working" as its turn's phase says, held the same way: a phase that flips for a
+  // moment (a step with no words of its own between two that have them) waits its gap rather than swapping the line.
   const activity = slice?.activity;
   const step = activity === undefined || activity.kind === "starting" ? undefined : activityLabel(activity);
-  const doing = useSteady(step, step ?? "", step === undefined);
+  const between = wake.phase === "thinking" ? "Thinking" : wake.phase === "working" ? "Working" : undefined;
+  const doing = useSteady(step ?? between, step ?? between ?? "", step === undefined);
   // Since its turn began; opened mid-turn, since your message it answers.
   const messages = slice?.messages;
   const since = slice?.turnSince ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
@@ -158,7 +161,7 @@ function WokenRow({
   // "Writing… 42 words" counts on in place: its line swaps only for the next step, never for each word.
   const key =
     activityLabelNow !== undefined
-      ? `activity:${String(status?.seq)}`
+      ? `activity:${activityLabelNow}`
       : said === undefined
         ? ""
         : said.count === undefined || atStep
@@ -181,20 +184,20 @@ function WokenRow({
               }}
               style={({ pressed }) => [styles.line, pressed && { backgroundColor: t.fill }]}
             >
-              <Animated.View key={key} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+              <Swap id={key} reduce={reduce}>
                 <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={1}>
                   {activityLabelNow !== undefined ? activityLabelNow : <Runs text={said.words} />}
                 </Text>
-              </Animated.View>
+              </Swap>
               {said.count === undefined ? null : <Text style={[type.subhead, styles.count, { color: t.tertiary }]}>{` · ${said.count}`}</Text>}
             </Pressable>
           ) : (
-            <Animated.View key={key} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={styles.said}>
+            <Swap id={key} reduce={reduce}>
               <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={2}>
                 {said.words}
                 {said.count === undefined ? null : <Text style={{ color: t.tertiary }}>{`  ${said.count}`}</Text>}
               </Text>
-            </Animated.View>
+            </Swap>
           )}
           {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} chatKey={chatKey} wake={wake} now={now} /> : null}
           {wake.phase === "unstarted" ? <RestartLead chatKey={chatKey} /> : null}
@@ -203,6 +206,45 @@ function WokenRow({
       </View>
       {open && atStep ? <TurnSteps chatKey={chatKey} since={since} now={now} doing={doing} /> : null}
     </Animated.View>
+  );
+}
+
+/**
+ * Words that give way to the next, the desktop's Swap (screens/chat/WakeRow.tsx): `id` names what they say, and words
+ * with a new id rise in as the old rise out (ui/motion.ts swapLeave). The old are drawn here, in the new words' own
+ * box and cut short to its width, never where they stood: the time beside the line moves at once and nothing is drawn
+ * over it. They leave the tree on a timer of their own, so no frame the phone skipped leaves them behind; a swap
+ * during a swap drops the older at once. The same id again (the same step twice, two "Remembered" in a row) swaps
+ * nothing.
+ */
+function Swap({ id, reduce, children }: { id: string; reduce: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState<{ id: string; node: ReactNode; old?: { id: string; node: ReactNode } | undefined }>({ id, node: children });
+  if (shown.id !== id) setShown({ id, node: children, old: reduce ? undefined : { id: shown.id, node: shown.node } });
+  else if (shown.node !== children) setShown({ ...shown, node: children });
+  const leaving = shown.old?.id;
+  useEffect(() => {
+    if (leaving === undefined) return;
+    const timer = setTimeout(() => setShown((x) => ({ id: x.id, node: x.node })), SWAP_LEAVE_MS);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+  return (
+    <View style={styles.said}>
+      <Animated.View key={shown.id} entering={swapInAfter(reduce)}>
+        {shown.node}
+      </Animated.View>
+      {shown.old === undefined ? null : (
+        <Animated.View
+          key={`old:${shown.old.id}`}
+          entering={swapLeave}
+          style={styles.leaving}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          {shown.old.node}
+        </Animated.View>
+      )}
+    </View>
   );
 }
 
@@ -395,6 +437,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, paddingTop: space.sm, paddingBottom: space.xs },
   words: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space.sm + 2 },
   said: { flexShrink: 1 },
+  // The words leaving: over the new words' box, no wider (cut short with an ellipsis), so never over the time beside it.
+  leaving: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden" },
   slot: { width: BOT_SIZE, height: BOT_SIZE },
   line: { flexDirection: "row", alignItems: "baseline", flexShrink: 1, marginLeft: -space.sm, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: 8 },
   count: { fontVariant: ["tabular-nums"] },
