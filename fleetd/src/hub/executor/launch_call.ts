@@ -13,7 +13,6 @@ import type {
   SkillBundle,
 } from "../../shared/sessions.ts";
 import type { Chosen } from "../projects/chosen.ts";
-import type { Funding } from "../tasks/funding.ts";
 import { uuidFrom } from "./ids.ts";
 
 export type LaunchInput = {
@@ -33,6 +32,8 @@ export type LaunchInput = {
    * moved to another computer, or back, carries on mid-conversation. */
   restore?: boolean;
 };
+
+export type Funding = (PersonId | null)[];
 
 export type LaunchOptions = {
   funding?: Funding;

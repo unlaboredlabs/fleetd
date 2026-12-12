@@ -2,11 +2,12 @@ import type { ClaudeAccount, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { accountKey, ClaudeAccountStore, type Setup } from "../claude_accounts/index.ts";
+import type { Funding } from "../executor/launch_call.ts";
 import { ModelAccountStore, providerFor, providerOf, type Provider } from "../model_accounts/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { numberOf } from "./records.ts";
 
-export type Funding = (string | null)[];
+export type { Funding };
 
 function refused(): never {
   throw new ToolError("forbidden", "This request can't use the account that runs this shared work.",
