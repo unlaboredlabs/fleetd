@@ -155,9 +155,9 @@ export class Leads {
   runMachineOf(r: ProjectRef): MachineId | undefined {
     const existing = this.records.leadGet(r);
     if (existing) return threadMachineOf(existing);
-    const list = this.machines();
-    if (list.length === 0) return r.machineId;
-    return eligibleLeadMachines(list)[0]?.machineId;
+    if (this.machines().length === 0) return r.machineId;
+    // Where pickRunMachine would place it, so a first message's files go to the computer its new lead starts on.
+    return eligibleLeadMachines(this.placementFor(r).list)[0]?.machineId;
   }
 
   /** Records when `machineId` went offline so failover waits `moveAfterMs` before moving its leads. */

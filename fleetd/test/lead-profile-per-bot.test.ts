@@ -5,6 +5,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { mirror, send, sendHeld } from "../src/hub/chat/flow.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { put } from "../src/hub/intake/attachments.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { bindInput, leadOrigin } from "../src/hub/leads/inputs.ts";
 import { nodeTurn } from "./lead-input.ts";
@@ -759,4 +760,33 @@ test("a lead's failover and a message's move skip a computer whose release can't
   const { leadWaiting } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "still there?", clientRequestId: "only-old" });
   expect(leadWaiting).toContain(`The computer ${old} runs a fleetd release that can't run Codex`);
   expect(machines).toEqual([a, c]);
+});
+
+test("a first message's file goes to the computer its new lead starts on, not an older one ranked first", async () => {
+  const t = hubWithTools();
+  switches(t.hub).set("gpt-6.3-astra", true);
+  const at = isoMs(t.clock.now());
+  const [old, b] = ["lab-a", "lab-b"];
+  for (const m of [old, b]) store(t.hub).machineUpsert({ machineId: m, name: m, nodeVersion: "1", status: "online", lastSeenAt: at });
+  leadWiring(t.hub).ports.isOnline = () => true;
+  await set(t, "gpt-6.3-astra");
+  link(t.hub).lacks = (m, cap) => m === old && cap === CAP_CODEX;
+  const calls: string[][] = [];
+  executors(t.hub).call = (async (machineId: string, _kind: string, input: { op: string }) => {
+    calls.push([input.op, machineId]);
+    return { kind: "ok" };
+  }) as never;
+  const launch = leadWiring(t.hub).ports.launch;
+  leadWiring(t.hub).ports.launch = (machineId, ...rest) => {
+    calls.push(["launch", machineId]);
+    return launch(machineId, ...rest);
+  };
+  const file = await put(t.hub, PERSON, { name: "proof.txt", dataB64: btoa("proof"), mime: "text/plain" });
+  const { message } = await send(t.hub, PERSON, { projectRef: PROJECT, text: "read this", attachments: [file.attachmentId], clientRequestId: "first-file" });
+  expect(message.delivery).toBe("turn");
+  expect(calls).toEqual([
+    ["put_file", b],
+    ["launch", b],
+  ]);
+  expect(t.prompts.at(-1)).toContain(".fleetd/attachments/chat/proof.txt");
 });
