@@ -34,15 +34,27 @@ function Profile({ pipeline, previous }: { pipeline: PipelineDay | undefined; pr
   );
 }
 
+function Measures({ rows }: { rows: { label: string; ms: number | undefined }[] }) {
+  if (!rows.some((row) => row.ms !== undefined)) return null;
+  return (
+    <dl className={s.measures}>
+      {rows.map(({ label, ms }) => ms === undefined ? null : (
+        <div key={label}><dt>{label}</dt><dd>{fmtMs(ms)}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
 export function Timings({ merge }: { merge: MetricsMerge }) {
   const pipeline = merge.pipeline;
   return (
     <div className={s.timings}>
       <Text size="xs">{merge.requestedBasis === "opened" ? "Timed from order opening" : merge.orderToMergedMs !== undefined ? "Timed from request" : "No recorded order time"} · Merged {stampMs(Date.parse(merge.mergedAt))}</Text>
-      <Text size="xs" tone="quiet">{stages(merge).join(" · ")}</Text>
+      <Measures rows={stages(merge)} />
       {pipeline === undefined ? <Text size="xs" tone="quiet">No merge train timings recorded.</Text> : (
         <>
-          <Text size="xs">{STAGES.map((k) => `${STAGE_LABEL[k]} ${fmtMs(pipeline.stages[k])}`).join(" · ")}</Text>
+          <Text size="xs" strong>Recorded train stages</Text>
+          <Measures rows={STAGES.map((k) => ({ label: STAGE_LABEL[k], ms: pipeline.stages[k] }))} />
           <Text size="xs" tone="quiet">{[plural(pipeline.reviews, "review round"), plural(pipeline.blocking, "blocking finding"), plural(pipeline.ciRuns, "CI run"),
             ...(pipeline.redRuns ? [`${pipeline.redRuns} failed`] : []), ...(pipeline.sentBack.conflicts ? [plural(pipeline.sentBack.conflicts, "conflict")] : [])].join(" · ")}</Text>
         </>

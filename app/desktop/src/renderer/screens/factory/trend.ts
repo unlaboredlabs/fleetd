@@ -69,6 +69,7 @@ export function direction(lead: Timing) {
   const { medianMs, previousMedianMs: was } = lead;
   if (medianMs === undefined) return "No recorded order times";
   if (was === undefined) return "No prior median";
+  if (lead.n < 2 || (lead.previousN !== undefined && lead.previousN < 2)) return `Too few to compare · ${fmtMs(was)} last period`;
   if (medianMs === was) return "Same as the previous period";
   const change = `${fmtMs(Math.abs(medianMs - was))} ${medianMs < was ? "faster" : "slower"}`;
   return fmtMs(medianMs) === fmtMs(was) ? `${change} than the previous period` : `${change} · ${fmtMs(was)} last period`;

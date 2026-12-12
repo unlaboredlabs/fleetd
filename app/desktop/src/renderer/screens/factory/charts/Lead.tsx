@@ -78,7 +78,7 @@ function Summary({ data, weekly }: Pick<LeadChartProps, "data" | "weekly">) {
           <div className={s.section}>
             <Text>{`Of ${lead.n} timed changes made by fleetd, ${lead.fromOpened} start when the lead opened the order rather than when it was requested. ${excluded} other changes are excluded from timing, including ${lead.noOrder} without an order.`}</Text>
             {before && lead.previousFromOpened !== undefined ? <Text>{`In the previous period, ${lead.previousFromOpened} were timed from order opening.`}</Text> : null}
-            <Text>{`Grouped by local merge ${weekly ? "week (seven days from the start of the range)" : "day"}. Gaps mean no recorded time. The median is the middle time. The 90th percentile (p90) is the slowest time when fewer than ten changes were timed.`}</Text>
+            <Text>{`Grouped by local merge ${weekly ? "week (seven days from the start of the range)" : "day"}. Gaps mean no recorded time. Shading marks partial intervals. Partial intervals and single observations stand alone. The median is the middle time. The 90th percentile (p90) is the slowest time when fewer than ten changes were timed.`}</Text>
             <Text>Merged includes every route, even direct pushes. The daily rate counts partial days by elapsed time, with a minimum of one hour. Comparisons use the preceding period.</Text>
             {lead.prOpenMedianMs !== undefined ? <Text>{`Across all routes, the median from PR opening to merge was ${fmtMs(lead.prOpenMedianMs)}.`}</Text> : null}
           </div>
@@ -114,10 +114,16 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
   const axis = timeAxis(Math.max(0, ...tail.map((v) => v ?? 0)), lead.medianMs ?? 0);
   const timed = trend !== undefined && lead.n > 0;
   const base = timed ? TOP + HEIGHT : 0;
-  const bottom = base + BARS + 24;
+  const bottom = base + BARS + 34;
   const y = (v: number) => base - axis.fraction(v) * HEIGHT;
   const hide = () => { setActive(undefined); onHover(undefined); };
   const cuts = columns.filter((c) => bounds(c, data).partial || (weekly && c.days < 7));
+  // A single observation is not a trend. Draw the point, but don't connect it or a partial
+  // endpoint. Similarly, p90 is just the maximum below ten samples: show it as a separate mark.
+  const connected = (values: (number | undefined)[], min: number) => values.map((v, i) => {
+    const column = columns[i];
+    return column && !cuts.includes(column) && (trend?.[i]?.n ?? 0) >= min ? v : undefined;
+  });
   const selected = picked && trend?.[columns.indexOf(picked)];
   const note = picked ? `${picked.label}${cuts.includes(picked) ? " (partial)" : ""}${selected ? ` · ${times(selected)} · ${selected.n} timed` : ""}` :
     `Select a ${weekly ? "week" : "day"} to inspect merges${cuts.length ? ` · Partial: ${cuts.map((c) => c.label).join(", ")}` : ""}`;
@@ -130,7 +136,7 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
           {timed ? axis.ticks.map((v) => (
             <g key={v}>
               <line className={s.grid} x1={LEFT} x2={width - 38} y1={y(v)} y2={y(v)} />
-              <text className={s.tick} x={LEFT - 10} y={y(v)} dy="0.32em" textAnchor="end">{v === 0 ? "0" : fmtMs(v)}</text>
+              <text className={s.tick} x={LEFT - 10} y={y(v)} dy="0.32em" textAnchor="end">{fmtMs(v)}</text>
             </g>
           )) : null}
           <text className={s.tick} x={LEFT - 10} y={bottom - BARS} dy="0.32em" textAnchor="end">{peak}</text>
@@ -140,6 +146,7 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
             const selected = picked?.from === c.from;
             return (
               <g key={c.from}>
+                {cuts.includes(c) ? <rect x={x(i) - slot / 2} width={slot} height={bottom} className={s.partial} /> : null}
                 {selected || i === active ? <rect x={x(i) - slot / 2} width={slot} height={bottom} className={selected ? s.picked : s.activeSlot} /> : null}
                 <rect x={x(i) - bars / 2} width={bars} y={bottom - h} height={h} rx={2} className={selected ? s.selectedBar : s.volume} />
                 {i === last || (i % stride === 0 && (last - i) * slot >= 65) ? (
@@ -152,8 +159,17 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
           })}
           {timed ? [tail, median].map((series, j) => (
             <g key={j} className={j === 0 ? s.tailSeries : s.typicalSeries}>
-              <path d={linePath(series, x, y)} />
-              {series.map((v, i) => v === undefined ? null : <circle key={i} cx={x(i)} cy={y(v)} r={active === i || columns[i]?.from === picked?.from ? 4.5 : 3} />)}
+              <path d={linePath(connected(series, j === 0 ? 10 : 2), x, y)} />
+              {series.map((v, i) => {
+                if (v === undefined) return null;
+                const highlight = active === i || columns[i]?.from === picked?.from;
+                if (j === 0 && (trend[i]?.n ?? 0) < 10) {
+                  if (v === median[i]) return null;
+                  const half = Math.min(slot * 0.35, highlight ? 7 : 4);
+                  return <line key={i} x1={x(i) - half} x2={x(i) + half} y1={y(v)} y2={y(v)} />;
+                }
+                return <circle key={i} cx={x(i)} cy={y(v)} r={highlight ? 4.5 : 3} />;
+              })}
             </g>
           )) : null}
         </svg>
@@ -190,7 +206,7 @@ export const LeadChart = memo(function LeadChart({ data, columns, weekly, picked
       </div>
       <div className={s.sectionHead}>
         <Text tone={picked ? "default" : "quiet"} size="xs">{note}{axis.root ? " · Square-root time scale" : ""}</Text>
-        {!picked && trend?.some((b) => b.n > 0 && b.n < 10) ? <Text size="xs" tone="quiet">· Below 10 timed changes, p90 is the maximum.</Text> : null}
+        {!picked && trend?.some((b) => b.n > 0 && b.n < 10) ? <Text size="xs" tone="quiet">· Under 10 changes, p90 marks the slowest.</Text> : null}
         {picked ? <button type="button" className={s.linkish} onClick={() => onPick(picked)}>Clear selection</button> : null}
       </div>
     </section>

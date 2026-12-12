@@ -79,6 +79,8 @@ it("selects and changes a week without extra reads or leaving the previous week'
   expect(host.querySelector("#factory-slow")?.textContent).toContain(column.label);
   expect(host.querySelector("#factory-list")?.textContent).toContain(column.label);
   expect(host.querySelector("details[open]")?.textContent).toContain(slowest.title);
+  expect(host.querySelector("details[open] dt")?.textContent).toBe("Before PR opened");
+  expect(buttons.at(-1)?.getAttribute("aria-label")).toContain("partial");
   expect(host.querySelector("#factory-profile")?.parentElement?.textContent).toContain("Queue & rebases");
   act(() => { second.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(host.querySelector("#factory-list")?.textContent).toBe("Every merge");

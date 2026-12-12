@@ -94,6 +94,11 @@
 .volume { fill: var(--control-border); }
 .selectedBar { fill: var(--series-1); }
 .activeSlot { fill: var(--hover); }
+.partial {
+  fill: var(--inset);
+  stroke: var(--border);
+  stroke-dasharray: 3 4;
+}
 .typicalSeries, .tailSeries {
   fill: var(--series-1);
   stroke: var(--series-1);
@@ -162,7 +167,17 @@
 .changeName { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .change[open] > :not(summary) { margin-left: var(--space-6); }
 .change[open] > span { display: block; margin-top: var(--space-2); }
-.timings { gap: var(--space-1); margin: var(--space-1) 0; }
+.timings { gap: var(--space-2); margin: var(--space-2) 0; }
+.measures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.measures dt { color: var(--quiet); }
+.measures dd { margin: 0; font-weight: var(--weight-medium); }
 .rowDetail summary { font-size: var(--text-xs); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
 .breakdown > summary {
   padding-block: var(--space-2);
@@ -193,13 +208,21 @@
 }
 .skeleton {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: 1.4fr 1.2fr 1fr;
   gap: var(--space-4);
+  height: 390px;
+  grid-template-rows: 24px 70px 1fr;
 }
 .skeleton > span {
-  height: 96px;
-  border-radius: var(--radius-md);
+  width: min(120px, 100%);
+  border-radius: var(--radius-sm);
   background: var(--hover);
+}
+.skeleton > :first-child { grid-column: 1 / -1; width: min(260px, 100%); }
+.skeleton::after {
+  content: "";
+  grid-column: 1 / -1;
+  background: repeating-linear-gradient(var(--hairline) 0 1px, transparent 1px 48px);
 }
 
 .banners {
@@ -494,7 +517,8 @@
 .card {
   position: fixed;
   z-index: 60;
-  max-width: min(360px, calc(100vw - 16px));
+  width: max-content;
+  max-width: min(360px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
   gap: 2px;

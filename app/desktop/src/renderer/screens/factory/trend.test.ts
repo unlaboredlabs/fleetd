@@ -55,12 +55,16 @@ describe("order to merge", () => {
     expect(bounds(first, { since, until })).toEqual({ since, until, partial: true });
     const hour = 3_600_000;
     expect(fmtMs(59 * 60_000 + 59_000)).toBe("1h");
+    expect(fmtMs(0)).toBe("0s");
+    expect(fmtMs(542_000)).toBe("9m 2s");
     expect(fmtMs(24 * hour)).toBe("1d");
     expect(fmtMs(27 * hour)).toBe("1d 3h");
     expect(fmtMs(51 * hour)).toBe("2d 3h");
     expect(timeAxis(240 * hour, hour).fraction(hour)).toBeGreaterThan(0.04);
     expect(timeAxis(240 * hour, hour).fraction(240 * hour)).toBeLessThanOrEqual(1);
     expect(direction({ ...data.tiles.orderToMerged, medianMs: hour, previousMedianMs: hour * 2 })).toContain("1h faster");
+    expect(direction({ ...data.tiles.orderToMerged, previousN: 1, medianMs: hour, previousMedianMs: 0 })).toContain("Too few to compare");
+    expect(direction({ ...data.tiles.orderToMerged, n: 1, medianMs: hour, previousMedianMs: 0 })).toContain("Too few to compare");
     expect(direction({ ...data.tiles.orderToMerged, medianMs: hour, previousMedianMs: 0 })).toContain("1h slower");
     expect(direction({ ...data.tiles.orderToMerged, medianMs: hour + 10_000, previousMedianMs: hour })).toBe("10s slower than the previous period");
   });

@@ -120,7 +120,9 @@ const MIN = 60_000;
 /** Keep long tails legible in days, shorter durations in hours, minutes or seconds. */
 export const fmtMs = (ms: number): string => {
   const minutes = Math.round(ms / MIN);
-  if (minutes < 60) return fmtDur(ms).replace(/\.0s$/u, "s");
+  if (ms === 0) return "0s";
+  if (ms > 0 && ms < 1) return "<1 ms";
+  if (minutes < 60) return fmtDur(ms).replace(/\.0s$/u, "s").replace(/m0?(\d+)s$/u, "m $1s");
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
   if (h < 24) return `${h}h${m > 0 ? ` ${m}m` : ""}`;
@@ -342,23 +344,20 @@ export const columnPath = (x: number, y: number, w: number, h: number, round: bo
   return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
 };
 
-/** A landed change's stages, from what the hub stamped: requested → PR opened → review passed → merged. */
-export const stages = (m: MetricsMerge): string[] => {
-  const at = (s: string | undefined) => (s === undefined ? undefined : Date.parse(s));
-  const points: [string, number | undefined][] = [
-    [m.requestedBasis === "opened" ? "order opened" : "requested", at(m.requestedAt)],
-    ["PR opened", at(m.firstPrAt ?? m.prCreatedAt)],
-    ["review passed", at(m.reviewPassedAt)],
-    ["merged", at(m.mergedAt)],
+/** These spans are milestones, not train stages. Don't substitute zero for a missing or reversed timestamp. */
+export const stages = (m: MetricsMerge) => {
+  const opened = m.firstPrAt ?? m.prCreatedAt;
+  const between = (from?: string, to?: string) => {
+    if (!from || !to) return undefined;
+    const elapsed = Date.parse(to) - Date.parse(from);
+    return elapsed >= 0 ? elapsed : undefined;
+  };
+  return [
+    { label: "Before PR opened", ms: between(m.requestedAt, opened) },
+    { label: opened ? "PR to review pass" : "Order to review pass", ms: between(opened ?? m.requestedAt, m.reviewPassedAt) },
+    { label: "Pass to merge", ms: between(m.reviewPassedAt, m.mergedAt) },
+    { label: "PR to merge", ms: m.reviewPassedAt ? undefined : between(opened, m.mergedAt) },
   ];
-  const known = points.filter((p): p is [string, number] => p[1] !== undefined);
-  const out: string[] = [];
-  for (let i = 1; i < known.length; i++) {
-    const [from, a] = known[i - 1] ?? ["", 0];
-    const [to, b] = known[i] ?? ["", 0];
-    if (b >= a) out.push(`${from} → ${to}: ${fmtMs(b - a)}`);
-  }
-  return out;
 };
 
 // ---- the merge list -----------------------------------------------------------------------------------------------

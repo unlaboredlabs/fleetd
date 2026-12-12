@@ -18,7 +18,7 @@ const COLUMNS: readonly { key: SortKey; label: string; width: string; num?: bool
   { key: "change", label: "Change", width: "25%" },
   { key: "route", label: "Route", width: "14%" },
   { key: "order", label: "Order", width: "12%" },
-  { key: "toMerged", label: "Order to merged", width: "9%", num: true },
+  { key: "toMerged", label: "Order to merge", width: "9%", num: true },
   { key: "prOpen", label: "PR open to merged", width: "9%", num: true },
   { key: "ci", label: "CI", width: "7%", num: true },
   { key: "lines", label: "Lines", width: "7%", num: true },
