@@ -1,0 +1,404 @@
+// Finished research reaches the person (owed.ts): on 2026-12-12 the four researchers of one order were done by 12:58:30
+// UTC and the person still had to ask at 13:04. Their results reached the lead in turns that answered someone else or
+// posted nothing, and nothing kept the answer owed. Now a research order whose agents all ended asks its lead once,
+// unless a reply went out in a turn for that order alone, and never on what any reply says. No timers: wakes flush
+// when the test releases them.
+import { expect, test } from "bun:test";
+import type { Trigger } from "../src/hub/api/lead_lines.ts";
+import { leadSource } from "../src/hub/chat/history.ts";
+import { chat as chatArea } from "../src/hub/chat/index.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
+import { checkOwed, owedOpen, resumeOwed } from "../src/hub/leads/owed.ts";
+import { isResearch, settledBy } from "../src/hub/leads/owed_rules.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
+import type { ThreadRef } from "../src/shared/contracts.ts";
+import { PROJECT, testHub } from "./hub-helpers.ts";
+import { workstream } from "./work-kit.ts";
+
+const THREAD = "lead-1";
+
+function rig() {
+  const t = testHub(Date.parse("2026-12-12T12:25:00Z"));
+  const { hub, clock } = t;
+  const thread: ThreadRef = { machineId: PROJECT.machineId, threadId: THREAD };
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: THREAD, startedAt: "2026-12-12T10:00:00Z", sessionGeneration: 1 });
+  store(hub).threadUpsert({
+    thread: { machineId: PROJECT.machineId, threadId: THREAD, projectId: PROJECT.projectId, status: "idle", model: "claude-opus-5-5", lastProgressAt: new Date(clock.ms).toISOString() } as never,
+  });
+  const waiters: (() => void)[] = [];
+  const wakes = leads(hub).wakes as { debouncer: Debouncer<Trigger> };
+  wakes.debouncer = new Debouncer(() => clock.ms, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS, WAKE_COALESCE_MS, () => new Promise<void>((r) => void waiters.push(r)));
+  /** What reached the lead, one string per wake. */
+  const sends: string[] = [];
+  const tick = () => (clock.ms += 1000);
+  const iso = () => new Date(clock.ms).toISOString();
+  /** A lead run is going: a wake that reaches the lead then joins it, with no run of its own. */
+  let running = false;
+  const run = (type: "thread.started" | "thread.completed") =>
+    events(hub).append({ at: iso(), type, machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: type });
+  leadWiring(hub).ports.send = async (_thread, message) => {
+    sends.push(message);
+    if (!running) run("thread.started");
+    running = true;
+    return false;
+  };
+  /** The hub restarts: the wakes still on their way are gone. */
+  const restart = () => {
+    waiters.splice(0);
+    wakes.debouncer = new Debouncer(() => clock.ms, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS, WAKE_COALESCE_MS, () => new Promise<void>((r) => void waiters.push(r)));
+  };
+  /** Releases the wakes due, as their timers would. */
+  const flush = async () => {
+    tick();
+    for (const wake of waiters.splice(0)) wake();
+    // Every microtask queued by the flush drains before the next macrotask: no clock involved.
+    await new Promise<void>((r) => setImmediate(r));
+  };
+  // Tasks reach the lead's wakes as the leads area's start wires them.
+  hub.area("lead_wakes", () => leads(hub).wakes);
+  const ports = hubTaskPorts(hub);
+  let n = 0;
+  /** A running agent of order `w`. */
+  const agent = (w: string, kind: "read" | "write" = "read") => {
+    const row = hub.db.conn
+      .query<{ n: number }, [string, string, string, string]>(
+        "INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?, ?, ?, 'running', ?) RETURNING n",
+      )
+      .get(PROJECT.machineId, PROJECT.projectId, w, JSON.stringify({ kind }));
+    n = row?.n ?? n;
+    return `T${n}`;
+  };
+  /** The agent ends and wakes the lead with its result, as tasks' wakeResult does. */
+  const ends = (taskId: string, w: string, state: "done" | "failed" = "done") => {
+    tick();
+    hub.db.conn.query("UPDATE tasks SET state = ?, ended_at = ? WHERE n = ?").run(state, iso(), Number(taskId.slice(1)));
+    ports.wake(PROJECT, "task_result", `- ${taskId} ${state === "done" ? "finished" : "failed"}: research\n  > findings`, `task:${taskId}`, w);
+  };
+  /** The person writes to the lead. */
+  const person = (text: string) => {
+    tick();
+    return chatArea(hub).add(PROJECT, { author: "human", text, delivery: "turn" }).message;
+  };
+  /** The lead's turn posts `text` for the person. */
+  let said = 0;
+  /** The run's own reply: the chat source of its last text. */
+  let own: string | undefined;
+  const lead = (text: string) => {
+    tick();
+    own = leadSource(THREAD, `a${++said}`);
+    chatArea(hub).add(PROJECT, { author: "lead", text, source: own });
+    return own;
+  };
+  /** The lead's run ends, its replies landed, as chat's follower checks it: its own reply is its last text, or `reply`. */
+  const endTurn = (reply: string | undefined = own) => {
+    tick();
+    const e = run("thread.completed");
+    checkOwed(hub, PROJECT, thread, e.seq, reply);
+    own = undefined;
+    running = false;
+  };
+  const asks = () => sends.filter((s) => s.includes("agents have all finished"));
+  const order = (title: string) => workstream(hub, PROJECT, title).workstreamId;
+  const settled = (w: string) =>
+    hub.db.all<{ settled: string | null }>("SELECT settled FROM research_owed WHERE workstream_id = ?", [w])[0]?.settled ?? undefined;
+  /** The lead closes the order, as its `close` logs it. */
+  const close = (w: string, state: "done" | "stopped" = "done") => {
+    tick();
+    hub.db.conn.query("UPDATE workstreams SET state = ?1, data = json_set(data, '$.state', ?1) WHERE n = ?2").run(state, Number(w.slice(1)));
+    if (state === "done") {
+      events(hub).append({ at: iso(), type: "workstream.done", machineId: PROJECT.machineId, projectId: PROJECT.projectId, summary: `${w} is done`, data: { workstreamId: w } } as never);
+    }
+  };
+  /** The lead's state as its next wake shows it. */
+  const state = () => leads(hub).wakes.digest(PROJECT);
+  return { ...t, sends, flush, restart, agent, ends, person, lead, endTurn, asks, order, settled, tick, close, state };
+}
+
+test("the Dec 12 gap: the last result comes in a turn answering another question, and the lead is asked once for the verdict", async () => {
+  const k = rig();
+  const w = k.order("Compare unified development with a faster two-repo release");
+  const a = k.agent(w);
+  const b = k.agent(w);
+  k.ends(a, w);
+  // One agent still runs: nothing is owed yet.
+  expect(owedOpen(k.hub, PROJECT)).toEqual([]);
+  k.ends(b, w);
+  expect(owedOpen(k.hub, PROJECT)).toEqual([{ workstreamId: w, throughAt: expect.any(String) }]);
+  // The person asks something else while the results are on their way; the lead's turn takes both and answers only them.
+  k.person("why are digests minutes behind?");
+  await k.flush();
+  expect(k.sends).toHaveLength(1);
+  k.lead("The digests queue behind the busy lead; looking into it.");
+  k.endTurn();
+  // A reply went out, but not one attributed to this order: the lead is asked, once, for the research's answer.
+  expect(k.settled(w)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.asks()[0]).toContain(`${w}'s agents have all finished`);
+  const woken = events(k.hub).page(0).events.filter((e) => e.type === "lead.woken").at(-1);
+  expect(woken?.data).toMatchObject({ triggers: ["research_owed"], orders: [w] });
+  // The reply to that ask alone is the answer, published: settled.
+  k.lead("Verdict: keep two repos and pilot parallel checks; the 2× gain disappears through rollout.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  // Later turns never ask again.
+  k.person("thanks");
+  k.lead("👍");
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
+test("a turn for the order alone that publishes the answer settles it, with no extra turn", async () => {
+  const k = rig();
+  const w = k.order("Check cloud compatibility for desktop updates");
+  const a = k.agent(w);
+  k.ends(a, w);
+  await k.flush();
+  k.lead("Desktop updates can ship on their own if the cloud keeps the protocol checks; the report is linked.");
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toEqual([]);
+  expect(k.settled(w)).toBe("answered");
+  k.done();
+});
+
+test("a reply that closes the order settles it even beside a person's message; a close with nothing published does not", async () => {
+  const k = rig();
+  const repo = k.order("Repo evaluation");
+  const ota = k.order("Desktop OTA");
+  const r1 = k.agent(repo);
+  const o1 = k.agent(ota);
+  k.ends(r1, repo);
+  k.ends(o1, ota);
+  k.person("and the OTA one?");
+  await k.flush();
+  // The lead closes both and publishes one reply covering both: each close attributes it.
+  k.close(repo);
+  k.close(ota);
+  k.lead("Repo evaluation: stay with two repos. OTA: compatible with the cloud.");
+  k.endTurn();
+  expect(k.settled(repo)).toBe("closed");
+  expect(k.settled(ota)).toBe("closed");
+  expect(k.asks()).toEqual([]);
+  // Another order closed in a (quiet) turn: nothing reached the person, so it stays owed and is asked once.
+  const incident = k.order("Incident timing");
+  const i1 = k.agent(incident);
+  k.ends(i1, incident);
+  await k.flush();
+  k.close(incident);
+  k.endTurn();
+  expect(k.settled(incident)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.lead("Incident timing: the 12:57 report is the one to read; most of the delay was the busy lead.");
+  k.endTurn();
+  expect(k.settled(incident)).toBe("answered");
+  k.done();
+});
+
+test("a (quiet) turn, or a quiet answer to the ask, never settles it: one ask, then the lead's state lists it", async () => {
+  const k = rig();
+  const w = k.order("Account for the incident's timing");
+  const a = k.agent(w);
+  k.ends(a, w);
+  await k.flush();
+  // `(quiet)` publishes nothing.
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  // Quiet again: still owed, never asked again, and every wake's state shows it.
+  k.endTurn();
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.settled(w)).toBeUndefined();
+  expect(k.state()).toContain(`${w} research answer owed: its agents finished`);
+  // The lead closes it with a line saying the answer went earlier: settled, and gone from the state.
+  k.person("anything else?");
+  await k.flush();
+  k.close(w);
+  k.lead("No. The incident timing answer is in my 12:59 message; closing it.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("closed");
+  expect(k.state()).not.toContain("research answer owed");
+  k.done();
+});
+
+test("several research orders at once, one with a failed agent: one ask for both, and its reply settles only what it closes", async () => {
+  const k = rig();
+  const repo = k.order("Repo evaluation");
+  const ota = k.order("Desktop OTA");
+  const incident = k.order("Incident timing");
+  const r1 = k.agent(repo);
+  const r2 = k.agent(repo);
+  const o1 = k.agent(ota);
+  const i1 = k.agent(incident);
+  k.ends(o1, ota);
+  k.ends(i1, incident, "failed");
+  k.ends(r1, repo);
+  // The repo order still has an agent at work: only the other two are owed.
+  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([ota, incident]);
+  await k.flush();
+  // One wake carried results of three orders: no reply in it is any one order's.
+  k.lead("OTA: compatible. Incident timing: the researcher failed; restarting it is your call.");
+  k.endTurn();
+  expect(k.settled(ota)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.asks()[0]).toContain(`${ota}'s agents`);
+  expect(k.asks()[0]).toContain(`${incident}'s agents`);
+  // One reply to the ask for both: only the order it closed is settled; the other stays owed, on the state, unasked.
+  k.close(ota);
+  k.lead("OTA: compatible with the cloud. Incident timing: the researcher failed before a verdict; say if I should rerun it.");
+  k.endTurn();
+  expect(k.settled(ota)).toBe("closed");
+  expect(k.settled(incident)).toBeUndefined();
+  expect(k.state()).toContain(`${incident} research answer owed`);
+  k.ends(r2, repo);
+  await k.flush();
+  k.lead("Repo evaluation: stay with two repos.");
+  k.endTurn();
+  expect(k.settled(repo)).toBe("answered");
+  expect(k.asks()).toHaveLength(1);
+  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([incident]);
+  k.done();
+});
+
+test("a run already going when the order's last result came replied to what it had before: it doesn't settle it", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  const a = k.agent(w);
+  const b = k.agent(w);
+  k.ends(a, w);
+  await k.flush();
+  // The lead's run for the first result is going when the last one ends and reaches it.
+  k.ends(b, w);
+  await k.flush();
+  expect(k.sends).toHaveLength(2);
+  k.lead("The first researcher says desktop updates look compatible; the second is still checking.");
+  k.endTurn();
+  expect(k.settled(w)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.lead("Both researchers agree: desktop updates are compatible with the cloud.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  k.done();
+});
+
+test("a reply counts for the run that wrote it, never for a later run it lands in", async () => {
+  const k = rig();
+  const w = k.order("Incident timing");
+  const a = k.agent(w);
+  k.ends(a, w);
+  await k.flush();
+  // The run's reply hasn't landed when it ends (its machine is slow): nothing of it published, asked once.
+  k.endTurn(leadSource(THREAD, "late"));
+  expect(k.settled(w)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  // That earlier reply lands during the ask's run, which itself posts nothing: not this run's reply, not settled.
+  chatArea(k.hub).add(PROJECT, { author: "lead", text: "Incident timing: the busy lead held the results.", source: leadSource(THREAD, "late") });
+  k.endTurn(undefined);
+  expect(k.settled(w)).toBeUndefined();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
+test("a late follow-up agent on an answered order owes a new answer once its result is in", async () => {
+  const k = rig();
+  const w = k.order("Benchmark release practices");
+  const a = k.agent(w);
+  k.ends(a, w);
+  await k.flush();
+  k.lead("No single layout is standard; four patterns hold up.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  // The person asks a follow-up and the lead sends another researcher.
+  k.person("what does Sentry do exactly?");
+  const b = k.agent(w);
+  k.lead("Sending a researcher to check.");
+  k.endTurn();
+  expect(owedOpen(k.hub, PROJECT)).toEqual([]);
+  k.ends(b, w);
+  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([w]);
+  // Its result comes in a turn mixed with the person's next message: asked once more.
+  k.person("also, any news on the incident?");
+  await k.flush();
+  k.lead("Nothing new on the incident.");
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
+test("an order the person stopped settles as cancelled; a write order, or a result still on its way, is never asked for", async () => {
+  const k = rig();
+  const stopped = k.order("Stopped research");
+  const c = k.agent(stopped);
+  k.ends(c, stopped);
+  k.close(stopped, "stopped");
+  const fix = k.order("A fix");
+  const f = k.agent(fix, "write");
+  k.ends(f, fix);
+  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([stopped]);
+  const pending = k.order("Pending research");
+  const p = k.agent(pending);
+  k.ends(p, pending);
+  // A turn ends before the results' wake went out: nothing is asked; the stopped order settles.
+  k.endTurn();
+  expect(k.settled(stopped)).toBe("cancelled");
+  expect(k.settled(pending)).toBeUndefined();
+  await k.flush();
+  expect(k.asks()).toEqual([]);
+  k.done();
+});
+
+test("a hub restart loses the wakes on their way: research still owed asks its lead once, and never again once asked", async () => {
+  const k = rig();
+  const w = k.order("Desktop OTA");
+  const a = k.agent(w);
+  k.ends(a, w);
+  // The hub stops before the result's wake flushed: the lead never saw it, and a new hub's start asks for it.
+  k.restart();
+  resumeOwed(k.hub);
+  await k.flush();
+  expect(k.sends).toHaveLength(1);
+  expect(k.sends[0]).toContain(`${w}'s agents have all finished`);
+  // It ends quiet, and the hub restarts again: the ask reached the lead, so nothing is asked again.
+  k.endTurn();
+  k.restart();
+  resumeOwed(k.hub);
+  await k.flush();
+  expect(k.sends).toHaveLength(1);
+  expect(k.settled(w)).toBeUndefined();
+  k.done();
+});
+
+test("the settle rule reads only typed run facts", () => {
+  const turn = (o: Partial<Parameters<typeof settledBy>[0]>) => ({ wakes: [], human: false, replied: true, closed: [], beganMs: 10, ...o });
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }] }), "W1", 5)).toBe("answered");
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }] }), "W1", 10)).toBe("answered");
+  // Begun before the result was raised, or when unknown.
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }] }), "W1", 11)).toBeUndefined();
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], beganMs: undefined }), "W1", 5)).toBeUndefined();
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }, {}] }), "W1", 5)).toBeUndefined();
+  // A wake naming several orders, an ask or not, answers none of them unless the run closes it.
+  expect(settledBy(turn({ wakes: [{ orders: ["W1", "W2"] }] }), "W1", 5)).toBeUndefined();
+  expect(settledBy(turn({ wakes: [{ orders: ["W1", "W2"] }], closed: ["W2"] }), "W2", 5)).toBe("closed");
+  expect(settledBy(turn({ boundTo: "W1" }), "W1", 5)).toBe("answered");
+  expect(settledBy(turn({ boundTo: "W1" }), "W1", 11)).toBeUndefined();
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], human: true }), "W1", 5)).toBeUndefined();
+  expect(settledBy(turn({ wakes: [{ orders: ["W1"] }], replied: false }), "W1", 5)).toBeUndefined();
+  expect(settledBy(turn({ human: true, closed: ["W1"], beganMs: 0 }), "W1", 5)).toBe("closed");
+  expect(settledBy(turn({ replied: false, closed: ["W1"] }), "W1", 5)).toBeUndefined();
+  expect(isResearch(["read", "review", "read"])).toBe(true);
+  expect(isResearch(["read", "write"])).toBe(false);
+  expect(isResearch(["review"])).toBe(false);
+});

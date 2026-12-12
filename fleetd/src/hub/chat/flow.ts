@@ -56,7 +56,7 @@ import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { providerOf } from "../model_accounts/index.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
-import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
+import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, said, steer, type ThreadMessage, turnTexts } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
@@ -64,6 +64,7 @@ import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { stillUnanswered, unanswered } from "./unanswered.ts";
+import { checkOwed, resumeOwed } from "../leads/owed.ts";
 import { againLine, isResend } from "./resend.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -961,7 +962,14 @@ function runOver(hub: Hub, thread: ThreadRef): boolean {
  * the text it streamed once the run is over. True when it read the session's messages, so the chat holds every turn's
  * message.
  */
-export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retiring?: { active?: string }): Promise<boolean> {
+export async function mirror(
+  hub: Hub,
+  r: ProjectRef,
+  thread: ThreadRef,
+  retiring?: { active?: string },
+  /** Filled with each run's own reply, by run id: the chat source of its last text, when that says something. */
+  replies?: Map<string, string>,
+): Promise<boolean> {
   try {
     await ensure(hub, r);
   } catch (error) {
@@ -974,6 +982,7 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
   if (current?.threadId !== thread.threadId || current.machineId !== thread.machineId || (!retiring && leads(hub).records.handingOff(r))) return false;
   // Never publish the active turn being stopped, even if a late completion races the stop acknowledgment.
   const messages = retiring?.active ? read?.messages.filter((m) => m.runId !== retiring.active) : read?.messages;
+  if (replies) for (const m of turnTexts(messages ?? [])) if (m.runId !== undefined && said(m.text)) replies.set(m.runId, leadSource(thread.threadId, m.id));
   const c = chat(hub);
   const since = c.historyMs(r) ?? 0;
   let landed = false;
@@ -1172,7 +1181,8 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
 
 /** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
-  const read = await mirror(hub, r, thread);
+  const replies = new Map<string, string>();
+  const read = await mirror(hub, r, thread, undefined, replies);
   if (!leadProject(hub, thread) || leads(hub).records.handingOff(r)) return;
   // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; not
   // while a next turn already runs, which may still answer it.
@@ -1181,6 +1191,13 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
       if (unanswered(hub, r, thread, event.seq)) state(hub, r);
     } catch (error) {
       console.warn("chat: an unanswered message not checked:", error);
+    }
+    // Research whose agents all finished, its answer not yet given by this run's own reply: the lead is asked once.
+    try {
+      const runId = (event.data as { runId?: unknown } | undefined)?.runId;
+      checkOwed(hub, r, thread, event.seq, typeof runId === "string" ? replies.get(runId) : undefined);
+    } catch (error) {
+      console.warn("chat: owed research not checked:", error);
     }
   }
   if (RUN_ENDS.includes(event.type)) {
@@ -1216,6 +1233,12 @@ export async function run(hub: Hub): Promise<void> {
   // The cursor first: a request that moves while the start shows the open ones is an event after it, followed below.
   // Showing is safe to repeat.
   let cursor = await startup(hub);
+  // Wakes to a lead still on their way died with the last hub: research still owed asks its lead again.
+  try {
+    resumeOwed(hub);
+  } catch (error) {
+    console.warn("chat: owed research not resumed:", error);
+  }
   await landMissed(hub, undefined);
   // Held messages from before a restart, and every minute after, go when they can.
   void (async () => {

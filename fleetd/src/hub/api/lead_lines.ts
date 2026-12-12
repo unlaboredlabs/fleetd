@@ -30,6 +30,8 @@ export type LineKind =
   | "issue"
   /** An urgent incident order's step stalled, or its failure recurred, before its recovery was proven (leads/incident.ts). */
   | "incident"
+  /** A research order's agents all ended and the person may not have its answer yet: asked once (leads/owed.ts). */
+  | "research_owed"
   /** A notable workspace or watcher event the person should hear about; the lead writes the message in its own words. */
   | "event";
 

@@ -20,6 +20,7 @@ import { LeadRecords, threadOf } from "./records.ts";
 import { incidentStalls } from "./incident.ts";
 import { stalledLines } from "./stalled.ts";
 import { quiet as isQuiet, type Trigger } from "../api/leads.ts";
+import { RESEARCH_OWED } from "./owed_rules.ts";
 import { proofOn } from "./steps.ts";
 
 /** The trigger's kind as `lead.woken` lists it. */
@@ -359,7 +360,7 @@ export class LeadWakes {
     const workstreamIds = [...named].filter((id) => localOrder(this.hub, r, id));
     const order = workstreamIds.length === 1 ? workstreamIds[0] : undefined;
     let input: LeadInput = { kind: "background" };
-    if (order && triggers.every((t) => t.workstreamId === order && (t.kind === "intent" || t.line === "task_result" || t.line === "task_waiting"))) {
+    if (order && triggers.every((t) => t.workstreamId === order && (t.kind === "intent" || t.line === "task_result" || t.line === "task_waiting" || t.line === RESEARCH_OWED))) {
       input = { kind: "order", workstreamId: order };
     } else if (triggers.some((t) => t.kind === "line" && (t.line === "unanswered" || t.line === "cut_off"))) {
       // A reminder to answer isn't a fresh request. Don't open personal work on the hub's account either.
@@ -368,7 +369,7 @@ export class LeadWakes {
       // A routine line riding along never adds an order to the active work. Only the producer's
       // typed reference on an actionable trigger can carry its own order through a batch.
       const continuations = workstreamIds.filter((id) => triggers.some((t) => t.workstreamId === id &&
-        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident"].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
+        (t.kind === "intent" || ["task_result", "task_waiting", "train", "human", "incident", RESEARCH_OWED].includes(t.line) || (t.line === "request" && t.verifiedRequest))));
       if (continuations.length) input = { kind: "background", continuations };
     }
     // A lead due a fresh session gets its events in the first message of a fresh session.
@@ -411,6 +412,10 @@ export class LeadWakes {
       workstreamIds: displayOrders(this.hub, r, triggers, workstreamIds),
     };
     if (queued) data.queued = true;
+    // The orders the wake was bound to, when every line of it was an order's own: the typed fact a reply is attributed
+    // to an order by (owed.ts).
+    const ordersOnly = triggers.every((t) => t.workstreamId !== undefined && (t.kind === "intent" || ["task_result", "task_waiting", RESEARCH_OWED].includes(t.line)));
+    if (ordersOnly) data.orders = [...new Set(triggers.map((t) => t.workstreamId))];
     events(this.hub).append({
       at,
       type: "lead.woken",
