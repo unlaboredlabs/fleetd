@@ -3,7 +3,8 @@
 // block, and the lead's next wake names the rule.
 import { expect, test } from "bun:test";
 import { block, parts, unshown } from "../src/hub/chat/parts.ts";
-import { asksQuestion } from "../src/hub/chat/rules.ts";
+import { asksQuestion, needsYou } from "../src/hub/chat/rules.ts";
+import type { ChatMessage } from "../src/shared/contracts.ts";
 
 const CORNER = {
   v: 1,
@@ -52,9 +53,20 @@ for (const [text, waiting] of [
   ["1. I fixed the link to /report?period=week.\n2. I updated the chart.", false],
   ["I’ll redesign Factory around three questions: **Are we shipping faster? How much are we shipping? What’s slowing us down?**", false],
   ["Two decisions:\n\n1. Public or private?\n2. Ship now?", true],
+  ["Please answer both before I publish:\n\n1. Should I use your name?\n2. Do you approve the release date?\n\nI will wait for your answers.", true],
+  ["The dashboard answers this question: **Are we shipping faster?**\n\nThe trend chart shows the answer.", false],
+  ["The dashboard answers this question: Are we shipping faster?\n\nThe trend chart shows the answer.", false],
+  ["Are we shipping faster?\n\nYes. The Factory dashboard shows median time to merge fell from 4 days to 2.", false],
+  ["I need two decisions from you: Should I use your name? Do you approve the release date?", true],
+  ["Before I publish: should I use example.com? Or example.org?", true],
+  ["Dos decisiones:\n\n1. ¿Público o privado?\n2. ¿Publicamos hoy?\n\nEspero la respuesta.", true],
+  ["The dashboard answers this question: **Are we shipping faster?** Should I publish it?", true],
 ] as const) {
   test(`text-only and split readers ${waiting ? "wait" : "don't wait"} for ${text.split("\n")[0]}`, () => {
+    const base = { projectRef: { machineId: "lab", projectId: "release" }, createdAt: "2026-01-02T03:04:05Z", state: "final" } as const;
+    const message: ChatMessage = { ...base, messageId: "m1", seq: 1, author: "lead", text, parts: parts(text) };
+    const reply: ChatMessage = { ...base, messageId: "m2", seq: 2, author: "human", text: "Yes" };
+    expect([needsYou([message]), needsYou([message, reply])]).toEqual([waiting, false]);
     expect(asksQuestion(text)).toBe(waiting);
-    expect(asksQuestion(text, parts(text))).toBe(waiting);
   });
 }
