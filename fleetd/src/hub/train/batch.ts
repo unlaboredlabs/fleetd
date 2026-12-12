@@ -459,14 +459,27 @@ function advance(t: Train, members: Candidate[], from: ChangeState, to: ChangeSt
   });
 }
 
+/** Move ready PRs and active re-reviews together, in the order they were picked for the batch. */
+function startBatch(t: Train, members: Candidate[]): Candidate[] {
+  return members.flatMap((m) => {
+    const from = m.change.state;
+    return from === "ready" || from === "reviewing" ? advance(t, [m], from, "rebasing") : [];
+  });
+}
+
 /** Each member alone, in order, released to ready first with `why`; one handed back to ready stops the rest. */
 async function alone(t: Train, members: Candidate[], why: string): Promise<void> {
   release(t, members, why);
   for (const m of members) {
-    const ready = t.records.get(m.change.changeId);
-    if (ready && (ready.state === "ready" || rereviewing(t, ready))) {
+    const { repo, changeId } = m.change;
+    // Each solo retry is a new turn. Let the next train pass take a runnable urgent PR first.
+    const urgent = t.records.inTrain(repo, ["reviewing", "ready"]).filter((c) => c.urgent && (c.state === "ready" || rereviewing(t, c)));
+    const [eligible] = await candidates(t, repo, urgent);
+    if (eligible.length > 0) return;
+    const ready = t.records.get(changeId);
+    if (ready && !ready.urgent && (ready.state === "ready" || rereviewing(t, ready))) {
       await t.take(ready);
-      const after = t.records.get(m.change.changeId);
+      const after = t.records.get(changeId);
       if (after && (after.state === "ready" || rereviewing(t, after))) return;
     }
   }
@@ -494,8 +507,7 @@ async function buildBatch(t: Train, repo: string, base: string, branch: string, 
 }
 
 async function takeBatch(t: Train, repo: string, base: string, members: Candidate[]): Promise<void> {
-  const moved = (["ready", "reviewing"] as ChangeState[]).flatMap((from) => advance(t, members.filter((m) => m.change.state === from), from, "rebasing"));
-  const building = members.map((m) => moved.find((b) => b.change.changeId === m.change.changeId)).filter((b): b is Candidate => b !== undefined);
+  const building = startBatch(t, members);
   if (building.length !== members.length) return release(t, building, MEMBER_LEFT);
   const branch = await scratchBranch(t, building[0]!.change, "batch");
   if (branch === undefined) return release(t, building, "the batch's branch name could not be read");
@@ -537,7 +549,7 @@ async function follower(t: Train, repo: string, base: string, ahead: Stage, k: n
     else if (own.red.length > 0) await tellOwnRed(t, c.change, own.red);
   }
   if (picked.length === 0) return undefined;
-  const building = (["ready", "reviewing"] as ChangeState[]).flatMap((from) => advance(t, picked.filter((m) => m.change.state === from), from, "rebasing"));
+  const building = startBatch(t, picked);
   if (building.length !== picked.length) {
     release(t, building, MEMBER_LEFT);
     return undefined;

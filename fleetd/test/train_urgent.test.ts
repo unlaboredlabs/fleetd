@@ -82,17 +82,17 @@ for (const mode of ["test_first", "verify_after"] as const) {
   });
 }
 
-// Change the queue on the first read of live CI, then let that same check pass on its next read.
-function duringCi(k: Kit, pr: number, changeQueue: () => void) {
+// Change the queue on the first read of live CI, then finish that same check on its next read.
+function duringCi(k: Kit, pr: number, changeQueue: () => void, result: "success" | "failure" = "success") {
   const { changeId } = k.change(pr);
-  let started = false;
+  let watched: string | undefined;
   k.gh.runs = (sha) => {
-    if (!started && k.train.records.wait(changeId, WAIT_CI)?.head === sha) {
-      started = true;
+    if (!watched && k.train.records.wait(changeId, WAIT_CI)?.head === sha) {
+      watched = sha;
       changeQueue();
       return [{ id: 1, name: "ci", status: "in_progress", conclusion: null }];
     }
-    return [{ id: 1, name: "ci", status: "completed", conclusion: "success" }];
+    return [{ id: 1, name: "ci", status: "completed", conclusion: sha === watched ? result : "success" }];
   };
 }
 
@@ -115,6 +115,51 @@ test("marking a PR awaiting review urgent does not stop ordinary CI or reserve i
   expect(k.change(61).state).toBe("merged");
   expect(k.change(62).state).toBe("merged");
 });
+
+test("an urgent re-review wins a follower conflict with an ordinary ready PR", async () => {
+  const k = kit({ pipelineDepth: 2, reviewWaitMs: 0 });
+  k.pr(11, "fleetd/T11-lead", { lead: "lead\n" });
+  k.pr(12, "fleetd/T12-normal", { same: "normal\n" }, { labels: ["hold"] });
+  k.pr(13, "fleetd/T13-fix", { same: "fix\n" }, { labels: ["hold"] });
+  for (const n of [11, 12, 13]) await k.enqueue(n);
+  k.pr(13, "fleetd/T13-fix", { same: "updated fix\n" }, { labels: ["hold"] });
+  const review = k.gate.review.bind(k.gate);
+  k.gate.rereview = () => true;
+  k.gate.review = async (c) => c.prNumber === 13 && c.state !== "ci" ? { kind: "pending" } : review(c);
+  duringCi(k, 11, () => {
+    for (const n of [12, 13]) k.gh.pulls.get(n)!.labels = [];
+    k.train.setUrgent(REPO, 13, true);
+  });
+
+  await k.train.step(REPO);
+  expect(k.change(11).state).toBe("merged");
+  expect(k.change(13).state).toBe("merged");
+  expect(k.change(12).state).toBe("ready");
+});
+
+for (const held of [false, true]) {
+  test(`after a red batch, ${held ? "a held urgent PR leaves solo retries free" : "an eligible urgent PR goes before solo retries"}`, async () => {
+    const k = kit({ pipelineDepth: 1 });
+    for (const n of [11, 12, 13]) {
+      k.pr(n, `fleetd/T${n}-change`, { [`${n}.md`]: `${n}\n` }, { labels: n === 13 ? ["hold"] : [] });
+      await k.enqueue(n);
+    }
+    duringCi(k, 11, () => {
+      if (!held) k.gh.pulls.get(13)!.labels = [];
+      k.train.setUrgent(REPO, 13, true);
+    }, "failure");
+
+    await k.train.step(REPO);
+    expect(k.change(13).urgent).toBe(true);
+    if (held) {
+      expect(k.change(13).state).toBe("ready");
+      expect(k.gh.log.filter((line) => line.startsWith("merge #"))).toEqual(["merge #11", "merge #12"]);
+    } else {
+      await k.train.step(REPO);
+      expect(k.gh.log.find((line) => line.startsWith("merge #"))).toBe("merge #13");
+    }
+  });
+}
 
 test("a ready urgent PR goes next without sending a healthy batch back to the queue", async () => {
   const k = kit({ pipelineDepth: 1 });
