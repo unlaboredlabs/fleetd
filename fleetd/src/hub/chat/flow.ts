@@ -1057,10 +1057,13 @@ export async function mirror(hub: Hub, r: ProjectRef, thread: ThreadRef, retirin
       const runs = read?.runs ?? [];
       const runId = texts.get(m.source ?? "")?.runId;
       const reach = reachOf(thread, runs, texts.get(m.source ?? ""));
-      // The final's time is the lead's machine's, the reply's the hub's: the turn's own newest reply, found by its turn,
-      // is never past the cutoff however far behind that machine's clock runs.
-      const own = c.lastWith(r, leadSource(thread.threadId, "reply:"));
-      const cutoff = Math.max(m.createdMs ?? 0, own && sameTurn(runs, replyTurn(own.source, thread.threadId), runId) ? own.createdMs : 0);
+      // The final's time is the lead's machine's, the hub's messages the hub's: the turn's own newest reply, and any
+      // person's message the turn took in after it, came before its final however far behind that machine's clock runs.
+      // Found by the turn, not by what came since, so a later turn's reply leaves the decision as it was.
+      const firsts = runId === undefined ? [] : [runId, ...runs.filter((x) => x.id !== runId && sameTurn(runs, x.id, runId)).map((x) => x.id)];
+      const own = c.newestWith(r, firsts.map((id) => `${leadSource(thread.threadId, "reply:")}${id}:`));
+      const took = own === undefined ? [] : c.peopleAfter(r, own).filter((p) => reach(p.message) === "in").map((p) => p.createdMs);
+      const cutoff = Math.max(m.createdMs ?? 0, own ?? 0, ...took);
       const before = c.lastSourceBefore(r, leadSource(thread.threadId, ""), cutoff, (p) => reach(p) === "waiting");
       const echo =
         isReplyOf(before, thread.threadId) &&
