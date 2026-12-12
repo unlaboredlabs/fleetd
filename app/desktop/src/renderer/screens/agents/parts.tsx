@@ -2,7 +2,7 @@
 // the work is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { reviewModel, withLevel } from "../../../shared/finished";
+import { reviewModel, runModel } from "../../../shared/finished";
 import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
 import { steerNext } from "../live/Steer";
@@ -36,13 +36,15 @@ type ModelProps = {
   model?: string | undefined;
   modelName?: string | undefined;
   effort?: string | undefined;
+  threadRef?: unknown;
 };
 
 /** What an agent thinks with: its model's short name and reasoning level (withLevel), the same on every role's row;
  * from a hub before model names, the profile it runs on. */
 export function modelWord(row: ModelProps): string | undefined {
   if (row.role === "reviewer" || row.role === "qa") return reviewModel(row);
-  if (row.modelName !== undefined && row.modelName !== "") return withLevel(row.modelName, row.effort, row.model);
+  // Launched without a reported model: said so, never its profile's name (the hub sends none from today's profile).
+  if ((row.modelName !== undefined && row.modelName !== "") || row.threadRef !== undefined) return runModel(row, row.modelName ?? "");
   return row.profile === undefined ? undefined : profileWord(row.profile);
 }
 

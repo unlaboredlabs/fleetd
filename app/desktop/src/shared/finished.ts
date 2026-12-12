@@ -21,6 +21,11 @@ export const withLevel = (name: string, effort: string | undefined, model?: stri
   return `${name} · ${known && (EFFORTS as string[]).includes(effort) ? effortOn(model, effort as Effort) : effort}`;
 };
 
+/** A writer's, reader's or lead's model and level by `name` (its short name; "" when the hub names none): one that
+ * launched without reporting its model says so, as a reviewer's does; one not launched yet shows nothing (""). */
+export const runModel = (run: { threadRef?: unknown; model?: string | undefined; effort?: string | undefined }, name: string): string =>
+  name === "" ? (run.threadRef !== undefined && run.threadRef !== null ? "Model not recorded" : "") : withLevel(name, run.effort, run.model);
+
 /** Older hubs may resolve modelName from today's profile. Only trust it alongside a recorded model id. */
 export const reviewModel = (run: { model?: string | undefined; modelName?: string | undefined; effort?: string | undefined }): string =>
   run.model ? withLevel(run.modelName || run.model, run.effort, run.model) : "Model not recorded";

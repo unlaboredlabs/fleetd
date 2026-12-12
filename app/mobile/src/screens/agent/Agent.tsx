@@ -6,7 +6,7 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AgentRow, BrowserSession, HubError, Task, WorkStep } from "../../desktop";
-import { changeStat, changeTotals, reviewModel, withLevel } from "../../desktop";
+import { changeStat, changeTotals, reviewModel, runModel } from "../../desktop";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -113,7 +113,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   const live = row !== undefined && !hasEnded(row) && ended === undefined;
   const title = row?.title ?? task?.title ?? route.params.title;
   const reviewer = task?.kind === "review" || row?.role === "reviewer" || row?.role === "qa";
-  const model = reviewer ? reviewModel(ended ?? row ?? task ?? {}) : withLevel(modelWords(row ?? task ?? {}), (row ?? task)?.effort, (row ?? task)?.model);
+  const model = reviewer ? reviewModel(ended ?? row ?? task ?? {}) : runModel(row ?? task ?? {}, modelWords(row ?? task ?? {}));
   const line = ended !== undefined ? endedLine(ended) : row !== undefined ? STATUS[row.status] : undefined;
   const tone = ended?.state === "failed" ? t.danger : ended?.state === "done" ? t.success : live && row.status === "waiting" ? t.warning : t.secondary;
   const watching = screens.find((s) => s.state === "live");

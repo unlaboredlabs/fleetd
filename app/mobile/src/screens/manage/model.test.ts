@@ -109,6 +109,9 @@ describe("Agents", () => {
     expect(endedDetail(agentModel(ended), "14:05")).toBe("Opus 5.5 · medium, ended 14:05");
     expect(endedDetail(agentModel(row("T2", "implementer", { status: "done" })), "14:05")).toBe("Ended 14:05");
     expect(endedDetail(agentModel(row("T3", "reviewer", { status: "failed" })), undefined)).toBe("Model not recorded");
+    // Launched, its model never reported: said so, never its profile.
+    const unreported = { ...row("T4", "implementer", { profile: "high", status: "done" }), threadRef: { machineId: "devbox", threadId: "t4" } };
+    expect(endedDetail(agentModel(unreported), "14:05")).toBe("Model not recorded, ended 14:05");
   });
 });
 

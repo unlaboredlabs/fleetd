@@ -22,7 +22,7 @@ const answer = (tool: string) => {
   return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
 };
 
-const render = async (props: { role?: "reviewer" | "lead"; profile?: string; modelName?: string; model?: string; effort?: string }, calls: Call[] = []) => {
+const render = async (props: { role?: "reviewer" | "lead"; profile?: string; modelName?: string; model?: string; effort?: string; threadRef?: { machineId: string; threadId: string } }, calls: Call[] = []) => {
   const fake = fakeHub(answer, calls);
   await act(async () => {
     dom.root.render(
@@ -86,4 +86,9 @@ it("shows no level for a model that takes none, and the level a model runs a mis
   expect(dom.host.textContent).toBe("Sonnet 4.6 · high");
   await render({ role: "reviewer", model: "claude-haiku-4-5-20251001", modelName: "Haiku 4.5" });
   expect(dom.host.textContent).toBe("Haiku 4.5");
+});
+
+it("says a launched agent's model wasn't recorded rather than show its profile", async () => {
+  await render({ profile: "high", threadRef: { machineId: "devbox", threadId: "t1" } });
+  expect(dom.host.textContent).toBe("Model not recorded");
 });

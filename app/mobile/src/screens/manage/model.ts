@@ -1,6 +1,6 @@
 // What a project's screens show and offer, from the hub's answers: pure, so the tests pin them. The hub checks every
 // call; these say in the desktop's words what a delete does.
-import { deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, withLevel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
+import { deleteWords as eraseWords, isMerged, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
 
 /** A machine by its name; on a fleetd cloud team, its hosted runner is fleetd's computers, not a machine of the team's. */
@@ -68,9 +68,9 @@ export const modelWords = (r: RanOn): string => {
   return fast(id.split("-").map(idWord).join(" "));
 };
 
-/** Its model and level as every screen words them (withLevel); a review without a recorded run says so (reviewModel). */
+/** Its model and level as every screen words them (runModel); a review without a recorded run says so (reviewModel). */
 export const agentModel = (a: AgentRow): string =>
-  a.role === "reviewer" || a.role === "qa" ? reviewModel({ ...a, modelName: modelWords(a) }) : withLevel(modelWords(a), a.effort, a.model);
+  a.role === "reviewer" || a.role === "qa" ? reviewModel({ ...a, modelName: modelWords(a) }) : runModel(a, modelWords(a));
 
 /** An ended agent's line under its title: what it ran on, then when it ended ("Opus 5.5 · high, ended 14:05"). */
 export const endedDetail = (model: string, at: string | undefined): string | undefined =>

@@ -338,7 +338,8 @@ function ModelLabel({ text }: { text: string | undefined }) {
   return (
     <span className={s.role}>
       <span className={s.roleName}>{text === undefined || cut < 0 ? text : text.slice(0, cut)}</span>
-      {text === undefined || cut < 0 ? null : <span className={s.roleLevel}>{text.slice(cut)}</span>}
+      {/* A flex item drops a leading space: the gap before "·" is a no-break one. */}
+      {text === undefined || cut < 0 ? null : <span className={s.roleLevel}>{`\u00a0${text.slice(cut + 1)}`}</span>}
     </span>
   );
 }
