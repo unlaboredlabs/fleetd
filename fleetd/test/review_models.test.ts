@@ -3,6 +3,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { callOf } from "../src/cli/agent_mcp/index.ts";
 import { decodeLeadCall } from "../src/hub/api/decode.ts";
 import { Hub } from "../src/hub/api/hub.ts";
+import { LeadRecords } from "../src/hub/leads/records.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { leadModels, offered } from "../src/hub/projects/picks.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -22,6 +23,7 @@ import { FakePorts, tasksKit, until } from "./tasks-kit.ts";
 import { project, workstream } from "./work-kit.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
+import { turnFor } from "./lead-input.ts";
 import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -182,6 +184,15 @@ test("missing plan survives absent lead and restart; only the owning lead can an
   await expect(l.reviews.decide({ ...PROJECT, projectId: "other" }, decision)).rejects.toThrow("this bot");
   await expect(l.reviews.decide(PROJECT, { ...decision, headSha: "stale" })).rejects.toThrow("changed");
   const call = decodeLeadCall(callOf("lead", "review_plan", decision));
+  const starter = { personId: "p-ada", name: "Ada" };
+  const { workstream } = new LeadRecords(hub.db).workstreamCreate({
+    projectRef: PROJECT, title: "Refund", text: "Refund", channel: "lead", by: lead.by, at: c.createdAt, startedBy: starter,
+  });
+  expect(workstream.workstreamId).toBe(c.workstreamId);
+  turnFor(hub, PROJECT, { personId: "p-bo", name: "Bo" });
+  await expect(leadCalls(hub).handler("review_plan")!(lead, call as never)).rejects.toMatchObject({ code: "forbidden" });
+  expect(l.k.host.spawns).toHaveLength(0);
+  turnFor(hub, PROJECT, starter);
   await Promise.all([leadCalls(hub).handler("review_plan")!(lead, call as never), l.reviews.decide(PROJECT, decision)]);
   expect(l.k.host.spawns).toHaveLength(2);
   expect(l.run().pending).toBeUndefined();

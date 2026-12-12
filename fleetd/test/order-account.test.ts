@@ -2,7 +2,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { leadCalls, type LeadCall, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls as briefs } from "../src/hub/leads/calls.ts";
-import { bindInput } from "../src/hub/leads/inputs.ts";
+import { requireLeadForAdmin } from "../src/hub/api/bot_admin.ts";
+import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
+import { storeHub } from "../src/hub/approvals/wire.ts";
+import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { bindInput, requester } from "../src/hub/leads/inputs.ts";
+import { LeadWakes } from "../src/hub/leads/lead_wakes.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
+import { standing } from "../src/hub/project_lead/checker_turn.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
 import { queuePorts } from "../src/hub/leads/seams.ts";
 import { readWorkstream } from "../src/hub/leads/records.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
@@ -145,4 +153,97 @@ test("a lead cannot select a different person's order or writer for a new review
   expect(await k.callLead({ ...review, workstreamId: k.order })).toMatchObject(refused);
   expect(await k.callLead({ ...review, taskId: k.task.taskId })).toMatchObject(refused);
   expect(enqueued).toBe(false);
+});
+
+function dispatch(k: Awaited<ReturnType<typeof setup>>) {
+  const wakes = new LeadWakes(k.hub);
+  const queued: Trigger[] = [];
+  leadWakes(k.hub).trigger = (_r, t) => { queued.push(t); };
+  leadWiring(k.hub).ports.send = async (target, _message, id) => {
+    nodeTurn(k.hub, target, [sendRunId(target, id)]);
+    return false;
+  };
+  const flush = async (...triggers: Trigger[]) => {
+    k.clock.ms++;
+    await wakes["flush"](bot, [...queued.splice(0), ...triggers]);
+    expect(requester(k.hub, bot)).toBeUndefined();
+    expect(() => requireLeadForAdmin(k.hub, bot, "automations")).toThrow("admins");
+    expect(standing(k.hub, bot)).toEqual([]);
+  };
+  return { wakes, flush };
+}
+
+test("batched results continue only their own orders, not orders named in the text", async () => {
+  const k = await setup();
+  const other = k.open();
+  turnFor(k.hub, bot, bo);
+  const second = k.open();
+  const { flush } = dispatch(k);
+  await flush(
+    { kind: "line", line: "task_result", workstreamId: k.order, text: `Compared with ${other}` },
+    { kind: "line", line: "task_result", workstreamId: second, text: "Report ready" },
+  );
+  expect(await k.spawn(k.order)).toHaveProperty("result");
+  expect(await k.spawn(second)).toHaveProperty("result");
+  expect(await k.spawn(other)).toMatchObject(refused);
+  await flush({ kind: "line", line: "train", text: `Update on ${k.order}` });
+  expect(await k.callLead(k.message)).toMatchObject(refused);
+});
+
+test("a held quiet lookup does not prevent answering the waiting agent", async () => {
+  const k = await setup();
+  const { wakes, flush } = dispatch(k);
+  wakes.trigger(bot, { kind: "line", line: "quiet", workstreamId: k.order, text: "PR found" });
+  await flush({ kind: "line", line: "task_waiting", workstreamId: k.order, text: "Question" });
+  expect(await k.callLead(k.message)).toHaveProperty("result");
+  expect(k.sent).toEqual([k.task.threadRef!.threadId]);
+});
+
+test("the starter's steer, a settled approval and a train update carry only their typed local order", async () => {
+  const k = await setup();
+  const other = k.open();
+  const { flush } = dispatch(k);
+  await k.ok(device(ada), "steer_send", k.direct);
+  await flush();
+  expect(await k.callLead(k.message)).toHaveProperty("result");
+  await storeHub(k.hub, async () => []).wakeRequest({ projectRef: bot, workstreamId: k.order, requestId: "Q1", kind: "approval", state: "approved", text: "Report", createdAt: AT });
+  await flush();
+  expect(await k.spawn(k.order)).toHaveProperty("result");
+  await new HubHost(k.hub).wakeLead(bot, `Check ${other}`, undefined, k.order);
+  await flush();
+  expect(await k.spawn(k.order)).toHaveProperty("result");
+  expect(await k.spawn(other)).toMatchObject(refused);
+});
+
+function reviewing(k: Awaited<ReturnType<typeof setup>>) {
+  trainCalls(k.hub);
+  const { train } = trainArea(k.hub);
+  const repo = "devbox/shop";
+  const prUrl = `https://github.com/${repo}/pull/1`;
+  train.records.create({ changeId: "", projectRef: bot, workstreamId: k.order, taskId: k.task.taskId, repo, prUrl, prNumber: 1,
+    branch: "report", headSha: "a".repeat(40), state: "reviewing", reviews: [], createdAt: AT, updatedAt: AT });
+  let resolved = 0;
+  train.gate.resolved = async () => { resolved++; return undefined; };
+  train.kick = () => {};
+  return { repo, prUrl, resolved: () => resolved };
+}
+
+test("a URL-only enqueue checks the existing change before restarting review", async () => {
+  const k = await setup();
+  const { prUrl, resolved } = reviewing(k);
+  const enqueue = { op: "change_enqueue", prUrl } as const;
+  turnFor(k.hub, bot, bo);
+  expect(await k.callLead(enqueue)).toMatchObject(refused);
+  expect(await k.callLead({ ...enqueue, workstreamId: k.open() })).toMatchObject(refused);
+  expect(resolved()).toBe(0);
+  turnFor(k.hub, bot, ada);
+  expect(await k.callLead(enqueue)).toHaveProperty("result");
+  expect(resolved()).toBe(1);
+});
+
+test("a lead's review round checks the change's personal account before recording a choice", async () => {
+  const k = await setup();
+  const { repo } = reviewing(k);
+  turnFor(k.hub, bot, bo);
+  expect(await k.callLead({ op: "review_choose", repo, number: 1, choice: "round" })).toMatchObject(refused);
 });

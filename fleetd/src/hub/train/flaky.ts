@@ -219,5 +219,5 @@ export async function flakyNote(t: Train, change: Change, sha: string, flaky: Fl
       t.warnHourly([`train: author ${change.taskId} of ${change.changeId} not messaged`], (error as Error).message, `train: author ${change.taskId} of ${change.changeId} not messaged: ${(error as Error).message}`);
     }
   }
-  await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+  await t.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
 }

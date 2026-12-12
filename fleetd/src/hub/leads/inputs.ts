@@ -7,7 +7,9 @@ import { executors } from "../executor/index.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
-type Unattended = { kind: "order"; workstreamId: string } | { kind: "background" } | { kind: "unknown" };
+// An internal follow-up can continue specific existing orders without acting as their starters or
+// carrying a confirmed automation's standing instructions.
+type Unattended = { kind: "order"; workstreamId: string } | { kind: "background"; continuations?: string[] } | { kind: "unknown" };
 export type LeadInput = Unattended | { kind: "chat"; messageIds: string[] } | { kind: "steer"; personId: string };
 export type LeadOrigin = Unattended | { kind: "person"; person: PersonRef; messages: ChatMessage[] } | { kind: "relayed"; person: PersonRef };
 
@@ -48,7 +50,11 @@ export function leadOrigin(hub: Hub, r: ProjectRef, threadId?: string): LeadOrig
   if (first.kind === "order" && inputs.every((i) => i.kind === "order" && i.workstreamId === first.workstreamId)) {
     return localOrder(hub, r, first.workstreamId) ? first : unknown;
   }
-  if (inputs.every((i) => i.kind === "background")) return { kind: "background" };
+  if (inputs.every((i) => i.kind === "background" || i.kind === "order")) {
+    const orders = new Set(inputs.flatMap((i) => i.kind === "order" ? [i.workstreamId] : (i.continuations ?? [])));
+    const continuations = [...orders].filter((id) => localOrder(hub, r, id));
+    return continuations.length ? { kind: "background", continuations } : { kind: "background" };
+  }
   const messages: ChatMessage[] = [];
   for (const input of inputs) {
     if (input.kind === "steer") continue;

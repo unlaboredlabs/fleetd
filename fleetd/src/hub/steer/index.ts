@@ -293,7 +293,7 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
 /** A person steered a task directly: its lead hears it at its next wake, so its plan doesn't fork from it. */
 function tellLead(hub: Hub, steer: Steer, task: Task): void {
   const line = renderEvent({ kind: "agent_steered", task: task.taskId, steerKind: task.kind, steer: steer.id, text: steer.text });
-  leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", text: line });
+  leadWakes(hub).trigger(task.projectRef, { kind: "line", line: "human", workstreamId: task.workstreamId, text: line });
 }
 
 /** The lead digest's line under an order: the human's latest direct steers to its tasks, and how each landed. */

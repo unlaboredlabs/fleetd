@@ -3,6 +3,7 @@
 import type { HumanRequest, McpServer, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
+import { requestOrder } from "../chat/about.ts";
 import { nodePort } from "../link/node_port.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { events } from "../store/events.ts";
@@ -113,7 +114,8 @@ export function storeHub(hub: Hub, mcpServers: (project: ProjectRef) => Promise<
       return runTarget(project).workspaceRoot;
     },
     async wakeRequest(request: HumanRequest) {
-      leadWakes(hub).trigger(request.projectRef, { kind: "line", line: "request", text: wakeLine(request) });
+      const workstreamId = requestOrder(hub, request);
+      leadWakes(hub).trigger(request.projectRef, { kind: "line", line: "request", text: wakeLine(request), ...(workstreamId ? { workstreamId } : {}) });
     },
     mcpServers,
     runTarget,

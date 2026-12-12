@@ -47,4 +47,4 @@ export type LeadWakes = {
 export const quiet = (t: Trigger) => t.kind === "line" && (t.line === "recovery" || t.line === "quiet");
 
 /** `Trigger::train(line)`. */
-export const trainLine = (text: string): Trigger => ({ kind: "line", line: "train", text });
+export const trainLine = (text: string, workstreamId?: WorkstreamId): Trigger => ({ kind: "line", line: "train", text, ...(workstreamId ? { workstreamId } : {}) });
