@@ -638,6 +638,8 @@ export type FailureClass =
   | "other";
 
 export type RunFailure = {
+  /** Codex retained this flagged input; a recovery note must not repeat the user's message. */
+  keptTurn?: boolean;
   class: FailureClass;
   message: string;
   apiStatus?: number;
@@ -688,7 +690,7 @@ export type RunInfo = {
   supersededBy?: string;
   end?: RunEnd;
   endedBy?: string;
-  /** Number of tool calls made during this run (reported by ACP runners). */
+  /** Number of tool calls made during this run, when reported by the runner. */
   toolCalls?: number;
 };
 

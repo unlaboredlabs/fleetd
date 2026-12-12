@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { resealTo } from "../../src/node/actions/accounts.ts";
 import { applySignin, modelSignin, personDir, renewSignin, resealSignin, signinOf } from "../../src/node/actions/model_signin.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
-import { callbackOf, chatgptTokens, planOf } from "../../src/node/runner/codex_auth.ts";
+import { callbackOf, ChatgptGrantError, chatgptTokens, finishChatgptLogin, planOf } from "../../src/node/runner/codex_auth.ts";
 import { args, TESTED } from "../../src/node/runner/codex_spec.ts";
 import { startKeyRelay, subscriptionSource } from "../../src/node/runner/host/openai_relay.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
@@ -45,7 +45,7 @@ test("a fresh ChatGPT sign-in binds the pasted callback to this person's workspa
   expect(url.searchParams.get("state")).not.toBe(other.searchParams.get("state"));
   expect(a.held()).toBe(existing);
   const callback = `${url.searchParams.get("redirect_uri")}?code=ok&state=${url.searchParams.get("state")}`;
-  expect(callbackOf(callback.replace("localhost", "evil.example"))).toBeUndefined();
+  expect(callbackOf(callback.replace("127.0.0.1", "evil.example"))).toBeUndefined();
   expect(callbackOf(`${callback}&code=wrong`)).toBeUndefined();
   let requests = 0;
   await expect(modelSignin(b.home, {}, "openai", person, callback, async () => { requests++; return Response.json({}); })).rejects.toThrow("another ChatGPT sign-in");
@@ -60,6 +60,7 @@ test("a fresh ChatGPT sign-in binds the pasted callback to this person's workspa
   });
   expect(out).toEqual({ signedIn: "ChatGPT Plus", fingerprint: fingerprintOf(grant(1).refresh_token) });
   expect(form.get("code")).toBe("ok");
+  expect(form.get("redirect_uri")).toBe("http://127.0.0.1:1455/auth/callback");
   expect(form.get("client_id")).toBe(url.searchParams.get("client_id"));
   expect(url.searchParams.get("code_challenge")).toBe(createHash("sha256").update(form.get("code_verifier")!).digest("base64url"));
   expect(requests).toBe(1);
@@ -69,6 +70,23 @@ test("a fresh ChatGPT sign-in binds the pasted callback to this person's workspa
   expect(() => chatgptTokens(a.held(), "another-account")).toThrow("changed");
   expect(() => chatgptTokens(existing)).toThrow("expired");
   expect(planOf("bad")).toBe("ChatGPT");
+});
+
+test("a pending localhost login keeps its redirect URI; provider errors expose only safe classification", async () => {
+  const attempt = { state: "original", verifier: "synthetic-verifier" };
+  const redirect = "http://localhost:1455/auth/callback";
+  const callback = `${redirect}?code=synthetic-code&state=original`;
+  for (const [status, error, invalidGrant] of [[400, "invalid_grant", true], [401, { code: "invalid_grant" }, true], [403, "access_denied", false]] as const) {
+    const sent: (string | null)[] = [];
+    const failure = await finishChatgptLogin(attempt, callback, async (_url, init) => {
+      sent.push(new URLSearchParams(init.body).get("redirect_uri"));
+      return Response.json({ error, error_description: init.body }, { status });
+    }).catch((e: unknown) => e);
+    expect(sent).toEqual([redirect]);
+    expect(failure).toBeInstanceOf(ChatgptGrantError);
+    expect(failure).toMatchObject({ status, invalidGrant });
+    expect(`${String(failure)} ${JSON.stringify(failure)}`).not.toContain("synthetic-");
+  }
 });
 
 test("concurrent renewals spend one grant; an offline holder takes the new copy but never rolls back", async () => {

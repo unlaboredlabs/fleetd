@@ -448,6 +448,9 @@ export class CodexDriver {
   #ended(runId: string, outcome: RunOutcome, now: Now, out: Out, turn?: Turn): void {
     turn?.tools.finish(now, out);
     if (typeof outcome === "object" && "Failed" in outcome) {
+      // Codex keeps even the first user input when the provider flags a request. The hub's one
+      // recovery turn should continue from it, not append a second copy of the assignment.
+      if (turn?.id && outcome.Failed.class === "content_safety") outcome.Failed.keptTurn = true;
       const kind: ItemKind = { type: "error", failure: outcome.Failed };
       out.events.push({ Item: { id: `${runId}:error`, runId, title: headUtf16(outcome.Failed.message, 240), kind, status: "failed", startedAt: now.at, completedAt: now.at, updatedAt: now.at } });
     }

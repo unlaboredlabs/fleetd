@@ -70,7 +70,7 @@ export function chatgptTokens(text: string, previousAccountId?: string | null) {
 const CLIENT = "app_EMoamEEZ73f0CkXaXp7hrann";
 const ISSUER = "https://auth.openai.com";
 export const CALLBACK_PORT = 1455;
-const REDIRECT = `http://localhost:${CALLBACK_PORT}/auth/callback`;
+const REDIRECT = `http://127.0.0.1:${CALLBACK_PORT}/auth/callback`;
 
 export function startChatgptLogin() {
   const state = randomBytes(32).toString("base64url");
@@ -94,7 +94,9 @@ export function callbackOf(pasted: string): string | undefined {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.port !== String(CALLBACK_PORT)) return undefined;
   if (url.username || url.password || url.hash || url.pathname !== "/auth/callback" || url.searchParams.has("error")) return undefined;
   for (const key of ["code", "state"]) if (url.searchParams.getAll(key).length !== 1 || !url.searchParams.get(key)) return undefined;
-  return `http://127.0.0.1:${CALLBACK_PORT}/auth/callback${url.search}`;
+  // OAuth requires the *exact* redirect URI used to request the code. A login started
+  // before the upgrade can still be waiting on localhost rather than 127.0.0.1.
+  return `${url.origin}/auth/callback${url.search}`;
 }
 
 type Request = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal; redirect: "error" }) => Promise<Response>;
@@ -102,9 +104,9 @@ type Request = (url: string, init: { method: string; headers: Record<string, str
 export async function finishChatgptLogin(attempt: { state: string; verifier: string }, pasted: string, fetcher: Request = fetch): Promise<string> {
   const callback = callbackOf(pasted);
   if (!callback) throw new Error(`Paste the whole address from your browser's bar, starting ${REDIRECT}.`);
-  const query = new URL(callback).searchParams;
+  const { origin, searchParams: query } = new URL(callback);
   if (query.get("state") !== attempt.state) throw new Error("That address belongs to another ChatGPT sign-in. Press Sign in with ChatGPT again.");
-  return exchange({ grant_type: "authorization_code", client_id: CLIENT, code: query.get("code")!, redirect_uri: REDIRECT, code_verifier: attempt.verifier }, fetcher);
+  return exchange({ grant_type: "authorization_code", client_id: CLIENT, code: query.get("code")!, redirect_uri: `${origin}/auth/callback`, code_verifier: attempt.verifier }, fetcher);
 }
 
 /** Only called by the renewal owner, never by a session. Persist the returned JSON atomically. */
@@ -112,6 +114,15 @@ export async function refreshChatgpt(text: string, fetcher: Request = fetch): Pr
   const s = signin(text);
   if (!s) throw new Error("No ChatGPT sign-in to renew.");
   return exchange({ grant_type: "refresh_token", client_id: CLIENT, refresh_token: s.refresh_token, refresh_reason: "scheduled" }, fetcher, s);
+}
+
+/** Only these diagnostics can cross the service boundary. Never propagate the response text,
+ * which may contain a code, verifier or refresh token. Transport failures are not refusals. */
+export class ChatgptGrantError extends Error {
+  constructor(readonly status: number, readonly invalidGrant: boolean, renewal: boolean) {
+    const next = invalidGrant || status === 400 || status === 401 ? "Sign in again in Settings › AI." : "Try again shortly.";
+    super(`ChatGPT refused the ${renewal ? "renewal" : "sign-in"} (HTTP ${status}). ${next}`);
+  }
 }
 
 async function exchange(grant: Record<string, string>, fetcher: Request, prior?: Signin): Promise<string> {
@@ -128,8 +139,9 @@ async function exchange(grant: Record<string, string>, fetcher: Request, prior?:
     throw new Error("ChatGPT didn't answer the sign-in request. Try again shortly.");
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error(`ChatGPT refused the ${prior ? "renewal" : "sign-in"} (HTTP ${response.status}). ${response.status === 400 || response.status === 401 ? "Sign in again in Settings › AI." : "Try again shortly."}`);
+    const refusal = await response.json().catch(() => undefined) as { error?: string | { code?: string } } | undefined;
+    const code = typeof refusal?.error === "string" ? refusal.error : refusal?.error?.code;
+    throw new ChatgptGrantError(response.status, code === "invalid_grant", !!prior);
   }
   const result = await response.json().catch(() => undefined) as (Partial<Signin> & { expires_in?: number }) | undefined;
   if (!token(result?.access_token) || !token(result.refresh_token) || result.refresh_token === prior?.refresh_token) throw new Error("ChatGPT returned no new sign-in.");

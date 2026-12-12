@@ -173,7 +173,7 @@ export interface TaskPorts {
    * Undefined when the node could not say; plain ports never can.
    */
   latestText?(thread: ThreadRef): Promise<string | undefined>;
-  /** The user message the node recorded for this run, even if fx rolled it back. */
+  /** The user message the node recorded for this run, even if the runner rolled it back. */
   runInput?(thread: ThreadRef, runId: string): Promise<string | undefined>;
   /** Whether a command the agent runs in the background may still be running, its end to wake the agent
    * (thread_view.ts `backgroundRunning`); undefined when unread, and from plain ports. */

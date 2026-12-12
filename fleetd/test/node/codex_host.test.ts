@@ -269,7 +269,7 @@ test("a nested Codex CLI is refused even for a writer, and safety errors keep th
   expect(s.requests.at(-1)?.result).toEqual({ decision: "decline" });
   s.event("error", { willRetry: false, error: { codexErrorInfo: "other", message: JSON.stringify({ error: { code: "content_policy_violation", message: "Please change the request." } }) } });
   s.finish("failed");
-  expect(s.ends()[0]?.outcome.Failed).toMatchObject({ class: "refused", message: "content_policy_violation: Please change the request." });
+  expect(s.ends()[0]?.outcome.Failed).toMatchObject({ class: "content_safety", keptTurn: true, message: expect.stringContaining("content_policy_violation: Please change the request.") });
 });
 
 test("a prewarmed lead only records a resumable thread when the first user message is accepted", () => {

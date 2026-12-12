@@ -152,6 +152,8 @@ export const SPEND_TEXT = "The OpenAI API key this runs on has reached its spend
 export function classify(text: string): RunFailure | undefined {
   const said = text.trim();
   const fail = (cls: RunFailure["class"], message: string): RunFailure => ({ class: cls, message: said && !said.startsWith(message) ? `${message}\n${said}` : message, retries: 0 });
+  if (/content was flagged for possible cybersecurity risk/i.test(said)) return fail("content_safety", "OpenAI flagged this turn as a possible security risk.");
+  if (/content_policy_violation|blocked by the content filter|content was flagged for possible/i.test(said)) return fail("content_safety", "OpenAI blocked this turn under its content safety policy.");
   if (SIGNIN_GONE.test(said)) return fail("auth", SIGNIN_TEXT);
   if (RENEW_LATER.test(said)) return fail("auth", RENEW_TEXT);
   if (said.startsWith(KEY_RATE_TEXT)) return fail("rate_limit", KEY_RATE_TEXT);

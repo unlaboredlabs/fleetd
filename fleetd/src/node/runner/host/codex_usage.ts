@@ -82,8 +82,8 @@ export function codexFailure(error: Wire, apiKey: boolean, nowMs: number, limit?
     return { ...fail("usage_limit", message), ...(limit?.resets_at ? { resetAt: new Date(limit.resets_at * 1000).toISOString() } : {}) };
   }
   if (kind === "rateLimitExceeded" || status === 429) return fail("rate_limit", message);
-  if (["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation", "inferenceHookDenied"].includes(kind) || /content_policy_violation|blocked by the content filter|content was flagged for possible/i.test(message))
-    return fail("refused", message);
+  if (["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation"].includes(kind)) return fail("content_safety", message);
+  if (kind === "inferenceHookDenied") return fail("refused", message);
   const known = openaiFailure(message);
   if (known) return fail(known.class, known.message);
   if (["contextWindowExceeded", "modelNotFound", "badRequest"].includes(kind)) return fail("invalid_request", message);

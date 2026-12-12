@@ -48,7 +48,7 @@ export const PROVIDERS: readonly Provider[] = [
     hubKey: (claude) => claude.openaiKey(),
     runs: (model) => codexModel(model) !== undefined,
     signIn: "Sign in with ChatGPT",
-    code: "the whole address your browser ends on (it starts http://localhost:1455 and doesn't load)",
+    code: "the whole address your browser ends on (it starts http://127.0.0.1:1455 or http://localhost:1455 and doesn't load)",
     spreadsWith: CAP_CODEX,
     renews: true,
   },

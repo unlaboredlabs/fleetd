@@ -162,7 +162,7 @@ test("a writer whose person removed their sign-in waits for one, never failing, 
   k.hub.shutdown.abort();
 });
 
-test("a safety retry retains the refused devbox follow-up", async () => {
+test.each([true, false])("a safety retry includes the devbox follow-up once (runner kept the turn: %s)", async (keptTurn) => {
   const k = tasksKit();
   void k.t.run();
   try {
@@ -178,9 +178,11 @@ test("a safety retry retains the refused devbox follow-up", async () => {
     const error = { class: "content_safety", message: "OpenAI flagged this turn as a possible security risk.", retries: 0 };
     k.ports.runs.set("s1", runId);
     k.threadRow("s1", "failed", error.message);
-    k.thread("thread.failed", "s1", { runId, endCause: "failed", error, toolCalls: 0 });
+    k.thread("thread.failed", "s1", { runId, endCause: "failed", error, toolCalls: 0, keptTurn });
     await until(() => k.ports.launches.length === 2 || k.ports.sends.length > 1);
-    expect(k.ports.launches[1]?.request.prompt ?? k.ports.sends[1]?.message).toContain(follow);
+    const retried = k.ports.launches[1]?.request.prompt ?? k.ports.sends[1]?.message;
+    if (keptTurn) expect(retried).not.toContain(follow);
+    else expect(retried).toContain(follow);
   } finally {
     k.hub.shutdown.abort();
   }
