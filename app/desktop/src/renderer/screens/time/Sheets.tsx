@@ -2,7 +2,7 @@
 // row links to, one per line.
 import { Button, Sheet, Text, Truncate, VirtualList, cx, humanizeKey } from "../../ui";
 import type { Answer } from "./data";
-import { clockMs, dayMs, inexact, laneName, markedDur, spanTitle, stampMs, type Names } from "./format";
+import { clockMs, dayMs, inexact, laneName, listedMs, markedDur, spanTitle, stampMs, waitWords, type Names } from "./format";
 import type { Span, ThreadWindowOutput } from "./types";
 import s from "./Time.module.css";
 
@@ -91,12 +91,15 @@ export interface LinkedSheetProps {
   readonly answer: Answer<Span[]> | undefined;
   readonly names: Names;
   readonly nowMs: number;
+  /** What the listed open spans run to, as the hub counted them (data.ts `openSpansTo`); the screen's minute if unknown. */
+  readonly asOfMs?: number | undefined;
   readonly onClose: () => void;
   readonly onSpan: (span: Span) => void;
 }
 
-export function LinkedSheet({ title, answer, names, nowMs, onClose, onSpan }: LinkedSheetProps) {
+export function LinkedSheet({ title, answer, names, nowMs, asOfMs, onClose, onSpan }: LinkedSheetProps) {
   const spans = answer?.ok === true ? answer.value : [];
+  const asOf = asOfMs ?? nowMs;
   // A list over days needs the day beside each time; within one day the clock alone reads faster.
   const days = spans.length > 0 && dayMs(spans[0]?.startMs ?? 0) !== dayMs(spans.at(-1)?.startMs ?? 0);
   const when = (ms: number) => (days ? stampMs(ms) : clockMs(ms));
@@ -118,8 +121,9 @@ export function LinkedSheet({ title, answer, names, nowMs, onClose, onSpan }: Li
             <VirtualList
               items={spans}
               getKey={(x) => x.id}
-              estimateSize={28}
+              estimateSize={(x) => (waitWords(x) === undefined ? 28 : 48)}
               renderItem={(x) => {
+                const waited = waitWords(x);
                 const mark = inexact(x, names, false)?.mark;
                 const clickable = x.extra?.url !== undefined || (x.itemId !== undefined && x.threadId !== undefined);
                 return (
@@ -128,7 +132,7 @@ export function LinkedSheet({ title, answer, names, nowMs, onClose, onSpan }: Li
                       {when(x.startMs)}
                     </Text>
                     <Text size="xs" mono tabular>
-                      {markedDur((x.endMs ?? nowMs) - x.startMs, mark)}
+                      {markedDur(listedMs(x, asOf), mark)}
                     </Text>
                     <Text size="xs" tone={x.status === "failed" ? "danger" : "quiet"}>
                       {x.exitCode !== undefined ? `exit ${x.exitCode}` : ""}
@@ -139,6 +143,13 @@ export function LinkedSheet({ title, answer, names, nowMs, onClose, onSpan }: Li
                     <Truncate expand="none" size="sm" mono>
                       {spanTitle(x, humanizeKey)}
                     </Truncate>
+                    {waited === undefined ? null : (
+                      // What it waited for, whole: the row has no card to open, and its title is only the kind's word.
+                      <Text size="xs" tone="quiet" className={cx(s.linkedWhy)}>
+                        {waited}
+                        {x.endMs === undefined ? " · still waiting" : ""}
+                      </Text>
+                    )}
                   </button>
                 );
               }}

@@ -548,6 +548,12 @@
 .linkedRowDays {
   grid-template-columns: 96px 64px 48px 96px minmax(0, 1fr);
 }
+/* A wait's reason, under its duration and title, wrapped whole rather than cut. */
+.linkedWhy {
+  grid-column: 2 / -1;
+  padding-bottom: var(--space-1);
+  overflow-wrap: anywhere;
+}
 .linkedRow:hover:not(:disabled) {
   background: var(--hover);
 }
