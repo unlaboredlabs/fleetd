@@ -87,8 +87,11 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
     ])
     .map((row) => JSON.parse(row.data) as ChatMessage);
   const open = unanswered(recent);
+  // The turn's messages, and those a Send Now among them pushed aside: the lead read those in an earlier turn.
+  const held = new Set(turn.messageIds);
+  for (const m of recent) if (turn.messageIds.includes(m.messageId)) for (const id of m.interrupted ?? []) held.add(id);
   // Oldest first, as the person wrote them.
-  const waiting = recent.filter((m) => open.has(m.messageId) && turn.messageIds.includes(m.messageId)).reverse();
+  const waiting = recent.filter((m) => open.has(m.messageId) && held.has(m.messageId)).reverse();
   if (waiting.length === 0) throw notWaiting("No message of the person's in this turn is still waiting on you: a reply already answers each.");
   const named = answerMarker(text)?.messageIds;
   const list = waiting.map((m) => `[${m.messageId}]`).join(" ");

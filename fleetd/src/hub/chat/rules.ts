@@ -135,6 +135,7 @@ export function serialize(m: ChatMessage): string {
     "parts",
     "answers",
     "addressed",
+    "interrupted",
     "remembered",
     "endsWait",
     "memoryRefreshed",

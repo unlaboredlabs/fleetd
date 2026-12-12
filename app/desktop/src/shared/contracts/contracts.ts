@@ -2758,6 +2758,12 @@ export type ChatMessage = {
   for?: PersonRef;
   /** From before the chat: where this history message came from. */
   history?: ChatHistorySource;
+  /**
+   * A person's message sent with Send Now while the lead worked: their earlier messages the lead's running turn held
+   * that no reply had answered yet, which that turn may have stopped on. Only a reply naming one answers it; one no reply
+   * names when a later turn ends with the person answered is said once in the chat's activity and taken off.
+   */
+  interrupted?: string[];
   item?: ChatItem;
   /** An agent message one bot's lead texted another's (`project_message`): never the person's word. */
   lead?: LeadText;
