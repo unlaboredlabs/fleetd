@@ -198,7 +198,8 @@ export function interruptedLeft(hub: Hub, r: ProjectRef): boolean {
   const recent = recentChat(hub, r);
   const open = waitingIds(recent);
   let said = false;
-  for (const m of recent) {
+  // Oldest first, so a burst of lines reads in the order the Send Nows went in.
+  for (const m of [...recent].reverse()) {
     if (m.author !== "human" || !m.interrupted?.length) continue;
     for (const id of m.interrupted.filter((x) => open.has(x))) {
       const aside = recent.find((x) => x.messageId === id);

@@ -146,6 +146,25 @@ test("a Send Now whose answer never names A says so once in the chat, and A is l
   expect(notices()).toHaveLength(1);
 });
 
+test("back-to-back Send Nows that no reply names are said in the order they were pushed aside", async () => {
+  const { hub, say, final, open, byId, notices, busy } = setup();
+  const a = await say("Research the queue options");
+  busy([a.run]);
+  const b = await say("Check the export too", true);
+  busy([b.run]);
+  const c = await say("What's blocked?", true);
+  expect(byId(c.message.messageId).interrupted).toEqual([b.message.messageId]);
+  busy([c.run]);
+  final(`[${c.message.messageId}] Nothing is blocked.`);
+  expect(interruptedLeft(hub, bot)).toBe(true);
+  expect(notices()).toEqual([
+    interruptedNotice("Research the queue options", "Check the export too"),
+    interruptedNotice("Check the export too", "What's blocked?"),
+  ]);
+  expect(open().has(c.message.messageId)).toBe(false);
+  expect(interruptedLeft(hub, bot)).toBe(false);
+});
+
 test("across a restart, a Send Now's pushed-aside A stays open from the stored chat alone", async () => {
   const { hub, say, final, byId, busy } = setup();
   const a = await say("Research the queue options");
