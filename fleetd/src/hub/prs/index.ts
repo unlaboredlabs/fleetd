@@ -12,7 +12,7 @@ import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { clip, isoMs, tasks } from "../train/seams.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
-import { type GhReview, PrsGitHub } from "./github.ts";
+import { type GhPull, type GhReview, PrsGitHub } from "./github.ts";
 import { agentOf, councilFor, normalizeIso, roleOf, type RowCtx } from "./join.ts";
 
 /** Tasks read per project to name PR writers and reviewers. */
@@ -67,6 +67,17 @@ export function projectChanges(hub: Hub, project: ProjectRef): Change[] {
   return records.positioned(records.list({ projectRef: project, limit: PROJECT_CHANGES }));
 }
 
+/** GitHub orders by last update, not by enqueue time. A page may include much older batch members. */
+export function pageLandings(hub: Hub, project: ProjectRef, pulls: [string, GhPull][]): Change[] {
+  const keys = pulls.map(([repo, p]) => [repo.toLowerCase(), p.number, p.headRefOid]);
+  return hub.db.conn.query<{ data: string }, [string, string, string]>(
+    `SELECT c.data FROM json_each(?) p JOIN changes c
+       ON c.repo = json_extract(p.value, '$[0]') AND c.pr_number = json_extract(p.value, '$[1]')
+     WHERE c.machine_id = ? AND c.project_id = ? AND c.state = 'merged'
+       AND json_extract(c.data, '$.headSha') = json_extract(p.value, '$[2]') ORDER BY c.n DESC`,
+  ).all(JSON.stringify(keys), project.machineId, project.projectId).map((r) => JSON.parse(r.data) as Change);
+}
+
 /** The hub's side of the join: how many wait in each repo's line, those left for a person not among them. */
 export function fillCtx(hub: Hub, ctx: RowCtx, repos: string[]): void {
   const records = new ChangeRecords(hub.db);
@@ -76,10 +87,28 @@ export function fillCtx(hub: Hub, ctx: RowCtx, repos: string[]): void {
 /** No stored decision: keep individual reports in pr_get rather than inventing a settled review. */
 export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[]): void {
   const snapshots = readCouncilSnapshots(hub.db.conn, changes.map((c) => c.changeId));
+  const missing: string[] = [];
+  for (const { plan } of snapshots.values()) {
+    for (const slot of plan?.slots ?? []) if (slot.taskId && !slot.failure && !slot.reportId) missing.push(slot.taskId);
+  }
+  const reports = new Map<string, { sha: string; blocking: boolean }>();
+  if (missing.length) {
+    const rows = hub.db.conn.query<{ task_id: string; sha: string; data: string }, [string]>(
+      "SELECT task_id, sha, data FROM review_verdicts WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY n",
+    ).all(JSON.stringify(missing));
+    for (const r of rows) {
+      try {
+        const v = JSON.parse(r.data) as ReviewVerdict;
+        reports.set(r.task_id, { sha: r.sha, blocking: requestsChanges(v) });
+      } catch {
+        // An unreadable row is not evidence of a report.
+      }
+    }
+  }
   for (const change of changes) {
     const stored = snapshots.get(change.changeId);
     if (!stored) continue;
-    const council = councilFor(change, stored.snapshot, stored.plan);
+    const council = councilFor(change, stored.snapshot, stored.plan, reports);
     if (council) ctx.councils.set(change.changeId, council);
   }
 }
@@ -128,10 +157,12 @@ export function verdicts(hub: Hub, prUrl: string): { taskId: string; sha: string
   });
 }
 
+const requestsChanges = (v: ReviewVerdict) => v.blocking > 0 || v.resolved?.some((answer) => answer.status === "open") === true;
+
 /** An agent verdict as a review entry. `current`: it reviewed the PR's current change. */
 export function agentReview(verdict: ReviewVerdict, at: string, reviewer: Task | undefined, current: boolean): PrReviewEntry {
   return {
-    verdict: verdict.blocking > 0 || verdict.resolved?.some((answer) => answer.status === "open") ? "changes_requested" : "commented",
+    verdict: requestsChanges(verdict) ? "changes_requested" : "commented",
     ...(reviewer ? { agent: agentOf(reviewer, roleOf(reviewer)) } : {}),
     blocking: verdict.blocking,
     nonBlocking: verdict.nonBlocking,

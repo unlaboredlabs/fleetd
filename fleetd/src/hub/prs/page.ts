@@ -41,6 +41,7 @@ export async function listPage(
   closedSince: string,
   ctx: join.RowCtx,
   after: join.RowKey | undefined,
+  landings?: (pulls: [string, GhPull][]) => Change[] | Promise<Change[]>,
 ): Promise<{ rows: PrRow[]; more: boolean; error?: string }> {
   let error: string | undefined;
   const reads = await Promise.all(
@@ -54,14 +55,25 @@ export async function listPage(
   }
   const maxPages = after !== undefined ? MAX_PAGES : 0;
   let pages = 0;
+  const known = new Set(changes.map((c) => c.changeId));
+  const joined = [...changes];
+  const pulls: [string, GhPull][] = [];
+  let added = sources.flatMap((s) => s.pulls.map((p): [string, GhPull] => [s.repo, p]));
   for (;;) {
     for (const s of sources.filter((s) => s.closed)) {
       // Closed lists go by update, which is never before the close: past closedSince nothing more is shown.
       const f = frontier(s);
       if (f !== undefined && f[1] < closedSince) delete s.next;
     }
-    const pulls: [string, GhPull][] = sources.flatMap((s) => s.pulls.map((p) => [s.repo, p] as [string, GhPull]));
-    const all = join.rows(pulls, changes, closedSince, ctx, Number.MAX_SAFE_INTEGER).rows;
+    pulls.push(...added);
+    if (landings && added.length) {
+      for (const c of await landings(added)) {
+        if (!known.has(c.changeId)) joined.push(c);
+        known.add(c.changeId);
+      }
+    }
+    added = [];
+    const all = join.rows(pulls, joined, closedSince, ctx, Number.MAX_SAFE_INTEGER).rows;
     const afterCursor = all.filter((r) => after === undefined || join.compareKeys(join.rowKey(r), after) < 0);
     // The source whose unread PRs could sort first: the greatest frontier (the last one of equals, as max_by_key).
     let blocking: Source | undefined;
@@ -86,6 +98,7 @@ export async function listPage(
     pages++;
     const read = await github.page(blocking.repo, blocking.closed, blocking.next);
     if (read.value && read.error === undefined) {
+      for (const p of read.value.pulls) added.push([blocking.repo, p]);
       blocking.pulls.push(...read.value.pulls);
       if (read.value.next !== undefined) blocking.next = read.value.next;
       else delete blocking.next;

@@ -134,7 +134,12 @@ export function isCurrent(change: Change, taskId: string, sha: string): boolean 
 
 /** Join the stored snapshot and its ordered assignments, never individual reports as a substitute for a
  * decision. The two hosts read both columns together. This projection does not make a gate decision. */
-export function councilFor(change: Change, snapshot: PrCouncil, run: Run | undefined): PrCouncil | undefined {
+export function councilFor(
+  change: Change,
+  snapshot: PrCouncil,
+  run: Run | undefined,
+  reports?: ReadonlyMap<string, { sha: string; blocking: boolean }>,
+): PrCouncil | undefined {
   const { current: _current, ...view } = snapshot;
   if (run && (run.headSha !== change.headSha || run.patchId !== change.patchId)) {
     // The limit (and the hub's refreshed choices) survives a new revision. The old votes do not.
@@ -146,7 +151,11 @@ export function councilFor(change: Change, snapshot: PrCouncil, run: Run | undef
   } else if (slots) {
     view.lanes = view.lanes.map((lane, i) => {
       const slot = slots[i]!;
-      const verdict = slot.failure ? "unavailable" : !slot.reportId ? "reviewing" : lane.verdict;
+      // A failure can pause the gate before a sibling reports. Its report is progress, never a decision.
+      const report = slot.taskId ? reports?.get(slot.taskId) : undefined;
+      let verdict = lane.verdict;
+      if (slot.failure) verdict = "unavailable";
+      else if (!slot.reportId) verdict = report?.sha !== change.headSha ? "reviewing" : report.blocking ? "blocked" : "reported";
       return { ...lane, verdict, effort: slot.effort, ...(slot.taskId ? { taskId: slot.taskId } : {}) };
     });
   }
@@ -185,7 +194,7 @@ export function reviewSummary(
   };
   if (!change) return { state: fromGithub(), done: 0, needed: 0 };
   const lanes = council?.lanes ?? [];
-  const done = lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked").length;
+  const done = lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked" || l.verdict === "reported").length;
   const open = council?.findings.filter((f) => f.bucket === "must" && f.state !== "fixed").length ?? 0;
   const blocking = Math.max(open, hold?.blocking ?? 0, ...change.reviews.filter((r) => ofCurrentPatch(change, r)).map((r) => r.blocking));
   const people = hold?.people ?? 0;
@@ -243,8 +252,17 @@ function changeState(change: Change): PrState {
 
 export const isOpen = (state: PrState) => state === "open" || state === "draft";
 
+/** Changes of one PR, newest first. A later refusal does not undo a landing of the same revision. */
+export function changeFor(pull: GhPull | undefined, changes: readonly Change[]): Change | undefined {
+  const newest = changes[0];
+  const head = pull?.headRefOid || newest?.headSha;
+  const landing = changes.find((c) => c.state === "merged" && c.headSha === head);
+  return landing ?? (newest?.state === "merged" ? undefined : newest);
+}
+
 /** One row from GitHub's PR (when GitHub was reached) and fleetd's Change for it (when fleetd lands it). */
 export function row(repo: string, pull: GhPull | undefined, change: Change | undefined, ctx: RowCtx): PrRow | undefined {
+  if (change?.state === "merged" && pull?.headRefOid && change.headSha !== pull.headRefOid) change = undefined;
   const number = pull?.number ?? change?.prNumber;
   if (number === undefined || number < 1) return undefined;
   const url = change?.prUrl ?? `https://github.com/${repo}/pull/${number}`;
@@ -305,10 +323,12 @@ export function compareKeys(a: RowKey, b: RowKey): number {
  * most recently updated; at most `max`.
  */
 export function rows(pulls: [string, GhPull][], changes: Change[], closedSince: string, ctx: RowCtx, max: number): { rows: PrRow[]; truncated: boolean } {
-  const newest = new Map<string, Change>();
+  const byPr = new Map<string, Change[]>();
   for (const c of changes) {
     const k = `${c.repo.toLowerCase()}#${c.prNumber}`;
-    if (!newest.has(k)) newest.set(k, c);
+    const list = byPr.get(k);
+    if (list) list.push(c);
+    else byPr.set(k, [c]);
   }
   const seen = new Set<string>();
   const out: PrRow[] = [];
@@ -318,11 +338,12 @@ export function rows(pulls: [string, GhPull][], changes: Change[], closedSince: 
     seen.add(k);
     const ended = pull.mergedAt ?? pull.closedAt ?? pull.updatedAt;
     if (!isOpen(ghState(pull)) && normalizeIso(ended) < closedSince) continue;
-    const r = row(repo, pull, newest.get(k), ctx);
+    const r = row(repo, pull, changeFor(pull, byPr.get(k) ?? []), ctx);
     if (r) out.push(r);
   }
-  for (const [k, change] of newest) {
+  for (const [k, group] of byPr) {
     if (seen.has(k)) continue;
+    const change = changeFor(undefined, group)!;
     const open = !TERMINAL_STATES.includes(change.state);
     if (open || change.updatedAt >= closedSince) {
       const r = row(change.repo, undefined, change, ctx);

@@ -47,7 +47,7 @@ const LANE_WORDS: Readonly<Partial<Record<string, string>>> = {
   reviewing: "reviewing",
 };
 export const laneName = (lane: PrCouncilLane): string =>
-  [lane.model || "Model not recorded", lane.effort, lane.verdict === "unavailable" && "unavailable"].filter(Boolean).join(" · ");
+  [lane.model || "Model not recorded", lane.effort, (lane.verdict === "unavailable" || lane.verdict === "reported") && lane.verdict].filter(Boolean).join(" · ");
 export const laneWords = (lane: PrCouncilLane): string => [lane.company, LANE_WORDS[lane.verdict] ?? lane.verdict].filter(Boolean).join(" · ");
 
 /** A PR whose review stopped at the round limit: its state word. */
@@ -74,16 +74,20 @@ export const councilTone = (council: Pick<PrCouncil, "verdict">): "needs-you" | 
 type ReviewRow = Partial<Pick<PrRow, "state" | "queue" | "review" | "council">>;
 
 /** GitHub closes a PR that landed as part of a batch. Older hubs can send both states. */
-export const isMerged = (pr: ReviewRow): boolean => pr.state === "merged" || pr.queue?.state === "merged";
+export const isMerged = (pr: ReviewRow): boolean => pr.state === "merged" || (pr.state === "closed" && pr.queue?.state === "merged");
 
 /** A stopped review on a finished PR is history, not a choice to make now. Old hubs can also send
- * a synthesized approval based on just one report. Keep the underlying findings and reviewers. */
+ * a synthesized approval based on just one report. Keep the underlying findings. */
 export const councilOf = (pr: ReviewRow | undefined): PrCouncil | undefined => {
   const c = pr?.council;
   if (!pr || !c) return undefined;
   if ((pr.state === "closed" || isMerged(pr)) && c.verdict === "needs-you") {
     const { ask: _ask, ...rest } = c;
     return { ...rest, verdict: "stopped", short: "Review stopped", line: "Review stopped." };
+  }
+  // A legacy hub can invent both the lane names and its votes from profiles and new-finding counts.
+  if ((c.verdict === "approved" || c.verdict === "fixing") && !c.current && !c.lanes.some((l) => l.taskId)) {
+    return { ...c, lanes: [], verdict: "unknown", short: "Review not confirmed", line: "Review outcome not confirmed." };
   }
   if (c.verdict === "approved" && (!c.current || !c.lanes.length || c.lanes.some((l) => l.verdict !== "approved") ||
     pr.review?.blocking || c.findings.some((f) => f.bucket === "must" && f.state !== "fixed"))) {

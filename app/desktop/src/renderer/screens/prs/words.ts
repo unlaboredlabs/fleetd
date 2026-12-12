@@ -96,6 +96,7 @@ const queueSentence = (q: NonNullable<PrRow["queue"]>): string => {
 export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "review" | "author" | "council">>): StateLine => {
   if (isMerged(pr)) return { word: "merged", sentence: "Merged.", tone: "done" };
   if (pr.state === "closed") return { word: "closed", sentence: "Closed without merging.", tone: "idle" };
+  if (pr.queue?.state === "merged") return { word: "open", sentence: "Open.", tone: "quiet" };
   if (pr.state === "draft") return { word: "draft", sentence: "A draft, not ready for review yet.", tone: "quiet" };
   // Its review stopped at a limit and waits for a person's choice: that is where it stands, whatever the queue says.
   const stopped = councilState(councilOf(pr));
@@ -210,7 +211,7 @@ export const reviewsWord = (pr: ReviewOf): { readonly text: string; readonly ton
   const held = heldHint(pr);
   if (c?.verdict === "needs-you") return { text: c.short, tone: "needs-you" };
   if (c?.verdict === "reviewing" && c.lanes.length > 0) {
-    const done = c.lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked").length;
+    const done = c.lanes.filter((l) => l.verdict === "approved" || l.verdict === "blocked" || l.verdict === "reported").length;
     const progress = `${done} of ${c.lanes.length}`;
     // Keep a more specific waiting reason from the hub (a lead decision, a failed reviewer).
     return { text: c.short === "Reviewing" ? `${progress} reported` : `${c.short} · ${progress}`, tone: held?.tone ?? "working" };
@@ -221,7 +222,6 @@ export const reviewsWord = (pr: ReviewOf): { readonly text: string; readonly ton
   if (c) return { text: c.short, tone: councilTone(c) };
   if (pr.queue && (isMerged(pr) || pr.state === "closed")) return { text: "Not recorded", tone: "quiet" };
   if (r.state === "approved" && !pr.queue && !r.needed && !r.done) return { text: "Approved on GitHub", tone: "done" };
-  if (r.needed > 0 && r.done < r.needed) return { text: `Reviews ${r.done} of ${r.needed}`, tone: "working" };
   if (r.state === "approved") return { text: "Review not confirmed", tone: "quiet" };
   if (r.state === "pending") return { text: "Review pending", tone: "working" };
   return undefined;

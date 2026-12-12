@@ -90,7 +90,9 @@ describe("a PR's review as one verdict", () => {
 
 it("prefers a train landing over stale GitHub and review states, not a mere closure", () => {
   const landed = row(STOPPED, { changeId: "X1", state: "merged", length: 0 });
-  for (const state of ["open", "closed"] as const) {
+  // An old hub's stale queue is not evidence that a reopened head landed.
+  expect(stateLine({ ...landed, state: "open" }).word).toBe("open");
+  for (const state of ["merged", "closed"] as const) {
     const pr = { ...landed, state };
     expect(stateLine(pr).word).toBe("merged");
     expect(listItems([pr])).toContainEqual({ kind: "fold", label: "Merged", count: 1 });
@@ -131,4 +133,14 @@ it("labels old and new individual agent reports separately from people's GitHub 
   expect(verdictWord({ ...entry, login: "dana" }).text).toBe("approved");
   expect(verdictWord({ ...entry, blocking: 0 }).text).toBe("reported");
   expect(verdictWord({ ...entry, blocking: 0, verdict: "commented" }).text).toBe("reported");
+});
+
+it("does not repeat a legacy placeholder count or guessed model and approval", () => {
+  const queue = { changeId: "X1", state: "queued" as const, length: 1 };
+  const review = { state: "pending", done: 0, needed: 1 };
+  expect(reviewsShort({ queue, review })?.text).toBe("Review pending");
+  const legacy = council({ lanes: [{ company: "Claude", model: "Opus 5.5", verdict: "approved" }] });
+  const shown = councilOf({ queue, review, council: legacy });
+  expect(shown?.lanes).toEqual([]);
+  expect(shown?.line).not.toContain("Approved");
 });

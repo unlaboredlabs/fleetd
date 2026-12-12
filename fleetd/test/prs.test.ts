@@ -122,6 +122,7 @@ afterAll(home.done);
 class FakeGh implements GhRunner {
   runs: string[][] = [];
   state = "OPEN";
+  listed: object[] = [];
   async run(args: string[]): Promise<GhOut> {
     this.runs.push(args);
     const ok = (v: unknown): GhOut => ({ exitCode: 0, stdout: JSON.stringify(v), stderr: "" });
@@ -152,7 +153,7 @@ class FakeGh implements GhRunner {
         { filename: "logo.png", status: "modified", additions: 0, deletions: 0 },
       ]);
     }
-    if (args[0] === "api" && args[1] === "graphql") return ok({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } });
+    if (args[0] === "api" && args[1] === "graphql") return ok({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: args[3]?.includes("[CLOSED") ? this.listed : [] } } } });
     return { exitCode: 1, stdout: "", stderr: `gh: unexpected ${args.join(" ")}` };
   }
 }
@@ -303,4 +304,55 @@ test("pr_list and pr_get read the same plan, even if a clean report leaves an ea
   expect(list.prs[0].council).toEqual(detail.pr.council);
   l.records.put({ ...c, headSha: "a".repeat(40) });
   expect((await call(l, "pr_get", input)).pr.council).toBeUndefined();
+});
+
+test("a later refusal cannot hide a landing, but a new head has not landed", async () => {
+  const l = toolLab();
+  l.gh.state = "CLOSED";
+  const landed = { ...l.made, state: "merged" as const, mergedSha: "a".repeat(40) };
+  l.records.put(landed);
+  l.records.create({ ...landed, state: "refused", updatedAt: "2026-10-23T12:00:00Z" });
+  const pull = (await new PrsGitHub(l.gh, l.hub.clock).detail(landed.repo, 7)).value!.pull;
+  const pushed = join.row(landed.repo, { ...pull, state: "OPEN", headRefOid: "f".repeat(40) }, landed, join.rowCtx([]))!;
+  expect([pushed.state, pushed.queue, pushed.mergedAt]).toEqual(["open", undefined, undefined]);
+  l.gh.listed = [pull];
+  const detail = await call(l, "pr_get", { repo: landed.repo, number: 7 });
+  expect(detail.links.mergeCommit).toEndWith(landed.mergedSha);
+  for (const pr of [detail.pr, (await call(l, "pr_list", { projectRef: landed.projectRef })).prs[0]]) {
+    expect(pr).toMatchObject({ state: "merged", queue: { changeId: landed.changeId, state: "merged" }, mergedAt: landed.updatedAt });
+  }
+});
+
+test("a recently updated GitHub page includes landings outside the recent change window", async () => {
+  const l = toolLab();
+  l.gh.state = "CLOSED";
+  l.records.put({ ...l.made, state: "merged", mergedSha: "a".repeat(40) });
+  for (let n = 8; n <= 208; n++) l.records.create(change(n, n, "merged", []));
+  const pull = (await new PrsGitHub(l.gh, l.hub.clock).detail(l.made.repo, 7)).value!.pull;
+  l.gh.listed = [{ ...pull, updatedAt: "2026-10-23T12:00:00Z" }];
+  const list = await call(l, "pr_list", { projectRef: l.made.projectRef });
+  expect(list.prs[0]).toMatchObject({ number: 7, state: "merged", queue: { state: "merged" } });
+});
+
+test("a second assigned reviewer can report while a failure is with the lead", async () => {
+  const l = toolLab();
+  const c = { ...l.made, patchId: SHA };
+  l.records.put(c);
+  const lane = { model: "Opus 5.5", company: "Claude", verdict: "reviewing" };
+  const snapshot = { verdict: "reviewing", line: "Waiting for lead.", short: "Waiting for lead", round: 1, rounds: 3, lanes: [lane, lane], findings: [] };
+  const slot = { model: "claude-opus-5-5", effort: "high" };
+  const plan = { headSha: SHA, patchId: SHA, pending: { kind: "failure" }, slots: [{ ...slot, taskId: "T2", failure: "stopped" }, { ...slot, taskId: "T3" }], earlier: [] };
+  l.hub.db.conn.query("INSERT INTO review_councils(change_id, snapshot, plan, updated_ms) VALUES (?, ?, ?, 0)")
+    .run(c.changeId, JSON.stringify(snapshot), JSON.stringify(plan));
+  const report = (taskId: string, sha: string) => l.hub.db.conn.query("INSERT INTO review_verdicts(task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, ?, ?, 0, 0, ?)")
+    .run(taskId, "github.com/acme/web/pull/7", sha, JSON.stringify({ taskId, prHeadSha: sha, blocking: 0, nonBlocking: 0, findings: [], summary: "Checked" }));
+  const read = async () => (await call(l, "pr_get", { repo: c.repo, number: 7 })).pr;
+  report("T2", SHA);
+  report("T3", "a".repeat(40));
+  expect((await read()).review.done).toBe(0);
+  report("T3", SHA);
+  const pr = await read();
+  expect(pr.review).toEqual({ state: "pending", done: 1, needed: 2 });
+  expect(pr.council.lanes[1].verdict).toBe("reported");
+  expect(pr.council.current).toBeUndefined();
 });
