@@ -369,7 +369,7 @@ export class Leads {
 
         // Rescue any chat messages that were queued for the old offline machine so the old machine never replays them
         // and the moved lead answers each one exactly once.
-        const rescuedIds = drainQueuedChatWrites(this.hub, oldThread);
+        const rescuedIds = drainQueuedChatWrites(this.hub, oldThread, this.records.handingOff(r));
         for (const msgId of rescuedIds) {
           const msg = chat(this.hub).byId(msgId);
           if (msg) chat(this.hub).hold(msg);
@@ -667,8 +667,8 @@ export class Leads {
 
   /**
    * A lead marked by `markProfileSwitches` starts again on its current profile, as `restart` does: it keeps its chat,
-   * memory and open orders. One that is mid-turn stays marked until its turn ends, unless a person asked: then its turn
-   * is stopped (or its stalled thread left) and it starts now. One whose profile is the one it runs on again (and no
+   * memory and open orders. A model change retires the current session even mid-turn. A manual restart stops the
+   * turn as the chat’s Stop does. One whose profile is the one it runs on again (and no
    * person asked), or whose project is gone or archived, is unmarked.
    */
   async switchIfDue(r: ProjectRef): Promise<Lead | undefined> {
@@ -856,7 +856,7 @@ export class Leads {
   }
 
   private rescue(r: ProjectRef, thread: ThreadRef): void {
-    for (const id of drainQueuedChatWrites(this.hub, thread)) {
+    for (const id of drainQueuedChatWrites(this.hub, thread, true)) {
       const message = chat(this.hub).byId(id);
       if (message) chat(this.hub).hold(message);
     }
@@ -1128,7 +1128,10 @@ export class Leads {
       this.records.leadPut(lead);
       if (!ahead) bindInput(this.hub, r, threadOf(lead), launchRunId(runMachine, clientRequestId), input);
       this.records.leadProfilePut(r, threadId, leadProfile.name, launched);
-      if (opts.switching && (chat(this.hub).held(r).length === 0 || this.waitingAsk(r))) writeQueue(this.hub).activateLead(threadOf(lead));
+      if (opts.switching && existing) {
+        const needsTurn = chat(this.hub).held(r).length === 0 || this.waitingAsk(r) !== undefined;
+        writeQueue(this.hub).activateLead(threadOf(existing), threadOf(lead), needsTurn);
+      }
     });
     this.failures.delete(projectKey(r));
     events(this.hub).append({

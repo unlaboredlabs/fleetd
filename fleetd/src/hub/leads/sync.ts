@@ -456,13 +456,16 @@ export async function stopOrphans(hub: Hub, machineId: MachineId): Promise<void>
 }
 
 /** Cancels any pending offline queued writes for `thread` and returns any rescued chat message ids (`chat:<msgId>`). */
-export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef): string[] {
+export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef, switching = false): string[] {
   const rows = hub.db.all<{ write_id: number; client_request_id: string }>(
     "SELECT write_id, client_request_id FROM queued_writes WHERE machine_id = ? AND thread_id = ? ORDER BY write_id",
     [thread.machineId, thread.threadId],
   );
   if (rows.length === 0) return [];
-  hub.db.conn.query("DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ?").run(thread.machineId, thread.threadId);
+  // On a switch keep unhanded wakes and steers for activateLead. Held chat goes via sendHeld, never via both.
+  hub.db.conn.query(`DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ?
+    AND (? = 0 OR sent_ms IS NOT NULL OR client_request_id LIKE 'chat:%' OR client_request_id LIKE 'fleetd-handoff:%')`)
+    .run(thread.machineId, thread.threadId, switching ? 1 : 0);
   return rows
     .filter((r) => r.client_request_id.startsWith("chat:"))
     .map((r) => r.client_request_id.slice("chat:".length));
